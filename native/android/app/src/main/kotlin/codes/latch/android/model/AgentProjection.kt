@@ -97,8 +97,10 @@ internal data class AgentProfile(
         suggestions["proposals"] !is JsonArray || dispatch["batches"] !is JsonArray) return null
       val memories = detail.rows("memories").mapNotNull { row ->
         val external = listOf("source", "imported").any { (row[it] as? JsonObject)?.flag("external") == true }
+        val source = row["source"] as? JsonObject
         AgentMemoryItem(row.word("id") ?: return@mapNotNull null, row.text("content"), external,
-          FastTime.relativeLabel(row.word("updatedAt"), isZh = zh))
+          FastTime.relativeLabel(row.word("updatedAt"), isZh = zh),
+          inferred = source?.word("origin") == "agent" && source.flag("automatic"))
       }
       // A schedule or skill requires its own change preview. Never present it as a memory.
       val proposals = suggestions.rows("proposals").mapNotNull { row ->

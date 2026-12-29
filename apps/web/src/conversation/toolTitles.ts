@@ -21,7 +21,7 @@ const TITLES: Readonly<Record<string, readonly [recorded: string, en: string]>> 
   list_members: ['查看团队成员', 'View team members'],
   send_to_members: ['给团队成员派活', 'Assign work to team members'],
   recall_memory: ['查记忆', 'Recall memory'],
-  propose_memory: ['提议记忆', 'Propose memory'],
+  propose_memory: ['整理记忆', 'Update memory'],
   propose_schedule: ['提议定时任务', 'Propose scheduled task'],
   list_code_projects: ['查看代码项目', 'List code projects'],
   start_code_session: ['派活', 'Dispatch work'],

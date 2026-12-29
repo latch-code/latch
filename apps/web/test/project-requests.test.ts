@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CollaborationPending } from '../src/agents/collaboration/receipt.ts'
+import { EARLIER_CHIEF_WORDS } from '../src/agents/templates.ts'
 import { newRequestId } from '../src/core/api.ts'
 import { bindProjectRequests, projectRequestStorage } from '../src/core/projectRequestStorage.ts'
 import { markStorageDevice } from '../src/core/deviceStorageScope.ts'
@@ -207,8 +208,15 @@ describe('recovery of unconfirmed project writes', () => {
     // Changed the template's name, duty or instructions? Move the replaced words to EARLIER_CHIEF_WORDS, then update this.
     const { name, description, instructions } = chiefCreation('standard', newRequestId())
     expect(createHash('sha256').update([name, description, instructions].join('\0')).digest('hex')).toBe(
-      '6376723ab40e433862f90b44e8b0cd7e4bb0c31342d035868b6fd503c06d06b6',
+      '342d7856b95bec7c26f2ddcbad7d314caa74f8314f13210188b0b59724e856dc',
     )
+    const old = EARLIER_CHIEF_WORDS.map(words => {
+      const creation = { ...chiefCreation('standard', newRequestId()), ...words }
+      const pending = { action: 'chief', payload: base, creation }
+      expect(restoreOperation(JSON.stringify(pending), true)).toStrictEqual(pending)
+      return createHash('sha256').update([words.name, words.description, words.instructions].join('\0')).digest('hex')
+    })
+    expect(old).toContain('6376723ab40e433862f90b44e8b0cd7e4bb0c31342d035868b6fd503c06d06b6')
   })
   it('restores the same Unicode text the Host accepts, including emoji and line breaks', () => {
     for (const prompt of ['检查进度 🔍\r\n\t发布', '执行结果👩‍💻']) {

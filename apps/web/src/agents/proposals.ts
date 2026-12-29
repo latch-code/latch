@@ -58,6 +58,8 @@ export function placeProposals(
   for (const proposal of proposals) {
     if (proposal.source.sessionId !== sessionId) continue
     const turn = proposalTurn(proposal, messages)
+    // An old note has no decision to recover. Never attach its receipt to a different, visible turn.
+    if (proposal.automatic && (!turn || !keys.has(turn))) continue
     const key = turn !== undefined && keys.has(turn) ? turn : last
     placed.set(key, [...(placed.get(key) ?? []), proposal])
   }

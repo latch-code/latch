@@ -177,6 +177,7 @@ export interface OpeningAction {
 
 export interface OpeningInput {
   description: string | undefined
+  autoMemory?: boolean
   /** The abilities its Harness really has here (`helperCandidates`): files, commands, memory, schedule… */
   abilities: readonly HelperAbility[]
   mode: TaskMode
@@ -300,8 +301,15 @@ export function openingActions(input: OpeningInput): OpeningAction[] {
   const count = Math.max(3, actions.length)
   if (!input.schedules.length && can('schedule') && input.canAutomate)
     actions.push({ id: 'schedule-new', label: COPY.scheduleNew, text: COPY.newSchedulePrompt })
-  actions.push({ id: 'remember', label: COPY.remember, text: COPY.rememberPrompt })
-  actions.push({ id: 'steps', label: COPY.steps, text: COPY.stepsPrompt })
+  const remember = { id: 'remember', label: COPY.remember, text: COPY.rememberPrompt }
+  const steps = { id: 'steps', label: COPY.steps, text: COPY.stepsPrompt }
+  if (input.autoMemory) {
+    // Keep explicit memory within reach under More suggestions, after the examples of actual work.
+    if (actions.length < count) actions.push(steps)
+    if (actions.length < count) actions.push({ id: 'compare', label: COPY.compare, text: COPY.comparePrompt })
+    return [...actions.slice(0, count), remember]
+  }
+  actions.push(remember, steps)
   return actions.slice(0, count)
 }
 

@@ -460,22 +460,21 @@ private func deliveredCases() throws -> [Bool] {
         _ = try await workspace.submit(remove)
         detail = try await workspace.read("/link/api/custom-agents/" + agentId, body: true)
         guard detail["memories"].array.isEmpty else { throw NativeFailure.invalidRecord }
-        // 「记住：…」 in the topic becomes a pending proposal; 保存 makes it a memory with its source, and a retry is answered alike.
+        // 「记住：…」 needs no second decision. Retrying the original prompt keeps the same memory and source.
         let remember = try NativePendingWrite(method: .post, path: "/link/api/tasks/" + sessionId + "/prompt", fields: ["prompt": .string("记住：发版前先跑 pnpm check")])
         _ = try await workspace.submit(remember)
         _ = try await settle(sessionId)
         let proposals = PhoneProposals.parse(try await workspace.read("/link/api/custom-agents/" + agentId + "/proposals", body: true))
-        guard let proposal = proposals.first, proposals.count == 1, proposal.state == .pending, proposal.origin == "user", !proposal.external,
+        guard let proposal = proposals.first, proposals.count == 1, proposal.state == .saved, proposal.origin == "user", !proposal.external,
               proposal.content == "发版前先跑 pnpm check", proposal.sessionId == sessionId,
               PhoneProposals.turn(proposal, messages: try await workspace.detail(sessionId)["messages"].array) != nil else { throw NativeFailure.invalidRecord }
-        let save = try PhoneProposals.save(owner: agentId, proposalId: proposal.id)
-        guard PhonePending.kind(save) == .proposal(owner: agentId) else { throw NativeFailure.invalidRecord }
-        let saved = try await workspace.submit(save)
-        guard try await workspace.submit(save)["memoryId"] == saved["memoryId"], saved["memoryId"].string != nil else { throw NativeFailure.identityMismatch }
+        _ = try await workspace.submit(remember)
+        guard PhoneProposals.decisions(proposals, snapshot: try await workspace.snapshot()).isEmpty else { throw NativeFailure.invalidRecord }
         var decided = false
         do { _ = try await workspace.submit(PhoneProposals.dismiss(owner: agentId, proposalId: proposal.id)) } catch { decided = error is NativeFailure }
         detail = try await workspace.read("/link/api/custom-agents/" + agentId, body: true)
-        guard decided, let kept = detail["memories"].array.first(where: { $0["id"] == saved["memoryId"] }),
+        guard decided, detail["memories"].array.count == 1, let kept = detail["memories"].array.first,
+              kept["source"]["proposalId"].string == proposal.id, kept["source"]["automatic"].bool,
               PhoneMemories.source(kept)?.words == "你说的", PhoneMemories.source(kept)?.sessionId == sessionId else { throw NativeFailure.invalidRecord }
         // An edit, then 撤销 with the revision shown: the text and the source come back.
         _ = try await workspace.submit(PhoneMemoryWrite.change(owner: agentId, memory: kept, text: "发版前跑 pnpm check 与 e2e"))

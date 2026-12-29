@@ -461,6 +461,10 @@
     gap: var(--sp-4);
     padding: var(--sp-10) var(--sp-8) var(--sp-10) var(--sp-16);
   }
+  .agent-memory-row:focus {
+    background: var(--sunken);
+    outline-offset: -2px;
+  }
   .agent-memory-text {
     display: grid;
     gap: var(--sp-4);
@@ -508,6 +512,25 @@
     display: grid;
     gap: var(--sp-8);
   }
+  .agent-memory-suggestions {
+    min-width: 0;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .agent-memory-suggestions > summary {
+    padding-block: var(--sp-8);
+    cursor: pointer;
+    font-weight: 500;
+  }
+  .agent-memory-suggestions > summary:hover,
+  .agent-memory-suggestions .memory-proposal-text {
+    color: var(--ink);
+  }
+  .agent-memory-suggestions .agent-memory-proposals > p {
+    margin: 0;
+    line-height: var(--lh-ui-para);
+  }
   .agent-memory-proposals > h4 {
     margin: 0;
     color: var(--muted);
@@ -527,6 +550,11 @@
     display: grid;
     gap: var(--sp-8);
     margin: var(--sp-16) 0 var(--sp-24);
+  }
+  .memory-proposals .memory-receipt {
+    justify-self: start;
+    color: var(--muted);
+    font-size: var(--fs-caption);
   }
   .memory-proposal {
     display: grid;

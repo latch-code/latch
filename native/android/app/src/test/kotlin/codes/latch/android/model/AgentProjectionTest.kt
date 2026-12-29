@@ -57,7 +57,10 @@ class AgentProjectionTest {
 
   @Test fun isolatesHomeAndOnlyPresentsMemoryActionsForMemories() {
     val agent = roster().single { it.id == id }
-    val profile = read("""{"agent":{"id":"$id","instructions":"Review"},"memories":[{"id":"one","content":"a","source":{"external":true}}]}""")
+    val profile = read("""{"agent":{"id":"$id","instructions":"Review"},"memories":[
+      {"id":"one","content":"a","source":{"external":true}},
+      {"id":"two","content":"b","source":{"origin":"agent","automatic":true}},
+      {"id":"three","content":"c","source":{"origin":"user","automatic":true}}]}""")
     val suggestions = read("""{"proposals":[{"id":"a","state":"pending","content":"memo","external":true},
       {"id":"b","state":"saved"},{"id":"c","kind":"schedule","state":"pending"},{"id":"d","kind":"skill","state":"pending"}]}""")
     val batches = read("""{"batches":[{"id":"batch","revision":4,"sourceAgentId":"$id","sourceSessionId":"main","items":[
@@ -69,7 +72,8 @@ class AgentProjectionTest {
     assertNull(AgentProfile.read(agent.copy(id = "another"), profile, suggestions, batches, sessions, true))
     val data = requireNotNull(AgentProfile.read(agent, profile, suggestions, batches, sessions, true))
     assertEquals("Review", data.instructions)
-    assertTrue(data.memories.single().externalSource)
+    assertTrue(data.memories.first().externalSource)
+    assertEquals(listOf("two"), data.memories.filter { it.inferred }.map { it.id })
     assertTrue(data.proposals.single().external)
     assertEquals("memo", data.proposals.single().text)
     val batch = data.batches.single()

@@ -133,6 +133,7 @@ export function agentOpening(shell: Pick<ShellState, 'api' | 'snapshot' | 'catal
   const template = templateOf(agent)
   return openingActions({
     description: agent?.description,
+    autoMemory: catalog?.features?.agentAutoMemory === true,
     abilities: harness ? helperAbilities(catalog ?? undefined, harness) : [],
     mode: agent?.mode ?? 'agent',
     schedules,

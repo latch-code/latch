@@ -120,6 +120,8 @@ export interface HostFeatures {
   singleAgentChat?: true
   /** GET /custom-agents/learning-overview serves recent personal skill updates to full-data viewers. */
   agentLearningOverview?: true
+  /** Personal chat memories, with a per-Agent switch for automatic inferences. */
+  agentAutoMemory?: true
   /** Creating an Agent takes `templateId`, and the Agent keeps it. */
   agentTemplateId?: true
   /** Confirmed changes of a personal Agent's engine, with continuous read-only history. */

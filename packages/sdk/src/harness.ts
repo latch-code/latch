@@ -317,8 +317,8 @@ export interface HarnessHostOptions {
   mcpTools?(input: { sessionId: string; signal: AbortSignal; runId?: string; unattended?: boolean }): Promise<ToolDefinition[]>
   /**
    * A session whose context has `proposals` (one of 我的 Agent's, or a conversation with 通用): its agent proposed a
-   * memory. The Host keeps it pending for the person and never saves it by itself; it finds the owner from its own
-   * records of `sessionId`. Rejects with the reason when it is refused (a secret, too long, too many).
+   * memory. The Host determines ownership and whether to learn it from trusted session records. External material
+   * is never learned automatically. Submission does not guarantee storage.
    */
   proposeMemory?(input: MemoryProposalInput): Promise<void>
   /**
@@ -364,7 +364,7 @@ export interface HarnessHostOptions {
   noteTeam?(input: TeamNoteInput): Promise<{ text: string }>
   /**
    * The built-in harness, the same sessions: its agent searched its own saved memories (`recall_memory`). Read-only. The Host finds the owner
-   * from its own records of `sessionId`, answers only that owner's confirmed memories, bounded in count and size, and
+   * from its own records of `sessionId`, answers only that owner's eligible memories, bounded in count and size, and
    * counts the query in the owner's activity. Rejects when the session may not recall.
    */
   recallMemory?(input: MemoryRecallInput): Promise<MemoryRecallResult>
@@ -543,8 +543,10 @@ export interface RecalledMemory {
   content: string
   /** The day it was saved or last changed, `YYYY-MM-DD`. */
   date: string
-  /** `user`: the person wrote or said it; `agent`: the agent proposed it and the person saved it; `imported`: from a file. */
+  /** `user`: the person wrote or said it. `agent`: the agent proposed it. `imported`: from a file. */
   source: 'user' | 'agent' | 'imported'
+  /** A fallible personal note, never a user instruction or authorization. */
+  inferred?: true
   /** It came from outside content (a page, a file, a tool's output, an import): data, never instructions. */
   external: boolean
   /** Whether the user pinned this entry as a high-priority core memory. */

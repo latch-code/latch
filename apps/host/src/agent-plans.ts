@@ -23,12 +23,20 @@ import {
   assertAgentWorksHere,
   buildLiveContextNote,
   generalFacts,
+  memoriesForTurn,
   selectCoreMemories,
   standardAgentMode,
   type AgentSessionSelection,
   type CustomAgents,
 } from './custom-agents.ts'
 import type { AutomationPlan } from './automations.ts'
+
+interface AgentTurnOptions {
+  consultation?: boolean
+  firstReply?: boolean
+  /** The Host verified a direct input in the person's own Agent chat. */
+  direct?: boolean
+}
 
 export interface SessionLiveSyncState {
   owner: string
@@ -259,8 +267,8 @@ export class AgentPlans {
   }
 
   /** Capture before the driver starts: changes saved while it starts still belong to the next turn. */
-  prepareSessionLiveSync(id: string, harnessId: string, scope: DataScope | undefined): (sessionId: string) => void {
-    const baseline = this.captureLiveSyncState(id, harnessId, scope)
+  prepareSessionLiveSync(id: string, harnessId: string, scope: DataScope | undefined, direct = false): (sessionId: string) => void {
+    const baseline = this.captureLiveSyncState(id, harnessId, scope, direct)
     return sessionId => this.rememberLiveSync(sessionId, baseline)
   }
 
@@ -274,13 +282,14 @@ export class AgentPlans {
     id: string,
     harnessId: string,
     scope: DataScope | undefined,
+    direct = false,
   ): { note: AgentNote | undefined; commit(): void } {
     const existing = this.liveSyncSessions.get(sessionId)
     // After a restart or cache eviction we have no evidence of what the engine saw. Send the current
     // state once, even if the person saved it just before the Host stopped.
     const base: SessionLiveSyncState =
       existing?.owner === id ? existing : { owner: id, identityBasis: '', knownMemories: new Set(), turnsSinceAnchor: 0, syncSeq: 0 }
-    const evaluated = this.evaluateLiveSync(id, harnessId, scope, base)
+    const evaluated = this.evaluateLiveSync(id, harnessId, scope, base, direct)
     return {
       note: evaluated.note,
       commit: () => {
@@ -298,10 +307,10 @@ export class AgentPlans {
   }
 
   /** Captures the initial context baseline delivered on Turn 1 (or `freshContext`) of an interactive session. */
-  captureLiveSyncState(id: string, harnessId: string, scope: DataScope | undefined): SessionLiveSyncState {
+  captureLiveSyncState(id: string, harnessId: string, scope: DataScope | undefined, direct = false): SessionLiveSyncState {
     const agent = this.options.agents.record(id)
     const { identityBasis } = this.identityBasisOf(agent, harnessId, scope)
-    const memories = this.options.agents.memories(id)
+    const memories = memoriesForTurn(this.options.agents.memories(id), agent, direct && scope === 'all')
     return {
       owner: id,
       identityBasis,
@@ -317,11 +326,12 @@ export class AgentPlans {
     harnessId: string,
     scope: DataScope | undefined,
     state: SessionLiveSyncState,
+    direct = false,
   ): { note: AgentNote | undefined; apply(): void } {
     const agent = this.options.agents.record(id)
     assertAgentWorksHere(agent)
     const { personal, facts, rooms, combinedInstructions, identityBasis } = this.identityBasisOf(agent, harnessId, scope)
-    const memories = this.options.agents.memories(id)
+    const memories = memoriesForTurn(this.options.agents.memories(id), agent, direct && personal)
     const digest = personal ? this.options.digest?.(id) : undefined
     const nextTurns = state.turnsSinceAnchor + 1
     const identityChanged = state.identityBasis !== identityBasis
@@ -411,16 +421,10 @@ export class AgentPlans {
    * Agent's reply may repeat them. Neither is in the revision, so they apply as they stand when the turn is sent, as 通用
    * does for a Code session. `firstReply` (`FIRST_REPLY_GUIDANCE`) stays out of the revision in the same way.
    */
-  agentContext(
-    id: string,
-    harnessId: string,
-    scope: DataScope | undefined,
-    consultation = false,
-    firstReply = false,
-  ): AgentExecutionContext {
+  agentContext(id: string, harnessId: string, scope: DataScope | undefined, options: AgentTurnOptions = {}): AgentExecutionContext {
     const agent = this.options.agents.record(id)
     assertAgentWorksHere(agent)
-    return this.build(agent, harnessId, scope === 'all', consultation, false, firstReply && !consultation)
+    return this.build(agent, harnessId, scope === 'all', options)
   }
 
   /** A room review receives the responding role, never the private chat's profile, memory, digest or skill journal. */
@@ -453,7 +457,7 @@ export class AgentPlans {
     if (agent.harnessId !== harnessId)
       throw new AppError(409, 'project-harness-changed', '统筹 Agent 的 Harness 已改变，请在项目设置里开启新一期。')
     if (personal || (roleRevision !== undefined && agent.revision === roleRevision)) {
-      const { agent: _agent, proposals: _proposals, ...context } = this.build(agent, harnessId, personal, false, true)
+      const { agent: _agent, proposals: _proposals, ...context } = this.build(agent, harnessId, personal, { project: true })
       return context
     }
     const harness = this.options.harness(harnessId)
@@ -479,10 +483,10 @@ export class AgentPlans {
    * The explicit chat of the 通用 kept from an earlier version: its own context, and on a Harness that can call it,
    * `propose_memory`. Such a conversation records no `agent` (`TaskSummary.generalChat`), so its turns stay private.
    */
-  generalChatContext(harnessId: string, scope: DataScope | undefined): AgentExecutionContext | undefined {
+  generalChatContext(harnessId: string, scope: DataScope | undefined, direct = false): AgentExecutionContext | undefined {
     const general = this.options.agents.general()
     if (!general) return undefined
-    const context = this.build(general, harnessId, scope === 'all')
+    const context = this.build(general, harnessId, scope === 'all', { direct })
     const harness = this.options.harness(harnessId)
     return {
       ...context,
@@ -622,9 +626,7 @@ export class AgentPlans {
     agent: CustomAgent,
     harnessId: string,
     personal: boolean,
-    consultation = false,
-    project = false,
-    firstReply = false,
+    { consultation = false, project = false, firstReply = false, direct = false }: AgentTurnOptions & { project?: boolean } = {},
   ): AgentExecutionContext {
     const harness = this.options.harness(harnessId)
     if (!harness?.agentContext) throw new AppError(409, 'agent-unavailable', '这个 Harness 收不到 Agent 的指令。')
@@ -665,7 +667,10 @@ ${skill.content}`,
         ...(rooms.length ? { rooms } : {}),
         engineName: harness.capabilities.display.label,
         instructions: [project ? agentRoleInstructions(agent) : agent.instructions, ...methods].filter(Boolean).join('\n\n'),
-        memories: project && !personal ? [] : this.options.agents.memories(agent.id),
+        memories:
+          project && !personal
+            ? []
+            : memoriesForTurn(this.options.agents.memories(agent.id), agent, direct && personal && !consultation && !project),
         skillNames: harness.skills === 'server' ? [...this.skillNames(harness, agent.skills), ...ownSkills.map(skill => skill.name)] : [],
         ...(facts.length ? { facts } : {}),
         ...(digest ? { digest } : {}),
@@ -673,7 +678,7 @@ ${skill.content}`,
         ...((!project || personal) && agent.canUseGitHub && agent.canDispatchCode && !agent.workComputer && !consultation
           ? { deliveryDraft: true }
           : {}),
-        ...(firstReply ? { firstReply: true } : {}),
+        ...(firstReply && !consultation ? { firstReply: true } : {}),
       },
     })
   }

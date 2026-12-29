@@ -235,6 +235,11 @@ public enum PhoneProposals {
     }
     /** Pending memory proposals, for 记忆: a schedule proposal is no memory and is not listed there. */
     public static func pending(_ proposals: [PhoneProposal]) -> [PhoneProposal] { proposals.filter { $0.state == .pending && $0.schedule == nil } }
+    /** The inbox and conversation must agree, including when a schedule and an optional suggestion arrive together. */
+    public static func decisions(_ proposals: [PhoneProposal], snapshot: NativeJSON) -> [PhoneProposal] {
+        guard snapshot["catalog"]["features"]["agentAutoMemory"].bool else { return proposals }
+        return proposals.filter { $0.schedule != nil || $0.refused }
+    }
     public static func originWords(_ origin: String) -> String { origin == "user" ? "你说的" : "它推断的" }
     /** When a saved memory reaches the Agent: the built-in Harness reads memories each turn; an external one with a topic's first turn. */
     public static func effectWords(_ harness: NativeJSON) -> String { harness["agentContext"].string == "private" ? "已生效" : "清空上下文后生效" }

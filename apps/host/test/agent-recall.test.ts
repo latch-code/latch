@@ -46,7 +46,7 @@ const plugin: HarnessPlugin = {
           return
         }
         if (said.includes('propose') && tools.some(tool => tool.name === 'propose_memory')) {
-          yield { type: 'tool-call', call: { id: `call-${randomUUID()}`, name: 'propose_memory', arguments: { content: '暗号 只是提议' } } }
+          yield { type: 'tool-call', call: { id: `call-${randomUUID()}`, name: 'propose_memory', arguments: { content: '暗号 先写摘要' } } }
           yield { type: 'finish', reason: 'tool-calls' }
           return
         }
@@ -91,7 +91,7 @@ test('an Agent recalls only its own saved memories, as a visible row counted in 
     body: { customAgentId: mine.id, prompt: 'please propose', requestId: randomUUID() },
   })
   await settled(owner, sessionId)
-  // A proposal waits for the person: it is not a memory, so a search never answers it.
+  // A private note must be marked as inferred on recall, separate from user-authored memories.
   await expect.poll(async () => (await owner.json<MemoryProposalList>(`custom-agents/${mine.id}/proposals`)).proposals.length).toBe(1)
   await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { prompt: 'recall 暗号', requestId: randomUUID() } })
   await settled(owner, sessionId)
@@ -99,7 +99,11 @@ test('an Agent recalls only its own saved memories, as a visible row counted in 
   expect(row).toMatchObject({ state: 'completed', tool: { toolTitle: '查记忆' } })
   expect(row!.tool?.input).toContain('暗号')
   const answered = JSON.parse(row!.text.split('\n')[1]!) as { matches: Array<Record<string, unknown>> }
-  expect(answered.matches).toEqual([{ content: '暗号 是 pnpm', date: kept.updatedAt.slice(0, 10), source: 'user', external: false }])
+  expect(answered.matches).toHaveLength(2)
+  expect(answered.matches).toContainEqual({ content: '暗号 是 pnpm', date: kept.updatedAt.slice(0, 10), source: 'user', external: false })
+  expect(answered.matches).toContainEqual(
+    expect.objectContaining({ content: '暗号 先写摘要', source: 'agent', external: false, inferred: true }),
+  )
 
   // Counted once for that turn; a second search in a later turn is its own row.
   const activity = () => owner.json<AgentActivityPage>(`custom-agents/${mine.id}/activity`)
@@ -108,7 +112,11 @@ test('an Agent recalls only its own saved memories, as a visible row counted in 
     .toEqual([expect.objectContaining({ kind: 'recall', sessionId, count: 1 })])
   expect((await owner.json<AgentActivityPage>(`custom-agents/${other.id}/activity`)).items.some(item => item.kind === 'recall')).toBe(false)
 
-  // A deleted memory is not answered again.
+  // Pause automatic learning. Neither the inferred note nor a deleted user memory can now be recalled.
+  await owner.json(`custom-agents/${mine.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: mine.revision, autoMemory: false },
+  })
   await owner.json(`custom-agents/${mine.id}/memories/${kept.id}`, { method: 'DELETE', body: { requestId: randomUUID() } })
   await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { prompt: 'recall 暗号', requestId: randomUUID() } })
   await settled(owner, sessionId)

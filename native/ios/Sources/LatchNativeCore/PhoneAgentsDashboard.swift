@@ -123,8 +123,10 @@ public enum PhoneAgentOpening {
                 text: "每个工作日早上 9 点，为我整理一份晨报。我希望关注："
             ))
         }
-        actions.append(PhoneOpeningStarter(id: "remember", label: "记住一件事", text: "记住："))
+        let autoMemory = catalog["features"]["agentAutoMemory"].bool
+        if !autoMemory { actions.append(PhoneOpeningStarter(id: "remember", label: "记住一件事", text: "记住：")) }
         actions.append(PhoneOpeningStarter(id: "steps", label: "拆解下一步", text: "帮我把这件事拆成三个可以开始的步骤："))
+        if autoMemory { actions.append(PhoneOpeningStarter(id: "compare", label: "对比几份材料", text: "请对比我贴出的材料，列出一致和冲突的结论，分别标明出处。材料如下：")) }
         return Array(actions.prefix(3))
     }
 

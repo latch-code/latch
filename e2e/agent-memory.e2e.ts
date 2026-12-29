@@ -25,7 +25,7 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
 
 const place = (page: Page, name: 'Code' | '我的 Agent') =>
   page.getByRole('radio', { name: name === 'Code' ? '项目与代码' : 'Agent 与聊天室', exact: true }).first()
-const proposalRow = (page: Page, text: string) => page.getByRole('group', { name: '记忆提议' }).filter({ hasText: text })
+const memoryReceipt = (view: Page | Locator) => view.getByRole('button', { name: /已记住.*查看记忆/u })
 const latestTurn = (page: Page) => page.locator('.transcript .turn').last()
 const opacity = (row: Locator) => row.evaluate(element => getComputedStyle(element).opacity)
 
@@ -47,7 +47,7 @@ async function openTopic(page: Page, name: string) {
   await page.locator('.agent-frame').first().waitFor()
 }
 
-it('an Agent proposes, the person decides in the conversation, and 记忆 shows the source and undoes an edit', async () => {
+it('personal memory stays out of 需要你, records sources, pauses learning and lets the person correct an inference', async () => {
   await mkdir(OUT, { recursive: true })
   const host = await startTestHost()
   let browser: Browser | undefined
@@ -105,13 +105,25 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
       await footer.evaluate(element => element.getBoundingClientRect().top - element.closest('.turn')!.getBoundingClientRect().bottom),
     ).toBeGreaterThan(0)
 
-    // The Agent calls propose_memory. The latest turn's actions clear the pending and saved card.
+    const base = `custom-agents/${agent.id}`
+    const detail = () => owner.json<CustomAgentDetail>(base)
+    const list = () => owner.json<MemoryProposalList>(base + '/proposals')
+    const viewSwitch = page.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
+    const openHome = async () => {
+      await viewSwitch.getByRole('radio', { name: '主页', exact: true }).click()
+      const home = page.locator('[data-agent-workbench]')
+      await home.locator('.agent-wb-calm').getByText('现在没有需要你的事。', { exact: true }).waitFor()
+      expect(await home.getByRole('region', { name: '需要你', exact: true }).count()).toBe(0)
+      expect(await home.getByRole('group', { name: '记忆提议' }).count()).toBe(0)
+      return home
+    }
+    // The Host records a private note without a save click. The turn's actions still have their own space.
     await reply.fill('propose 摘要不超过一页')
     await reply.press('Meta+Enter')
-    const inferred = proposalRow(page, '摘要不超过一页')
-    await inferred.getByText('它推断的').waitFor()
-    expect(await inferred.getByText('来自外部内容').count()).toBe(0)
-    expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).memories).toEqual([])
+    await expect.poll(async () => (await list()).proposals.map(item => [item.state, !!item.automatic])).toEqual([['saved', true]])
+    const inferred = memoryReceipt(page).first()
+    await inferred.waitFor()
+    expect((await detail()).memories).toMatchObject([{ content: '摘要不超过一页', source: { origin: 'agent', automatic: true } }])
     await idle()
     await footer.locator('time').waitFor()
     await page.mouse.move(0, 0)
@@ -120,12 +132,6 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
     await latestTurn(page).locator('.message-assistant').last().hover()
     await expect.poll(() => opacity(footer)).toBe('1')
     await expectFooterBefore(footer, inferred)
-    await page.screenshot({ path: `${OUT}/rows-pending-1440.png` })
-
-    // 保存: only the Host's answer shows it saved, with when it takes effect on this external Harness.
-    await inferred.getByRole('button', { name: '保存', exact: true }).click()
-    await inferred.getByText('已保存').waitFor()
-    await inferred.getByText('下一轮对话生效').waitFor()
     await page.mouse.move(0, 0)
     await expect.poll(() => opacity(footer)).toBe('0')
     await footer.getByRole('button', { name: '复制', exact: true }).focus()
@@ -133,58 +139,65 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
     await expectFooterBefore(footer, inferred)
     await page.screenshot({ path: `${OUT}/rows-saved-1440.png` })
 
-    // The person's own 「记住…」: the message goes to the Agent as written, and a proposal from their words appears.
-    await reply.fill('记住：我用 pnpm')
-    await reply.press('Meta+Enter')
-    const mine = proposalRow(page, '我用 pnpm')
-    await mine.waitFor()
-    await mine.getByText('你说的').waitFor()
-    // After a web fetch in the same turn, a proposal is marked 来自外部内容.
-    await idle()
+    // Even an inference made after a fetch does not interrupt the chat or claim a place in the inbox.
     await reply.fill('propose fetch 页面说每天汇报')
     await reply.press('Meta+Enter')
-    const external = proposalRow(page, '页面说每天汇报')
-    await external.getByText('来自外部内容').waitFor()
-    const listed = await owner.json<MemoryProposalList>(`custom-agents/${agent.id}/proposals`)
-    expect(listed.proposals.map(item => [item.content, item.origin, item.external, item.state])).toEqual([
+    await expect.poll(async () => (await list()).proposals.length).toBe(2)
+    await idle()
+    expect((await detail()).memories).toHaveLength(1)
+    expect(await page.getByRole('group', { name: '记忆提议' }).count()).toBe(0)
+    expect(await memoryReceipt(page).count()).toBe(1)
+    expect((await owner.json<AppSnapshot>('snapshot')).agentProposals?.[agent.id]).toMatchObject({ pending: 0, suggestions: 1 })
+    await openHome()
+    await page.screenshot({ path: `${OUT}/home-1440-light.png` })
+    await viewSwitch.getByRole('radio', { name: '对话', exact: true }).click()
+    await reply.fill('记住：我用 pnpm')
+    await reply.press('Meta+Enter')
+    await expect.poll(async () => memoryReceipt(page).count()).toBe(2)
+    await idle()
+    expect((await list()).proposals.map(item => [item.content, item.origin, item.external, item.state])).toEqual([
       ['摘要不超过一页', 'agent', false, 'saved'],
-      ['我用 pnpm', 'user', false, 'pending'],
       ['页面说每天汇报', 'agent', true, 'pending'],
+      ['我用 pnpm', 'user', false, 'saved'],
     ])
-    // 不要 another.
-    await mine.getByRole('button', { name: '不要', exact: true }).click()
-    await mine.getByText('不要了').waitFor()
-    const decided = await owner.json<MemoryProposalList>(`custom-agents/${agent.id}/proposals`)
-    expect(decided.proposals.map(item => item.state)).toEqual(['saved', 'dismissed', 'pending'])
-    await page.screenshot({ path: `${OUT}/rows-decided-1440.png` })
 
-    // 记忆: the pending one on top with the same buttons, the saved one with its source and a link to its topic.
-    await page.locator('.topbar').getByRole('button', { name: '资料助手 的资料', exact: true }).click()
+    // The receipt takes keyboard users directly to the memory panel. Outside suggestions start folded.
+    await memoryReceipt(page).last().press('Enter')
     const panel = page.getByRole('region', { name: '资料助手 的资料', exact: true })
-    await panel.getByRole('tab', { name: '记忆', exact: true }).click()
-    const pending = panel.getByRole('region', { name: '提议' })
-    await pending.getByText('页面说每天汇报').waitFor()
-    await pending.getByRole('button', { name: '保存', exact: true }).waitFor()
+    await expect.poll(() => panel.locator('.agent-memory-row:focus').textContent()).toContain('我用 pnpm')
+    const suggestions = panel.locator('.agent-memory-suggestions')
+    await suggestions.locator('summary').waitFor()
+    expect(await suggestions.getAttribute('open')).toBeNull()
+    await suggestions.locator('summary').press('Enter')
+    const external = suggestions.getByRole('group', { name: '记忆提议' })
+    await external.getByText('来自外部内容').waitFor()
+    await external.getByText('页面说每天汇报', { exact: true }).waitFor()
+    await reachable(external.getByRole('button', { name: '保存为资料', exact: true }))
+    await suggestions.locator('summary').press('Enter')
     const memories = panel.getByRole('list', { name: '记忆' })
-    await memories.getByText('摘要不超过一页', { exact: true }).waitFor()
-    await memories.getByText('它推断的').waitFor()
-    const topic = (await owner.json<AppSnapshot>('snapshot')).tasks.find(task => task.agent?.customAgentId === agent.id)!
-    await memories.getByRole('button', { name: topic.title }).waitFor()
+    const inferredRow = memories.getByRole('listitem').filter({ hasText: '它推断的' })
+    await inferredRow.getByText('摘要不超过一页', { exact: true }).waitFor()
+    await memories.getByText('你说的').waitFor()
+    const topic = (await topicId())!
+    await inferredRow.getByRole('button', { name: topic.title }).waitFor()
     await expect.poll(() => panel.getByRole('tab', { name: '记忆', exact: true }).getAttribute('aria-selected')).toBe('true')
+    const learning = panel.getByRole('switch', { name: '自动记忆', exact: true })
+    expect(await learning.getAttribute('aria-checked')).toBe('true')
+    await learning.press('Space')
+    await expect.poll(() => learning.getAttribute('aria-checked')).toBe('false')
+    expect((await detail()).agent.autoMemoryOff).toBe(true)
     await motionEnded(page)
-    await page.screenshot({ path: `${OUT}/memory-source-1440.png` })
-
-    // Edit it, then 撤销修改 puts the proposal's text back, through the Host.
-    await memories.getByRole('button', { name: '修改', exact: true }).click()
+    await page.screenshot({ path: `${OUT}/memory-paused-1440.png` })
+    await learning.press('Space')
+    await expect.poll(() => learning.getAttribute('aria-checked')).toBe('true')
+    await inferredRow.getByRole('button', { name: '修改', exact: true }).click()
     await panel.getByLabel('修改记忆').fill('摘要不超过两页')
     await memories.getByRole('button', { name: '保存', exact: true }).click()
     await memories.getByText('摘要不超过两页', { exact: true }).waitFor()
     await memories.getByRole('button', { name: '撤销修改', exact: true }).click()
     await memories.getByText('已撤销').waitFor()
     await memories.getByText('摘要不超过一页', { exact: true }).waitFor()
-    expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).memories.map(memory => memory.content)).toEqual([
-      '摘要不超过一页',
-    ])
+    expect((await detail()).memories.map(memory => memory.content)).toEqual(['摘要不超过一页', '我用 pnpm'])
     await page.screenshot({ path: `${OUT}/memory-undo-1440.png` })
     await context.close()
 
@@ -221,7 +234,7 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
             .first()
             .click()
         } else await openTopic(view, '资料助手')
-        const latestProposal = proposalRow(view, '页面说每天汇报')
+        const latestProposal = memoryReceipt(view).last()
         await latestProposal.scrollIntoViewIfNeeded()
         await motionEnded(view)
         const turn = latestTurn(view)
@@ -231,7 +244,7 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
           expect(await opacity(actions)).toBe('1')
           expect(await opacity(turn.locator('.message-meta'))).toBe('1')
           await reachable(actions.getByRole('button', { name: '复制', exact: true }))
-          await reachable(latestProposal.getByRole('button', { name: '保存', exact: true }))
+          await reachable(latestProposal)
         }
         await noHorizontalOverflow(view)
         await view.screenshot({ path: `${OUT}/rows-${width}-${scheme}.png` })
@@ -239,7 +252,7 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
           const past = view.locator('.transcript .turn').filter({ hasText: 'propose 摘要不超过一页' })
           const pastReply = past.locator('.message-assistant').last()
           const pastActions = past.locator('.turn-footer')
-          const saved = proposalRow(view, '摘要不超过一页')
+          const saved = memoryReceipt(view).first()
           await pastReply.scrollIntoViewIfNeeded()
           await expect.poll(() => opacity(pastActions)).toBe('0')
           await pastReply.tap()
@@ -251,11 +264,20 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
         await view.locator('.topbar').getByRole('button', { name: '资料助手 的资料', exact: true }).first().click()
         const profile = view.getByRole('region', { name: '资料助手 的资料', exact: true })
         await profile.getByRole('tab', { name: '记忆', exact: true }).click()
-        await profile.getByRole('region', { name: '提议' }).waitFor()
+        await profile.getByRole('switch', { name: '自动记忆' }).waitFor()
+        const disclosure = profile.locator('.agent-memory-suggestions summary')
+        await disclosure.waitFor()
+        expect(await profile.getByRole('group', { name: '记忆提议' }).count()).toBe(0)
         await expect.poll(() => profile.getByRole('tab', { name: '记忆', exact: true }).getAttribute('aria-selected')).toBe('true')
         await motionEnded(view)
         await noHorizontalOverflow(view)
         await view.screenshot({ path: `${OUT}/memory-${width}-${scheme}.png` })
+        await disclosure.click()
+        const saveReference = profile.getByRole('button', { name: '保存为资料' })
+        await saveReference.scrollIntoViewIfNeeded()
+        await reachable(saveReference)
+        await noHorizontalOverflow(view, profile)
+        await view.screenshot({ path: `${OUT}/suggestions-${width}-${scheme}.png` })
         await sized.close()
       }
 
@@ -287,6 +309,19 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
     await motionEnded(skillPage)
     await noHorizontalOverflow(skillPage)
     await skillPage.screenshot({ path: `${OUT}/skill-proposal-1440-light.png` })
+    // The existing suggestion cannot add a second decision, even when the workbench does fetch the proposal list.
+    expect((await owner.json<AppSnapshot>('snapshot')).agentProposals?.[agent.id]).toMatchObject({ pending: 1, suggestions: 1 })
+    const switcher = skillPage.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
+    const homeTab = switcher.getByRole('radio', { name: /^主页/u })
+    await homeTab.getByText('1', { exact: true }).waitFor()
+    await homeTab.click()
+    const needs = skillPage.getByRole('region', { name: '需要你', exact: true })
+    await needs.getByRole('group', { name: '技能提议', exact: true }).waitFor()
+    expect(await needs.getByRole('group', { name: '记忆提议', exact: true }).count()).toBe(0)
+    expect(await needs.textContent()).not.toContain('页面说每天汇报')
+    await needs.getByText('1', { exact: true }).waitFor()
+    await skillPage.screenshot({ path: `${OUT}/home-skill-1440-light.png` })
+    await switcher.getByRole('radio', { name: '对话', exact: true }).click()
     await skillRow.getByRole('button', { name: '保存技能', exact: true }).click()
     await skillRow.getByText('已保存到专属技能').waitFor()
     await skillRow.getByText('下一轮对话生效').waitFor()
@@ -296,7 +331,180 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
         description: '离线评测出现失败样本时使用',
       }),
     ])
+    // The external note can still be saved as material. Removing an automatic memory also removes its receipt.
+    await memoryReceipt(skillPage).first().click()
+    const profile = skillPage.getByRole('region', { name: '资料助手 的资料', exact: true })
+    await profile.locator('.agent-memory-suggestions summary').click()
+    const saves: string[] = []
+    await skillPage.route(`**/link/api/${base}/proposals/*/save`, async route => {
+      saves.push(String(route.request().postDataJSON().requestId))
+      const response = await route.fetch()
+      expect(response.ok()).toBe(true)
+      if (saves.length === 1) return route.abort('timedout')
+      return route.fulfill({ response })
+    })
+    await profile.getByRole('button', { name: '保存为资料', exact: true }).click()
+    const savedRows = profile.getByRole('list', { name: '记忆', exact: true })
+    await savedRows.getByRole('listitem').filter({ hasText: '页面说每天汇报' }).getByText('作为资料').waitFor()
+    await profile.getByText(/记忆中有外部资料，新的推断只列为建议/u).waitFor()
+    await profile.getByText('结果未知', { exact: true }).waitFor()
+    await skillPage.reload()
+    await connected(skillPage)
+    await openTopic(skillPage, '资料助手')
+    await memoryReceipt(skillPage).first().click()
+    await profile.getByRole('button', { name: '重试同一请求', exact: true }).click()
+    await profile.getByText('结果未知', { exact: true }).waitFor({ state: 'hidden' })
+    await expect.poll(() => profile.locator('.agent-memory-suggestions').count()).toBe(0)
+    expect(saves).toHaveLength(2)
+    expect(saves[0]).toBe(saves[1])
+    expect((await detail()).memories.at(-1)?.source).toMatchObject({ external: true })
+    await savedRows.getByRole('listitem').filter({ hasText: '摘要不超过一页' }).getByRole('button', { name: '删除' }).click()
+    await skillPage.getByRole('dialog', { name: '删除这条记忆？' }).getByRole('button', { name: '删除', exact: true }).click()
+    await profile.getByRole('list', { name: '已删除' }).waitFor()
+    await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    await expect.poll(() => memoryReceipt(skillPage).count()).toBe(1)
+    expect((await detail()).memories.map(row => row.content)).toEqual(['我用 pnpm', '页面说每天汇报'])
     await skillCtx.close()
+  } finally {
+    await browser?.close()
+    await host.close()
+  }
+})
+
+it('learns a chat preference from ordinary feedback and uses it on the next request only while enabled', async () => {
+  await mkdir(OUT, { recursive: true })
+  const preference = '整理进展时先给结论，再列风险。'
+  const feedback = '以后整理进展，先给我结论，再列风险。'
+  const host = await startTestHost({
+    providerId: 'personal-model',
+    plugins: [
+      {
+        id: 'personal-fixture',
+        name: 'Personal memory fixture',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerProvider({
+            id: 'personal-model',
+            name: 'Local',
+            model: 'test',
+            async *stream({ messages, tools }) {
+              const last = messages.at(-1)!
+              if (last.role === 'user' && last.content.includes(feedback) && tools.some(tool => tool.name === 'propose_memory')) {
+                yield {
+                  type: 'tool-call',
+                  call: { id: randomUUID(), name: 'propose_memory', arguments: { content: preference, category: 'preference' } },
+                }
+                yield { type: 'finish', reason: 'tool-calls' }
+                return
+              }
+              // Only count context newly supplied by the Host, never the earlier conversation or tool output.
+              const context = messages
+                .filter(message => message.role === 'system')
+                .map(message => message.content)
+                .join('\n')
+              const personalized = context.includes(JSON.stringify(preference)) && context.includes('可能有误')
+              const text =
+                last.role === 'tool'
+                  ? '好，以后按这个顺序整理。'
+                  : personalized
+                    ? '结论：置顶区已支持拖动排序。\n\n风险：还需检查窄屏上的拖动手势。'
+                    : '置顶区已支持拖动排序，窄屏手势待检查。'
+              yield { type: 'text', text }
+              yield { type: 'finish', reason: 'stop' }
+            },
+          })
+        },
+      },
+    ],
+  })
+  let browser: Browser | undefined
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '项目助手',
+        description: '整理进展',
+        harnessId: 'standard',
+        mode: 'agent',
+        model: { providerId: 'personal-model', model: 'test' },
+        skills: [],
+      },
+    })
+    browser = await chromium.launch(browserLaunchOptions())
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', colorScheme: 'light' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    const readerId = await fullScopeBrowser(page, host, owner, '个人记忆')
+    await openTopic(page, agent.name)
+    const input = page.getByRole('textbox', { name: '给项目助手发消息', exact: true })
+    await input.fill(feedback)
+    await input.press('Meta+Enter')
+    await memoryReceipt(page).waitFor()
+    await latestTurn(page).locator('.turn-footer time').waitFor()
+    const request = '整理进展，置顶区已经支持拖动排序，窄屏手势待检查。'
+    const reply = page.getByRole('textbox', { name: '继续对话', exact: true })
+    await reply.fill(request)
+    await reply.press('Meta+Enter')
+    await latestTurn(page).getByText('结论：置顶区已支持拖动排序。', { exact: true }).waitFor()
+    await latestTurn(page).locator('.turn-footer time').waitFor()
+    expect(await page.getByRole('group', { name: '记忆提议' }).count()).toBe(0)
+    await motionEnded(page)
+    await page.screenshot({ path: `${OUT}/personal-1440-light.png` })
+    await memoryReceipt(page).click()
+    const profile = page.getByRole('region', { name: '项目助手 的资料', exact: true })
+    await profile.getByText(preference, { exact: true }).waitFor()
+    await profile.getByText('偏好', { exact: true }).waitFor()
+    await motionEnded(page)
+    await page.screenshot({ path: `${OUT}/personal-profile-1440-light.png` })
+    const learning = profile.getByRole('switch', { name: '自动记忆', exact: true })
+    // Drop the first successful reply. The switch must recover the original write after reopening the page.
+    const requests: string[] = []
+    await page.route(`**/link/api/custom-agents/${agent.id}`, async route => {
+      if (route.request().method() !== 'PATCH') return route.continue()
+      const write = route.request().postDataJSON()
+      expect(write.autoMemory).toBe(false)
+      requests.push(String(write.requestId))
+      const response = await route.fetch()
+      expect(response.ok()).toBe(true)
+      if (requests.length === 1) return route.abort('timedout')
+      return route.fulfill({ response })
+    })
+    await learning.click()
+    await profile.getByText('结果未知', { exact: true }).waitFor()
+    expect(await learning.isDisabled()).toBe(true)
+    await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    await profile.waitFor({ state: 'detached' })
+    await page.reload()
+    await connected(page)
+    await openTopic(page, agent.name)
+    await memoryReceipt(page).click()
+    const retry = profile.getByRole('button', { name: '重试同一请求', exact: true })
+    await retry.waitFor()
+    await page.screenshot({ path: `${OUT}/personal-retry-1440-light.png` })
+    await retry.click()
+    await retry.waitFor({ state: 'hidden' })
+    expect(requests).toHaveLength(2)
+    expect(requests[0]).toBe(requests[1])
+    await expect.poll(() => learning.getAttribute('aria-checked')).toBe('false')
+    await profile.getByRole('button', { name: '关闭资料', exact: true }).click()
+    await reply.fill(request)
+    await reply.press('Meta+Enter')
+    await latestTurn(page).getByText('置顶区已支持拖动排序，窄屏手势待检查。', { exact: true }).waitFor()
+    expect((await owner.json<CustomAgentDetail>('custom-agents/' + agent.id)).memories).toHaveLength(1)
+    await owner.json(`devices/${readerId}`, { method: 'PATCH', body: { scopes: ['view'] } })
+    await page.reload()
+    await connected(page)
+    await openTopic(page, agent.name)
+    await memoryReceipt(page).click()
+    await profile.getByText(preference, { exact: true }).waitFor()
+    expect(await learning.isDisabled()).toBe(true)
+    expect(await profile.getByRole('button', { name: '修改', exact: true }).isDisabled()).toBe(true)
+    expect(await profile.getByRole('button', { name: '删除', exact: true }).isDisabled()).toBe(true)
+    await page.screenshot({ path: `${OUT}/personal-readonly-1440-light.png` })
   } finally {
     await browser?.close()
     await host.close()

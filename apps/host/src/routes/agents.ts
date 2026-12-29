@@ -263,6 +263,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
       ({
         customAgents: true,
         agentLearningOverview: true,
+        agentAutoMemory: true,
         agentTemplateId: true,
         agentHarnessSwitch: true,
         agentWorkComputer: true,

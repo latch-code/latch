@@ -184,7 +184,9 @@ export function activityPage(input: {
       change: change.operation === 'update' ? 'updated' : 'deleted',
       memoryId: change.memoryId,
     })
-  for (const proposal of input.proposals)
+  for (const proposal of input.proposals) {
+    // Saved memories already have their own activity row. Optional suggestions stay in the memory panel.
+    if (!proposal.kind && (proposal.state === 'pending' || proposal.state === 'saved')) continue
     items.push({
       kind: 'proposal',
       id: `proposal:${proposal.id}`,
@@ -194,6 +196,7 @@ export function activityPage(input: {
       state: proposal.state,
       sessionId: proposal.source.sessionId,
     })
+  }
   for (const recall of input.recalls ?? [])
     items.push({
       kind: 'recall',

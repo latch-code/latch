@@ -138,10 +138,10 @@ struct AgentWorkbenchView: View {
     private var slice: PhoneAgentWorkbenchSlice? { dashboard.workbenches[owner] }
     private var agentRecord: NativeJSON { PhoneAgents.record(model.snapshot, id: owner) }
     private var pendingProposals: [PhoneProposal] {
-        (model.proposals[owner] ?? []).filter { $0.state == .pending && !$0.refused }
+        PhoneProposals.decisions(model.proposals[owner] ?? [], snapshot: model.snapshot).filter { $0.state == .pending && !$0.refused }
     }
     private var memoryProposals: [PhoneProposal] {
-        pendingProposals.filter { $0.schedule == nil }
+        pendingProposals.filter { $0.schedule == nil && !$0.external }
     }
     var body: some View {
         let incomingLark = larkInbox.filter { $0.latest.owner == owner }

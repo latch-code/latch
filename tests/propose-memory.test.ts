@@ -93,7 +93,7 @@ it('offers propose_memory only to a run whose context allows it, without asking,
       key: expect.stringMatching(/^call:[0-9a-f-]{36}:call-0$/u),
     },
   ])
-  expect(detail.messages.find(message => message.role === 'tool')?.tool?.output).toContain('还没有保存')
+  expect(detail.messages.find(message => message.role === 'tool')?.tool?.output).toContain('无需询问用户')
 
   offered.length = 0
   const plain = await bridge.createTask({ prompt: 'hi', requestId: 'without', agentContext: context })

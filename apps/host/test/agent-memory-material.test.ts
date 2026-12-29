@@ -366,7 +366,7 @@ test('external Harness: the first-turn block carries an imported memory as mater
       .toBe(true)
     return (await proposals(owner, agent.id)).proposals.find(item => item.content === words)!
   }
-  expect(await topic('第一条')).toMatchObject({ origin: 'agent', external: true })
+  expect(await topic('第一条')).toMatchObject({ origin: 'agent', external: true, state: 'pending' })
   const first = await sent()
   expect(first).toContain(MATERIAL_MEMORIES)
   expect(first.indexOf(MATERIAL_MEMORIES)).toBeLessThan(first.indexOf(HOSTILE))
@@ -374,13 +374,19 @@ test('external Harness: the first-turn block carries an imported memory as mater
 
   const [memory] = (await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).memories as [AgentMemory]
   expect((await own(owner, agent.id, memory)).status).toBe(200)
-  // A fresh context in the one chat: its first-turn block has the memory under the person's heading, and its proposal is
-  // the person's.
-  expect(await topic('第二条')).toMatchObject({ origin: 'agent', external: false })
+  // Only the confirmed import is the person's. The new note is private to this chat and explicitly marked inferred.
+  expect(await topic('第二条')).toMatchObject({ origin: 'agent', external: false, state: 'saved', automatic: true })
   const second = (await sent()).slice(first.length)
   expect(second).toContain(OWN)
   expect(second).toContain(HOSTILE)
   expect(second).not.toContain(MATERIAL_MEMORIES)
+  const id = await startOrClear(owner, agent.id, 'echo hi')
+  await settled(owner, id)
+  const last = (await owner.json<TaskDetail>(`tasks/${id}`)).messages.findLast(message => message.role === 'user')
+  expect(last?.agentBrief?.segments.filter(segment => segment.source === 'inferred')).toEqual([
+    { source: 'inferred', text: JSON.stringify('第二条') },
+  ])
+  expect(last?.agentBrief?.segments.some(segment => segment.source === 'user' && segment.text.includes('第二条'))).toBe(false)
 }, 180_000)
 
 test('an ACP fixed chat keeps the first Code quote marked across the next turn', async () => {

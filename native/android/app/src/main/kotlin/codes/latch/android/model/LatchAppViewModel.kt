@@ -342,6 +342,7 @@ data class AgentMemoryItem(
   val text: String,
   val externalSource: Boolean = false,
   val updatedAt: String = "",
+  val inferred: Boolean = false,
 )
 
 @Immutable

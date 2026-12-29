@@ -7,6 +7,7 @@ import { ProfileSlot } from './ProfileSlot.tsx'
 import {
   GENERAL_AGENT_ID,
   LADDER_MODE,
+  canPropose,
   ownChoice,
   type AgentComputer,
   type AutomationSummary,
@@ -285,7 +286,10 @@ export function AgentProfile({
       : undefined
   const [view, setView] = useState<View>(() => viewOf(section))
   const highlight = typeof section === 'object' ? section.skillUse : undefined
-  const [tab, setTab] = useState<ProfileTab>(typeof section === 'object' ? 'learning' : section === 'library' ? 'library' : 'memory')
+  const memoryLink = typeof section === 'object' && section.memoryId ? section : undefined
+  const [tab, setTab] = useState<ProfileTab>(
+    typeof section === 'object' && !memoryLink ? 'learning' : section === 'library' ? 'library' : 'memory',
+  )
   const [logOpen, setLogOpen] = useState(false)
   const [identityOpen, setIdentityOpen] = useState(false)
   /** 「按时间」 was opened from 设置, which stays mounted under it: unsaved words there are still there on the way back. */
@@ -328,7 +332,8 @@ export function AgentProfile({
     void refreshShell()
   }, [reloadDetail, reloadProposals, refreshShell])
   const writes = useAgentWrites(settle)
-  const memoryWrites = useAgentWrites(settleMemoryOnly)
+  const canWriteMemory = access.scopes.has('view') && access.scopes.has('run') && snapshot.device.dataScope === 'all'
+  const memoryWrites = useAgentWrites(settleMemoryOnly, undefined, { deviceId: snapshot.device.id, allowed: canWriteMemory })
   const skillWrites = useLearningWrites(
     owner,
     snapshot.device.id,
@@ -349,11 +354,11 @@ export function AgentProfile({
   useLasting(() => {
     setFromSettings(undefined)
     setView(viewOf(section))
-    if (section === 'memory') setTab('memory')
+    if (section === 'memory' || memoryLink) setTab('memory')
     else if (section === 'library') setTab('library')
     else if (typeof section === 'object') setTab('learning')
     body.current?.scrollTo({ top: 0 })
-  }, [section, nonce])
+  }, [section, memoryLink, nonce])
   useLasting(() => {
     writes.clear()
     memoryWrites.clear()
@@ -801,7 +806,18 @@ export function AgentProfile({
                       }
                       effect={effectWords(harness)}
                       writes={memoryWrites}
-                      disabled={held}
+                      disabled={held || !canWriteMemory}
+                      automatic={
+                        catalog?.features?.agentAutoMemory && summary && !summary.workComputer
+                          ? {
+                              agent: summary,
+                              canLearn: !!harness && canPropose(harness),
+                              deviceId: snapshot.device.id,
+                              allowed: canWriteMemory,
+                            }
+                          : undefined
+                      }
+                      link={memoryLink}
                       onReload={settleMemoryOnly}
                       onBatchSaveStateChange={active => {
                         batchMemorySavingRef.current = active

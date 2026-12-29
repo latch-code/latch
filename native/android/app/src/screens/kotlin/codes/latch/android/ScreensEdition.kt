@@ -536,11 +536,11 @@ object ScreensStage {
           ),
         ),
         agentMemories = listOf(
-          AgentMemoryItem("mem-1", "汇报检查时必须区分已执行与未执行的检查项", externalSource = false, updatedAt = "10m"),
+          AgentMemoryItem("mem-1", "汇报检查时区分已执行与未执行的检查项", updatedAt = "10m", inferred = true),
           AgentMemoryItem("mem-2", "第三方 PR worktree 检出时禁用 git hooks", externalSource = true, updatedAt = "2h"),
         ),
         agentMemoryProposals = listOf(
-          AgentMemoryProposalItem("mp-1", "移动端列表选中态保持字重恒定，不因选中切换粗体", "来自本次 UI 规范对齐会话"),
+          AgentMemoryProposalItem("mp-1", "移动端列表选中时保持字重不变", "来自界面规范文档", external = true),
         ),
         automations = listOf(
           AutomationScheduleItem("auto-1", "每日供应链与边界巡检", "运行 check:quick 与 check:supply", "每天 09:00", true, "agt-1", "明天 09:00"),

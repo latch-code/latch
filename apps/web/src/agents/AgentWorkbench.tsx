@@ -316,7 +316,11 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
     for (const { run } of data.recentRuns.slice(0, RETURNED_LIMIT)) if (run.sessionId) shown.add(run.sessionId)
     return data.otherTopics.filter(task => !external?.has(task.id) && !shown.has(task.id))
   }, [data, external])
-  const { read: proposalRead, reload: reloadProposals } = useProposals(snapshot, !overview || locked || missing ? null : owner)
+  const autoMemory = catalog?.features?.agentAutoMemory === true
+  const { read: proposalRead, reload: reloadProposals } = useProposals(
+    snapshot,
+    !overview || locked || missing || (autoMemory && !data.pendingProposals) ? null : owner,
+  )
   // 「谁能找它」: asked for only while the snapshot says this Agent holds an outside request for its owner.
   const reach = useReachRequests(snapshot, !overview || locked || missing ? null : owner)
   const reloadReach = reach.reload
@@ -345,8 +349,11 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const [acceptingMemories, setAcceptingMemories] = useState(false)
 
   const pendingProposals = useMemo(
-    () => ('value' in proposalRead && proposalRead.value ? proposalRead.value.proposals.filter(item => item.state === 'pending') : []),
-    [proposalRead],
+    () =>
+      'value' in proposalRead && proposalRead.value
+        ? proposalRead.value.proposals.filter(item => item.state === 'pending' && (!autoMemory || item.kind !== undefined))
+        : [],
+    [proposalRead, autoMemory],
   )
   const memoryProposals = useMemo(() => trustedWorkbenchMemories(pendingProposals), [pendingProposals])
   const batchApprovalTasks = useMemo(() => workbenchApprovalTasks(data), [data])
