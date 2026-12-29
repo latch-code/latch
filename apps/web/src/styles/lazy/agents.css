@@ -353,13 +353,6 @@
     gap: var(--sp-24);
     min-width: 0;
   }
-  .agent-delegate-where {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-8);
-    margin-top: var(--sp-8);
-  }
   .agent-section {
     display: grid;
     gap: var(--sp-8);
@@ -2773,16 +2766,6 @@
     }
   }
 
-  /* A new topic's place, when it works in a project: the folder, its name and the way back out. */
-  .agent-delegate-place {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-6);
-    min-width: 0;
-    color: var(--muted);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-  }
   /*
  * 不先问你 or 权限没确认 beside a helper's name: amber, with its ⓘ; a mode Latch has no word for, in the quiet colour. On
  * every width the words stay; a narrow frame cuts them with an ellipsis.

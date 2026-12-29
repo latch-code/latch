@@ -9,7 +9,7 @@ import {
   type ModelRef,
   type WorktreeStart,
 } from '@latch-code/protocol'
-import { Badge, Button, ICON_STROKE, IconButton, FolderGlyph, HistoryGlyph, PlusGlyph, CloseGlyph } from '@latch-code/ui'
+import { Badge, Button, ICON_STROKE, IconButton, HistoryGlyph, PlusGlyph, CloseGlyph } from '@latch-code/ui'
 import { Composer } from '../composer/Composer.tsx'
 import { ComposerControl } from '../composer/ComposerControl.tsx'
 import { ComposerPermission, type ComposerPermissionState } from '../composer/ComposerPermission.tsx'
@@ -77,6 +77,7 @@ const COPY = defineCopy(
     placeholder: (name: string) => `给${name}发消息…`,
     refused: (message: string) => `没有开始：${message}`,
     addAttachmentsAgain: '附件需要重新添加。',
+    where: '在哪里做',
     placeLead: '在 ',
     placeTail: ' 做',
     removeProject: '不在这个项目里做',
@@ -105,6 +106,7 @@ const COPY = defineCopy(
     placeholder: (name: string) => `Message ${name}…`,
     refused: (message: string) => `Couldn’t start. ${message}`,
     addAttachmentsAgain: 'Add the attachments again.',
+    where: 'Where it works',
     placeLead: 'Working in ',
     placeTail: '',
     removeProject: 'Remove this project from the chat',
@@ -486,6 +488,18 @@ export function NewTopic({
     onProject: chooseProject,
   })
   const ready = chat?.state === 'ready' && pending === null && !sending ? chat : undefined
+  const teamEntry = canAutoTeam && chat?.state === 'empty' && (
+    <AutoTeamEntry
+      draft={draft}
+      open={canStart && !draftLocked}
+      projectReady={autoTeamProject}
+      editsOffered={supportsAutoTeamEdits(catalog, access.scopes, harness)}
+      hasOutsideContent={attachments.items.length > 0}
+      completion={{ deviceId: snapshot.device.id, workspaceId: choice.workspaceId, dataScope: snapshot.device.dataScope }}
+      specialists={teamSpecialists(snapshot.customAgents, owner)}
+      onSend={send}
+    />
+  )
   const continueChat = ready ? (
     <div className="agent-continue">
       <Button
@@ -613,46 +627,35 @@ export function NewTopic({
               </>
             ) : undefined
           }
-          vitalsLead={
-            canAutoTeam
-            && chat?.state === 'empty' && (
-              <AutoTeamEntry
-                draft={draft}
-                open={canStart && !draftLocked}
-                projectReady={autoTeamProject}
-                editsOffered={supportsAutoTeamEdits(catalog, access.scopes, harness)}
-                hasOutsideContent={attachments.items.length > 0}
-                completion={{ deviceId: snapshot.device.id, workspaceId: choice.workspaceId, dataScope: snapshot.device.dataScope }}
-                specialists={teamSpecialists(snapshot.customAgents, owner)}
-                onSend={send}
-              />
-            )
-          }
           below={
-            place ? (
-              <div className="agent-delegate-where">
-                <span className="agent-delegate-place">
-                  <FolderGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-                  <span>
-                    {COPY.placeLead}
-                    <VisibleText text={projectName(place)} />
-                    {COPY.placeTail}
+            // One quiet line under the input, the same as under a new Code session's: where the work happens, then the
+            // other way to hand it out.
+            place || teamEntry ? (
+              <div className="place-line agent-delegate-where" role="group" aria-label={COPY.where}>
+                {place && (
+                  <span className="agent-delegate-place">
+                    <span className="agent-delegate-project">
+                      {COPY.placeLead}
+                      <VisibleText text={projectName(place)} />
+                      {COPY.placeTail}
+                    </span>
+                    {place.id !== agent?.defaultProjectId && (
+                      <IconButton
+                        icon={CloseGlyph}
+                        size="xs"
+                        label={COPY.removeProject}
+                        disabled={draftLocked || offline}
+                        onClick={() => {
+                          chooseProject(agent?.defaultProjectId ?? 'default')
+                        }}
+                      />
+                    )}
                   </span>
-                  {place.id !== agent?.defaultProjectId && (
-                    <IconButton
-                      icon={CloseGlyph}
-                      size="xs"
-                      label={COPY.removeProject}
-                      disabled={draftLocked || offline}
-                      onClick={() => {
-                        chooseProject(agent?.defaultProjectId ?? 'default')
-                      }}
-                    />
-                  )}
-                </span>
+                )}
                 {project && (
                   <FolderControl project={project} worktree={worktree} onWorktree={setWorktree} disabled={draftLocked || offline} />
                 )}
+                {teamEntry}
               </div>
             ) : undefined
           }
