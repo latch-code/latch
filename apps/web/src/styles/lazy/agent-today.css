@@ -739,7 +739,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-4);
-    color: var(--accent);
+    color: var(--ink-2);
     font-size: var(--fs-caption);
     font-weight: 500;
     flex-shrink: 0;
