@@ -385,6 +385,7 @@ const item = (words: string) =>
   )
 const picker = () => document.querySelector<HTMLElement>('.agent-handoff-dialog')
 const form = () => document.querySelector<HTMLElement>('.agent-dispatch-dialog')
+const hintOf = (row: Element) => document.getElementById(row.getAttribute('aria-describedby')!)!.textContent
 const write = async (text: string) => {
   const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-content')!)!
   await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }))
@@ -453,7 +454,9 @@ describe('from the open session', () => {
     const rows = () => [...picker()!.querySelectorAll<HTMLElement>('[data-agent-taker]')]
     expect(rows().map(row => row.querySelector('strong')!.textContent)).toEqual(['研发统筹', '评审', '资料'])
     expect(rows().map(row => row.querySelector('.item-pick-meta')?.textContent)).toEqual(['统筹', '默认项目', undefined])
-    expect(picker()!.textContent).toContain('只带去下一步里写的说明')
+    // What it means stands in the hint of each choice, with nothing printed over the list.
+    expect(hintOf(rows()[1]!)).toBe('只带去下一步里写的说明，这个会话照常保留。')
+    expect(picker()!.querySelector('p')).toBeNull()
     // The keys start on the closest Agent.
     expect(document.activeElement).toBe(rows()[0])
 
@@ -527,7 +530,7 @@ describe('from the open session', () => {
     await refresh({ tasks: [apart(first!), ...others.map(apart)] as TaskSummary[] })
     await openMenu()
     await press(item('交给 Agent…'))
-    expect(picker()!.textContent).toContain('没提交的改动留在这个会话的工作树里。')
+    expect(hintOf(picker()!.querySelector('[data-agent-taker]')!)).toContain('没提交的改动也留在它的工作树里。')
     await press(picker()!.querySelector('[data-agent-taker]'))
     expect(form()!.textContent).not.toContain(stays)
   })
@@ -540,6 +543,7 @@ describe('from the open session', () => {
     const waiting = picker()!.querySelector<HTMLElement>(`[data-agent-taker="${PEER}"]`)!
     expect(waiting.getAttribute('aria-disabled')).toBe('true')
     expect(waiting.textContent).toContain('Harness 未安装')
+    expect(waiting.hasAttribute('aria-describedby')).toBe(false)
     await press(waiting)
     expect(form()).toBeNull()
     await press(picker()!.querySelector(`[data-agent-taker="${QUIET}"]`))

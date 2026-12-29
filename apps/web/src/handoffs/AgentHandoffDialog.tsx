@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Dialog, InlineNotice } from '@latch-code/ui'
+import { Dialog, InlineNotice, Tooltip } from '@latch-code/ui'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { AgentDispatch } from '../agents/AgentDispatch.tsx'
 import { dutyLine } from '../agents/model.ts'
@@ -15,15 +15,16 @@ import { agentTakers, endAgentHandoff, noteHandedOver, useAgentHandoffAsk, type 
 const COPY = defineCopy(
   {
     title: '交给 Agent',
-    note: '在同一个项目里开始一个新任务，只带去下一步里写的说明。结果交回它的主对话，这个会话照常保留。',
-    worktree: '没提交的改动留在这个会话的工作树里。',
+    hint: '只带去下一步里写的说明，这个会话照常保留。',
+    hintApart: '只带去下一步里写的说明，这个会话照常保留，没提交的改动也留在它的工作树里。',
     secret: '选中的文字或草稿里可能有凭据，没有带上。',
     none: '现在没有能接任务的 Agent。',
   },
   {
     title: 'Hand to an Agent',
-    note: 'Starts a new task in the same project with only the description from the next step. The result returns to the Agent’s main chat, and this session stays as it is.',
-    worktree: 'Uncommitted changes stay in this session’s worktree.',
+    hint: 'Takes only the description from the next step. This session stays as it is.',
+    hintApart:
+      'Takes only the description from the next step. This session stays as it is, and so do the uncommitted changes in its worktree.',
     secret: 'The selection or the draft may hold credentials, so it was left out.',
     none: 'No Agent can take a task now.',
   },
@@ -51,6 +52,7 @@ function Handoff({ shell, ask }: { shell: ShellState; ask: AgentHandoffAsk }) {
     () => agentTakers({ access, catalog, connection, snapshot }, ask.projectId, hostNow(api)),
     [access, catalog, connection, snapshot, ask.projectId, api],
   )
+  const hint = ask.worktree ? COPY.hintApart : COPY.hint
   const close = () => {
     endAgentHandoff()
     // The dialog gives the focus back to the menu it was opened from. From the palette there is none, so it lands in the
@@ -63,10 +65,6 @@ function Handoff({ shell, ask }: { shell: ShellState; ask: AgentHandoffAsk }) {
   return (
     <>
       <Dialog open className="agent-handoff-dialog" title={COPY.title} onClose={close}>
-        <p className="agent-profile-quiet">
-          {COPY.note}
-          {ask.worktree && ' ' + COPY.worktree}
-        </p>
         {ask.secret && <InlineNotice tone="warn">{COPY.secret}</InlineNotice>}
         {takers.length ? (
           <ul className="item-pick-list" aria-label={COPY.title}>
@@ -74,28 +72,30 @@ function Handoff({ shell, ask }: { shell: ShellState; ask: AgentHandoffAsk }) {
               const line = reason ?? dutyLine(agent)
               return (
                 <li key={agent.id}>
-                  <button
-                    type="button"
-                    className="item-pick-option"
-                    data-agent-taker={agent.id}
-                    aria-haspopup="dialog"
-                    aria-disabled={reason === undefined ? undefined : true}
-                    onClick={() => {
-                      if (reason === undefined) setTaker(agent)
-                    }}>
-                    <AgentAvatar avatar={agent.avatar} size={24} still />
-                    <span className="item-pick-person">
-                      <strong>
-                        <VisibleText text={agent.name} />
-                      </strong>
-                      {line && (
-                        <small data-reason={reason === undefined ? undefined : ''}>
-                          <VisibleText text={line} />
-                        </small>
-                      )}
-                    </span>
-                    {ties.length > 0 && <span className="item-pick-meta">{ties.slice(0, SHOWN_TIES).map(tieWords).join(' · ')}</span>}
-                  </button>
+                  <Tooltip content={reason === undefined ? hint : undefined}>
+                    <button
+                      type="button"
+                      className="item-pick-option"
+                      data-agent-taker={agent.id}
+                      aria-haspopup="dialog"
+                      aria-disabled={reason === undefined ? undefined : true}
+                      onClick={() => {
+                        if (reason === undefined) setTaker(agent)
+                      }}>
+                      <AgentAvatar avatar={agent.avatar} size={24} still />
+                      <span className="item-pick-person">
+                        <strong>
+                          <VisibleText text={agent.name} />
+                        </strong>
+                        {line && (
+                          <small data-reason={reason === undefined ? undefined : ''}>
+                            <VisibleText text={line} />
+                          </small>
+                        )}
+                      </span>
+                      {ties.length > 0 && <span className="item-pick-meta">{ties.slice(0, SHOWN_TIES).map(tieWords).join(' · ')}</span>}
+                    </button>
+                  </Tooltip>
                 </li>
               )
             })}
