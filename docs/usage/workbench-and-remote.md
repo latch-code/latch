@@ -217,7 +217,7 @@ pnpm desktop -- --tailnet \
    - **常驻、重登与手动离线包**：在「设置 → 电脑 → 管理」可开启 `latch-host.service` 与 `linger`、点击「重新登录」或对照本机包「检查更新」。无外网环境可在构建机运行 `pnpm build:linux-cli`（需浏览器直连 Linux `/link/` 时先 `pnpm build:web` 再加 `--with-web`）生成 `dist/npm/latch-code-cli-<版本>.tgz`（包名 `@latch-code/cli`），在 Linux 执行：
 
 ```sh
-npm install --global --ignore-scripts --offline --prefix "$HOME/.local" ./latch-code-cli-0.2.0.tgz
+npm install --global --ignore-scripts --offline --prefix "$HOME/.local" ./latch-code-cli-0.3.0.tgz
 export PATH="$HOME/.local/bin:$PATH"
 latch host serve --daemon   # 前台托管用 --foreground；运维用 latch host doctor / logs / restart / stop
 latch status
