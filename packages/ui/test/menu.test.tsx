@@ -124,6 +124,19 @@ describe('ValuePicker placement', () => {
 })
 
 describe('value picker', () => {
+  it('can signal a pending write without replacing the selected value and its trailing detail', async () => {
+    const screen = await render(
+      <ValuePicker label="模型" value="alpha" options={MODELS} onValueChange={() => {}} trailing="High" pending pendingLabel={null} />,
+    )
+    const trigger = screen.getByRole('button', { name: '模型：alpha-large' })
+    await expect.element(trigger).toHaveAttribute('aria-busy', 'true')
+    const button = trigger.element()
+    if (!(button instanceof HTMLButtonElement)) throw new Error('Expected a picker button')
+    expect(button.innerText).toContain('alpha-large')
+    expect(button.innerText).toContain('High')
+    expect(button.querySelector('.ui-spinner')).not.toBeNull()
+  })
+
   it('keeps the whole accessible description when an option uses markup', async () => {
     const screen = await render(
       <ValuePicker

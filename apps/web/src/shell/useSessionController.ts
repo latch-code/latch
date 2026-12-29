@@ -66,7 +66,17 @@ import {
 import { withConfirmation } from '../core/confirmations.ts'
 import { choiceKind, DecisionRequests, retryApprovalOption, settledOutcome, type UncertainChoice } from '../core/approvalDecision.ts'
 import { confirmedCancel, CancelRequests, visibleRun } from '../core/cancelRequest.ts'
-import { checkReasonText, configBody, ConfigRequests, configUncertain, type ConfigRequest } from '../core/configRequest.ts'
+import {
+  checkReasonText,
+  configBody,
+  ConfigRequests,
+  configUncertain,
+  ModelPicks,
+  type ConfigOptions,
+  type ConfigRequest,
+  type ModelPick,
+  type ModelPreview,
+} from '../core/configRequest.ts'
 import {
   browserDraftStorage,
   forgetStoredDrafts,
@@ -82,6 +92,7 @@ import { forgetPrivateAgentCreation } from '../core/agentCreation.ts'
 import { joinDraft, takeHandedDraft } from '../core/draftHandoff.ts'
 import type { SessionConfigFeedback } from '../composer/modelReasoning.ts'
 import {
+  draftConfig,
   findHarness,
   findProvider,
   harnessName as harnessLabel,
@@ -484,7 +495,18 @@ export function useSessionController({
   const configRequests = useRef(new ConfigRequests())
   /** A setting change still on its way, per session. */
   const configFlights = useRef(new Map<string, Promise<boolean>>())
-  const draftsWaitingForFiles = useRef(new Set<{ sessionId: string | null; permissionFailed: boolean }>())
+  const authority = snapshotAuthority(snapshot)
+  const modelWrites = useRef<{ authority: string; sessions: Map<string, ModelPicks> } | null>(null)
+  const [modelPreviews, setModelPreviews] = useState<ReadonlyMap<string, ModelPreview>>(new Map())
+  useLayoutEffect(() => {
+    const sessions = new Map<string, ModelPicks>()
+    modelWrites.current = { authority, sessions }
+    return () => {
+      modelWrites.current = null
+      if (sessions.size) setModelPreviews(new Map())
+    }
+  }, [authority])
+  const draftsWaitingForFiles = useRef(new Set<{ sessionId: string | null; settingsFailed: boolean }>())
   const [configFeedback, setConfigFeedback] = useState<ReadonlyMap<string, SessionConfigFeedback>>(new Map())
   const [recoveryProjects, setRecoveryProjects] = useState<ReadonlyMap<string, string>>(new Map())
   const [workspaceChanged, setWorkspaceChanged] = useState<ReadonlySet<string>>(new Set())
@@ -607,7 +629,7 @@ export function useSessionController({
   // The receipt can precede the first list or detail. Once those arrive, only show the choices for their original turn.
   const startingChoice =
     acceptedStart?.sessionId === selectedId
-    && acceptedStart.owner === snapshotAuthority(snapshot)
+    && acceptedStart.owner === authority
     && (!summary || (live?.activity === 'starting' && !summary.permissionDrift))
     && (!current
       || ((current.activity?.phase === 'starting' || current.activity?.phase === 'tracking')
@@ -1085,9 +1107,23 @@ export function useSessionController({
   // A setting picked a moment before sending goes first, or the session would refuse it and run the turn on the old one.
   const settingsLanded = async (id: string | null | undefined) => {
     if (!id) return true
-    if ((await configFlights.current.get(id)) === false) return false
-    // An unknown permission write (or a newer one already under way) still owns this session's choice.
-    return !configRequests.current.get(id)?.permission
+    for (let flight = configFlights.current.get(id); flight; flight = configFlights.current.get(id)) {
+      if (!(await flight)) return false
+    }
+    return !configRequests.current.get(id)?.blocksSend
+  }
+  // A model or permission change can start and fail entirely inside the upload wait.
+  const waitForDraft = async (sessionId: string | null, files: typeof attachmentDraft) => {
+    const draft = { sessionId, settingsFailed: false }
+    draftsWaitingForFiles.current.add(draft)
+    try {
+      if (!(await settingsLanded(sessionId))) return undefined
+      const ids = await files.wait()
+      if (!ids || !(await settingsLanded(sessionId)) || draft.settingsFailed) return undefined
+      return ids
+    } finally {
+      draftsWaitingForFiles.current.delete(draft)
+    }
   }
   const sendDraft = async (queueForLater = false) => {
     const sendInputId = inputId
@@ -1115,7 +1151,7 @@ export function useSessionController({
       return
     }
     const configSettledSync =
-      !sendInputId || (!configFlights.current.has(sendInputId) && !configRequests.current.get(sendInputId)?.permission)
+      !sendInputId || (!configFlights.current.has(sendInputId) && !configRequests.current.get(sendInputId)?.blocksSend)
     const syncIds = configSettledSync ? sendAttachmentDraft.readyIds() : 'wait'
     let ids: string[] | undefined
     if (syncIds !== 'wait') {
@@ -1124,16 +1160,8 @@ export function useSessionController({
     } else {
       setPreparingTarget(sendTarget, true)
       try {
-        if (!(await settingsLanded(sendInputId))) return
-        const draft = { sessionId: sendInputId, permissionFailed: false }
-        draftsWaitingForFiles.current.add(draft)
-        try {
-          ids = await sendAttachmentDraft.wait()
-          // A permission change may have started or already failed while the uploads were finishing.
-          if (!ids || !(await settingsLanded(sendInputId)) || draft.permissionFailed) return
-        } finally {
-          draftsWaitingForFiles.current.delete(draft)
-        }
+        ids = await waitForDraft(sendInputId, sendAttachmentDraft)
+        if (!ids) return
       } finally {
         setPreparingTarget(sendTarget, false)
       }
@@ -1174,9 +1202,8 @@ export function useSessionController({
     setPreparingTarget(sendTarget, true)
     let ids: string[] | undefined
     try {
-      if (!(await settingsLanded(sendInputId))) return false
-      ids = await sendAttachmentDraft.wait()
-      if (!ids || !(await settingsLanded(sendInputId))) return false
+      ids = await waitForDraft(sendInputId, sendAttachmentDraft)
+      if (!ids) return false
     } finally {
       setPreparingTarget(sendTarget, false)
     }
@@ -2297,25 +2324,70 @@ export function useSessionController({
       ? `${word} ${name} · ${harnessLabel(target)}`
       : `${word} ${name}`
   }
-  const unknownFeedback = (request: ConfigRequest, at: number): SessionConfigFeedback => ({
+  const unknownFeedback = (request: ConfigRequest): SessionConfigFeedback => ({
     kind: 'unknown',
     message: COPY.configUnknown,
     configId: request.configId,
     valueName: valueName(request),
-    at,
+    at: request.startedAt,
   })
   // An answer to a change that may take a Harness's process start and its own reply; the Host gives up first.
   const CONFIG_WRITE_TIMEOUT_MS = 150_000
 
+  const beginConfig = (id: string, configId: string, value: string, options?: ConfigOptions) => {
+    if (configFlights.current.has(id)) return undefined
+    const request = configRequests.current.begin(id, configId, value, options)
+    if (request && acceptedStart?.sessionId === id) setAcceptedStart(null)
+    return request
+  }
+
   /** `move`: the change is a move to another account of the session's preset, or a new native session on its own. */
   const setConfig = async (configId: string, value: string, move?: { account?: string; reseed?: true }): Promise<boolean> => {
     if (selectedId === null) return false
-    const id = selectedId
     const permission = current?.config?.find(option => option.id === configId)?.category === 'mode'
-    const request = configRequests.current.begin(id, configId, value, permission, move)
-    if (!request) return false
-    if (acceptedStart?.sessionId === id) setAcceptedStart(null)
-    return sendConfig(id, request, Date.now())
+    const request = beginConfig(selectedId, configId, value, permission ? { ...move, blocksSend: 'permission' } : move)
+    return request ? sendConfig(selectedId, request) : false
+  }
+
+  /** Coalesce only model-panel choices. Permission changes, route changes and receipt retries never enter this queue. */
+  const pickModelSettings = (pick: ModelPick, level?: ModelPick, account?: string) => {
+    const id = selectedId
+    if (id === null || current?.summary.id !== id || !access.scopes.has('run')) return
+    const model = current.config?.find(option => option.category === 'model')
+    if (!model || current.summary.modelRoute || (pick.configId === model.id && parseModelChoice(pick.value))) return
+    if (account && pick.configId !== model.id) return
+    if (current.config?.some(option => option.category === 'mode' && (option.id === pick.configId || option.id === level?.configId))) return
+    const scope = modelWrites.current
+    if (scope?.authority !== authority) return
+    let picks = scope.sessions.get(id)
+    if (picks) {
+      if (account) return
+      picks.choose(pick)
+    } else {
+      const request = beginConfig(id, pick.configId, pick.value, { blocksSend: 'model', ...(account ? { account } : {}) })
+      if (!request) return
+      const target = account ? findHarness(catalog, account) : runningInfo
+      const effort = current.config?.find(option => option.category === 'thought_level')
+      picks = new ModelPicks(
+        pick,
+        model.id,
+        account,
+        effort && {
+          id: effort.id,
+          currentValue: effort.currentValue,
+          supported: (name, value) => {
+            const known = draftConfig(target, { [model.id]: name })
+            if (!known || known.thinkingUnknown) return true
+            return known.config.some(option => option.id === effort.id && option.options.some(item => item.value === value))
+          },
+        },
+      )
+      scope.sessions.set(id, picks)
+      void sendConfig(id, request, picks)
+    }
+    if (level) picks.choose(level)
+    const preview = picks.preview()
+    setModelPreviews(previous => new Map(previous).set(id, preview))
   }
 
   /**
@@ -2333,8 +2405,9 @@ export function useSessionController({
     })
   }
 
-  const sendConfig = async (id: string, request: ConfigRequest, at: number): Promise<boolean> => {
-    setConfigBusy(previous => new Map(previous).set(id, request.configId))
+  const sendConfig = async (id: string, first: ConfigRequest, picks?: ModelPicks): Promise<boolean> => {
+    let request = first
+    setConfigBusy(previous => new Map(previous).set(id, first.configId))
     setConfigFeedback(previous => {
       const next = new Map(previous)
       next.delete(id)
@@ -2348,23 +2421,43 @@ export function useSessionController({
     configFlights.current.set(id, flight)
     let applied = false
     try {
-      await api<unknown>(`tasks/${encodeURIComponent(id)}/config`, {
-        method: 'POST',
-        body: {
-          ...configBody(request),
-          ...(catalog?.features?.configReceipts === true ? { requestId: request.requestId } : {}),
-        },
-        timeoutMs: CONFIG_WRITE_TIMEOUT_MS,
-      })
-      applied = true
-      configRequests.current.settle(id, request)
-      if (request.reseed) clearStop(id, 'harness-session-lost')
-      await refresh()
+      for (;;) {
+        await api<unknown>(`tasks/${encodeURIComponent(id)}/config`, {
+          method: 'POST',
+          body: {
+            ...configBody(request),
+            ...(catalog?.features?.configReceipts === true ? { requestId: request.requestId } : {}),
+          },
+          timeoutMs: CONFIG_WRITE_TIMEOUT_MS,
+        })
+        configRequests.current.settle(id, request)
+        if (request.reseed) clearStop(id, 'harness-session-lost')
+        if (!picks) {
+          applied = true
+          await refresh()
+          break
+        }
+        // Keep one send barrier across all picks. A choice can arrive during the final refresh too.
+        let next = picks.next()
+        if (!next) {
+          await refresh()
+          next = picks.next()
+        }
+        if (modelWrites.current?.sessions.get(id) !== picks) break
+        if (!next) {
+          applied = true
+          break
+        }
+        const following = configRequests.current.begin(id, next.configId, next.value, { blocksSend: 'model' })
+        if (!following) break
+        request = following
+        setConfigBusy(previous => new Map(previous).set(id, following.configId))
+      }
     } catch (cause) {
       configRequests.current.settle(id, request, cause)
       stopSession(id, cause, { from: 'config' })
       // Unknown is not an error: it is said once, in place, with 核对 and 重试同一请求.
-      if (configUncertain(cause)) setConfigFeedback(previous => new Map(previous).set(id, unknownFeedback(request, at)))
+      if (configUncertain(cause)) setConfigFeedback(previous => new Map(previous).set(id, unknownFeedback(request)))
       else {
         const text = cause instanceof ApiError && cause.code === 'permission-unverified' ? NOTICE_COPY.configUnverified : inlineError(cause)
         setConfigFeedback(previous =>
@@ -2379,12 +2472,22 @@ export function useSessionController({
         return next
       })
       if (configFlights.current.get(id) === flight) configFlights.current.delete(id)
-      if (request.permission && !applied) {
+      if (picks && modelWrites.current?.sessions.get(id) === picks) {
+        modelWrites.current.sessions.delete(id)
+        setModelPreviews(previous => {
+          const next = new Map(previous)
+          next.delete(id)
+          return next
+        })
+        if (!applied) void refresh()
+      }
+      const maySend = applied || !request.blocksSend
+      if (!maySend) {
         for (const draft of draftsWaitingForFiles.current) {
-          if (draft.sessionId === id) draft.permissionFailed = true
+          if (draft.sessionId === id) draft.settingsFailed = true
         }
       }
-      settled(applied || !request.permission)
+      settled(maySend)
     }
     return applied
   }
@@ -2395,7 +2498,7 @@ export function useSessionController({
     const id = selectedId,
       request = configRequests.current.get(id)
     if (!request?.unknown || configFlights.current.has(id)) return
-    await sendConfig(id, request, configFeedback.get(id)?.at ?? Date.now())
+    await sendConfig(id, request)
   }
 
   const settleShown = (id: string, request: ConfigRequest, state: string | undefined, config: readonly SessionConfigOption[]) => {
@@ -3187,6 +3290,8 @@ export function useSessionController({
     setCancelUncertain,
     stopping,
     configBusy,
+    modelPreviews,
+    pickModelSettings,
     setConfigBusy,
     configRequests,
     configFeedback,

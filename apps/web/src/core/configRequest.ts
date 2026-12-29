@@ -24,9 +24,12 @@ export function configUncertain(cause: unknown): boolean {
 
 export interface ConfigRequest {
   readonly requestId: string
+  /** Local time of the first attempt, retained for an uncertain receipt even after retrying. */
+  readonly startedAt: number
   readonly configId: string
   readonly value: string
-  readonly permission: boolean
+  /** A send must wait for these changes, including retries with an unknown outcome. Local to this client. */
+  readonly blocksSend?: 'permission' | 'model'
   /**
    * A move to another account of the session's preset (`account`), or a new native session on the one it runs as
    * (`reseed`): sent with every retry and 核对 of the same request, since the Host keys its receipt by them too.
@@ -34,6 +37,59 @@ export interface ConfigRequest {
   readonly account?: string
   readonly reseed?: true
   unknown: boolean
+}
+
+export type ModelPick = Pick<ConfigRequest, 'configId' | 'value'>
+export type ConfigOptions = Pick<ConfigRequest, 'blocksSend' | 'account' | 'reseed'>
+export interface ModelPreview {
+  readonly account?: string
+  /** A null level means an intervening model cleared it. Only a later explicit choice can restore it. */
+  readonly values: ReadonlyMap<string, string | null>
+}
+
+/** One panel's choices, in order. Only unsent choices may be replaced. A new model supersedes its predecessors' options. */
+export class ModelPicks {
+  private readonly pending = new Map<string, string>()
+  private readonly sent = new Map<string, string | null>()
+
+  constructor(
+    first: ModelPick,
+    private readonly modelId: string,
+    private readonly account?: string,
+    private readonly level?: { id: string; currentValue: string; supported: (model: string, value: string) => boolean },
+  ) {
+    this.submitted(first.configId, first.value)
+  }
+
+  private submitted(configId: string, value: string) {
+    // Codex drops an unsupported effort as soon as a model is applied, even if the next model can offer it again.
+    if (configId === this.modelId && this.level) {
+      const previous = this.sent.get(this.level.id)
+      if (previous !== null && !this.level.supported(value, previous ?? this.level.currentValue)) this.sent.set(this.level.id, null)
+    }
+    this.sent.set(configId, value)
+  }
+
+  choose({ configId, value }: ModelPick): void {
+    // Codex keeps already submitted settings when the new model supports them. Only unsent edits go away.
+    if (configId === this.modelId) this.pending.clear()
+    if (this.sent.get(configId) === value && !this.pending.has(this.modelId)) this.pending.delete(configId)
+    else this.pending.set(configId, value)
+  }
+
+  preview(): ModelPreview {
+    return { values: new Map([...this.sent, ...this.pending]), ...(this.account ? { account: this.account } : {}) }
+  }
+
+  /** Called only after the Host confirmed the preceding request. */
+  next(): ModelPick | undefined {
+    const entry = this.pending.entries().next().value
+    if (!entry) return undefined
+    const [configId, value] = entry
+    this.pending.delete(configId)
+    this.submitted(configId, value)
+    return { configId, value }
+  }
 }
 
 /** What a config write or its 核对 sends: the change, and the account move it is, when it is one. */
@@ -66,21 +122,14 @@ export class ConfigRequests {
   get(sessionId: string): ConfigRequest | undefined {
     return this.requests.get(sessionId)
   }
-  begin(
-    sessionId: string,
-    configId: string,
-    value: string,
-    permission = false,
-    move?: { account?: string; reseed?: true },
-  ): ConfigRequest | undefined {
+  begin(sessionId: string, configId: string, value: string, options: ConfigOptions = {}): ConfigRequest | undefined {
     if (this.requests.has(sessionId) || this.requests.size >= 256) return
     const request = {
+      ...options,
       requestId: newRequestId(),
+      startedAt: Date.now(),
       configId,
       value,
-      permission,
-      ...(move?.account !== undefined ? { account: move.account } : {}),
-      ...(move?.reseed ? { reseed: true as const } : {}),
       unknown: false,
     }
     this.requests.set(sessionId, request)

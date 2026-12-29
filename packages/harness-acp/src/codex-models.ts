@@ -225,7 +225,14 @@ export function codexOptions(
  */
 export async function readCodexModels(
   spec: { command: string; args: readonly string[]; cwd: string; env: Record<string, string>; redact: (text: string) => string },
-  options: { timeoutMs: number; signal?: AbortSignal; own?: boolean; collaboration?: boolean },
+  options: {
+    timeoutMs: number
+    signal?: AbortSignal
+    own?: boolean
+    collaboration?: boolean
+    /** The complete model list with the CLI's defaults, if the ancillary reports are still outstanding. */
+    onModels?: (listed: CodexModels) => void
+  },
 ): Promise<CodexModels> {
   const connection = AcpWire.spawn(
     { command: spec.command, args: [...spec.args], cwd: spec.cwd, env: spec.env, maxLineBytes: 4 * 1024 * 1024, redact: spec.redact },
@@ -265,42 +272,42 @@ export async function readCodexModels(
       }
       return models
     }
-    const [configRaw, hooksRaw, models, collaboration] = await Promise.all([readConfig, readHooks, readModels(), modes])
-    let model: string | undefined
-    let effort: string | undefined
-    let tier: string | undefined
-    let own: CodexModels['own']
-    if (configRaw !== undefined) {
-      const read = configured.safeParse(configRaw)
-      model = read.data?.config?.model ?? undefined
-      effort = read.data?.config?.model_reasoning_effort ?? undefined
-      tier = tierValue(read.data?.config?.service_tier)
-      // Only where Latch shows them (Codex's own wire): the adapter's sessions report none of this.
-      const servers = options.own && read.success ? Object.entries(read.data.config?.mcp_servers ?? {}) : undefined
-      if (servers) {
-        const hooks = codexHooks(hooksRaw)
-        own = {
-          servers: servers.slice(0, MAX_SERVERS).map(([name, server]) => {
-            const at = origin(server.url)
-            return {
-              name: escapeSecurityText(clip(name, 128)),
-              state: server.enabled === false ? ('disabled' as const) : ('unknown' as const),
-              ...(at ? { origin: at } : {}),
-            }
-          }),
-          ...(servers.length > MAX_SERVERS ? { truncated: true as const } : {}),
-          ...(hooks ? { hooks } : {}),
-        }
+    let reportsReady = false
+    const reports = Promise.all([readHooks, modes]).then(result => {
+      reportsReady = true
+      return result
+    })
+    const [configRaw, models] = await Promise.all([readConfig, readModels()])
+    const read = configured.safeParse(configRaw)
+    const config = read.data?.config
+    const tier = tierValue(config?.service_tier)
+    const listed: CodexModels = {
+      models,
+      ...(config?.model ? { model: config.model } : {}),
+      ...(config?.model_reasoning_effort ? { effort: config.model_reasoning_effort } : {}),
+      ...(tier ? { tier } : {}),
+    }
+    if (!reportsReady && !options.signal?.aborted) options.onModels?.(listed)
+    const [hooksRaw, collaboration] = await reports
+    if (collaboration) listed.collaboration = 'default'
+    // Only where Latch shows them (Codex's own wire): the adapter's sessions report none of this.
+    if (options.own && read.success) {
+      const servers = Object.entries(config?.mcp_servers ?? {})
+      const hooks = codexHooks(hooksRaw)
+      listed.own = {
+        servers: servers.slice(0, MAX_SERVERS).map(([name, server]) => {
+          const at = origin(server.url)
+          return {
+            name: escapeSecurityText(clip(name, 128)),
+            state: server.enabled === false ? ('disabled' as const) : ('unknown' as const),
+            ...(at ? { origin: at } : {}),
+          }
+        }),
+        ...(servers.length > MAX_SERVERS ? { truncated: true as const } : {}),
+        ...(hooks ? { hooks } : {}),
       }
     }
-    return {
-      models,
-      ...(model ? { model } : {}),
-      ...(effort ? { effort } : {}),
-      ...(tier ? { tier } : {}),
-      ...(own ? { own } : {}),
-      ...(collaboration ? { collaboration: 'default' as const } : {}),
-    }
+    return listed
   } finally {
     await connection.stop('kill', 0)
   }

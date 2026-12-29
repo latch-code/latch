@@ -405,26 +405,36 @@ describe('session model panel transitions', () => {
       expect(shownLevels()).toEqual(['默认', 'Low', '✓Medium'])
 
       // 3. Live session on Codex's own login: focusing an undeclared gateway model shows 默认, never Codex's own levels.
-      act(() =>
-        root.render(
-          createElement(SessionModelControl, {
-            withLevel: true,
-            catalog: gatewayCatalog,
-            harness: codexHarness,
-            model: undefined,
-            current: undefined,
-            onModel() {},
-            config: [codexOwnModels, codexOwnThinking],
-            busy: null,
-            onConfig: () => Promise.resolve(true),
-          }),
-        ),
-      )
+      const renderOwn = (saving: boolean) =>
+        act(() =>
+          root.render(
+            createElement(SessionModelControl, {
+              withLevel: true,
+              catalog: gatewayCatalog,
+              harness: codexHarness,
+              model: undefined,
+              current: undefined,
+              onModel() {},
+              config: [codexOwnModels, codexOwnThinking],
+              busy: saving ? 'reasoning_effort' : null,
+              ...(saving ? { preview: { values: new Map([['reasoning_effort', 'low']]) } } : {}),
+              onPickSettings: vi.fn(),
+              onConfig: () => Promise.resolve(true),
+            }),
+          ),
+        )
+      renderOwn(true)
       act(() => container.querySelector<HTMLButtonElement>('button.model-picker')!.click())
+      expect(shownLevels()).toEqual(['✓Low', 'Medium'])
+      expect(levelButton('Medium').getAttribute('aria-disabled')).not.toBe('true')
       const gatewayTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
         tab => tab.getAttribute('aria-label') === 'Latch 网关',
       )!
       act(() => gatewayTab.click())
+      // While the panel is still accepting local settings, a route change cannot be queued with them.
+      expect(rowOf('chat-latest').getAttribute('aria-disabled')).toBe('true')
+      renderOwn(false)
+      expect(rowOf('chat-latest').getAttribute('aria-disabled')).not.toBe('true')
       act(() => rowOf('chatgpt-image-latest').focus())
       expect(shownLevels()).toEqual(['默认'])
       act(() => rowOf('gpt-6.2-sol').focus())

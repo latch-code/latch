@@ -12,6 +12,14 @@ import { noHorizontalOverflow, openSession, permissionControl, permissionWords }
 import { promptValue } from './helpers/prompt.ts'
 
 const OUTPUT = 'test-results/harness-options'
+
+function holdRequest() {
+  let release!: () => void
+  const waiting = new Promise<void>(resolve => {
+    release = resolve
+  })
+  return { waiting, release }
+}
 /** The phone's entry on the start page: the same one entry as on a desktop, at the end of the input's line. */
 const phonePermission = (page: Page) => permissionControl(page.locator('.workbench-home form.composer'))
 
@@ -200,13 +208,12 @@ describe("choosing a Harness's own options before the first message", () => {
       .first()
 
   it("prefetches Codex's own list in the draft composer while keeping an earlier choice, and starts on the picks", async () => {
-    let releaseRead!: () => void
-    const holdRead = new Promise<void>(resolve => {
-      releaseRead = resolve
-    })
+    const read = holdRequest()
+    let reads = 0
     const page = await open(1440, 'light', async created => {
       await created.route('**/link/api/agents/codex/catalogue', async route => {
-        await holdRead
+        reads++
+        await read.waiting
         await route.continue().catch(() => {})
       })
     })
@@ -231,7 +238,25 @@ describe("choosing a Harness's own options before the first message", () => {
     await expect.poll(() => permissionWords(page)).toContain('Workspace Write')
     await shot(page, 'permission-before-read-1440-light')
     await page.keyboard.press('Escape')
-    releaseRead()
+    // The first read can finish before the snapshot carrying it. Opening the panel in that gap must not start the CLI twice.
+    const snapshot = holdRequest()
+    await page.route('**/link/api/snapshot', async route => {
+      await snapshot.waiting
+      await route.continue()
+    })
+    try {
+      await chip(page, '模型').click()
+      const answered = page.waitForResponse('**/link/api/agents/codex/catalogue')
+      read.release()
+      await (await answered).finished()
+      await page.keyboard.press('Escape')
+      await chip(page, '模型').click()
+      await page.getByText('正在读取 Codex 的模型列表…', { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+      expect(reads).toBe(1)
+    } finally {
+      snapshot.release()
+    }
     await expect.poll(() => chip(page, '模型').innerText(), { timeout: 20_000 }).toContain('Small')
     await expect.poll(() => chip(page, '思考').innerText()).toContain('Low')
     await chip(page, '模型').click()
@@ -1066,7 +1091,7 @@ describe("choosing one of Codex's own models in a draft", () => {
       join(bin, 'codex'),
       [
         '#!/bin/sh',
-        `export FAKE_ACP_LOG='${log}' FAKE_CODEX_STATE='${join(directory, 'threads.json')}'`,
+        `export FAKE_ACP_LOG='${log}' FAKE_CODEX_STATE='${join(directory, 'threads.json')}' FAKE_CODEX_TIERS=1`,
         `exec '${process.execPath}' '${FAKE_CODEX_APP_SERVER}' "$@"`,
       ].join('\n'),
     )
@@ -1116,9 +1141,20 @@ describe("choosing one of Codex's own models in a draft", () => {
 
   it('prefetches its list in the draft, lists the real names with the default marked, and starts on the one picked', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const response = holdRequest()
     try {
       const page = await context.newPage()
       page.setDefaultTimeout(15_000)
+      // The Host can publish the models before the catalogue request itself finishes.
+      await page.route(
+        '**/link/api/agents/codex/catalogue',
+        async route => {
+          const read = await route.fetch()
+          await response.waiting
+          await route.fulfill({ response: read })
+        },
+        { times: 1 },
+      )
       await enrollBrowser(page, host, { scopes: ['view', 'run', 'admin'] })
       await connected(page)
       // The draft starts on Codex, the one Harness saved; showing it reads model/list once, with no thread, and opening
@@ -1127,11 +1163,13 @@ describe("choosing one of Codex's own models in a draft", () => {
       await expect.poll(async () => (await received('model/list')).length, { timeout: 15_000 }).toBe(1)
       await chip(page, '模型').click()
       await expect.poll(() => chip(page, '模型').innerText(), { timeout: 15_000 }).toContain('GPT Fake')
+      await row(page, /^GPT Fake Mini/u).waitFor()
+      expect(await chip(page, '模型').getAttribute('aria-busy')).not.toBe('true')
+      response.release()
       expect(await received('model/list')).toHaveLength(1)
       expect(await received('thread/start')).toEqual([])
       const menu = page.locator('.ui-menu, [role="menu"], [role="listbox"]').filter({ hasText: 'GPT Fake Mini', visible: true }).first()
       await menu.waitFor()
-      await row(page, /^GPT Fake Mini/u).waitFor()
       await row(page, /^GPT Fake 默认/u).waitFor()
       expect(await menu.getByText('Codex', { exact: true }).count()).toBe(1)
       for (const gone of ['Codex 自己的模型', '默认模型', '服务用不了']) expect(await menu.getByText(gone).count()).toBe(0)
@@ -1141,10 +1179,27 @@ describe("choosing one of Codex's own models in a draft", () => {
       await page.screenshot({ path: `${OUTPUT}/codex-models-1440-dark.png`, animations: 'disabled' })
       await page.emulateMedia({ colorScheme: 'light' })
 
-      // 刷新模型列表 reads again; the list stays.
-      await menu.getByText('刷新模型列表', { exact: true }).click()
+      // A slow refresh must keep the cached list, the pick and the selected model's own levels usable.
+      const refresh = holdRequest()
+      await page.route(
+        '**/link/api/agents/codex/catalogue',
+        async route => {
+          await refresh.waiting
+          await route.continue()
+        },
+        { times: 1 },
+      )
+      try {
+        await menu.getByText('刷新模型列表', { exact: true }).click()
+        await menu.getByText('正在读取 Codex 的模型列表…', { exact: true }).waitFor()
+        await row(page, /^GPT Fake Mini/u).click()
+        expect(await chip(page, '模型').innerText()).toContain('GPT Fake Mini')
+        expect(await row(page, /^High/u).count()).toBe(0)
+        expect(await row(page, /^Medium/u).isEnabled()).toBe(true)
+      } finally {
+        refresh.release()
+      }
       await expect.poll(async () => (await received('model/list')).length, { timeout: 15_000 }).toBe(2)
-      await row(page, /^GPT Fake Mini/u).click()
       await page.keyboard.press('Escape')
       await expect.poll(() => chip(page, '模型').innerText()).toContain('GPT Fake Mini')
       // 思考 offers exactly the levels Codex listed for that model.
@@ -1171,6 +1226,7 @@ describe("choosing one of Codex's own models in a draft", () => {
       const turns = await received('turn/start')
       expect(started.at(-1)?.params?.model ?? turns.at(-1)?.params?.model).toBe('gpt-fake-mini')
     } finally {
+      response.release()
       await context.close()
     }
   })
@@ -1204,6 +1260,301 @@ describe("choosing one of Codex's own models in a draft", () => {
       await context.close()
     }
   })
+  const openCodex = async (page: Page, model: string, mode?: string) => {
+    page.setDefaultTimeout(15_000)
+    const owner = await host.enroll({ listener: 'unix' })
+    await enrollBrowser(page, host, { scopes: ['view', 'run', 'admin'] })
+    const { sessionId } = await owner.confirmedJson<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: {
+        harnessId: 'codex',
+        requestId: randomUUID(),
+        prompt: '选择模型',
+        config: [{ configId: 'model', value: model }, ...(mode ? [{ configId: 'mode', value: mode }] : [])],
+      },
+    })
+    await openSession(page, sessionId)
+    await page.locator('.transcript').getByText('echo: 选择模型', { exact: true }).first().waitFor()
+    return sessionId
+  }
+
+  it('keeps the full permission warning, more options and a saving model separately tappable on phones', async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: 'zh-CN' })
+    const gate = holdRequest()
+    try {
+      const id = await openCodex(page, 'gpt-fake-mini', 'agent-full-access')
+      await page.route(`**/tasks/${id}/config`, async route => {
+        await gate.waiting
+        await route.continue()
+      })
+      const entry = chip(page, '模型')
+      await entry.tap()
+      await row(page, /^GPT Fake$/u).tap()
+      await row(page, /^Medium/u).tap()
+      await page.keyboard.press('Escape')
+      await page.locator('button.model-picker[aria-busy=true]:visible').waitFor()
+      const toolbar = page.locator('.composer-toolbar:visible').first()
+      await toolbar.getByRole('button', { name: '更多选项', exact: true }).waitFor()
+      expect(await toolbar.locator('.composer-permission[data-amber]').innerText()).toBe('Full Access')
+      const checkButtons = async (width: number) => {
+        await page.setViewportSize({ width, height: 844 })
+        const problems = await toolbar.evaluate(node => {
+          const buttons = [...node.querySelectorAll('button')].filter(button => button.getClientRects().length)
+          const slots = buttons
+            .map(button => ({ button, rect: button.getBoundingClientRect() }))
+            .toSorted((a, b) => a.rect.left - b.rect.left)
+          return slots.flatMap(({ button, rect }, index) => {
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+            if (!button.contains(hit)) return [`missed ${button.className}`]
+            if (index && rect.left < slots[index - 1].rect.right - 0.5) return [`overlap at ${button.className}`]
+            return []
+          })
+        })
+        expect(problems, `toolbar at ${width}px`).toEqual([])
+      }
+      for (const width of [320, 360, 392, 432, 390]) await checkButtons(width)
+      expect(await entry.locator('.ui-spinner').isVisible()).toBe(true)
+      expect(await entry.innerText()).toContain('Medium')
+      gate.release()
+      await expect.poll(() => entry.getAttribute('aria-busy')).toBeNull()
+      await checkButtons(320)
+      await entry.locator('.model-level > .ui-icon').waitFor()
+      await entry.tap()
+      expect(await row(page, /^Medium/u).getAttribute('aria-checked')).toBe('true')
+      // The unknown outcome adds text to the level while the receipt offers actions above the input.
+      await page.route(`**/tasks/${id}/config`, route => route.fulfill({ status: 504, json: { error: 'config-unknown' } }))
+      await row(page, /^High/u).tap()
+      await page.keyboard.press('Escape')
+      await toolbar.locator('.ui-sheet:visible').waitFor({ state: 'hidden' })
+      await page.locator('[data-config-unknown]').waitFor()
+      await checkButtons(360)
+      await checkButtons(390)
+    } finally {
+      gate.release()
+      await page.close()
+    }
+  })
+
+  it('does not show an earlier effort as selected after sending a model that cannot keep it', async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const first = holdRequest()
+    const second = holdRequest()
+    try {
+      const id = await openCodex(page, 'gpt-fake')
+      const writes: string[] = []
+      await page.route(`**/tasks/${id}/config`, async route => {
+        const { value } = route.request().postDataJSON()
+        writes.push(value)
+        if (writes.length === 1) await first.waiting
+        if (writes.length === 2) await second.waiting
+        await route.continue()
+      })
+      await openThinking(page)
+      await row(page, /^High/u).click()
+      await row(page, /^GPT Fake Mini/u).click()
+      first.release()
+      await expect.poll(() => writes).toEqual(['high', 'gpt-fake-mini'])
+      await row(page, /^GPT Fake$/u).click()
+      const selected = await row(page, /^High/u).getAttribute('aria-checked')
+      await row(page, /^High/u).click()
+      await page.keyboard.press('Escape')
+      const next = page.getByRole('textbox', { name: '继续对话', exact: true })
+      await next.fill('再选一次')
+      await next.press('Meta+Enter')
+      second.release()
+      await page.locator('.transcript').getByText('echo: 再选一次', { exact: true }).first().waitFor()
+      expect((await received('turn/start')).at(-1)?.params).toMatchObject({ model: 'gpt-fake', effort: 'high' })
+      expect(writes).toEqual(['high', 'gpt-fake-mini', 'gpt-fake', 'high'])
+      expect(selected).toBe('false')
+    } finally {
+      first.release()
+      second.release()
+      await page.close()
+    }
+  })
+
+  it('carries an in-flight level to the new model and accepts a change back before sending', async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const gate = holdRequest()
+    try {
+      const sessionId = await openCodex(page, 'gpt-fake')
+      const writes: string[] = []
+      await page.route(`**/tasks/${sessionId}/config`, async route => {
+        const { value } = route.request().postDataJSON()
+        writes.push(value)
+        if (writes.length === 1) await gate.waiting
+        await route.continue()
+      })
+      await openThinking(page)
+      expect(await row(page, /^Medium/u).getAttribute('aria-checked')).toBe('true')
+      await row(page, /^Low/u).click()
+      await expect.poll(() => writes).toEqual(['low'])
+      await row(page, /^GPT Fake Mini/u).click()
+      const carried = await row(page, /^Low/u).getAttribute('aria-checked')
+      await row(page, /^Medium/u).click()
+      await page.keyboard.press('Escape')
+      const next = page.getByRole('textbox', { name: '继续对话', exact: true })
+      await next.fill('切回中等')
+      await next.press('Meta+Enter')
+      gate.release()
+      await page.locator('.transcript').getByText('echo: 切回中等', { exact: true }).first().waitFor()
+      expect((await received('turn/start')).at(-1)?.params).toMatchObject({ model: 'gpt-fake-mini', effort: 'medium' })
+      expect(carried).toBe('true')
+      expect(writes).toEqual(['low', 'gpt-fake-mini', 'medium'])
+    } finally {
+      gate.release()
+      await page.close()
+    }
+  })
+
+  it.each([400, 504])('keeps a waiting attachment draft when a model change fails first (%i)', async status => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const gate = holdRequest()
+    try {
+      const sessionId = await openCodex(page, 'gpt-fake')
+      const prompts: string[] = []
+      page.on('request', request => {
+        if (request.method() === 'POST' && request.url().endsWith(`/tasks/${sessionId}/prompt`)) prompts.push(request.postDataJSON().prompt)
+      })
+      await page.route('**/link/api/attachments', async route => {
+        await gate.waiting
+        await route.continue()
+      })
+      await page.route(`**/tasks/${sessionId}/config`, route =>
+        route.fulfill({ status, json: { error: status === 400 ? 'config-value-invalid' : 'config-unknown' } }),
+      )
+      const composer = page.locator('form.composer:visible')
+      const next = composer.getByRole('textbox', { name: '继续对话', exact: true })
+      await composer.getByLabel('选择附件', { exact: true }).setInputFiles({
+        name: 'notes.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('model pick'),
+      })
+      await next.fill('附件等待设置')
+      await next.press('Meta+Enter')
+      const cancel = composer.getByRole('button', { name: '取消发送', exact: true })
+      await cancel.waitFor()
+      await openThinking(page)
+      const failed = page.waitForResponse(`**/tasks/${sessionId}/config`)
+      await row(page, /^GPT Fake Mini/u).click()
+      expect((await failed).status()).toBe(status)
+      await page.keyboard.press('Escape')
+      if (status === 504) await composer.locator('[data-config-unknown]').waitFor()
+      await expect.poll(() => chip(page, '模型').innerText()).not.toContain('Mini')
+      const done = page.waitForResponse('**/link/api/attachments')
+      gate.release()
+      expect((await done).ok()).toBe(true)
+      await cancel.waitFor({ state: 'hidden' })
+      expect(prompts).toEqual([])
+      expect(await promptValue(next)).toBe('附件等待设置')
+      await composer.locator('.attachment-draft[data-state="ready"]').getByRole('button', { name: 'notes.txt', exact: true }).waitFor()
+    } finally {
+      gate.release()
+      await page.close()
+    }
+  })
+
+  it.each(['applied', 'refused', 'unknown', 'unknown-level'])(
+    'keeps quick Codex picks visible and sends only after confirmation (%s)',
+    async outcome => {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+      const gate = holdRequest()
+      try {
+        const page = await context.newPage()
+        const sessionId = await openCodex(page, 'gpt-fake-mini')
+        const writes: string[] = []
+        const requests: string[] = []
+        await page.route(`**/tasks/${sessionId}/config`, async route => {
+          const { configId, value, requestId } = route.request().postDataJSON()
+          requests.push(requestId)
+          writes.push(`${configId}=${value}`)
+          if (writes.length === 1) await gate.waiting
+          if (outcome === 'refused') return route.fulfill({ status: 400, json: { error: 'config-value-invalid' } })
+          if (outcome === 'unknown' || (outcome === 'unknown-level' && configId === 'reasoning_effort'))
+            return route.fulfill({ status: 504, json: { error: 'config-unknown' } })
+          await route.continue()
+        })
+        page.on('request', request => {
+          if (request.method() === 'POST' && request.url().endsWith(`/tasks/${sessionId}/prompt`)) writes.push('prompt')
+        })
+        await openThinking(page)
+        await row(page, /^GPT Fake$/u).click()
+        await expect.poll(() => writes).toEqual(['model=gpt-fake'])
+        // Even after the slow-write hint, the chip keeps the selection and the panel keeps accepting its settings.
+        if (outcome === 'applied') {
+          await page.locator('.ui-board-levels[aria-busy=true]:visible').waitFor()
+          expect(await chip(page, '模型').getAttribute('aria-busy')).toBe('true')
+        }
+        expect(await chip(page, '模型').innerText()).toContain('GPT Fake')
+        expect(await chip(page, '模型').innerText()).not.toContain('Mini')
+        await row(page, /^Low/u).click()
+        await row(page, /^High/u).click()
+        const fast = page.locator('.model-setting:visible').getByRole('radio', { name: '快速', exact: true })
+        await fast.click()
+        expect(await row(page, /^High/u).getAttribute('aria-checked')).toBe('true')
+        expect(await fast.getAttribute('aria-checked')).toBe('true')
+        expect(await chip(page, '模型').innerText()).toContain('High')
+        await page.keyboard.press('Escape')
+        if (outcome === 'applied') {
+          for (const width of [390, 768, 1440]) {
+            await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+            await chip(page, '模型').click()
+            await page.locator('.ui-board:visible [aria-busy=true]').first().waitFor()
+            expect(await row(page, /^High/u).getAttribute('aria-checked')).toBe('true')
+            expect(await fast.getAttribute('aria-checked')).toBe('true')
+            for (const colorScheme of ['light', 'dark'] as const) {
+              await page.emulateMedia({ colorScheme })
+              await noHorizontalOverflow(page, page.locator('.ui-board:visible'))
+              await page.screenshot({ path: `${OUTPUT}/codex-saving-${width}-${colorScheme}.png`, animations: 'disabled' })
+            }
+            await page.keyboard.press('Escape')
+            await expect.poll(() => chip(page, '模型').getAttribute('aria-expanded')).toBe('false')
+            // Narrow toolbars normally show only the level. A slow save still needs a visible progress indicator.
+            const entry = chip(page, '模型')
+            expect(await entry.locator('.ui-spinner').isVisible()).toBe(true)
+            expect(await entry.innerText()).toContain('GPT Fake')
+            expect(await entry.innerText()).toContain('High')
+            await noHorizontalOverflow(page, page.locator('.composer-toolbar:visible').first())
+            await page.screenshot({ path: `${OUTPUT}/codex-saving-entry-${width}.png`, animations: 'disabled' })
+          }
+          await expect.poll(() => chip(page, '模型').evaluate(el => el === document.activeElement)).toBe(true)
+        }
+        const next = page.getByRole('textbox', { name: '继续对话', exact: true })
+        await next.fill('按最新选择继续')
+        await next.press('Meta+Enter')
+        expect(writes).toEqual(['model=gpt-fake'])
+        gate.release()
+        if (outcome !== 'applied') {
+          // A later failure keeps the earlier, confirmed model. Neither the unsent speed nor the prompt follows.
+          const attempted = outcome === 'unknown-level' ? ['model=gpt-fake', 'reasoning_effort=high'] : ['model=gpt-fake']
+          if (outcome !== 'unknown-level') await expect.poll(() => chip(page, '模型').innerText()).toContain('GPT Fake Mini')
+          if (outcome !== 'refused') {
+            const bar = page.locator('[data-config-unknown]')
+            await bar.waitFor()
+            if (outcome === 'unknown-level') expect(await chip(page, '模型').innerText()).not.toContain('Mini')
+            const send = page.locator('form.composer:visible').getByRole('button', { name: '发送', exact: true })
+            expect(await send.isEnabled()).toBe(false)
+            await next.press('Meta+Enter')
+            expect(writes).toEqual(attempted)
+            const request = requests.at(-1)
+            await bar.getByRole('button', { name: '重试同一请求', exact: true }).click()
+            await expect.poll(() => writes).toEqual([...attempted, attempted.at(-1)])
+            expect(requests.at(-1)).toBe(request)
+          } else expect(writes).toEqual(attempted)
+          expect(await promptValue(next)).toBe('按最新选择继续')
+          return
+        }
+        await page.locator('.transcript').getByText('echo: 按最新选择继续', { exact: true }).first().waitFor()
+        expect(writes).toEqual(['model=gpt-fake', 'reasoning_effort=high', 'service_tier=priority', 'prompt'])
+        expect(new Set(requests).size).toBe(3)
+        expect((await received('turn/start')).at(-1)?.params).toMatchObject({ model: 'gpt-fake', effort: 'high', serviceTier: 'priority' })
+      } finally {
+        gate.release()
+        await context.close()
+      }
+    },
+  )
+
   it('keeps identical model IDs on their own accounts across selection, search and session start', async () => {
     const accountDirectory = join(directory, 'work-account')
     await mkdir(accountDirectory)
@@ -1216,16 +1567,59 @@ describe("choosing one of Codex's own models in a draft", () => {
     try {
       const page = await context.newPage()
       page.setDefaultTimeout(15_000)
+      const reads: boolean[] = []
+      const prefetch = holdRequest()
+      await page.route(`**/link/api/agents/${agent.id}/catalogue`, async route => {
+        reads.push(route.request().postDataJSON().auto)
+        await prefetch.waiting
+        await route.continue()
+      })
       await enrollBrowser(page, host, { scopes: ['view', 'run', 'admin'] })
       await connected(page)
-      await chip(page, '模型').click()
-      await row(page, /^GPT Fake Mini/u).waitFor()
       const work = page.getByRole('tab', { name: 'Codex · 工作', exact: true }).filter({ visible: true })
+      try {
+        expect(reads).toEqual([])
+        await chip(page, '模型').click()
+        await row(page, /^GPT Fake Mini/u).waitFor()
+        await expect.poll(() => reads).toEqual([true])
+        expect(await work.getAttribute('aria-selected')).toBe('false')
+        expect(await chip(page, '模型').innerText()).toContain('GPT Fake')
+        await page.keyboard.press('Escape')
+        await chip(page, '模型').click()
+        await work.waitFor()
+        expect(reads).toEqual([true])
+      } finally {
+        prefetch.release()
+      }
+      // The other account is searchable before its first click. The tab switch uses that same catalogue.
+      const search = page.locator('.ui-board-search input:visible')
+      await search.fill('Mini')
+      await expect.poll(() => page.locator('.ui-board-item:visible').filter({ hasText: 'GPT Fake Mini' }).count()).toBe(2)
+      await search.fill('')
       await work.click()
-      await row(page, /^GPT Fake Mini/u).waitFor()
+      expect(await row(page, /^GPT Fake Mini/u).isVisible()).toBe(true)
       await expect.poll(() => chip(page, 'Harness').innerText()).toContain('Codex · 工作')
+      // A short list and its speed control must fit without a scroll or a partially hidden last target.
+      const mini = row(page, /^GPT Fake Mini/u)
+      expect(
+        await mini.evaluate(element => {
+          const bounds = element.getBoundingClientRect()
+          const rows = element.closest('.ui-board-rows')!.getBoundingClientRect()
+          return (
+            bounds.top >= rows.top
+            && bounds.bottom <= rows.bottom
+            && element.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.bottom - 2))
+          )
+        }),
+      ).toBe(true)
       const shot = (name: string) => page.screenshot({ path: `${OUTPUT}/accounts-${name}.png`, animations: 'disabled' })
       await shot('1440-light')
+      const board = page.locator('.ui-board:visible')
+      const withSpeed = (await board.boundingBox())!.height
+      await mini.click()
+      await expect.poll(() => board.locator('.ui-board-foot').count()).toBe(0)
+      expect((await board.boundingBox())!.height).toBe(withSpeed)
+      await row(page, /^GPT Fake 默认/u).click()
       await page.keyboard.press('Escape')
       // The Harness menu lists Codex once, checked for the chosen account, whose name stays on the button.
       await chip(page, 'Harness').click()
@@ -1254,6 +1648,7 @@ describe("choosing one of Codex's own models in a draft", () => {
       await page.keyboard.press('Escape')
       await expect.poll(() => chip(page, 'Harness').innerText()).toContain('Codex · 工作')
       await expect.poll(() => chip(page, '模型').innerText()).toContain('GPT Fake Mini')
+      expect(reads).toEqual([true])
       const input = page.getByRole('textbox', { name: '新会话消息', exact: true })
       await input.fill('账号选择')
       await input.press('Meta+Enter')
@@ -1297,19 +1692,42 @@ describe("choosing one of Codex's own models in a draft", () => {
       await page.emulateMedia({ colorScheme: 'dark' })
       await page.screenshot({ path: `${OUTPUT}/accounts-session-other-1440-dark.png`, animations: 'disabled' })
       await page.emulateMedia({ colorScheme: 'light' })
-      await row(page, /^High/u).click()
+      const move = holdRequest()
+      const moving: string[] = []
+      await page.route('**/link/api/tasks/*/config', async route => {
+        const { account, configId } = route.request().postDataJSON()
+        moving.push(account ?? configId)
+        if (account) await move.waiting
+        await route.continue()
+      })
+      try {
+        await row(page, /^High/u).click()
+        await expect.poll(() => moving).toEqual(['codex'])
+        expect(await chip(page, '模型').innerText()).toContain('High')
+        expect(await chip(page, 'Harness').innerText()).toBe('Codex · 工作')
+        const fast = page.locator('.model-setting:visible').getByRole('radio', { name: '快速', exact: true })
+        await fast.click()
+        expect(await fast.getAttribute('aria-checked')).toBe('true')
+        expect(moving).toEqual(['codex'])
+      } finally {
+        move.release()
+      }
       await expect.poll(() => chip(page, 'Harness').innerText()).toBe('Codex')
+      await expect.poll(() => moving).toEqual(['codex', 'reasoning_effort', 'service_tier'])
       await expect.poll(() => chip(page, '模型').innerText()).toContain('High')
       await page.keyboard.press('Escape')
       // The first turn in the separate store carries the text record. The next one reports an automatic compaction.
       const followUp = page.getByRole('textbox', { name: '继续对话', exact: true })
+      const priorTurns = (await received('turn/start')).length
       await followUp.fill('接着做')
       await followUp.press('Meta+Enter')
+      await expect.poll(async () => (await received('turn/start')).length).toBe(priorTurns + 1)
       await page
         .locator('.transcript')
         .getByText(/echo:.*接着做/su)
         .first()
         .waitFor()
+      expect((await received('turn/start')).at(-1)?.params).toMatchObject({ model: 'gpt-fake', effort: 'high', serviceTier: 'priority' })
       await followUp.fill('auto-compact-complete')
       await followUp.press('Meta+Enter')
       await page.locator('.transcript').getByText('Codex 已压缩上下文', { exact: true }).waitFor()
@@ -1334,6 +1752,40 @@ describe("choosing one of Codex's own models in a draft", () => {
       expect(await promptValue(input)).toBe('保留原来的草稿')
     } finally {
       await context.close()
+    }
+  })
+
+  it('shows a cold session account as reading until it has actual choices', async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const gate = holdRequest()
+    const owner = await host.enroll({ listener: 'unix' })
+    const accountDirectory = await mkdtemp(join(directory, 'cold-'))
+    const { agent } = await owner.confirmedJson<{ agent: { id: string } }>('agents', {
+      method: 'POST',
+      body: { name: 'Codex · 测试', presetId: 'codex', command: 'codex', args: [], accountDirectory, sessions: 'separate' },
+    })
+    try {
+      let reads = 0
+      await page.route(`**/agents/${agent.id}/catalogue`, async route => {
+        reads++
+        await gate.waiting
+        await route.continue()
+      })
+      await openCodex(page, 'gpt-fake')
+      await openThinking(page)
+      await page.getByRole('tab', { name: 'Codex · 测试', exact: true }).click()
+      await expect.poll(() => reads).toBe(1)
+      const item = page.locator('.ui-board-item:visible').first()
+      expect(await item.getAttribute('aria-disabled')).toBe('true')
+      expect(await item.innerText()).toContain('正在读取')
+      gate.release()
+      await row(page, /^GPT Fake Mini/u).waitFor()
+      expect(await chip(page, 'Harness').innerText()).toBe('Codex')
+      expect(reads).toBe(1)
+    } finally {
+      gate.release()
+      await page.close()
+      await owner.request(`agents/${agent.id}`, { method: 'DELETE' })
     }
   })
 })

@@ -21,6 +21,7 @@ interface OwnMcpReadsHost {
   assertOpen(): void
   notify(sessionId?: string): void
   definitionNow(fresh?: boolean): string | undefined
+  configHashNow(fresh?: boolean): string | undefined
   currentLaunch(project?: ProjectConfig): Launch
   ensureProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live>
   discardProcess(key: string): Promise<void>
@@ -31,7 +32,7 @@ interface OwnMcpReadsHost {
 
 export class OwnMcpReads {
   /** The harness's own MCP servers as it last reported them, for the definition it reported them under. Memory only. */
-  private ownMcpState?: { definitionHash: string; last?: HarnessMcpReport; failed?: { at: string; message: string } }
+  private ownMcpState?: { definitionHash: string; configHash?: string; last?: HarnessMcpReport; failed?: { at: string; message: string } }
   /** 读取 of the harness's own MCP servers in progress; a second request shares it. */
   private mcpReading?: Promise<void>
 
@@ -53,7 +54,14 @@ export class OwnMcpReads {
   /** Its own MCP servers as it last reported them for its current definition; undefined when it never reports them. */
   ownMcp(): HarnessOwnMcp | undefined {
     if (!this.reportsOwnMcp()) return undefined
-    const known = this.ownMcpState && this.ownMcpState.definitionHash === this.host.definitionNow() ? this.ownMcpState : undefined
+    const state = this.ownMcpState
+    // A names-only report describes the CLI configuration. A live session reports its own running servers.
+    const known =
+      state
+      && state.definitionHash === this.host.definitionNow()
+      && (!state.last?.namesOnly || state.configHash === this.host.configHashNow())
+        ? state
+        : undefined
     return {
       ...(this.mcpReading ? { running: true as const } : {}),
       ...(known?.last ? { last: structuredClone(known.last) } : {}),
@@ -72,8 +80,10 @@ export class OwnMcpReads {
       this.host.notify()
       return
     }
+    const configHash = via === 'read' && parsed.data.namesOnly ? this.host.configHashNow() : undefined
     this.ownMcpState = {
       definitionHash,
+      ...(configHash ? { configHash } : {}),
       last: {
         servers: parsed.data.servers.map(server => ({ ...server, name: clip(this.context.redact(server.name), 128) })),
         at: this.host.now(),

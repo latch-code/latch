@@ -32,6 +32,7 @@ import {
   type AgentRecord,
 } from '../src/index.ts'
 import { CodexTeam, codexTeamItem, type CodexMemberUpdate } from '../src/wires/codex-team.ts'
+import { AcpWire } from '../src/wires/acp.ts'
 import { CodexWire, codexMcpServer, codexVersion, setCodexStopLimits, webSearchView } from '../src/wires/codex.ts'
 import { codexOptions, gatewayEffortOption } from '../src/codex-models.ts'
 import { configFromOptions } from '../src/mapping.ts'
@@ -3534,6 +3535,72 @@ describe('Codex over its app-server', () => {
       expect(bridge.ownMcp!()!.last!.hooks).toEqual(shownHooks)
       expect(sent(await t.log(), 'hooks/list').at(-1)!.params).toEqual({ threadId: expect.any(String) })
       expect(JSON.stringify(bridge.ownMcp!())).not.toMatch(/sk-live|audit|Managed Preferences|hooks\.json|managed:pre/u)
+    })
+
+    it('offers the configured model and its settings before optional hook and collaboration reports finish', async () => {
+      const t = await computer({
+        FAKE_CODEX_TIERS: '1',
+        FAKE_CODEX_HOOKS: HOOKS,
+        FAKE_CODEX_COLLABORATION: '1',
+        FAKE_CODEX_CONFIG: JSON.stringify({ model: 'gpt-fake-mini', model_reasoning_effort: 'medium' }),
+      })
+      const bridge = await t.open()
+      let release!: () => void
+      const held = new Promise<void>(resolve => {
+        release = resolve
+      })
+      const spawnWire = AcpWire.spawn.bind(AcpWire)
+      const slow = vi.spyOn(AcpWire, 'spawn').mockImplementationOnce((...args) => {
+        const connection = spawnWire(...args)
+        const request = connection.request.bind(connection)
+        vi.spyOn(connection, 'request').mockImplementation(async (...params) => {
+          const answer = await request(...params)
+          if (params[0] === 'hooks/list' || params[0] === 'collaborationMode/list') await held
+          return answer
+        })
+        return connection
+      })
+      const read = bridge.readCatalogue!({ auto: true })
+      try {
+        await vi.waitFor(
+          () =>
+            expect(bridge.catalogue?.()?.options).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ category: 'model', currentValue: 'gpt-fake-mini' }),
+                expect.objectContaining({ category: 'thought_level', currentValue: 'medium' }),
+              ]),
+            ),
+          { timeout: 5000 },
+        )
+        expect(bridge.catalogueRead?.()?.running).toBe(true)
+        expect(bridge.catalogue?.()?.perModel.find(item => item.model === 'gpt-fake')?.options).toContainEqual(
+          expect.objectContaining({ id: 'service_tier' }),
+        )
+      } finally {
+        release()
+        slow.mockRestore()
+        await read
+      }
+      expect(bridge.catalogue?.()?.options).toContainEqual(expect.objectContaining({ category: 'collaboration' }))
+      expect(bridge.ownMcp?.()?.last?.hooks).toEqual(shownHooks)
+      expect(sent(await t.log(), 'model/list')).toHaveLength(1)
+      await bridge.readCatalogue!({ auto: false })
+      expect(sent(await t.log(), 'model/list')).toHaveLength(2)
+      expect(sent(await t.log(), 'hooks/list')).toHaveLength(1)
+      expect(sent(await t.log(), 'thread/start')).toHaveLength(0)
+    })
+
+    it('refreshes the catalogue hook report when the Codex configuration changes', async () => {
+      let digest = 'a'.repeat(64)
+      const t = await computer({ FAKE_CODEX_HOOKS: HOOKS }, [], { storeAccess: { configDigest: () => digest } })
+      const bridge = await t.open()
+      await bridge.readCatalogue!({ auto: true })
+      expect(bridge.ownMcp!()?.last?.hooks).toEqual(shownHooks)
+      digest = 'b'.repeat(64)
+      expect(bridge.ownMcp!()?.last).toBeUndefined()
+      await bridge.readCatalogue!({ auto: true })
+      expect(bridge.ownMcp!()?.last?.hooks).toEqual(shownHooks)
+      expect(sent(await t.log(), 'hooks/list')).toHaveLength(2)
     })
 
     it('names its servers and hooks before any session from the draft’s read of its configuration, starting none', async () => {

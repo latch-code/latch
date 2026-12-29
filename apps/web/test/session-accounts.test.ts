@@ -241,17 +241,17 @@ describe('the accounts an open session can run as', () => {
 describe('the config write of an account move', () => {
   it('carries the account and `reseed` in the write and in every retry and 核对 of the same request', () => {
     const requests = new ConfigRequests()
-    const move = requests.begin('s', 'model', 'gpt-5.4', false, { account: 'codex-c' })!
+    const move = requests.begin('s', 'model', 'gpt-5.4', { account: 'codex-c', blocksSend: 'model' })!
     expect(configBody(move)).toEqual({ configId: 'model', value: 'gpt-5.4', account: 'codex-c' })
     const plain = new ConfigRequests().begin('t', 'model', 'gpt-5.4')!
     expect(configBody(plain)).toEqual({ configId: 'model', value: 'gpt-5.4' })
-    const again = new ConfigRequests().begin('u', 'model', 'gpt-5.5', false, { account: 'codex', reseed: true })!
+    const again = new ConfigRequests().begin('u', 'model', 'gpt-5.5', { account: 'codex', reseed: true })!
     expect(configBody(again)).toEqual({ configId: 'model', value: 'gpt-5.5', account: 'codex', reseed: true })
   })
 
   it('settles an unknown move only by its receipt: the same model reads alike on either account', () => {
     const requests = new ConfigRequests()
-    const move = requests.begin('s', 'model', 'gpt-5.5', false, { account: 'codex-b' })!
+    const move = requests.begin('s', 'model', 'gpt-5.5', { account: 'codex-b', blocksSend: 'model' })!
     const plain = requests.begin('t', 'model', 'gpt-5.5')!
     move.unknown = true
     plain.unknown = true

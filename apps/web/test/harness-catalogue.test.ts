@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { HarnessInfo } from '@latch-code/protocol'
 import {
   panelCatalogueTarget,
+  prefetchAccountCatalogues,
   prefetchOnDraft,
   readHarnessCatalogue,
   readModelOnSelect,
@@ -13,6 +14,7 @@ import {
   slashCatalogueTarget,
 } from '../src/composer/harnessCatalogue.tsx'
 import { saveOfferedPreset } from '../src/core/offeredHarness.ts'
+import { bindAllAuthorities } from '../src/core/authorityRegistry.ts'
 import { fakeHostApi } from './host-api.ts'
 
 vi.mock('../src/core/offeredHarness.ts', () => ({ saveOfferedPreset: vi.fn() }))
@@ -117,6 +119,92 @@ describe('reading a Harness by selection', () => {
 })
 
 describe('a visible draft prefetching its Harness by itself', () => {
+  it('discards late account results and retries a previous failure after the authority changes', async () => {
+    const remote = fakeHostApi('identity')
+    const peer = { ...harness({ when: 'select', modes: false }), id: 'peer', presetId: 'codex' }
+    const current = { ...peer, id: 'codex' }
+    const done = vi.fn()
+    const pick = () => prefetchAccountCatalogues(remote, current, [current, peer], access, done)
+    let fail!: (cause: Error) => void
+    remote.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject
+      }),
+    )
+    let finish!: () => void
+    remote.mockReturnValueOnce(
+      new Promise(resolve => {
+        finish = () => resolve({ ran: true })
+      }),
+    )
+    try {
+      bindAllAuthorities('first')
+      pick()
+      const previous = readHarnessCatalogue(remote, peer, true)
+      bindAllAuthorities('second')
+      pick()
+      expect(remote).toHaveBeenCalledTimes(2)
+      fail(new Error('old identity'))
+      await expect(previous).rejects.toThrow('old identity')
+      expect(done).not.toHaveBeenCalled()
+      expect(readsOnSelect(remote, peer, access)).toBe(false)
+      finish()
+      await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1))
+      expect(readsOnSelect(remote, peer, access)).toBe(true)
+      remote.mockRejectedValueOnce(new Error('offline'))
+      await expect(readHarnessCatalogue(remote, peer, false)).rejects.toThrow('offline')
+      expect(readsOnSelect(remote, peer, access)).toBe(false)
+      bindAllAuthorities('third')
+      expect(readsOnSelect(remote, peer, access)).toBe(true)
+    } finally {
+      fail(new Error('finished'))
+      finish()
+      bindAllAuthorities(null)
+    }
+  })
+  it('only prefetches missing saved Codex accounts with run access and shares reads with a quick switch', async () => {
+    const remote = fakeHostApi('peer')
+    const current = { ...harness({ when: 'select', modes: false }), id: 'codex', presetId: 'codex' }
+    const work = { ...current, id: 'codex-work', account: true as const }
+    const accounts: HarnessInfo[] = [
+      current,
+      { ...work, id: 'different', presetId: 'claude-agent' },
+      { ...work, id: 'offered', offer: { presetId: 'codex' } },
+      { ...work, id: 'disabled', status: 'unavailable' },
+      { ...work, id: 'request', catalogueRead: { when: 'request', modes: false } },
+      { ...work, id: 'session', catalogueRead: { when: 'select', modes: true } },
+      { ...work, id: 'running', catalogueRead: { when: 'select', modes: false, running: true } },
+      { ...work, id: 'failed', catalogueRead: { when: 'select', modes: false, last: { at: 'now', ok: false } } },
+      { ...work, id: 'cached', catalogue: { options: [], perModel: [], reportedAt: 'now', source: 'check' } },
+      work,
+    ]
+    const done = vi.fn()
+    remote.mockResolvedValue({ ran: true })
+    prefetchAccountCatalogues(remote, current, accounts, { scopes: new Set(['view']) }, done)
+    expect(remote).not.toHaveBeenCalled()
+    prefetchAccountCatalogues(remote, current, accounts, access, done)
+    prefetchOnDraft(remote, work, access, done)
+    prefetchAccountCatalogues(remote, current, accounts, access, done)
+    expect(readsOnSelect(api, work, access)).toBe(true)
+    await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1))
+    prefetchAccountCatalogues(remote, current, accounts, access, done)
+    expect(remote).toHaveBeenCalledExactlyOnceWith('agents/codex-work/catalogue', { method: 'POST', body: { auto: true } })
+  })
+
+  it('limits background reads across reopenings and prioritizes the tab actually picked', async () => {
+    const remote = fakeHostApi('many')
+    const current = { ...harness({ when: 'select', modes: false }), id: 'codex', presetId: 'codex' }
+    const accounts = ['one', 'two', 'three', 'four'].map(id => ({ ...current, id, account: true as const }))
+    remote.mockResolvedValue({ ran: true })
+    const done = vi.fn()
+    prefetchAccountCatalogues(remote, current, accounts, access, done)
+    prefetchAccountCatalogues(remote, current, accounts, access, done)
+    expect(remote).toHaveBeenCalledTimes(2)
+    prefetchAccountCatalogues(remote, current, accounts, access, done, 'four')
+    expect(remote.mock.calls.map(([path]) => path)).toEqual(['agents/one/catalogue', 'agents/two/catalogue', 'agents/four/catalogue'])
+    await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(3))
+  })
+
   it('asks once per Host observation, so a refused read and the snapshot it brings back ask nothing more', async () => {
     api.mockClear().mockResolvedValue({ ran: false })
     const unconfirmed = { ...harness({ when: 'select', modes: true }), id: 'unconfirmed-agent', commandCatalogue: { generation: 'one' } }
