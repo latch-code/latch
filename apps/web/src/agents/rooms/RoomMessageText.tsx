@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { FileText, Hash, UserRound } from 'lucide-react'
 import type { AgentRoomFileRef, AgentRoomUi, CustomAgentSummary } from '@latch-code/protocol'
 import { Button, Icon, InlineNotice } from '@latch-code/ui'
@@ -219,7 +219,18 @@ export const RoomPersonText = memo(function RoomPersonText({
   onSessionClick?: (sessionId: string) => void
 }) {
   const parts = fencedParts(text)
-  const linkScope = useMemo(() => (roomId ? { roomId, enabled: true } : undefined), [roomId])
+  const parentLinkScope = useContext(GitHubLinkScopeContext)
+  const linkScope = useMemo(
+    () =>
+      roomId
+        ? {
+            roomId,
+            enabled: parentLinkScope ? parentLinkScope.enabled : true,
+            ...(parentLinkScope?.avatars ? { avatars: true } : {}),
+          }
+        : undefined,
+    [roomId, parentLinkScope],
+  )
   const content = !parts.some(part => part.kind === 'code') ? (
     <p className="agent-room-person-text">
       {renderMentionSegments(text, agents, fileRefs, onMentionClick, true, sessionLabels, onSessionClick)}
@@ -364,7 +375,15 @@ export const RoomAgentText = memo(function RoomAgentText({
     return chunk => renderMentionSegments(chunk, agents, undefined, onMentionClick, false, sessionLabels, onSessionClick)
   }, [hasRoomTokens, agents, onMentionClick, sessionLabels, onSessionClick])
 
-  const linkScope = useMemo(() => ({ roomId, enabled: !streaming }), [roomId, streaming])
+  const parentLinkScope = useContext(GitHubLinkScopeContext)
+  const linkScope = useMemo(
+    () => ({
+      roomId,
+      enabled: !streaming && (parentLinkScope ? parentLinkScope.enabled : true),
+      ...(parentLinkScope?.avatars ? { avatars: true } : {}),
+    }),
+    [roomId, streaming, parentLinkScope],
+  )
   const rawBody = hasVisibleText ? (
     decorate ? (
       <MessageInlineTextContext.Provider value={decorate}>

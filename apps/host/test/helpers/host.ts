@@ -36,6 +36,8 @@ export function startTestHost(options: TestHostOptions = {}): Promise<TestHost> 
         nativeNearby: () => true,
         // Never the person's own ~/.latch/relays: a folder of the fixture, empty unless a test fills it.
         relayFilesHome: setup.runtimeParent,
+        // Never reach avatars.githubusercontent.com in tests unless explicitly injected.
+        githubAvatarFetch: false,
         // Keep test fixtures deterministic across macOS and Linux CI; headless tests opt in explicitly via `headless: true`.
         headless: false,
         ...rest,

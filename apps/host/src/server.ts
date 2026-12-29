@@ -265,6 +265,8 @@ import {
   isProviderKind,
   PROVIDER_PRESETS,
   isLocalListener,
+  GITHUB_DEFAULT_HOST,
+  githubLogin,
   readsProjectFiles,
   type DataScope,
   isNativeListener,
@@ -546,6 +548,7 @@ import {
   readGitHubItem,
   type GitHubCliOptions,
 } from './github-read.ts'
+import { GitHubAvatarCache, type CachedGitHubAvatar } from './github-avatars.ts'
 import {
   DRAFT_DELIVERY_DEFINITION,
   DRAFT_DELIVERY_TOOL,
@@ -1560,6 +1563,8 @@ export interface ServerOptions {
   nativeDirectoryFetch?: FetchLike
   /** Composition-root injection for `web_fetch`; production uses a public-only, DNS-checked fetch without the model allowlist. */
   webPublicFetch?: FetchLike
+  /** Composition-root injection for GitHub author avatars; `false` disables outbound fetches in test fixtures. */
+  githubAvatarFetch?: FetchLike | false
   /**
    * The person's `gh`, for each Agent's GitHub connection (`github-read.ts`). The start script passes `{}`: the login
    * shell and the Host's environment. Left out, as in tests, nothing is run and `gh` counts as missing.
@@ -3667,6 +3672,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ?? createPublicWebFetch({
         ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
       })
+    const githubAvatars = new GitHubAvatarCache(
+      options.githubAvatarFetch === false ? undefined : (options.githubAvatarFetch ?? publicWebFetch),
+      now,
+    )
+    startupCleanup.push(() => githubAvatars.close())
     const browserRisks = new Map<string, { key: string; risk: RiskLevel; screenshot?: ReturnType<typeof screenshotApproval> }>()
     registry.register(
       createBrowserToolsPlugin({
@@ -7459,7 +7469,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           )
         },
       },
-      ...(options.gitDelivery ? { git: options.gitDelivery } : {}),
+      git: {
+        ...options.gitDelivery,
+        onGitHubAuthor: (host, login, scope) => githubAvatars.warm(login, scope, host),
+      },
       branches: {
         async folderBranches(id) {
           const record = requireProject(id)
@@ -18829,6 +18842,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         worktreeCleanupReceipts: true,
         extensions: true,
         githubLinkSummaries: true,
+        githubAvatars: true,
         ...routes.features(caller),
       }
     }
@@ -25681,7 +25695,55 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           res.off('close', onClose)
         }
         agentAccess(caller)
+        for (const item of items) {
+          if (item.author && item.host === GITHUB_DEFAULT_HOST) githubAvatars.warm(item.author, 'all', item.host)
+        }
         json(res, { items, observedAt: new Date(now()).toISOString() })
+        return true
+      }
+      const githubAvatarMatch = /^\/link\/api\/github\/avatars\/([^/]+)$/u.exec(path)
+      if (githubAvatarMatch) {
+        if (method !== 'GET') throw new AppError(404, 'not-found', '接口不存在。')
+        requireDevice(caller)
+        requireScope(caller, 'view')
+        recheck(caller, 'view')
+        const scope = devices.get(caller.device.id)?.dataScope
+        if (!readsProjectFiles(scope)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括会话文件夹中的文件')
+        limits.files.take(caller.device.id)
+        const login = safeDecode(githubAvatarMatch[1]!)
+        if (!githubLogin(login)) throw new AppError(404, 'github-avatar-missing', '找不到这张头像。')
+        const controller = new AbortController()
+        const onClose = () => controller.abort()
+        res.once('close', onClose)
+        let picture: CachedGitHubAvatar | undefined
+        try {
+          picture = await githubAvatars.read(login, scope === 'all' ? 'all' : 'files', controller.signal)
+        } finally {
+          res.off('close', onClose)
+        }
+        recheck(caller, 'view')
+        const stillScope = devices.get(caller.device.id)?.dataScope
+        if (!readsProjectFiles(stillScope)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括会话文件夹中的文件')
+        if (!picture || (stillScope !== 'all' && !githubAvatars.visibleTo(login, 'files')))
+          throw new AppError(404, 'github-avatar-missing', '找不到这张头像。')
+        if (req.headers['if-none-match'] === picture.etag) {
+          res.writeHead(304, { etag: picture.etag, 'cache-control': 'private, no-store' })
+          res.end()
+          return true
+        }
+        const ext =
+          picture.mime === 'image/png' ? 'png' : picture.mime === 'image/jpeg' ? 'jpg' : picture.mime === 'image/webp' ? 'webp' : 'gif'
+        res.writeHead(200, {
+          'content-type': picture.mime,
+          'content-length': picture.bytes.length,
+          'content-disposition': `inline; filename="avatar.${ext}"`,
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "sandbox; default-src 'none'",
+          'cross-origin-resource-policy': 'same-origin',
+          'cache-control': 'private, no-store',
+          etag: picture.etag,
+        })
+        res.end(picture.bytes)
         return true
       }
       if (path === '/link/api/web-search' && method === 'GET') {
@@ -29034,6 +29096,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => configRequests.close(), timeoutMs: 3_000 },
             { run: () => promptQueues.close(), timeoutMs: 3_000 },
             { run: () => conversationRefs.close(), timeoutMs: 3_000 },
+            { run: () => githubAvatars.close(), timeoutMs: 3_000 },
             { run: () => agentProbes.close(), timeoutMs: 3_000 },
             { run: () => harnessHub.close(), timeoutMs: 10_000 },
             { run: () => modelGateway.close(), timeoutMs: 5_000 },

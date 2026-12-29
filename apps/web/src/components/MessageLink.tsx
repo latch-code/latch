@@ -39,7 +39,9 @@ import {
 } from '@latch-code/ui'
 import { GITHUB_MARK } from '../brands.ts'
 import { DeliveryLinkContext } from '../conversation/changesLink.ts'
-import { useGitHubLinkSummary } from '../core/githubLinkSummaries.ts'
+import { prefetchGitHubAvatar, useGitHubAvatar } from '../core/githubAvatars.ts'
+import { GitHubLinkScopeContext, useGitHubLinkSummary } from '../core/githubLinkSummaries.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { parseTime, useHostNow } from '../core/hostClock.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { workbenchDeliveryCache } from '../core/sessionCache.ts'
@@ -247,6 +249,7 @@ function LinkPreview({
   const closeLayer = useLayerClose()
   const { state: copyState, copy } = useCopy()
   const deliveryLink = useContext(DeliveryLinkContext)
+  const linkScope = useContext(GitHubLinkScopeContext)
   const sameCommitRepo = useSessionRepoCommit(ghLink?.kind === 'commit' ? ghLink : undefined)
   const pr = observed?.pr
   const summary = summaryEntry?.summary
@@ -263,6 +266,10 @@ function LinkPreview({
       : undefined
   const decision = pr?.reviewDecision ?? summary?.reviewDecision
   const author = pr?.author ?? summary?.author
+  const { url: avatarUrl, onError: onAvatarError } = useGitHubAvatar(
+    github ? author : undefined,
+    Boolean(github && author && linkScope?.avatars),
+  )
   const additions = pr?.additions ?? summary?.additions
   const deletions = pr?.deletions ?? summary?.deletions
   const changedFiles = pr?.changedFiles ?? summary?.changedFiles
@@ -313,8 +320,18 @@ function LinkPreview({
         <span className="message-link-stats">
           {author && (
             <span className="message-link-author">
-              <span className="message-link-avatar" aria-hidden="true">
-                {author.slice(0, 1).toUpperCase()}
+              <span className="message-link-avatar" data-picture={avatarUrl ? '' : undefined} aria-hidden="true">
+                {avatarUrl ? (
+                  <img
+                    className="message-link-avatar-img"
+                    src={avatarUrl}
+                    alt=""
+                    decoding="async"
+                    onError={() => onAvatarError(avatarUrl)}
+                  />
+                ) : (
+                  author.slice(0, 1).toUpperCase()
+                )}
               </span>
               <bdi>{author}</bdi>
             </span>
@@ -444,12 +461,28 @@ function analyzeMessageHref(href: string): ParsedMessageHref {
   return { url, safe, github, localService, ghLink, itemRef }
 }
 
-/** Only decorates links already admitted by the message renderer. Never fetches an external page or remote image. */
-export function MessageLink({ href, children, label, title, ...props }: ComponentPropsWithoutRef<'a'> & { href: string; label?: string }) {
+/** Only decorates links already admitted by the message renderer. Never fetches an external page or third-party image from the browser. */
+export function MessageLink({
+  href,
+  children,
+  label,
+  title,
+  onPointerEnter,
+  onPointerDown,
+  onFocus,
+  ...props
+}: ComponentPropsWithoutRef<'a'> & { href: string; label?: string }) {
+  const api = useApi()
+  const linkScope = useContext(GitHubLinkScopeContext)
   const settled = useContext(ReplySettled)
   const { url, safe, github, localService, ghLink, itemRef } = useMemo(() => analyzeMessageHref(href), [href])
   const observed = useObservedPull(itemRef)
   const summaryEntry = useGitHubLinkSummary(itemRef, !settled || observed !== undefined)
+  const author = observed?.pr.author ?? summaryEntry?.summary.author
+  const canPrefetchAvatar = Boolean(github && author && linkScope?.avatars)
+  const warmAvatar = () => {
+    if (canPrefetchAvatar) prefetchGitHubAvatar(api, author, true)
+  }
   const resolvedTitle = observed?.pr.title || summaryEntry?.summary.title || (title && !looksSecret(title) ? title : undefined)
   const badge: LinkStateBadge | undefined = observed?.pr
     ? pullStateBadge(observed.pr.state, observed.pr.draft)
@@ -485,6 +518,18 @@ export function MessageLink({ href, children, label, title, ...props }: Componen
         title={preview ? undefined : title}
         target="_blank"
         rel="noopener noreferrer"
+        onPointerEnter={event => {
+          if (event.pointerType !== 'touch') warmAvatar()
+          onPointerEnter?.(event)
+        }}
+        onPointerDown={event => {
+          if (event.pointerType === 'touch') warmAvatar()
+          onPointerDown?.(event)
+        }}
+        onFocus={event => {
+          warmAvatar()
+          onFocus?.(event)
+        }}
         data-icon-link={hasIcon ? '' : undefined}
         data-local-link={localService ? '' : undefined}
         data-compact-link={compactLabel ? '' : undefined}>
