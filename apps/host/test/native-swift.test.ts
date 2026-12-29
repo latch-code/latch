@@ -5619,11 +5619,34 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         rejected: true,
         stillReading: true,
         installs: 1,
+        recoveredReady: true,
+        usedActualWinner: true,
+        recoveredClose: true,
       })
     } finally {
       await host.close()
     }
   })
+  it.each(['kept', 'replacement', 'withdrawn', 'locked'])(
+    'keeps a rejected handoff private and respects the original proof (%s)',
+    async lostProof => {
+      const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+      const route = 'POST /link/api/native/verification'
+      try {
+        const owner = await host.enroll({ listener: 'unix' })
+        const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+        nativeMalformedSuccess.add(route)
+        expect(await invoke({ operation: 'nativeReconnect', lostProof, payload: invitation.payload, port: host.host.nativePort })).toEqual({
+          unpublished: true,
+          valid: lostProof === 'kept' || lostProof === 'replacement',
+          signatures: 1,
+        })
+      } finally {
+        nativeMalformedSuccess.delete(route)
+        await host.close()
+      }
+    },
+  )
   it('reconnects the phone: late direct wins, relay upgrades to direct, the window is rechecked and nothing is resent', async () => {
     // The held read is of 通用's detail, which only a Host that kept one answers.
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, seed: withGeneral() })

@@ -62,6 +62,8 @@ public struct BodyLease: Sendable {
     }
     public func sameWindow(as other: BodyLease) -> Bool { authority === other.authority && id == other.id }
     public func requireValid() throws { guard valid else { throw NativeFailure.expired } }
+    /** Only the workspace that passed the final synchronous handoff checks may publish a recovered window. */
+    func publish() throws { try authority.publish(id) }
     fileprivate func extend(until next: Date) { clock.extend(until: next) }
     /** Rebinding a UI observer keeps this lease's live wall and monotonic deadlines, following in-place renewals. */
     public func waitForInvalidation() async throws {
@@ -77,11 +79,27 @@ public struct BodyLease: Sendable {
 private final class WindowAuthority: @unchecked Sendable {
     private let lock = NSLock()
     private var current = UUID()
-    func accepts(_ id: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return current == id }
-    func replace() -> UUID { lock.lock(); defer { lock.unlock() }; current = UUID(); return current }
+    private var pending = false
+    var isPending: Bool { lock.withLock { pending } }
+    func accepts(_ id: UUID) -> Bool { lock.withLock { !pending && current == id } }
+    func replace(pending: Bool = false) -> UUID {
+        lock.withLock { current = UUID(); self.pending = pending; return current }
+    }
+    func publish(_ id: UUID) throws {
+        try lock.withLock {
+            guard current == id else { throw NativeFailure.expired }
+            pending = false
+        }
+    }
 }
+/** The deadline belongs to the original signature, even when a candidate fails after recovery. */
+struct WindowRecoveryProof: Equatable, Sendable {
+    let receipt: String
+    let deadline: ContinuousClock.Instant
+}
+
 struct PreparedWindowRestore: Sendable {
-    enum State: Sendable { case existing(String, Date), recovered(String, Date, String), none }
+    enum State: Sendable { case existing(String, Date), recovered(String, Date, WindowRecoveryProof), none }
     let opening: String
     let version: UUID
     let state: State
@@ -103,8 +121,7 @@ public actor NativeVerification {
     private var opening = UUID().uuidString
     private var window: Window?
     private var windowConnection: ObjectIdentifier?
-    private var proof: String?
-    private var proofDeadline: ContinuousClock.Instant?
+    private var proof: WindowRecoveryProof?
     private var flight: Task<BodyLease, Error>?
     private var flightId: UUID?
     private var renewFlight: Task<NativeWindowRenewalResult, Error>?
@@ -116,10 +133,10 @@ public actor NativeVerification {
     private var prefetched: Challenge?
     private var prefetching: Task<Void, Never>?
     public init(hostId: String, deviceId: String) { self.hostId = hostId; self.deviceId = deviceId }
-    /** A qualify rechecks a held window or recovery proof (or waits for a verification in flight) before reading the snapshot. */
     /** A verification, renewal or early challenge is on the wire. */
-    func busy() -> Bool { flight != nil || prefetching != nil || renewFlight != nil }
-    func restoresWindow() -> Bool { window?.lease.valid == true || proof != nil || flight != nil || renewFlight != nil }
+    func busy() -> Bool { flight != nil || prefetching != nil || renewFlight != nil || authority.isPending }
+    /** A qualify rechecks a held window or recovery proof before reading the snapshot. */
+    func restoresWindow() -> Bool { window?.lease.valid == true || proof != nil || flight != nil || renewFlight != nil || authority.isPending }
     /**
      * With Face ID off and no window, the challenge a verification needs is fetched as soon as a path is installed.
      * The Host's challenge supersedes every older window of this device, so this never runs while one or a recovery proof
@@ -151,12 +168,13 @@ public actor NativeVerification {
     public func closeOpening() {
         version = UUID(); prefetched = nil
         _ = authority.replace(); opening = UUID().uuidString
-        window = nil; windowConnection = nil; proof = nil; proofDeadline = nil
+        window = nil; windowConnection = nil; proof = nil
         flight?.cancel(); flight = nil; flightId = nil
         renewFlight?.cancel(); renewFlight = nil; renewFlightId = nil
         renewalInFlightToken = nil; renewalUnknownToken = nil
     }
     public func verify(on connection: NativeHTTPConnection, sign: @escaping @Sendable (Data) async throws -> Data) async throws -> BodyLease {
+        guard !authority.isPending else { throw NativeFailure.unavailable }
         if let window, window.lease.valid, windowConnection == ObjectIdentifier(connection) { return window.lease }
         if let flight { return try await flight.value }
         let id = UUID(), current = opening
@@ -195,7 +213,9 @@ public actor NativeVerification {
         }
     }
     public func restore(on connection: NativeHTTPConnection, timeoutSeconds: Int64 = 15) async throws -> Bool {
-        try installPrepared(prepare: await prepareRestore(on: connection, timeoutSeconds: timeoutSeconds), on: connection) != nil
+        let lease = try installPrepared(prepare: await prepareRestore(on: connection, timeoutSeconds: timeoutSeconds), on: connection)
+        try lease?.publish()
+        return lease != nil
     }
     /** A companion resumes the original receipt without changing which connection owns system confirmation. */
     func attachCompanion(on connection: NativeHTTPConnection) async throws -> BodyLease {
@@ -219,6 +239,7 @@ public actor NativeVerification {
         // An ongoing system confirmation or in-place renewal still owns its connection; do not race or close it mid-signature.
         if let flight { _ = try? await flight.value }
         if let renewFlight { _ = try? await renewFlight.value }
+        guard !authority.isPending else { throw NativeFailure.unavailable }
         let current = opening, expected = version
         if let active = window, active.lease.valid {
             let response = try await connection.request(.post, path: "/link/api/native/verification/resume", body: json(["appOpenId": current, "windowToken": active.token]), timeoutSeconds: timeoutSeconds)
@@ -233,7 +254,7 @@ public actor NativeVerification {
             return PreparedWindowRestore(opening: current, version: expected, state: .existing(active.token, effective), probedNetwork: true)
         }
         if let proof {
-            let response = try await connection.request(.post, path: "/link/api/native/verification/recover", body: json(["appOpenId": current, "proofReceipt": proof]), timeoutSeconds: timeoutSeconds)
+            let response = try await connection.request(.post, path: "/link/api/native/verification/recover", body: json(["appOpenId": current, "proofReceipt": proof.receipt]), timeoutSeconds: timeoutSeconds)
             guard current == opening, expected == version else { throw NativeFailure.expired }
             if response.status == 403 {
                 discardRejectedRecovery()
@@ -244,10 +265,18 @@ public actor NativeVerification {
         }
         return PreparedWindowRestore(opening: current, version: expected, state: .none, probedNetwork: false)
     }
-    /** Undo a losing recheck only if it still owns the window. A newer installation wins. */
-    func rebind(from previous: NativeHTTPConnection, to connection: NativeHTTPConnection) {
-        guard let window, window.lease.valid, windowConnection == ObjectIdentifier(previous) else { return }
-        windowConnection = ObjectIdentifier(connection)
+    /** A rejected candidate may neither publish its recovered lease nor consume the original proof. */
+    func discardInstallation(_ prepared: PreparedWindowRestore, lease: BodyLease, from candidate: NativeHTTPConnection, keeping installed: NativeHTTPConnection?) {
+        guard opening == prepared.opening, window?.lease.sameWindow(as: lease) == true, windowConnection == ObjectIdentifier(candidate) else { return }
+        switch prepared.state {
+        case .existing:
+            windowConnection = installed.map(ObjectIdentifier.init)
+        case let .recovered(_, _, original):
+            guard authority.isPending else { return }
+            version = UUID(); _ = authority.replace()
+            window = nil; windowConnection = nil; proof = original
+        case .none: break
+        }
     }
     func installPrepared(prepare: PreparedWindowRestore, on connection: NativeHTTPConnection) throws -> BodyLease? {
         guard opening == prepare.opening, version == prepare.version else { throw NativeFailure.expired }
@@ -263,7 +292,7 @@ public actor NativeVerification {
             windowConnection = ObjectIdentifier(connection); return current.lease
         case let .recovered(token, until, expectedProof):
             guard proof == expectedProof else { throw NativeFailure.expired }
-            return accept((token, until), connection: connection)
+            return accept((token, until), connection: connection, pending: true)
         case .none:
             window = nil; windowConnection = nil; return nil
         }
@@ -359,12 +388,12 @@ public actor NativeVerification {
     }
     private func discardRejectedWindow(matching token: String) {
         guard window?.token == token else { return }
-        version = UUID(); _ = authority.replace(); window = nil; windowConnection = nil; proof = nil; proofDeadline = nil
+        version = UUID(); _ = authority.replace(); window = nil; windowConnection = nil; proof = nil
         if renewalUnknownToken == token { renewalUnknownToken = nil }
     }
     private func verifyOnce(on connection: NativeHTTPConnection, opening current: String, sign: @escaping @Sendable (Data) async throws -> Data) async throws -> BodyLease {
         if let proof {
-            if let result = try await recover(proof, on: connection, opening: current) { return result }
+            if let result = try await recover(proof.receipt, on: connection, opening: current) { return result }
             guard self.proof == nil else { throw NativeFailure.resultUnknown }
         }
         if let prefetching { await prefetching.value }
@@ -401,7 +430,7 @@ public actor NativeVerification {
         let signature = try await sign(Data(statement.utf8))
         guard current == opening, !Task.isCancelled else { throw NativeFailure.expired }
         let recovery = try "lnp1." + LinkBytes.base64url(NativeCrypto.recoverySecret(statement: statement, signature: signature))
-        version = UUID(); proof = recovery; proofDeadline = ContinuousClock.now.advanced(by: .seconds(600))
+        version = UUID(); proof = WindowRecoveryProof(receipt: recovery, deadline: ContinuousClock.now.advanced(by: .seconds(600)))
         window = nil; windowConnection = nil
         let verified: NativeHTTPResponse
         do { verified = try await connection.request(.post, path: "/link/api/native/verification", body: json(["signature": LinkBytes.base64url(signature)])) }
@@ -421,14 +450,14 @@ public actor NativeVerification {
     }
     private func discardRejectedRecovery() {
         // A rejection from the authenticated Host ends only this proof; reconnect never initiates a new user confirmation.
-        version = UUID(); _ = authority.replace(); window = nil; windowConnection = nil; proof = nil; proofDeadline = nil
+        version = UUID(); _ = authority.replace(); window = nil; windowConnection = nil; proof = nil
         renewalInFlightToken = nil; renewalUnknownToken = nil
     }
-    private func accept(_ value: (token: String, until: Date), connection: NativeHTTPConnection) -> BodyLease {
+    private func accept(_ value: (token: String, until: Date), connection: NativeHTTPConnection, pending: Bool = false) -> BodyLease {
         version = UUID()
-        let lease = BodyLease(authority: authority, id: authority.replace(), until: value.until, originalDeadline: proofDeadline)
+        let lease = BodyLease(authority: authority, id: authority.replace(pending: pending), until: value.until, originalDeadline: proof?.deadline)
         window = Window(token: value.token, until: value.until, lease: lease); windowConnection = ObjectIdentifier(connection)
-        proof = nil; proofDeadline = nil
+        proof = nil
         return lease
     }
     private func receipt(_ response: NativeHTTPResponse) throws -> (token: String, until: Date) {

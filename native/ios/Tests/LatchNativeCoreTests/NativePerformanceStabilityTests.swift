@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import NIOCore
@@ -23,6 +24,8 @@ final class NativePerformanceStabilityTests: XCTestCase {
         // cancellation + teardown path across multiple sequential and concurrent dials.
         let listener = try NWListener(using: .tcp, on: .any)
         let queue = DispatchQueue(label: "test.latch.loopback-listener")
+        let accepted = expectation(description: "All dials reach the loopback listener")
+        accepted.expectedFulfillmentCount = 6
         let readyPort: UInt16 = try await withCheckedThrowingContinuation { continuation in
             final class Once: @unchecked Sendable {
                 private let lock = NSLock()
@@ -43,6 +46,7 @@ final class NativePerformanceStabilityTests: XCTestCase {
                 }
             }
             listener.newConnectionHandler = { incoming in
+                accepted.fulfill()
                 incoming.start(queue: queue)
                 incoming.cancel()
             }
@@ -50,7 +54,8 @@ final class NativePerformanceStabilityTests: XCTestCase {
         }
         defer { listener.cancel() }
 
-        let dummySpki = Data(repeating: 0x11, count: 91)
+        // A malformed root is rejected before NIOTS ever opens a channel.
+        let dummySpki = P256.Signing.PrivateKey().publicKey.derRepresentation
         let dummyKnock = Data(repeating: 0x22, count: 32)
 
         // Run 6 concurrent failed handshakes sharing the single NIOTSEventLoopGroup.
@@ -73,11 +78,33 @@ final class NativePerformanceStabilityTests: XCTestCase {
             }
         }
 
+        await fulfillment(of: [accepted], timeout: 3)
         // Critical invariant: failed connection teardowns must NEVER shut down the shared group.
         // Verify multiple loops from the shared group still execute tasks cleanly afterwards.
         for i in 0..<4 {
             let value = try await NativeHTTPConnection.sharedEventLoopGroup.next().submit { i * 10 + 7 }.get()
             XCTAssertEqual(value, i * 10 + 7)
+        }
+    }
+
+    func testLostRelayHandshakeReturnsToTheDialerWhileInitialConnectivityCanStillWait() throws {
+        let root = P256.Signing.PrivateKey().publicKey.derRepresentation
+        for relay in [true, false] {
+            let deadline = relay ? NativeRelayHandshakeDeadline() : nil
+            let binding: LinkBinding = relay ? .relay(id: Data(repeating: 1, count: 16), route: Data(repeating: 2, count: 32)) : .direct
+            let state = try HandshakeState(root: root, knockKey: Data(repeating: 3, count: 32), binding: binding, relayDeadline: deadline)
+            let channel = EmbeddedChannel()
+            let completion = channel.eventLoop.makePromise(of: Void.self)
+            try channel.pipeline.syncOperations.addHandler(HostProofGate(state: state, completion: completion))
+            try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+            channel.pipeline.fireUserInboundEventTriggered(NIOTSNetworkEvents.WaitingForConnectivity(transientError: .posix(.ENETDOWN)))
+            XCTAssertTrue(channel.isActive)
+            deadline?.advanced()
+            channel.pipeline.fireUserInboundEventTriggered(NIOTSNetworkEvents.WaitingForConnectivity(transientError: .posix(.ECONNRESET)))
+            channel.embeddedEventLoop.run()
+            XCTAssertEqual(channel.isActive, !relay)
+            _ = try channel.finish(acceptAlreadyClosed: true)
+            XCTAssertThrowsError(try completion.futureResult.wait())
         }
     }
 
@@ -104,6 +131,41 @@ final class NativePerformanceStabilityTests: XCTestCase {
         XCTAssertEqual(try next.response.wait(), 99)
         opened.close(promise: nil)
         loop.run()
+    }
+
+    func testCancelledProbeSettlesEvenWhenHTTP2ParentCannotFlushTheReset() async throws {
+        let parent = NIOAsyncTestingChannel()
+        try await parent.register().get()
+        let streams = try await parent.configureHTTP2Pipeline(mode: .client, inboundStreamInitializer: { $0.close() })
+            .map { $0.sendableView }.get()
+        try await parent.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).get()
+        let opening = openNativeHTTP2Stream(on: parent.eventLoop, using: streams, response: Int.self) { child, reply in
+            child.closeFuture.whenComplete { _ in reply.fail(ChannelError.eof) }
+            return child.eventLoop.makeSucceededVoidFuture()
+        }
+        let child = try await opening.stream.get()
+        let head = HTTP2Frame.FramePayload.headers(.init(headers: [
+            ":method": "POST", ":scheme": "https", ":authority": "localhost", ":path": "/link/api/native/verification/resume",
+        ]))
+        try await child.writeAndFlush(head).get()
+        parent.isWritable = false
+        parent.pipeline.fireChannelWritabilityChanged()
+        let data = HTTP2Frame.FramePayload.data(.init(data: .byteBuffer(parent.allocator.buffer(string: "{}")), endStream: true))
+        let flush: EventLoopFuture<Void> = child.writeAndFlush(data)
+        let finished = expectation(description: "The losing read unwinds before the parent becomes writable")
+        let task = Task {
+            defer { child.close(promise: nil); finished.fulfill() }
+            return try await opening.read(flushed: flush)
+        }
+        task.cancel()
+        await fulfillment(of: [finished], timeout: 3)
+        XCTAssertTrue(parent.isActive)
+        XCTAssertFalse(parent.isWritable)
+        parent.isWritable = true
+        parent.pipeline.fireChannelWritabilityChanged()
+        _ = try await parent.finish(acceptAlreadyClosed: true)
+        do { _ = try await task.value; XCTFail("Cancelled probe returned an answer") }
+        catch is CancellationError {}
     }
 
     // MARK: - 2. Tool Payload Parse Caching & Off-Main-Thread Pre-Warming
@@ -655,8 +717,18 @@ final class NativePerformanceStabilityTests: XCTestCase {
         relay.embeddedEventLoop.advanceTime(by: .milliseconds(1))
         let keepalivePings = try readPings(relay)
         XCTAssertEqual(keepalivePings.count, 1)
-        // Acknowledge keepalive PING; standby mode then suppresses further periodic PINGs.
+        // A delayed ACK is evidence of life but cannot move the next uplink deadline from 110 s to 135 s.
+        relay.embeddedEventLoop.advanceTime(by: .seconds(25))
         try relay.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(keepalivePings[0], ack: true)))
+        _ = try relay.readInbound(as: HTTP2Frame.self)
+        relay.embeddedEventLoop.advanceTime(by: .seconds(20))
+        try relay.writeInbound(HTTP2Frame(streamID: HTTP2StreamID(1), payload: .data(.init(data: .byteBuffer(hb2)))))
+        _ = try relay.readInbound(as: HTTP2Frame.self)
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(9_999))
+        XCTAssertTrue(try readPings(relay).isEmpty)
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(1))
+        let second = try XCTUnwrap(readPings(relay).first)
+        try relay.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(second, ack: true)))
         _ = try relay.readInbound(as: HTTP2Frame.self)
         relay.pipeline.context(handlerType: NativeLivenessHandler.self).whenSuccess { ctx in
             (ctx.handler as? NativeLivenessHandler)?.setStandby(true)

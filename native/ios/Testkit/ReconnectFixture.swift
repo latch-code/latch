@@ -648,6 +648,63 @@ func livenessRules() throws -> [String: Any] {
         "strictAfterWake": strictBeat == 1]
 }
 
+@MainActor private func recoverAfterRejectedHandoff(_ paired: ReconnectDevice, on path: String) async throws -> [String: Any] {
+    if path == "withdrawn" {
+        let verifier = NativeVerification(hostId: paired.device.hostId, deviceId: paired.device.deviceId)
+        let first = try await paired.open(), next = try await paired.open()
+        do { _ = try await verifier.verify(on: first) { try await paired.keys.signVerification($0) }; throw fixtureFailure("expected-lost-verification") }
+        catch NativeFailure.resultUnknown {}
+        let restore = try await verifier.prepareRestore(on: next)
+        guard let lease = try await verifier.installPrepared(prepare: restore, on: next) else { throw fixtureFailure("missing-prepared-lease") }
+        let unpublished = await verifier.currentLease() == nil && !lease.valid
+        await verifier.closeOpening()
+        do { try lease.publish(); throw fixtureFailure("published-after-withdrawal") }
+        catch NativeFailure.expired {}
+        await verifier.discardInstallation(restore, lease: lease, from: next, keeping: first)
+        guard !(await verifier.restoresWindow()) else { throw fixtureFailure("restored-after-withdrawal") }
+        await first.close(); await next.close()
+        return ["unpublished": unpublished, "valid": lease.valid, "signatures": await paired.keys.verificationCalls.value]
+    }
+    let vault = try EncryptedVault(directory: paired.directory.appendingPathComponent("handoff"), key: LinkBytes.random(32), binding: paired.device.hostId)
+    let workspace = try NativeWorkspace(device: paired.device, keys: paired.keys, vault: vault)
+    _ = try await workspace.install { try await paired.open() }
+    let original = try await workspace.listCheckpoint().transport
+    do { _ = try await workspace.verify(); throw fixtureFailure("expected-lost-verification") }
+    catch NativeFailure.resultUnknown {}
+    let ticket = await workspace.beginPathRound(cancelTransfers: false)
+    let next = try await paired.open()
+    let candidate = try await workspace.qualify(next, ticket: ticket, kind: .relay, upgrade: true)
+    guard case .recovered = candidate.window.state else { throw fixtureFailure("missing-candidate-recovery") }
+    if path == "locked" {
+        // Lose storage after qualification. Neither a displaced epoch nor a recovered window may look usable.
+        await vault.lock()
+        do { _ = try await workspace.installQualified(candidate); throw fixtureFailure("saved-to-locked-vault") }
+        catch NativeFailure.storageUnavailable {}
+        guard !original.valid, await workspace.resolveReturn(.kept(true), held: original) == .failed else { throw fixtureFailure("lost-epoch") }
+        let unpublished = await workspace.lease() == nil
+        let live = await workspace.hasActiveConnection()
+        await workspace.closeOpening()
+        return ["unpublished": unpublished, "valid": live, "signatures": await paired.keys.verificationCalls.value]
+    }
+    // Simulate a failure in the last synchronous step of a handoff, after the Host recovered the window.
+    let rejected = QualifiedNativePath(connection: next, snapshot: .null, snapshotEtag: nil,
+        snapshotWindowOpen: true, snapshotRead: candidate.snapshotRead, window: candidate.window, ticket: ticket,
+        reopen: nil, kind: .relay, upgrade: true)
+    do { _ = try await workspace.installQualified(rejected); throw fixtureFailure("invalid-swap") }
+    catch NativeFailure.invalidRecord {}
+    let unpublished = await workspace.lease() == nil
+    if path == "replacement" {
+        _ = try await workspace.install { try await paired.open() }
+    } else {
+        guard try await workspace.recheckWindow() else { throw fixtureFailure("lost-original-proof") }
+    }
+    guard let restored = await workspace.lease(), restored.valid else { throw fixtureFailure("unpublished-recovery") }
+    let verified = try await workspace.verify()
+    let valid = verified.valid && verified.sameWindow(as: restored)
+    await workspace.closeOpening()
+    return ["unpublished": unpublished, "valid": valid, "signatures": await paired.keys.verificationCalls.value]
+}
+
 /** Against a loopback Host: dial timing, a late direct path, relay delay, upgrade with the window rechecked, and PINGs. */
 @MainActor func runNativeReconnect(_ input: [String: Any]) async throws -> [String: Any] {
     let paired = try await reconnectDevice(input)
@@ -659,7 +716,12 @@ func livenessRules() throws -> [String: Any] {
     if input["closedCandidate"] as? Bool == true {
         let installs = ReconnectInstalls()
         let workspace = try paired.workspace(prefetch: false, installed: installs.record)
-        _ = try await workspace.install { try await paired.open() }
+        let owner = NativePathOwner()
+        let relay = try NativePathCandidate(id: "return-relay", kind: .relay) { try await paired.open() }
+        await owner.recordPrematureLoss(candidateId: relay.id, kind: .relay)
+        _ = try await owner.migrate([relay], recovering: true, workspace: workspace)
+        await owner.forgetFailures(preservePremature: true)
+        let recoveredReady = await owner.upgradeDeadline([], preferredRelay: relay) == nil
         let existing = installs.epoch
         let ticket = await workspace.beginPathRound(cancelTransfers: false)
         let candidate = try await paired.open()
@@ -667,9 +729,28 @@ func livenessRules() throws -> [String: Any] {
         await candidate.close()
         let rejected = (try? await workspace.installQualified(path)) == nil
         let stillReading = (try? await workspace.snapshot()) != nil && existing?.valid == true
+        let count = installs.count
+        // A replacement can finish the swap before its task returns. The old probe's answer wins delivery.
+        guard let existing else { throw fixtureFailure("missing-original") }
+        let swapped = FixtureGate(), fresh = try await paired.open()
+        let report = await NativeReturnRace.run(recheck: {
+            try await swapped.wait()
+            return true
+        }, replace: {
+            do { _ = try await workspace.install { fresh } }
+            catch { await swapped.release(); throw error }
+            await swapped.release()
+            try await Task.sleep(for: .seconds(5))
+        }, probe: .zero)
+        guard report == .kept(true), !existing.valid else { throw fixtureFailure("return-race-order") }
+        let liveOutcome = await workspace.resolveReturn(report, held: existing)
+        await fresh.close()
+        let closedOutcome = await workspace.resolveReturn(report, held: existing)
         await workspace.closeOpening()
-        return ["rejected": rejected, "stillReading": stillReading, "installs": installs.count]
+        return ["rejected": rejected, "stillReading": stillReading, "installs": count, "recoveredReady": recoveredReady,
+            "usedActualWinner": liveOutcome == .replaced, "recoveredClose": closedOutcome == .failed]
     }
+    if let recovery = input["lostProof"] as? String { return try await recoverAfterRejectedHandoff(paired, on: recovery) }
     do {
         let workspace = try paired.workspace(prefetch: false)
         let paths = NativePathOwner()

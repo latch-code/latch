@@ -32,14 +32,28 @@ private final class NativeConnectionCancellation: @unchecked Sendable {
     }
 }
 
+package struct NativeHTTP2StreamOpening<Value: Sendable>: Sendable {
+    package let stream: EventLoopFuture<any Channel>
+    fileprivate let reply: EventLoopPromise<Value>
+    package var response: EventLoopFuture<Value> { reply.futureResult }
+
+    /** Local cancellation must settle a losing probe even when the parent buffers both the write and RST_STREAM. */
+    func read(flushed: EventLoopFuture<Void>) async throws -> Value {
+        flushed.cascadeFailure(to: reply)
+        return try await withTaskCancellationHandler {
+            try await response.get()
+        } onCancel: { reply.fail(CancellationError()) }
+    }
+}
+
 /** Opening can fail before a collector is installed. In that case there can be no response on this child stream. */
 package func openNativeHTTP2Stream<Value: Sendable>(on loop: any EventLoop, using streams: HTTP2StreamMultiplexer.SendableView,
     response: Value.Type, initialize: @escaping @Sendable (any Channel, EventLoopPromise<Value>) -> EventLoopFuture<Void>)
-    -> (stream: EventLoopFuture<any Channel>, response: EventLoopFuture<Value>) {
+    -> NativeHTTP2StreamOpening<Value> {
     let opened = loop.makePromise(of: (any Channel).self), reply = loop.makePromise(of: response)
     opened.futureResult.cascadeFailure(to: reply)
     streams.createStreamChannel(promise: opened) { stream in initialize(stream, reply) }
-    return (opened.futureResult, reply.futureResult)
+    return NativeHTTP2StreamOpening(stream: opened.futureResult, reply: reply)
 }
 
 /** One authenticated inner TLS/HTTP2 channel; replacement is owned by the workspace, never by a write request. */
@@ -141,7 +155,10 @@ public actor NativeHTTPConnection {
         }
     }
     public func request(_ method: NativeHTTPMethod, path: String, body: Data? = nil, headers: [String: String] = [:], maximum: Int = 1_048_576, timeoutSeconds: Int64? = nil) async throws -> NativeHTTPResponse {
-        let effectiveTimeout = timeoutSeconds ?? (usesRelay && (method == .get || method == .head) ? 30 : 15)
+        let read = method == .get || method == .head
+        let probing = method == .post && (path == "/link/api/native/verification/resume" || path == "/link/api/native/verification/recover")
+        let interruptible = read || probing
+        let effectiveTimeout = timeoutSeconds ?? (usesRelay && read ? 30 : 15)
         guard !closed, channel.isActive else { throw NativeFailure.unavailable }
         guard requests < 16, path.hasPrefix("/link/api/"), path.utf8.count <= 4096, path.utf8.allSatisfy({ $0 >= 33 && $0 < 127 }),
               (body?.count ?? 0) <= 1_048_576, (0...1_048_576).contains(maximum), headers.count <= 8,
@@ -152,6 +169,8 @@ public actor NativeHTTPConnection {
         if let padding, path.hasSuffix("/cancel") || path.contains("/approvals/") {
             try await channel.eventLoop.submit { [padding] in padding.protect() }.get()
         }
+        // Opening is local to the next event-loop tick. Check on both sides before sending any bytes.
+        if interruptible { try Task.checkCancellation() }
         let opening = openNativeHTTP2Stream(on: channel.eventLoop, using: streams, response: NativeHTTPResponse.self) { stream, response in
             stream.eventLoop.makeCompletedFuture {
                 try stream.pipeline.syncOperations.addHandlers(HTTP2FramePayloadToHTTP1ClientCodec(httpProtocol: .https), HTTPResponseCollector(promise: response, maximum: maximum, timeoutSeconds: effectiveTimeout))
@@ -161,7 +180,7 @@ public actor NativeHTTPConnection {
         do {
             let stream = try await opening.stream.get()
             openedStream = stream
-            if method == .get || method == .head { try Task.checkCancellation() }
+            if interruptible { try Task.checkCancellation() }
             var fields = HTTPHeaders([("host", "native.latch.invalid"), ("accept", "application/json")])
             if headers["range"] == nil { fields.add(name: "accept-encoding", value: "br, gzip") }
             if body != nil { fields.add(name: "content-type", value: headers["content-type"] ?? "application/json") }
@@ -171,13 +190,18 @@ public actor NativeHTTPConnection {
                 var buffer = stream.allocator.buffer(capacity: body.count); buffer.writeBytes(body)
                 stream.write(HTTPClientRequestPart.body(.byteBuffer(buffer)), promise: nil)
             }
-            try await stream.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
+            let flushed: EventLoopFuture<Void> = stream.writeAndFlush(HTTPClientRequestPart.end(nil))
+            if interruptible { return try await opening.read(flushed: flushed) }
+            // Writes keep their unknown-result semantics once any request bytes may have gone out.
+            try await flushed.get()
             return try await withTaskCancellationHandler {
                 try await opening.response.get()
             } onCancel: { stream.close(promise: nil) }
         } catch {
-            if let openedStream { try? await openedStream.close().get() }
-            if Task.isCancelled && (method == .get || method == .head) { throw CancellationError() }
+            if interruptible {
+                openedStream?.close(promise: nil)
+                if Task.isCancelled { throw CancellationError() }
+            } else if let openedStream { try? await openedStream.close().get() }
             // A stream that failed to open sent no request bytes on the wire.
             if openedStream == nil { throw NativeFailure.unavailable }
             throw NativeFailure.resultUnknown
@@ -479,12 +503,14 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     public static let fastInterval: TimeAmount = .seconds(2)
     /** Let the adaptive pacer enter its lowest idle tier before probing a quiet connection. */
     public static let adaptiveRelayInterval: TimeAmount = .seconds(35)
-    /** Upper bound between bidirectional PING ACKs on adaptive relay so uplink NAT and Host liveness stay fresh during SSE heartbeats. */
+    /** Maximum time between outbound PINGs on a foreground adaptive relay, including during one-way downloads. */
     public static let adaptiveRelayKeepaliveMax: TimeAmount = .seconds(55)
     public static let misses = 2
-    private var interval: TimeAmount
-    private var probeDeadline: TimeAmount
-    private var pathChangedDeadline: TimeAmount
+    private let fast: Bool
+    private var intervalLimit: TimeAmount
+    private var interval: TimeAmount { fast ? min(intervalLimit, Self.fastInterval) : intervalLimit }
+    private var probeDeadline: TimeAmount { min(intervalLimit, .seconds(fast ? 2 : (adaptiveRelay ? 8 : 5))) }
+    private var pathChangedDeadline: TimeAmount { min(intervalLimit, .seconds(fast ? 4 : (adaptiveRelay ? 12 : 8))) }
     private let misses: Int
     private let pathProbeEnabled: Bool
     private var adaptiveRelay: Bool
@@ -505,13 +531,8 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     package init(fast: Bool, pathProbe: Bool = false, interval: TimeAmount = NativeLivenessHandler.interval, misses: Int = NativeLivenessHandler.misses, adaptiveRelay: Bool = false) {
         self.pathProbeEnabled = fast || pathProbe
         self.adaptiveRelay = adaptiveRelay
-        self.interval = max(fast ? min(interval, Self.fastInterval) : interval, .milliseconds(10))
-        // Direct LAN fails fast (2 s) on explicit ViabilityUpdate(false); non-adaptive probe uses 5 s;
-        // real padded cross-region/cellular adaptive Relay gets 8 s / 12 s headroom across radio handovers.
-        let baseProbe: TimeAmount = fast ? .seconds(2) : (adaptiveRelay ? .seconds(8) : .seconds(5))
-        self.probeDeadline = max(min(interval, baseProbe), .milliseconds(10))
-        let baseChanged: TimeAmount = fast ? .seconds(4) : (adaptiveRelay ? .seconds(12) : .seconds(8))
-        self.pathChangedDeadline = max(min(interval, baseChanged), self.probeDeadline)
+        self.fast = fast
+        self.intervalLimit = max(interval, .milliseconds(10))
         self.misses = max(1, misses)
     }
     func install(on channel: any Channel) -> EventLoopFuture<Void> {
@@ -526,9 +547,7 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
         let adaptive = mode == .adaptive
         guard adaptiveRelay != adaptive else { return }
         adaptiveRelay = adaptive
-        interval = adaptive ? Self.adaptiveRelayInterval : Self.interval
-        probeDeadline = adaptive ? .seconds(8) : .seconds(5)
-        pathChangedDeadline = adaptive ? .seconds(12) : .seconds(8)
+        intervalLimit = adaptive ? Self.adaptiveRelayInterval : Self.interval
         if let context { reschedule(context) }
     }
     func setStandby(_ value: Bool) {
@@ -591,7 +610,6 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
             missed = 0
             seenInboundSinceLastTick = true
             lastInboundAt = context.eventLoop.now
-            keepaliveDue = context.eventLoop.now + Self.adaptiveRelayKeepaliveMax
             if let pathProbe, pathProbe.sequence == value.integer {
                 pathProbe.deadline.cancel(); self.pathProbe = nil
             }

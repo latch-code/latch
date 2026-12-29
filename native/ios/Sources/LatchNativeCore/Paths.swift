@@ -65,7 +65,8 @@ public actor NativePathOwner {
         }
         let now = ContinuousClock.now
         prematureLosses = prematureLosses.filter { $0.value.until > now }
-        failures = prematureLosses.mapValues(\.until)
+        // A successful dial clears the cooldown but retains the strike count for another early drop.
+        failures = failures.filter { prematureLosses[$0.key] != nil }
     }
     /** Places a newly installed path that dropped shortly after connecting on escalating cooldown so reconnects do not flap onto it. */
     public func recordPrematureLoss(candidateId: String, kind: NativePathCandidate.Kind) {
