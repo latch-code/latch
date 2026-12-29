@@ -48,6 +48,7 @@ import {
   ROOM_PREVIEW_DEFAULT_HEIGHT,
   ROOM_PREVIEW_DEFAULT_WIDTH,
   roomAgentsOf,
+  roomHeldByHost,
   roomAgentSurfaceKind,
   roomInboxItems,
   roomMemberPermissionOptions,
@@ -187,6 +188,14 @@ describe('agent rooms web model', () => {
       ['上限暂停房', 'limit'],
       ['失败房', 'failed'],
     ])
+  })
+
+  it('names a pause in the room header only when the Host made it', () => {
+    expect(roomHeldByHost({ autoRelay: true })).toBe(false)
+    expect(roomHeldByHost({ autoRelay: false })).toBe(false)
+    expect(roomHeldByHost({ autoRelay: false, pausedReason: 'manual' })).toBe(true)
+    expect(roomHeldByHost({ autoRelay: true, pausedReason: 'error' })).toBe(true)
+    expect(roomHeldByHost({ autoRelay: false, pausedReason: 'relay-limit' })).toBe(false)
   })
 
   it('detects @ and @# mention triggers at the caret while ignoring emails and completed words', () => {

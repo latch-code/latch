@@ -276,7 +276,6 @@ interface BoundRoomSession {
   hostId?: string
   agentId: string
   agentName: string
-  harnessLabel: string
   remoteBadge?: RoomComputerBadge
   canRun: boolean
 }
@@ -346,7 +345,6 @@ export function AgentRoomDrawer({
         sessionId: member.sessionId,
         agentId: member.agentId,
         agentName: info?.name ?? 'Agent',
-        harnessLabel: roomHarnessLabel(catalog, member.harnessOverride ?? info?.harnessId ?? 'standard'),
         canRun: true,
       })
     }
@@ -362,7 +360,6 @@ export function AgentRoomDrawer({
           sessionId: m.sideSessionId,
           agentId,
           agentName,
-          harnessLabel: roomHarnessLabel(catalog, hId),
           canRun: true,
         })
       }
@@ -381,7 +378,6 @@ export function AgentRoomDrawer({
             hostId: m.remote.hostId,
             agentId,
             agentName,
-            harnessLabel: badge?.label ?? ROOM_COPY.remoteComputer,
             ...(badge ? { remoteBadge: badge } : {}),
             canRun: Boolean(comp && comp.state === 'online' && comp.canRun),
           })
@@ -400,7 +396,6 @@ export function AgentRoomDrawer({
           hostId: selectedTarget.hostId,
           agentId: selectedTarget.agentId ?? '',
           agentName: info?.name ?? 'Agent',
-          harnessLabel: badge?.label ?? ROOM_COPY.remoteComputer,
           ...(badge ? { remoteBadge: badge } : {}),
           canRun: Boolean(comp && comp.state === 'online' && comp.canRun),
         })
@@ -614,14 +609,8 @@ export function AgentRoomDrawer({
   const drawerSub = filesOpen
     ? ''
     : isCodeSession
-      ? [statusInfo?.words, activeProjectName, activeTask ? roomHarnessLabel(catalog, activeTask.harnessId) : undefined]
-          .filter(Boolean)
-          .join(' · ')
-      : activeEntry
-        ? activeEntry.remoteBadge
-          ? (statusInfo?.words ?? '')
-          : `${statusInfo ? `${statusInfo.words} · ` : ''}${activeEntry.harnessLabel}`
-        : ''
+      ? [statusInfo?.words, activeProjectName].filter(Boolean).join(' · ')
+      : (statusInfo?.words ?? '')
 
   const drawerNode = (
     <aside
@@ -651,10 +640,11 @@ export function AgentRoomDrawer({
             <strong>
               <VisibleText text={drawerTitle} />
             </strong>
-            {(drawerSub || (!filesOpen && activeEntry?.remoteBadge)) && (
+            {/* The line keeps its place between states, so the heading above it stands still. */}
+            {!filesOpen && !roundOpen && (isCodeSession || activeEntry) && (
               <span className="agent-room-drawer-sub" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 {drawerSub && <span>{drawerSub}</span>}
-                {!filesOpen && activeEntry?.remoteBadge && <RoomRemoteBadge badge={activeEntry.remoteBadge} />}
+                {activeEntry?.remoteBadge && <RoomRemoteBadge badge={activeEntry.remoteBadge} />}
               </span>
             )}
           </div>

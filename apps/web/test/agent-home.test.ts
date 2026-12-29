@@ -268,7 +268,7 @@ describe('主页 as an inbox', () => {
 })
 
 describe('更多 under the three lists', () => {
-  it('starts shut, says what is in it, and holds the schedules, the presets, the powers and the way to 设置', async () => {
+  it('starts shut, says what is in it, and holds the schedules and the presets, not the settings again', async () => {
     await show(shellOf({ automations: [schedule('晨报', 'completed')] }))
     expect(more().getAttribute('aria-expanded')).toBe('false')
     expect(more().textContent).toContain('更多')
@@ -277,8 +277,7 @@ describe('更多 under the three lists', () => {
     expect(more().getAttribute('aria-expanded')).toBe('true')
     const cards = [...group('more')!.querySelectorAll('.agent-wb-card h3')].map(title => title.textContent)
     expect(cards).toEqual(['定时任务', '团队编制'])
-    expect(group('more')!.textContent).toContain('工作位置')
-    expect(group('more')!.textContent).toContain('设置')
+    for (const word of ['工作位置', '已开启的能力', '设置']) expect(group('more')!.textContent).not.toContain(word)
     // The result itself is a recent one, listed above.
     expect(group('completed')!.textContent).toContain('晨报')
   })
@@ -306,10 +305,10 @@ describe('更多 under the three lists', () => {
     await show(limited())
     expect(more().getAttribute('aria-expanded')).toBe('false')
     expect(more().querySelector('.agent-fold-warn[data-lock]')?.textContent).toBe('后台仅限内置')
-    // Open, it stands beside the powers it limits, once.
+    // Open, it stands inside, once.
     await pressed(more())
     expect(more().textContent).not.toContain('后台仅限内置')
-    expect(group('more')!.querySelector('[data-warn]')?.textContent).toBe('后台仅限内置')
+    expect(group('more')!.querySelector('[data-warn][data-lock]')?.textContent).toBe('后台仅限内置')
     await pressed(more())
     await show(limited('missed'))
     expect(more().getAttribute('aria-expanded')).toBe('true')

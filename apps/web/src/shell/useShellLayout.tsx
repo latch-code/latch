@@ -2434,11 +2434,7 @@ export function useShellLayout({
         const pane = agentsPane?.querySelector('.agent-wb-scroll')
         if (pane) pane.scrollTop = origin.paneTop
         if (sidebar) sidebar.scrollTop = origin.scrollTop
-        // The original task may have settled or moved out of the first three.
-        const focus =
-          row?.querySelector<HTMLElement>(`[data-agent-active-session="${CSS.escape(target.sessionId)}"]`)
-          ?? row?.querySelector<HTMLElement>('.agent-live-toggle')
-          ?? name
+        const focus = row?.querySelector<HTMLElement>('.agent-live-toggle') ?? name
         if (origin.drawer && drawerMode && !phone) drawer.show(focus)
         else focus?.focus({ preventScroll: true })
         focus?.scrollIntoView({ block: 'nearest' })

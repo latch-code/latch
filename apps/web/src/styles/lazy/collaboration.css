@@ -97,7 +97,6 @@
   .collab-actions,
   .collab-select,
   .collab-decision,
-  .collab-composer-target,
   .collab-member-row {
     display: flex;
     align-items: center;
@@ -106,7 +105,6 @@
   }
   .collab-line,
   .collab-decision,
-  .collab-composer-target,
   .collab-footer {
     justify-content: space-between;
     flex-wrap: wrap;
@@ -124,13 +122,12 @@
   .collab-member-row small,
   .collab-detail,
   .collab-person small,
-  .collab-ordinal,
-  .collab-composer-target {
+  .collab-ordinal {
     color: var(--muted);
     font-size: var(--fs-caption);
     line-height: var(--lh-caption-para);
   }
-  .collab-order,
+  .collab-order:not(:empty),
   .collab-cue,
   .collab-quote {
     background: var(--sunken);
@@ -445,10 +442,6 @@
     text-align: left;
     overflow-wrap: anywhere;
   }
-  .collab-composer-target {
-    padding-inline: var(--sp-4);
-    margin-bottom: var(--sp-4);
-  }
   .collab-warn {
     color: var(--amber);
     font-size: var(--fs-ui);
@@ -527,9 +520,6 @@
   .collab-choice .ui-check-text {
     min-width: 0;
     flex: 1;
-  }
-  .collab-order .collab-detail {
-    margin-inline-end: var(--sp-8);
   }
   .collab-person {
     flex-wrap: wrap;
@@ -611,7 +601,6 @@
     .collab-dialog .ui-segmented-option,
     .collab-dialog .ui-choice,
     .collab-dialog .ui-dialog-footer .ui-button,
-    .collab-draft-choice .ui-button,
     .collab-destination .ui-button,
     .collab-select,
     .collab-choice,
@@ -839,22 +828,6 @@
   }
 }
 @layer app.post-shell {
-  .persona-profile {
-    gap: var(--sp-12);
-    padding-block-end: var(--sp-16);
-    border-bottom: 1px solid var(--line);
-  }
-  .persona-profile > div {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .persona-profile strong {
-    font-size: var(--fs-heading);
-  }
-  .persona-profile p {
-    color: var(--ink-2);
-    margin-top: var(--sp-2);
-  }
   .persona-layout {
     display: grid;
     grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
@@ -884,45 +857,6 @@
     font-size: var(--fs-caption);
     color: var(--ink-2);
     margin-bottom: calc(-1 * var(--sp-6));
-  }
-  .persona-access {
-    display: grid;
-    gap: var(--sp-10);
-    padding-block-start: var(--sp-16);
-    border-top: 1px solid var(--line);
-  }
-  .persona-access strong {
-    display: flex;
-    gap: var(--sp-6);
-    align-items: center;
-    font-weight: 600;
-  }
-  .persona-access dl {
-    display: grid;
-    margin: 0;
-    gap: var(--sp-6);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption-para);
-  }
-  .persona-access dl div {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-12);
-  }
-  .persona-access dt {
-    color: var(--ink-2);
-  }
-  .persona-access dd {
-    margin: 0;
-    text-align: right;
-    font-weight: 500;
-    max-width: 58%;
-  }
-  .persona-access p {
-    color: var(--ink-2);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption-para);
   }
   @media (min-width: 720.01px) {
     .persona-panes {
@@ -960,30 +894,6 @@
     .persona-edit,
     .persona-example-text {
       gap: var(--sp-8);
-    }
-    .persona-profile {
-      padding-block-end: 0;
-      border: 0;
-      gap: var(--sp-8);
-    }
-    .persona-profile > div {
-      display: flex;
-      gap: var(--sp-8);
-      align-items: baseline;
-    }
-    .persona-profile strong {
-      font-size: var(--fs-ui);
-      max-width: 55%;
-      flex-shrink: 0;
-    }
-    .persona-profile p,
-    .persona-profile strong {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .persona-profile p {
-      font-size: var(--fs-caption);
     }
     .persona-layout[data-pane='preview'] .persona-order > .collab-line {
       display: none;
@@ -1074,12 +984,6 @@
   .collab-follow-scope .collab-source {
     padding-block: var(--sp-6);
   }
-  .collab-draft-choice {
-    gap: var(--sp-4);
-  }
-  .collab-draft-choice > span {
-    flex: 1 1 11rem;
-  }
   .collab-follow-policy p {
     color: var(--ink-2);
   }
@@ -1111,14 +1015,6 @@
   }
   .evidence-rail .collab-line .collab-select {
     align-self: center;
-  }
-  .evidence-rail .collab-member-row .evidence-people {
-    display: flex;
-    flex: 0 0 auto;
-    flex-direction: row;
-  }
-  .evidence-people > :not(:first-child) {
-    margin-inline-start: calc(-1 * var(--sp-6));
   }
   .collab-evidence-row {
     display: grid;

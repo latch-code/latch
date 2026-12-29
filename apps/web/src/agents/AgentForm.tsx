@@ -162,7 +162,6 @@ const COPY = defineCopy(
     discard: '放弃修改',
     conflictTip: '已在别处修改，载入最新后再保存',
     save: '保存',
-    autoSaveIdle: '日常选项自动保存',
     autoSaving: '正在保存…',
     autoSaved: '已自动保存',
   },
@@ -263,7 +262,6 @@ const COPY = defineCopy(
     discard: 'Discard',
     conflictTip: 'Changed elsewhere. Load the latest version before saving.',
     save: 'Save',
-    autoSaveIdle: 'Routine options auto-save',
     autoSaving: 'Saving…',
     autoSaved: 'Saved automatically',
   },
@@ -1110,17 +1108,6 @@ export function AgentForm({
               <p className="agent-form-empty">{instructionsHint}</p>
               <PersonaStudioFields
                 trialAvatar={catalog.features?.agentPersona ? (agent.avatar ?? 'unknown') : undefined}
-                trialAccess={{
-                  project: catalog.workspaces.find(p => p.id === draft.defaultProjectId)?.name,
-                  dispatch: canInitiateConsultation && draft.canDispatchCode ? (draft.dispatchPreferences?.mode ?? 'smart') : undefined,
-                  consult:
-                    !canInitiateConsultation || !draft.consultation || draft.consultation === 'off'
-                      ? 'off'
-                      : draft.consultation === 'local'
-                        ? 'local'
-                        : 'limited',
-                  external: !!draft.canReadProjectSessionsExternally,
-                }}
                 name={draft.name}
                 description={draft.description}
                 persona={draft.persona}
@@ -1419,13 +1406,13 @@ export function AgentForm({
                   <span className="agent-autosave-dot" aria-hidden="true" />
                   {COPY.autoSaving}
                 </>
-              ) : settingsQueue.justSaved ? (
-                <>
-                  <Icon icon={CheckGlyph} size={14} />
-                  {COPY.autoSaved}
-                </>
               ) : (
-                COPY.autoSaveIdle
+                settingsQueue.justSaved && (
+                  <>
+                    <Icon icon={CheckGlyph} size={14} />
+                    {COPY.autoSaved}
+                  </>
+                )
               )}
             </span>
           )}

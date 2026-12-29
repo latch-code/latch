@@ -946,7 +946,7 @@ it('renders ProjectBrief compactly without a goal and switches to stacked grid w
   )
   const denseHtml = renderToStaticMarkup(
     createElement(ProjectBrief, {
-      detail: { ...baseDetail, memoryCount: 2 },
+      detail: baseDetail,
       counts: projectStages(cardsInProject(denseState, 'web', Date.parse(time)).groups, [], Date.parse(time)).counts,
       settings: () => {},
       handoff: () => {},

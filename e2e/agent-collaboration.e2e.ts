@@ -183,6 +183,11 @@ async function themes(page: Page, name: string, scope?: Locator) {
   }
   await page.evaluate(() => (document.documentElement.dataset.theme = 'light'))
 }
+/** With an empty input, the round panel is where responders are chosen. */
+const chooseResponders = async (page: Page) => {
+  await button(page, '本轮协作').first().click()
+  await button(page.locator('.collab-round'), '选择回应人').click()
+}
 const selectRoom = async (page: Page) => {
   await showSidebarSpace(page, 'Agent 与聊天室')
   await page
@@ -207,24 +212,26 @@ it('pins responders in the room, keeps one decision through the inbox and follow
     await prepare(page, host, owner)
     try {
       await selectRoom(page)
-      await button(page, '选择回应人').click()
+      await chooseResponders(page)
       const dialog = page.locator('.collab-dialog')
       await dialog.getByRole('textbox').fill('从待办返回代码会话时，怎样避免落到已删除的记录？请先给方案，再核对边界。' + note)
       const send = button(dialog, '发到聊天室')
       expect(await send.isDisabled()).toBe(true)
       await button(dialog, '选中全部可用成员').click()
       await button(dialog, '提前 小乔').click()
-      const order = dialog.locator('.collab-order')
-      await expect.poll(() => order.textContent()).toContain('小乔 → Alex')
+      const place = (name: string) => dialog.locator('.collab-choice').filter({ hasText: name }).locator('.collab-ordinal').textContent()
+      await expect.poll(() => place('小乔')).toBe('1')
       await button(dialog, '提前 Alex').click()
-      await expect.poll(() => order.textContent()).toContain('Alex → 小乔')
+      await expect.poll(() => place('Alex')).toBe('1')
+      expect(await place('小乔')).toBe('2')
+      // The numbered members are the order; no line below says it again.
+      expect(await dialog.locator('.collab-order').textContent()).toBe('')
       for (const viewport of VISUAL_VIEWPORTS) {
         await page.setViewportSize(viewport)
         await reachable(send, { touchTarget: true })
         await reachable(button(dialog, '提前 小乔'), { touchTarget: true })
         await reachable(dialog.getByRole('radio', { name: '依次接力', exact: true }), { touchTarget: true })
         await alignedResponders(dialog)
-        await order.getByText('接力顺序', { exact: true }).waitFor()
         await themes(page, 'plan', dialog)
       }
       await page.setViewportSize(desktop)
@@ -242,7 +249,7 @@ it('pins responders in the room, keeps one decision through the inbox and follow
       expect(await panel.locator('.collab-step').count()).toBe(2)
       await button(page, '需要你').click()
       const inbox = page.locator('.work-inbox')
-      await inbox.getByText('成员请你决定', { exact: true }).first().waitFor()
+      await inbox.getByText('成员需要你确认', { exact: true }).first().waitFor()
       await themes(page, 'inbox', inbox)
       await button(inbox, '回到聊天室回复').click()
       await page.getByRole('heading', { name: title }).waitFor()
@@ -815,7 +822,7 @@ it.each(['direct', 'stale', 'retry', 'search', 'keyboard'] as const)(
         await page.keyboard.insertText(previous)
         await selectRoom(page)
         const dialog = page.locator('.collab-dialog')
-        await button(page, '选择回应人').click()
+        await chooseResponders(page)
         await dialog.getByRole('textbox').fill('返回项目还是上一条会话？请提问。')
         await button(dialog, '选中全部可用成员').click()
         await button(dialog, '发到聊天室').click()
@@ -908,7 +915,6 @@ it.each(['direct', 'stale', 'retry', 'search', 'keyboard'] as const)(
             await page.setViewportSize(viewport)
             await themes(page, 'decision-draft', dialog)
             await reachable(submit, { touchTarget: true })
-            await reachable(button(dialog, '暂存文字'), { touchTarget: true })
             await reachable(selected, { touchTarget: true })
             expect(await dialog.textContent()).not.toContain(sessionId)
           }
@@ -990,9 +996,9 @@ it('previews a role, rejects a colliding local name and carries the chosen style
       await trial.focus()
       await page.keyboard.press('Enter')
       const editor = page.locator('.persona-studio')
-      const access = editor.locator('.persona-access')
-      await access.getByText('表单中的协作设置', { exact: true }).waitFor()
-      const prior = await access.textContent()
+      // Trying a role changes how it answers, never what it may use.
+      const limits = editor.getByText('设置会影响回答方式。工具、项目和派活权限仍由各自的设置控制。', { exact: true })
+      await limits.waitFor()
       await button(editor, '换个问题').click()
       await editor.getByText('这周能把跨设备接力交付吗？', { exact: true }).waitFor()
       await button(editor, '换个问题').click()
@@ -1009,16 +1015,15 @@ it('previews a role, rejects a colliding local name and carries the chosen style
       await editor.getByLabel('表达偏好').fill('说明验证范围，保留用户原话。')
       const guard = '缺少回归记录时明确说出，不替我验收。'
       await editor.getByLabel('工作边界', { exact: true }).fill(guard)
-      expect(await access.textContent()).toBe(prior)
       for (const viewport of [{ width: 320, height: 568 }, ...VISUAL_VIEWPORTS]) {
         await page.setViewportSize(viewport)
         const pages = editor.getByRole('radiogroup', { name: '试用角色' })
         if (viewport.width < 720) {
-          const preview = pages.getByRole('radio', { name: '示例与协作' })
+          const preview = pages.getByRole('radio', { name: '回答示例' })
           await reachable(preview, { touchTarget: true })
           await themes(page, 'role', editor)
           await preview.click()
-          await expect.poll(() => access.isVisible()).toBe(true)
+          await expect.poll(() => limits.isVisible()).toBe(true)
           expect(await editor.getByLabel('工作边界', { exact: true }).isVisible()).toBe(false)
           const order = editor.getByRole('radiogroup', { name: '先说什么' })
           const question = order.getByRole('radio', { name: '先提问' })
@@ -1026,7 +1031,6 @@ it('previews a role, rejects a colliding local name and carries the chosen style
           await question.click()
           await editor.getByText(/如果上次读到的消息被删除/u).waitFor()
           await order.getByRole('radio', { name: '先列依据' }).click()
-          expect(await access.textContent()).toBe(prior)
           await expect
             .poll(() =>
               editor
@@ -1042,15 +1046,14 @@ it('previews a role, rejects a colliding local name and carries the chosen style
             )
             .toBe(true)
           await themes(page, 'role-preview', editor)
-          await access.getByText('表单中的协作设置', { exact: true }).scrollIntoViewIfNeeded()
-          await access.locator('p').last().scrollIntoViewIfNeeded()
-          await themes(page, 'role-access', editor)
+          await limits.scrollIntoViewIfNeeded()
+          await themes(page, 'role-limits', editor)
           await pages.getByRole('radio', { name: '回复偏好' }).click()
           expect(await editor.getByLabel('工作边界', { exact: true }).inputValue()).toBe(guard)
           expect(await editor.getByLabel('表达偏好').inputValue()).toBe('说明验证范围，保留用户原话。')
         } else {
           expect(await pages.count()).toBe(0)
-          await access.waitFor()
+          await limits.waitFor()
           await themes(page, 'role', editor)
         }
         await reachable(button(editor, '应用到表单'), { touchTarget: true })
@@ -1169,7 +1172,7 @@ it('pins the inspected session when another member needs approval and opens the 
 
 async function openReview(page: Page, itemId: string) {
   await openProjectItem(page, itemId)
-  const review = button(page, '查看结果并验收')
+  const review = button(page, '查看验收')
   await review.click()
   const dialog = page.locator('.collab-dialog')
   const confirm = button(dialog, '确认完成')
@@ -1475,7 +1478,7 @@ it('rechecks each project result when it changes, then reconciles a lost complet
       const result = await owner.json<{ item: { reviewed: { count: number }; closedAt: string } }>(target)
       expect(result.item.reviewed.count).toBe(2)
       expect(result.item.closedAt).toBeTruthy()
-      await page.getByText('已验收', { exact: true }).waitFor()
+      await page.locator('.collab-line').getByText('已验收', { exact: true }).waitFor()
       await themes(page, 'closed')
     } catch (error) {
       await capture(page, 'last-review').catch(() => {})
@@ -1549,7 +1552,6 @@ it('keeps the draft on touch screens, disallows a mistyped mention and confirms 
       expect(await send.isEnabled()).toBe(true)
       await visibleTerms(send, 'Visible to the room · 2 responders · @names are text only')
       await alignedResponders(dialog)
-      await dialog.locator('.collab-order').getByText('Responders', { exact: true }).waitFor()
       await themes(page, 'parallel-en', dialog)
       await button(dialog, 'Cancel').tap()
       await changeLanguage(page, 'zh-CN')
@@ -1929,7 +1931,7 @@ it('keeps two parallel questions distinct, rejects a mismatched receipt and rech
       await selectRoom(page)
       const dialog = page.locator('.collab-dialog')
       const panel = page.locator('.collab-round')
-      await button(page, '选择回应人').click()
+      await chooseResponders(page)
       await dialog.getByRole('radio', { name: '同时回应', exact: true }).click()
       await dialog.getByRole('textbox').fill('请各自提出一个需要决定的问题。')
       await button(dialog, '选中全部可用成员').click()
@@ -1958,7 +1960,8 @@ it('keeps two parallel questions distinct, rejects a mismatched receipt and rech
       const parked = '只用于第二个问题的答复'
       const message = dialog.getByRole('textbox')
       await message.fill(parked)
-      await button(dialog, '暂存文字').click()
+      // Closing keeps what was written; there is no button to press first.
+      await button(dialog, '取消').click()
       await dialog.waitFor({ state: 'hidden' })
       expect((await state()).messages).toEqual(before.messages)
       await cycle.click()
@@ -1972,8 +1975,7 @@ it('keeps two parallel questions distinct, rejects a mismatched receipt and rech
       await button(panel, '继续写决定').click()
       await expect.poll(() => message.inputValue()).toBe(parked)
       await themes(page, 'resume-decision', dialog)
-      await button(dialog, '清除暂存').click()
-      await expect.poll(() => message.inputValue()).toBe('')
+      await message.fill('')
       await page.setViewportSize({ width: 390, height: 844 })
       await reachable(button(dialog, '取消'))
       await button(dialog, '取消').click()
@@ -2181,7 +2183,7 @@ it.each(['verify', 'clear'])(
       })
       try {
         await selectRoom(page)
-        await button(page, '选择回应人').click()
+        await chooseResponders(page)
         const form = page.locator('.collab-dialog')
         await form.getByRole('radio', { name: '同时回应', exact: true }).click()
         await form.getByRole('textbox').fill(original)

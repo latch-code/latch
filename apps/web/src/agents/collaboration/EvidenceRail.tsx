@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { ArrowUpRight, Bell, ChevronRight, Folder, MessagesSquare, Monitor, Search } from 'lucide-react'
+import { ArrowUpRight, Bell, ChevronRight, Folder, Search } from 'lucide-react'
 import { Button, Icon, StatusWord } from '@latch-code/ui'
 import type { Message } from '@latch-code/protocol'
 import { VisibleText } from '../../components/VisibleText.tsx'
@@ -7,8 +7,6 @@ import { defineCopy, formatNumber } from '../../core/i18n.ts'
 import { currentTurnEvidence, inspectionChanged } from '../../conversation/projectSessionResults.ts'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { projectSourceTask, projectTimeStamp, projectWorkIndex } from '../projectWork.ts'
-import { AgentAvatar } from '../AgentAvatar.tsx'
-import { findAgent } from '../model.ts'
 import { EVIDENCE_COPY as C, sessionWatches, watchSummary } from './evidence.ts'
 
 export const RAIL_COPY = defineCopy(
@@ -25,8 +23,6 @@ export const RAIL_COPY = defineCopy(
     elsewhere: '有些来源已不可用。',
     following: '跟进中的会话',
     off: '还没有跟进。先选一条会话，再决定什么时候提醒你。',
-    name: '所在聊天室',
-    feedback: '邀请室内成员评审',
     waiting: '等待下次更新',
     privacy: '「仅列表」表示只看过列表摘要。主对话的内容不会自动分享给聊天室。',
     later: '本次依据来自先前的答复。',
@@ -52,8 +48,6 @@ export const RAIL_COPY = defineCopy(
     elsewhere: 'Some sources are no longer available.',
     following: 'Followed sessions',
     off: 'Choose a session first, then decide when to be notified.',
-    name: 'Rooms',
-    feedback: 'Invite a room review',
     waiting: 'Waiting for updates',
     privacy:
       'Listed only means the Agent saw the listing without opening the session. Your main chat stays private until you share an excerpt.',
@@ -81,15 +75,10 @@ export function EvidenceRail({ shell, owner, messages }: { shell: ShellState; ow
   const follows = sessionWatches(snapshot.sessionFollows, owner, visible.sessions)
   const ids = new Set(sources.map(row => row.task.id))
   const others = [...follows].filter(([key]) => !ids.has(key))
-  const rooms = snapshot.agentRooms?.filter(r => !r.archived && r.memberIds.includes(owner)) ?? []
   const open = (sessionId?: string) => shell.openEvidence({ agentId: owner, ...(sessionId ? { sessionId } : {}) })
   if (shell.connection !== 'connected') return <p className="collab-detail">{R.offline}</p>
   return (
     <div className="collab-stack evidence-rail">
-      <div className="collab-scope collab-detail">
-        <Icon icon={Monitor} size={14} />
-        <VisibleText text={snapshot.hostName} />
-      </div>
       <section className="collab-block">
         <div className="collab-line">
           <strong>
@@ -166,34 +155,6 @@ export function EvidenceRail({ shell, owner, messages }: { shell: ShellState; ow
           {C.manage}
         </Button>
       </section>
-      {!!rooms.length && (
-        <section className="collab-block">
-          <strong>{R.name}</strong>
-          {rooms.map(room => (
-            <button className="collab-member-row" key={room.id} type="button" onClick={() => shell.openAgentRoom(room.id)}>
-              <span className="evidence-people">
-                {room.memberIds.slice(0, 3).map(id => (
-                  <AgentAvatar avatar={findAgent(snapshot, id)?.avatar ?? 'unknown'} size={24} key={id} />
-                ))}
-              </span>
-              <span>
-                <strong>
-                  <VisibleText text={room.title} />
-                </strong>
-                <small>
-                  <VisibleText
-                    text={room.memberIds
-                      .map(id => findAgent(snapshot, id)?.name)
-                      .filter(Boolean)
-                      .join('、')}
-                  />
-                </small>
-              </span>
-              <Icon icon={MessagesSquare} size={14} />
-            </button>
-          ))}
-        </section>
-      )}
       <p className="collab-detail">{R.privacy}</p>
     </div>
   )

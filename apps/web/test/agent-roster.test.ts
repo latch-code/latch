@@ -736,7 +736,8 @@ describe('what the rows draw', () => {
     // The page's own list of next runs is folded away, so the row says when its Agent runs next.
     expect(html).toContain('space-agent-next')
     expect(html).toContain('aria-description="有新回复"')
-    expect(html).toContain('agent-resume-line')
+    // The row opens the chat, so it carries no second link and no topic line of its own.
+    expect(html).not.toMatch(/接着聊|继续对话|继续草稿/u)
     expect(html.match(/class="unified-im-unread"/gu)).toHaveLength(1)
     expect(html.indexOf('unified-im-unread')).toBeLessThan(html.indexOf('unified-im-body'))
   })
@@ -854,7 +855,7 @@ describe('what the rows draw', () => {
       const actions = { onNavigate, onManage: () => {}, onTogglePin: () => {} }
       await act(async () => root.render(createElement(RemoteUnifiedRow, { item: item!, active: false, now: 0, ...actions })))
       const items = [...mount.querySelectorAll<HTMLElement>('[role="menu"] [data-label]')]
-      expect(items.map(entry => entry.dataset.label)).toEqual(['置顶', '主页', '任务', '记忆', '设置', '管理电脑连接…'])
+      expect(items.map(entry => entry.dataset.label)).toEqual(['置顶', '主页', '任务', '设置', '管理电脑连接…'])
       await act(async () => items[2]!.click())
       // 任务 there holds both halves; an earlier version opens its tasks, with the tab for the other list beside them.
       expect(onNavigate).toHaveBeenCalledExactlyOnceWith(hostId, { kind: 'agent', agentId: 'agt_far', tab: 'code' })
@@ -891,9 +892,132 @@ describe('what the rows draw', () => {
     const task = topic('wait', 'remote', 5, { status: 'waiting-approval' })
     const state = { ...shell().snapshot, tasks: [task], customAgents: [remote] }
     const html = list({ snapshot: state })
-    expect(html).toContain('绑定的其他电脑')
+    // The computer is the badge's: named for a screen reader and in the tooltip, never written before the preview.
+    expect(html).toMatch(/class="sr-only">绑定的其他电脑</u)
+    expect(html).not.toMatch(/class="unified-im-preview"[^>]*>(?:<[^>]*>)*绑定的其他电脑/u)
     expect(html).not.toContain('data-unavailable=')
     expect(html).toContain('需要你')
+  })
+
+  it('says what a room waits for on its own row, without a group above the list or a tag', () => {
+    const room = (id: string, extra: object) =>
+      ({
+        id,
+        title: `室 ${id}`,
+        revision: 1,
+        createdAt: at(1),
+        updatedAt: at(1),
+        memberIds: ['man', 'zhou'],
+        memberCount: 2,
+        messageCount: 1,
+        lastMessage: { at: at(1), authorKind: 'agent', authorAgentId: 'man', preview: '写好了' },
+        ...extra,
+      }) as unknown as NonNullable<AppSnapshot['agentRooms']>[number]
+    const state = {
+      ...shell().snapshot,
+      catalog: { ...catalog, features: { agentRooms: true } },
+      tasks: [...tasks, topic('old', 'man', 1, { archived: true })],
+      agentRooms: [
+        room('ask', { pinnedAt: at(1), attention: { kind: 'approval', count: 2 } }),
+        room('fail', { attention: { kind: 'failed', count: 1 } }),
+        room('held', { pausedReason: 'relay-limit' }),
+        // In the one 「需要你」 list too, so its row has to say it.
+        room('asks', { decision: { id: 'p1', at: at(1), count: 2 } }),
+        room('rest', {}),
+      ],
+    } as AppSnapshot
+    const html = list({ snapshot: state })
+    const row = (title: string) =>
+      html
+        .slice(html.indexOf('unified-im-list'))
+        .split('<li')
+        .find(part => part.includes(title))!
+    expect(row('室 ask')).toContain('2 项需要你审批')
+    expect(row('室 fail')).toContain('回应失败')
+    expect(row('室 held')).toContain('连续回应已暂停')
+    expect(row('室 asks')).toContain('2 个问题需要你回答')
+    expect(row('室 asks')).toContain('data-tone="waiting"')
+    expect(row('室 rest')).toContain('写好了')
+    expect(row('室 rest')).toMatch(/class="sr-only">聊天室</u)
+    // The mark and the dot keep their places while empty.
+    expect(row('室 rest')).toContain('<span class="unified-im-mark"></span>')
+    expect(html).not.toMatch(/agent-rooms-inbox|>群</u)
+    expect(html).toContain('已归档')
+  })
+
+  it('counts its dispatched tasks on its row, and what needs the person in them as 「需要你」 does', () => {
+    const member = (id: string) =>
+      topic(id, 'zhou', 4, {
+        agent: undefined,
+        teamOf: { teamId: 'team', leadSessionId: 'code' },
+        status: 'waiting-approval',
+        board: { group: 'attention', reason: 'approval' },
+      } as unknown as Partial<TaskSummary>)
+    const state = {
+      ...snapshot([topic('m1', 'man', 9), topic('code', 'zhou', 5, { agent: undefined } as never), member('a'), member('b')], people),
+      device: { id: 'd1', dataScope: 'all', scopes: ['view', 'run'] },
+      catalog,
+      approvals: [],
+      handoffs: [
+        {
+          id: 'h1',
+          sourceSessionId: 'm1',
+          targetSessionId: 'code',
+          status: 'started',
+          agentDispatched: true,
+          createdAt: at(3),
+          updatedAt: at(3),
+        },
+      ],
+      teams: [
+        {
+          id: 'team',
+          leadSessionId: 'code',
+          state: 'running',
+          createdAt: at(3),
+          updatedAt: at(3),
+          members: ['a', 'b'].map(id => ({ itemId: id, name: id, harnessId: 'standard', title: id, sessionId: id, state: 'waiting' })),
+        },
+      ],
+    } as unknown as AppSnapshot
+    const label = (extra: Partial<ShellState> = {}) =>
+      renderToStaticMarkup(createElement(AgentsSpaceList, { shell: withNeeds(shell({ snapshot: state, ...extra })) })).match(
+        /派出的任务（\d+）[^<"]*/u,
+      )?.[0]
+    // The lead's row stands for both members, and both wait.
+    expect(label()).toBe('派出的任务（1），2 项需要你')
+    expect(label({ stopping: new Set(['code']) })).toBe('派出的任务（1）')
+  })
+
+  it('leaves an idle row of another computer without words, and names its computer once', () => {
+    const computer = (state: 'online' | 'offline') =>
+      [
+        {
+          hostId: 'b'.repeat(52),
+          name: '客厅电脑',
+          local: false,
+          state,
+          canRun: true,
+          agents: [{ id: 'agt_1', name: '巡检', status: 'idle', available: true }],
+          rooms: [],
+        },
+      ] as unknown as Parameters<typeof buildRemoteFeedItems>[0]
+    const row = (state: 'online' | 'offline') => {
+      const [item] = buildRemoteFeedItems(computer(state), [], [], {}, at(0), undefined)
+      return renderToStaticMarkup(
+        createElement(RemoteUnifiedRow, {
+          item: item!,
+          active: false,
+          now: Date.UTC(2026, 10, 14, 10, 0),
+          onNavigate: () => {},
+          onManage: () => {},
+          onTogglePin: () => {},
+        }),
+      )
+    }
+    expect(row('online')).toMatch(/class="unified-im-preview"[^>]*><\/span>/u)
+    expect(row('online')).toMatch(/class="sr-only">客厅电脑</u)
+    expect(row('offline')).toMatch(/class="unified-im-preview"[^>]*>离线</u)
   })
 
   it('points the deleted owner’s row and prefetch at the pending topic even after a later chat settled', () => {
@@ -923,6 +1047,32 @@ describe('what the rows draw', () => {
     expect(html).not.toContain('还没有自己的 Agent')
     expect(html).not.toContain('通用')
     expect(html).not.toContain('agent-row')
+  })
+
+  it('opens 全部对话 from its heading beside the page, also where only a deleted Agent’s conversations are left', async () => {
+    const openAgentTopics = vi.fn()
+    const mount = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(mount)
+    const door = () => mount.querySelector<HTMLButtonElement>('.sidebar-group-label > button[aria-label="全部对话"]')
+    const draw = (extra: object, page = false) =>
+      act(async () => root.render(createElement(AgentsSpaceList, { shell: shell({ openAgentTopics, ...extra }), page })))
+    try {
+      await draw({})
+      expect(door()?.textContent?.trim()).toBe('对话')
+      expect(mount.querySelector('section[aria-label="对话"]')).not.toBeNull()
+      await act(async () => door()!.click())
+      expect(openAgentTopics.mock.calls).toEqual([[]])
+      const device = { id: 'd1', dataScope: 'all' }
+      await draw({ snapshot: { ...snapshot([topic('old', 'gone', 3)], []), device } })
+      expect(door()).not.toBeNull()
+      await draw({ snapshot: { ...snapshot([], []), device } })
+      expect(door()).toBeNull()
+      await draw({}, true)
+      expect(door()).toBeNull()
+    } finally {
+      await act(async () => root.unmount())
+      mount.remove()
+    }
   })
 
   it('finds the Agent in view from the open topic or the new topic, and none on the 总览 or under Code’s start screen', () => {
@@ -959,54 +1109,55 @@ describe('总览 in the navigation', () => {
     expect(calls).toEqual(['agents'])
   })
 
-  it('keeps every destination under 更多 by default, with the open one marked, and honors a device’s own pins', () => {
-    const openAgentSchedules = () => {}
-    const openMarketplace = () => {}
-    const openSettings = () => {}
-    const openAgentTopics = () => {}
-    const base = {
-      snapshot: { device: { dataScope: 'all' } },
-      entries: ['sessions', 'agents', 'settings'] as ShellState['entries'],
-      catalog: { features: { automations: true, teamPresets: true } },
-      canBrowseMarketplace: true,
-      openMarketplace,
-      openAgentSchedules,
-      openSettings,
-      openAgentTopics,
-    }
-    const inCode = shellSidebarLinks({ ...shell('code', { entry: 'sessions' }), ...base } as never)
-    expect(inCode.overview).toBeUndefined()
-    expect(inCode.nav.pinned).toEqual([])
-    expect(inCode.nav.overflow.map(item => item.id)).toEqual(['marketplace', 'schedules', 'teams'])
-    expect(inCode.nav.custom).toBe(false)
-    const tools = (links: typeof inCode) => {
+  const offered = {
+    snapshot: { device: { dataScope: 'all' } },
+    entries: ['sessions', 'agents', 'settings'] as ShellState['entries'],
+    catalog: { features: { automations: true, teamPresets: true } },
+    canBrowseMarketplace: true,
+    openMarketplace: () => calls.push('marketplace'),
+    openAgentSchedules: () => calls.push('schedules'),
+  }
+
+  it('offers 定时任务 and 插件市场 from either list, each only where the Host and the device have it', () => {
+    const places = (extra: object, space: 'code' | 'agents' = 'code', route: ShellState['route'] = { entry: 'sessions' }) =>
+      shellSidebarLinks({ ...shell(space, route), ...offered, ...extra } as never).places
+    const ids = (extra: object) => places(extra).map(place => place.id)
+    const current = (extra: object, route: ShellState['route']) =>
+      places(extra, 'agents', route)
+        .filter(place => place.active)
+        .map(place => place.id)
+    expect(ids({})).toEqual(['schedules', 'marketplace'])
+    expect(places({}, 'agents').map(place => place.id)).toEqual(['schedules', 'marketplace'])
+    expect(ids({ canBrowseMarketplace: false })).toEqual(['schedules'])
+    expect(ids({ catalog: { features: {} } })).toEqual(['marketplace'])
+    expect(ids({ catalog: undefined })).toEqual(['marketplace'])
+    expect(ids({ entries: ['sessions'] })).toEqual(['marketplace'])
+
+    const schedules: ShellState['route'] = { entry: 'agents', schedules: true }
+    expect(current({}, schedules)).toEqual(['schedules'])
+    expect(current({ marketplace: 'open' }, schedules)).toEqual(['marketplace'])
+    expect(current({ remoteStageActive: true }, schedules)).toEqual([])
+    expect(current({}, { entry: 'agents' })).toEqual([])
+
+    calls.length = 0
+    for (const place of places({})) place.open()
+    expect(calls).toEqual(['schedules', 'marketplace'])
+  })
+
+  it('writes the two pages as rows only where no rail stands beside the list', () => {
+    const links = (space: 'code' | 'agents') => shellSidebarLinks({ ...shell(space, { entry: 'agents' }), ...offered } as never)
+    const rows = (space: 'code' | 'agents', extra: object = {}) => {
       const view = document.createElement('div')
-      view.innerHTML = renderToStaticMarkup(createElement(SidebarTools, { links, hasSpaces: true, primary: null }))
-      return view.firstElementChild!
+      view.innerHTML = renderToStaticMarkup(createElement(SidebarTools, { links: links(space), hasSpaces: true, primary: null, ...extra }))
+      return [...view.querySelectorAll('button')].map(row => row.textContent)
     }
-    // With nothing beside it, 更多 is a whole row, and closing 插件市场 returns the focus to it.
-    expect([...tools(inCode).querySelectorAll('.sidebar-nav-row')].map(row => row.getAttribute('aria-label'))).toEqual(['更多'])
-    expect(tools(inCode).hasAttribute('data-bare')).toBe(true)
-    expect(tools(inCode).querySelector('.sidebar-more-trigger')?.hasAttribute('data-marketplace-nav')).toBe(true)
-
-    const inAgents = shellSidebarLinks({ ...shell('agents', { entry: 'agents', schedules: true }), ...base } as never)
-    expect(inAgents.overview?.active).toBe(false)
-    expect(inAgents.nav.pinned).toEqual([])
-    expect(inAgents.nav.overflow.map(item => item.id)).toEqual(['schedules', 'marketplace', 'teams', 'topics'])
-    expect(inAgents.nav.overflow.filter(item => item.active).map(item => item.id)).toEqual(['schedules'])
-    expect(tools(inAgents).hasAttribute('data-bare')).toBe(false)
-    expect(tools(inAgents).querySelector('.sidebar-more-trigger')?.getAttribute('aria-current')).toBe('page')
-
-    const customized = shellSidebarLinks({
-      ...shell('agents', { entry: 'agents' }),
-      ...base,
-      marketplace: true,
-      preferences: { sidebarNav: { agents: ['marketplace', 'schedules'] } },
-    } as never)
-    expect(customized.nav.pinned.map(item => item.id)).toEqual(['marketplace', 'schedules'])
-    expect(customized.nav.pinned[0]?.active).toBe(true)
-    expect(customized.nav.overflow.map(item => item.id)).toEqual(['teams', 'topics'])
-    expect(customized.nav.custom).toBe(true)
+    expect(rows('code')).toEqual(['定时任务', '插件市场'])
+    expect(rows('agents')).toEqual(['总览', '定时任务', '插件市场'])
+    // The desktop rail and the tablet's hold both pages.
+    for (const beside of [{ railList: true }, { drawer: true }]) {
+      expect(rows('code', beside)).toEqual([])
+      expect(rows('agents', beside)).toEqual(['总览'])
+    }
   })
 })
 
@@ -1060,11 +1211,12 @@ describe('the topic header', () => {
     }
     const html = frame(quiet as never)
     const hint = html.match(/<span class="agent-frame-about">([^<]*)<\/span>/u)?.[1]
-    expect(hint).toContain('09:30')
     expect(hint).toContain('由 GitHub 事件开始 · example/docs CI')
-    // At rest the one word says nobody pressed for this. The link and the schedule are not in the row.
+    // Its schedules are what a person set: the header repeats neither them nor their number.
+    expect(html).not.toMatch(/09:30|定时任务/u)
+    // At rest the one word says nobody pressed for this. The link and the sources are not in the row.
     expect(html).toMatch(/class="agent-frame-actions"><span class="ui-status-word"[^>]*>由 GitHub 事件开始/u)
-    for (const gone of ['agent-wake-chip', 'agent-schedule-chip', '查看本次依据']) expect(html).not.toContain(gone)
+    for (const gone of ['agent-wake-chip', '查看本次依据']) expect(html).not.toContain(gone)
     // A phone's second line stays the topic's title.
     expect(frame({ ...quiet, phone: true } as never)).toContain('class="agent-frame-topic">今天的晨报<')
     // Work under way is the word instead: there is only ever one.
@@ -1078,44 +1230,20 @@ describe('the topic header', () => {
     expect(running.match(/class="agent-frame-actions">.*?由 GitHub 事件开始/u)).toBeNull()
   })
 
-  it('marks repeat work it starts unasked by its glyph alone on every width, and not one that always asks', () => {
-    const at = (mode: 'smart' | 'always', phone: boolean) => {
-      const agents = [agent('man', '小满', { canDispatchCode: true, dispatchPreferences: { mode } })]
-      return frame({
-        snapshot: { ...snapshot([topic('m1', 'man', 9)], agents), device, automations: [] },
-        catalog: {
-          features: { agentMentions: true },
-          harnesses: [{ id: 'standard', skills: true, status: 'ready', modes: ['agent'] }],
-        },
-        phone,
-      } as never)
-    }
-    for (const phone of [false, true]) {
-      const mark = at('smart', phone).match(/<button[^>]*agent-dispatch-note[^>]*>.*?<\/button>/u)?.[0]
-      expect(mark).toContain('is-neutral')
-      expect(mark).toContain('aria-label="熟活直接做：说明"')
-      expect(mark).toContain('title="熟活直接做"')
-      expect(mark).toContain('data-icon-only=""')
-      expect(mark).not.toContain('agent-dispatch-note-words')
-      expect(at('always', phone)).not.toContain('agent-dispatch-note')
-    }
-  })
-
-  it('keeps the amber mark of work it dispatches unasked in the header on every width', () => {
-    const free = [agent('man', '小满', { canDispatchCode: true, dispatchPreferences: { mode: 'defaults' } })]
-    const extra = {
-      snapshot: { ...snapshot([topic('m1', 'man', 9)], free), device, automations: [] },
-      catalog: {
-        features: { agentMentions: true },
-        harnesses: [{ id: 'standard', skills: true, status: 'ready', modes: ['agent'] }],
-      },
-    }
-    for (const phone of [false, true]) {
-      const html = frame({ ...extra, phone } as never)
-      expect(html).toContain('agent-dispatch-note agent-boundary-trigger is-warn')
-      expect(html).toContain('<span class="agent-dispatch-note-words">派活不先问你</span>')
-      expect(html).not.toContain('agent-frame-about')
-    }
+  it('says nothing of how far it dispatches, which stands in its settings', () => {
+    for (const mode of ['smart', 'defaults'] as const)
+      for (const phone of [false, true]) {
+        const agents = [agent('man', '小满', { canDispatchCode: true, dispatchPreferences: { mode } })]
+        const html = frame({
+          snapshot: { ...snapshot([topic('m1', 'man', 9)], agents), device, automations: [] },
+          catalog: {
+            features: { agentMentions: true },
+            harnesses: [{ id: 'standard', skills: true, status: 'ready', modes: ['agent'] }],
+          },
+          phone,
+        } as never)
+        expect(html).not.toMatch(/熟活直接做|放手做|不先问你|agent-frame-about/u)
+      }
   })
 
   it('leaves a deleted Agent’s topic its way out, since there is no profile to hold it', () => {

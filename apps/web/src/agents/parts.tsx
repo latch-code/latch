@@ -2,7 +2,6 @@ import { useState } from 'react'
 import {
   Button,
   ButtonLink,
-  CodeGlyph,
   ExternalGlyph,
   Hint,
   Icon,
@@ -13,7 +12,6 @@ import {
   ShieldGlyph,
   WarningGlyph,
   OfflineGlyph,
-  useLayerClose,
 } from '@latch-code/ui'
 import type { DeviceScope, HarnessInfo, HostCatalog, SessionConfigOption, TaskMode, TaskSummary } from '@latch-code/protocol'
 import { routeService } from '../composer/ModelControl.tsx'
@@ -24,7 +22,6 @@ import { draftConfig, withLadderMode } from '../composerChoice.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { AvatarState } from './avatarFace.ts'
-import type { DispatchMark } from './dispatchLevels.ts'
 import { isolationBrief } from './helpers.ts'
 import { ACTIVITY_WORDS } from './model.ts'
 import type { WakeChip } from './wakes.ts'
@@ -46,7 +43,6 @@ const COPY = defineCopy(
     bypassed: '有一轮没经过 Latch',
     bypassDetail: '那一轮可能用了它自己的登录或配置，内容可能发给了别的服务。',
     details: '说明',
-    changeLevel: '改派活权限',
   },
   {
     available: 'Available',
@@ -64,7 +60,6 @@ const COPY = defineCopy(
     bypassed: 'A turn bypassed Latch',
     bypassDetail: 'That turn may have used its own login or configuration and sent content to another service.',
     details: 'Details',
-    changeLevel: 'Change dispatch permission',
   },
 )
 
@@ -190,68 +185,6 @@ export function PermissionNote({
       )}>
       {open && panel && <PermissionPanel view={panel.view} onChoose={panel.onChoose} />}
       <p className="agent-boundary-detail">{detail}</p>
-    </Popover>
-  )
-}
-
-function DispatchNoteDetail({ mark, onSettings }: { mark: DispatchMark; onSettings?: (() => void) | undefined }) {
-  const close = useLayerClose()
-  return (
-    <div className="agent-boundary-detail agent-dispatch-note-detail">
-      {mark.lines.map(line => (
-        <p key={line}>{line}</p>
-      ))}
-      {onSettings && (
-        <Button
-          variant="ghost"
-          size="xs"
-          onClick={() => {
-            close()
-            onSettings()
-          }}>
-          {COPY.changeLevel}
-        </Button>
-      )}
-    </div>
-  )
-}
-
-/**
- * How far the Agent goes on code work without a task card first (agents/dispatchLevels.ts), in the profile and beside its
- * permission note in the header: 「派活不先问你」 amber, with its words on every width; 「熟活直接做」 neutral, in the header
- * (`compact`) its glyph alone. What the level does, and what always stays a person's press, is behind it.
- */
-export function DispatchNote({
-  mark,
-  compact = false,
-  onSettings,
-}: {
-  mark: DispatchMark
-  compact?: boolean
-  onSettings?: (() => void) | undefined
-}) {
-  const warn = mark.tone === 'warn'
-  const glyph = compact && !warn
-  return (
-    <Popover
-      label={COPY.detailOf(mark.words)}
-      title={mark.words}
-      size="sm"
-      trigger={props => (
-        <Button
-          {...props}
-          variant="ghost"
-          size="xs"
-          icon={warn ? WarningGlyph : CodeGlyph}
-          className={`agent-dispatch-note agent-boundary-trigger is-${mark.tone}`}
-          data-lock={warn ? '' : undefined}
-          aria-label={COPY.detailOf(mark.words)}
-          data-icon-only={glyph ? '' : undefined}
-          title={warn ? undefined : mark.words}>
-          {!glyph && <span className="agent-dispatch-note-words">{mark.words}</span>}
-        </Button>
-      )}>
-      <DispatchNoteDetail mark={mark} onSettings={onSettings} />
     </Popover>
   )
 }

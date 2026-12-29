@@ -23,7 +23,7 @@ import { NoAgents } from './AgentsHome.tsx'
 import { listedAgents, readsAgents, RUN_WORDS } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { addressable, type RosterRow } from './roster.ts'
-import { whenWords } from './scheduleModel.ts'
+import { scheduleStatus, whenWords } from './scheduleModel.ts'
 import { SchedulesTab } from './Schedules.tsx'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
@@ -35,7 +35,6 @@ const COPY = defineCopy(
     thisMac: '这台 Mac',
     computerFilter: '电脑筛选',
     manage: '管理定时',
-    paused: '已暂停',
     next: (time: string) => `下次 ${time}`,
     noRemoteSchedules: '这台电脑上还没有定时任务。',
   },
@@ -44,7 +43,6 @@ const COPY = defineCopy(
     thisMac: 'This Mac',
     computerFilter: 'Filter by computer',
     manage: 'Manage',
-    paused: 'Paused',
     next: (time: string) => `Next ${time}`,
     noRemoteSchedules: 'No scheduled tasks on this computer yet.',
   },
@@ -145,7 +143,6 @@ function RemoteComputerSchedules({
         <h2>
           <VisibleText text={computer.name} />
         </h2>
-        {computer.timezone && <span className="agents-home-computer-chip">{computer.timezone}</span>}
         {schedules.length > 0 && <span className="workbench-session-count">{formatNumber(schedules.length)}</span>}
       </header>
       {schedules.length === 0 ? (
@@ -166,7 +163,9 @@ function RemoteComputerSchedules({
                 <div className="agents-home-schedule-row">
                   <span className="agents-home-schedule-text">
                     <span className="work-overview-row-title">
-                      <VisibleText text={item.name} />
+                      <span className="agents-home-schedule-name" data-off={item.enabled || item.state === 'paused' ? undefined : ''}>
+                        <VisibleText text={item.name} />
+                      </span>
                     </span>
                     <span className="work-overview-row-context">
                       {item.agentName && (
@@ -176,9 +175,11 @@ function RemoteComputerSchedules({
                       )}
                       {item.enabled && item.nextRunAt ? (
                         <time dateTime={item.nextRunAt}>{COPY.next(whenWords(item.nextRunAt))}</time>
-                      ) : !item.enabled ? (
-                        <span>{COPY.paused}</span>
-                      ) : null}
+                      ) : item.state === 'paused' ? (
+                        <span>{scheduleStatus(item).label}</span>
+                      ) : (
+                        !item.enabled && <span className="sr-only">{scheduleStatus(item).label}</span>
+                      )}
                     </span>
                   </span>
                   {item.lastRunState && <StatusWord tone={tone}>{RUN_WORDS[item.lastRunState]}</StatusWord>}

@@ -58,22 +58,19 @@ export const ROOM_COPY = defineCopy(
     rooms: '聊天室',
     newRoom: '新建聊天室',
     newRoomTitle: '新建聊天室',
-    inbox: '需要你',
     roomName: '名称（选填）',
-    roomNamePlaceholder: '留空则按成员自动命名',
+    untitledRoom: '新聊天室',
     project: '关联项目',
     noProject: '不关联项目',
-    worktree: '每位成员使用独立 Git 工作树（按需创建）',
-    worktreeHint: '日常对话零开销启动，进入编码时按需建立独立工作树，提交与合并仍由你确认。',
     worktreeModeLabel: '目录隔离方式',
     worktreeModeShared: '共享项目目录',
-    worktreeModeSharedHint: '始终在原项目目录运行，不新建分支或工作树。',
+    worktreeModeSharedHint: '都在项目目录里改。',
     worktreeModeIsolated: '每位成员独立工作树',
-    worktreeModeIsolatedSingle: '日常对话零开销启动；进入改代码场景时按需建立独立分支与工作树。',
+    worktreeModeIsolatedSingle: '改代码时各用一份工作树。',
     worktreeModeIsolatedMulti: (gitCount: number, nonGitCount: number) =>
       nonGitCount > 0
-        ? `日常对话零开销启动；进入改代码场景时按需为 ${gitCount} 个 Git 仓库各建独立工作树（另 ${nonGitCount} 个非 Git 目录保持原路径共享）。`
-        : `日常对话零开销启动；进入改代码场景时按需为项目内的 ${gitCount} 个 Git 仓库各建独立工作树，同成员共用同一分支名。`,
+        ? `改代码时在 ${gitCount} 个仓库各建工作树，另 ${nonGitCount} 个非 Git 目录仍共享。`
+        : `改代码时在 ${gitCount} 个仓库各建工作树。`,
     worktreeModeUnavailable: '该项目暂无可用 Git 仓库，将以共享目录模式启动。',
     worktreeSwitchedOn: '已开启独立工作树，成员下一轮在新会话里继续',
     worktreeSwitchedOff: '已切换为共享项目目录，成员下一轮在新会话里继续',
@@ -88,7 +85,6 @@ export const ROOM_COPY = defineCopy(
     notifyAll: '全部完成',
     notifyMentions: '仅 @我',
     notifyMute: '免打扰',
-    notificationsMutedHint: '已开启免打扰',
     repliesLabel: '默认谁回应',
     repliesOne: '一位成员',
     repliesAll: '所有成员',
@@ -119,14 +115,6 @@ export const ROOM_COPY = defineCopy(
     roomActions: (title: string) => `${title} 的操作`,
     moreRoomActions: (title: string) => `更多操作：${title}`,
     memberCount: (n: number) => `${n} 位成员`,
-    memberSummary: (names: readonly string[], total: number) =>
-      total === 0
-        ? '还没有成员'
-        : names.length === 0
-          ? `${total} 位成员`
-          : total <= 3
-            ? names.join('、')
-            : `${names.slice(0, 2).join('、')} 等 ${total} 位成员`,
     moreActions: '聊天室设置',
     pause: '暂停自动回应',
     resume: '恢复自动回应',
@@ -147,16 +135,13 @@ export const ROOM_COPY = defineCopy(
     roomFiles: '聊天室文件',
     sidePanel: '聊天室侧边面板',
     viewMode: '视图模式',
-    handoffTitle: (name: string) => `为 ${name} 更换运行方式`,
-    handoffNote: '保留当前聊天上下文，下一轮用新的运行方式继续。',
     addMember: '管理成员',
-    inRoom: '已在聊天室',
     membersWork: '聊天室里成员自己动手，不派活；要派活到它的对话里说。',
     openChat: '打开它的对话',
     autoInviteTag: '提及后加入',
     composerNoMembers: '聊天室还没有成员，点右上角添加成员或 @ 提及 Agent…',
-    composerTo: (name: string) => `发消息给 ${name}，@ 提及成员或 # 引用代码会话…`,
-    composerAll: '发消息给所有成员，@ 提及成员或 # 引用代码会话…',
+    composerTo: (name: string) => `发消息给 ${name}…`,
+    composerAll: '发消息给所有成员…',
     composerInterrupt: '发消息，# 引用代码会话…@ 正在回应的成员会打断它',
     send: '发送',
     interruptSend: '打断并发送',
@@ -297,6 +282,7 @@ export const ROOM_COPY = defineCopy(
     showAll: '显示全部',
     showLess: '收起',
     sessionPick: '引用代码会话 (#)',
+    removeRef: '移除引用',
     sessionsGroup: '代码会话',
     sessionStatusWaiting: '需要你',
     sessionStatusRunning: '运行中',
@@ -322,22 +308,19 @@ export const ROOM_COPY = defineCopy(
     rooms: 'Chat rooms',
     newRoom: 'New chat room',
     newRoomTitle: 'New chat room',
-    inbox: 'Needs you',
     roomName: 'Name (optional)',
-    roomNamePlaceholder: 'Defaults to member names',
+    untitledRoom: 'New chat room',
     project: 'Project',
     noProject: 'No project',
-    worktree: 'Separate Git worktree per member (on demand)',
-    worktreeHint: 'Chats start instantly; isolated worktrees are created on demand when coding begins.',
     worktreeModeLabel: 'Workspace isolation',
     worktreeModeShared: 'Shared project folder',
-    worktreeModeSharedHint: 'Always runs directly in the project folder without creating branches or worktrees.',
+    worktreeModeSharedHint: 'Everyone edits in the project folder.',
     worktreeModeIsolated: 'Isolated worktree per member',
-    worktreeModeIsolatedSingle: 'Chats start instantly; creates an isolated Git branch and worktree on demand when coding begins.',
+    worktreeModeIsolatedSingle: 'Each member edits code in its own worktree.',
     worktreeModeIsolatedMulti: (gitCount: number, nonGitCount: number) =>
       nonGitCount > 0
-        ? `Chats start instantly; creates isolated worktrees on demand for all ${gitCount} Git repos (${nonGitCount} non-Git folder stays shared).`
-        : `Chats start instantly; creates isolated worktrees on demand for all ${gitCount} Git repos per member on a shared branch name.`,
+        ? `Each member edits code in its own worktrees across ${gitCount} repos. Folders without Git (${nonGitCount}) stay shared.`
+        : `Each member edits code in its own worktrees across ${gitCount} repos.`,
     worktreeModeUnavailable: 'No Git repository found in this project; members will share the project folder.',
     worktreeSwitchedOn: 'Isolated worktrees on. Members continue in new sessions next turn',
     worktreeSwitchedOff: 'Shared project folder on. Members continue in new sessions next turn',
@@ -352,7 +335,6 @@ export const ROOM_COPY = defineCopy(
     notifyAll: 'All rounds',
     notifyMentions: 'Mentions',
     notifyMute: 'Muted',
-    notificationsMutedHint: 'Notifications muted',
     repliesLabel: 'Who answers by default',
     repliesOne: 'One member',
     repliesAll: 'All members',
@@ -384,14 +366,6 @@ export const ROOM_COPY = defineCopy(
     roomActions: (title: string) => `Actions for ${title}`,
     moreRoomActions: (title: string) => `More actions for ${title}`,
     memberCount: (n: number) => `${n} members`,
-    memberSummary: (names: readonly string[], total: number) =>
-      total === 0
-        ? 'No members yet'
-        : names.length === 0
-          ? `${total} members`
-          : total <= 3
-            ? names.join(', ')
-            : `${names.slice(0, 2).join(', ')} +${total - 2}`,
     moreActions: 'Room settings',
     pause: 'Pause auto-replies',
     resume: 'Resume auto-replies',
@@ -412,16 +386,13 @@ export const ROOM_COPY = defineCopy(
     roomFiles: 'Room files',
     sidePanel: 'Room panel',
     viewMode: 'View mode',
-    handoffTitle: (name: string) => `Change how ${name} runs`,
-    handoffNote: 'Keeps the room context and continues with the new choice.',
     addMember: 'Members',
-    inRoom: 'In room',
     membersWork: 'Members do the work here themselves and cannot dispatch tasks. To dispatch, open the Agent’s own chat.',
     openChat: 'Open its chat',
     autoInviteTag: 'Joins on @',
     composerNoMembers: 'No members in this room. Add one above or @mention an Agent…',
-    composerTo: (name: string) => `Message ${name}, @ to mention or # to link a session…`,
-    composerAll: 'Message all members, @ to mention or # to link a session…',
+    composerTo: (name: string) => `Message ${name}…`,
+    composerAll: 'Message all members…',
     composerInterrupt: 'Message, # to link a session… @mentioning a member that is answering interrupts it',
     send: 'Send',
     interruptSend: 'Interrupt and send',
@@ -564,6 +535,7 @@ export const ROOM_COPY = defineCopy(
     showAll: 'Show all',
     showLess: 'Show less',
     sessionPick: 'Link Code session (#)',
+    removeRef: 'Remove link',
     sessionsGroup: 'Code sessions',
     sessionStatusWaiting: 'Needs you',
     sessionStatusRunning: 'Running',
@@ -774,50 +746,43 @@ export function roomWaitingLines(waiting: AgentRoomSummary['waiting'], nameOf: (
   })
 }
 
+/**
+ * A pause the Host made by itself: a failed turn, or auto-replies held after 停止全部. A pause without a reason is the
+ * person's own choice, shown where it was made. The reply limit has its own banner.
+ */
+export function roomHeldByHost(room: Pick<AgentRoomSummary, 'autoRelay' | 'pausedReason'>): boolean {
+  return room.pausedReason === 'error' || (!room.autoRelay && room.pausedReason === 'manual')
+}
+
+/** What a room waits for or what failed in it, in words; nothing while it asks for nobody. */
+export function roomAttentionLabel(room: Pick<AgentRoomSummary, 'attention' | 'decision' | 'pausedReason'>): string | undefined {
+  const { attention, decision } = room
+  if (attention?.kind === 'approval') return ROOM_COPY.inboxApproval(attention.count)
+  if (attention?.kind === 'question') return ROOM_COPY.inboxQuestion(attention.count)
+  if (attention?.kind === 'failed') return ROOM_COPY.inboxFailed
+  // Questions its members ask the person, while no turn of theirs waits for more.
+  if (!attention && decision) return ROOM_COPY.inboxQuestion(decision.count)
+  return attention || room.pausedReason === 'relay-limit' ? ROOM_COPY.inboxLimit : undefined
+}
+
 /** Unified "Needs You" inbox across all non-archived rooms, ordered by urgency then recency. */
 export function roomInboxItems(snapshot: Pick<AppSnapshot, 'agentRooms'>): RoomInboxItem[] {
   const rooms = snapshot.agentRooms ?? []
   const items: RoomInboxItem[] = []
   for (const room of rooms) {
     if (room.archived) continue
-    if (room.attention) {
-      const { kind, count, sessionId } = room.attention
-      const label =
-        kind === 'approval'
-          ? ROOM_COPY.inboxApproval(count)
-          : kind === 'question'
-            ? ROOM_COPY.inboxQuestion(count)
-            : kind === 'limit'
-              ? ROOM_COPY.inboxLimit
-              : ROOM_COPY.inboxFailed
-      items.push({
-        roomId: room.id,
-        roomTitle: room.title,
-        kind,
-        label,
-        count,
-        ...(sessionId ? { sessionId } : {}),
-        updatedAt: room.updatedAt,
-      })
-    } else if (room.decision) {
-      items.push({
-        roomId: room.id,
-        roomTitle: room.title,
-        kind: 'question',
-        label: ROOM_COPY.inboxQuestion(room.decision.count),
-        count: room.decision.count,
-        updatedAt: room.updatedAt,
-      })
-    } else if (room.pausedReason === 'relay-limit') {
-      items.push({
-        roomId: room.id,
-        roomTitle: room.title,
-        kind: 'limit',
-        label: ROOM_COPY.inboxLimit,
-        count: 1,
-        updatedAt: room.updatedAt,
-      })
-    }
+    const label = roomAttentionLabel(room)
+    if (!label) continue
+    const { attention, decision } = room
+    items.push({
+      roomId: room.id,
+      roomTitle: room.title,
+      kind: attention?.kind ?? (decision ? 'question' : 'limit'),
+      label,
+      count: (attention ?? decision)?.count ?? 1,
+      ...(attention?.sessionId ? { sessionId: attention.sessionId } : {}),
+      updatedAt: room.updatedAt,
+    })
   }
   return items.sort((a, b) => INBOX_PRIORITY[a.kind] - INBOX_PRIORITY[b.kind] || b.updatedAt.localeCompare(a.updatedAt))
 }

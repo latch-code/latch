@@ -21,14 +21,14 @@ const COPY = defineCopy(
     unknown: '结果还没确认，请用原请求重试。',
     failed: '暂时无法读取项目治理设置。',
     saved: '治理设置已保存。',
-    proposed: '已生成待办提议，可到项目总览核对。',
+    proposed: '已生成待办提议，可到项目记录核对。',
   },
   {
     changed: 'Project safeguards have changed. Review them before retrying.',
     unknown: 'The outcome is uncertain. Retry the original request.',
     failed: 'Unable to read project safeguards.',
     saved: 'Project safeguards saved.',
-    proposed: 'Proposal ready to review in the project overview.',
+    proposed: 'Proposal ready to review in Project records.',
   },
 )
 

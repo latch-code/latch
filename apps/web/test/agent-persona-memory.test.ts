@@ -274,7 +274,10 @@ describe('MemoryTab shared user profile, core pinning, categories, and trusted b
         )
       })
       expect(container.querySelector('.agent-shared-profile')?.textContent).toContain('我习惯用 TypeScript 和 pnpm。')
-      expect(container.querySelector('.agent-memory-core-meter')?.textContent).toBe('核心 1 / 24')
+      // The pressed pin says a memory is core and the count waits until the limit is near. Who else reads this stays on its heading.
+      expect(container.querySelector('.agent-memory-core-meter')).toBeNull()
+      expect(container.querySelector('.agent-shared-profile-title')?.textContent).toContain('跨 Agent 共享')
+      expect(container.querySelector('.agent-memory-row[data-pinned] .agent-memory-badges')?.textContent ?? '').not.toContain('核心')
       expect(container.querySelector('.memory-proposal-category')?.textContent).toBe('经验')
 
       // Batch button counts ONLY the 2 non-external proposals, never the external proposal!

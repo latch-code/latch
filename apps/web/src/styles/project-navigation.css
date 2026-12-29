@@ -55,26 +55,6 @@
   align-items: center;
   flex: none;
 }
-/* Reserve the name first. Only show the secondary role if it has room for a meaningful label. */
-.project-lead-hint {
-  container: project-lead / inline-size;
-  flex: 1 1 0;
-  min-width: 0;
-  color: var(--muted);
-  font-weight: 400;
-  font-size: var(--fs-caption);
-}
-.project-lead-hint > span {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-@container project-lead (width < 4em) {
-  .project-lead-hint > span {
-    display: none;
-  }
-}
 /*
  * A sidebar body the page skips (layout.css) holds no query container. With one inside, Chromium 152 (Electron 44.13.3)
  * ends the renderer at the first computed-style read in the skipped body after the whole page is styled again, as when
@@ -86,19 +66,16 @@
   )
   > .sidebar
   > .sidebar-body
-  :is(.session-item, .project-lead-hint, .agent-roster) {
+  :is(.session-item, .agent-roster) {
   container-type: normal;
 }
 @media (min-width: 1024px) {
-  .app-shell[data-sidebar='collapsed']:not([data-preview-space])
-    .sidebar
-    > .sidebar-body
-    :is(.session-item, .project-lead-hint, .agent-roster) {
+  .app-shell[data-sidebar='collapsed']:not([data-preview-space]) .sidebar > .sidebar-body :is(.session-item, .agent-roster) {
     container-type: normal;
   }
 }
 @media (max-width: 1023.98px) {
-  .app-shell:not([data-preview-space]) .sidebar:not(.is-open) > .sidebar-body :is(.session-item, .project-lead-hint, .agent-roster) {
+  .app-shell:not([data-preview-space]) .sidebar:not(.is-open) > .sidebar-body :is(.session-item, .agent-roster) {
     container-type: normal;
   }
 }
@@ -206,11 +183,6 @@
 }
 .project-facets .project-child {
   font-size: var(--fs-caption);
-}
-.project-draft > small {
-  flex: none;
-  color: var(--muted);
-  font-size: var(--fs-meta);
 }
 .project-section-caption {
   padding: var(--sp-6) var(--sp-8) var(--sp-2);
@@ -534,6 +506,7 @@
 }
 .sidebar-quick {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
@@ -546,24 +519,12 @@
   border-top: 0;
   padding-top: 0;
 }
-.sidebar-quick[data-custom] {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-2) var(--sp-4);
-  max-height: 24%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
 .sidebar-quick .sidebar-agent-actions {
-  flex: 0 1 auto;
+  flex: 1 0 100%;
 }
-.sidebar-quick[data-custom] > .sidebar-agent-actions {
-  grid-column: 1 / -1;
-}
-.sidebar-quick[data-custom] > .sidebar-agent-actions > .sidebar-nav-row {
-  flex: 1;
-}
+/* Two pages share a line while both names fit in it. */
 .sidebar-quick .sidebar-nav-row {
+  flex: 1 1 auto;
   height: 32px;
   width: auto;
   gap: var(--sp-6);
@@ -575,27 +536,6 @@
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.sidebar-quick[data-custom] > .sidebar-nav-row {
-  width: 100%;
-}
-.sidebar-quick .sidebar-more-trigger {
-  flex: none;
-  width: 32px;
-  justify-content: center;
-  margin-left: auto;
-}
-.sidebar-quick .sidebar-more-trigger span {
-  display: none;
-}
-.sidebar-quick:is([data-custom], [data-bare]) > .sidebar-more-trigger {
-  width: 100%;
-  justify-content: flex-start;
-  margin-left: 0;
-}
-.sidebar-quick[data-custom] > .sidebar-more-trigger > span:first-of-type,
-.sidebar-quick[data-bare] > .sidebar-more-trigger > span {
-  display: inline;
-}
 .sidebar-quick .sidebar-compact-action {
   color: var(--muted);
 }
@@ -604,37 +544,16 @@
 }
 /* Space-scoped header at the top of `.sidebar-body` in desktop rail mode: clear text labels, never clipped at the bottom. */
 .sidebar-quick.sidebar-space-tools {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--sp-2);
   min-height: 0;
-  max-height: none;
-  overflow: visible;
   border-top: 0;
   margin-inline: calc(-1 * var(--sp-8));
   padding: 0 var(--sp-8);
   margin-bottom: var(--sp-8);
 }
-.sidebar-space-tools > .sidebar-agent-actions {
-  grid-column: 1 / -1;
-}
-.sidebar-space-pins {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--sp-2);
-}
-.sidebar-space-pins[data-grid] {
-  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
-  gap: var(--sp-2) var(--sp-4);
-}
 .sidebar-space-tools .sidebar-nav-row {
-  width: 100%;
   height: 30px;
 }
 @media (pointer: coarse) {
-  .sidebar-quick:not([data-custom], [data-bare]) .sidebar-more-trigger {
-    width: 44px;
-  }
   .sidebar-quick .sidebar-nav-row {
     height: 44px;
   }

@@ -2,17 +2,14 @@ import type { ReactNode } from 'react'
 import {
   BranchGlyph,
   Button,
-  ChevronDownGlyph,
   ChevronRightGlyph,
   Count,
   EditGlyph,
-  FolderGlyph,
   HistoryGlyph,
   Icon,
   MessageGlyph,
   PlusGlyph,
   ScheduleGlyph,
-  SettingsGlyph,
   StatusWord,
   Switch,
 } from '@latch-code/ui'
@@ -27,7 +24,7 @@ import { WriteNotice } from './AgentForm.tsx'
 import { agentIndex } from './agentIndex.ts'
 import { topicWords } from './chat.ts'
 import { ExternalMessages } from './ExternalMessages.tsx'
-import { RUN_WORDS, scheduleWords, worksIn } from './model.ts'
+import { RUN_WORDS, scheduleWords } from './model.ts'
 import { MoreFold } from './MoreFold.tsx'
 import { topicState } from './roster.ts'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
@@ -43,17 +40,7 @@ const COPY = defineCopy(
     missed: (count: number) => `错过 ${formatNumber(count)} 次`,
     schedulesCount: (count: number) => `${formatNumber(count)} 个定时任务`,
     otherCount: (count: number) => `${formatNumber(count)} 个其他对话`,
-    settings: '设置',
-    capabilities: '已开启的能力',
-    capCode: '派活',
-    capGitHub: 'GitHub',
-    capWeb: '联网搜索',
-    capOff: '未开启能力',
-    capConfigure: '调整能力',
-    reposCount: (count: number) => `GitHub（${formatNumber(count)} 个仓库）`,
-    pluginTrustLink: '插件权限',
     bgBuiltinOnly: '后台仅限内置',
-    place: '工作位置',
     openTopic: '打开对话',
     untitled: '未命名对话',
     threadScheduled: '定时对话',
@@ -76,17 +63,7 @@ const COPY = defineCopy(
     missed: (count: number) => plural(count, { one: '{n} missed run', other: '{n} missed runs' }),
     schedulesCount: (count: number) => plural(count, { one: '{n} schedule', other: '{n} schedules' }),
     otherCount: (count: number) => plural(count, { one: '{n} other chat', other: '{n} other chats' }),
-    settings: 'Settings',
-    capabilities: 'Active capabilities',
-    capCode: 'Dispatch work',
-    capGitHub: 'GitHub',
-    capWeb: 'Web search',
-    capOff: 'No extra capabilities enabled',
-    capConfigure: 'Configure',
-    reposCount: (count: number) => `GitHub (${formatNumber(count)})`,
-    pluginTrustLink: 'Plugin tools',
     bgBuiltinOnly: 'Built-in only in background',
-    place: 'Work location',
     openTopic: 'Open chat',
     untitled: 'Untitled chat',
     threadScheduled: 'Scheduled',
@@ -344,70 +321,6 @@ function SchedulesCard({
 const builtinOnly = (agent: CustomAgentSummary | undefined, harness: HarnessInfo | undefined) =>
   harness !== undefined && agent?.available === true && !agent.canAutomate
 
-/** Where the Agent works and what it may use, with the way to change either. */
-function Powers({
-  shell,
-  owner,
-  agent,
-  harness,
-}: {
-  shell: ShellState
-  owner: string
-  agent: CustomAgentSummary | undefined
-  harness: HarnessInfo | undefined
-}) {
-  const { catalog, access } = shell
-  const tags = [
-    ...(agent?.canDispatchCode ? [COPY.capCode] : []),
-    ...(agent?.canConsultAgents ? [AGENT_SPACE_COPY.consult] : []),
-    ...(agent?.canUseGitHub ? [agent.githubRepos?.length ? COPY.reposCount(agent.githubRepos.length) : COPY.capGitHub] : []),
-    ...(agent?.canSearchWeb ? [COPY.capWeb] : []),
-  ]
-  return (
-    <section className="agent-wb-hero" aria-label={COPY.capabilities}>
-      <div className="agent-wb-hero-meta">
-        <span className="agent-wb-place">
-          <Icon icon={FolderGlyph} size={14} />
-          <span>{COPY.place}</span>
-          <VisibleText text={worksIn(catalog ?? undefined, agent?.defaultProjectId)} />
-        </span>
-        {builtinOnly(agent, harness) && (
-          <span className="agent-wb-cap agent-wb-posture" data-warn="" data-lock="">
-            {COPY.bgBuiltinOnly}
-          </span>
-        )}
-        {tags.length > 0 ? (
-          <details className="agent-wb-tools">
-            <summary>
-              {COPY.capabilities} <Count value={tags.length} />
-              <Icon icon={ChevronDownGlyph} size={14} />
-            </summary>
-            <ul className="agent-wb-caps" aria-label={COPY.capabilities}>
-              {tags.map(tag => (
-                <li key={tag} className="agent-wb-cap">
-                  {tag}
-                </li>
-              ))}
-            </ul>
-          </details>
-        ) : (
-          <span className="agent-wb-cap is-muted">{COPY.capOff}</span>
-        )}
-      </div>
-      <div className="agent-wb-hero-actions">
-        {access.admin && catalog?.features?.pluginToolTrust && (
-          <Button size="sm" variant="ghost" onClick={() => shell.openSettings('plugins')}>
-            {COPY.pluginTrustLink}
-          </Button>
-        )}
-        <Button size="sm" variant="ghost" icon={SettingsGlyph} onClick={() => shell.openProfile(owner, 'settings')}>
-          {tags.length === 0 ? COPY.capConfigure : COPY.settings}
-        </Button>
-      </div>
-    </section>
-  )
-}
-
 /** The end of the Agent's own chat, where its last message is a reply this device may read now. */
 export interface LastReply {
   title: string
@@ -511,7 +424,11 @@ export function HomeMore({
         {presets}
       </div>
       <ExternalMessages key={owner} shell={shell} owner={owner} />
-      <Powers shell={shell} owner={owner} agent={agent} harness={harness} />
+      {limited && (
+        <p className="agent-wb-posture" data-warn="" data-lock="">
+          {COPY.bgBuiltinOnly}
+        </p>
+      )}
     </MoreFold>
   )
 }

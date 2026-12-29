@@ -141,7 +141,7 @@ function resolve(shell: ShellState, { kind, id, work, route }: Visit): Destinati
     return { label: SHELL_COPY.newAgent, caption: '', icon: UserRound, go: () => shell.openMyAgent(route.myAgent, true) }
   if (kind === 'agents') return { label: C.agents, caption: '', icon: UserRound, go: () => shell.openMyAgent() }
 }
-const History = createContext<{ back?: () => void; forward?: () => void; recent?: () => void } | null>(null)
+const History = createContext<{ back?: () => void; forward?: () => void } | null>(null)
 const focusSelector =
   'button:not([disabled]):not([aria-disabled="true"]),a[href]:not([aria-disabled="true"]),input:not([disabled]):not([aria-disabled="true"]),textarea:not([disabled]):not([aria-disabled="true"]),[contenteditable="true"],[tabindex="0"]:not([aria-disabled="true"])'
 const preferredSelector =
@@ -194,7 +194,6 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
     save({ ...trail, stack: trail.stack.with(trail.index, here) })
   }
   if (dialog && !enabled) open(false)
-  const recent = useStableCallback(() => open(true))
   const visit = useStableCallback((index: number) => {
     const next = trail.stack[index]
     if (!next || !enabled || trail.scope !== scope) return
@@ -215,7 +214,7 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
     }
     const back = step(-1),
       forward = step(1)
-    return { recent, ...(back ? { back } : {}), ...(forward ? { forward } : {}) }
+    return { ...(back ? { back } : {}), ...(forward ? { forward } : {}) }
   }, [
     shell.workbenchRail,
     shell.board,
@@ -228,7 +227,6 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
     shell.catalog,
     shell.canStart,
     scope,
-    recent,
     visit,
   ])
   const key = useStableCallback((e: KeyboardEvent) => {
@@ -246,7 +244,7 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
     if (e.key === 'F6' && !e.altKey && cycle(frame, e.shiftKey)) e.preventDefault()
     if (e.altKey && e.shiftKey && e.code === 'KeyH') {
       e.preventDefault()
-      recent()
+      open(true)
     }
   })
   useEffect(() => {
@@ -324,7 +322,4 @@ export function HistoryButtons() {
       <IconButton size="sm" icon={ArrowRight} label={C.forward} disabled={!h.forward} onClick={h.forward} />
     </div>
   ) : null
-}
-export function useWorkHistory() {
-  return useContext(History)
 }

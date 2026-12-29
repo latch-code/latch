@@ -234,7 +234,7 @@ it('keeps three facets in sight and opens the others from 更多, which then nam
   expect(more().getAttribute('aria-haspopup')).toBe('menu')
   expect(more().hasAttribute('aria-description')).toBe(false)
   expect([...nav().querySelectorAll<HTMLElement>('[role="menuitemradio"]')].map(item => item.dataset.label)).toEqual([
-    '交付验收',
+    '验收',
     '环境与治理',
     '约定',
   ])
@@ -253,8 +253,8 @@ it('keeps three facets in sight and opens the others from 更多, which then nam
   expect(page()).toBe('目标与记忆')
   await press(named(dialog()!, '关闭'))
 
-  await press(folded('交付验收'))
-  expect(pressed()).toEqual(['更多 · 交付验收'])
+  await press(folded('验收'))
+  expect(pressed()).toEqual(['更多 · 验收'])
   expect(document.querySelector('.pj-panel')).not.toBeNull()
   await press(facets().find(item => item.textContent?.startsWith('任务')))
   expect(pressed()).toEqual(['任务1'])
@@ -279,10 +279,10 @@ it('keeps the number of deliveries to check in sight while their facet is folded
   const tasks = [...base.tasks, ready('ready-1'), ready('ready-2')]
   await open({ ...base, tasks, projectCoordinators: [summary({ coordinator, governancePending: true })] })
   expect(facets().map(item => item.textContent)).toEqual(['总览', '聊天室', '任务3', '更多2'])
-  expect(more().getAttribute('aria-description')).toBe('交付验收 2 项 · 治理设置有提醒需要你处理')
-  expect(folded('交付验收')!.textContent).toContain('2')
-  await press(folded('交付验收'))
-  expect(pressed()).toEqual(['更多 · 交付验收2'])
+  expect(more().getAttribute('aria-description')).toBe('验收 2 项 · 治理设置有提醒需要你处理')
+  expect(folded('验收')!.textContent).toContain('2')
+  await press(folded('验收'))
+  expect(pressed()).toEqual(['更多 · 验收2'])
 })
 
 it('lists the Agents of the project, talks to each where this device can and hands one a task here', async () => {
@@ -369,13 +369,13 @@ it('opens the page of an Agent that works on another computer, and offers no 派
   expect(roster()!.querySelector('.ui-fold-header')!.getAttribute('aria-expanded')).toBe('true')
 })
 
-it('names the levels of 派活 as the Agent’s own settings do', async () => {
+it('names the levels of 派活 as the Agent’s own settings do, in the coordinator settings alone', async () => {
   await open(snapshotOf())
   const head = container.querySelector<HTMLElement>('.pj-head')!
-  expect(head.querySelector('.pj-dispatch-label')!.textContent).toBe('派活不先问你')
+  expect(named(head, '项目统筹与记忆')!.textContent).toBe('研发统筹')
   await press(named(head, '项目统筹与记忆'))
   const level = dialog()!.querySelector<HTMLSelectElement>('select')!
-  expect(level.closest('label')!.firstChild!.textContent).toBe('本项目的派活权限')
+  expect(level.getAttribute('aria-label')).toBe('派活权限')
   expect([...level.options].map(option => [option.value, option.textContent])).toEqual([
     ['always', '先给我看'],
     ['smart', '熟活直接做'],
@@ -387,13 +387,11 @@ it('names the levels of 派活 as the Agent’s own settings do', async () => {
 it('says in one line that no Agent is here, and shows nothing to a device that may not read Agents', async () => {
   const bare = { agentRooms: [], projectCoordinators: [], handoffs: [], customAgents: [agent(LEAD, '研发统筹')] }
   await open(snapshotOf(bare))
-  expect(roster()!.querySelector('.ui-empty')!.textContent).toBe(
-    '还没有 Agent 在这个项目里。派活时选这个项目，或指定一位统筹。指定统筹 Agent',
-  )
+  expect(roster()!.querySelector('.ui-empty')!.textContent).toBe('还没有 Agent 在这个项目里。派活时选这个项目，或指定一位统筹。指定统筹')
   // One way to it on the page, not two.
   expect(container.querySelectorAll('.pj-assign')).toHaveLength(0)
-  await press(named(roster()!, '指定统筹 Agent'))
-  expect(dialog()!.querySelector('.pj-tabs [aria-pressed="true"]')!.textContent).toBe('统筹角色')
+  await press(named(roster()!, '指定统筹'))
+  expect(dialog()!.querySelector('.pj-tabs [aria-pressed="true"]')!.textContent).toBe('统筹')
 
   await act(async () => root.unmount())
   root = createRoot(container)

@@ -1,38 +1,25 @@
-import { useRef, useState, useEffect, type PointerEvent, type ReactNode, type RefObject } from 'react'
-import { Sun, Moon, Keyboard, Clock3, UserRoundPlus, PanelLeftOpen } from 'lucide-react'
+import { useRef, useState, useEffect, type ComponentProps, type PointerEvent, type ReactNode } from 'react'
+import { PanelLeftOpen } from 'lucide-react'
 import { currentShell } from '../core/shell.ts'
-import { CONNECTION_COPY } from '../core/hostState.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { shortcutKeys, shortcutButtonKeys } from '../workbenchShortcuts.ts'
-import { Icon, IconButton, InboxGlyph, NewSessionGlyph, OverviewGlyph, SearchGlyph, Tooltip, ariaKeyShortcuts } from '@latch-code/ui'
-import { useShellTheme } from '../hooks/useShellTheme.ts'
+import { Icon, IconButton, InboxGlyph, NewSessionGlyph, SearchGlyph, Tooltip, ariaKeyShortcuts, type IconComponent } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
-import { setPreference } from '../preferences.ts'
 import type { Space } from '../sessions.ts'
 import { SHELL_COPY } from './copy.ts'
 import { BoardGlyph, ColleagueChatsGlyph, ProjectWorkspaceGlyph } from './railGlyphs.tsx'
-import { SidebarMore, type SidebarExtraAction, type SidebarMoreHandle } from './SidebarMore.tsx'
-import { indicatorTip, type SidebarLinks, spaceIndicator, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
-import { useWorkHistory } from './WorkHistory.tsx'
+import { indicatorTip, shellPlaces, shellRailLit, spaceIndicator, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 
 const C = defineCopy(
   {
     nav: '工作台快捷导航',
-    recent: '最近访问',
-    light: '切换为浅色',
-    dark: '切换为深色',
-    help: '键盘快捷键',
     pin: '固定展开侧栏',
     preview: '预览',
   },
   {
     nav: 'Workbench shortcuts',
-    recent: 'Recent visits',
-    light: 'Switch to light mode',
-    dark: 'Switch to dark mode',
-    help: 'Keyboard shortcuts',
     pin: 'Keep sidebar open',
     preview: 'Preview',
   },
@@ -86,26 +73,58 @@ export function useRailPreview(shell: ShellState) {
   return { peek: enabled ? peek : undefined, hover, close, leave, cancel }
 }
 
+/** A page's button in the rail's middle group. */
+function RailPage({
+  label,
+  icon,
+  lit,
+  count = 0,
+  shortcut,
+  ...rest
+}: ComponentProps<'button'> & {
+  label: string
+  icon: IconComponent
+  /** Its page is on stage. */
+  lit: boolean
+  count?: number
+  shortcut?: string | undefined
+}) {
+  return (
+    <Tooltip side="right" content={label} {...(shortcut ? { shortcut } : {})} describe={false}>
+      <button
+        type="button"
+        className="rail-place"
+        aria-label={label}
+        aria-current={lit ? 'page' : undefined}
+        aria-description={count > 0 ? String(count) : undefined}
+        data-lit={lit ? '' : undefined}
+        {...rest}>
+        <Icon icon={icon} size={20} solid={lit} />
+        {count > 0 && (
+          <span className="rail-count" aria-hidden="true">
+            {count > 99 ? '99+' : count}
+          </span>
+        )}
+      </button>
+    </Tooltip>
+  )
+}
+
 export function WorkRail({
   shell,
   agents,
-  links,
-  moreRef,
   preview,
   children,
 }: {
   children: ReactNode
   shell: ShellState
-  links: SidebarLinks
-  moreRef?: RefObject<SidebarMoreHandle | null> | undefined
   agents: boolean
   preview: ReturnType<typeof useRailPreview>
 }) {
   useShortcutBindings()
-  const history = useWorkHistory()
-  const { sidebarCollapsed, sidebarLens, route, waits } = shell
+  const { sidebarCollapsed, sidebarLens, waits } = shell
   const desktop = currentShell() !== null
-  const keys = (id: 'new' | 'palette' | 'view' | 'shortcuts') => {
+  const keys = (id: 'new' | 'palette' | 'view') => {
     const caps = shortcutButtonKeys(id, desktop)
     const text = shortcutKeys(id, desktop)
     return { ...(caps ? { 'aria-keyshortcuts': ariaKeyShortcuts(caps) } : {}), ...(text ? { shortcut: text } : {}) }
@@ -115,12 +134,10 @@ export function WorkRail({
     shell.setLens(space)
     if (sidebarCollapsed || space === sidebarLens) shell.setSidebarShut(!sidebarCollapsed)
   }
-  const dark = useShellTheme() === 'dark'
-  const needsYou = shell.needsYou.length
-  const inboxActive = !!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)
+  const places = shellPlaces(shell)
+  const lit = shellRailLit(shell, places, preview.peek)
   const spaceButton = (space: Space) => {
     const active = (preview.peek ?? sidebarLens) === space
-    const solid = active && !(sidebarCollapsed && inboxActive && !preview.peek)
     const indicator = spaceIndicator(space, { waiting: waits[space], unread: shell.chatUnread.count, current: active })
     const glyph = space === 'code' ? ProjectWorkspaceGlyph : ColleagueChatsGlyph
     return (
@@ -136,6 +153,7 @@ export function WorkRail({
           aria-description={indicator?.words}
           tabIndex={active ? 0 : -1}
           className="rail-space"
+          data-lit={lit === space ? '' : undefined}
           onPointerEnter={e => preview.hover(e, space)}
           onPointerLeave={preview.cancel}
           onClick={() => choose(space)}
@@ -148,73 +166,13 @@ export function WorkRail({
             if (sidebarCollapsed) shell.setSidebarShut(false)
             e.currentTarget.parentElement?.closest('.space-switch')?.querySelector<HTMLButtonElement>('[aria-checked=false]')?.focus()
           }}>
-          <Icon icon={glyph} size={20} solid={solid} />
+          <Icon icon={glyph} size={20} solid={lit === space} />
           <span className="sr-only">{WORK_NAV[space]}</span>
           {indicator && <SpaceMark indicator={indicator} />}
         </button>
       </Tooltip>
     )
   }
-  const viewKeys = keys('view')
-  const shortcutHelp = keys('shortcuts')
-  const targetHost = shell.computerFocus ?? (shell.remoteStageActive ? shell.settledHostId : undefined)
-  const stagedRemote = targetHost ? shell.desktopComputers?.computers.find(item => !item.local && item.hostId === targetHost) : undefined
-  const canCreateAgent = stagedRemote
-    ? Boolean(stagedRemote.canRun && stagedRemote.agents)
-    : shell.access.scopes.has('run') && shell.snapshot.device.dataScope === 'all'
-  const newAgentOffline = stagedRemote ? stagedRemote.state !== 'online' : shell.connection === 'offline'
-  const newAgentActive = !stagedRemote && shell.route.entry === 'agents' && shell.route.myAgent?.id === 'new'
-  const collapsedEntries: SidebarExtraAction[] =
-    sidebarCollapsed && links.overview
-      ? [
-          {
-            id: 'overview',
-            label: SHELL_COPY.overview,
-            icon: OverviewGlyph,
-            active: links.overview.active,
-            onSelect: links.overview.open,
-          },
-          ...(canCreateAgent
-            ? [
-                {
-                  id: 'new-agent',
-                  label: SHELL_COPY.newAgent,
-                  icon: UserRoundPlus,
-                  active: newAgentActive,
-                  disabled: newAgentOffline,
-                  disabledReason: newAgentOffline ? CONNECTION_COPY.offline : undefined,
-                  onSelect: () => shell.openMyAgent({ id: 'new' }),
-                },
-              ]
-            : []),
-        ]
-      : []
-  const utilities: SidebarExtraAction[] = [
-    ...(history?.recent
-      ? [
-          {
-            id: 'recent',
-            label: C.recent,
-            icon: Clock3,
-            shortcut: desktop ? '⌥⇧H' : 'Alt Shift H',
-            onSelect: history.recent,
-          },
-        ]
-      : []),
-    {
-      id: 'theme',
-      label: dark ? C.light : C.dark,
-      icon: dark ? Sun : Moon,
-      onSelect: () => setPreference('theme', dark ? 'light' : 'dark'),
-    },
-    {
-      id: 'shortcuts',
-      label: C.help,
-      icon: Keyboard,
-      shortcut: shortcutHelp.shortcut,
-      onSelect: () => shell.setShortcutsOpen(true),
-    },
-  ]
   return (
     <>
       <div
@@ -250,42 +208,25 @@ export function WorkRail({
             {spaceButton('code')}
             {agents && spaceButton('agents')}
           </div>
-          <Tooltip side="right" content={WORK_NAV.inbox} describe={false}>
-            <button
-              type="button"
-              className="rail-place"
-              aria-label={WORK_NAV.inbox}
-              aria-pressed={inboxActive}
-              aria-description={needsYou > 0 ? String(needsYou) : undefined}
-              onClick={() => shell.visitInbox()}>
-              <Icon icon={InboxGlyph} size={20} solid={inboxActive} />
-              {needsYou > 0 && (
-                <span className="rail-count" aria-hidden="true">
-                  {needsYou > 99 ? '99+' : needsYou}
-                </span>
-              )}
-            </button>
-          </Tooltip>
-          <Tooltip side="right" content={WORK_NAV.board} shortcut={viewKeys.shortcut} describe={false}>
-            <button
-              type="button"
-              className="rail-place"
-              aria-label={WORK_NAV.board}
-              {...(viewKeys['aria-keyshortcuts'] ? { 'aria-keyshortcuts': viewKeys['aria-keyshortcuts'] } : {})}
-              onClick={() => shell.openBoard()}>
-              <Icon icon={BoardGlyph} size={20} />
-            </button>
-          </Tooltip>
-          <span className="rail-spacer" aria-hidden="true" />
-          <SidebarMore
-            ref={moreRef}
-            rail
-            nav={links.nav}
-            visible={sidebarCollapsed ? 0 : links.nav.pinned.length}
-            showSpaceName={agents}
-            extraEntries={collapsedEntries}
-            utilities={utilities}
+          <RailPage
+            label={WORK_NAV.inbox}
+            icon={InboxGlyph}
+            lit={lit === 'inbox'}
+            count={shell.needsYou.length}
+            onClick={() => shell.visitInbox()}
           />
+          <RailPage label={WORK_NAV.board} icon={BoardGlyph} lit={lit === 'board'} {...keys('view')} onClick={() => shell.openBoard()} />
+          {places.map(place => (
+            <RailPage
+              key={place.id}
+              label={place.label}
+              icon={place.icon}
+              lit={lit === place.id}
+              data-marketplace-nav={place.id === 'marketplace' ? '' : undefined}
+              onClick={place.open}
+            />
+          ))}
+          <span className="rail-spacer" aria-hidden="true" />
         </nav>
         {children}
       </div>

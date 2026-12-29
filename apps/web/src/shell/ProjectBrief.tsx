@@ -1,6 +1,5 @@
 import {
   ClipboardList,
-  BookOpen,
   History,
   Target,
   type LucideIcon,
@@ -22,7 +21,6 @@ const COPY = defineCopy(
   {
     goal: '设置项目目标',
     goals: '目标与记忆',
-    memory: (n: number) => n + ' 条记忆',
     history: '往期对话',
     status: '项目进度',
     done: '近 7 天结束',
@@ -30,7 +28,6 @@ const COPY = defineCopy(
   {
     goal: 'Set a project goal',
     goals: 'Goals and memory',
-    memory: (n: number) => n + (n === 1 ? ' note' : ' notes'),
     history: 'Past conversations',
     status: 'Project progress',
     done: 'Ended in the past 7 days',
@@ -58,10 +55,10 @@ export function ProjectBrief({
   handoff: (() => void) | undefined
   show: (group: BoardColumnGroup) => void
 }) {
-  const { goal, coordinator, memoryCount, history } = detail
+  const { goal, coordinator, history } = detail
   const active = PROJECT_GROUPS.filter(group => counts[group] > 0)
   const title = goal || (coordinator ? COPY.goal : COPY.goals)
-  const recordsCount = Number(Boolean(handoff)) + Number(memoryCount > 0) + Number(history.length > 0)
+  const recordsCount = Number(Boolean(handoff)) + Number(history.length > 0)
   const hasRecords = recordsCount > 0
   return (
     <div
@@ -72,6 +69,7 @@ export function ProjectBrief({
         <button
           type="button"
           className={goal ? 'pj-goal pj-goal-text' : 'pj-goal'}
+          aria-description={title === COPY.goals ? undefined : COPY.goals}
           onClick={() => settings('context')}
           title={goal ? escapeSecurityText(goal) : undefined}>
           <Target size={14} aria-hidden="true" />
@@ -105,13 +103,6 @@ export function ProjectBrief({
               <button type="button" className="pj-record" aria-label={HANDOFF.title} title={HANDOFF.title} onClick={handoff}>
                 <ClipboardList size={14} aria-hidden="true" />
                 <span>{HANDOFF.short}</span>
-              </button>
-            )}
-            {memoryCount > 0 && (
-              <button type="button" className="pj-record" aria-label={COPY.memory(memoryCount)} onClick={() => settings('context')}>
-                <BookOpen size={14} aria-hidden="true" />
-                <span>{COPY.memory(memoryCount)}</span>
-                <span aria-hidden="true">{memoryCount}</span>
               </button>
             )}
             {history.length > 0 && (

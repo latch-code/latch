@@ -15,13 +15,14 @@ import {
   backToPhoneSessions,
   noHorizontalOverflow,
   openEntry,
-  openFromSidebarMore,
   openPanelTab,
   openSession,
   openSessions,
   phoneStartScreen,
   reachable,
   settleShell,
+  showSidebarSpace,
+  sidebarPlace,
 } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -673,7 +674,7 @@ describe('the shell', () => {
     await guest.context().close()
   })
 
-  it('keeps global tools on the rail and pinned shortcuts scoped to the list', async () => {
+  it('keeps every rail button in place over both lists and lights only the one in use', async () => {
     const page = await open(1440, 900, '侧栏工具')
     try {
       await allData(page)
@@ -681,144 +682,179 @@ describe('the shell', () => {
       const rail = nav.locator('.work-rail')
       const strip = nav.locator('.sidebar-body .sidebar-quick')
       const tool = (name: string) => rail.getByRole('button', { name, exact: true })
-      const pin = (name: string) => strip.getByRole('button', { name, exact: true })
+      const list = (name: string) => rail.getByRole('radio', { name, exact: true })
+      const places = () =>
+        rail
+          .locator('button')
+          .evaluateAll(nodes => nodes.map(node => [node.getAttribute('aria-label'), Math.round(node.getBoundingClientRect().top)]))
+      const lit = () => rail.locator('[data-lit]').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')))
       const checkTools = async () => {
-        for (const name of ['设置', '检查更新', '额度与用量']) {
-          expect(await page.getByRole('button', { name, exact: true }).count()).toBe(1)
+        for (const name of ['设置', '检查更新', '额度与用量', '定时任务', '插件市场']) {
+          expect(await nav.getByRole('button', { name, exact: true }).filter({ visible: true }).count()).toBe(1)
           await reachable(tool(name))
         }
-        expect(await nav.getByRole('button', { name: '更多', exact: true }).count()).toBe(1)
-        await reachable(tool('更多'))
+        expect(await nav.getByRole('button', { name: '更多', exact: true }).count()).toBe(0)
         expect(await nav.locator('.sidebar-body .sidebar-foot').count()).toBe(0)
         await noHorizontalOverflow(page, rail)
       }
+      const divider = () =>
+        page.locator('.app-shell.v3-frame').evaluate(shell => {
+          const style = getComputedStyle(shell, '::before')
+          return style.content === 'none' ? null : [style.left, style.top, style.width]
+        })
       const save = async (name: string) => {
         await mkdir(CONNECTION_SHOTS, { recursive: true })
         await settleShell(page)
         await page.mouse.move(700, 350)
         await nav.screenshot({ path: `${CONNECTION_SHOTS}/rail-${name}.png`, animations: 'disabled' })
       }
-      // Nothing is pinned until a person pins it: the Code list starts right under the switch.
-      await tool('更多').waitFor()
+      await tool('插件市场').waitFor()
       expect(await strip.count()).toBe(0)
-      await save('default')
-      await checkTools()
-      // The 50px rail stays pure icon-only: active destinations switch to their 16-grid solid variant and tooltips open to the right.
-      expect(await rail.locator('[data-short]').count()).toBe(0)
-      expect(await rail.getByRole('radio', { name: '项目与代码' }).locator('svg.latch-glyph-solid').count()).toBe(1)
-      expect(await rail.getByRole('radio', { name: 'Agent 与聊天室' }).locator('svg.latch-glyph-solid').count()).toBe(0)
-      await tool('全局看板').focus()
-      const boardTip = page.locator('[role="tooltip"]:popover-open')
-      await boardTip.waitFor()
-      expect(await boardTip.getAttribute('data-side')).toBe('right')
-      await page.keyboard.press('Escape')
-      await tool('更多').click()
-      const more = page.getByRole('dialog', { name: '更多', exact: true })
-      for (const name of ['插件市场', '定时任务', '团队编制']) await more.getByRole('button', { name, exact: true }).waitFor()
-      await more.getByRole('button', { name: '最近访问', exact: true }).waitFor()
-      await more.getByRole('button', { name: '键盘快捷键', exact: true }).waitFor()
-      await page.keyboard.press('Escape')
-      await more.waitFor({ state: 'hidden' })
-      await page.evaluate(() => {
-        const current = JSON.parse(localStorage.getItem('latch.preferences') ?? '{}')
-        localStorage.setItem(
-          'latch.preferences',
-          JSON.stringify({
-            ...current,
-            sidebarNav: {
-              code: ['marketplace', 'schedules', 'teams'],
-              agents: ['schedules', 'marketplace', 'teams', 'topics'],
-            },
-          }),
-        )
-      })
-      await page.reload()
-      await connected(page)
-      await pin('团队编制').waitFor()
       await save('code-light')
-      const labels = () => strip.getByRole('button').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label')))
-      expect(await labels()).toEqual(['插件市场', '定时任务', '团队编制'])
-      const settingsY = (await tool('设置').boundingBox())!.y
-      const schedules = pin('定时任务')
-      await schedules.press('Shift+F10')
-      const toggle = more.getByRole('switch', { name: '在侧栏显示 定时任务' })
-      await expect.poll(() => toggle.evaluate(n => n === document.activeElement)).toBe(true)
-      await page.screenshot({ path: `${CONNECTION_SHOTS}/rail-customize.png`, animations: 'disabled' })
-      await toggle.press('Alt+ArrowUp')
+      await checkTools()
+      expect(await divider()).toEqual(['49px', '0px', '1px'])
+      // The 50px rail stays pure icon-only: the lit button takes its solid variant and tooltips open to the right.
+      expect(await rail.locator('[data-short]').count()).toBe(0)
+      expect(await lit()).toEqual(['项目与代码'])
+      expect(await rail.locator('.rail-commands svg.latch-glyph-solid').count()).toBe(1)
+      await tool('定时任务').focus()
+      const tip = page.locator('[role="tooltip"]:popover-open')
+      await tip.waitFor()
+      expect(await tip.getAttribute('data-side')).toBe('right')
       await page.keyboard.press('Escape')
-      await more.waitFor({ state: 'hidden' })
-      await expect.poll(labels).toEqual(['定时任务', '插件市场', '团队编制'])
+
+      const stood = await places()
+      await list('Agent 与聊天室').click()
+      await strip.getByRole('button', { name: '总览', exact: true }).waitFor()
+      expect(await places()).toEqual(stood)
+      expect(await lit()).toEqual(['Agent 与聊天室'])
+      await save('agents-light')
+
+      // A page with its own button takes the light from the list, which stays the one in the column.
+      await tool('定时任务').click()
+      await page.locator('.agent-all-schedules').waitFor()
+      await expect.poll(lit).toEqual(['定时任务'])
+      expect(await list('Agent 与聊天室').getAttribute('aria-checked')).toBe('true')
+      await tool('插件市场').click()
+      const market = page.getByRole('region', { name: '插件市场', exact: true })
+      await market.waitFor()
+      await expect.poll(lit).toEqual(['插件市场'])
+      expect(await tool('插件市场').getAttribute('aria-current')).toBe('page')
+      await page.goBack()
+      await market.waitFor({ state: 'hidden' })
+      await expect.poll(lit).toEqual(['定时任务'])
+      await tool('需要你').click()
+      await expect.poll(lit).toEqual(['需要你'])
+
+      // 全部对话 opens from the heading over the chats.
+      await showSidebarSpace(page, 'Agent 与聊天室')
+      await nav.getByRole('button', { name: '全部对话', exact: true }).filter({ visible: true }).click()
+      await page.locator('.agents-page[data-view="topics"]').waitFor()
+      await expect.poll(lit).toEqual(['Agent 与聊天室'])
+
       await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
       await settleShell(page)
       await checkTools()
-      expect((await tool('设置').boundingBox())!.y).toBe(settingsY)
-      // When collapsed, More on the rail surfaces the committed space's pinned shortcuts with full labels.
-      await tool('更多').click()
-      await more.getByRole('button', { name: '插件市场', exact: true }).waitFor()
-      await page.keyboard.press('Escape')
-      await more.waitFor({ state: 'hidden' })
-      const agents = nav.getByRole('radio', { name: 'Agent 与聊天室' })
-      await agents.hover()
+      expect(await places()).toEqual(stood)
+      expect(await divider()).toBeNull()
+      await list('项目与代码').hover()
       await page.locator('.work-peek-title').waitFor()
-      // Hover-previewing Agents shows Agents' labeled header inside the preview card while keeping More on the rail committed.
-      await pin('总览').waitFor()
-      await tool('更多').hover()
+      expect(await lit()).toEqual(['项目与代码'])
+      await tool('全局看板').hover()
       await page.locator('.work-peek-title').waitFor({ state: 'hidden' })
-      await tool('更多').click({ button: 'right' })
-      await toggle.waitFor()
-      await page.keyboard.press('Escape')
-      await more.waitFor({ state: 'hidden' })
-      await tool('设置').click()
-      const settings = page.getByRole('dialog', { name: '设置', exact: true })
-      await settings.waitFor()
-      await page.keyboard.press('Escape')
-      await settings.waitFor({ state: 'hidden' })
-      await expect.poll(() => tool('设置').evaluate(n => n === document.activeElement)).toBe(true)
-      await agents.click()
-      await save('agents-light')
-      expect(await labels()).toEqual(['总览', '新建 Agent', '定时任务', '插件市场', '团队编制', '全部对话'])
-      expect((await tool('设置').boundingBox())!.y).toBe(settingsY)
+      await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
+      await settleShell(page)
       await page.emulateMedia({ colorScheme: 'dark' })
       await save('agents-dark')
+
       await page.setViewportSize({ width: 1024, height: 600 })
       await settleShell(page)
       await checkTools()
-      const top = (await tool('设置').boundingBox())!.y
-      for (const target of ['更多', '新建会话', '需要你', '全局看板']) await reachable(tool(target))
-      for (const target of ['总览', '新建 Agent', '定时任务']) await reachable(pin(target))
+      for (const target of ['新建会话', '需要你', '全局看板']) await reachable(tool(target))
       expect(await nav.locator('.rail-commands').evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true)
-      await tool('更多').click()
-      await reachable(more.getByRole('button', { name: '键盘快捷键', exact: true }))
-      await page.screenshot({ path: `${CONNECTION_SHOTS}/rail-short-menu.png`, animations: 'disabled' })
-      await page.keyboard.press('Escape')
-      await more.waitFor({ state: 'hidden' })
-      expect((await tool('设置').boundingBox())!.y).toBe(top)
       await save('short-dark')
+      // The desktop app's smallest window: the rail hides its scrollbar, so nothing may need one.
+      await page.setViewportSize({ width: 1024, height: 560 })
+      await settleShell(page)
+      expect(await nav.locator('.rail-commands').evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true)
+      for (const target of ['新建会话', '插件市场', '设置']) await reachable(tool(target))
+      await save('smallest-dark')
+
+      // The pointer resting on another button lights nothing more. 全局看板 takes the whole window, so no rail stands under it.
       await page.setViewportSize({ width: 1440, height: 900 })
-      await pin('全部对话').waitFor()
-      await nav.getByRole('radio', { name: '项目与代码' }).click()
-      await save('code-dark')
-      await page.evaluate(() => {
-        const current = JSON.parse(localStorage.getItem('latch.preferences') ?? '{}')
-        localStorage.setItem('latch.preferences', JSON.stringify({ ...current, locale: 'en', sidebar: { width: 220, collapsed: false } }))
-      })
-      await page.reload()
-      await connected(page)
-      await pin('Scheduled tasks').waitFor()
-      expect(await rail.locator('[data-short]').count()).toBe(0)
-      expect(await labels()).toEqual(['Scheduled tasks', 'Plugin marketplace', 'Team presets'])
-      expect((await nav.boundingBox())!.width).toBe(220)
-      await save('narrow-en')
-      await pin('Scheduled tasks').click()
-      await page.locator('.agent-all-schedules').waitFor()
-      await expect.poll(() => pin('Scheduled tasks').getAttribute('aria-current')).toBe('page')
+      await page.emulateMedia({ colorScheme: 'light' })
+      await tool('需要你').click()
+      await expect.poll(lit).toEqual(['需要你'])
+      await tool('定时任务').hover()
+      await settleShell(page)
+      expect(await lit()).toEqual(['需要你'])
+      expect(await rail.locator('.rail-commands svg.latch-glyph-solid').count()).toBe(1)
+      await rail.screenshot({ path: `${CONNECTION_SHOTS}/rail-inbox-hover-light.png`, animations: 'disabled' })
+      await tool('全局看板').click()
+      await page.locator('.board-surface').waitFor()
+      expect(await rail.isVisible()).toBe(false)
     } finally {
       await page.context().close()
     }
   })
 
-  it('keeps global commands fixed while browsing either list and remembers each list’s customization', async () => {
-    const page = await open(1440, 900, '侧栏自定义', false, 'classic')
+  it('lights one button on the tablet rail: the list in its drawer, or the page on stage', async () => {
+    const page = await open(768, 1024, '平板导轨')
+    try {
+      await allData(page)
+      const rail = page.locator('.workbench-tablet-rail')
+      const lit = () => rail.locator('[data-lit]').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')))
+      const save = async (name: string) => {
+        await mkdir(CONNECTION_SHOTS, { recursive: true })
+        await settleShell(page)
+        await page.mouse.move(500, 700)
+        await rail.screenshot({ path: `${CONNECTION_SHOTS}/tablet-rail-${name}.png`, animations: 'disabled' })
+      }
+      await rail.getByRole('button', { name: '插件市场', exact: true }).waitFor()
+      expect(await lit()).toEqual(['打开会话列表'])
+      await save('code-light')
+
+      await rail.getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
+      const drawer = page.getByRole('dialog', { name: '会话导航', exact: true })
+      await drawer.waitFor()
+      expect(await lit()).toEqual(['Agent 与聊天室'])
+      await drawer.getByRole('button', { name: '关闭会话列表', exact: true }).click()
+      await drawer.waitFor({ state: 'hidden' })
+
+      await rail.getByRole('button', { name: '插件市场', exact: true }).click()
+      await page.getByRole('region', { name: '插件市场', exact: true }).waitFor()
+      await expect.poll(lit).toEqual(['插件市场'])
+      await save('market-light')
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await save('market-dark')
+      await noHorizontalOverflow(page)
+
+      // The desktop app's smallest window is this wide and 560 tall: every button of the rail still fits.
+      await page.setViewportSize({ width: 768, height: 560 })
+      await settleShell(page)
+      expect(await rail.evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true)
+      const fits = await rail.evaluate(el => {
+        const frame = el.getBoundingClientRect()
+        return [...el.querySelectorAll('button')].every(node => {
+          const rect = node.getBoundingClientRect()
+          return rect.top >= frame.top && rect.bottom <= frame.bottom
+        })
+      })
+      expect(fits).toBe(true)
+      await save('smallest-dark')
+
+      // 全局看板 takes the whole window here too: the rail is out of reach under it.
+      await rail.getByRole('button', { name: '全局看板', exact: true }).click()
+      await page.locator('.board-surface').waitFor()
+      expect(await rail.evaluate(el => (el as HTMLElement).inert)).toBe(true)
+      expect(await rail.evaluate(el => document.elementFromPoint(30, 200)?.closest('.workbench-tablet-rail') === el)).toBe(false)
+    } finally {
+      await page.context().close()
+    }
+  })
+
+  it('keeps global commands fixed while browsing either list in the classic layout', async () => {
+    const page = await open(1440, 900, '经典侧栏', false, 'classic')
     await allData(page)
     const top = page.locator('#session-navigation')
     const rowLabels = () =>
@@ -829,9 +865,7 @@ describe('the shell', () => {
               node =>
                 !(
                   node instanceof HTMLElement
-                  && (node.classList.contains('ui-button-keys')
-                    || node.classList.contains('sidebar-more-active-name')
-                    || node.classList.contains('work-inbox-count'))
+                  && (node.classList.contains('ui-button-keys') || node.classList.contains('work-inbox-count'))
                 ),
             )
             .map(node => node.textContent ?? '')
@@ -841,6 +875,7 @@ describe('the shell', () => {
       )
 
     const commands = ['新会话', '搜索', '需要你', '全局看板']
+    const pages = ['定时任务', '插件市场']
     const positions = async () => {
       const tools = await box(page, '#session-navigation .sidebar-quick')
       const list = await box(page, '#session-navigation .sidebar-space-pane:not([hidden])')
@@ -850,17 +885,15 @@ describe('the shell', () => {
       return switcher.top
     }
     const switchTop = await positions()
-    expect(await rowLabels()).toEqual([...commands, '更多'])
-    // Alone on its line, 更多 reads as a row with its name.
-    expect((await box(page, '#session-navigation .sidebar-more-trigger')).width).toBeGreaterThan(100)
+    expect(await rowLabels()).toEqual([...commands, ...pages])
     const codeHeight = (await box(page, '#session-navigation .sidebar-top')).height
     const codeSearchTop = (await box(page, '#session-navigation .sidebar-top [aria-label="搜索"]')).top
 
     // The list changes without moving the commands or changing the stage.
-    const codeRadio = page.locator('#session-navigation').getByRole('radio', { name: '项目与代码', exact: true })
-    const agentsRadio = page.locator('#session-navigation').getByRole('radio', { name: 'Agent 与聊天室', exact: true })
+    const codeRadio = top.getByRole('radio', { name: '项目与代码', exact: true })
+    const agentsRadio = top.getByRole('radio', { name: 'Agent 与聊天室', exact: true })
     await agentsRadio.click()
-    expect(await rowLabels()).toEqual([...commands, '总览', '更多'])
+    expect(await rowLabels()).toEqual([...commands, '总览', ...pages])
     expect(await positions()).toBe(switchTop)
     expect((await box(page, '#session-navigation .sidebar-top')).height).toBe(codeHeight)
     expect((await box(page, '#session-navigation .sidebar-top [aria-label="搜索"]')).top).toBe(codeSearchTop)
@@ -874,106 +907,23 @@ describe('the shell', () => {
     // A shared runner's clock says nothing about it.
     if (!process.env.CI) expect(switchMs).toBeLessThan(150)
 
-    // 更多 exposes 插件市场 from 我的 Agent, opens it directly, and names the active overflow destination on the trigger.
-    const more = top.getByRole('button', { name: '更多', exact: true })
-    await more.click()
-    const popover = page.getByRole('dialog', { name: '更多', exact: true })
-    await popover.waitFor()
-    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-more-agents-light.png`, animations: 'disabled' })
-    await popover.getByRole('button', { name: '插件市场', exact: true }).click()
+    const market = sidebarPlace(page, '插件市场')
+    await market.click()
     await page.getByRole('region', { name: '插件市场', exact: true }).waitFor()
-    expect(await more.getAttribute('aria-current')).toBe('page')
-    expect(await more.locator('.sidebar-more-active-name').textContent()).toBe('插件市场')
-    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-more-active-light.png`, animations: 'disabled' })
+    expect(await market.getAttribute('aria-current')).toBe('page')
     await page.goBack()
     await page.getByRole('region', { name: '插件市场', exact: true }).waitFor({ state: 'hidden' })
+    await top.getByRole('button', { name: '全部对话', exact: true }).filter({ visible: true }).click()
+    await page.locator('.agents-page[data-view="topics"]').waitFor()
 
-    // Right-clicking 更多 opens Customize, where 定时任务 is pinned; right-clicking a pinned row lands on that row's switch.
-    await more.click({ button: 'right' })
-    const schedulesSwitch = popover.getByRole('switch', { name: '在侧栏显示 定时任务', exact: true })
-    await schedulesSwitch.click()
-    expect(await rowLabels()).toEqual([...commands, '总览', '定时任务', '更多'])
-    await page.keyboard.press('Escape')
-    await popover.waitFor({ state: 'hidden' })
-    await top.getByRole('button', { name: '定时任务', exact: true }).click({ button: 'right' })
-    await popover.waitFor()
-    await schedulesSwitch.waitFor()
-    await expect.poll(() => schedulesSwitch.evaluate(element => element === document.activeElement)).toBe(true)
-
-    // Pin 插件市场, move it to the top (focus stays inside the popover, never drops to body), and reorder via Alt+ArrowDown.
-    const marketSwitch = popover.getByRole('switch', { name: '在侧栏显示 插件市场', exact: true })
-    await marketSwitch.click()
-    await popover.getByRole('button', { name: '上移 插件市场', exact: true }).click()
-    expect(await rowLabels()).toEqual([...commands, '总览', '插件市场', '定时任务', '更多'])
-    await expect
-      .poll(() => popover.evaluate(element => element.contains(document.activeElement) && document.activeElement !== document.body))
-      .toBe(true)
-    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-customize-agents-light.png`, animations: 'disabled' })
-    await page.emulateMedia({ colorScheme: 'dark' })
-    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-customize-agents-dark.png`, animations: 'disabled' })
-    await page.emulateMedia({ colorScheme: 'light' })
-
-    await marketSwitch.focus()
-    await page.keyboard.press('Alt+ArrowDown')
-    expect(await rowLabels()).toEqual([...commands, '总览', '定时任务', '插件市场', '更多'])
-    await page.keyboard.press('Alt+ArrowUp')
-    expect(await rowLabels()).toEqual([...commands, '总览', '插件市场', '定时任务', '更多'])
-
-    // Pinning every item makes 更多 open straight into Customize, and unpinning one stays inside Customize.
-    await popover.getByRole('switch', { name: '在侧栏显示 团队编制', exact: true }).click()
-    await popover.getByRole('switch', { name: '在侧栏显示 全部对话', exact: true }).click()
-    await page.keyboard.press('Escape')
-    await popover.waitFor({ state: 'hidden' })
-    await more.click()
-    await popover.getByRole('switch', { name: '在侧栏显示 全部对话', exact: true }).waitFor()
-    await popover.getByRole('switch', { name: '在侧栏显示 全部对话', exact: true }).click()
-    await popover.getByRole('switch', { name: '在侧栏显示 团队编制', exact: true }).click()
-    expect(await rowLabels()).toEqual([...commands, '总览', '插件市场', '定时任务', '更多'])
-
-    // Customization persists across reload; 恢复默认 leaves 总览 and 更多 while keeping focus inside the popover.
-    await page.keyboard.press('Escape')
-    await page.reload()
-    await connected(page)
-    await agentsRadio.click()
-    expect(await rowLabels()).toEqual([...commands, '总览', '插件市场', '定时任务', '更多'])
-    await more.click()
-    await popover.getByRole('button', { name: '自定义侧边栏', exact: true }).click()
-    await popover.getByRole('button', { name: '恢复默认', exact: true }).click()
-    expect(await rowLabels()).toEqual([...commands, '总览', '更多'])
-    await expect
-      .poll(() => popover.evaluate(element => element.contains(document.activeElement) && document.activeElement !== document.body))
-      .toBe(true)
-
-    // English locale: Customize popover fits long labels cleanly without horizontal overflow.
-    await page.keyboard.press('Escape')
-    await page.evaluate(() => {
-      const current = JSON.parse(localStorage.getItem('latch.preferences') ?? '{}')
-      localStorage.setItem('latch.preferences', JSON.stringify({ ...current, locale: 'en' }))
-    })
-    await page.reload()
-    await connected(page)
-    await page.locator('#session-navigation').getByRole('radio', { name: 'Agents & chats', exact: true }).click()
-    await top.getByRole('button', { name: 'More', exact: true }).click()
-    const enPopover = page.getByRole('dialog', { name: 'More', exact: true })
-    await enPopover.getByRole('button', { name: 'Customize sidebar', exact: true }).click()
-    await enPopover.getByRole('switch', { name: 'Show Plugin marketplace in sidebar', exact: true }).click()
-    const enBox = (await enPopover.boundingBox())!
-    expect(enBox.x + enBox.width).toBeLessThanOrEqual(1440)
-    expect(await enPopover.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
-    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-customize-en-light.png`, animations: 'disabled' })
-    await page.keyboard.press('Escape')
-
-    // Tablet 768px drawer: 更多 and Customize popover open cleanly within the viewport in dark mode.
+    // The tablet's rail holds both pages, so its drawer does not repeat them.
     await page.setViewportSize({ width: 768, height: 1024 })
-    await page.emulateMedia({ colorScheme: 'dark' })
     await page.keyboard.press('Meta+Shift+Digit1')
-    await page.getByRole('button', { name: 'Open session list', exact: true }).click()
+    const tablet = page.locator('.workbench-tablet-rail')
+    for (const name of pages) await reachable(tablet.getByRole('button', { name, exact: true }))
+    await page.getByRole('button', { name: '打开会话列表', exact: true }).click()
     await page.locator('#session-navigation.is-open').waitFor()
-    await top.getByRole('button', { name: 'More', exact: true }).click()
-    await enPopover.getByRole('button', { name: 'Customize sidebar', exact: true }).click()
-    const tabletBox = (await enPopover.boundingBox())!
-    expect(tabletBox.x + tabletBox.width).toBeLessThanOrEqual(768)
-    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-customize-tablet-768-dark.png`, animations: 'disabled' })
+    expect(await rowLabels()).toEqual(commands)
     await page.context().close()
   })
 
@@ -981,9 +931,8 @@ describe('the shell', () => {
     const page = await open(1440, 900, '壳层没有空页')
     await allData(page)
     const sidebar = page.locator('#session-navigation')
-    expect(await sidebar.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).count()).toBe(0)
     await sidebar.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).click()
-    await openFromSidebarMore(page, '定时任务')
+    await sidebarPlace(page, '定时任务').click()
     const schedules = page.locator('.agent-all-schedules')
     await schedules.waitFor()
     await schedules.getByRole('region', { name: '通用', exact: true }).getByText('没有定时任务', { exact: true }).waitFor()

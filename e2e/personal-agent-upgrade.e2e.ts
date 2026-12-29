@@ -1131,7 +1131,7 @@ it('reviews Code dispatch on three widths, cancels a stale choice and retries th
   }
 })
 
-it('opens a live Code request from the selected Agent and returns to its chat or overview with focus intact', async () => {
+it('counts live Code requests on the Agent’s row and opens one from its chat or its sessions with focus intact', async () => {
   await mkdir(OUT, { recursive: true })
   const host = await startTestHost({
     hostName: '工作 Mac',
@@ -1175,7 +1175,8 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         { timeout: 15_000 },
       )
       .toEqual([6, 4, 0])
-    const { approvals } = await snapshot()
+    const { approvals, tasks } = await snapshot()
+    const waitingTitles = approvals.map(item => tasks.find(task => task.id === item.sessionId)!.title)
 
     for (const viewport of [
       { name: 'desktop', width: 1440, height: 900, touch: false, scheme: 'light' },
@@ -1204,36 +1205,20 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         await draft.click()
         await page.keyboard.insertText(reminder)
         await expect.poll(() => promptValue(draft)).toBe(reminder)
-      } else {
-        const showAgents = page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true })
-        await showAgents.click()
-        const drawer = page.getByRole('dialog', { name: '会话导航', exact: true })
-        const section = drawer.locator('.agent-live-toggle')
-        const firstActive = drawer.locator('[data-agent-active-session]').first()
-        await capture(page, name + '-active-drawer')
-        await reachable(firstActive)
-        await firstActive.focus()
-        await expect.poll(() => firstActive.evaluate(node => node === document.activeElement)).toBe(true)
-        await page.keyboard.press('Escape')
-        await expect.poll(() => section.getAttribute('aria-expanded')).toBe('false')
-        expect(await section.evaluate(node => node === document.activeElement)).toBe(true)
-        await section.press('Escape')
-        await drawer.waitFor({ state: 'hidden' })
-        await page
-          .getByRole('radiogroup', { name: '视图切换' })
-          .getByRole('radio', { name: /^主页/u })
-          .click()
-        await workbench.waitFor()
-        await roster.locator('.agent-live-toggle[aria-expanded="false"]').click()
       }
-      const live = roster.locator('.agent-row[data-current] .agent-live')
-      const toggle = live.locator('.agent-live-toggle')
-      const items = live.locator('[data-agent-active-session]')
-      expect(await toggle.getAttribute('aria-expanded')).toBe('true')
-      expect(await toggle.innerText()).toContain('活跃任务 4')
-      expect(await items.count()).toBe(3)
-      await reachable(items.first())
+      // The row says how many wait, and opening it lists nothing beneath it, so no row below moves.
+      const onRow = async (label: string) => {
+        if (!desktop)
+          await page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
+        await person.getByLabel(label, { exact: true }).waitFor()
+        for (const title of waitingTitles) expect(await roster.getByText(title, { exact: true }).count()).toBe(0)
+      }
+      await onRow('派出的任务（4），4 项需要你')
       await capture(page, name)
+      if (!desktop) {
+        await page.keyboard.press('Escape')
+        await page.getByRole('dialog', { name: '会话导航', exact: true }).waitFor({ state: 'hidden' })
+      }
 
       if (desktop) {
         const notice = page.locator('.handoff-delegated')
@@ -1248,7 +1233,6 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         expect(await warning.innerText()).toContain('高风险')
         expect(await warning.innerText()).toContain('ui_gate_tool')
         expect(await notice.innerText()).not.toContain('deploy preview')
-        expect(await toggle.innerText()).toContain('全部需要你的任务')
         for (const request of await requests.all()) {
           expect(await request.getAttribute('aria-describedby')).toBe(await warning.getAttribute('id'))
           expect(await request.innerText()).toContain('查看原请求')
@@ -1294,39 +1278,12 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         await expect.poll(() => original.evaluate(node => node === document.activeElement)).toBe(true)
         await requests.last().press('Escape')
         await expect.poll(() => summary.evaluate(node => node === document.activeElement)).toBe(true)
-        await items.first().press('Escape')
-        await expect.poll(() => toggle.evaluate(node => node === document.activeElement)).toBe(true)
-        expect(await toggle.getAttribute('aria-expanded')).toBe('false')
-        await items.first().waitFor({ state: 'hidden' })
-        await page
-          .getByRole('radiogroup', { name: '视图切换', exact: true })
-          .getByRole('radio', { name: /^任务/u })
-          .click()
-        await workbench.getByRole('button', { name: '分工与咨询', exact: true }).click()
-        expect(await toggle.getAttribute('aria-expanded')).toBe('false')
-        await person.click()
-        await expect.poll(() => promptValue(draft)).toBe(reminder)
-        expect(await toggle.getAttribute('aria-expanded')).toBe('false')
-        await toggle.click()
+        expect(await promptValue(draft)).toBe(reminder)
       }
 
-      const codeId = await items.nth(1).getAttribute('data-agent-active-session')
-      const approval = approvals.find(item => item.sessionId === codeId)!
-      const trigger = live.locator(`[data-agent-active-session="${codeId}"]`)
-      await trigger.click()
-      await page.locator(`main.workspace [data-approval-id="${approval.id}"]`).filter({ visible: true }).waitFor()
-      await page.locator('[data-project-return]').click()
-      await expect.poll(() => trigger.evaluate(node => node === document.activeElement)).toBe(true)
-      if (desktop) await expect.poll(() => promptValue(draft)).toBe(reminder)
-      else
-        expect(
-          await page
-            .getByRole('radiogroup', { name: '视图切换', exact: true })
-            .getByRole('radio', { name: /^主页/u })
-            .getAttribute('aria-checked'),
-        ).toBe('true')
-
-      await live.locator('.agent-live-all').click()
+      const views = page.getByRole('radiogroup', { name: '视图切换', exact: true })
+      await views.getByRole('radio', { name: /^任务/u }).click()
+      await workbench.waitFor()
       const list = workbench.locator('.agent-wb-sessions')
       const rows = list.locator('.agent-wb-row-main[data-agent-session]')
       await expect.poll(() => rows.count()).toBe(6)
@@ -1339,21 +1296,23 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         await expect.poll(() => rows.evaluate(node => node === document.activeElement)).toBe(true)
         expect(await list.getByLabel('搜索任务', { exact: true }).inputValue()).toBe('整理发版记录')
         await list.getByLabel('搜索任务', { exact: true }).fill('')
-        await list.getByRole('button', { name: /^会话状态/u }).click()
+        await list.getByRole('button', { name: /^任务状态/u }).click()
         await page.getByRole('menuitemradio', { name: '已结束', exact: true }).click()
         await expect.poll(() => rows.count()).toBe(2)
         await capture(page, 'agent-code-filtered')
       } else {
-        // Completing the task removes the trigger. Return to the group without clearing the user's filter.
-        await trigger.click()
+        // Deciding a request returns to the same filtered list, and the row counts one fewer.
+        await list.getByLabel('搜索任务', { exact: true }).fill('')
+        const approval = approvals[0]!
+        const waiting = list.locator(`.agent-wb-row-main[data-agent-session="${approval.sessionId}"]`)
+        await waiting.click()
         const decision = page.locator(`main.workspace [data-approval-id="${approval.id}"]`).filter({ visible: true })
         await decision.getByRole('button', { name: '允许', exact: true }).click()
-        await expect.poll(async () => (await snapshot()).tasks.find(task => task.id === codeId)?.status).toBe('idle')
+        await expect.poll(async () => (await snapshot()).tasks.find(task => task.id === approval.sessionId)?.status).toBe('idle')
         await page.locator('[data-project-return]').click()
-        await expect.poll(() => toggle.evaluate(node => node === document.activeElement)).toBe(true)
-        expect(await trigger.count()).toBe(0)
-        expect(await rows.innerText()).toContain('整理发版记录')
-        expect(await toggle.innerText()).toContain('活跃任务 3')
+        await expect.poll(() => waiting.evaluate(node => node === document.activeElement)).toBe(true)
+        // Beside a page of the Agent's own, a tablet keeps the list in view.
+        await person.getByLabel('派出的任务（3），3 项需要你', { exact: true }).waitFor()
       }
       await context.close()
     }

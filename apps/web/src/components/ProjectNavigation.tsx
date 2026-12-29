@@ -35,11 +35,10 @@ const COPY = defineCopy(
     actions: (name: string) => `${name} 的项目操作`,
     editProject: '编辑项目…',
     open: (name: string) => '打开项目 ' + name,
+    home: '打开项目',
     fold: (name: string) => '折叠或展开 ' + name,
     lead: '项目统筹与记忆…',
     workers: '后台任务',
-    overview: '项目总览',
-    direct: '我的直连会话',
     personal: '我的会话',
     draft: '新会话草稿',
     resume: '继续编辑',
@@ -50,7 +49,6 @@ const COPY = defineCopy(
     roomQuestion: '需要你确认',
     room: '聊天室',
     newRoom: '新建项目聊天室…',
-    reorder: '拖动调整项目顺序，或按 Alt + ↑ / ↓',
     waiting: (count: number) => plural(count, { other: '{n} 项需要你' }),
     failed: (count: number) => plural(count, { other: '{n} 个失败' }),
     running: (count: number) => plural(count, { other: '{n} 个运行中' }),
@@ -64,11 +62,10 @@ const COPY = defineCopy(
     actions: (name: string) => `Project actions for ${name}`,
     editProject: 'Edit project…',
     open: (name: string) => 'Open project ' + name,
+    home: 'Open project',
     fold: (name: string) => 'Collapse or expand ' + name,
     lead: 'Coordinator and memory…',
     workers: 'Background tasks',
-    overview: 'Project overview',
-    direct: 'My direct sessions',
     personal: 'My sessions',
     draft: 'New session draft',
     resume: 'Resume',
@@ -79,7 +76,6 @@ const COPY = defineCopy(
     roomQuestion: 'Needs your decision',
     room: 'Room',
     newRoom: 'New project room…',
-    reorder: 'Drag to reorder projects or press Alt + ↑ / ↓',
     waiting: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
     failed: (count: number) => plural(count, { other: '{n} failed' }),
     running: (count: number) => plural(count, { other: '{n} running' }),
@@ -384,13 +380,6 @@ const ProjectHeading = memo(function ProjectHeading({
               <span ref={labelRef} className="shelf-label">
                 <VisibleText text={rawName} />
               </span>
-              {coordinator && (
-                <span className="project-lead-hint">
-                  <span>
-                    <VisibleText text={coordinator} />
-                  </span>
-                </span>
-              )}
             </button>
           </Tooltip>
           <span className="shelf-tail" data-pending={pending || checkpoint ? '' : undefined}>
@@ -497,10 +486,9 @@ export function ParkedProjectDraft({ id }: { id: string }) {
   const { tree } = useProjectBranch(id)
   const resume = tree?.parked?.has(id) ? tree.resume : undefined
   return resume ? (
-    <button className="project-child project-draft" type="button" onClick={() => resume(id)}>
+    <button className="project-child project-draft" type="button" aria-description={COPY.resume} onClick={() => resume(id)}>
       <SquarePen size={14} aria-hidden="true" />
       <span>{COPY.draft}</span>
-      <small>{COPY.resume}</small>
     </button>
   ) : null
 }
@@ -531,7 +519,7 @@ export function ProjectFacets({
     || row?.rooms.length
   )
   // The dispatched shelf sits right above. Name the sessions only when there are two groups to tell apart.
-  const caption = (hasSessions || drafting || resume) && (!rail || !!row?.work.length)
+  const caption = rail && (hasSessions || drafting || resume) && !!row?.work.length
   const showWorkspace = !rail && (hasTeam || active === id)
   if (rail && !caption && !drafting && !resume) return null
   if (!showWorkspace && !drafting && !resume && !rail) return null
@@ -541,7 +529,7 @@ export function ProjectFacets({
         <>
           <button type="button" className="project-child project-home" onClick={() => tree.open(id)}>
             <LayoutDashboard size={14} aria-hidden="true" />
-            <span>{COPY.overview}</span>
+            <span>{COPY.home}</span>
             {home > 0 && <small className="project-waiting">{home}</small>}
           </button>
           <ProjectRooms id={id} />
@@ -565,7 +553,7 @@ export function ProjectFacets({
           )}
         </>
       )}
-      {caption && <div className="project-section-caption">{rail ? COPY.direct : COPY.personal}</div>}
+      {caption && <div className="project-section-caption">{COPY.personal}</div>}
       {resume && <ParkedProjectDraft id={id} />}
       {drafting && onNewIn && (
         <button

@@ -3,7 +3,7 @@ import { Button, Count, IconButton, MessageGlyph, OverviewGlyph, SegmentedContro
 import { canReviewSessions } from './collaboration/evidence.ts'
 import { needsYouCount } from '../core/needsYou.ts'
 import { useApi } from '../core/hostScope.tsx'
-import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { defineCopy } from '../core/i18n.ts'
 
 import { GENERAL_AGENT_ID } from '@latch-code/protocol'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
@@ -12,21 +12,18 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentFrame } from './AgentFrame.tsx'
 import { personalChat } from './chat.ts'
 import { draftPermission, permissionView } from '../composer/permission.ts'
-import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, findAgent, readsAgents, scheduleWords, sessionAgent } from './model.ts'
-import { ActivityWord, DispatchNote, IsolationNote, PermissionNote, Unavailable, WakeSource } from './parts.tsx'
+import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, findAgent, readsAgents, sessionAgent } from './model.ts'
+import { ActivityWord, IsolationNote, PermissionNote, Unavailable, WakeSource } from './parts.tsx'
 import { helperPermissionBlocked, permissionNote } from './personWords.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
 import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-import { agentDispatchMark } from './helpers.ts'
-import { agentWork } from './workbench.ts'
 import { reachesHost, unreachableWords } from './connection.ts'
 import { wakeChip } from './wakes.ts'
 
 const COPY = defineCopy(
   {
     deleted: '已删除',
-    schedules: (count: number) => `${formatNumber(count)} 个定时任务`,
     viewOnly: '这台设备只能查看',
     afterTurn: '这一轮结束后可用',
     confirmingOptions: '正在确认对话选项',
@@ -38,7 +35,6 @@ const COPY = defineCopy(
   },
   {
     deleted: 'Deleted',
-    schedules: (count: number) => plural(count, { one: '{n} scheduled task', other: '{n} scheduled tasks' }),
     viewOnly: 'This device is read only',
     afterTurn: 'Available after this turn',
     confirmingOptions: 'Confirming chat options',
@@ -97,7 +93,6 @@ export function TopicFrame({
   const name = named?.name ?? 'Agent'
   const state = useMemo(() => agentActivity(snapshot, found ?? { id: owner, available: false }), [snapshot, found, owner])
   const gone = snapshot.customAgents !== undefined && !found
-  const schedules = useMemo(() => snapshot.automations?.filter(item => item.customAgentId === owner) ?? [], [snapshot.automations, owner])
   // The permission chip is not in a helper's input, so what it would warn of (and 1-click mode switching on an open chat)
   // lives here: the open topic's own mode as its session reports it, or on a new topic what the helper's Harness declares.
   const detail = shell.current
@@ -170,12 +165,13 @@ export function TopicFrame({
     </StatusWord>
   ) : frozen === null && ACTIVITY_WORDS[state] ? (
     <ActivityWord state={state} live={agentLiveWord(snapshot, owner, current)} />
-  ) : found?.workComputer ? (
-    <StatusWord tone="neutral">{AGENT_SPACE_COPY.workComputer}</StatusWord>
   ) : null
-  const unavailable = !word && found && !found.available ? <Unavailable reason={found.unavailableReason} onRepair={repair} /> : undefined
+  // One bound to another computer never starts here; the way there stands where its input would be.
+  const unavailable =
+    !word && found && !found.available && !found.workComputer ? (
+      <Unavailable reason={found.unavailableReason} onRepair={repair} />
+    ) : undefined
   const canReadProfile = readsAgents(snapshot) && access.scopes.has('view') && !gone
-  const dispatches = agentDispatchMark(found, shell.catalog)
   const permission = note ? (
     <PermissionNote {...note} detail={boundary ? `${note.detail} ${boundary}` : note.detail} panel={topicPanel} />
   ) : boundary ? (
@@ -185,8 +181,6 @@ export function TopicFrame({
   ) : null
   const needsYou = canReadProfile ? needsYouCount(shell.needsYouHere, { agent: owner }) : 0
   const external = current !== null && viewMode === 'chat' && shell.external?.bySession.has(current)
-  const showTasks = canReadProfile && !phone && !found?.workComputer && !external
-  const codeCount = useMemo(() => (showTasks ? agentWork(snapshot, owner).code.length : 0), [showTasks, snapshot, owner])
   const activeTab: AgentPageTab =
     viewMode === 'chat'
       ? 'chat'
@@ -198,12 +192,10 @@ export function TopicFrame({
   const woken = current !== null && detail?.summary.id === current ? wakeChip(detail.summary.wake) : undefined
   const orphanSource = woken && !canReadProfile ? <WakeSource chip={woken} phone={phone} /> : null
   const started = woken && !orphanSource && !phone && !unavailable ? <StatusWord tone="neutral">{woken.words}</StatusWord> : undefined
-  // Quiet facts of the conversation are one press away in the profile, and the way in says which there are.
+  // Quiet facts of the conversation are one press away in the profile, and the way in says which there are. What a person
+  // set for the Agent (its schedules, how far it dispatches) is not one of them: that is said where it is chosen.
   const inProfile = canReadProfile
     ? [
-        shell.catalog?.features?.automations
-          && schedules.length > 0
-          && (schedules.length === 1 && schedules[0]!.enabled ? scheduleWords(schedules[0]!.schedule) : COPY.schedules(schedules.length)),
         woken?.line,
         viewMode === 'chat' && current !== null && !external && !found?.workComputer && canReviewSessions(snapshot) && COPY.evidence,
       ].filter(Boolean)
@@ -217,18 +209,10 @@ export function TopicFrame({
       word={word ?? started}
       unavailable={unavailable}
       note={
-        // Work it may dispatch without asking stays marked here on every width: in words when it never asks.
-        dispatches || (phone && orphanSource) ? (
+        phone && orphanSource ? (
           <>
             {permission}
-            {dispatches && (
-              <DispatchNote
-                compact
-                mark={dispatches}
-                onSettings={canReadProfile ? () => shell.openProfile(owner, 'dispatch') : undefined}
-              />
-            )}
-            {phone && orphanSource}
+            {orphanSource}
           </>
         ) : (
           permission
@@ -260,15 +244,7 @@ export function TopicFrame({
                   ...(needsYou > 0 && activeTab !== 'home' ? { badge: <Count value={needsYou} tone="warn" /> } : {}),
                 },
                 // An Agent bound to another computer dispatches from there: its tasks are on that computer's page.
-                ...(found?.workComputer
-                  ? []
-                  : [
-                      {
-                        value: 'tasks' as const,
-                        label: AGENT_SPACE_COPY.codeSessions,
-                        ...(codeCount > 0 ? { badge: <Count value={codeCount} /> } : {}),
-                      },
-                    ]),
+                ...(found?.workComputer ? [] : [{ value: 'tasks' as const, label: AGENT_SPACE_COPY.codeSessions }]),
               ]}
               onValueChange={next => {
                 if (next !== activeTab) shell.openMyAgent(agentPageTarget(owner, next))

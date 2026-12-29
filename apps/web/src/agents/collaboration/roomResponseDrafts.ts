@@ -13,12 +13,12 @@ function responseScope(snapshot: AppSnapshot, room?: AgentRoomSummary, detail?: 
   return JSON.stringify([snapshotAuthority(snapshot), address])
 }
 
-/** Only keep explicitly parked text in the open room. Never carry over an approval, responder or destination. */
+/** Keep the text of a closed answer while its room stays open. Never carry over an approval, responder or destination. */
 export function useResponseDrafts(snapshot: AppSnapshot, room: AgentRoomSummary | undefined, detail: AgentRoomDetail | undefined) {
   const [stored, set] = useState<{ scope: string; drafts: Draft[] }>({ scope: '', drafts: [] })
   const scope = stored.drafts.length ? responseScope(snapshot, room, detail) : ''
   const retained = scope && scope === stored.scope ? stored.drafts : []
-  // Ignoring a reminder leaves its parked text available for undo in the same open room.
+  // Ignoring a reminder leaves its text available for undo in the same open room.
   const pending = retained.length && detail ? new Set(roomQuestions(detail.messages).map(m => m.id)) : undefined
   const drafts = pending ? retained.filter(d => pending.has(d.id)) : retained
   if (drafts.length !== stored.drafts.length) set({ scope, drafts })

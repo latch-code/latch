@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Store } from 'lucide-react'
+import { MarketGlyph } from '../shell/railGlyphs.tsx'
 
 import { Button, ICON_STROKE, IconButton, InlineNotice, ChevronLeftGlyph, HistoryGlyph, PlusGlyph, OfflineGlyph } from '@latch-code/ui'
 import { storageScope } from '../core/apiHost.ts'
@@ -197,7 +197,7 @@ export const AgentsPage = memo(
                     <IconButton
                       size="lg"
                       label={SHELL_COPY.marketplace}
-                      icon={Store}
+                      icon={MarketGlyph}
                       data-marketplace-nav=""
                       onClick={shell.openMarketplace}
                     />

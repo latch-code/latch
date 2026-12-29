@@ -600,19 +600,7 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
       await panel.getByRole('button', { name: '关闭资料', exact: true }).click()
       await page.setViewportSize({ width: 768, height: 1024 })
       const frame = page.locator('.agent-frame').filter({ visible: true })
-      // The header holds who this is, one word and the pages. The schedule is in the profile, which its way in says.
-      const who = frame.locator('.agent-frame-who')
-      await reachable(who)
-      expect(await who.evaluate(el => document.getElementById(el.getAttribute('aria-describedby')!)?.textContent)).toContain('1 个定时任务')
       await noHorizontalOverflow(page, frame)
-      for (const colorScheme of ['light', 'dark'] as const) {
-        await page.emulateMedia({ colorScheme })
-        await shot(page, `header-768-${colorScheme}`)
-      }
-      await who.click()
-      await panel.getByRole('list', { name: '定时任务', exact: true }).getByText('人工整理', { exact: true }).waitFor()
-      await openProfileSchedules(panel)
-      await card.waitFor()
     }
   } finally {
     await context.close()

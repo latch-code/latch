@@ -27,7 +27,6 @@ import {
   useUiLocale,
 } from '@latch-code/ui'
 import { currentLocale, defineCopy, formatNumber } from '../core/i18n.ts'
-import type { TrialAccess } from './RoleAccess.tsx'
 import { RoleTrial } from './RoleTrial.tsx'
 
 function activeLang(): 'zh' | 'en' {
@@ -315,7 +314,6 @@ export function PersonaStudioFields({
   rooms,
   disabled,
   trialAvatar,
-  trialAccess,
   compact = false,
   onChange,
 }: {
@@ -326,7 +324,6 @@ export function PersonaStudioFields({
   rooms?: readonly string[] | undefined
   disabled: boolean
   trialAvatar?: CustomAgent['avatar'] | 'unknown' | undefined
-  trialAccess?: TrialAccess | undefined
   compact?: boolean | undefined
   onChange: (next: AgentPersona | undefined) => void
 }) {
@@ -383,7 +380,6 @@ export function PersonaStudioFields({
           description={description ?? ''}
           instructions={instructions ?? ''}
           avatar={trialAvatar}
-          access={trialAccess}
           value={persona}
           change={onChange}
           disabled={disabled}

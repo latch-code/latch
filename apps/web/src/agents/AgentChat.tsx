@@ -10,7 +10,6 @@ import {
   Collapse,
   EmptyState,
   FoldHeader,
-  ICON_STROKE,
   IconButton,
   InlineNotice,
   Loading,
@@ -79,22 +78,16 @@ const COPY = defineCopy(
     missing: '找不到这个 Agent',
     maybeDeleted: '它可能已在别处删除。',
     backList: '回到列表',
-    capCode: '派活',
-    capGitHub: 'GitHub',
-    capWeb: '联网搜索',
-    configureCaps: '开启派活或 GitHub',
     presetLabel: (presetName: string) => `请「${presetName}」分工处理`,
     presetDraft: (presetName: string) => `请按团队编制「${presetName}」推进以下任务：`,
     memoryCount: (count: number) => `已保存 ${formatNumber(count)} 条记忆`,
     pinnedCount: (count: number) => `置顶 ${formatNumber(count)} 条`,
-    capabilities: '已开启的能力',
     suggestedDrafts: '点击填入草稿',
     inDraft: '已填入草稿',
-    inRoomsLabel: '跟进中',
     recapRoom: (roomTitle: string) => `总结最近在「${roomTitle}」的结论`,
     recapRoomDraft: (roomTitle: string) => `帮我回顾并总结最近在聊天室「${roomTitle}」里的讨论结论与相关待办：`,
-    moreFold: '更多建议与设置',
-    examples: '消息示例与设置',
+    moreFold: '更多建议',
+    examples: '消息示例',
     readingResults: '正在读取定时结果…',
     readFailed: '定时结果暂时无法读取',
     retryRead: '重新读取',
@@ -110,22 +103,16 @@ const COPY = defineCopy(
     missing: 'Agent not found',
     maybeDeleted: 'It may have been deleted elsewhere.',
     backList: 'Back to list',
-    capCode: 'Code tasks',
-    capGitHub: 'GitHub',
-    capWeb: 'Web search',
-    configureCaps: 'Enable code tasks or GitHub',
     presetLabel: (presetName: string) => `Work with “${presetName}”`,
     presetDraft: (presetName: string) => `Dispatch team preset “${presetName}” for this goal: `,
     memoryCount: (count: number) => plural(count, { one: '{n} saved memory', other: '{n} saved memories' }),
     pinnedCount: (count: number) => `${formatNumber(count)} pinned`,
-    capabilities: 'Enabled capabilities',
     suggestedDrafts: 'Add to draft',
     inDraft: 'In draft',
-    inRoomsLabel: 'Following',
     recapRoom: (roomTitle: string) => `Recap recent takeaways in “${roomTitle}”`,
     recapRoomDraft: (roomTitle: string) => `Recap the latest takeaways and action items from the “${roomTitle}” room: `,
-    moreFold: 'More suggestions and settings',
-    examples: 'Message examples and settings',
+    moreFold: 'More suggestions',
+    examples: 'Message examples',
     readingResults: 'Loading schedule results…',
     readFailed: 'Schedule results unavailable',
     retryRead: 'Retry loading',
@@ -266,12 +253,6 @@ export function Opening({
           text: COPY.presetDraft(preset.name),
         }))
       : []
-  const caps = [
-    ...(agent?.canDispatchCode ? [COPY.capCode] : []),
-    ...(agent?.canConsultAgents ? [AGENT_SPACE_COPY.consult] : []),
-    ...(agent?.canUseGitHub ? [COPY.capGitHub] : []),
-    ...(agent?.canSearchWeb ? [COPY.capWeb] : []),
-  ]
   const canConfigure = Boolean(agent && !agent.workComputer && canRun && !disabled)
   const wake =
     !afterResult && canConfigure && catalog?.features?.agentWakes && shell.access.scopes.has('view')
@@ -378,45 +359,16 @@ export function Opening({
               {!showWake && wakeAction}
             </div>
           )}
-          <div className="agent-opening-eyebrow">
-            {styleWord && <span className="agent-persona-badge">{styleWord}</span>}
-            {memoryCount > 0 && (
-              <Button variant="ghost" size="xs" onClick={() => shell.openProfile(owner, 'memory')}>
-                {COPY.memoryCount(memoryCount)}
-                {pinnedCount > 0 && <span>{COPY.pinnedCount(pinnedCount)}</span>}
-              </Button>
-            )}
-            {caps.length > 0 && (
-              <ul className="agent-opening-caps" aria-label={COPY.capabilities}>
-                {caps.map(item => (
-                  <li key={item} className="agent-wb-cap">
-                    {item}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-          {memberRooms.length > 0 && (
-            <div className="agent-opening-rooms-row">
-              <span className="agent-opening-rooms-label">{COPY.inRoomsLabel}</span>
-              {memberRooms.slice(0, 3).map(room => (
-                <button
-                  key={room.id}
-                  type="button"
-                  className="agent-opening-room-chip"
-                  onClick={() => {
-                    shell.openAgentRoom(room.id)
-                  }}>
-                  <MessageGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-                  <span>{room.title}</span>
-                </button>
-              ))}
+          {(styleWord || memoryCount > 0) && (
+            <div className="agent-opening-eyebrow">
+              {styleWord && <span className="agent-persona-badge">{styleWord}</span>}
+              {memoryCount > 0 && (
+                <Button variant="ghost" size="xs" onClick={() => shell.openProfile(owner, 'memory')}>
+                  {COPY.memoryCount(memoryCount)}
+                  {pinnedCount > 0 && <span>{COPY.pinnedCount(pinnedCount)}</span>}
+                </Button>
+              )}
             </div>
-          )}
-          {caps.length === 0 && canConfigure && agent?.mode === 'agent' && (
-            <Button size="xs" variant="outline" className="agent-opening-configure" onClick={() => shell.openProfile(owner, 'settings')}>
-              {COPY.configureCaps}
-            </Button>
           )}
           <OpeningReach rows={reach} folded={shell.phone} />
           {!firstDay && stepList}

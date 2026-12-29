@@ -16,7 +16,7 @@ import {
 import { pageApi } from '../src/core/api.ts'
 import type { EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
-import { setPreference, setSidebarNav } from '../src/preferences.ts'
+import { setPreference } from '../src/preferences.ts'
 import { AuthenticatedShell } from '../src/shell/AuthenticatedShell.tsx'
 
 /** The change stream each computer's page last opened, by its address. */
@@ -180,8 +180,6 @@ beforeEach(async () => {
   setPreference('sidebarLens', 'projects')
   setPreference('workView', 'chat')
   setPreference('classicNavigation', false)
-  // The pages these cases put over the list are opened from the sidebar itself, so the link is pinned there.
-  setSidebarNav('code', ['marketplace'])
   sent = []
   read = []
   silent = new Set()
@@ -795,7 +793,7 @@ it('keeps the links under this Mac’s open project in the classic list while an
     const current = () => [...shelf().querySelectorAll('[aria-current="page"]')].map(row => row.className)
     await press(button(mac(), '打开项目 mac的项目'))
     const open = rows()
-    expect(open).toContain('项目总览')
+    expect(open).toContain('打开项目')
     expect(current()).toHaveLength(1)
     await goToB()
     expect([onStage(), rows(), current()]).toEqual(['bravo', open, []])
@@ -807,7 +805,7 @@ it('keeps the links under this Mac’s open project in the classic list while an
     // 插件市场 over that page takes its links from the list; they stay away while it gives way.
     await press(button(mac().querySelector('.sidebar')!, '插件市场'))
     const covered = rows()
-    expect(covered).not.toContain('项目总览')
+    expect(covered).not.toContain('打开项目')
     await act(async () => navigate(B))
     await settle()
     expect([onStage(), rows()]).toEqual(['bravo', covered])

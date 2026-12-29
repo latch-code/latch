@@ -10,6 +10,7 @@ import type {
   DispatchPreferences,
 } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
+import { LEVEL_COPY } from './dispatchLevels.ts'
 import { scheduleWords } from './model.ts'
 import type { SchedulePrefill } from './activity.ts'
 import { newScheduleDraft, scheduleDraftOf } from './scheduleModel.ts'
@@ -325,12 +326,11 @@ const COPY = defineCopy(
       schedule: '含定时建议',
     },
     filters: { all: '全部', code: '写代码', flow: '盯流程', info: '信息' } satisfies Record<TemplateFilter, string>,
-    levels: { always: '先给我看', smart: '熟活直接做', defaults: '放手做' } satisfies Record<DispatchMode, string>,
     levelNotes: {
       always: '每次派活前都先给你看，你确认后才开始。',
       smart: '第一次、换了项目或配置时先问你；之后在同一个项目、用同一套配置派活时直接做，任务内容不同也一样。',
     },
-    rows: { duty: '它是谁、做什么', can: '能做', when: '定时建议', level: '派活权限' },
+    rows: { duty: '它是谁、做什么', can: '能做', when: '定时建议' },
     can: {
       code: '派活去改代码，每个任务在自己的代码会话里做（项目支持时用工作树），做完交回这个对话',
       github: '用你的 gh 只读 Issue 和 PR',
@@ -512,13 +512,12 @@ const COPY = defineCopy(
       schedule: 'Schedule suggestion',
     },
     filters: { all: 'All', code: 'Coding', flow: 'Follow-through', info: 'Information' } satisfies Record<TemplateFilter, string>,
-    levels: { always: 'Show me first', smart: 'Familiar work runs', defaults: 'Just do it' } satisfies Record<DispatchMode, string>,
     levelNotes: {
       always: 'Every dispatch is shown to you first and starts only when you confirm.',
       smart:
         'It asks the first time and when the project or settings change; later work in the same project with the same settings then runs directly, whatever the task.',
     },
-    rows: { duty: 'Who it is and what it does', can: 'Can do', when: 'Suggested schedule', level: 'Dispatch permission' },
+    rows: { duty: 'Who it is and what it does', can: 'Can do', when: 'Suggested schedule' },
     can: {
       code: 'Dispatch work that edits code, each task in its own code session (in a worktree when the project supports it), and return the result to this chat',
       github: 'Read issues and PRs through your gh, read-only',
@@ -645,9 +644,6 @@ export function templatesIn(filter: TemplateFilter, templates: readonly AgentTem
   return filter === 'all' ? [...templates] : templates.filter(template => template.category === filter)
 }
 
-/** A dispatch-confirmation mode in the words the gallery uses for it. */
-export const dispatchLevelLabel = (mode: DispatchMode): string => COPY.levels[mode]
-
 export interface TemplatePreviewRow {
   id: 'duty' | 'can' | 'when' | 'level'
   label: string
@@ -670,6 +666,6 @@ export function templatePreviewRows(template: AgentTemplate): TemplatePreviewRow
     ...(schedule
       ? [{ id: 'when' as const, label: COPY.rows.when, value: COPY.when(scheduleWords(schedule.plan), schedule.name), note: COPY.whenNote }]
       : []),
-    ...(mode ? [{ id: 'level' as const, label: COPY.rows.level, value: dispatchLevelLabel(mode), note: COPY.levelNotes[mode] }] : []),
+    ...(mode ? [{ id: 'level' as const, label: LEVEL_COPY.group, value: LEVEL_COPY.levels[mode].title, note: COPY.levelNotes[mode] }] : []),
   ]
 }

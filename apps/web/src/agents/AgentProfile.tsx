@@ -74,11 +74,10 @@ import { AgentProjectSkills } from './AgentProjectSkills.tsx'
 import { MemoryTab } from './Memory.tsx'
 import { agentActivity, dutyLine, findAgent, scheduleWords } from './model.ts'
 import { IdentityContractDialog, voiceStyleLabel } from './PersonaStudio.tsx'
-import { Availability, DispatchNote, LockedAgents, WakeSource } from './parts.tsx'
+import { Availability, LockedAgents, WakeSource } from './parts.tsx'
 import { SchedulesTab } from './Schedules.tsx'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
 import { settingsTarget } from './settingsGroups.ts'
-import { agentDispatchMark } from './helpers.ts'
 import { wakeChip } from './wakes.ts'
 import {
   useAgentComputer,
@@ -529,7 +528,6 @@ export function AgentProfile({
   }
   const page = shell.route.entry === 'agents' && shell.route.myAgent?.id === owner ? agentPageTab(shell.route.myAgent) : undefined
   const autostart = !summary?.workComputer && (schedulesOn || (catalog?.features?.agentWakes === true && summary !== undefined))
-  const dispatches = agentDispatchMark(findAgent(snapshot, owner), catalog)
   // What started the topic that is open now. A topic of another Agent, or none, has nothing to say here.
   const topic = shell.route.entry === 'sessions' && !shell.route.start ? shell.current?.summary : undefined
   const woken = topic && topicOwner(topic) === owner ? wakeChip(topic.wake) : undefined
@@ -706,18 +704,11 @@ export function AgentProfile({
                 </Button>
               )}
             </div>
-            {(woken || dispatches) && (
+            {woken && (
               <ul className="agent-profile-facts" aria-label={COPY.about}>
-                {woken && (
-                  <li>
-                    <WakeSource chip={woken} phone={phone} />
-                  </li>
-                )}
-                {dispatches && (
-                  <li>
-                    <DispatchNote mark={dispatches} onSettings={() => openSection('dispatch')} />
-                  </li>
-                )}
+                <li>
+                  <WakeSource chip={woken} phone={phone} />
+                </li>
               </ul>
             )}
             {memberRooms.length > 0 && (

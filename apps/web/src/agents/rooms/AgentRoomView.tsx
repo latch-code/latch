@@ -13,20 +13,7 @@ import {
   type WheelEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import {
-  ArrowRightLeft,
-  BellOff,
-  CornerUpLeft,
-  FolderGit2,
-  GitBranch,
-  Laptop,
-  Pause,
-  Play,
-  RefreshCw,
-  Route,
-  RotateCcw,
-  Square,
-} from 'lucide-react'
+import { CornerUpLeft, FolderGit2, Laptop, Pause, Play, RefreshCw, Route, RotateCcw, Square } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
   roomQuestions,
@@ -144,6 +131,7 @@ import {
   roomAgentSurfaceKind,
   roomDefaultReply,
   roomHarnessLabel,
+  roomHeldByHost,
   roomMemberLabel,
   roomMemberPermissionOptions,
   roomMessageKey,
@@ -272,7 +260,6 @@ function MembersPopoverBody({
                 <VisibleText text={agent.name} />
                 {remoteBadge ? <RoomRemoteBadge badge={remoteBadge} /> : <span className="agent-room-pop-item-sub">{subLabel}</span>}
               </span>
-              {inRoom && <span className="agent-room-pop-tag">{ROOM_COPY.inRoom}</span>}
             </button>
 
             {inRoom && remote && (latestRemoteSessionByAgent.has(agent.id) || (onOpenRemote && remoteBadge?.paired)) && (
@@ -666,46 +653,6 @@ function RoomSettingsPopoverBody({
   )
 }
 
-/** Popover content for switching a member's engine directly from one of their messages. */
-function HandoffPickerBody({
-  agentName,
-  currentHarnessId,
-  harnesses,
-  onPick,
-}: {
-  agentName: string
-  currentHarnessId: string
-  harnesses: readonly HarnessInfo[]
-  onPick: (harnessId: string) => void
-}) {
-  const close = useLayerClose()
-  return (
-    <div className="agent-room-pop-list">
-      <div className="agent-room-pop-head">
-        <strong>{ROOM_COPY.handoffTitle(agentName)}</strong>
-        <p>{ROOM_COPY.handoffNote}</p>
-      </div>
-      {harnesses.map(h => (
-        <button
-          key={h.id}
-          type="button"
-          className="agent-room-pop-item"
-          aria-current={h.id === currentHarnessId ? 'true' : undefined}
-          disabled={h.id === currentHarnessId}
-          onClick={() => {
-            close()
-            onPick(h.id)
-          }}>
-          <span className="agent-room-pop-item-main">
-            <VisibleText text={h.capabilities.display.label} />
-          </span>
-          {h.id === currentHarnessId && <span className="agent-room-pop-tag">{ROOM_COPY.currentEngine}</span>}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 interface QuotedPreview {
   messageId?: string
   speaker: string
@@ -729,15 +676,12 @@ interface MessageRowProps {
   surfaceKind: RoomAgentSurfaceKind
   settled: boolean
   engineOverriddenLabel: string | undefined
-  currentHarnessId: string
-  canHandoff: boolean
   canRetry: boolean
   remoteBadge: RoomComputerBadge | undefined
   sideTask: TaskSummary | undefined
   referencedSessions: readonly { task: TaskSummary; projectName?: string }[] | undefined
   isLatestAgent: boolean
   coarse: boolean
-  readyHarnesses: readonly HarnessInfo[]
   canWrite: boolean
   canProxyRemote: boolean
   onInspectSide: (target: string | RoomInspectTarget) => void
@@ -750,7 +694,6 @@ interface MessageRowProps {
   onOpenSession: (sessionId: string) => void
   onOpenAttachment: (target: ContextFileOpenTarget, hostId?: string) => void
   onJumpToMessage: (messageId: string) => void
-  onHandoff: (agentId: string, harnessId: string) => void
   onMentionClick: (agentName: string) => void
   onReply: (message: AgentRoomMessage) => void
   restoreQuestion?: ((id: string) => void) | undefined
@@ -920,15 +863,12 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && a.surfaceKind === b.surfaceKind
     && a.settled === b.settled
     && a.engineOverriddenLabel === b.engineOverriddenLabel
-    && a.currentHarnessId === b.currentHarnessId
-    && a.canHandoff === b.canHandoff
     && a.canRetry === b.canRetry
     && sameRemoteBadge(a.remoteBadge, b.remoteBadge)
     && sameSideTask(a.sideTask, b.sideTask)
     && sameReferencedSessions(a.referencedSessions, b.referencedSessions)
     && a.isLatestAgent === b.isLatestAgent
     && a.coarse === b.coarse
-    && a.readyHarnesses === b.readyHarnesses
     && a.canWrite === b.canWrite
     && a.canProxyRemote === b.canProxyRemote
     && a.onInspectSide === b.onInspectSide
@@ -941,7 +881,6 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && a.onOpenSession === b.onOpenSession
     && a.onOpenAttachment === b.onOpenAttachment
     && a.onJumpToMessage === b.onJumpToMessage
-    && a.onHandoff === b.onHandoff
     && a.onMentionClick === b.onMentionClick
     && a.onReply === b.onReply
     && a.restoreQuestion === b.restoreQuestion
@@ -1249,15 +1188,12 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   surfaceKind,
   settled,
   engineOverriddenLabel,
-  currentHarnessId,
-  canHandoff,
   canRetry,
   remoteBadge,
   sideTask,
   referencedSessions,
   isLatestAgent,
   coarse,
-  readyHarnesses,
   canWrite,
   canProxyRemote,
   onInspectSide,
@@ -1270,7 +1206,6 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   onOpenSession,
   onOpenAttachment,
   onJumpToMessage,
-  onHandoff,
   onMentionClick,
   onReply,
   restoreQuestion,
@@ -1565,12 +1500,6 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
             )}
             {hasSideSession && (
               <button type="button" className="agent-room-trace-btn" onClick={() => onInspectSide(message.sideSessionId!)}>
-                {sideTask?.worktree?.branch && (
-                  <span className="agent-room-branch-tag">
-                    <Icon icon={GitBranch} size={12} />
-                    {sideTask.worktree.branch}
-                  </span>
-                )}
                 <span>{hasSteps ? ROOM_COPY.stepsCount(message.toolCount!) : ROOM_COPY.viewProcess}</span>
                 <Icon icon={ChevronRightGlyph} size={12} />
               </button>
@@ -1646,26 +1575,6 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
                   <Icon icon={CornerUpLeft} size={12} />
                   <span>{ROOM_COPY.replyAction}</span>
                 </button>
-              )}
-              {canWrite && canHandoff && readyHarnesses.length > 1 && (
-                <Popover
-                  label={ROOM_COPY.switchHarness}
-                  size="sm"
-                  side="top"
-                  align="start"
-                  trigger={props => (
-                    <button {...props} type="button" className="agent-room-subtle-link">
-                      <Icon icon={ArrowRightLeft} size={12} />
-                      <span>{ROOM_COPY.switchHarness}</span>
-                    </button>
-                  )}>
-                  <HandoffPickerBody
-                    agentName={authorName}
-                    currentHarnessId={currentHarnessId}
-                    harnesses={readyHarnesses}
-                    onPick={harnessId => onHandoff(author.agentId, harnessId)}
-                  />
-                </Popover>
               )}
             </span>
           </footer>
@@ -2815,14 +2724,12 @@ export function AgentRoomView({
     const loadingAvatars = loadingMembers.slice(0, 4).map(id => agentById.get(id)?.avatar ?? findAgent(snapshot, id)?.avatar ?? 'unknown')
     const loadingAvatarSig = avatarSigOf(loadingAvatars)
     const loadingSpeakers = snapshotRoom ? activeSpeakersOf(snapshotRoom) : []
-    const loadingMemberNames = loadingMembers.map(id => nameOf(id)).filter((name): name is string => Boolean(name))
-    const loadingSpeakerSubtitle =
+    const loadingSpeaking =
       loadingSpeakers.length === 1
         ? ROOM_COPY.speaking(nameOf(loadingSpeakers[0]!.agentId) ?? loadingSpeakers[0]!.agentId)
         : loadingSpeakers.length > 1
           ? ROOM_COPY.speakingMany(loadingSpeakers.length)
           : null
-    const loadingSubtitleText = loadingSpeakerSubtitle ?? ROOM_COPY.memberSummary(loadingMemberNames, loadingMembers.length)
     const loadingProjectName = snapshotRoom?.workspaceId ? workspaces.find(w => w.id === snapshotRoom.workspaceId)?.name : undefined
     const loadingHeader = (
       <>
@@ -2842,32 +2749,26 @@ export function AgentRoomView({
                     <VisibleText text={snapshotRoom.title} />
                   </span>
                 </h1>
-                <div className="agent-room-subtitle" data-tone={loadingSpeakerSubtitle ? 'running' : undefined}>
-                  {loadingProjectName && (
+                {loadingProjectName && (
+                  <div className="agent-room-subtitle">
                     <span className="agent-room-project-crumb">
                       <Icon icon={FolderGlyph} size={12} />
                       <VisibleText text={loadingProjectName} />
                     </span>
-                  )}
-                  {loadingProjectName && loadingSubtitleText && (
-                    <span className="agent-room-subtitle-sep" aria-hidden="true">
-                      ·
-                    </span>
-                  )}
-                  {loadingSubtitleText && (
-                    <span className="agent-room-subtitle-text">
-                      <VisibleText text={loadingSubtitleText} />
-                    </span>
-                  )}
-                </div>
+                  </div>
+                )}
+                {loadingSpeaking && (
+                  <span className="agent-room-speaking">
+                    <VisibleText text={loadingSpeaking} />
+                  </span>
+                )}
               </div>
             </>
           ) : (
             <>
               <Skeleton width={phone ? 28 : 32} height={phone ? 28 : 32} />
-              <div className="agent-room-identity-text agent-room-loading-identity">
+              <div className="agent-room-identity-text">
                 <Skeleton width={132} height={16} />
-                <Skeleton width={96} height={12} />
               </div>
             </>
           )}
@@ -3052,14 +2953,13 @@ export function AgentRoomView({
     .slice(0, 4)
     .map(member => agentById.get(member.agentId)?.avatar ?? findAgent(snapshot, member.agentId)?.avatar ?? 'unknown')
   const headerAvatarSig = avatarSigOf(headerAvatars)
-  const memberNames = detail.members.map(member => nameOf(member.agentId)).filter((name): name is string => Boolean(name))
-  const speakerSubtitle =
+  const speaking =
     activeSpeakers.length === 1
       ? ROOM_COPY.speaking(nameOf(activeSpeakers[0]!.agentId) ?? activeSpeakers[0]!.agentId)
       : activeSpeakers.length > 1
         ? ROOM_COPY.speakingMany(activeSpeakers.length)
         : null
-  const roomSubtitleText = speakerSubtitle ?? ROOM_COPY.memberSummary(memberNames, detail.members.length)
+  const heldByHost = roomHeldByHost(currentRoom)
 
   const headerContent = (
     <>
@@ -3109,18 +3009,10 @@ export function AgentRoomView({
                   <VisibleText text={currentRoom.title} />
                 </button>
               )}
-              {currentRoom.notifications === 'mute' && (
-                <span
-                  className="agent-room-muted-indicator"
-                  title={ROOM_COPY.notificationsMutedHint}
-                  aria-label={ROOM_COPY.notificationsMutedHint}>
-                  <Icon icon={BellOff} size={12} />
-                </span>
-              )}
             </h1>
           )}
-          <div className="agent-room-subtitle" data-tone={speakerSubtitle ? 'running' : undefined}>
-            {projectName && (
+          {projectName && (
+            <div className="agent-room-subtitle">
               <button
                 type="button"
                 className="agent-room-project-crumb"
@@ -3131,23 +3023,18 @@ export function AgentRoomView({
                   <VisibleText text={projectName} />
                 </span>
               </button>
-            )}
-            {projectName && roomSubtitleText && (
-              <span className="agent-room-subtitle-sep" aria-hidden="true">
-                ·
-              </span>
-            )}
-            {roomSubtitleText && (
-              <span className="agent-room-subtitle-text">
-                <VisibleText text={roomSubtitleText} />
-              </span>
-            )}
-          </div>
+            </div>
+          )}
+          {speaking && (
+            <span className="agent-room-speaking">
+              <VisibleText text={speaking} />
+            </span>
+          )}
         </div>
       </div>
 
       <div className="agent-room-header-right">
-        {((!currentRoom.autoRelay && currentRoom.pausedReason !== 'relay-limit') || currentRoom.pausedReason === 'error') && (
+        {heldByHost && (
           <button
             type="button"
             className="agent-room-paused-pill"
@@ -3293,7 +3180,7 @@ export function AgentRoomView({
               )}
               <div className="agent-room-timeline-shell" data-has-backdrop={showBackdrop ? '' : undefined}>
                 <div className="sr-only" aria-live="polite" aria-atomic="true">
-                  {activeSpeakers.length > 0 ? speakerSubtitle : ''}
+                  {speaking}
                 </div>
                 {showBackdrop && <span className="transcript-backdrop-clear" data-backdrop-clear="" aria-hidden="true" />}
                 <ReplyViewport.Provider value={scrollRef}>
@@ -3325,12 +3212,6 @@ export function AgentRoomView({
                             <p>{ROOM_COPY.emptyNoMembers}</p>
                           ) : (
                             <>
-                              <div className="agent-room-empty-faces">
-                                {detail.members.map(member => {
-                                  const info = findAgent(snapshot, member.agentId)
-                                  return <AgentAvatar key={member.agentId} avatar={info?.avatar ?? 'unknown'} size={36} />
-                                })}
-                              </div>
                               <p>
                                 <VisibleText text={ROOM_COPY.emptyPrompt(defaultReply.line)} />
                               </p>
@@ -3409,11 +3290,7 @@ export function AgentRoomView({
                             msg.author.kind === 'agent'
                               ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId))
                               : undefined
-                          const memberEntry = msg.author.kind === 'agent' ? memberById.get(msg.author.agentId) : undefined
                           const authorName = msg.author.kind === 'agent' ? (agentInfo?.name ?? msg.author.agentName ?? 'Agent') : ''
-                          const isLiveLocalMember =
-                            msg.author.kind === 'agent'
-                            && Boolean(agentInfo && !agentInfo.workComputer && memberIds.has(msg.author.agentId))
                           const rowMayRetry =
                             msg.status === 'failed'
                             || msg.status === 'cancelled'
@@ -3425,10 +3302,6 @@ export function AgentRoomView({
                             && Boolean(agentInfo && memberIds.has(msg.author.agentId) && (!agentInfo.workComputer || canProxyRemote))
                             && !speakingIds.has(msg.author.agentId)
                             && !retryingRoomAgents.has(`${currentRoom.id}:${msg.author.agentId}`)
-                          const currentHarnessId =
-                            msg.author.kind === 'agent'
-                              ? (memberEntry?.harnessOverride ?? agentInfo?.harnessId ?? msg.author.harnessId)
-                              : ''
                           const overridden =
                             msg.author.kind === 'agent'
                             && agentInfo
@@ -3462,15 +3335,12 @@ export function AgentRoomView({
                               surfaceKind={surfaceKind}
                               settled={isSettledRow}
                               engineOverriddenLabel={overridden}
-                              currentHarnessId={currentHarnessId}
-                              canHandoff={isLiveLocalMember}
                               canRetry={isLiveRetryableMember}
                               remoteBadge={remoteBadge}
                               sideTask={sideTask}
                               referencedSessions={referencedSessions}
                               isLatestAgent={idx === latestAgentIdx}
                               coarse={shell.coarse}
-                              readyHarnesses={readyHarnesses}
                               canWrite={canWrite}
                               canProxyRemote={canProxyRemote}
                               onInspectSide={handleInspectSide}
@@ -3483,7 +3353,6 @@ export function AgentRoomView({
                               onOpenSession={handleOpenSession}
                               onOpenAttachment={handleOpenAttachment}
                               onJumpToMessage={handleJumpToMessage}
-                              onHandoff={handleHandoff}
                               onMentionClick={insertStarterMention}
                               onReply={handleReply}
                               restoreQuestion={ignoredQuestions?.has(msg.id) ? reminders?.restore : undefined}

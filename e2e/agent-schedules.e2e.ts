@@ -71,7 +71,7 @@ async function openConversation(page: Page) {
   const nav =
     (await pageNav.count()) > 0 ? pageNav : page.locator('#session-navigation').getByRole('navigation', { name: '我的 Agent', exact: true })
   await nav
-    .getByRole('region', { name: 'Agent', exact: true })
+    .getByRole('region', { name: '对话', exact: true })
     .getByRole('button', { name: /^资料助手/u })
     .click()
 }
@@ -125,7 +125,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     const form = page.getByRole('form', { name: '新建定时任务' })
     await form.getByRole('button', { name: '取消', exact: true }).click()
     expect(await automations()).toHaveLength(0)
-    await page.getByText('没有定时任务').waitFor()
+    await page.getByText('没有定时任务', { exact: true }).waitFor()
     await page.screenshot({ path: `${OUT}/empty-1440.png` })
 
     // 新建: the work location is chosen by hand before it can be saved.
@@ -152,7 +152,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
       state: 'ready',
     })
     const card = page.getByRole('listitem', { name: '汇率周报' })
-    await card.getByText('已开启').waitFor()
+    await card.getByRole('button', { name: '暂停', exact: true }).waitFor()
     await expect.poll(() => card.evaluate(row => row === document.activeElement)).toBe(true)
     await card.getByText('整理本周汇率').waitFor()
     await card.getByText(/下次 /u).waitFor()
@@ -193,8 +193,8 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     expect(sent).toHaveLength(1)
     const ran = (await detailOf(saved!.id)).runs[0]!
     expect(ran).toMatchObject({ trigger: 'manual', state: 'completed' })
-    const runRow = card.getByRole('button', { name: /立即运行|完成，打开会话/u }).last()
-    await card.getByRole('button', { name: /完成，打开会话/u }).waitFor()
+    const runRow = card.getByRole('button', { name: /立即运行|完成，打开对话/u }).last()
+    await card.getByRole('button', { name: /完成，打开对话/u }).waitFor()
     await page.screenshot({ path: `${OUT}/ran-1440.png` })
     await runRow.click()
     await page.getByText('整理本周汇率').first().waitFor()
@@ -214,12 +214,12 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     await card.getByText('结果未知').waitFor()
     await page.screenshot({ path: `${OUT}/unknown-1440.png` })
     await card.getByRole('button', { name: '重试同一请求', exact: true }).click()
-    await card.getByText('已关闭').waitFor()
+    await card.getByRole('button', { name: '继续', exact: true }).waitFor()
     expect(toggles).toHaveLength(2)
     expect(new Set(toggles).size).toBe(1)
     expect((await automations())[0]).toMatchObject({ enabled: false, state: 'off' })
     await card.getByRole('button', { name: '继续', exact: true }).click()
-    await card.getByText('已开启').waitFor()
+    await card.getByRole('button', { name: '暂停', exact: true }).waitFor()
     const resumed = (await automations())[0]!
     expect(resumed).toMatchObject({ enabled: true, state: 'ready' })
 
@@ -282,7 +282,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/form-390-dark.png`, fullPage: true })
     await narrow.getByRole('button', { name: '取消', exact: true }).click()
-    await narrow.locator('.agent-profile-sheet .ui-sheet-close').click()
+    await narrow.locator('.agent-profile-sheet .ui-sheet-close').first().click()
     await narrow.getByRole('button', { name: '打开运行' }).first().waitFor()
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/result-card-390-dark.png` })
@@ -305,7 +305,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
       await motionEnded(view)
       await noHorizontalOverflow(view)
       await view.screenshot({ path: `${OUT}/schedules-${width}-${scheme}.png`, fullPage: true })
-      if (width < 768) await view.locator('.agent-profile-sheet .ui-sheet-close').click()
+      if (width < 768) await view.locator('.agent-profile-sheet .ui-sheet-close').first().click()
       else await view.getByRole('button', { name: '关闭资料', exact: true }).click()
       await view.getByRole('button', { name: '打开运行' }).first().waitFor()
       await noHorizontalOverflow(view)

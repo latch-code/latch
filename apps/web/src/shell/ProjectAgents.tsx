@@ -12,7 +12,7 @@ const COPY = defineCopy(
   {
     title: '在这里的 Agent',
     empty: '还没有 Agent 在这个项目里。派活时选这个项目，或指定一位统筹。',
-    assign: '指定统筹 Agent',
+    assign: '指定统筹',
     lead: '和统筹对话',
     chat: '同事快聊',
     open: '打开它的页面',

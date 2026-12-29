@@ -12,9 +12,10 @@ import {
   RunningGlyph,
   SettingsGlyph,
   StatusGlyph,
+  Tooltip,
   WaitingGlyph,
 } from '@latch-code/ui'
-import { BookOpen, Laptop, Pin, PinOff, Users } from 'lucide-react'
+import { Laptop, Pin, PinOff, Users } from 'lucide-react'
 import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { computerState } from '../core/computers.ts'
@@ -30,7 +31,6 @@ const COPY = defineCopy(
     create: (name: string) => `在 ${name} 上新建 Agent`,
     menu: (name: string) => `${name} 的操作`,
     manage: '管理电脑连接…',
-    add: '添加或管理电脑…',
     unavailable: '需要配置',
     empty: '还没有 Agent',
     createHere: '新建 Agent',
@@ -39,11 +39,8 @@ const COPY = defineCopy(
     waiting: '需要你',
     failed: '运行失败',
     running: '运行中',
-    offline: '不是实时',
-    idle: '可对话',
-    room: '聊天室',
+    offline: '离线',
     settings: '设置',
-    memory: '记忆',
     home: '主页',
     code: '派出的任务',
     unread: '有新回复',
@@ -53,7 +50,6 @@ const COPY = defineCopy(
     create: (name: string) => `New Agent on ${name}`,
     menu: (name: string) => `Actions for ${name}`,
     manage: 'Manage connections…',
-    add: 'Add or manage computers…',
     unavailable: 'Needs setup',
     empty: 'No Agents yet',
     createHere: 'New Agent',
@@ -62,11 +58,8 @@ const COPY = defineCopy(
     waiting: 'Needs you',
     failed: 'Run failed',
     running: 'Running',
-    offline: 'Not live',
-    idle: 'Ready',
-    room: 'Chat room',
+    offline: 'Offline',
     settings: 'Settings',
-    memory: 'Memory',
     home: 'Home',
     code: 'Dispatched tasks',
     unread: 'New reply',
@@ -113,8 +106,7 @@ function remotePreviewText(
   if (item.status === 'waiting') return { text: COPY.waiting, tone: 'waiting' }
   if (item.status === 'failed') return { text: COPY.failed, tone: 'failed' }
   if (item.status === 'running') return { text: COPY.running, tone: 'running' }
-  if ('name' in item) return { text: item.available ? COPY.idle : COPY.unavailable }
-  return { text: COPY.room }
+  return { text: 'name' in item && !item.available ? COPY.unavailable : '' }
 }
 
 /** Projects pinned remote Agents/Rooms into `UnifiedChatItem`s so they merge directly into the top `UnifiedPinnedGrid`. */
@@ -230,7 +222,7 @@ export function buildRemoteFeedItems(
   return items
 }
 
-/** Unified IM row for an Agent or Chat Room hosted on another paired computer (subtle avatar badge + quiet machine chip). */
+/** Unified IM row for an Agent or Chat Room hosted on another paired computer (subtle avatar badge; the computer's name is in the tooltip). */
 export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
   item,
   active,
@@ -259,7 +251,6 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
           ['home', COPY.home, OverviewGlyph],
           // One item for both halves of 「任务」, as in this computer's own rows; an earlier version's page has a tab for each.
           ['code', AGENT_SPACE_COPY.codeSessions, CodeGlyph],
-          ['memory', COPY.memory, BookOpen],
           ['settings', COPY.settings, SettingsGlyph],
         ] as const
       ).map(([tab, label, icon]) => ({
@@ -276,70 +267,79 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
       data-current={active ? '' : undefined}
       data-unread={countsUnread(item) ? '' : undefined}
       data-stale={live ? undefined : ''}>
-      <button
-        type="button"
-        className="space-agent unified-im-row"
-        data-remote-host={hostId}
-        data-remote-agent={isAgent ? itemId : undefined}
-        data-remote-room={!isAgent ? itemId : undefined}
-        data-stale={live ? undefined : ''}
-        aria-current={active ? 'page' : undefined}
-        onClick={live ? open : () => onManage(hostId)}>
-        <span className="unified-im-avatar-wrap">
-          {isAgent ? (
-            <RemoteAgentAvatar agent={{ name: item.title, avatar: remote.avatar }} size={36} state={!live ? 'resting' : item.state} />
-          ) : (
-            <span className="unified-im-remote-room" data-stale={live ? undefined : ''} aria-hidden="true">
-              <Icon icon={Users} size={16} />
-            </span>
-          )}
-          <span className="unified-im-remote-badge" data-stale={live ? undefined : ''} aria-hidden="true">
-            <Icon icon={Laptop} size={12} />
-          </span>
-        </span>
-        <span className="unified-im-body">
-          <span className="unified-im-top">
-            <span className="space-agent-name unified-im-title">
-              <VisibleText text={item.title} />
-            </span>
-            {!isAgent && (
-              <span className="unified-im-group-tag" aria-hidden="true">
-                {UNIFIED_COPY.roomGroupBadge}
+      <Tooltip content={<VisibleText text={remote.name} />} describe={false}>
+        <button
+          type="button"
+          className="space-agent unified-im-row"
+          data-remote-host={hostId}
+          data-remote-agent={isAgent ? itemId : undefined}
+          data-remote-room={!isAgent ? itemId : undefined}
+          data-stale={live ? undefined : ''}
+          aria-current={active ? 'page' : undefined}
+          onClick={live ? open : () => onManage(hostId)}>
+          <span className="unified-im-avatar-wrap">
+            {isAgent ? (
+              <RemoteAgentAvatar agent={{ name: item.title, avatar: remote.avatar }} size={36} state={!live ? 'resting' : item.state} />
+            ) : (
+              <span className="unified-im-remote-room" data-stale={live ? undefined : ''} aria-hidden="true">
+                <Icon icon={Users} size={16} />
               </span>
             )}
-            {live && !!remote.activeCodeCount && (
-              <Count value={remote.activeCodeCount} label={COPY.code} tone={item.state === 'waiting' ? 'warn' : 'neutral'} />
-            )}
-            <span className="unified-im-top-tail">
-              {timeText && (
-                <time className="unified-im-time" dateTime={item.activityAt}>
-                  {timeText}
-                </time>
-              )}
-              {live && item.state !== 'idle' && (
-                <span className="agent-mark" data-tone={item.state}>
-                  <StatusGlyph running={item.state === 'running'} state={item.state} size={14}>
-                    <Icon icon={item.state === 'waiting' ? WaitingGlyph : item.state === 'failed' ? AlertGlyph : RunningGlyph} size={14} />
-                  </StatusGlyph>
-                </span>
-              )}
+            <span className="unified-im-remote-badge" data-stale={live ? undefined : ''} aria-hidden="true">
+              <Icon icon={Laptop} size={12} />
             </span>
           </span>
-          <span className="unified-im-bottom">
-            <span className="unified-im-preview" data-tone={item.previewTone} data-remote-state={live ? item.state : undefined}>
-              {item.unreadMention && <span className="unified-im-mention-tag">{UNIFIED_COPY.mentionedYou}</span>}
-              <span className="unified-im-prefix" data-stale={live ? undefined : ''}>
+          <span className="unified-im-body">
+            <span className="unified-im-top">
+              <span className="space-agent-name unified-im-title">
+                <VisibleText text={item.title} />
+              </span>
+              <span className="sr-only">
+                {!isAgent && `${UNIFIED_COPY.room} `}
                 <VisibleText text={remote.name} />
               </span>
-              <span aria-hidden="true"> · </span>
-              {item.previewText}
+              {live && !!remote.activeCodeCount && (
+                <Count value={remote.activeCodeCount} label={COPY.code} tone={item.state === 'waiting' ? 'warn' : 'neutral'} />
+              )}
+              <span className="unified-im-top-tail">
+                {timeText && (
+                  <time className="unified-im-time" dateTime={item.activityAt}>
+                    {timeText}
+                  </time>
+                )}
+                <span className="unified-im-mark">
+                  {live && item.state !== 'idle' && (
+                    <span className="agent-mark" data-tone={item.state}>
+                      <StatusGlyph running={item.state === 'running'} state={item.state} size={14}>
+                        <Icon
+                          icon={item.state === 'waiting' ? WaitingGlyph : item.state === 'failed' ? AlertGlyph : RunningGlyph}
+                          size={14}
+                        />
+                      </StatusGlyph>
+                    </span>
+                  )}
+                </span>
+              </span>
             </span>
-            {item.unread && (
-              <span className="unified-im-unread" data-mention={item.unreadMention ? '' : undefined} aria-label={COPY.unread} />
-            )}
+            <span className="unified-im-bottom">
+              <span className="unified-im-preview" data-tone={item.previewTone} data-remote-state={live ? item.state : undefined}>
+                {item.unreadMention && <span className="unified-im-mention-tag">{UNIFIED_COPY.mentionedYou}</span>}
+                {item.previewText}
+              </span>
+              <span className="unified-im-unread-slot">
+                {item.unread && (
+                  <span
+                    className="unified-im-unread"
+                    data-mention={item.unreadMention ? '' : undefined}
+                    role="img"
+                    aria-label={COPY.unread}
+                  />
+                )}
+              </span>
+            </span>
           </span>
-        </span>
-      </button>
+        </button>
+      </Tooltip>
       <Menu
         label={COPY.menu(item.title)}
         placement="bottom-end"
@@ -360,16 +360,6 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
           {
             id: 'computer',
             items: [
-              ...(remote.canRun
-                ? [
-                    {
-                      id: 'new-remote-agent',
-                      label: COPY.create(remote.name),
-                      leading: <Icon icon={PlusGlyph} size={14} />,
-                      onSelect: () => onNavigate(hostId, { kind: 'new-agent' }),
-                    },
-                  ]
-                : []),
               {
                 id: 'manage',
                 label: COPY.manage,
@@ -411,26 +401,31 @@ export function RemoteComputersFooter({ shell }: { shell: ShellState }) {
         const canCreate = live && computer.canRun && !!computer.agents
         const state = computerState(computer)
         const note = !live ? state.text : !computer.directoryVersion ? COPY.unsupported : !computer.agents ? COPY.restricted : COPY.empty
+        const name = (
+          <>
+            <Icon icon={Laptop} size={12} />
+            <span className="remote-computer-strip-name">
+              <VisibleText text={computer.name} />
+            </span>
+            <span className="remote-computer-strip-note">{note}</span>
+          </>
+        )
         return (
           <div
             key={computer.hostId}
             className="remote-computer-strip"
             data-agent-computer={computer.hostId}
             data-stale={live ? undefined : ''}>
-            <button
-              type="button"
-              className="remote-computer-strip-main"
-              onClick={() =>
-                canCreate
-                  ? shell.navigateComputer(computer.hostId, { kind: 'new-agent' })
-                  : shell.openSettings('computers', { manageComputer: computer.hostId })
-              }>
-              <Icon icon={Laptop} size={12} />
-              <span className="remote-computer-strip-name">
-                <VisibleText text={computer.name} />
-              </span>
-              <span className="remote-computer-strip-note">{note}</span>
-            </button>
+            {canCreate ? (
+              <div className="remote-computer-strip-main">{name}</div>
+            ) : (
+              <button
+                type="button"
+                className="remote-computer-strip-main"
+                onClick={() => shell.openSettings('computers', { manageComputer: computer.hostId })}>
+                {name}
+              </button>
+            )}
             {canCreate && (
               <IconButton
                 size="xs"

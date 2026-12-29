@@ -12,12 +12,12 @@ import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import {
   closeSettings,
   noHorizontalOverflow,
-  openFromSidebarMore,
   openHomeMore,
   openSession,
   reachable,
   settleShell,
   showSidebarSpace,
+  sidebarPlace,
 } from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -343,7 +343,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const examples = page.getByRole('group', { name: '可以这样开始' })
     expect(await examples.getByRole('button').allTextContents()).toEqual(['查资料，写成一页摘要', '联网调研一个问题', '对比几份材料'])
     await page.screenshot({ path: `${OUT}/chat-empty-1440.png` })
-    const extra = page.getByRole('button', { name: '更多建议与设置', exact: true })
+    const extra = page.getByRole('button', { name: '更多建议', exact: true })
     await extra.click()
     await page.locator('.agent-opening-more-body [data-opening="dispatch-code"]').waitFor()
     await extra.click()
@@ -608,12 +608,12 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const generalMessage = page.locator('.transcript-shell').getByText('今天先做什么？', { exact: true })
     await generalMessage.waitFor()
     await page.screenshot({ path: `${OUT}/general-1440.png` })
-    // Neither list shows 定时任务 beside its rows: under 更多, it opens every Agent's schedules grouped by Agent and leaves
-    // General's chat as it was.
+    // 定时任务 is offered beside either list. It opens every Agent's schedules grouped by Agent and leaves General's chat as
+    // it was.
     await place(page, 'Code').click()
-    expect(await page.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).count()).toBe(0)
+    await sidebarPlace(page, '定时任务').waitFor()
     await place(page, '我的 Agent').click()
-    await openFromSidebarMore(page, '定时任务')
+    await sidebarPlace(page, '定时任务').click()
     const schedulePage = page.locator('.agent-all-schedules')
     await schedulePage.getByRole('region', { name: '通用', exact: true }).getByText('没有定时任务', { exact: true }).waitFor()
     await expect.poll(async () => (await schedulePage.boundingBox())?.width ?? 0).toBeGreaterThan(0)
@@ -1119,7 +1119,7 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await narrow.getByRole('button', { name: '返回', exact: true }).first().click()
     await expect.poll(() => narrow.locator('.app-shell').getAttribute('data-entry')).toBe('agents')
     await row.waitFor()
-    await row.getByText('继续草稿', { exact: true }).waitFor()
+    await row.getByText('草稿 ·').waitFor()
     expect(await row.innerText()).not.toContain('手机未发草稿')
     for (const colorScheme of ['light', 'dark'] as const) {
       await narrow.emulateMedia({ colorScheme })
@@ -1806,7 +1806,9 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
       expect(await promptValue(input)).toBe(inserted)
       await settleShell(page)
       await page.screenshot({ path: `${OUT}/starter-filled-${width}.png`, animations: 'disabled' })
-      const more = page.getByRole('button', { name: '更多建议与设置', exact: true })
+      const more = page.getByRole('button', { name: '更多建议', exact: true })
+      // On a phone the steps of a first day leave this row under the fold: bring it in before measuring what a click moves.
+      await more.scrollIntoViewIfNeeded()
       const before = (await more.boundingBox())!
       const bottom = (await input.boundingBox())!
       await more.click()
@@ -1836,9 +1838,6 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await workbench.locator('.agent-wb-calm').getByText('现在没有需要你的事。', { exact: true }).waitFor()
     expect(await workbench.locator('[data-group="more"] > .ui-fold-header').getAttribute('aria-expanded')).toBe('false')
     await openHomeMore(workbench)
-    await workbench.locator('.agent-wb-tools summary').click()
-    await workbench.locator('.agent-wb-tools').getByText('派活', { exact: true }).waitFor()
-    await workbench.locator('.agent-wb-tools summary').click()
     await noHorizontalOverflow(page)
     for (const [width, height, colorScheme] of [
       [1440, 900, 'light'],
@@ -1853,7 +1852,7 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
       await noHorizontalOverflow(page)
       // Verify workbench cards stay strictly inside the viewport (no inner scroll clipping).
       const overflow = await workbench.evaluate((root, vw) => {
-        const cards = [...root.querySelectorAll('.agent-wb-hero, .agent-wb-card, .agent-wb-calm')]
+        const cards = [...root.querySelectorAll('.agent-wb-card, .agent-wb-calm')]
         return cards.some(card => card.getBoundingClientRect().right > vw + 1)
       }, width)
       expect(overflow).toBe(false)
@@ -2280,7 +2279,7 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     await page.getByRole('textbox', { name: '给排期助理发消息', exact: true }).fill('保留我的排期草稿')
     await page.getByRole('button', { name: '返回', exact: true }).first().click()
     await expect.poll(() => people.count()).toBe(2)
-    await roster.getByRole('button', { name: /排期助理.*继续草稿/u }).waitFor()
+    await roster.getByRole('button', { name: /排期助理.*草稿 ·/u }).waitFor()
     expect(await roster.innerText()).not.toContain('保留我的排期草稿')
     await page.getByRole('button', { name: '再看 6 个对话', exact: true }).waitFor()
     // A background roster refresh must not move a draft under the user's fingers or undo a dismissed suggestion.
@@ -2338,10 +2337,10 @@ it('links one accepted follow-up to its real to-do, supports undo and never star
     expect((await read()).tasks.find(task => task.id === sessionId)?.runId).toBe(beforeFollow?.runId)
     await page.screenshot({ path: OUT + '/follow-draft-390.png', animations: 'disabled' })
     await page.getByRole('button', { name: '返回', exact: true }).first().click()
-    await roster.getByRole('button', { name: /专业 Reviewer.*继续草稿/u }).waitFor()
+    await roster.getByRole('button', { name: /专业 Reviewer.*草稿 ·/u }).waitFor()
     await openHomeMore(home)
     expect(await follow.count()).toBe(0)
-    await roster.getByRole('button', { name: /专业 Reviewer.*继续草稿/u }).click()
+    await roster.getByRole('button', { name: /专业 Reviewer.*草稿 ·/u }).click()
     await expect.poll(() => promptValue(followInput)).toBe(followText)
     await followInput.fill('')
     await page.getByRole('button', { name: '返回', exact: true }).first().click()

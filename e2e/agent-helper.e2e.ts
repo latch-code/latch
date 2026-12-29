@@ -229,9 +229,7 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     const row = page.locator(`.agents-root [data-agent-id="${agent.id}"]`)
     await row.locator('time').waitFor()
     expect(await row.locator('time').getAttribute('datetime')).toBe(slot.lastMessage!.at)
-    expect(await row.locator('.agent-resume-topic').textContent()).toBe(personal.summary.title)
     expect(await row.locator('.unified-im-preview').textContent()).toBe(slot.lastMessage!.preview)
-    expect(await row.getByText('继续对话', { exact: true }).isVisible()).toBe(true)
     expect(await page.locator('.agents-root').getByText(slot.lastMessage!.preview, { exact: true }).count()).toBe(1)
     expect(await row.locator('xpath=..').getByRole('button', { name: '对话', exact: true }).count()).toBe(0)
     await shoot(page, 'agents-page-after', [

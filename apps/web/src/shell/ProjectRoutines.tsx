@@ -92,12 +92,11 @@ export function ProjectRoutineManager({
   useEffect(() => {
     if (done && create) close()
   }, [done, create, close])
-  const location = shell.catalog?.workspaces.find(workspace => workspace.id === projectId)?.name
   return (
     <Dialog open title={COPY.title} size="md" className="pj-routine-editor" onClose={requestClose}>
       <div className="pj-routine">
         <strong>
-          <VisibleText text={[location, agent?.name ?? COPY.removed].filter(Boolean).join(' · ')} />
+          <VisibleText text={agent?.name ?? COPY.removed} />
         </strong>
         <SchedulesTab
           catalog={shell.catalog}

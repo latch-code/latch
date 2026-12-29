@@ -389,10 +389,10 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
     await page.locator('.project-pins').waitFor({ state: 'detached' })
     await open.click()
     await current.waitFor()
-    await button(page, '指定统筹 Agent').waitFor()
+    await button(page, '指定统筹').waitFor()
     await current.locator('.composer .cm-content:visible').waitFor()
     await capture(page, '01-unbound')
-    await button(page, '指定统筹 Agent').click()
+    await button(page, '指定统筹').click()
     const dialog = page.getByRole('dialog', { name: '项目统筹与记忆' })
     await dialog.waitFor()
     const role = dialog.locator('.pj-roster button').filter({ hasText: agent.name })
@@ -400,9 +400,6 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
     await role.click()
     await dialog.locator('.pj-create').waitFor()
     await role.click()
-    const destination = dialog.getByRole('group', { name: '电脑和项目' })
-    expect(await destination.textContent()).toContain(name)
-    expect(await destination.textContent()).toContain('本机')
     await capture(page, '02-picker')
     await dialog.getByRole('button', { name: /角色指令与技能/u }).click()
     await dialog.getByText('先列出需要用户确认的决定，再说明进度。').waitFor()
@@ -531,10 +528,10 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
         expect(await tasks.getAttribute('aria-description')).toBe('共 4 项任务，1 项需要你')
         expect(await tasks.locator('[data-wait]').textContent()).toBe('4')
         await tasks.click()
-      } else if (sheet) await button(page, '显示项目面板').click()
+      } else if (sheet) await button(page, '显示侧边面板').click()
       const area = page.locator('.pj-panel:visible')
       await area.waitFor()
-      if (!compact) await area.getByRole('button', { name: '任务态势', exact: true }).click()
+      if (!compact) await area.getByRole('button', { name: '任务', exact: true }).click()
       if (compact) await capture(page, 'tasks-' + width)
       await noHorizontalOverflow(page, area)
       if (width === 1440 || width === 320) {
@@ -596,8 +593,8 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
         await capture(page, 'files-' + width)
       } else expect(await filesTab.count()).toBe(0)
       if (compact) await current.getByRole('button', { name: '统筹', exact: true }).click()
-      else if (sheet) await button(page, '关闭项目面板').click()
-      else await area.getByRole('button', { name: '任务态势', exact: true }).click()
+      else if (sheet) await button(page, '关闭侧边面板').click()
+      else await area.getByRole('button', { name: '任务', exact: true }).click()
       await field.waitFor()
       expect(await field.inputValue()).toBe(draft)
     }
@@ -694,7 +691,7 @@ it('creates a discussion and schedule in the chosen project without leaving a dr
     await button(form, '每周交接').click()
     await expect.poll(() => form.getByLabel('名称', { exact: true }).inputValue()).toBe('每周交接')
     expect(await form.getByLabel('每次的输入', { exact: true }).inputValue()).toContain('近七天')
-    expect(await form.locator('.pj-routine-summary').innerText()).toContain('17:00')
+    expect(await form.locator('input[type="time"]').inputValue()).toBe('17:00')
     const previewSchedule = await owner.json<AppSnapshot>('snapshot')
     expect(previewSchedule.automations).toEqual(beforeSchedule.automations)
     expect(previewSchedule.tasks.map(t => t.id)).toEqual(beforeSchedule.tasks.map(t => t.id))
@@ -702,7 +699,7 @@ it('creates a discussion and schedule in the chosen project without leaving a dr
     await page.setViewportSize({ width: 320, height: 568 })
     await expect.poll(() => form.getByLabel('名称', { exact: true }).inputValue()).toBe('每周交接')
     expect(await form.getByLabel('每次的输入', { exact: true }).inputValue()).toContain('近七天')
-    expect(await form.locator('.pj-routine-summary').innerText()).toContain('17:00')
+    expect(await form.locator('input[type="time"]').inputValue()).toBe('17:00')
     expect(await form.innerText()).toContain(name)
     await noHorizontalOverflow(page, form)
     await reachable(form.getByRole('radio', { name: '每周', exact: true }))
@@ -1228,7 +1225,7 @@ it.each(['create', 'assign', 'access', 'mismatched role', 'mismatched revision']
       await page.reload()
       await connected(page)
       await button(page, '打开项目 ' + name).click()
-      const open = button(page, '指定统筹 Agent')
+      const open = button(page, '指定统筹')
       await open.click()
       const dialog = page.getByRole('dialog', { name: '项目统筹与记忆' })
       expect(await button(dialog, '指定统筹').count()).toBe(0)
@@ -1784,7 +1781,7 @@ it('keeps running cards and the focused stop button in place as other sessions u
     expect(await stop.boundingBox()).toEqual(before)
     for (const width of [1440, 820, 390]) {
       await page.setViewportSize({ width, height: 900 })
-      if (width === 820) await button(page, '显示项目面板').click()
+      if (width === 820) await button(page, '显示侧边面板').click()
       if (width === 390) await button(page.locator('.project-workspace'), '任务').click()
       await expect.poll(order).toEqual(ids)
       await noHorizontalOverflow(page, panel)
@@ -1792,7 +1789,7 @@ it('keeps running cards and the focused stop button in place as other sessions u
         await page.emulateMedia({ colorScheme: theme })
         await capture(page, 'running-order-' + width + '-' + theme)
       }
-      if (width === 820) await button(page, '关闭项目面板').click()
+      if (width === 820) await button(page, '关闭侧边面板').click()
     }
   } finally {
     advance()
@@ -2129,7 +2126,7 @@ it('can still require confirmation while the coordinator Harness is offline with
       await button(page, '打开项目 ' + name).click()
       await button(page.locator('.pj-head:visible'), '项目统筹与记忆').click()
       const rules = page.getByRole('dialog', { name: '项目统筹与记忆' })
-      const mode = rules.getByRole('combobox', { name: '本项目的派活权限' })
+      const mode = rules.getByRole('combobox', { name: '派活权限' })
       const save = button(rules, '保存设置')
       expect(await rules.locator('.pj-person:disabled').filter({ hasText: '研发统筹' }).count()).toBe(1)
       await mode.selectOption('always')
@@ -2153,7 +2150,7 @@ it('can still require confirmation while the coordinator Harness is offline with
   }
 })
 
-it('shows a relaxed dispatch policy before sending from a narrow project and keeps the current draft on a policy change', async () => {
+it('names the dispatch level in the coordinator settings alone and keeps the current draft on a policy change', async () => {
   const { host, owner, path, agent, release } = await projectFixture()
   const browser = await chromium.launch(browserLaunchOptions())
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
@@ -2173,10 +2170,10 @@ it('shows a relaxed dispatch policy before sending from a narrow project and kee
     await mkdir(output, { recursive: true })
     for (const width of [1440, 1024, 800, 390, 320]) {
       await page.setViewportSize({ width, height: width < 768 ? 740 : 830 })
-      const notice = head.getByText('派活不先问你', { exact: true }).filter({ visible: true })
-      await notice.waitFor()
-      expect(await notice.count()).toBe(1)
-      expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      const lead = button(head, '项目统筹与记忆')
+      await reachable(lead)
+      expect((await lead.innerText()).trim()).toBe(agent.name)
+      expect(await head.getByText(/放手|熟活|先问|第\s*\d+\s*期/u).count()).toBe(0)
       expect(await input.inputValue()).toBe(draft)
       await noHorizontalOverflow(page)
       await capture(page, 'dispatch-mode-' + width)
@@ -2190,12 +2187,10 @@ it('shows a relaxed dispatch policy before sending from a narrow project and kee
     await capture(page, 'dispatch-files-rules')
     await mode(1, 'smart')
     await rules.getByText(/任务内容不同也一样/u).waitFor()
+    await mode(2, 'always')
+    await rules.getByText(/你点确认才开始/u).waitFor()
     await rules.press('Escape')
     await rules.waitFor({ state: 'hidden' })
-    await head.getByText('熟活直接做', { exact: true }).filter({ visible: true }).waitFor()
-    expect(await input.inputValue()).toBe(draft)
-    await mode(2, 'always')
-    await head.getByText('熟活直接做', { exact: true }).filter({ visible: true }).waitFor({ state: 'hidden' })
     expect(await input.inputValue()).toBe(draft)
     const detail = await owner.json<ProjectCoordinatorDetail>(path)
     expect(detail.milestone).toBe(1)
@@ -2217,7 +2212,7 @@ it('shows a relaxed dispatch policy before sending from a narrow project and kee
   }
 }, 45_000)
 
-it('keeps the dispatch warning and memory scope readable on a narrow English project', async () => {
+it('keeps the coordinator and its settings readable on a narrow English project', async () => {
   const { host, owner, path, agent, release } = await projectFixture()
   const browser = await chromium.launch(browserLaunchOptions())
   const page = await browser.newPage({
@@ -2238,21 +2233,23 @@ it('keeps the dispatch warning and memory scope readable on a narrow English pro
     const text = 'Read the requirements before editing.'
     await field.fill(text)
     const panel = page.locator('.project-workspace')
-    const badge = page.locator('.pj-head:visible').getByText('Repeat work unasked', { exact: true }).filter({ visible: true })
+    const lead = button(page.locator('.pj-head:visible'), 'Project coordinator and memory')
     await mkdir(output, { recursive: true })
     for (const width of [1280, 768, 390, 320]) {
       await page.setViewportSize({ width, height: width >= 768 ? 820 : 690 })
-      await badge.waitFor()
+      await lead.waitFor()
       await noHorizontalOverflow(page, panel)
       await reachable(field)
       await reachable(page.locator('.pj-send'))
       await capture(page, 'dispatch-english-' + width)
-      for (const label of [badge, panel.locator('.pj-scope span')]) {
-        expect(
-          await label.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1),
-          'unclipped scope or dispatch at ' + width,
-        ).toBe(true)
-      }
+      expect((await lead.innerText()).trim()).toBe(agent.name)
+      await reachable(button(panel, 'Review memory access'))
+      expect(
+        await panel
+          .locator('.pj-scope span')
+          .evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1),
+        'unclipped scope at ' + width,
+      ).toBe(true)
     }
     await button(page, 'Project coordinator and memory').click()
     const dialog = page.getByRole('dialog', { name: 'Project coordinator and memory' })
@@ -2324,7 +2321,7 @@ it('keeps the composer and quick chat in place when project tasks need a sheet',
     const selected = () => nav.locator('[aria-pressed="true"]').allTextContents()
     await tasks.click()
     await expect.poll(selected).toEqual([expect.stringMatching(/^任务/u)])
-    await button(page, '隐藏项目面板').click()
+    await button(page, '隐藏侧边面板').click()
     await page.locator('.pj-panel').waitFor({ state: 'hidden' })
     const main = page.locator('.pj-main')
     const editor = main.locator('.composer .cm-content:visible').first()
@@ -2338,7 +2335,7 @@ it('keeps the composer and quick chat in place when project tasks need a sheet',
     const before = await main.boundingBox()
     expect(before!.height).toBeGreaterThan(500)
     await tasks.click()
-    const sheet = page.getByRole('dialog', { name: '项目面板' })
+    const sheet = page.getByRole('dialog', { name: '侧边面板' })
     await sheet.waitFor()
     await expect.poll(selected).toEqual([expect.stringMatching(/^任务/u)])
     expect(await main.boundingBox()).toEqual(before)
@@ -2353,10 +2350,10 @@ it('keeps the composer and quick chat in place when project tasks need a sheet',
     await page.locator('.pj-name h1').filter({ hasText: empty }).waitFor()
     await chat.waitFor()
     await nav.getByRole('button', { name: /^更多/u }).click()
-    await page.getByRole('menuitemradio', { name: '交付验收', exact: true }).click()
+    await page.getByRole('menuitemradio', { name: '验收', exact: true }).click()
     await sheet.waitFor()
-    await expect.poll(selected).toEqual([expect.stringMatching(/^更多 · 交付验收/u)])
-    await button(sheet, '关闭项目面板').click()
+    await expect.poll(selected).toEqual([expect.stringMatching(/^更多 · 验收/u)])
+    await button(sheet, '关闭侧边面板').click()
     await sheet.waitFor({ state: 'hidden' })
     await expect.poll(selected).toEqual(['总览'])
   } finally {
@@ -2383,8 +2380,8 @@ it('resizes and hides the project panel independently of the session inspector',
     })
     await enrollBrowser(page, host, { name: '项目面板布局', scopes: ['view', 'run'], dataScope: 'files' })
     await button(page, '打开项目 ' + name).click()
-    const panel = page.getByRole('region', { name: '项目面板' })
-    const handle = page.getByRole('separator', { name: '调整项目面板宽度' })
+    const panel = page.getByRole('region', { name: '侧边面板' })
+    const handle = page.getByRole('separator', { name: '调整侧边面板宽度' })
     const width = () => panel.evaluate(el => el.getBoundingClientRect().width)
     await page.locator('.project-workspace .composer .cm-content:visible').waitFor()
     await expect.poll(width).toBe(400)
@@ -2422,24 +2419,24 @@ it('resizes and hides the project panel independently of the session inspector',
     await handle.press('ArrowRight')
     await expect.poll(width).toBe(424)
 
-    await button(panel, '关闭项目面板').click()
-    await focused(button(page, '显示项目面板'))
+    await button(panel, '关闭侧边面板').click()
+    await focused(button(page, '显示侧边面板'))
     await panel.waitFor({ state: 'hidden' })
     await capture(page, 'project-panel-hidden')
     await page.reload()
     await connected(page)
     await button(page, '打开项目 ' + other).click()
     await page.locator('.pj-head h1').filter({ hasText: other }).waitFor()
-    await button(page, '显示项目面板').click()
+    await button(page, '显示侧边面板').click()
     await expect.poll(width).toBe(424)
-    await button(page, '隐藏项目面板').click()
+    await button(page, '隐藏侧边面板').click()
     await panel.waitFor({ state: 'hidden' })
     await page.keyboard.press('Alt+Shift+b')
     await handle.hover()
     await page.mouse.down()
     await page.keyboard.press('Alt+Shift+b')
     await page.mouse.up()
-    await focused(button(page, '显示项目面板'))
+    await focused(button(page, '显示侧边面板'))
     const stored = await page.evaluate(() => localStorage.getItem('latch.preferences'))
     expect(JSON.parse(stored!)).toMatchObject({ rightPanel: { width: 800 }, projectPanel: { open: false, width: 424 } })
   } finally {
@@ -2461,7 +2458,7 @@ it('keeps keyboard focus on the active project, including a new or hidden side p
     const panel = page.locator('.pj-panel:visible')
     const first = current.locator('.composer .cm-content:visible').first()
     await first.waitFor()
-    await button(panel, '任务态势').focus()
+    await button(panel, '任务').focus()
     await page.keyboard.press('Alt+l')
     await focused(first)
     await owner.json(path, { method: 'PUT', body: { requestId: randomUUID(), baseRevision: 0, agentId: agent.id } })
@@ -2469,9 +2466,9 @@ it('keeps keyboard focus on the active project, including a new or hidden side p
     await input.fill(draft)
     await page.keyboard.press('Alt+Shift+b')
     await panel.waitFor({ state: 'hidden' })
-    await focused(button(page, '显示项目面板'))
+    await focused(button(page, '显示侧边面板'))
     await page.keyboard.press('Alt+Shift+b')
-    await focused(button(panel, '任务态势'))
+    await focused(button(panel, '任务'))
     await page.keyboard.press('Alt+d')
     await focused(button(panel, '改动'))
     // 文件 is the macOS Host's file tree; a Host without one has no such tab to focus.
@@ -2494,10 +2491,10 @@ it('keeps keyboard focus on the active project, including a new or hidden side p
     await panel.waitFor({ state: 'hidden' })
     for (let i = 0; i < 3; i++) {
       await page.keyboard.press('Alt+Shift+b')
-      await page.getByRole('dialog', { name: '项目面板' }).waitFor()
+      await page.getByRole('dialog', { name: '侧边面板' }).waitFor()
       await page.keyboard.press('Alt+Shift+b')
       await panel.waitFor({ state: 'hidden' })
-      await button(page, '显示项目面板').waitFor()
+      await button(page, '显示侧边面板').waitFor()
       await page.keyboard.press('Alt+l')
       await focused(input)
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
@@ -2644,7 +2641,7 @@ it('resumes from a complete project visit without hiding pending requests and re
     })
     await home.click()
     await list.locator('.pj-visit').waitFor()
-    await list.getByRole('button', { name: '更新与需要你' }).click()
+    await list.getByRole('button', { name: '有更新或需要你' }).click()
     const pending = panel.locator('[data-project-card="' + target + '"] .pj-card-main')
     await pending.waitFor()
     await list
@@ -2668,7 +2665,8 @@ it('resumes from a complete project visit without hiding pending requests and re
     await back.press('Enter')
     await expect.poll(() => row.evaluate(node => document.activeElement === node)).toBe(true)
     await page.setViewportSize({ width: 320, height: 812 })
-    await button(page, '任务').click()
+    // The phone's own tabs, once the page has taken the new width: the wide page has a 任务 in its head and in its panel.
+    await button(page.locator('.pj-phone-tabs'), '任务').click()
     await noHorizontalOverflow(page, panel)
     await capture(page, 'returning-phone')
     const views = button(page, '任务视图')
@@ -2909,7 +2907,7 @@ it('leads from a session to its task in the project, and from a task to the Agen
 
     // From the whole private chat, opened from there, 后退 leads to this very task.
     await peer.click()
-    await button(docked, '打开完整私聊').click()
+    await button(docked, '打开主对话').click()
     await page.locator('.topbar .agent-frame').waitFor()
     await button(page.locator('.work-travel'), '后退').click()
     await title.filter({ hasText: reviewGoal }).waitFor()
@@ -2951,14 +2949,14 @@ it('leads from a session to its task in the project, and from a task to the Agen
     // A docked chat turns the panel into a sheet over it. A name on the sheet still brings its chat in front.
     await page.setViewportSize({ width: 1080, height: 800 })
     await button(page, '返回任务').click()
-    await button(page, '隐藏项目面板').click()
+    await button(page, '隐藏侧边面板').click()
     await button(page, '同事快聊').click()
     await docked.waitFor()
     await page
       .locator('.pj-facets')
       .getByRole('button', { name: /^任务/u })
       .click()
-    const sheet = page.getByRole('dialog', { name: '项目面板' })
+    const sheet = page.getByRole('dialog', { name: '侧边面板' })
     await sheet.waitFor()
     await openTask(own)
     await peer.click()
@@ -2971,7 +2969,7 @@ it('leads from a session to its task in the project, and from a task to the Agen
 
     // Where the panel is always a sheet, closing the chat gives the task back, and the coordinator's name shuts the sheet.
     await page.setViewportSize({ width: 768, height: 800 })
-    await button(page, '显示项目面板').click()
+    await button(page, '显示侧边面板').click()
     await sheet.waitFor()
     await peer.click()
     await focused(writing)
@@ -3019,7 +3017,7 @@ it('leads from a session to its task in the project, and from a task to the Agen
     await page.reload()
     await connected(page)
     await button(page, '打开项目 ' + name).click()
-    await button(page, '显示项目面板').click()
+    await button(page, '显示侧边面板').click()
     await openTask(led)
     await project.locator('.pj-detail-meta').getByText('研发统筹', { exact: true }).waitFor()
     expect(await leader.count()).toBe(0)
@@ -3226,18 +3224,18 @@ it('preserves the original target of a direct draft through template setup, lens
     await lens('Agent 与聊天室').click()
     await lens('项目与代码').click()
     expect(await editor.textContent()).toBe(direct)
-    await button(page, '指定统筹 Agent').click()
+    await button(page, '指定统筹').click()
     await button(page.getByRole('dialog', { name: '项目统筹与记忆' }), '目标与记忆').click()
     const notes = page.getByRole('textbox', { name: '项目记忆' })
     await notes.fill('发布之前先核对')
-    await button(page, '统筹角色').click()
+    await button(page.getByRole('dialog', { name: '项目统筹与记忆' }), '统筹').click()
     await page.locator('.pj-create').click()
     await button(page, '继续编辑').click()
     expect((await owner.json<ProjectCoordinatorDetail>(path)).coordinator).toBeFalsy()
     await button(page.getByRole('dialog', { name: '项目统筹与记忆' }), '目标与记忆').click()
     expect(await notes.inputValue()).toBe('发布之前先核对')
     await notes.fill('')
-    await button(page, '统筹角色').click()
+    await button(page.getByRole('dialog', { name: '项目统筹与记忆' }), '统筹').click()
     await page.getByText('核对模板指令', { exact: true }).click()
     await capture(page, 'template-preview')
     await page.locator('.pj-create').click()
@@ -3392,12 +3390,12 @@ it('moves an edited excerpt into a project and reviews a room proposal without d
     await page.locator('.pl-overview .pj-proof').waitFor()
     const done = page.locator('.pj-stage[data-group=done]')
     await done.getByText('1', { exact: true }).waitFor()
-    await page.locator('.pj-welcome').getByText('查看决议').waitFor()
+    await page.locator('.pj-welcome').getByText('查看决定').waitFor()
     await capture(page, 'v2-overview')
     await done.click()
     await dialog.getByText('LT-1', { exact: true }).first().waitFor()
     await page.keyboard.press('Escape')
-    await page.locator('.pj-welcome').getByText('查看决议').click()
+    await page.locator('.pj-welcome').getByText('查看决定').click()
     await dialog.locator('select').first().waitFor()
     await page.keyboard.press('Escape')
     await page.locator('.pl-primary').click()
@@ -3405,7 +3403,7 @@ it('moves an edited excerpt into a project and reviews a room proposal without d
       .locator('[data-proposal="' + proposal.id + '"]')
       .getByText('已完成')
       .waitFor()
-    const records = dialog.getByRole('searchbox', { name: '搜索决议、待办或摘录' })
+    const records = dialog.getByRole('searchbox', { name: '搜索决定、待办或摘录' })
     await records.fill('d-01')
     await dialog.getByText(offlineChoice, { exact: true }).waitFor()
     expect(await dialog.locator('[data-proposal]').count()).toBe(0)
@@ -3593,7 +3591,7 @@ it('leads back with 后退 to the exact place of a project page from every place
       await press(button(page, '同事快聊'))
       await button(chat.locator('.qc-peers'), name).click()
       if (text) await chat.getByRole('textbox').fill(text)
-      await press(button(chat, '打开完整私聊'))
+      await press(button(chat, '打开主对话'))
     }
     const listed = async (space: '项目与代码' | 'Agent 与聊天室', node: Locator) => {
       await showSidebarSpace(page, space)
@@ -3614,7 +3612,7 @@ it('leads back with 后退 to the exact place of a project page from every place
       ready: agents.getByRole('heading', { name: '定时任务', exact: true }),
       head: agents.locator('.workbench-sessions-head'),
       body: agents.locator('.workbench-sessions-head + *'),
-      listed: () => listed(chats, button(nav, '定时任务')),
+      listed: () => listed(chats, button(page.locator('.work-rail'), '定时任务')),
     }
     const quickChat = {
       ...talk,
@@ -3630,8 +3628,7 @@ it('leads back with 后退 to the exact place of a project page from every place
     }
     const openTopics = async () => {
       await showSidebarSpace(page, chats)
-      await press(button(page.locator('.work-rail'), '更多'))
-      await press(button(page, '全部对话').filter({ visible: true }))
+      await press(button(nav, '全部对话'))
     }
     const ways: Record<string, Way> = {
       session: {
@@ -3670,7 +3667,7 @@ it('leads back with 后退 to the exact place of a project page from every place
         listed: openHome,
         keys: '.sidebar-body',
       },
-      schedules: { ...schedules, open: schedules.listed, keys: '.sidebar-body' },
+      schedules: { ...schedules, open: schedules.listed, keys: '.work-rail' },
       routines: {
         ...schedules,
         open: async () => {
@@ -3686,7 +3683,7 @@ it('leads back with 后退 to the exact place of a project page from every place
         body: agents.locator('.workbench-sessions-head + *'),
         open: openTopics,
         listed: openTopics,
-        keys: '.work-rail',
+        keys: '.sidebar-body',
       },
       create: {
         ready: agents.getByRole('heading', { name: '新建 Agent', exact: true }),
@@ -4068,7 +4065,7 @@ it('draws a project page where it was left, at its normal place from elsewhere, 
     const opened = page.locator('.pj-detail:visible')
     for (const width of [820, 390]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1180 })
-      if (width === 820) await button(page, '显示项目面板').click()
+      if (width === 820) await button(page, '显示侧边面板').click()
       else
         await page
           .locator('.pj-phone-tabs')

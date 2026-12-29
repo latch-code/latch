@@ -3,7 +3,8 @@ import { act, createElement, createRef, useImperativeHandle } from 'react'
 import { snapshot as collaborationSnapshot } from './collaboration-snapshot.ts'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentMention, AgentRoomDetail, AppSnapshot } from '@latch-code/protocol'
+import type { AgentMention, AgentRoomDetail, AgentRoomMessage, AgentRoomSummary, AppSnapshot } from '@latch-code/protocol'
+import { RoomExchange, type ExchangeOrigin } from '../src/agents/collaboration/RoomExchange.tsx'
 import { useResponseDrafts, type RoomResponseDrafts } from '../src/agents/collaboration/roomResponseDrafts.ts'
 import { AgentCollaboration } from '../src/agents/AgentCollaboration.tsx'
 import { useAgentMentions, type AgentMentions } from '../src/agents/AgentMentions.tsx'
@@ -95,6 +96,106 @@ function mount(overrides: Partial<AgentMentions> = {}, restoreId?: string, pendi
   const click = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click())
   return { host, click, select, send, openMyAgent, openMentionTarget }
 }
+
+const question = {
+  id: 'q1',
+  status: 'completed',
+  text: '现在发布吗？',
+  at: createdAt,
+  asksPerson: true,
+  author: { kind: 'agent', agentId: owner, harnessId: 'standard', sessionId: 'room-session' },
+} as AgentRoomMessage
+
+/** The dialog in which a person decides to post into a room, over a project whose decisions are recorded. */
+function exchangeDialog(origin: ExchangeOrigin) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  unmount = () => {
+    act(() => root.unmount())
+    host.remove()
+  }
+  const room = {
+    id: 'room1',
+    title: '发版评审',
+    workspaceId: 'web',
+    memberIds: [owner, 'agt_qa'],
+    autoRelay: true,
+    relayLimit: 2,
+    consecutiveBotTurns: 0,
+    messageCount: 1,
+    revision: 1,
+    createdAt,
+    updatedAt: createdAt,
+  } as AgentRoomSummary
+  const agent = (id: string, name: string) => ({ id, name, avatar, description: '', harnessId: 'standard', available: true })
+  const catalog = {
+    features: { agentRooms: true, roomCollaboration: true, projectLedger: true },
+    workspaces: [{ id: 'web', name: '官网', source: 'user', path: '/w/web' }],
+    harnesses: [],
+  }
+  const close = vi.fn()
+  const setToast = vi.fn()
+  const save = vi.fn(() => true)
+  const shell = {
+    snapshot: {
+      ...collaborationSnapshot([]),
+      catalog,
+      customAgents: [agent(owner, '统筹'), agent('agt_qa', '验收')],
+      agentRooms: [room],
+      items: [],
+    },
+    catalog,
+    access: { scopes: new Set(['view', 'run']) },
+    connection: 'connected',
+    submission: { isTargetBusy: () => false },
+    collaborationPending: { release: vi.fn() },
+    setToast,
+  } as unknown as ShellState
+  const drafts = { get: () => undefined, save } as unknown as RoomResponseDrafts
+  act(() => root.render(createElement(RoomExchange, { shell, room, origin, close, drafts })))
+  const dialog = document.querySelector<HTMLElement>('.collab-dialog')!
+  const button = (label: string) => [...dialog.querySelectorAll('button')].find(item => item.textContent.trim() === label)
+  const write = (text: string) =>
+    act(() => {
+      const field = [...dialog.querySelectorAll('textarea')].at(-1)!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  return { dialog, button, write, close, setToast, save }
+}
+
+describe('posting into a chat room', () => {
+  it('says who can see it where the person decides to share or to record it with the project', () => {
+    const share = exchangeDialog({ kind: 'share', text: '登录页的结论' } as ExchangeOrigin).dialog
+    expect(share.textContent).toContain('全室可见')
+    expect(share.querySelector('.collab-audience')?.textContent).toBe('谁能看到统筹、验收')
+    expect(share.textContent).toContain('只分享这里的文字，不附主对话历史、记忆或原文件。')
+    unmount?.()
+
+    const decide = exchangeDialog({ kind: 'decision', question }).dialog
+    expect(decide.textContent).toContain('全室可见')
+    expect(decide.querySelector('.collab-audience')?.textContent).toBe('谁能看到统筹、验收')
+    const record = decide.querySelector('[data-lock]')
+    expect(record?.textContent).toContain('同时记入项目决定')
+    expect(record?.textContent).toContain('项目成员和统筹可见决定原文。')
+  })
+
+  it('keeps the text of a closed answer without a button for it, and drops text that looks like a key', () => {
+    const answer = exchangeDialog({ kind: 'decision', question })
+    expect(answer.dialog.textContent).not.toContain('暂存')
+    answer.write('先等验收')
+    act(() => answer.button('取消')!.click())
+    expect(answer.save).toHaveBeenLastCalledWith('q1', 'decision', '先等验收')
+    expect(answer.close).toHaveBeenCalledOnce()
+    expect(answer.setToast).not.toHaveBeenCalled()
+
+    answer.write('sk-' + 'a1B2c3D4'.repeat(6))
+    act(() => answer.button('取消')!.click())
+    expect(answer.save).toHaveBeenLastCalledWith('q1', 'decision', '')
+    expect(answer.setToast).toHaveBeenCalledExactlyOnceWith({ tone: 'error', text: '文字中可能有密钥或登录信息，没有保留。' })
+  })
+})
 
 describe('Agent collaboration in the workbench', () => {
   it('keeps reply text only for the active viewer, room, exact audience and unresolved question', () => {

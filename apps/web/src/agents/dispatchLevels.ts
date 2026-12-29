@@ -39,11 +39,6 @@ export const LEVEL_COPY = defineCopy(
     outcomes: { own: '按它自己的权限', free: '直接做', ask: '先问你', press: '要你按一下', never: '永远要你来' },
     table: '这一档下它能做什么',
     verified: '不管哪一档，交回的活都先经 Latch 核对。',
-    marks: { smart: '熟活直接做', defaults: '派活不先问你' },
-    markLines: {
-      smart: ['你确认过一次之后，在同一个项目、用同一套配置再派活时不先问你，任务内容不同也一样。', '换项目或换配置时还是先问你。'],
-      defaults: ['按默认配置派出任务，不先出任务卡。', '团队分工、换配置、放宽编辑权限时还是先问你。'],
-    },
     press: '提交、推送、开 PR 要你按一下，合并 PR 永远要你来。',
     unasked: '派出时未询问',
   },
@@ -86,17 +81,6 @@ export const LEVEL_COPY = defineCopy(
     },
     table: 'What it can do at this level',
     verified: 'At every level, Latch checks returned work first.',
-    marks: { smart: 'Repeat work unasked', defaults: 'Dispatches unasked' },
-    markLines: {
-      smart: [
-        'After you confirm once, later work in the same project with the same settings starts without asking, whatever the task.',
-        'Another project or other settings still ask you first.',
-      ],
-      defaults: [
-        'Tasks start with the default settings, with no task card.',
-        'Teams, other settings and broader edit permissions still ask you first.',
-      ],
-    },
     press: 'Commit, push and open a PR need your press. Merging a PR is always yours.',
     unasked: 'Dispatched without asking',
   },
@@ -133,24 +117,7 @@ export function dispatchActions(
   }))
 }
 
-export interface DispatchMark {
-  tone: 'warn' | 'neutral'
-  words: string
-  lines: readonly string[]
-}
-
-/** The frame's mark for an Agent that can start code work with no card first; none while every new start is reviewed. */
-export function dispatchMark(preferences: DispatchPreferences | undefined): DispatchMark | undefined {
-  const level = preferences?.mode ?? 'smart'
-  if (level === 'always' || reviewsEveryStart(preferences)) return undefined
-  return {
-    tone: level === 'defaults' ? 'warn' : 'neutral',
-    words: LEVEL_COPY.marks[level],
-    lines: [...LEVEL_COPY.markLines[level], LEVEL_COPY.press],
-  }
-}
-
-/** What the mark reads of a handoff: the snapshot's summary and the full record both fit. */
+/** What the word on an unasked start reads of a handoff: the snapshot's summary and the full record both fit. */
 export interface UnaskedStart {
   unasked?: true
   status: HandoffStatus

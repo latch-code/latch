@@ -7,7 +7,7 @@ import { useProjectLedger } from './useProjectLedger.ts'
 import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, PanelRight, Plus, Terminal, MessagesSquare, X, FolderGit2, FilePenLine } from 'lucide-react'
-import { Button, Icon, IconButton, LaptopGlyph, Menu, Modal, ResizeHandle, StatusPill, type MenuTriggerProps } from '@latch-code/ui'
+import { Button, Icon, IconButton, LaptopGlyph, Menu, Modal, ResizeHandle, type MenuTriggerProps } from '@latch-code/ui'
 import type { WorkspaceInfo } from '@latch-code/protocol'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -19,11 +19,10 @@ import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { readPreferences, setPreference } from '../preferences.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { ProjectIcon, projectName } from '../projects.tsx'
-import { VisibleText } from '../components/VisibleText.tsx'
+import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { useProjectBranch } from '../components/projectTree.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { AgentDispatch } from '../agents/AgentDispatch.tsx'
-import { LEVEL_COPY } from '../agents/dispatchLevels.ts'
 import { findAgent, readsAgents } from '../agents/model.ts'
 import { workbenchDraftState } from '../agents/workbench.ts'
 import { WorkBoardNew, type NewMode } from '../board/WorkBoardNew.tsx'
@@ -55,27 +54,24 @@ const COPY = defineCopy(
     facets: '项目导航',
     homeFacet: '总览',
     roomFacet: '聊天室',
-    proofFacet: '交付验收',
+    proofFacet: '验收',
     rulesFacet: '约定',
     govFacet: '环境与治理',
     roomDecisionWait: '聊天室有问题需要你确认',
     govWait: '治理设置有提醒需要你处理',
-    project: '项目工作台',
     lead: '统筹',
     start: '开始',
     views: '任务视图',
     view: '视图',
-    tasks: '任务态势',
-    compactTasks: '任务',
-    phase: (n: number) => '第 ' + n + ' 期',
+    tasks: '任务',
     taskCounts: (all: number, need: number) => '共 ' + all + ' 项任务，' + need + ' 项需要你',
     files: '文件',
     quotePolicy: '切换会话后，保留你写的文字，移除文件摘录。',
     changes: '改动',
     routines: '定时任务',
-    panel: '项目面板',
-    panelWidth: '调整项目面板宽度',
-    role: '指定统筹 Agent',
+    panel: '侧边面板',
+    panelWidth: '调整侧边面板宽度',
+    role: '指定统筹',
     roleTitle: '项目统筹与记忆',
     new: '新建任务',
     newCode: '新建代码会话',
@@ -83,54 +79,43 @@ const COPY = defineCopy(
     createRoom: '新建项目聊天室',
     terminal: '终端',
     locked: '这台设备没有浏览项目文件的权限。',
-    notFound: '项目已不可用，请回到会话列表重新选择。',
-    hidden: '隐藏项目面板',
-    show: '显示项目面板',
-    noAgent: '直接开始代码会话，或指定一位 Agent 持续跟进这个项目。',
-    missing: '工作目录当前不可用。',
+    hidden: '隐藏侧边面板',
+    show: '显示侧边面板',
     draft: '另一份新会话草稿已保留。先处理原草稿，避免把内容发到错误的项目。',
     returnDraft: '返回原草稿',
     held: '新会话草稿已保留',
     heldAt: '原草稿所在项目',
     heldHelp: '先回到原草稿发送或清空内容，再在这里新建会话。',
-    keepHelp: '文字会留在原项目。可以随时从「我的会话」继续编辑。',
+    keepHelp: '文字会留在原项目。可以随时从会话列表里的「新会话草稿」继续编辑。',
     keep: '保留原草稿，在此新建',
     resume: '继续此项目草稿',
     continue: '在此项目新建会话',
     readonly: '你可以查看项目状态。这台设备没有发起会话的权限。',
     local: '本机',
-    unavailable: '当前无法打开项目设置',
-    overview: '项目会话',
     tasksTitle: '项目任务',
-    panelClose: '关闭项目面板',
-    edit: '编辑项目',
-    back: '返回',
-    other: '更多项目操作',
+    panelClose: '关闭侧边面板',
   },
   {
     facets: 'Project navigation',
     homeFacet: 'Overview',
     roomFacet: 'Rooms',
-    proofFacet: 'Delivery',
+    proofFacet: 'Review',
     rulesFacet: 'Memory',
     govFacet: 'Governance',
     roomDecisionWait: 'A question in the room needs your decision',
     govWait: 'Project safeguards need you',
-    project: 'Project workspace',
-    lead: 'Lead',
+    lead: 'Coordinator',
     start: 'Start',
     views: 'Task views',
     view: 'View',
     tasks: 'Tasks',
-    compactTasks: 'Tasks',
-    phase: (n: number) => 'Milestone ' + n,
     taskCounts: (all: number, need: number) => 'Total tasks ' + all + ', need you ' + need,
     files: 'Files',
     quotePolicy: 'Switching conversations keeps your text and removes file excerpts.',
     changes: 'Changes',
     routines: 'Schedules',
-    panel: 'Project panel',
-    panelWidth: 'Resize project panel',
+    panel: 'Side panel',
+    panelWidth: 'Resize side panel',
     role: 'Assign coordinator',
     roleTitle: 'Project coordinator and memory',
     new: 'New task',
@@ -139,29 +124,21 @@ const COPY = defineCopy(
     createRoom: 'New project room',
     terminal: 'Terminal',
     locked: 'This device cannot browse project files.',
-    notFound: 'Project unavailable. Go back to the session list to choose a project.',
-    hidden: 'Hide project panel',
-    show: 'Show project panel',
-    noAgent: 'Start a Code session or assign an agent to coordinate ongoing work.',
-    missing: 'Working directory unavailable.',
+    hidden: 'Hide side panel',
+    show: 'Show side panel',
     draft: 'A new session draft for another project has been kept. Finish it before starting here.',
     returnDraft: 'Return to draft',
     held: 'New session draft saved',
     heldAt: 'Original project',
     heldHelp: 'Send or clear the draft before starting a session here.',
-    keepHelp: 'Your text stays in its original project. Resume it anytime under My sessions.',
+    keepHelp: 'Your text stays in its original project. Resume it anytime from “New session draft” in the session list.',
     keep: 'Keep draft and start here',
     resume: 'Resume this project’s draft',
     continue: 'Start in this project',
     readonly: 'You can review this project. This device cannot start a session.',
     local: 'Here',
-    unavailable: 'Project settings unavailable',
-    overview: 'Project conversation',
     tasksTitle: 'Project tasks',
-    panelClose: 'Close project panel',
-    edit: 'Edit project',
-    back: 'Back',
-    other: 'More project actions',
+    panelClose: 'Close side panel',
   },
 )
 
@@ -216,8 +193,6 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const { row, tree } = useProjectBranch(id)
   const lead = state.coordinator
   const agent = lead && findAgent(snapshot, lead.agentId)
-  // The Agent's own frame marks the same levels with the same words.
-  const dispatchLabel = lead?.canDispatch && lead.dispatchMode !== 'always' ? LEVEL_COPY.marks[lead.dispatchMode] : undefined
   const cards = useMemo(() => cardsInProject(snapshot, id, hostNow(shell.api)), [snapshot, id, shell.api])
   // Keep the same review and receipt outside the responsive panel. Resizing must not discard an in-flight request.
   const [handoff, setHandoff] = useState<string>()
@@ -343,7 +318,6 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     taskList.excerpt = undefined
     return keepPlace
   }, [])
-  const active = state.detail?.milestone
   const show = useStableCallback((next: ProjectPanelTab, where?: ProjectFocus) => {
     setRevealed(true)
     setTab(next)
@@ -557,7 +531,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
               go()
               focusAfterPanel.current = 'tab'
             }}>
-            {COPY.compactTasks}
+            {COPY.tasks}
             {taskTotal > 0 && <small>{formatNumber(taskTotal)}</small>}
           </button>
           <MoreFacets
@@ -604,14 +578,6 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
         </h1>
       </span>
       {!phone && shell.renderProjectSummary(workspace)}
-      {(shell.layer || (shell.desktopComputers?.computers.length ?? 0) > 1) && (
-        <span className="pj-host">
-          <Icon icon={LaptopGlyph} size={14} />
-          <span>
-            <VisibleText text={shell.computer || COPY.local} />
-          </span>
-        </span>
-      )}
       {!phoneTasks
         && state.available
         && !state.locked
@@ -620,15 +586,12 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
             type="button"
             className="pj-assignee"
             aria-label={COPY.roleTitle}
-            aria-description={dispatchLabel}
             disabled={!state.detail}
             onClick={() => setSettings('role')}>
             <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={18} still />
-            <span className={dispatchLabel ? 'pj-assignee-mode' : undefined}>
+            <span>
               <VisibleText text={lead.name} />
-              {dispatchLabel && <span className="pj-compact-dispatch">{dispatchLabel}</span>}
             </span>
-            <small>{COPY.phase(active ?? row?.coordinator?.milestone ?? 1)}</small>
             <ChevronDown size={13} />
           </button>
         ) : (
@@ -640,12 +603,16 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
             </Button>
           )
         ))}
-      {dispatchLabel && (
-        <button type="button" className="pj-dispatch-label" disabled={!state.detail} onClick={() => setSettings('role')}>
-          <StatusPill tone={lead?.dispatchMode === 'defaults' ? 'warn' : 'neutral'}>{dispatchLabel}</StatusPill>
-        </button>
-      )}
       {!separateNavigation && navigation}
+      {/* Last before the tools and first to give way, so a page of another computer stands where one of this Mac does. */}
+      {shell.layer && (
+        <span className="pj-host">
+          <Icon icon={LaptopGlyph} size={14} />
+          <span>
+            <VisibleText text={shell.computer} />
+          </span>
+        </span>
+      )}
       <div className="pj-head-tools">
         {!phone && <QuickChatButton compact={windowWidth < 1400} />}
         {phoneTasks && !focus && (
@@ -769,9 +736,9 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
       {separateNavigation && navigation}
       {phone && (
         <div className="pj-phone-tools">
-          <div className="pj-tabs pj-phone-tabs" role="group" aria-label={COPY.project}>
+          <div className="pj-tabs pj-phone-tabs" role="group" aria-label={escapeHiddenCharacters(name)}>
             {toggle('primary', lead ? COPY.lead : COPY.start)}
-            {toggle('tasks', COPY.compactTasks, taskTotal)}
+            {toggle('tasks', COPY.tasks, taskTotal)}
             {hostFiles && toggle('files', COPY.files)}
           </div>
           <QuickChatButton compact />
@@ -782,7 +749,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           className="pj-main"
           data-project-drop={lead && (!open || !column) ? '' : undefined}
           hidden={takeOver}
-          aria-label={COPY.overview}>
+          aria-label={escapeHiddenCharacters(name)}>
           {state.available && !state.locked && state.detail && (
             <ProjectBrief
               detail={state.detail}

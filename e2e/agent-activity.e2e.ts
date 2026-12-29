@@ -340,7 +340,7 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
           }),
         ).toBe(true)
         await noHorizontalOverflow(other)
-        const examples = other.getByRole('button', { name: '消息示例与设置', exact: true })
+        const examples = other.getByRole('button', { name: '消息示例', exact: true })
         expect(await examples.getAttribute('aria-expanded')).toBe('false')
         const inspect = failed.getByRole('button', { name: '打开运行', exact: true })
         const restart = failed.getByRole('button', { name: '立即运行', exact: true })
