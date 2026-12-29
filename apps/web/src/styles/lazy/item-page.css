@@ -406,7 +406,7 @@
     align-items: center;
     gap: var(--sp-8);
     width: 100%;
-    min-height: 36px;
+    min-height: max(36px, var(--touch));
     padding: var(--sp-6) var(--sp-8);
     border: 0;
     border-radius: var(--r-6);

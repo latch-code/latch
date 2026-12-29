@@ -892,6 +892,14 @@ button.prompt-chip {
     display: none;
   }
 }
+/* On touch screens the glyph keeps its 32 on this tight line, and its target reaches 44 across, as it does in height. */
+@media (pointer: coarse) {
+  @container composer-stack (max-width: 479.98px) {
+    .composer-dispatch.ui-button::before {
+      inset-inline: calc((100% - var(--touch)) / 2);
+    }
+  }
+}
 @container composer-stack (max-width: 449.98px) {
   .composer-toolbar [data-composer-control='harness'] :is(.ui-value-picker-value, .chip-text, .ui-value-picker-chevron, .chip-chevron) {
     display: none;

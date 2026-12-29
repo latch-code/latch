@@ -379,6 +379,7 @@
   }
   @media (pointer: coarse), (max-width: 767px) {
     .pj-agents > .ui-fold-header,
+    .pj-agent > .pj-person,
     .pj-agent > .ui-button,
     .pj-agents .ui-empty-action > .ui-button {
       min-height: 44px;

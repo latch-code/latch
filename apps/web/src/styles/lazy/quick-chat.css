@@ -207,8 +207,14 @@
   /* The chat is narrow at any width: 派活 is its glyph alone, as in a narrow composer. */
   .qc-form .composer-dispatch.ui-button {
     flex: none;
-    min-width: 32px;
+    min-width: var(--touch);
     padding-inline: var(--sp-6);
+  }
+  /* A finger gets a whole square, level with send beside it. */
+  @media (pointer: coarse) {
+    .qc-form .composer-dispatch.ui-button {
+      min-height: var(--touch);
+    }
   }
   .qc-form .composer-dispatch-words {
     display: none;
