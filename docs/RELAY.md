@@ -136,6 +136,8 @@ pnpm relay profile --data-dir /srv/latch-relay --url https://relay.example.com -
 | `gateway` | 握手并发 `64`、每秒 `20`、突发 `32`、每前缀 `25%`（`--behind-proxy` 不使用） |
 | `memory`、`registrationWork` | 缓冲 `16 MiB`、预算 `256 MiB`；1 个计算槽，难度 `0–16` 位 |
 
+自建中继接合后，若一次 TCP 读取包含多条 WebSocket 消息，接收队列达到 8 条或字节水位时即在完整帧边界暂停解析。未解析的字节留在入站流中，排空后按原顺序处理并逐帧计量。接合前仍执行原有队列上限。计量数据暂时不可用时停止放行并清零可用额度，保留排队帧对应的前缀，恢复后按新额度公平调度。
+
 ### 方式 B：自己的 Cloudflare 账户（edge）
 
 适合自己与少数受邀者共用（默认凭注册令牌登记，未实现逐人限额；安装包不带 Workers 部署包，仅在源码目录或桌面端「设置 › 连接转发 › 添加转发服务 › Cloudflare Workers」经 `POST /link/api/native/relay-setup-terminal` 内置终端执行）。直接使用本机 `wrangler`（未装先运行 `npm install -g wrangler`），秘密一律经 `scripts/wrangler.ts` 加固调用器从标准输入写入（净化环境、关闭日志与遥测、丢弃秘密命令输出）：

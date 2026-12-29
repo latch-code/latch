@@ -1,5 +1,6 @@
 import { Duplex } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
+import { encodeFrame, encodeMessage } from '@latch-code/link-wire'
 import { RelaySocket, RelayClosed } from '../src/websocket.ts'
 import { RelayTunnel } from '../src/tunnel.ts'
 const close: Array<() => void> = []
@@ -29,6 +30,57 @@ function fixture(limit = 16384) {
   })
   return { peer, writes, stream }
 }
+it.each([false, true])('drains coalesced DATA in order after a mobile stall (client = %s)', async client => {
+  const stream = new Duplex({
+    read() {},
+    write(_bytes, _encoding, callback) {
+      callback()
+    },
+  })
+  const charged: number[] = []
+  const peer = new RelaySocket(stream, client, undefined, {
+    version: 2,
+    receiveHighWaterMark: () => 16_384,
+    beforeReceive: async bytes => {
+      charged.push(bytes)
+      return true
+    },
+  })
+  close.push(() => {
+    peer.close()
+    stream.destroy()
+  })
+  peer.markSpliced()
+  // TLS can deliver many small padded records in one read after a brief interruption.
+  const batch = Array.from({ length: 32 }, (_, index) =>
+    encodeFrame(
+      { opcode: 2, payload: encodeMessage({ type: 'data', data: new Uint8Array(1024).fill(index) }, 2) },
+      client ? undefined : Uint8Array.of(1, 2, 3, 4),
+    ),
+  )
+  const first = peer.receive()
+  const bytes = Buffer.concat(batch)
+  stream.push(bytes.subarray(0, 73))
+  stream.push(bytes.subarray(73, -5))
+  stream.push(bytes.subarray(-5))
+  expect(await first).toEqual({ type: 'data', data: new Uint8Array(1024) })
+  expect(peer.closeError()).toBeUndefined()
+  expect(stream.isPaused()).toBe(true)
+  expect(peer.metrics().bufferedBytes).toBeGreaterThanOrEqual(31 * 1024)
+  for (let index = 1; index < batch.length; index++) {
+    const message = await peer.receive()
+    expect(message.type === 'data' && message.data[0]).toBe(index)
+  }
+  expect(stream.isPaused()).toBe(false)
+  expect(charged).toEqual(batch.map(frame => frame.length))
+  expect(peer.metrics()).toMatchObject({ bufferedBytes: 0, readWireBytes: bytes.length })
+})
+it('keeps the pre-authentication receive queue bounded even if the whole burst fits in a single read', async () => {
+  const { peer, stream } = fixture()
+  const frame = encodeFrame({ opcode: 2, payload: encodeMessage({ type: 'hello' }) }, new Uint8Array(4))
+  stream.push(Buffer.concat(Array.from({ length: 18 }, () => frame)))
+  await vi.waitFor(() => expect(peer.closeError()).toMatchObject({ closeCode: 4400 }))
+})
 it('keeps physical relay closure pending after protocol close until the underlying stream really exits', async () => {
   let release: (error?: Error | null) => void = () => {}
   const stream = new Duplex({

@@ -29,6 +29,7 @@ export function decodeTextKeepalive(payload: Uint8Array): typeof RELAY_TEXT_PING
 }
 
 const EMPTY = new Uint8Array(0)
+const MAX_FRAME_BYTES = 65_536 + 14
 
 export function encodeFrame(frame: WebSocketFrame, mask?: Uint8Array): Uint8Array {
   const length = frame.payload.length
@@ -78,35 +79,48 @@ export function encodeFrame(frame: WebSocketFrame, mask?: Uint8Array): Uint8Arra
 /** A bounded incremental parser: no fragments or extensions; text is rejected unless text keepalive is enabled. */
 export class WebSocketParser {
   private pending: Uint8Array = EMPTY
-  private readOffset = 0
+  private held = 0
   private readonly masked: boolean
   private readonly allowTextPing: boolean
   constructor(masked: boolean, options?: { allowTextPing?: boolean }) {
     this.masked = masked
     this.allowTextPing = Boolean(options?.allowTextPing)
   }
+  get bufferedBytes(): number {
+    return this.pending.length
+  }
+  /** Own an incomplete frame even if the caller recycles its buffer. Grow only as bytes actually arrive. */
+  private append(bytes: Uint8Array): void {
+    const needed = this.held + bytes.length
+    if (needed > this.pending.length) {
+      const next = new Uint8Array(Math.min(MAX_FRAME_BYTES, Math.max(needed, 16, this.pending.length * 2)))
+      if (this.held) next.set(this.pending.subarray(0, this.held))
+      this.pending = next
+    }
+    this.pending.set(bytes, this.held)
+    this.held = needed
+  }
   feed(chunk: Uint8Array): WebSocketFrame[] {
     const output: WebSocketFrame[] = []
+    this.feedWhile(chunk, frame => {
+      output.push(frame)
+      return true
+    })
+    return output
+  }
+  /** Stop at a frame boundary when the consumer pauses. Only the returned prefix of this chunk was consumed. */
+  feedWhile(chunk: Uint8Array, accept: (frame: WebSocketFrame) => boolean): number {
     let offset = 0
     while (offset < chunk.length) {
-      const held = this.pending.length - this.readOffset
-      const room = 65_550 - held
+      const room = MAX_FRAME_BYTES - this.held
       if (room <= 0) throw new RangeError('WebSocket receive buffer full')
       const size = Math.min(room, chunk.length - offset)
-      if (held === 0) {
-        this.pending = offset === 0 && size === chunk.length ? chunk : chunk.subarray(offset, offset + size)
-        this.readOffset = 0
-      } else {
-        const merged = new Uint8Array(held + size)
-        merged.set(this.pending.subarray(this.readOffset), 0)
-        merged.set(chunk.subarray(offset, offset + size), held)
-        this.pending = merged
-        this.readOffset = 0
-      }
+      const part = offset === 0 && size === chunk.length ? chunk : chunk.subarray(offset, offset + size)
+      if (this.held) this.append(part)
       offset += size
-      const buf = this.pending
-      const total = buf.length
-      let pos = this.readOffset
+      const buf = this.held ? this.pending : part
+      const total = this.held || part.length
+      let pos = 0
       for (;;) {
         const available = total - pos
         if (available < 2) break
@@ -158,20 +172,23 @@ export class WebSocketParser {
         }
         if (opcode === 8 && length === 1) throw new RangeError('Invalid close frame')
         if (opcode === 1 && !decodeTextKeepalive(payload)) throw new RangeError('Invalid WebSocket header')
-        output.push({ opcode: opcode as 1 | 2 | 8 | 9 | 10, payload })
         pos += header + length
+        if (!accept({ opcode, payload })) {
+          this.pending = EMPTY
+          this.held = 0
+          return offset - (total - pos)
+        }
       }
       if (pos === total) {
         this.pending = EMPTY
-        this.readOffset = 0
-      } else if (pos > 0 || this.pending.buffer === chunk.buffer) {
-        // Own the unparsed tail when leaving feed so caller buffer reuse never mutates parser state.
-        this.pending = buf.slice(pos)
-        this.readOffset = 0
-      } else {
-        this.readOffset = pos
+        this.held = 0
+      } else if (!this.held) {
+        this.append(buf.subarray(pos))
+      } else if (pos > 0) {
+        this.pending.copyWithin(0, pos, total)
+        this.held = total - pos
       }
     }
-    return output
+    return offset
   }
 }

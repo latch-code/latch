@@ -184,7 +184,15 @@ export class FairScheduler {
     if (!quota.healthy || !quota.calibrated || quota.rate <= 0) {
       this.global = 0
       this.usable = false
-      this.groups.clear()
+      // Waiting frames survive a sampling gap. Keep their prefix records, but no spendable credit.
+      for (const [prefix, group] of this.groups) {
+        if (!active.has(prefix)) this.groups.delete(prefix)
+        else {
+          group.tokens = 0
+          group.fresh = true
+          group.routes.clear()
+        }
+      }
       return
     }
     const rate = quota.rate,
