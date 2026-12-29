@@ -337,9 +337,10 @@ it.skipIf(process.platform !== 'darwin')(
     expect(added.ok).toBe(true)
     await expect.poll(async () => (await desktop.json<NativeLinkInfo>('native/info')).relays[0]?.status).toBe('connected')
     const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
-    const soak = process.env.LATCH_RELAY_SOAK === '1'
+    // Up to three cycles fit inside one unrenewed reading window.
+    const cycles = /^[1-3]$/u.test(process.env.LATCH_RELAY_SOAK ?? '') ? Number(process.env.LATCH_RELAY_SOAK) : 0
     const pingTimes: number[] = []
-    if (soak) {
+    if (cycles) {
       // Count actual client PINGs on the SSE session, without retaining request headers or payloads.
       const streams = channel('http2.server.stream.created')
       const observe = (event: unknown) => {
@@ -359,23 +360,24 @@ it.skipIf(process.platform !== 'darwin')(
       operation: 'nativeRelayHold',
       payload: invitation.payload,
       trustAnchor: new X509Certificate(relay.certificate.cert).raw.toString('hex'),
-      soak,
+      cycles,
     }
     const output = await new Promise<string>((done, reject) => {
-      const child = execFile(binary, [], { env: {}, timeout: soak ? 240_000 : 30_000 }, (error, stdout) => {
+      const child = execFile(binary, [], { env: {}, timeout: cycles ? cycles * 240_000 : 30_000 }, (error, stdout) => {
         if (error) reject(error)
         else done(stdout)
       })
       child.stdin!.end(JSON.stringify(input))
     })
     const result = JSON.parse(output)
-    expect(result).toMatchObject({ sameConnection: true, sameWindow: true, signatures: 1 })
-    if (soak) {
-      expect(result.heartbeats).toBeGreaterThanOrEqual(3)
-      expect(pingTimes.length).toBeGreaterThanOrEqual(2)
+    expect(result).toMatchObject({ verifiedReturns: Math.max(1, cycles), signatures: 1 })
+    if (cycles) {
+      console.info('Swift relay idle stream', { cycles, heartbeats: result.heartbeats, pingTimesMs: pingTimes })
+      expect(result.heartbeats).toBeGreaterThanOrEqual(3 * cycles)
+      expect(pingTimes.length).toBeGreaterThanOrEqual(2 * cycles)
       // The 55 s deadline leaves room for the padding grid and local scheduling, but never another full 35 s tick.
       expect(pingTimes[0]).toBeLessThan(60_000)
-      console.info('Swift relay idle stream', { heartbeats: result.heartbeats, pingTimesMs: pingTimes })
+      expect(pingTimes[1]! - pingTimes[0]!).toBeLessThan(60_000)
     }
   },
   900_000,

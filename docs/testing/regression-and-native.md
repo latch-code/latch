@@ -117,7 +117,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 ### 原生重放与恢复
 
-在 macOS 上，`e2e/native-relay-edge.e2e.ts` 会让 Swift 客户端经本地双地址 Workers 中继验证待机前后的连接和正文窗口。运行 `LATCH_RELAY_SOAK=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/native-relay-edge.e2e.ts -t 'keeps the Swift stream'` 可延长观察期。原 SSE 流须在没有用户请求的情况下保持至少 136 秒并收到至少三次心跳，待机 20 秒后仍能在原连接上复核窗口、读取快照，且全程只签名一次。
+在 macOS 上，`e2e/native-relay-edge.e2e.ts` 会让 Swift 客户端经本地双地址 Workers 中继验证待机前后的连接和正文窗口。运行 `LATCH_RELAY_SOAK=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/native-relay-edge.e2e.ts -t 'keeps the Swift stream'` 可延长观察期，将 `LATCH_RELAY_SOAK` 设为 2 或 3 可在同一窗口内连续验证多轮。每轮原 SSE 流须在没有用户请求的情况下保持至少 136 秒，平均每轮至少收到三次心跳和两次客户端 PING，首个 PING 及前两次的间隔均须小于 60 秒，待机 20 秒后仍能在原连接上复核窗口、读取快照，且全程只签名一次。
 
 `apps/host/test/{native-replay,native,native-swift,native-push}.test.ts` 与 `e2e/native-swift-relay.e2e.ts` 覆盖：长中文/表情编码次数、正文 7 条与列表 63 条可见业务事件续接、交错聊天室提示合并与超限 checkpoint、HTTP/2 32 帧突发与坏帧去旧游标、`replay-interrupted` 断流防迟到回执与零重绘续接、排队截图跨窗口去重与撤销拦截、选路冷却与错峰拨号，以及本地 HTTP/2 假 APNs 签名投递与失效令牌回退（真机锁屏与灵动岛见 [IOS-NOTIFICATIONS.md](../IOS-NOTIFICATIONS.md)）。长会话尾窗切分由 `task-content.test.ts`、`transcript-window.test.ts` 与 `native-swift.test.ts` 联合校验。
 
@@ -130,17 +130,19 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 | 无（默认） | `e2e/ios-app.e2e.ts` | 临时 `DerivedData` 免签编译真实 `Latch.app`（不启动），扫描 Mach-O 确认不含 Live 标记与软件密钥符号 |
 | `LATCH_IOS_SCREENS=1` | `e2e/ios-screens.e2e.ts` | 编译模拟器专用 `LatchScreens`（软件密钥仅限该 target，由 `pnpm check:boundaries` 守护），在自建模拟器上按 `-LatchScene` 截取浅深色样本，不连 Host |
 | `LATCH_IOS_LIVE=1` | `e2e/ios-live.e2e.ts` | `LatchScreens` Live 模式连接 `startTestHost` 临时 Host，供模拟器交互实走 |
+| `LATCH_IOS_LIVE=1 LATCH_IOS_LIVE_RELAY=1` | `e2e/ios-live.e2e.ts` | 第一台测试 Host 使用回环自建中继，两段链路各附加 75 ms RTT、限速 20 Mbit/s。模拟器与 Mac 共用 IP，无需允许局域网拨回本机。与 `LATCH_IOS_LIVE_METRICS=1` 同用时，`traffic.json` 同时记录中继连接数、控制连接数与收发字节。配合 `LATCH_IOS_LIVE_PAIR_SECONDS` 检查中继接合。保持运行时，在已打开会话后创建 `<file>.drop-relay` 主动断开中继连接，要求 Host 在 60 秒内看到旧事件流关闭、新中继事件流订阅，时间写入 `pairing-phases.json`。 |
 | `LATCH_IOS_QUEUE_UI=<新临时目录>` | `e2e/ios-live.e2e.ts` | 在 `LATCH_IOS_LIVE_DEVICE` 专用模拟器上通过 `pair` / `drain` 控制文件验收双截图排队与原字节交付 |
 | `LATCH_IOS_CLIPBOARD_TEST_DEVICE=<UDID>` | `e2e/ios-clipboard.e2e.ts` | 默认仅测随机独立 pasteboard；指定自有模拟器后验证公开剪贴板标记往返与清空 |
 | `LATCH_IOS_STAGE_PROBE=<前缀>` | `e2e/ios-pairing-stage.e2e.ts` | 只读公开阶段探针，不改动模拟器或剪贴板 |
 
-- **`ios-screens` 选项与场景族**：支持 `LATCH_IOS_SCENES`（逗号前缀过滤）、`LATCH_IOS_SCREENS_{DERIVED_DATA,DIR,DEVICE}` 与 `LATCH_IOS_SCREENS_KEEP_RUNNING=1`。内置场景覆盖：会话阅读、补页与窗口裁剪（`conversation-*`、`scroll-bench`、`stream-bench*`）、输入栏、排队与附件上传（`prompt-*`、`steer`、`attach*`、`reply-quote-draft`、`terminal-draft`）、收件箱、待办与大字号无障碍（`inbox-*`、`workspace*`、`work-*`、`state-*`、`notice-*`、`type-a1-*`、`type-a3-*`）、差异审阅与项目文件（`review*`、`project-files`，其中 `review-large` 测量百文件差异排版耗时）、个人 Agent、团队、多账号与小组件（`agents*`、`agent-*`、`session-team`、`team-*`、`account-*`、`usage-*`、`markdown*`、`pictures`、`push-approval`、`question-reminder`）。注意：无签名构建无 App Group，小组件仅显示提示；iOS 模拟器可能拒绝 Vault Class A 文件保护，真机另验。
+- **`ios-screens` 选项与场景族**：支持 `LATCH_IOS_SCENES`（逗号前缀过滤）、`LATCH_IOS_SCREENS_{DERIVED_DATA,DIR,DEVICE}` 与 `LATCH_IOS_SCREENS_KEEP_RUNNING=1`。内置场景覆盖：会话阅读、补页与窗口裁剪（`conversation-*`、`scroll-bench`、`stream-bench*`）、离线时的单个底栏重试按钮与 iPad 标题（`offline-draft`、`conversation-offline`、`conversation-locked-offline`）、输入栏、排队与附件上传（`prompt-*`、`steer`、`attach*`、`reply-quote-draft`、`terminal-draft`）、收件箱、待办与大字号无障碍（`inbox-*`、`workspace*`、`work-*`、`state-*`、`notice-*`、`type-a1-*`、`type-a3-*`）、差异审阅与项目文件（`review*`、`project-files`，其中 `review-large` 测量百文件差异排版耗时）、个人 Agent、团队、多账号与小组件（`agents*`、`agent-*`、`session-team`、`team-*`、`account-*`、`usage-*`、`markdown*`、`pictures`、`push-approval`、`question-reminder`）。注意：无签名构建无 App Group，小组件仅显示提示；iOS 模拟器可能拒绝 Vault Class A 文件保护，真机另验。
 - **`ios-live` 选项与控制文件**：支持 `LATCH_IOS_LIVE_HOLD=<文件>`（配 `HOLD_MINUTES` 及 `.pair`、`.wait<n>`、`.revoke<n>`、`.stop<n>`、`.run`、`.fail`、`.received`、`.metrics` 控制文件，状态写 `.info`）、`LATCH_IOS_LIVE_{PAIR_SECONDS,HOSTS,KEEP,DEVICE,DIR}`，以及夹具种子开关 `LATCH_IOS_LIVE_{WORK,HISTORY,AGENTS,ATTACH,ACTIVITY,COMPUTER,METRICS}=1` 与 `LATCH_IOS_SLASH=1`。
 - **模拟器安全隔离规则**：
   1. **设备归属**：只关闭与删除本次新建的模拟器，绝不按名称清理历史设备；对 `DEVICE` 指定的已有模拟器仅安装/启停 App、清空剪贴板并在结束时恢复原浅深色。
   2. **连接码与剪贴板隔离**：连接码只经 `devicectl device pasteboard copy` 标准输入写入模拟器剪贴板，用后、换码前与结束时立即清空；因 Simulator 或 DeviceHub GUI 打开时会同步宿主剪贴板，默认无界面运行并在每次写码前检查这两个进程，发现运行即拒写并在 `.info` 记录原因。
   3. **GUI 剪贴板验收**：仅在显式同时设置 `LATCH_IOS_LIVE_GUI_CLIPBOARD=1`、`HOLD` 与专用模拟器时执行——先完整备份 Mac 剪贴板（读不全即中止），完成公开随机串双向同步正控（5 秒）与关闭共享后的负控（10 秒）后才发一次码；仅当两 GUI 均退出且剪贴板仍属本轮测试时恢复备份。
   4. **临时局域网监听**：Live 测试 Host 仅在运行期绑定默认路由私网 IP（不发 Bonjour，配对局域网提示 2 分钟失效）。
+  5. **完整文件保护**。模拟器的加密资料库也要求完整文件保护。若系统拒绝设置保护级别（`F_SETPROTECTIONCLASS` 返回 `EPERM`），配对草稿或待提交消息无法落盘，App 会在发请求前停止。恢复文件保护可用性后重测，单独报告该次失败。
 
 ### Android 构建与模拟器用例
 

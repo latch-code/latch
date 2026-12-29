@@ -415,24 +415,27 @@ do {
             _ = try await workspace.install(dial)
             let window = try await workspace.verify()
             let original = try await workspace.listCheckpoint().transport
-            let soak = input["soak"] as? Bool == true
+            let cycles = input["cycles"] as? Int ?? 0
+            guard (0...3).contains(cycles) else { throw NativeFailure.invalidRecord }
             let stream = try await workspace.events()
-            let start = ContinuousClock.now
-            var heartbeats = 0, ready = false
+            var start = ContinuousClock.now
+            var heartbeats = 0, returns = 0
             for try await event in stream.events {
                 guard try await workspace.accepts(event, from: stream, sessionId: nil) else { continue }
                 if event.type == "heartbeat" { heartbeats += 1 }
                 // Cross the 75 s edge and 135 s Host idle limits on the original stream without any user requests.
-                if !soak || start.duration(to: .now) >= .seconds(136) { ready = true; break }
+                if cycles > 0, start.duration(to: .now) < .seconds(136) { continue }
+                await workspace.setPaddingStandby(true)
+                try await Task.sleep(for: cycles > 0 ? .seconds(20) : .milliseconds(250))
+                await workspace.setPaddingStandby(false)
+                guard try await workspace.recheckWindow(), await workspace.lease()?.sameWindow(as: window) == true else { throw NativeFailure.expired }
+                let after = try await workspace.listCheckpoint()
+                guard after.transport === original, original.valid else { throw NativeFailure.unavailable }
+                returns += 1
+                if returns >= cycles { break }
+                start = .now
             }
-            guard ready else { throw NativeFailure.unavailable }
-            await workspace.setPaddingStandby(true)
-            try await Task.sleep(for: soak ? .seconds(20) : .milliseconds(250))
-            await workspace.setPaddingStandby(false)
-            guard try await workspace.recheckWindow() else { throw NativeFailure.expired }
-            let after = try await workspace.listCheckpoint()
-            result = ["heartbeats": heartbeats, "sameConnection": original === after.transport && original.valid,
-                "sameWindow": await workspace.lease()?.sameWindow(as: window) == true, "signatures": await keys.verificationCalls.value]
+            result = ["heartbeats": heartbeats, "verifiedReturns": returns, "signatures": await keys.verificationCalls.value]
             await stream.cancel()
             await workspace.closeOpening()
             break
