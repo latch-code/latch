@@ -327,7 +327,7 @@ it('renders colored links, state-tinted GitHub summaries, file line ranges, sema
   const mergedPrUrl = 'https://github.com/latch-code/latch/pull/89'
   const localUrl = 'http://localhost:5173/link/'
   const assistantReply = [
-    `已合并关联修复：${mergedPrUrl}。配置入口位于 \`settings.ts:1-2\`（详见 [settings.ts](settings.ts#L2-L3)），主色令牌为 \`#1d52c4\` 与 \`oklch(0.68 0.14 255)\`。`,
+    `已合并关联修复：${mergedPrUrl}（关联外部单号 \`#3597\` / \`#123456\`）。配置入口位于 \`settings.ts:1-2\`（详见 [settings.ts](settings.ts#L2-L3)），主色令牌为 \`#1d52c4\` 与 \`oklch(0.68 0.14 255)\`。`,
     '> [!NOTE]\n> 默认单色外观下仅正文链接与语义块着色，应用壳层保持克制。',
     '> [!WARNING]\n> 悬停卡片仅通过本机只读 `gh` 查询标题与变更统计，不请求外部图片。',
     '::browser-complete{title="Checked browser attachment access"}',
@@ -459,7 +459,7 @@ it('renders colored links, state-tinted GitHub summaries, file line ranges, sema
     )
     const added = await owner.addFolders({ name: '富文本项目', paths: [folder] })
     const { workspace } = (await added.json()) as { workspace: WorkspaceInfo }
-    const prompt = `请对照 ${issueUrl} 和本地预览 ${localUrl} 检查 \`#6b9bfa\` 的富文本渲染。`
+    const prompt = `请对照 ${issueUrl}（外部单号 \`#8070\`）和本地预览 ${localUrl} 检查 \`#6b9bfa\` 的富文本渲染。`
     const created = await owner.json<{ sessionId: string }>('tasks', {
       method: 'POST',
       body: { requestId: randomUUID(), prompt, workspaceId: workspace.id, model: { providerId: 'rich-model', model: 'fixture' } },

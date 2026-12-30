@@ -834,13 +834,15 @@ describe('agent rooms web model', () => {
     }
     const personHtml = renderToStaticMarkup(
       createElement(RoomPersonText, {
-        text: '@专业 Reviewer 看下 https://example.com/change/4784666 和 @w1:src/app.ts\n```ts\nconst ok = true\n```',
+        text: '@专业 Reviewer 看下 https://example.com/change/4784666、色值 `#6b9bfa`、编号 `#3597` 和 @w1:src/app.ts\n```ts\nconst ok = true\n```',
         agents: [reviewer],
         fileRefs: [{ root: 'w1', path: 'src/app.ts' }],
         onMentionClick: () => {},
       }),
     )
     expect(personHtml).toContain('<a href="https://example.com/change/4784666" target="_blank" rel="noopener noreferrer">')
+    expect(personHtml.match(/class="message-color-swatch"/gu)).toHaveLength(1)
+    expect(personHtml).toContain('<code class="user-inline-code">#3597</code>')
     expect(personHtml).toContain('<pre class="user-code"><code>const ok = true</code></pre>')
     // Interactive mention chips stay inline <span> elements so browser drag-copy never inserts \n\n breaks.
     expect(personHtml).toContain('<span role="button" tabindex="0" class="agent-room-mention-chip" data-interactive=""')
