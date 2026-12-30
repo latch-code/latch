@@ -194,7 +194,11 @@ export function TitleBar({
                     <span className="sr-only">{COPY.devProfile}</span>
                   </>
                 ) : shell.workbenchRail && !board ? (
-                  WORK_NAV[shell.sidebarLens]
+                  route.entry === 'apps' && !shell.boardOnStage && !shell.remoteStageActive ? (
+                    SHELL_COPY.apps
+                  ) : (
+                    WORK_NAV[shell.sidebarLens]
+                  )
                 ) : (
                   'Latch'
                 )}
