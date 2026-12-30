@@ -550,6 +550,7 @@
   }
   .memory-proposals .memory-receipt {
     justify-self: start;
+    margin-inline-start: calc(-1 * var(--sp-6));
     color: var(--muted);
     font-size: var(--fs-caption);
   }

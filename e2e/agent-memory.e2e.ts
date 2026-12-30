@@ -507,6 +507,9 @@ it('learns a chat preference from ordinary feedback and uses it on the next requ
   await mkdir(OUT, { recursive: true })
   const preference = '整理进展时先给结论，再列风险。'
   const feedback = '以后整理进展，先给我结论，再列风险。'
+  const directRemember = '请记住你是一名专业的 agent eval 专家'
+  let releaseDirectReply: (() => void) | undefined
+  let releaseDirectFinish: (() => void) | undefined
   const host = await startTestHost({
     providerId: 'personal-model',
     plugins: [
@@ -522,6 +525,17 @@ it('learns a chat preference from ordinary feedback and uses it on the next requ
             model: 'test',
             async *stream({ messages, tools }) {
               const last = messages.at(-1)!
+              if (last.role === 'user' && last.content.includes(directRemember)) {
+                await new Promise<void>(resolve => {
+                  releaseDirectReply = resolve
+                })
+                yield { type: 'text', text: '好，已记住你对我的角色设定。' }
+                await new Promise<void>(resolve => {
+                  releaseDirectFinish = resolve
+                })
+                yield { type: 'finish', reason: 'stop' }
+                return
+              }
               if (last.role === 'user' && last.content.includes(feedback) && tools.some(tool => tool.name === 'propose_memory')) {
                 yield {
                   type: 'tool-call',
@@ -664,7 +678,115 @@ it('learns a chat preference from ordinary feedback and uses it on the next requ
     await profile.getByRole('searchbox', { name: '筛选记忆' }).fill('第 18 次复核')
     await expect.poll(() => notes.count()).toBe(1)
     expect(await notes.textContent()).toContain('第 18 次复核')
+    await context.close()
+
+    // Direct 「记住…」 saves immediately while the turn still runs: the live thinking line, streaming footer and 已记住 receipt
+    // never overlap on desktop or touch, and settling a touch turn causes zero vertical jump.
+    for (const [width, height, touch] of [
+      [1440, 900, false],
+      [390, 844, true],
+    ] as const) {
+      releaseDirectReply = undefined
+      releaseDirectFinish = undefined
+      const evalAgent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: touch ? 'Eval 搭档' : 'Eval 专家',
+          description: '评测分析',
+          harnessId: 'standard',
+          mode: 'agent',
+          model: { providerId: 'personal-model', model: 'test' },
+          skills: [],
+        },
+      })
+      const darkContext = await browser.newContext({
+        viewport: { width, height },
+        hasTouch: touch,
+        reducedMotion: 'reduce',
+        colorScheme: 'dark',
+      })
+      await stillMotion(darkContext)
+      const darkPage = await darkContext.newPage()
+      darkPage.setDefaultTimeout(15_000)
+      await fullScopeBrowser(darkPage, host, owner, `个人记忆深色运行中 ${width}`)
+      if (touch) {
+        await darkPage.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Agent 与聊天室', exact: true }).click()
+        await darkPage
+          .getByRole('list', { name: '我的 Agent', exact: true })
+          .getByRole('button', { name: new RegExp(`^${evalAgent.name}`, 'u') })
+          .click()
+      } else {
+        await openTopic(darkPage, evalAgent.name)
+      }
+      const evalInput = darkPage.getByRole('textbox', { name: `给${evalAgent.name}发消息`, exact: true })
+      await evalInput.fill(directRemember)
+      await evalInput.press('Meta+Enter')
+      const liveThinking = latestTurn(darkPage).locator('.thinking-line')
+      const liveReceipt = memoryReceipt(darkPage)
+      await liveThinking.waitFor()
+      await liveReceipt.waitFor()
+      await expect.poll(() => Boolean(releaseDirectReply)).toBe(true)
+      const [thinkingBox, receiptBox, spinnerBox, receiptIconBox] = await Promise.all([
+        liveThinking.boundingBox(),
+        liveReceipt.boundingBox(),
+        liveThinking.locator('.ui-spinner').boundingBox(),
+        liveReceipt.locator('.ui-icon').boundingBox(),
+      ])
+      expect(thinkingBox).not.toBeNull()
+      expect(receiptBox).not.toBeNull()
+      expect(spinnerBox).not.toBeNull()
+      expect(receiptIconBox).not.toBeNull()
+      expect(receiptBox!.y - thinkingBox!.y - thinkingBox!.height).toBeGreaterThanOrEqual(8)
+      expect(Math.abs(receiptIconBox!.x - spinnerBox!.x)).toBeLessThanOrEqual(2)
+      const expect44TapHit = async (control: Locator) => {
+        await reachable(control)
+        expect(
+          await control.evaluate(element => {
+            const rect = element.getBoundingClientRect()
+            const x = rect.x + rect.width / 2
+            const y = rect.y + rect.height / 2
+            return [
+              [0, 20],
+              [0, -20],
+              [20, 0],
+              [-20, 0],
+            ].every(([dx, dy]) => element.contains(document.elementFromPoint(x + dx!, y + dy!)))
+          }),
+        ).toBe(true)
+      }
+      if (touch) await expect44TapHit(liveReceipt)
+      await darkPage.screenshot({ path: `${OUT}/live-receipt-${width}-dark.png` })
+
+      // Streaming prose phase: live footer CopyButton and 已记住 both keep unobstructed 44px touch targets.
+      const releaseReply = releaseDirectReply as (() => void) | undefined
+      releaseReply?.()
+      await latestTurn(darkPage).getByText('好，已记住你对我的角色设定。', { exact: true }).waitFor()
+      await expect.poll(() => Boolean(releaseDirectFinish)).toBe(true)
+      const streamingFooter = latestTurn(darkPage).locator('.turn-footer')
+      await streamingFooter.waitFor()
+      await expectFooterBefore(streamingFooter, liveReceipt)
+      if (touch) {
+        await expect44TapHit(streamingFooter.getByRole('button', { name: '复制', exact: true }))
+        await expect44TapHit(liveReceipt)
+      }
+      const footerBeforeSettle = await streamingFooter.boundingBox()
+      expect(footerBeforeSettle).not.toBeNull()
+
+      const releaseFinish = releaseDirectFinish as (() => void) | undefined
+      releaseFinish?.()
+      await streamingFooter.locator('time').waitFor()
+      await expectFooterBefore(streamingFooter, liveReceipt)
+      const footerAfterSettle = await streamingFooter.boundingBox()
+      expect(footerAfterSettle).not.toBeNull()
+      expect(Math.abs(footerAfterSettle!.height - footerBeforeSettle!.height)).toBeLessThanOrEqual(1)
+      if (touch) await expect44TapHit(liveReceipt)
+      await darkPage.screenshot({ path: `${OUT}/settled-receipt-${width}-dark.png` })
+      await darkContext.close()
+    }
   } finally {
+    releaseDirectReply?.()
+    releaseDirectFinish?.()
     await browser?.close()
     await host.close()
   }

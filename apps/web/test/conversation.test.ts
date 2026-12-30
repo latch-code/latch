@@ -1437,6 +1437,30 @@ describe('a settled turn', () => {
     expect(line(person)).toMatch(/^\s*在想\s+1:12\s*$/u)
     expect(line(turn('running', '', true, 'starting'))).toMatch(/^\s*在准备\s+1:12\s*$/u)
     expect(line(turn('running', '', true, 'command'))).toMatch(/^\s*在跑命令\s+1:12\s*$/u)
+    // An active turn with a placed receipt marks data-has-insert so its thinking line reserves flow height above the receipt.
+    const withReceipt = renderToStaticMarkup(
+      createElement(Transcript, {
+        detail: {
+          ...detail([user('u1')], { liveText: '', liveMessageId: 'live' }, 'running'),
+          summary: {
+            harnessId: 'standard',
+            id: 's',
+            title: 't',
+            status: 'running',
+            updatedAt: '',
+            live: { ...live, activity: 'starting' },
+          },
+        },
+        approvals: [],
+        harnessName: 'Latch',
+        active: true,
+        speaker: { name: 'Eval 专家', avatar: 'unknown' },
+        placed: turns => new Map(turns.map(item => [item.key, createElement('div', { className: 'memory-proposals' }, '已记住')])),
+      }),
+    )
+    expect(withReceipt).toMatch(
+      /class="turn"[^>]*data-has-insert=""[^>]*>.*class="thinking-line"[^>]*>.*在准备.*class="memory-proposals"/su,
+    )
     // Once the reply writes, its text speaks for itself; a turn at rest says nothing either.
     expect(turn('running', '正在写')).not.toContain('thinking-line')
     expect(turn('idle', '')).not.toContain('thinking-line')
