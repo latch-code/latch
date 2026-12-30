@@ -411,26 +411,47 @@ export class CatalogueReads {
     try {
       const configured = this.context.selection.profile?.catalogueRead
       if (configured && 'codexModels' in configured) {
-        const { own, ...listed } = await this.readCodexModels(key, cwd, configured.codexModels)
-        if (!listed.options.length) throw new AppError(502, 'catalogue-empty', `${this.context.agent.name} 没有列出可选的模型。`)
-        const at = this.host.now()
-        this.host.state.catalogue = modelListCatalogue(this.host.state.catalogue, {
-          ...listed,
-          definitionHash,
-          configHash,
-          at,
-          ...(this.context.selection.profile?.wire === 'codex' ? { replaces: [CODEX_TIER_ID, CODEX_COLLABORATION_ID] } : {}),
-        })
-        this.host.state.ownCommands = {
-          definitionHash,
-          ...(configHash ? { configHash } : {}),
-          reportedAt: at,
-          commands: this.context.selection.profile?.wire === 'codex' ? [{ ...CODEX_COMPACT, idleOnly: true }] : null,
+        const direct = this.context.selection.profile?.wire === 'codex'
+        const initial = this.host.state.catalogue
+        let published: AcpState['catalogue']
+        const publish = (models: CodexModels) => {
+          // Speed is offered only where the session's wire sends it, never on the adapter.
+          const listed = codexOptions(models, direct)
+          if (!listed.options.length) throw new AppError(502, 'catalogue-empty', `${this.context.agent.name} 没有列出可选的模型。`)
+          // A real session can have reported a newer list while the remaining replies were in flight.
+          if (this.host.state.catalogue !== (published ?? initial) || !this.matchesCurrent({ definitionHash, configHash }, true)) return
+          const at = this.host.now()
+          published = modelListCatalogue(this.host.state.catalogue, {
+            ...listed,
+            definitionHash,
+            configHash,
+            at,
+            ...(direct ? { replaces: [CODEX_TIER_ID, CODEX_COLLABORATION_ID] } : {}),
+          })
+          this.host.state.catalogue = published
+          this.host.state.ownCommands = {
+            definitionHash,
+            ...(configHash ? { configHash } : {}),
+            reportedAt: at,
+            commands: direct ? [{ ...CODEX_COMPACT, idleOnly: true }] : null,
+          }
+          this.host.onCatalogueUpdated()
         }
-        this.host.onCatalogueUpdated()
+        const listed = await this.readCodexModels(key, cwd, configured.codexModels, models => {
+          if (this.matchesCurrent(initial)) return
+          publish(models)
+          if (published) this.host.notify()
+        })
+        if (!published || listed.collaboration) publish(listed)
+        const { own } = listed
         // Before any session: its MCP servers by name and its hooks, from the same read, starting none of them. What a
         // session or a 读取 reported stays.
-        if (own && this.host.ownMcpReads.reportsOwnMcp() && this.host.definitionNow(true) === definitionHash && !this.host.ownMcp()?.last)
+        if (
+          own
+          && this.host.ownMcpReads.reportsOwnMcp()
+          && this.matchesCurrent({ definitionHash, configHash }, true)
+          && !this.host.ownMcp()?.last
+        )
           this.host.ownMcpReads.noteOwnMcp(
             { servers: own.servers, namesOnly: true, ...(own.truncated ? { truncated: true } : {}), ...hooksReport(own.hooks) },
             'read',
@@ -623,7 +644,8 @@ export class CatalogueReads {
     key: string,
     cwd: string,
     args: readonly string[],
-  ): Promise<ReturnType<typeof codexOptions> & Pick<CodexModels, 'own'>> {
+    onModels: (listed: CodexModels) => void,
+  ): Promise<CodexModels> {
     const { command } = this.host.currentLaunch()
     const materializedEnv = await this.context.selection.profile?.materialize?.({ dataDir: this.context.options.dataDir })
     const env = agentEnvironment({
@@ -635,19 +657,18 @@ export class CatalogueReads {
       sessionTmpDir: await prepareTmpDir(this.context, key),
     })
     this.host.assertOpen()
-    const listed = await readCodexModels(
+    return readCodexModels(
       { command, args: [...this.context.agent.args, ...args], cwd, env, redact: this.context.redact },
       {
         timeoutMs: this.readTimeout(),
         signal: this.host.lifetime.signal,
-        own: this.host.ownMcpReads.reportsOwnMcp(),
+        own: this.host.ownMcpReads.reportsOwnMcp() && !this.host.ownMcp()?.last,
         collaboration: this.context.selection.profile?.wire === 'codex',
+        onModels,
       },
     ).catch((error: unknown) => {
       throw this.host.publicError(error, undefined)
     })
-    // Speed is offered only where the session's wire sends it: Codex's own app-server, not the adapter.
-    return { ...codexOptions(listed, this.context.selection.profile?.wire === 'codex'), ...(listed.own ? { own: listed.own } : {}) }
   }
 
   private readTimeout(): number {

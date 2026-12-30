@@ -16,6 +16,7 @@ import {
   CloseGlyph,
 } from '@latch-code/ui'
 import { type HostApi, errorMessage, inlineError } from '../core/api.ts'
+import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { saveOfferedPreset } from '../core/offeredHarness.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
@@ -73,13 +74,9 @@ const COPY = defineCopy(
   },
 )
 
-/**
- * Harnesses this page is asking to read by selection. Once the read ends, the Host's last read says whether another is
- * due: none for the same definition, one for a changed definition, as opening 权限 then says.
- */
-const selected = new Set<string>()
 /** Reads this page started and is waiting on, so every control says so before the Host's next catalog does. */
 const waiting = new Map<string, Map<string | undefined, Promise<CatalogueRead | undefined>>>()
+let readingAccounts: ReadonlySet<string> = new Set()
 /** A failed transport or model read has no Host last-read entry. Closing the phone sheet must not silently try it again. */
 const failures = new Map<string, { observation: string; offered: boolean; cause: unknown }>()
 const failureKey = (api: HostApi, harness: HarnessInfo, model?: string) => api.scope + JSON.stringify([harness.id, model])
@@ -100,6 +97,7 @@ function failedRead(api: HostApi, harness: HarnessInfo, model?: string) {
 }
 const listeners = new Set<() => void>()
 const changed = () => {
+  readingAccounts = new Set(waiting.keys())
   for (const listener of listeners) listener()
 }
 const subscribe = (listener: () => void) => {
@@ -117,6 +115,14 @@ export function useReading(harness: HarnessInfo | undefined): boolean {
   return here || harness?.catalogueRead?.running === true
 }
 
+/** A session's other account tabs can be open before the Host reports that their lists are loading. */
+export function useAccountReading(accounts: readonly HarnessInfo[] | undefined) {
+  const { scope } = useApi()
+  const snapshot = () => (accounts?.length ? readingAccounts : undefined)
+  const here = useSyncExternalStore(subscribe, snapshot, snapshot)
+  return (account: HarnessInfo) => account.catalogueRead?.running === true || here?.has(scope + account.id) === true
+}
+
 /**
  * Reads what the Harness offers without a turn; the catalog the Host sends next carries it, or why it failed. `model`:
  * only what it offers for that model of its list, such as thinking.
@@ -126,21 +132,27 @@ export function readHarnessCatalogue(
   harness: HarnessInfo,
   auto: boolean,
   model?: string,
+  onRead?: () => void | Promise<void>,
 ): Promise<CatalogueRead | undefined> {
   const flight = api.scope + harness.id
   const requests = waiting.get(flight) ?? new Map<string | undefined, Promise<CatalogueRead | undefined>>()
   const key = model && modelReadKey(api, harness, model)
   const pending = requests.get(key)
   if (pending) return pending
+  const current = () => waiting.get(flight) === requests
   const failed = failureKey(api, harness, model)
   failures.delete(failed)
   const read = async () => {
     // Saving an offered preset can publish the definition before this read starts. Both steps share the same flight.
-    if (harness.offer) await saveOfferedPreset(api, harness.offer.presetId)
+    if (harness.offer) {
+      await saveOfferedPreset(api, harness.offer.presetId)
+      if (!current()) return undefined
+    }
     const answer = await api<{ ran: boolean; catalogueRead?: CatalogueRead }>(`agents/${encodeURIComponent(harness.id)}/catalogue`, {
       method: 'POST',
       body: { auto, ...(model !== undefined ? { model } : {}) },
     })
+    if (!current()) return undefined
     if (model !== undefined && answer.ran) noteModelRead(modelReadKey(api, harness, model), 'read')
     if (model === undefined && answer.ran) {
       askOnce(api, 'select', harness)
@@ -148,17 +160,30 @@ export function readHarnessCatalogue(
     }
     return answer.catalogueRead
   }
-  const request = read()
-    .catch((cause: unknown) => {
-      failures.set(failed, { observation: observation(harness), offered: !!harness.offer, cause })
-      if (failures.size > 256) failures.delete(failures.keys().next().value!)
+  const request = (async () => {
+    try {
+      return await read()
+    } catch (cause) {
+      if (current()) {
+        failures.set(failed, { observation: observation(harness), offered: !!harness.offer, cause })
+        if (failures.size > 256) failures.delete(failures.keys().next().value!)
+      }
       throw cause
-    })
-    .finally(() => {
-      requests.delete(key)
-      if (!requests.size) waiting.delete(flight)
-      changed()
-    })
+    } finally {
+      // The POST confirms a read, but only the subsequent snapshot contains its options. An open panel must not
+      // mistake that gap for a missing list and launch the same program again.
+      try {
+        const refresh = current() && onRead?.()
+        if (refresh) await refresh
+      } finally {
+        if (current()) {
+          requests.delete(key)
+          if (!requests.size) waiting.delete(flight)
+          changed()
+        }
+      }
+    }
+  })()
   requests.set(key, request)
   waiting.set(flight, requests)
   changed()
@@ -193,7 +218,7 @@ export function readsOnSelect(
     && !read.running
     && !read.last
     && !harness.catalogue
-    && !selected.has(api.scope + harness.id)
+    && !waiting.has(api.scope + harness.id)
     && !failedRead(api, harness)
   )
 }
@@ -209,13 +234,7 @@ export function readsOnPermission(
 
 /** The read a selection starts. Its failure is the Host's to keep and show; nothing here waits for it. */
 export function readOnSelect(api: HostApi, harness: HarnessInfo, onDone?: () => void | Promise<void>): void {
-  selected.add(api.scope + harness.id)
-  void readHarnessCatalogue(api, harness, true)
-    .catch(() => {})
-    .finally(() => {
-      selected.delete(api.scope + harness.id)
-      void onDone?.()
-    })
+  void readHarnessCatalogue(api, harness, true, undefined, onDone).catch(() => {})
 }
 
 /**
@@ -247,6 +266,29 @@ export function prefetchOnDraft(
     && !harness.offer
     && slashCatalogueTarget(api, harness, access)
   if ((readCommands || readsOnSelect(api, harness, access)) && askOnce(api, 'select', harness)) readOnSelect(api, harness, onDone)
+}
+
+/** Limit background work to two saved Codex accounts. Listing their models starts no thread, hooks or MCP servers. */
+export function prefetchAccountCatalogues(
+  api: HostApi,
+  current: HarnessInfo,
+  accounts: readonly HarnessInfo[],
+  access: Pick<DeviceAccess, 'scopes'>,
+  onDone?: () => void | Promise<void>,
+  viewedId?: string,
+): void {
+  if (current.presetId !== 'codex') return
+  const peers = accounts.filter(
+    account => account.id !== current.id && account.presetId === current.presetId && account.catalogueRead?.modes === false,
+  )
+  // Reopening during a read shares its slot. A tab chosen explicitly need not wait for unrelated accounts.
+  let remaining = 2 - peers.filter(account => account.catalogueRead?.running || waiting.has(api.scope + account.id)).length
+  for (const account of peers) {
+    if (viewedId !== undefined ? account.id !== viewedId : remaining <= 0) continue
+    if (!readsOnSelect(api, account, access) || !askOnce(api, 'select', account)) continue
+    readOnSelect(api, account, onDone)
+    remaining--
+  }
 }
 
 /** Opening a draft's slash menu reads the Harness's own commands, once per Host observation. */
@@ -348,11 +390,10 @@ export function CatalogueRows({
   const run = useStableCallback(async (model?: string) => {
     if (!ready || running) return
     try {
-      await readHarnessCatalogue(api, harness, false, model)
+      await readHarnessCatalogue(api, harness, false, model, onRead)
     } catch {
       // The read retains its error for every opener, including a sheet that has since closed.
     }
-    await onRead?.()
   })
   const target = ready && !running ? panelCatalogueTarget(api, harness, access, unknownModel) : undefined
   const targetKey = target && keyFor(target.model)
@@ -520,6 +561,13 @@ export function TypedModelsPanel({
 
 /** Models a draft here asked the Host about, by Harness: each once, as the Host reads each once. */
 const modelsAsked = new Map<string, 'asked' | 'read'>()
+registerAuthorityCleanup(() => {
+  waiting.clear()
+  readingAccounts = new Set()
+  failures.clear()
+  draftAsked.clear()
+  modelsAsked.clear()
+})
 
 function noteModelRead(key: string, state: 'asked' | 'read'): void {
   modelsAsked.set(key, state)
@@ -553,9 +601,5 @@ export function readModelOnSelect(api: HostApi, harness: HarnessInfo, model: str
   const key = modelReadKey(api, harness, model)
   if (modelsAsked.has(key)) return
   noteModelRead(key, 'asked')
-  void readHarnessCatalogue(api, harness, true, model)
-    .catch(() => {})
-    .finally(() => {
-      void onDone?.()
-    })
+  void readHarnessCatalogue(api, harness, true, model, onDone).catch(() => {})
 }

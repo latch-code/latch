@@ -102,7 +102,7 @@ import { terminalFills } from '../panel/terminal/fills.ts'
 import { DraftModelControl, SessionModelControl } from '../composer/ModelPanel.tsx'
 import { ComposerPermission, type ComposerPermissionState } from '../composer/ComposerPermission.tsx'
 import { ConfigFeedback, useSlowWrite } from '../composer/ThinkingControl.tsx'
-import { composerOptions, configUnknownBar, ownModelName } from '../composer/modelReasoning.ts'
+import { composerOptions, configUnknownBar, ownModelName, REASONING_COPY } from '../composer/modelReasoning.ts'
 import { draftPermission, draftRead, permissionView } from '../composer/permission.ts'
 import { helperPermissionBlocked } from '../agents/personWords.ts'
 import { forgetSelection } from '../handoffs/transcriptSelection.ts'
@@ -850,7 +850,7 @@ export function SessionComposer({
   const permissionChange = selectedId !== null ? configFeedback.get(selectedId) : undefined
   // The permission is a control of its own, right after the Harness: its glyph on the line, its modes in its popover.
   const configRequest = selectedId === null ? undefined : shell.configRequests.current.get(selectedId)
-  const modeId = configRequest?.permission ? configRequest.configId : permission?.option?.id
+  const modeId = configRequest?.blocksSend === 'permission' ? configRequest.configId : permission?.option?.id
   const permissionWriting = selectedId !== null && modeId !== undefined && configBusy.get(selectedId) === modeId
   const slowPermission = useSlowWrite(permissionWriting)
   const slowConfig = useSlowWrite(selectedId !== null && configBusy.has(selectedId))
@@ -890,6 +890,11 @@ export function SessionComposer({
     selectedId !== null && helperPermissionBlocked(current, permissionChange?.kind === 'unknown' ? permissionChange.configId : undefined)
   const permissionBlocked =
     helperBlocked || (modeId !== undefined && permissionChange?.kind === 'unknown' && permissionChange.configId === modeId)
+  const settingsBlock = permissionBlocked
+    ? SHELL_COPY.unverified
+    : configRequest?.unknown && configRequest.blocksSend === 'model'
+      ? REASONING_COPY.unknown
+      : undefined
   const worktreeOffer = selectedId === null ? worktreeProject(catalog, choice, submission.fork !== null) : undefined
   const branchSwitchable = canSwitchBranch(shell.snapshot, shell.access, shell.connection)
   const status = (() => {
@@ -933,7 +938,7 @@ export function SessionComposer({
     if ((question?.dispatch || question?.asyncReply) && shell.connection !== 'connected')
       return shell.connection === 'offline' ? CONNECTION_COPY.offline : SHELL_COPY.reconnecting
     if (!question?.asyncReply) return undefined
-    if (permissionBlocked) return SHELL_COPY.unverified
+    if (settingsBlock) return settingsBlock
     if (permissionWriting) return COMPOSER_COPY.busy
     if (submission.pending || submission.sending || shell.preparingSend) return COMPOSER_COPY.messagePending
     return undefined
@@ -1080,7 +1085,7 @@ export function SessionComposer({
         sessionId={selectedId}
         items={current.queue}
         canSend={gate.kind === 'open' && sessionBlock === undefined && !submission.pending && shell.connection === 'connected'}
-        deliveryBlocked={permissionWriting ? COMPOSER_COPY.busy : permissionBlocked ? SHELL_COPY.unverified : undefined}
+        deliveryBlocked={permissionWriting ? COMPOSER_COPY.busy : settingsBlock}
         canRemove={access.scopes.has('run') && shell.connection === 'connected'}
         queueControl={catalog?.features?.queueControl === true}
         queueResume={catalog?.features?.queueResume === true}
@@ -1118,7 +1123,7 @@ export function SessionComposer({
     && !offline
     && gate.kind === 'open'
     && !sessionBlock
-    && !permissionBlocked
+    && !settingsBlock
     && !submission.pending
     && !submission.sending
       ? current
@@ -1306,7 +1311,7 @@ export function SessionComposer({
     && !shell.active
     && !sessionBlock
     && !sideBlocked
-    && !permissionBlocked
+    && !settingsBlock
     && !answer
     && !submission.pending
     && !submission.sending
@@ -1316,7 +1321,7 @@ export function SessionComposer({
     && gate.kind === 'open'
     && sessionBlock === undefined
     && !sideBlocked
-    && !permissionBlocked
+    && !settingsBlock
     && !answer
     && !submission.pending
     && !submission.sending
@@ -1327,7 +1332,7 @@ export function SessionComposer({
     && gate.kind === 'open'
     && (selectedId === null ? block === null : sessionBlock === undefined)
     && !sideBlocked
-    && !permissionBlocked
+    && !settingsBlock
   const commands = selectedId === null ? cachedCommands?.commands : current?.commands
   const skills = selectedId === null ? cachedCommands?.skills : current?.skills
   const firstTurn = !!seedService || (!!summary?.agent && !current?.messages.some(message => message.role === 'user'))
@@ -1642,9 +1647,7 @@ export function SessionComposer({
             ? CONNECTION_COPY.offline
             : home && base.creator && base.creatorBlocked
               ? COMPOSER_COPY.creatorUnsupported
-              : permissionBlocked
-                ? SHELL_COPY.unverified
-                : (block?.message ?? sessionBlock ?? sideBlocked)
+              : (settingsBlock ?? block?.message ?? sessionBlock ?? sideBlocked)
         }
         readOnly={
           gate.kind === 'read-only'
@@ -1944,11 +1947,18 @@ export function SessionComposer({
                     {...(configFeedback.get(summary.id) ? { feedback: configFeedback.get(summary.id)! } : {})}
                     onRefresh={refreshConfig}
                     onConfig={setConfig}
+                    {...(runningInfo?.presetId === 'codex'
+                    && runningInfo.capabilities.models.accountSwitch
+                    && !summary.modelRoute
+                    && sessionConfig.some(option => option.category === 'model')
+                      ? { onPickSettings: shell.pickModelSettings, preview: shell.modelPreviews.get(summary.id) }
+                      : {})}
                     onManageModels={manageProviders}
                     locked={gate.kind === 'read-only' ? gate.text : undefined}
                     route={summary.modelRoute}
                     computer={computer}
                     accounts={composerAccounts}
+                    accountReads={visible && shell.connection === 'connected' ? { access, onRead: refresh } : undefined}
                     onAccount={(account, configId, value) => setConfig(configId, value, { account })}
                     accountBlocked={isActive(summary.status) ? COMPOSER_COPY.accountIdle : undefined}
                   />

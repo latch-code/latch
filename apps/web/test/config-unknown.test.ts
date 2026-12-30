@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError, ApiTimeoutError, isUncertain } from '../src/core/api.ts'
-import { ConfigRequests, configUncertain } from '../src/core/configRequest.ts'
+import { ConfigRequests, configUncertain, ModelPicks } from '../src/core/configRequest.ts'
 import { agentConfigBlocked, configUnknownBar, feedbackFor, type SessionConfigFeedback } from '../src/composer/modelReasoning.ts'
 
 const unknown: SessionConfigFeedback = {
@@ -10,6 +10,74 @@ const unknown: SessionConfigFeedback = {
   valueName: '模型 opencode/Beam Free',
   at: Date.UTC(2026, 10, 13, 6, 2),
 }
+
+const model = (value: string) => ({ configId: 'model', value })
+const thinking = (value: string) => ({ configId: 'effort', value })
+const fast = { configId: 'speed', value: 'fast' }
+
+describe('model settings picked while the Host is writing', () => {
+  it('keeps the last unsent value of each option without changing the write in progress', () => {
+    const picks = new ModelPicks(model('large'), 'model')
+    picks.choose(thinking('low'))
+    picks.choose(fast)
+    picks.choose(thinking('high'))
+    expect(Object.fromEntries(picks.preview().values)).toEqual({ model: 'large', effort: 'high', speed: 'fast' })
+    expect(picks.next()).toEqual(thinking('high'))
+    picks.choose(thinking('low'))
+    picks.choose(thinking('high'))
+    expect(picks.next()).toEqual(fast)
+    expect(picks.next()).toBeUndefined()
+  })
+
+  it('forgets any unsent level and speed of a superseded model, even when switching back', () => {
+    const picks = new ModelPicks(model('small'), 'model')
+    picks.choose(model('large'))
+    picks.choose(thinking('high'))
+    picks.choose(fast)
+    picks.choose(model('small'))
+    expect(Object.fromEntries(picks.preview().values)).toEqual({ model: 'small' })
+    expect(picks.next()).toBeUndefined()
+  })
+
+  it('can request the same level again for a different model', () => {
+    const picks = new ModelPicks(thinking('high'), 'model')
+    picks.choose(model('large'))
+    picks.choose(thinking('high'))
+    expect(picks.next()).toEqual(model('large'))
+    expect(picks.next()).toEqual(thinking('high'))
+  })
+
+  it('clears an unsupported effort only when the intervening model is submitted', () => {
+    const picks = new ModelPicks(thinking('high'), 'model', undefined, {
+      id: 'effort',
+      currentValue: 'medium',
+      supported: (name, level) => name !== 'small' || level !== 'high',
+    })
+    picks.choose(model('small'))
+    picks.choose(model('large'))
+    expect(picks.preview().values.get('effort')).toBe('high')
+    picks.choose(model('small'))
+    expect(picks.next()).toEqual(model('small'))
+    picks.choose(model('large'))
+    expect(picks.preview().values.get('effort')).toBeNull()
+    picks.choose(thinking('high'))
+    expect(picks.next()).toEqual(model('large'))
+    expect(picks.next()).toEqual(thinking('high'))
+    expect(picks.preview().values.get('effort')).toBe('high')
+  })
+
+  it('drops only unsent settings and keeps the last level that the new model will inherit', () => {
+    const picks = new ModelPicks(thinking('low'), 'model')
+    picks.choose(thinking('high'))
+    picks.choose(fast)
+    picks.choose(model('small'))
+    expect(Object.fromEntries(picks.preview().values)).toEqual({ effort: 'low', model: 'small' })
+    picks.choose(thinking('medium'))
+    expect(picks.next()).toEqual(model('small'))
+    expect(picks.next()).toEqual(thinking('medium'))
+    expect(picks.next()).toBeUndefined()
+  })
+})
 
 describe('an unknown config change in place', () => {
   it('marks only the control it was for, and still blocks every write to the session until it is settled', () => {

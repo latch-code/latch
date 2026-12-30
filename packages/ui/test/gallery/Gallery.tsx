@@ -696,6 +696,9 @@ function Pickers() {
             onValueChange={() => {}}
           />
         </Cell>
+        <Cell caption="正在保存选择">
+          <ValuePicker label="模型" value={model} options={MODELS} onValueChange={setModel} trailing="高" pending pendingLabel={null} />
+        </Cell>
         <Cell caption="工具栏：为「等待验证…」留宽">
           <PermissionMenu label="权限" leading={ShieldGlyph} levels={LEVELS} value="L0" defaultValue="L1" onValueChange={() => {}} />
         </Cell>

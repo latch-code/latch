@@ -1221,7 +1221,8 @@ export interface ValuePickerProps<T extends string> extends LayerPlacement {
   menuChevron?: boolean
   /** Waiting for verification, set by the caller; a promise from onValueChange sets it as well. */
   pending?: boolean
-  pendingLabel?: string
+  /** Null keeps the value and trailing detail visible alongside the busy indicator. */
+  pendingLabel?: string | null
   /**
    * For a start-aligned toolbar picker that can wait for verification: it keeps
    * room for the wider of the value and the pending label, so the arrow and what follows do not shift. The value still
@@ -1345,6 +1346,7 @@ export function ValuePicker<T extends string>({
   const [waiting, setWaiting] = useState(false)
   const [query, setQuery] = useState('')
   const pending = pendingProp || waiting
+  const replaceValue = pending && pendingLabel !== null
   const all = groups ?? [{ id: 'options', options: options ?? [] }]
   const flat = all.flatMap(group => group.options)
   const current = flat.find(option => option.value === value)
@@ -1431,10 +1433,10 @@ export function ValuePicker<T extends string>({
   const reserving = reserve && variant === 'inline' && size === 'sm'
   const valueLayers = (
     <span className="ui-value-picker-value" data-reserve={reserving ? '' : undefined}>
-      <span className="ui-value-picker-text" data-shown={!pending || undefined}>
+      <span className="ui-value-picker-text" data-shown={!replaceValue || undefined}>
         {valueText}
       </span>
-      <span className="ui-value-picker-text" data-pending="" data-shown={pending || undefined}>
+      <span className="ui-value-picker-text" data-pending="" data-shown={replaceValue || undefined}>
         {pendingLabel}
       </span>
     </span>
@@ -1501,7 +1503,7 @@ export function ValuePicker<T extends string>({
       data-leading={lead ? '' : undefined}
       data-placeholder={current ? undefined : ''}
       data-pending={pending ? '' : undefined}
-      aria-label={`${label}：${pending ? pendingLabel : valueText}`}
+      aria-label={`${label}：${replaceValue ? pendingLabel : valueText}`}
       aria-haspopup={sheet ? 'dialog' : 'menu'}
       aria-expanded={open}
       aria-disabled={disabled || undefined}
@@ -1518,7 +1520,7 @@ export function ValuePicker<T extends string>({
       {variant === 'row' && <span className="ui-value-row-label">{label}</span>}
       {lead}
       {valueLayers}
-      {trailing !== undefined && trailing !== null && !pending && <span className="ui-value-picker-trail">{trailing}</span>}
+      {trailing !== undefined && trailing !== null && !replaceValue && <span className="ui-value-picker-trail">{trailing}</span>}
       {mark !== undefined && mark !== null && mark}
       <Icon icon={menuChevron ? ChevronDownGlyph : UpDownGlyph} size={variant === 'row' ? 16 : 12} className="ui-value-picker-chevron" />
     </button>

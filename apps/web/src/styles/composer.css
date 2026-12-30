@@ -938,18 +938,17 @@ button.prompt-chip {
     gap: var(--sp-4);
     padding-inline: var(--sp-4);
   }
-  .composer-toolbar .entry-picker > .ui-value-picker-lead,
-  .composer-toolbar .entry-picker:has(> .ui-value-picker-trail) > .ui-value-picker-value {
+  /* A save uses the free space before the level for its spinner and as much of the model as fits. */
+  .composer-toolbar .entry-picker:not([data-pending]) > .ui-value-picker-lead,
+  .composer-toolbar .entry-picker:not([data-pending]):has(> .ui-value-picker-trail) > .ui-value-picker-value {
     display: none;
   }
-  /* Keep the full permission warning and the level visible alongside the extra options button. */
   .composer-toolbar:has(.composer-more) .entry-picker .model-level > .ui-icon,
   .composer-toolbar:has(.composer-more) .entry-picker:has(.model-level) > .ui-value-picker-chevron {
     display: none;
   }
 }
-/* A narrow desktop column can still have the extra Harness menu beside the mic. Make room for it without
- * clipping the permission warning, thinking level or any of the controls. */
+/* A narrow desktop column can still have the extra Harness menu beside the mic. */
 @container composer-stack (max-width: 399.98px) {
   .composer-toolbar:has(.composer-meta > .composer-more):has(.composer-permission[data-amber])
     .composer-control[data-composer-control='harness'] {
@@ -959,6 +958,51 @@ button.prompt-chip {
     padding-inline: var(--sp-2);
     gap: var(--sp-2);
     font-size: var(--fs-caption);
+  }
+}
+/* Only phones put the extra menu before the model. Skip the descendant checks on larger screens. */
+@media (max-width: 767.98px) {
+  @container composer-stack (width < 480px) {
+    .composer-toolbar .composer-controls:has(> .composer-more):has(.model-level-text) {
+      & > .composer-more {
+        flex: none;
+      }
+      & > .composer-more > .ui-icon-button {
+        min-width: 28px;
+      }
+      [data-composer-control='harness'] {
+        min-width: 26px;
+        margin-inline-end: 0;
+      }
+      &:has(.composer-permission[data-amber]) :is(.composer-permission, .entry-picker) {
+        padding-inline: var(--sp-2);
+        gap: var(--sp-2);
+        font-size: var(--fs-caption);
+      }
+      [data-composer-control='model'] {
+        container: model-entry / inline-size;
+        flex: 1 1 0;
+        justify-content: flex-end;
+        min-width: 24px;
+      }
+      .entry-picker {
+        min-width: 24px;
+        justify-content: center;
+      }
+      /* Shrink the model before a long level with an unknown outcome. */
+      .entry-picker > .ui-value-picker-value {
+        flex-shrink: 1000;
+      }
+      .ui-value-picker-trail,
+      .model-level {
+        min-width: 0;
+        flex-shrink: 1;
+      }
+      .model-level-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+    }
   }
 }
 /* An unconfirmed permission keeps its whole label. Lose the model arrow and unused spacing first. */
@@ -973,8 +1017,40 @@ button.prompt-chip {
   }
   .composer-toolbar:has(.composer-permission[data-amber])
     .entry-picker:has(> .ui-value-picker-trail)
-    > :is(.ui-value-picker-chevron, .ui-value-picker-lead, .ui-value-picker-value) {
+    > :is(.ui-value-picker-chevron, .ui-value-picker-lead:not(.ui-spinner), .ui-value-picker-value) {
     display: none;
+  }
+}
+/* Fit the remaining space after the permission warning and the other buttons, independent of the screen width. */
+@container model-entry (width < 176px) {
+  .entry-picker > .ui-value-picker-chevron,
+  .entry-picker .model-level > .ui-icon {
+    display: none;
+  }
+}
+@container model-entry (width < 104px) {
+  .composer-toolbar [data-composer-control='model'] > .entry-picker {
+    padding-inline: var(--sp-2);
+    font-size: var(--fs-caption);
+  }
+  .entry-picker > .ui-value-picker-value,
+  .entry-picker:not([data-pending]) > .ui-value-picker-lead {
+    display: none;
+  }
+}
+/* Below 80px the level fits on its own. With less than a caption's width keep just the brain or spinner. */
+@container model-entry (62px <= width < 80px) {
+  .entry-picker > .ui-value-picker-lead {
+    display: none;
+  }
+}
+@container model-entry (width < 62px) {
+  .entry-picker .model-level-text,
+  .entry-picker[data-pending] > .ui-value-picker-trail {
+    display: none;
+  }
+  .composer-toolbar:has(.composer-more) .entry-picker .model-level > .ui-icon {
+    display: block;
   }
 }
 @container composer-stack (width < 360px) {
