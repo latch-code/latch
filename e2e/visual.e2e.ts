@@ -1386,9 +1386,13 @@ describe('visual capture of the real product', () => {
             .evaluateAll(items => items.map(item => getComputedStyle(item).backgroundColor))
           expect(headers.length).toBeGreaterThan(0)
           for (const color of headers) expect(color).toBe(shelfHeld ? ground : 'rgba(0, 0, 0, 0)')
-          expect(await sidebar.locator('.work-rail [aria-label="搜索"]').evaluate(node => getComputedStyle(node).backgroundColor)).toBe(
-            'rgba(0, 0, 0, 0)',
-          )
+          for (const label of ['新建会话', '搜索']) {
+            expect(
+              await sidebar
+                .locator(`.work-rail [aria-label="${label}"]`)
+                .evaluate(node => [getComputedStyle(node).backgroundColor, getComputedStyle(node, '::before').backgroundColor]),
+            ).toEqual(['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'])
+          }
         }
         await checkFills()
         if (top > 0) {

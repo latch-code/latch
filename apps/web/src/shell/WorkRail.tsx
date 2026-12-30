@@ -215,7 +215,6 @@ export function WorkRail({
           <IconButton
             size="md"
             tipSide="right"
-            className="rail-compose"
             {...keys('new')}
             icon={NewSessionGlyph}
             label={SHELL_COPY.startSession}

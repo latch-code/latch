@@ -309,20 +309,6 @@
   height: var(--rail-hit);
   color: var(--ink-2);
 }
-/* Distinct surface for the primary New Session action so Compose never blends into navigation tabs. */
-.work-rail .rail-compose.ui-icon-button {
-  color: var(--ink);
-}
-.work-rail .rail-compose.ui-icon-button::before {
-  background-color: var(--raised);
-  box-shadow: var(--sh-1);
-}
-.work-rail .rail-compose.ui-icon-button:hover:not([aria-disabled='true'])::before {
-  background-color: var(--raised);
-  box-shadow:
-    inset 0 0 0 1px var(--line-strong),
-    var(--sh-1);
-}
 .rail-space,
 .rail-place {
   flex: none;
