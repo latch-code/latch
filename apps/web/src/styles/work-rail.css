@@ -373,6 +373,18 @@
 .rail-commands [data-lit] > :is(.space-unread, .rail-count) {
   --tint: var(--selected);
 }
+.rail-space:hover > .space-running {
+  background: linear-gradient(var(--hover) 0 0) var(--sidebar);
+  box-shadow:
+    0 0 0 1px var(--hover),
+    0 0 0 1px var(--sidebar);
+}
+.rail-commands [data-lit] > .space-running {
+  background: linear-gradient(var(--selected) 0 0) var(--sidebar);
+  box-shadow:
+    0 0 0 1px var(--selected),
+    0 0 0 1px var(--sidebar);
+}
 .rail-count {
   display: grid;
   place-items: center;

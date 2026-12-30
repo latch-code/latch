@@ -785,6 +785,23 @@ describe('sidebar rows', () => {
         await number.click()
         await expect.poll(() => row(page, 'itm-ask').locator('.session-item-main').getAttribute('aria-current')).toBe('page')
         expect(await head.getAttribute('data-active')).toBeNull()
+        // A selected row keeps its cutout on --selected without stacking --hover while hovered.
+        await row(page, 'itm-ask').locator('.session-title').hover()
+        await expect
+          .poll(() =>
+            row(page, 'itm-ask')
+              .locator('.session-lead > .state-mark')
+              .evaluate(element => {
+                const probe = document.createElement('span')
+                probe.style.backgroundImage = 'linear-gradient(var(--selected) 0 0)'
+                element.parentElement!.append(probe)
+                const expected = getComputedStyle(probe).backgroundImage
+                probe.remove()
+                return getComputedStyle(element).backgroundImage === expected
+              }),
+          )
+          .toBe(true)
+        await page.mouse.move(0, 0)
         await page.locator('#session-navigation').screenshot({ path: `${OUT}/project-task--${theme}.png`, animations: 'disabled' })
       } finally {
         await page.context().close()
@@ -822,27 +839,84 @@ describe('sidebar rows', () => {
           expect(Math.round((await tip.locator('.session-peek-title .ui-tile').first().boundingBox())!.height)).toBe(14)
           await close()
         }
-        const states = { command: 'running', approval: 'waiting', asking: 'waiting', failed: 'failed', unread: 'unread' }
+        const states = {
+          command: 'running',
+          routed: 'running',
+          approval: 'waiting',
+          asking: 'waiting',
+          failed: 'failed',
+          unread: 'unread',
+        }
         for (const [id, state] of Object.entries(states)) {
           const item = row(page, id)
           const mark = item.locator('.session-lead .state-mark')
           expect(await mark.getAttribute('data-state'), id).toBe(state)
-          if (state === 'running') continue
-          // Keep badges on the lower right, with the same title clearance as the running ring.
+          // Keep every state badge on the lower right with a 3px clearance to the title.
           const badge = (await mark.boundingBox())!
           const tile = (await item.locator('.session-lead').boundingBox())!
           const title = (await item.locator('.session-title').boundingBox())!
           expect([badge.width, badge.height], id).toEqual(state === 'unread' ? [9, 9] : [11, 11])
           expect(badge.x + badge.width - (tile.x + tile.width), id).toBe(3)
-          expect(badge.y + badge.height - (tile.y + tile.height), id).toBe(state === 'unread' ? 4 : 6)
+          expect(badge.y + badge.height - (tile.y + tile.height), id).toBe(state === 'unread' ? 4 : state === 'running' ? 5 : 6)
           expect(title.x - (badge.x + badge.width), id).toBe(3)
-          if (state !== 'unread') expect(await mark.locator('svg').boundingBox(), id).toEqual(badge)
+          if (state === 'running') {
+            const spinner = mark.locator('.ui-spinner')
+            const box = (await spinner.boundingBox())!
+            expect([box.width, box.height], id).toEqual([9, 9])
+            expect([box.x - badge.x, box.y - badge.y], id).toEqual([1, 1])
+            const metrics = await spinner.evaluate(element => {
+              const style = getComputedStyle(element)
+              return {
+                border: parseFloat(style.borderTopWidth),
+                arc: style.borderTopColor === style.borderRightColor,
+                track: style.borderTopColor !== style.borderBottomColor,
+              }
+            })
+            expect(metrics, id).toEqual({ border: 2, arc: true, track: true })
+          } else if (state !== 'unread') {
+            expect(await mark.locator('svg').boundingBox(), id).toEqual(badge)
+          }
         }
+        // Corner cutouts follow hover, open menus and the lit rail button without inheriting variables into descendants.
         const running = row(page, 'routed')
-        const ring = (await running.locator('.state-mark .ui-spinner').boundingBox())!
-        const logo = (await running.locator('.session-lead .ui-tile').boundingBox())!
-        expect([ring.width, ring.height]).toEqual([20, 20])
-        expect([ring.x + 3, ring.y + 3]).toEqual([logo.x, logo.y])
+        const cutoutMatches = (target: Locator, token: '--hover' | '--selected' | null) =>
+          target.evaluate((element, name) => {
+            const actual = getComputedStyle(element).backgroundImage
+            if (!name) return actual === 'none'
+            const probe = document.createElement('span')
+            probe.style.backgroundImage = `linear-gradient(var(${name}) 0 0)`
+            element.parentElement!.append(probe)
+            const expected = getComputedStyle(probe).backgroundImage
+            probe.remove()
+            return actual === expected
+          }, token)
+        const runningMark = running.locator('.session-lead > .state-mark')
+        expect(await cutoutMatches(runningMark, null)).toBe(true)
+        await running.locator('.session-title').hover()
+        await expect.poll(() => cutoutMatches(runningMark, '--hover')).toBe(true)
+        // Keeping the row's menu open keeps both the row background and badge cutout on --hover when the pointer leaves.
+        await running.locator('.session-item-more').click()
+        await page.getByRole('menu').waitFor()
+        await page.mouse.move(0, 0)
+        await expect.poll(() => cutoutMatches(runningMark, '--hover')).toBe(true)
+        await page.keyboard.press('Escape')
+        await page.getByRole('menu').waitFor({ state: 'hidden' })
+        await expect.poll(() => cutoutMatches(runningMark, null)).toBe(true)
+        const railRunning = page.locator('.rail-space[data-lit] > .space-running')
+        await expect.poll(() => cutoutMatches(railRunning, '--selected')).toBe(true)
+        // Live motion keeps concurrent corner spinners phase-aligned; reduced motion freezes them cleanly.
+        await page.emulateMedia({ reducedMotion: 'no-preference' })
+        await expect
+          .poll(() =>
+            page.locator('.session-lead[data-overlay] .state-mark[data-state="running"] .ui-spinner').evaluateAll(nodes =>
+              nodes.map(node => {
+                const anim = node.getAnimations().find(item => item instanceof CSSAnimation && item.animationName === 'ui-spin')
+                return anim && anim.playState === 'running' && typeof anim.startTime === 'number' ? anim.startTime % 800 : -1
+              }),
+            ),
+          )
+          .toEqual([0, 0])
+        await page.emulateMedia({ reducedMotion: 'reduce' })
         expect(await row(page, 'read').locator('.state-mark').count()).toBe(0)
         // A routed model is authoritative over the Harness-reported default, including in the accessible row name.
         expect(await row(page, 'routed').locator('.session-item-main').ariaSnapshot()).toContain('kimi-k2.5')
