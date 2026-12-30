@@ -21,7 +21,7 @@
   padding-inline-end: var(--stage-gutter);
 }
 /* Continue the rail through the frame's top and bottom gutters without enlarging its hit targets. */
-:root[data-palette='mono'] .app-shell.v3-frame:not([data-embedded-stage]) {
+:root[data-palette='mono'] .app-shell.v3-frame:not([data-embedded-stage], [data-apps-nav]) {
   background-image: linear-gradient(var(--work-rail) 0 0);
   background-size: var(--rail-size) 100%;
   background-repeat: no-repeat;
@@ -118,11 +118,15 @@
   box-shadow: none;
   visibility: visible;
 }
+/* The rounded stage outline borders the app page on the right; drop the flat pane hairline that would stick past its corners. */
+.app-shell.v3-frame > .apps-page .settings-nav-pane {
+  box-shadow: none;
+}
 /*
  * One line parts the rail from the list, from the window's top to the status bar. It is the shell's, since the sidebar
  * starts under the title row; it stands over the title row's own ground, also on another computer's stage (z 5).
  */
-.v3-frame[data-sidebar='open']:not([data-entry='apps']:not([data-remote-stage]))::before {
+.v3-frame[data-sidebar='open']:not([data-apps-nav])::before {
   content: '';
   position: absolute;
   inset-block: var(--rail-line-top, 0px) var(--workbench-connection-height, 0px);
@@ -167,26 +171,34 @@
 }
 .app-shell.v3-frame > .titlebar:not([data-embedded])::before {
   background: var(--sidebar);
-  box-shadow: inset var(--rail-size) 0 0 var(--work-rail);
+  box-shadow: none;
   visibility: visible;
 }
+/* Continue the rail's ground into the title row only when a rail stands under it and no traffic lights sit across its edge. */
+:root[data-palette='mono'] .app-shell.v3-frame:not([data-lights], [data-apps-nav]) > .titlebar:not([data-embedded])::before {
+  box-shadow: inset var(--rail-size) 0 0 var(--work-rail);
+}
 .v3-frame .titlebar:not([data-shut]) .titlebar-lead {
-  --lead-inset: 0px;
   gap: var(--sp-2);
 }
 .app-shell.v3-frame .titlebar .titlebar-lead {
   padding-inline-end: var(--sp-6);
 }
-/* Centre the mark over the rail and line the list title up with the rows across the divider. */
 .app-shell.v3-frame .titlebar .titlebar-wordmark {
-  margin-inline-start: 0;
   min-width: 0;
   flex: 1;
   font-size: var(--fs-ui);
   font-weight: 600;
+}
+/* Centre the mark over the rail and line the list title up with the rows across the divider. */
+.v3-frame:not([data-apps-nav]) > .titlebar:not([data-shut], [data-lights]) .titlebar-lead {
+  --lead-inset: 0px;
+}
+.app-shell.v3-frame:not([data-apps-nav]) > .titlebar .titlebar-wordmark {
+  margin-inline-start: 0;
   gap: 0;
 }
-.v3-frame .titlebar:not([data-lights]) .titlebar-wordmark > .brand-mark {
+.v3-frame:not([data-apps-nav]) > .titlebar:not([data-lights]) .titlebar-wordmark > .brand-mark {
   margin-inline: var(--rail-mark-inset) calc(var(--rail-mark-inset) + var(--sidebar-head-inset));
   flex: none;
 }

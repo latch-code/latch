@@ -746,6 +746,9 @@ export function AppShell({
               data-connection={connection}
               // Beside a rail 看板 is a page of its own, whatever page is kept under it.
               data-entry={boardOnStage ? 'board' : route.entry}
+              // 应用 replaces the desktop rail with its own full-width navigation column; kept separate from data-entry so
+              // switching other entries never invalidates rail-specific rules.
+              data-apps-nav={route.entry === 'apps' && !boardOnStage && !shell.remoteStageActive ? '' : undefined}
               data-settings-open={shell.underSettings ? '' : undefined}
               data-view={board ? 'board' : 'chat'}
               data-board-window={shell.boardWindow ? '' : undefined}

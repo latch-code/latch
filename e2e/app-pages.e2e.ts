@@ -211,6 +211,33 @@ describe('plugin pages in their opaque frame', () => {
     expect(await iframe.getAttribute('sandbox')).toBe('allow-scripts')
     expect(await iframe.getAttribute('allow')).toContain("fullscreen 'none'")
     const frame = await pageFrame(page)
+    // 应用 replaces the desktop rail with its own full-width navigation column, so no rail strip or double hairline leaks
+    // into its frame, and the title row names and aligns with that column.
+    const appsChrome = await page.evaluate(() => {
+      const shell = document.querySelector<HTMLElement>('.app-shell.v3-frame')!
+      const bar = shell.querySelector<HTMLElement>(':scope > .titlebar')!
+      const navPane = shell.querySelector<HTMLElement>('.apps-page .settings-nav-pane')!
+      const mark = bar.querySelector<HTMLElement>('.brand-mark')!.getBoundingClientRect()
+      const wordmark = bar.querySelector<HTMLElement>('.titlebar-wordmark-text')!
+      const hostIcon = shell.querySelector<SVGElement>('.apps-nav-top .sidebar-host svg')!.getBoundingClientRect()
+      const hostName = shell.querySelector<HTMLElement>('.apps-nav-top .sidebar-host-name')!.getBoundingClientRect()
+      return {
+        title: wordmark.textContent,
+        shellBgImage: getComputedStyle(shell).backgroundImage,
+        titlebarBeforeShadow: getComputedStyle(bar, '::before').boxShadow,
+        navPaneShadow: getComputedStyle(navPane).boxShadow,
+        markCenterDiff: Math.abs(mark.left + mark.width / 2 - (hostIcon.left + hostIcon.width / 2)),
+        textLeftDiff: Math.abs(wordmark.getBoundingClientRect().left - hostName.left),
+      }
+    })
+    expect(appsChrome).toMatchObject({
+      title: '应用',
+      shellBgImage: 'none',
+      titlebarBeforeShadow: 'none',
+      navPaneShadow: 'none',
+    })
+    expect(appsChrome.markCenterDiff).toBeLessThanOrEqual(1)
+    expect(appsChrome.textLeftDiff).toBeLessThanOrEqual(1)
     await page.screenshot({ path: `${OUTPUT}/desktop-ready.png` })
 
     await frame.getByRole('button', { name: '开始会话', exact: true }).click()
@@ -272,6 +299,26 @@ describe('plugin pages in their opaque frame', () => {
 
     // Back to Code: the session the page started says where it came from, and the shell kept its place.
     await page.locator('.apps-nav-top').getByRole('radio', { name: 'Code', exact: true }).click()
+    const railChrome = await page.evaluate(() => {
+      const shell = document.querySelector<HTMLElement>('.app-shell.v3-frame')!
+      const bar = shell.querySelector<HTMLElement>(':scope > .titlebar')!
+      const before = {
+        title: bar.querySelector('.titlebar-wordmark-text')?.textContent,
+        shellBgImage: getComputedStyle(shell).backgroundImage,
+        titlebarBeforeShadow: getComputedStyle(bar, '::before').boxShadow,
+      }
+      // On macOS desktop windows the traffic lights are wider than the rail, so the title row never splits behind them.
+      shell.dataset.lights = ''
+      bar.dataset.lights = ''
+      const withLights = getComputedStyle(bar, '::before').boxShadow
+      delete shell.dataset.lights
+      delete bar.dataset.lights
+      return { ...before, withLights }
+    })
+    expect(railChrome.title).toBe('项目与代码')
+    expect(railChrome.shellBgImage).toContain('linear-gradient')
+    expect(railChrome.titlebarBeforeShadow).not.toBe('none')
+    expect(railChrome.withLights).toBe('none')
     const started = page.locator(`[data-task-id="${sessionId}"]`)
     // The row keeps one line: where it came from is in its hover and in the words a screen reader reads.
     await expect.poll(() => started.locator('.sr-only').first().textContent()).toContain(`来自 ${TITLE}`)
