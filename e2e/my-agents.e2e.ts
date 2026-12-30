@@ -3016,12 +3016,20 @@ it('keeps Code on stage while quick chat uses the fixed private chat and separat
     await mkdir(folder)
     const added = await owner.addFolders({ paths: [folder], name: '交付工作台' })
     const { workspace } = (await added.json()) as { workspace: WorkspaceInfo }
-    const create = (name: string) =>
+    const create = (name: string, canDispatchCode = false) =>
       owner.json<CustomAgent>('custom-agents', {
         method: 'POST',
-        body: { requestId: randomUUID(), name, mode: 'agent', harnessId: 'standard', skills: [], instructions: '核对重试逻辑。' },
+        body: {
+          requestId: randomUUID(),
+          name,
+          mode: 'agent',
+          harnessId: 'standard',
+          canDispatchCode,
+          skills: [],
+          instructions: '核对重试逻辑。',
+        },
       })
-    const first = await create('阿澈')
+    const first = await create('阿澈', true)
     const second = await create('小满')
     const { sessionId: code } = await owner.json<{ sessionId: string }>('tasks', {
       method: 'POST',
@@ -3088,11 +3096,31 @@ it('keeps Code on stage while quick chat uses the fixed private chat and separat
     await dialog.waitFor({ state: 'hidden' })
     await pane.getByRole('textbox').focus()
     await page.mouse.move(0, 0)
+    const checkFormAlignment = async (target: Page, withDispatch = true) => {
+      const scope = target.locator('.quick-chat')
+      const field = await scope.locator('.qc-form textarea').boundingBox()
+      const send = await scope.getByRole('button', { name: '发送快聊消息', exact: true }).boundingBox()
+      if (!field || !send) throw new Error('Expected quick-chat form controls to have layout boxes')
+      const fieldCenter = field.y + field.height / 2
+      const sendCenter = send.y + send.height / 2
+      expect(Math.abs(sendCenter - fieldCenter)).toBeLessThanOrEqual(0.5)
+      if (withDispatch) {
+        const dispatch = await scope.getByRole('button', { name: '派活', exact: true }).boundingBox()
+        if (!dispatch) throw new Error('Expected quick-chat dispatch button to have layout box')
+        expect(Math.abs(dispatch.y + dispatch.height / 2 - fieldCenter)).toBeLessThanOrEqual(0.5)
+        expect(field.x + field.width).toBeLessThanOrEqual(dispatch.x + 0.5)
+        expect(dispatch.x + dispatch.width).toBeLessThanOrEqual(send.x + 0.5)
+      } else {
+        expect(field.x + field.width).toBeLessThanOrEqual(send.x + 0.5)
+      }
+      return field.height
+    }
     for (const width of [1560, 820, 390]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 920 })
       await settleShell(page)
       await pane.getByText(more, { exact: true }).waitFor()
       await noHorizontalOverflow(page, pane)
+      await checkFormAlignment(page)
       for (const colorScheme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme })
         await page.screenshot({
@@ -3104,6 +3132,58 @@ it('keeps Code on stage while quick chat uses the fixed private chat and separat
     }
     await page.setViewportSize({ width: 1560, height: 920 })
     await settleShell(page)
+    const singleHeight = await checkFormAlignment(page)
+    const box = pane.locator('.qc-form textarea')
+    for (const lines of [3, 8]) {
+      await box.fill(Array.from({ length: lines }, (_, index) => `第 ${index + 1} 行`).join('\n'))
+      const grown = await box.boundingBox()
+      const footer = await pane.locator('.qc-footer').boundingBox()
+      const dispatchBox = await pane.getByRole('button', { name: '派活', exact: true }).boundingBox()
+      const sendBox = await pane.getByRole('button', { name: '发送快聊消息', exact: true }).boundingBox()
+      if (!grown || !footer || !dispatchBox || !sendBox) throw new Error('Expected multi-line quick-chat controls to have layout boxes')
+      expect(grown.height).toBeGreaterThan(singleHeight)
+      if (lines === 8) expect(grown.height).toBeLessThanOrEqual(124.5)
+      const bottomLineCenter = grown.y + grown.height - singleHeight / 2
+      expect(Math.abs(dispatchBox.y + dispatchBox.height / 2 - bottomLineCenter)).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(sendBox.y + sendBox.height / 2 - bottomLineCenter)).toBeLessThanOrEqual(0.5)
+      expect(sendBox.y + sendBox.height).toBeLessThanOrEqual(footer.y + footer.height + 0.5)
+    }
+    await box.fill('')
+
+    // Peer without canDispatchCode (no 派活 button) also keeps send centred on the field.
+    await select(second.name)
+    await checkFormAlignment(page, false)
+    await select(first.name)
+
+    // Large text customisation (--lh-ui-para: 24px) shifts single-line height and keeps controls centred automatically.
+    const baseCustomization = (await owner.json<AppSnapshot>('snapshot')).customization!
+    const customized = await owner.json<{ revision: number }>('customization', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        baseRevision: baseCustomization.revision,
+        doc: { schema: 1, appearance: { textSize: 'large' } },
+      },
+    })
+    await expect.poll(async () => (await box.boundingBox())?.height).toBeGreaterThan(singleHeight)
+    await checkFormAlignment(page)
+    await owner.json('customization/reset', {
+      method: 'POST',
+      body: { requestId: randomUUID(), baseRevision: customized.revision },
+    })
+    await expect.poll(async () => (await box.boundingBox())?.height).toBe(singleHeight)
+
+    const touch = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN', reducedMotion: 'reduce', hasTouch: true })
+    try {
+      touch.setDefaultTimeout(8500)
+      await fullScopeBrowser(touch, host, owner, '触屏快聊验收')
+      await openSession(touch, code)
+      await touch.getByRole('button', { name: '同事快聊', exact: true }).click()
+      const touchHeight = await checkFormAlignment(touch)
+      expect(touchHeight).toBeGreaterThanOrEqual(44)
+    } finally {
+      await touch.close()
+    }
     await pane.getByRole('textbox').press('Escape')
     await pane.waitFor({ state: 'hidden' })
     expect(await promptValue(editor)).toBe(draft)
