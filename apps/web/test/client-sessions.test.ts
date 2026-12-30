@@ -339,7 +339,14 @@ describe('session row status', () => {
     for (const kind of ['running', 'stopping'] as const) {
       expect(state(renderLead({ kind }))).toBe('running')
       expect(renderLead({ kind })).toContain('ui-spinner')
+      expect(renderLead({ kind })).toContain('data-size="12"')
     }
+    const overlaid = renderToStaticMarkup(
+      createElement(SessionLead, { mark: 'running' }, createElement(MarkTile, { mark: 'codex', size: 14, bare: true })),
+    )
+    expect(overlaid).toContain('data-overlay=""')
+    expect(overlaid).toContain('data-size="12"')
+    expect(overlaid).not.toContain('data-size="20"')
     for (const status of [{ kind: 'read' }, { kind: 'frozen' }, { kind: 'ended', word: '已停止', unknown: 0 }] as const) {
       // The cell stays where it is with nothing in it.
       expect(renderLead(status)).toContain('class="session-lead"')

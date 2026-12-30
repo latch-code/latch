@@ -856,43 +856,49 @@
   height: 20px;
 }
 .session-lead {
+  position: relative;
   flex: none;
   display: grid;
   place-content: center;
   width: var(--sp-14);
 }
-.session-lead[data-overlay] {
-  position: relative;
-}
-.session-item.is-selected .session-lead[data-overlay] {
-  --row-base: var(--selected);
-}
-.session-lead[data-overlay] .state-mark {
+.session-lead[data-overlay] > .state-mark {
   position: absolute;
-  pointer-events: none;
-}
-.session-lead[data-overlay] .state-mark[data-state='running'] {
-  inset: -3px;
-  width: 20px;
-  height: 20px;
-}
-.session-lead[data-overlay] .state-mark:not([data-state='running']) {
   inset-inline-end: -3px;
   bottom: -6px;
   width: 11px;
   height: 11px;
   border-radius: var(--r-full);
-  background: linear-gradient(var(--row-tint, transparent) 0 0), linear-gradient(var(--row-base, transparent) 0 0), var(--sidebar);
+  background: var(--sidebar);
+  pointer-events: none;
 }
-/* Cover the logo behind the flagpole. The alert and unread dot have circular silhouettes. */
-.session-lead[data-overlay] .state-mark[data-state='waiting'] {
+/* Paint the cutout directly on the badge leaf so hover and selection never inherit variables into the logo or spinner. */
+@media (hover: hover) {
+  .session-item:not(.is-selected):hover .session-lead[data-overlay] > .state-mark {
+    background: linear-gradient(var(--hover) 0 0) var(--sidebar);
+  }
+  .session-list[data-scrolling] .session-item:not(.is-selected):hover .session-lead[data-overlay] > .state-mark {
+    background: var(--sidebar);
+  }
+}
+.session-item:not(.is-selected):has(.session-item-more[aria-expanded='true']) .session-lead[data-overlay] > .state-mark {
+  background: linear-gradient(var(--hover) 0 0) var(--sidebar);
+}
+.session-item.is-selected .session-lead[data-overlay] > .state-mark {
+  background: linear-gradient(var(--selected) 0 0) var(--sidebar);
+}
+/* Cover the logo behind the flagpole. The spinner, alert and unread dot have circular silhouettes. */
+.session-lead[data-overlay] > .state-mark[data-state='waiting'] {
   border-start-start-radius: 0;
 }
-.session-lead[data-overlay] .state-mark > .ui-icon {
+.session-lead[data-overlay] > .state-mark > .ui-icon {
   width: inherit;
   height: inherit;
 }
-.session-lead[data-overlay] .state-mark[data-state='unread'] {
+.session-lead[data-overlay] > .state-mark[data-state='running'] {
+  bottom: -5px;
+}
+.session-lead[data-overlay] > .state-mark[data-state='unread'] {
   bottom: -4px;
   width: 9px;
   height: 9px;
@@ -902,6 +908,10 @@
 .sidebar-running > .ui-spinner {
   border-right-color: currentColor;
   border-width: 2px;
+}
+.session-lead[data-overlay] > .state-mark > .ui-spinner {
+  width: 9px;
+  height: 9px;
 }
 .session-extra {
   flex: none;
@@ -1241,11 +1251,37 @@
   place-items: center;
   width: 12px;
   height: 12px;
-  background: var(--sidebar);
+  background: var(--surface);
   border-radius: var(--r-full);
-  box-shadow: 0 0 0 1px var(--sidebar);
+  box-shadow: 0 0 0 1px var(--surface);
   color: var(--ink);
   pointer-events: none;
+}
+@media (hover: hover) {
+  .ui-icon-button:hover:not([aria-disabled='true']) .space-running {
+    background: linear-gradient(var(--hover) 0 0) var(--surface);
+    box-shadow:
+      0 0 0 1px var(--hover),
+      0 0 0 1px var(--surface);
+  }
+}
+.ui-icon-button:is([aria-pressed='true'], [aria-expanded='true']):not([aria-disabled='true']) .space-running {
+  background: linear-gradient(var(--hover) 0 0) var(--surface);
+  box-shadow:
+    0 0 0 1px var(--hover),
+    0 0 0 1px var(--surface);
+}
+.ui-icon-button:active:not([aria-disabled='true']) .space-running {
+  background: linear-gradient(var(--press) 0 0) var(--surface);
+  box-shadow:
+    0 0 0 1px var(--press),
+    0 0 0 1px var(--surface);
+}
+.workbench-tablet-rail > .ui-icon-button[data-lit] .space-running {
+  background: linear-gradient(var(--selected) 0 0) var(--surface);
+  box-shadow:
+    0 0 0 1px var(--selected),
+    0 0 0 1px var(--surface);
 }
 .space-running .ui-spinner {
   --spinner-size: 10px;
@@ -1266,7 +1302,7 @@
   position: absolute;
   right: calc(50% - 16px);
   bottom: calc(50% + var(--sp-2));
-  box-shadow: 0 0 0 1px var(--sidebar);
+  box-shadow: 0 0 0 1px var(--surface);
 }
 .ui-icon-button-badge:has(> .space-running) > .space-dot {
   position: absolute;

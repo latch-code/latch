@@ -124,7 +124,7 @@ const statusKey = (status: RowStatus) => (status.kind === 'ended' ? `ended:${sta
 export function StateMark({ state, overIcon = false }: { state: RowMark; overIcon?: boolean }) {
   return (
     <span className="state-mark" data-state={state} aria-hidden="true">
-      {state === 'running' && <Spinner size={overIcon ? 20 : 12} />}
+      {state === 'running' && <Spinner size={12} />}
       {state === 'waiting' && <Icon icon={WaitingGlyph} size={overIcon ? 12 : 14} />}
       {state === 'failed' && <Icon icon={AlertGlyph} size={overIcon ? 12 : 14} />}
     </span>
