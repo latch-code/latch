@@ -1,8 +1,10 @@
 import { TransferAction } from '../shell/ProjectTransfer.tsx'
 import { QuestionRecord } from '../composer/QuestionDrawer.tsx'
 import { UserText } from './MentionedText.tsx'
+import { QuestionReply } from './QuestionReply.tsx'
 import { MessageAttachments } from './MessageAttachments.tsx'
-import { createContext, Fragment, memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, Fragment, memo, use, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { TranscriptHydrationContext } from './transcriptHydration.ts'
 import { GitFork, RotateCcw } from 'lucide-react'
 import { splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
 import { MessageContent, ReasoningContent } from '../MessageContent.tsx'
@@ -390,6 +392,8 @@ function UserMessage({
     && !message.accountSeed
     && !message.fileRefs?.length
   const tall = useTallBubble(bubble, alwaysFits, message.text, sourceText, 'resize')
+  const finding = message.questionReplyTo && use(TranscriptHydrationContext).forceMount
+  const clamped = tall && !whole && !finding
   return (
     <article
       className="message message-user"
@@ -425,8 +429,17 @@ function UserMessage({
       {message.origin === 'conversation-reference' && <p className="message-change-note">{COPY.readReference}</p>}
       <MessageAttachments attachments={message.attachments} />
       {(sourceText ?? message.text) && (
-        <div className="user-bubble" data-clamped={tall && !whole ? '' : undefined}>
-          <div className="user-bubble-text" ref={bubble}>
+        <div className="user-bubble" data-clamped={clamped ? '' : undefined} data-finding={finding ? '' : undefined}>
+          <div
+            className="user-bubble-text"
+            ref={bubble}
+            onFocus={
+              clamped && message.questionReplyTo
+                ? event => {
+                    if (event.target.matches(':focus-visible')) setWhole(true)
+                  }
+                : undefined
+            }>
             {sourceText === undefined && message.forkContext && message.nativeFork && !message.forkContext.moved && (
               // The harness forked its own record: the text record was not sent, so there is none to show.
               <p className="fork-context">
@@ -470,10 +483,16 @@ function UserMessage({
               </details>
             )}
             <div ref={prompt} className="user-side-source">
-              {sourceText !== undefined ? <VisibleText text={text} /> : <UserText text={text} refs={message.fileRefs} />}
+              {sourceText !== undefined ? (
+                <VisibleText text={text} />
+              ) : message.questionReplyTo && !message.fileRefs?.length ? (
+                <QuestionReply sourceId={message.questionReplyTo} text={text} />
+              ) : (
+                <UserText text={text} refs={message.fileRefs} />
+              )}
             </div>
           </div>
-          {tall && (
+          {tall && !finding && (
             <button
               type="button"
               className="user-bubble-more"
@@ -746,6 +765,7 @@ export const MessageRow = memo(
     && a.message.origin === b.message.origin
     && a.message.suggestedQuestions === b.message.suggestedQuestions
     && a.message.suggestedAnswer === b.message.suggestedAnswer
+    && a.message.questionReplyTo === b.message.questionReplyTo
     && a.message.proposedPlan === b.message.proposedPlan
     && a.message.steered === b.message.steered
     && a.message.steerDelivery === b.message.steerDelivery,

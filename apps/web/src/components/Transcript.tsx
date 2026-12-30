@@ -94,6 +94,7 @@ import { GenerativeUiToolRow } from '../generative-ui/GenerativeUiCard.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { SubagentApprovals, SubagentGroup, SubagentInspect, SubagentRow, SubagentStop } from './SubagentRow.tsx'
 import { QuestionResultCard } from '../composer/QuestionDrawer.tsx'
+import { QuestionReplySources } from './QuestionReply.tsx'
 import { TurnFooter, type TurnRetry } from './TurnFooter.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { transcriptMarkdown } from '../exportMarkdown.ts'
@@ -1459,7 +1460,7 @@ interface TranscriptProps {
   /** Opens the child conversation, remembering its trigger for the return. */
   onInspectSubagent?: (subagentId: string, opener?: HTMLElement) => void
   /** Brings a row into view, for what the status line points at. */
-  onReveal?: (messageId: string) => void
+  onReveal?: (messageId: string, offset?: number, hold?: boolean) => void
   contextToolMessageId?: string | undefined
   /** The Host's per-turn records and what this device may do with them. */
   changes?: Pick<TurnSummaryOptionsValue, 'undo' | 'offline'> & { enabled: boolean }
@@ -1528,6 +1529,10 @@ export const Transcript = memo(function Transcript({
   const detail = useLiveDetail(props.detail, props.live)
   const ownProjection = useTranscriptProjection(props.projection ? null : detail)
   const projection = props.projection ?? ownProjection
+  const questionSources = useMemo(
+    () => ({ byId: projection.byId, reveal: props.retained ? undefined : onReveal }),
+    [projection.byId, props.retained, onReveal],
+  )
   const tail = liveTurn(projection, detail)
   const committedTail = projection.turns.at(-1)
   const tailModel = useMemo(() => (committedTail ? turnModel(committedTail) : undefined), [committedTail])
@@ -1910,7 +1915,9 @@ export const Transcript = memo(function Transcript({
                 <TranscriptHydrationContext.Provider value={hydration}>
                   <TurnSlotContext.Provider value={windowing.slot}>
                     <LinkDeliveryKey.Provider value={deliveryScope ? `${deliveryScope}\0${sessionId}` : undefined}>
-                      <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                      <QuestionReplySources.Provider value={questionSources}>
+                        <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                      </QuestionReplySources.Provider>
                     </LinkDeliveryKey.Provider>
                   </TurnSlotContext.Provider>
                 </TranscriptHydrationContext.Provider>

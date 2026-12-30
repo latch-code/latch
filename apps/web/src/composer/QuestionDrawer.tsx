@@ -1020,7 +1020,7 @@ export function QuestionRecord({
       <dl>
         {rows.map(({ title, options, answer }, index) => (
           <div key={index}>
-            <dt>
+            <dt data-question-id={questions ? `q${index}` : undefined} tabIndex={questions ? -1 : undefined}>
               <VisibleText text={title} />
             </dt>
             {answer ? (

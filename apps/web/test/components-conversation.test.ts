@@ -210,6 +210,61 @@ it('folds async questions and their answers at the original message without offe
   expect(declined).toContain('Which branch?')
 })
 
+describe('answers in user bubbles', () => {
+  const question: Message = {
+    id: 'ask',
+    role: 'assistant',
+    text: 'Which one?',
+    suggestedQuestions: [{ title: 'Which one?', options: [] }],
+    suggestedAnswer: { answers: [{ questionId: 'q0', label: 'Which one?', choices: [], other: 'First\n\n> Keep this quote' }] },
+  }
+  const text = '> Which one?\n\nFirst\n\n> Keep this quote'
+  const reply: Message = { id: 'reply', role: 'user', questionReplyTo: question.id, text }
+  const draw = (...messages: Message[]) => transcriptOf({ summary: session(), messages, approvals: [], liveText: '', cursor: 1 }, false)
+
+  it('pairs the recorded question with the entire free-text answer even when navigation is unavailable', () => {
+    const html = draw(question, reply)
+    expect(textsOf(html, 'user-reply-quote-text')).toEqual(['Which one?'])
+    expect(html).toContain('<dd>First\n\n&gt; Keep this quote</dd>')
+    expect(html).not.toContain('查看原提问')
+  })
+
+  it('keeps the same single answer before its receipt, without guessing a duplicate title or a second field', () => {
+    const field = { title: 'Which one?', options: [] }
+    const pending: Message = { id: question.id, role: 'assistant', text: field.title, suggestedQuestions: [field] }
+    const single: Message = { ...reply, steered: true, text: '> Which one?\n\nFirst' }
+    const source = { ...pending, suggestedAnswer: { answers: [{ questionId: 'q0', label: field.title, choices: [], other: 'First' }] } }
+    const before = draw(pending, single)
+    expect(textsOf(before, 'user-reply-quote-text')).toEqual([field.title])
+    expect(textsOf(before, 'user-question-reply')).toEqual(textsOf(draw(source, single), 'user-question-reply'))
+    expect(draw({ ...pending, suggestedQuestions: [field, field] }, single)).not.toContain('user-question-reply')
+    expect(draw(pending, reply)).not.toContain('user-question-reply')
+    expect(draw(pending, { ...single, text: '> Another question?\n\nFirst' })).not.toContain('user-question-reply')
+  })
+
+  it('renders code in typed answers while leaving option labels literal', () => {
+    const answer = 'Use `main`\n```ts\nconst branch = "main"\n```'
+    const body = { ...reply, text: '> Which one?\n\n' + answer }
+    const render = (value: { choices: string[]; other?: string }) =>
+      draw({ ...question, suggestedAnswer: { answers: [{ questionId: 'q0', label: 'Which one?', ...value }] } }, body)
+    const typed = render({ choices: [], other: answer })
+    expect(typed).toContain('<code class="user-inline-code">main</code>')
+    expect(typed).toContain('<pre class="user-code">')
+    expect(render({ choices: [answer] })).not.toContain('<code')
+  })
+
+  it('preserves ordinary quotes, unloaded sources and replies whose record does not match', () => {
+    for (const html of [
+      draw(question, { id: 'ordinary', role: 'user', text }),
+      draw(reply),
+      draw({ ...question, suggestedAnswer: { answers: [{ questionId: 'q0', label: 'Which one?', choices: ['Other'] }] } }, reply),
+    ]) {
+      expect(html).not.toContain('user-question-reply')
+      expect(textsOf(html, 'user-bubble-text')).toEqual(['&gt; Which one?\n\nFirst\n\n&gt; Keep this quote'])
+    }
+  })
+})
+
 describe('with the connection down', () => {
   it('names the helper on a failed reply without replacing the Host reason or message identity', () => {
     const message: Message = { id: 'failed-note', role: 'system', state: 'failed', text: '本地验收模型暂时不可用' }

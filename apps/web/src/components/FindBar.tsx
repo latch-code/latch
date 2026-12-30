@@ -180,7 +180,12 @@ export function FindBar({
     for (let node = walker.nextNode(); node && matches.length < 500; node = walker.nextNode()) {
       const element = node.parentElement,
         row = element?.closest<HTMLElement>('[data-message-id]')
-      if (!row || element?.closest(`button, input, textarea, [aria-hidden="true"], ${TOOL_OUTPUT}`)) continue
+      // A submitted question is still part of the user's message even when it links to the original form.
+      if (
+        !row
+        || element?.closest(`button:not(.user-question-reply .user-reply-quote), input, textarea, [aria-hidden="true"], ${TOOL_OUTPUT}`)
+      )
+        continue
       if (ids && !ids.has(row.dataset.messageId!)) continue
       // Code and a command line are searched as one text: colouring splits their text into tokens, which must not change
       // what matches.
@@ -291,6 +296,8 @@ export function FindBar({
         target.outputIndex === undefined
           ? target.range?.startContainer.parentElement
           : target.row.querySelector('.tool-tray > .ui-collapse > .ui-collapse-inner')
+      const question = inner?.closest<HTMLDetailsElement>('details.question-result')
+      if (question) question.open = true
       for (
         let hidden = (inner ?? target.row).closest('[hidden="until-found"]');
         hidden;
