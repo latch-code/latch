@@ -9,6 +9,11 @@
 /* The rail lives inside the existing sidebar track. Its width never animates with the list. */
 .v3-frame {
   --rail-size: 50px;
+  --rail-mark-size: 20px;
+  --rail-mark-inset: calc((var(--rail-size) - var(--rail-mark-size)) / 2);
+  --sidebar-gutter: var(--sp-8);
+  /* Aligns the list title with .sidebar-body's outer gutter plus --row-inset (10px). */
+  --sidebar-head-inset: calc(var(--sidebar-gutter) + var(--sp-10));
 }
 .app-shell.v3-frame {
   padding-block-start: var(--stage-top);
@@ -149,14 +154,14 @@
 .v3-frame > .sidebar > .sidebar-body {
   flex: none;
   width: calc(var(--sidebar-open-width) - var(--rail-size));
-  padding: var(--sp-6) var(--sp-8) var(--sp-8);
+  padding: var(--sp-6) var(--sidebar-gutter) var(--sidebar-gutter);
 }
 .v3-frame > .sidebar .sidebar-top:empty {
   display: none;
 }
 .v3-frame > .sidebar .sidebar-top:not(:empty) {
-  margin-inline: calc(-1 * var(--sp-8));
-  padding: 0 var(--sp-8);
+  margin-inline: calc(-1 * var(--sidebar-gutter));
+  padding: 0 var(--sidebar-gutter);
   margin-bottom: var(--sp-8);
   border-bottom: 0;
 }
@@ -167,19 +172,22 @@
 }
 .v3-frame .titlebar:not([data-shut]) .titlebar-lead {
   --lead-inset: 0px;
-  padding-right: var(--sp-10);
-  gap: var(--sp-4);
+  gap: var(--sp-2);
 }
+.app-shell.v3-frame .titlebar .titlebar-lead {
+  padding-inline-end: var(--sp-6);
+}
+/* Centre the mark over the rail and line the list title up with the rows across the divider. */
 .app-shell.v3-frame .titlebar .titlebar-wordmark {
   margin-inline-start: 0;
   min-width: 0;
   flex: 1;
   font-size: var(--fs-ui);
   font-weight: 600;
-  gap: var(--sp-10);
+  gap: 0;
 }
 .v3-frame .titlebar:not([data-lights]) .titlebar-wordmark > .brand-mark {
-  margin-inline: var(--sp-12);
+  margin-inline: var(--rail-mark-inset) calc(var(--rail-mark-inset) + var(--sidebar-head-inset));
   flex: none;
 }
 .v3-frame .titlebar-wordmark-text {
@@ -199,7 +207,7 @@
 }
 .v3-frame .titlebar[data-shut] .titlebar-lead > .brand-mark {
   position: absolute;
-  inset-inline-start: var(--sp-12);
+  inset-inline-start: var(--rail-mark-inset);
 }
 .work-travel {
   display: flex;
@@ -408,7 +416,8 @@
   z-index: 1;
   inset: 0 auto auto calc(var(--rail-size) + var(--sp-4));
   width: max(254px, calc(var(--sidebar-open-width) - var(--rail-size)));
-  padding: var(--sp-6) var(--sp-10) var(--sp-6) var(--sp-12);
+  padding-block: var(--sp-6);
+  padding-inline: var(--sidebar-head-inset) var(--sidebar-gutter);
   font-size: var(--fs-ui);
   font-weight: 600;
 }
@@ -605,9 +614,6 @@
 }
 .shell-stack[data-rail] .pl-overview[data-compact] {
   display: none;
-}
-.app-shell.v3-frame .titlebar .titlebar-lead {
-  padding-inline-end: var(--sp-6);
 }
 .v3-frame[data-sidebar='collapsed'] .sidebar-resize {
   pointer-events: none;

@@ -332,6 +332,7 @@
 .computer-scope {
   flex: 0 1 auto;
   min-width: 0;
+  padding-inline: var(--row-inset, var(--sp-10)) var(--sp-6);
   color: var(--ink);
 }
 .computer-scope > .ui-icon {
@@ -551,6 +552,7 @@
 }
 .sidebar-space-tools .sidebar-nav-row {
   height: 30px;
+  padding-inline: var(--row-inset, var(--sp-10)) var(--sp-8);
 }
 @media (pointer: coarse) {
   .sidebar-quick .sidebar-nav-row {
