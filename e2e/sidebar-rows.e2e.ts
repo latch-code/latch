@@ -823,8 +823,21 @@ describe('sidebar rows', () => {
           await close()
         }
         const states = { command: 'running', approval: 'waiting', asking: 'waiting', failed: 'failed', unread: 'unread' }
-        for (const [id, state] of Object.entries(states))
-          expect(await row(page, id).locator('.session-lead .state-mark').getAttribute('data-state'), id).toBe(state)
+        for (const [id, state] of Object.entries(states)) {
+          const item = row(page, id)
+          const mark = item.locator('.session-lead .state-mark')
+          expect(await mark.getAttribute('data-state'), id).toBe(state)
+          if (state === 'running') continue
+          // Keep badges on the lower right, with the same title clearance as the running ring.
+          const badge = (await mark.boundingBox())!
+          const tile = (await item.locator('.session-lead').boundingBox())!
+          const title = (await item.locator('.session-title').boundingBox())!
+          expect([badge.width, badge.height], id).toEqual(state === 'unread' ? [9, 9] : [11, 11])
+          expect(badge.x + badge.width - (tile.x + tile.width), id).toBe(3)
+          expect(badge.y + badge.height - (tile.y + tile.height), id).toBe(state === 'unread' ? 4 : 6)
+          expect(title.x - (badge.x + badge.width), id).toBe(3)
+          if (state !== 'unread') expect(await mark.locator('svg').boundingBox(), id).toEqual(badge)
+        }
         const running = row(page, 'routed')
         const ring = (await running.locator('.state-mark .ui-spinner').boundingBox())!
         const logo = (await running.locator('.session-lead .ui-tile').boundingBox())!
