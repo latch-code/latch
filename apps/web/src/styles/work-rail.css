@@ -42,6 +42,17 @@
   box-sizing: border-box;
   pointer-events: none;
   will-change: transform;
+  transition:
+    left var(--m-panel) var(--e-panel),
+    right var(--m-panel) var(--e-panel),
+    top var(--m-panel) var(--e-panel);
+}
+.app-shell.v3-frame[data-folding] > .stage-outline > [data-edge] {
+  transition-duration: calc(var(--m-panel) * 0.7);
+  transition-timing-function: var(--e-exit);
+}
+.app-shell.v3-frame:is([data-resizing], [data-placed], [data-layout-changing]) > .stage-outline > [data-edge] {
+  transition: none;
 }
 /* Two corners and the line between them. The ring fills what a square page leaves outside the curve; the clip ends it where the sides begin. */
 .stage-outline > :is([data-edge='top'], [data-edge='bottom']) {
@@ -382,6 +393,14 @@
 .v3-frame[data-sidebar='collapsed']:not([data-preview-space]) > .sidebar > .sidebar-body {
   visibility: hidden;
   pointer-events: none;
+  opacity: 0;
+  transform: translateX(calc(-1 * var(--sp-16)));
+  content-visibility: hidden;
+  transition:
+    transform calc(var(--m-panel) * 0.7) var(--e-exit),
+    opacity calc(var(--m-panel) * 0.7) var(--e-exit),
+    visibility 0s linear calc(var(--m-panel) * 0.7),
+    content-visibility 0s linear calc(var(--m-panel) * 0.7) allow-discrete;
 }
 .v3-frame[data-preview-space] > .sidebar {
   overflow: visible;
@@ -482,26 +501,23 @@
   }
 }
 /*
- * Only transform the list. Interpolating the grid would reflow the full conversation on each animation frame, and so
- * would sliding the stage under its title row: the column, the stage and its head land in the same frame, for this Mac's
- * workbench and for another computer's.
+ * The rail frame shares the same column slide as classic mode, keeping transcript width held steady via
+ * beginPaneTransition so the list, stage outline and conversation edges land smoothly together.
  */
-.shell-stack[data-rail] > .app-shell[data-embedded-stage] {
-  transition: grid-template-columns var(--m-panel) var(--e-panel);
-}
-.shell-stack[data-rail] > .app-shell[data-sidebar-toggled],
-.shell-stack[data-rail] > [data-sidebar-toggled] :is(.titlebar-lead, .sidebar-resize, .inspector-column, .inspector-resize),
-.shell-stack[data-rail] > [data-sidebar-toggled] > .titlebar:not([data-embedded])::before,
-.shell-stack[data-rail] > [data-sidebar-toggled] > :is(.workspace, .workbench-home, .agents-page),
-.shell-stack[data-rail] > [data-sidebar-toggled] > .workspace > .workspace-view > .topbar {
+:where(:root:is([data-motion='reduce'], [data-capture='still'])) .app-shell.v3-frame > .stage-outline > [data-edge],
+:where(:root:is([data-motion='reduce'], [data-capture='still']))
+  .v3-frame[data-sidebar='collapsed']:not([data-preview-space])
+  > .sidebar
+  > .sidebar-body {
+  transform: none;
   transition: none;
 }
-/* The list comes back in a short step, not across the column it already fills. */
-.app-shell.v3-frame > .sidebar > .sidebar-body {
-  transition-duration: var(--m-enter);
-}
-.v3-frame[data-sidebar='collapsed']:not([data-preview-space]) > .sidebar > .sidebar-body {
-  transform: translateX(calc(-1 * var(--sp-8)));
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.v3-frame > .stage-outline > [data-edge],
+  .v3-frame[data-sidebar='collapsed']:not([data-preview-space]) > .sidebar > .sidebar-body {
+    transform: none;
+    transition: none;
+  }
 }
 
 .pj-room-entry {

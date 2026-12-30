@@ -45,6 +45,22 @@
 @media (min-width: 1024px) {
   .app-shell:not([data-inspector='sheet'], [data-board-window]) .titlebar-foot {
     margin-inline-end: max(0px, calc(var(--inspector-width) - var(--window-controls) + var(--sp-8)));
+    transition: margin-inline-end var(--m-panel) var(--e-panel);
+  }
+  .app-shell[data-folding]:not([data-inspector='sheet'], [data-board-window]) .titlebar-foot {
+    transition-duration: calc(var(--m-panel) * 0.7);
+    transition-timing-function: var(--e-exit);
+  }
+  .app-shell:is([data-resizing], [data-placed], [data-layout-changing]):not([data-inspector='sheet'], [data-board-window]) .titlebar-foot {
+    transition: none;
+  }
+  :root[data-motion='reduce'] .app-shell:not([data-inspector='sheet'], [data-board-window]) .titlebar-foot {
+    transition: none;
+  }
+}
+@media (min-width: 1024px) and (prefers-reduced-motion: reduce) {
+  .app-shell:not([data-inspector='sheet'], [data-board-window]) .titlebar-foot {
+    transition: none;
   }
 }
 .workbench-pane-controls {

@@ -1,8 +1,122 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
+import { captureStill, motionAllowed } from './changes.ts'
 import { cx } from './internal.ts'
 import { UI_COPY, useUiLocale } from './locale.ts'
 
 export type ResizePhase = 'drag' | 'commit'
+
+const LAYOUT_MOTION_KEY = Symbol.for('latch.layoutMotion')
+const LAYOUT_MOTION_EVENT = 'latch:layout-motion'
+
+interface LayoutMotionState {
+  transitions: number
+  widthTransitions: number
+  dragging: 'width' | 'height' | null
+}
+
+declare global {
+  interface Document {
+    [LAYOUT_MOTION_KEY]?: LayoutMotionState
+  }
+}
+
+let activeTransitions = 0
+let activeWidthTransitions = 0
+let activeDrag: 'width' | 'height' | null = null
+const motionListeners = new Set<() => void>()
+let resizingObserver: MutationObserver | undefined
+let lastMoving = false
+let lastWidthMoving = false
+
+function syncMotionDocumentState(): void {
+  if (typeof document === 'undefined') return
+  const current = document[LAYOUT_MOTION_KEY]
+  if (current) {
+    current.transitions = activeTransitions
+    current.widthTransitions = activeWidthTransitions
+    current.dragging = activeDrag
+  } else {
+    document[LAYOUT_MOTION_KEY] = {
+      transitions: activeTransitions,
+      widthTransitions: activeWidthTransitions,
+      dragging: activeDrag,
+    }
+  }
+}
+
+function readResizing(): { moving: boolean; widthMoving: boolean } {
+  const value = typeof document !== 'undefined' ? document.documentElement.dataset.resizing : undefined
+  const dragging = activeDrag !== null || value !== undefined
+  const widthDragging = activeDrag === 'width' || value === ''
+  return {
+    moving: dragging || activeTransitions > 0,
+    widthMoving: widthDragging || activeWidthTransitions > 0,
+  }
+}
+
+function notifyLayoutMoving(): void {
+  syncMotionDocumentState()
+  const next = readResizing()
+  if (next.moving === lastMoving && next.widthMoving === lastWidthMoving) return
+  lastMoving = next.moving
+  lastWidthMoving = next.widthMoving
+  if (typeof document !== 'undefined') document.dispatchEvent(new Event(LAYOUT_MOTION_EVENT))
+  for (const listener of [...motionListeners]) listener()
+}
+
+/** True while any pane resize handle is being dragged or a shell column/drawer transition is in flight. */
+export function isLayoutMoving(): boolean {
+  return readResizing().moving
+}
+
+/** True while a horizontal width drag or width-changing pane transition is active (excludes height-only drags). */
+export function isWidthResizing(): boolean {
+  return readResizing().widthMoving
+}
+
+/** Subscribes to start/end of pane drags and layout transitions using one shared root observer. */
+export function watchLayoutMoving(listener: () => void): () => void {
+  if (motionListeners.size === 0) {
+    const initial = readResizing()
+    lastMoving = initial.moving
+    lastWidthMoving = initial.widthMoving
+    if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
+      resizingObserver = new MutationObserver(notifyLayoutMoving)
+      resizingObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-resizing'] })
+    }
+  }
+  motionListeners.add(listener)
+  return () => {
+    motionListeners.delete(listener)
+    if (motionListeners.size === 0) {
+      resizingObserver?.disconnect()
+      resizingObserver = undefined
+    }
+  }
+}
+
+/**
+ * Marks a pane open/close transition in flight so heavy observers (transcript reflow, Backdrop bitmap resize, tab
+ * measurement, panel width hooks) hold steady during the slide and run once when it settles.
+ */
+export function beginPaneTransition(durationMs: number, options: { width?: boolean } = {}): () => void {
+  if (durationMs <= 0 || !motionAllowed() || captureStill()) return () => {}
+  const width = options.width !== false
+  let active = true
+  activeTransitions += 1
+  if (width) activeWidthTransitions += 1
+  notifyLayoutMoving()
+  const end = () => {
+    if (!active) return
+    active = false
+    clearTimeout(timer)
+    activeTransitions = Math.max(0, activeTransitions - 1)
+    if (width) activeWidthTransitions = Math.max(0, activeWidthTransitions - 1)
+    notifyLayoutMoving()
+  }
+  const timer = setTimeout(end, durationMs)
+  return end
+}
 
 /**
  * The edge of a pane: an invisible 8px hit zone which shows a 1px line in line-strong after a 300ms hover (at once while dragging,
@@ -48,8 +162,8 @@ export function ResizeHandle({
   style?: CSSProperties
 }) {
   useUiLocale()
+  const handleRef = useRef<HTMLDivElement>(null)
   const drag = useRef<{ pointer: number; position: number; from: number; last: number; cancelled?: true; cleanup: () => void } | null>(null)
-  const [dragging, setDragging] = useState(false)
   const report = useRef(onResize)
   report.current = onResize
   // Removed in the middle of a drag (the window crossed a breakpoint): the page must not keep the resize cursor and
@@ -60,8 +174,14 @@ export function ResizeHandle({
       if (!current) return
       drag.current = null
       current.cleanup()
-      delete document.documentElement.dataset.resizing
-      report.current(current.last, 'commit')
+      delete handleRef.current?.dataset.dragging
+      try {
+        report.current(current.last, 'commit')
+      } finally {
+        activeDrag = null
+        delete document.documentElement.dataset.resizing
+        notifyLayoutMoving()
+      }
     },
     [],
   )
@@ -75,16 +195,23 @@ export function ResizeHandle({
     if (!current) return
     drag.current = null
     current.cleanup()
-    if (target) {
+    const node = target ?? handleRef.current
+    if (node) {
       try {
-        if (target.hasPointerCapture?.(current.pointer)) target.releasePointerCapture(current.pointer)
+        if (node.hasPointerCapture?.(current.pointer)) node.releasePointerCapture(current.pointer)
       } catch {
         // Ignore release errors when the pointer is already inactive.
       }
+      delete node.dataset.dragging
     }
-    setDragging(false)
-    delete document.documentElement.dataset.resizing
-    report.current(size, 'commit')
+    // Commit before releasing root layout-motion locks so an owner's layout flush never forces a full-transcript reflow inside pointerup.
+    try {
+      report.current(size, 'commit')
+    } finally {
+      activeDrag = null
+      delete document.documentElement.dataset.resizing
+      notifyLayoutMoving()
+    }
   }
 
   const end = (event: PointerEvent<HTMLDivElement>) => {
@@ -120,6 +247,7 @@ export function ResizeHandle({
 
   return (
     <div
+      ref={handleRef}
       role="separator"
       aria-orientation={orientation}
       aria-label={label}
@@ -130,7 +258,7 @@ export function ResizeHandle({
       tabIndex={0}
       className={cx('ui-resize-handle', className)}
       data-edge={edge}
-      data-dragging={dragging ? '' : undefined}
+      data-dragging={drag.current ? '' : undefined}
       style={style}
       onKeyDown={keydown}
       onDoubleClick={() => {
@@ -182,9 +310,29 @@ export function ResizeHandle({
             window.removeEventListener('keydown', onKey, true)
           },
         }
+        // Notify motion watchers BEFORE mutating :root[data-resizing] or target[data-dragging] so transcript width-hold
+        // and Backdrop box reads hit the clean layout tree instead of forcing a synchronous full-document style recalc.
+        activeDrag = horizontal ? 'height' : 'width'
+        notifyLayoutMoving()
+        target.dataset.dragging = ''
         document.documentElement.dataset.resizing = horizontal ? 'horizontal' : ''
-        onDragStart?.()
-        setDragging(true)
+        try {
+          onDragStart?.()
+        } catch (error) {
+          const started = drag.current
+          drag.current = null
+          started?.cleanup()
+          try {
+            if (target.hasPointerCapture?.(event.pointerId)) target.releasePointerCapture(event.pointerId)
+          } catch {
+            // Ignore release errors when capture was not held.
+          }
+          delete target.dataset.dragging
+          activeDrag = null
+          delete document.documentElement.dataset.resizing
+          notifyLayoutMoving()
+          throw error
+        }
       }}
       onPointerMove={event => {
         if (drag.current?.pointer !== event.pointerId || drag.current.cancelled) return

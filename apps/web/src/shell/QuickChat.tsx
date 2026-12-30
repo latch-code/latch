@@ -1,6 +1,6 @@
 import { createContext, lazy, Suspense, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { MessageSquare } from 'lucide-react'
-import { Button, IconButton } from '@latch-code/ui'
+import { Button, IconButton, MOTION, usePresence } from '@latch-code/ui'
 import type { CustomAgentSummary } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import { personalChat, topicOwner } from '../agents/chat.ts'
@@ -136,9 +136,16 @@ export function useQuickChatWith(owner: string | undefined): ((from: HTMLElement
 
 export function QuickChatPane() {
   const state = useContext(Current)
-  return state ? (
+  const last = useRef(state)
+  if (state) last.current = state
+  const presence = usePresence(!!state, Math.round(MOTION.panel * 0.7))
+  // Only retain docked quick chat for its slide-out transition; modal sheets handle their own close immediately.
+  const shown = state ?? (presence.present && !last.current?.over ? last.current : undefined)
+  // Do not hold a closing docked chat across a route change away from sessions.
+  const visible = shown && (state || shown.shell.route.entry === 'sessions') ? shown : undefined
+  return visible ? (
     <Suspense fallback={null}>
-      <Panel {...state} />
+      <Panel {...visible} leaving={!state && presence.leaving} />
     </Suspense>
   ) : null
 }

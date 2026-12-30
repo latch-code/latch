@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
-import { ResizeHandle, type ResizePhase } from '../src/index.ts'
+import { beginPaneTransition, isLayoutMoving, isWidthResizing, ResizeHandle, watchLayoutMoving, type ResizePhase } from '../src/index.ts'
 
 /** A column on the left with its handle on its end edge; widths are clamped by the owner, as the page does. */
 function Column({ onChange, onDragStart }: { onChange?: (width: number, phase: ResizePhase) => void; onDragStart?: () => void }) {
@@ -246,5 +246,89 @@ describe('resize handle', () => {
     await userEvent.tab()
     expect(line().transitionDelay).toBe('0s')
     await expect.poll(() => line().opacity).toBe('1')
+  })
+
+  it('tracks pane drags and transitions through shared layout-motion helpers without mutating :root on transitions', async () => {
+    const events: Array<[boolean, boolean]> = []
+    const stop = watchLayoutMoving(() => {
+      events.push([isLayoutMoving(), isWidthResizing()])
+    })
+    try {
+      expect([isLayoutMoving(), isWidthResizing()]).toEqual([false, false])
+      const endWidth = beginPaneTransition(200)
+      expect([isLayoutMoving(), isWidthResizing()]).toEqual([true, true])
+      expect(document.documentElement.dataset.resizing).toBeUndefined()
+      endWidth()
+      expect([isLayoutMoving(), isWidthResizing()]).toEqual([false, false])
+
+      const endHeight = beginPaneTransition(200, { width: false })
+      expect([isLayoutMoving(), isWidthResizing()]).toEqual([true, false])
+      endHeight()
+      expect([isLayoutMoving(), isWidthResizing()]).toEqual([false, false])
+
+      document.documentElement.dataset.motion = 'reduce'
+      const endReduced = beginPaneTransition(200)
+      expect([isLayoutMoving(), isWidthResizing()]).toEqual([false, false])
+      endReduced()
+      delete document.documentElement.dataset.motion
+
+      expect(events).toEqual([
+        [true, true],
+        [false, false],
+        [true, false],
+        [false, false],
+      ])
+    } finally {
+      stop()
+      delete document.documentElement.dataset.motion
+    }
+  })
+
+  it('updates data-dragging and notifies layout-motion watchers synchronously on pointerdown and pointerup', async () => {
+    const seen: boolean[] = []
+    const stop = watchLayoutMoving(() => seen.push(isLayoutMoving()))
+    const screen = await render(<Column />)
+    try {
+      const handle = screen.getByRole('separator', { name: '调整侧栏宽度' }).element()
+      if (!(handle instanceof HTMLElement)) throw new Error('Expected the handle to be an HTML element')
+      vi.spyOn(handle, 'setPointerCapture').mockImplementation(() => {})
+      handle.dispatchEvent(pointer('pointerdown', 264))
+      expect(handle.hasAttribute('data-dragging')).toBe(true)
+      expect(isLayoutMoving()).toBe(true)
+      expect(isWidthResizing()).toBe(true)
+      handle.dispatchEvent(pointer('pointerup', 280))
+      expect(handle.hasAttribute('data-dragging')).toBe(false)
+      expect(isLayoutMoving()).toBe(false)
+      expect(seen).toEqual([true, false])
+    } finally {
+      stop()
+    }
+  })
+
+  it('clears layout-motion locks even if onResize throws during commit', async () => {
+    const screen = await render(
+      <Column
+        onChange={(_, phase) => {
+          if (phase === 'commit') throw new Error('boom')
+        }}
+      />,
+    )
+    const handle = screen.getByRole('separator', { name: '调整侧栏宽度' }).element()
+    if (!(handle instanceof HTMLElement)) throw new Error('Expected the handle to be an HTML element')
+    vi.spyOn(handle, 'setPointerCapture').mockImplementation(() => {})
+    handle.dispatchEvent(pointer('pointerdown', 264))
+    expect(isLayoutMoving()).toBe(true)
+    expect(document.documentElement.dataset.resizing).toBe('')
+    const onError = (event: ErrorEvent) => event.preventDefault()
+    window.addEventListener('error', onError)
+    try {
+      handle.dispatchEvent(pointer('pointerup', 280))
+    } finally {
+      window.removeEventListener('error', onError)
+    }
+    expect(isLayoutMoving()).toBe(false)
+    expect(isWidthResizing()).toBe(false)
+    expect(document.documentElement.dataset.resizing).toBeUndefined()
+    expect(handle.hasAttribute('data-dragging')).toBe(false)
   })
 })

@@ -10,6 +10,7 @@ import type {
   TaskDetail,
 } from '@latch-code/protocol'
 import {
+  beginPaneTransition,
   Button,
   ChevronDownGlyph,
   ChevronRightGlyph,
@@ -17,6 +18,7 @@ import {
   Icon,
   IconButton,
   InlineNotice,
+  MOTION,
   ResizeHandle,
   SegmentedControl,
   SendGlyph,
@@ -885,7 +887,15 @@ export function AgentRoomDrawer({
       )}
     </aside>
   )
+  const lastInlineOpen = useRef(inline && open)
+  const drawerTransitionEnd = useRef<(() => void) | undefined>(undefined)
   useLayoutEffect(() => {
+    const active = inline && open
+    if (lastInlineOpen.current !== active) {
+      lastInlineOpen.current = active
+      drawerTransitionEnd.current?.()
+      drawerTransitionEnd.current = beginPaneTransition((active ? MOTION.panel : Math.round(MOTION.panel * 0.7)) + 40)
+    }
     if (!inline || !open || primedInlineRef.current) return
     const slot = slotRef.current
     const panel = asideRef.current
@@ -893,6 +903,12 @@ export function AgentRoomDrawer({
     primedInlineRef.current = true
     primePanelEnter(slot, panel)
   }, [inline, open])
+  useEffect(
+    () => () => {
+      drawerTransitionEnd.current?.()
+    },
+    [],
+  )
 
   if (!inline) return drawerNode
   return (

@@ -3,7 +3,18 @@ import { PanelLeftOpen } from 'lucide-react'
 import { currentShell } from '../core/shell.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { shortcutKeys, shortcutButtonKeys } from '../workbenchShortcuts.ts'
-import { Icon, IconButton, InboxGlyph, NewSessionGlyph, SearchGlyph, Tooltip, ariaKeyShortcuts, type IconComponent } from '@latch-code/ui'
+import {
+  Icon,
+  IconButton,
+  InboxGlyph,
+  NewSessionGlyph,
+  SearchGlyph,
+  Tooltip,
+  ariaKeyShortcuts,
+  isLayoutMoving,
+  watchLayoutMoving,
+  type IconComponent,
+} from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import type { Space } from '../sessions.ts'
 import { SHELL_COPY } from './copy.ts'
@@ -25,8 +36,7 @@ const C = defineCopy(
   },
 )
 export function useRailPreview(shell: ShellState) {
-  const enabled =
-    shell.workbenchRail && !shell.inboxRail && shell.sidebarCollapsed && !shell.underSettings && !shell.marketplace && !shell.sidebarDrag
+  const enabled = shell.workbenchRail && !shell.inboxRail && shell.sidebarCollapsed && !shell.underSettings && !shell.marketplace
   const [peek, set] = useState<Space>()
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const cancel = useStableCallback(() => clearTimeout(timer.current))
@@ -35,9 +45,11 @@ export function useRailPreview(shell: ShellState) {
     set(undefined)
   })
   const hover = useStableCallback((event: PointerEvent, space: Space) => {
-    if (!enabled || event.pointerType !== 'mouse') return
+    if (!enabled || isLayoutMoving() || event.pointerType !== 'mouse') return
     cancel()
-    timer.current = setTimeout(() => set(space), 140)
+    timer.current = setTimeout(() => {
+      if (!isLayoutMoving()) set(space)
+    }, 140)
   })
   const leave = useStableCallback(() => {
     cancel()
@@ -47,6 +59,13 @@ export function useRailPreview(shell: ShellState) {
       }, 180)
   })
   useEffect(() => cancel, [cancel])
+  useEffect(
+    () =>
+      watchLayoutMoving(() => {
+        if (isLayoutMoving()) close()
+      }),
+    [close],
+  )
   useEffect(() => {
     close()
   }, [enabled, shell.board, shell.route.entry, shell.route.projectId, shell.route.roomId, shell.route.myAgent?.id, shell.selectedId, close])

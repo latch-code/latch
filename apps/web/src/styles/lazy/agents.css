@@ -1289,6 +1289,13 @@
     overflow-anchor: none;
     overscroll-behavior: contain;
   }
+  .agent-chat-body[data-holding-width] {
+    overflow-x: clip;
+  }
+  .agent-chat-body > .transcript-content[data-hold-width] {
+    contain: layout style;
+    margin-inline-start: max(0px, (100% - var(--content-width)) / 2 - var(--gutter));
+  }
   .agent-runtime-divider {
     margin-block: var(--sp-16);
   }

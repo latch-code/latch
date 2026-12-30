@@ -2,6 +2,7 @@
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { beginPaneTransition } from '@latch-code/ui'
 import { useHeldWidth } from '../src/core/useHeldWidth.ts'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -72,5 +73,52 @@ describe('a scroller that keeps its width during a drag', () => {
     expect(timeline.dataset.holdWidth).toBe('')
     await act(async () => root.render(null))
     expect(timeline.dataset.holdWidth).toBeUndefined()
+  })
+
+  it('holds width during width-changing pane transitions and ignores height-only ones', async () => {
+    const timeline = await draw()
+    let endHeight = () => {}
+    await act(async () => {
+      endHeight = beginPaneTransition(500, { width: false })
+    })
+    expect(timeline.dataset.holdWidth).toBeUndefined()
+    await act(async () => {
+      endHeight()
+    })
+
+    let endWidth = () => {}
+    await act(async () => {
+      endWidth = beginPaneTransition(500)
+    })
+    expect(timeline.dataset.holdWidth).toBe('')
+    expect(timeline.style.getPropertyValue('--held-width')).toBe('912.5px')
+    await act(async () => {
+      endWidth()
+    })
+    expect(timeline.dataset.holdWidth).toBeUndefined()
+    expect(timeline.style.getPropertyValue('--held-width')).toBe('')
+  })
+
+  it('immediately releases a held width if a [data-secure] surface arrives mid-drag or mid-transition', async () => {
+    const timeline = await draw()
+    let end = () => {}
+    await act(async () => {
+      end = beginPaneTransition(500)
+    })
+    expect(timeline.dataset.holdWidth).toBe('')
+    expect(timeline.style.getPropertyValue('--held-width')).toBe('912.5px')
+
+    // A confirmation or approval surface arriving mid-motion must unhold immediately so the moving edge never clips it.
+    const secure = document.createElement('div')
+    secure.setAttribute('data-secure', '')
+    timeline.appendChild(secure)
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve))
+    })
+    expect(timeline.dataset.holdWidth).toBeUndefined()
+    expect(timeline.style.getPropertyValue('--held-width')).toBe('')
+    await act(async () => {
+      end()
+    })
   })
 })
