@@ -971,7 +971,10 @@ import UIKit
             model.tab = .code; model.sessionId = "ses_run"
             model.snapshot = patched(value) { root in
                 root["catalog"] = patched(value["catalog"]) { catalog in
-                    catalog["features"] = patched(value["catalog"]["features"]) { $0["queueControl"] = .bool(true) }
+                    catalog["features"] = patched(value["catalog"]["features"]) {
+                        $0["queueControl"] = .bool(true)
+                        $0["queueResume"] = .bool(true)
+                    }
                 }
             }
             model.detail = patched(json(steerText)) { detail in

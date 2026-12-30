@@ -351,7 +351,7 @@ public struct PhoneTurnActions: Equatable, Sendable {
 
 /** Queue writes are bound to the order and running turn shown by the Host. */
 public enum PhoneQueueControl {
-    case reorder, steer, edit, remove, send
+    case reorder, steer, edit, remove, send, resume, clear
 
     public init?(_ write: NativePendingWrite) {
         guard let method = NativeHTTPMethod(rawValue: write.method), let action = Self.action(method, write.path) else { return nil }
@@ -361,6 +361,8 @@ public enum PhoneQueueControl {
         let id = "[A-Za-z0-9_-]{1,160}"
         let queue = "/link/api/tasks/" + id + "/queue"
         if method == .put, LinkBytes.matches(path, queue) { return .reorder }
+        if method == .post, LinkBytes.matches(path, queue + "/resume") { return .resume }
+        if method == .post, LinkBytes.matches(path, queue + "/clear") { return .clear }
         let item = queue + "/" + id
         if method == .patch, LinkBytes.matches(path, item) { return .edit }
         if method == .delete, LinkBytes.matches(path, item) { return .remove }
@@ -376,6 +378,46 @@ public enum PhoneQueueControl {
               ids == Set(order), base.allSatisfy({ LinkBytes.matches($0, "[A-Za-z0-9_-]{1,160}") }) else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .put, path: path, fields: [
             "baseRevision": .number(Double(revision)), "baseOrder": .array(base.map(NativeJSON.string)), "order": .array(order.map(NativeJSON.string)),
+        ])
+    }
+
+    public static func resume(
+        session: String,
+        orderRevision: UInt64,
+        items: [(id: String, contentRevision: UInt64)],
+        mode: String,
+        runId: String? = nil
+    ) throws -> NativePendingWrite {
+        let path = "/link/api/tasks/\(session)/queue/resume"
+        let ids = Set(items.map(\.id))
+        guard action(.post, path) == .resume, orderRevision <= LinkBytes.maximumInteger, !items.isEmpty, items.count <= 1000,
+              ids.count == items.count, mode == "arm" || mode == "send",
+              items.allSatisfy({ LinkBytes.matches($0.id, "[A-Za-z0-9_-]{1,160}") && $0.contentRevision <= LinkBytes.maximumInteger }) else {
+            throw NativeFailure.invalidRecord
+        }
+        var fields: [String: NativeJSON] = [
+            "orderRevision": .number(Double(orderRevision)),
+            "items": .array(items.map { .object(["id": .string($0.id), "contentRevision": .number(Double($0.contentRevision))]) }),
+            "mode": .string(mode),
+        ]
+        if mode == "arm" {
+            guard let runId, LinkBytes.matches(runId, "[A-Za-z0-9_-]{1,128}") else { throw NativeFailure.invalidRecord }
+            fields["runId"] = .string(runId)
+        }
+        return try NativePendingWrite(method: .post, path: path, fields: fields)
+    }
+
+    public static func clear(session: String, orderRevision: UInt64, scope: String, ids: [String]) throws -> NativePendingWrite {
+        let path = "/link/api/tasks/\(session)/queue/clear"
+        guard action(.post, path) == .clear, orderRevision <= LinkBytes.maximumInteger, scope == "all" || scope == "dropped",
+              !ids.isEmpty, ids.count <= 1000, Set(ids).count == ids.count,
+              ids.allSatisfy({ LinkBytes.matches($0, "[A-Za-z0-9_-]{1,160}") }) else {
+            throw NativeFailure.invalidRecord
+        }
+        return try NativePendingWrite(method: .post, path: path, fields: [
+            "orderRevision": .number(Double(orderRevision)),
+            "scope": .string(scope),
+            "ids": .array(ids.map(NativeJSON.string)),
         ])
     }
 
@@ -403,6 +445,8 @@ public enum PhoneQueueControl {
         case .edit: "排队消息的修改结果待确认"
         case .remove: "排队消息的移除结果待确认"
         case .send: "排队消息的发送结果待确认"
+        case .resume: "排队确认结果待核对"
+        case .clear: "清空队列结果待确认"
         }
     }
 
@@ -411,8 +455,9 @@ public enum PhoneQueueControl {
         case .reorder: "ordered"
         case .steer: "steered"
         case .edit: "edited"
-        case .remove: "removed"
+        case .remove, .clear: "removed"
         case .send: "accepted"
+        case .resume: "resumed"
         }
         return answer[key] == .bool(true)
     }
@@ -422,7 +467,7 @@ public enum PhoneQueueControl {
 public enum PhoneQueueDelivery: Sendable, Equatable {
     case steer(String), send, retry
 
-    public init?(item: NativeJSON, detail: NativeJSON, summary: NativeJSON, control: Bool, stopping: Bool) {
+    public init?(item: NativeJSON, detail: NativeJSON, summary: NativeJSON, control: Bool, stopping: Bool, resumeSupported: Bool = false) {
         guard !stopping, let id = item["id"].string, let state = item["state"].string,
               state == "waiting" || state == "parked" else { return nil }
         if PhoneSessionMenu.active(summary) || PhoneSessionMenu.active(detail["summary"]) {
@@ -434,7 +479,9 @@ public enum PhoneQueueDelivery: Sendable, Equatable {
             guard state == "parked", detail["queue"].array.first?["id"].string == id,
                   detail["approvals"].array.isEmpty else { return nil }
             switch item["delivery"] {
-            case .null: self = .send
+            case .null:
+                guard !resumeSupported else { return nil }
+                self = .send
             case .string("uncertain"): self = .retry
             default: return nil
             }

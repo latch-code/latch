@@ -63,6 +63,7 @@ class QueuedPromptAndCoalescingTest {
         put("id", "q-1")
         put("text", "Run checks")
         put("state", "parked")
+        put("canSteer", true)
         put("reason", "Paused\u202Espoof")
         put("attachmentCount", 2)
         put("contentRevision", 3)
@@ -72,6 +73,8 @@ class QueuedPromptAndCoalescingTest {
     assertEquals(QueueStatus.PAUSED, paused!!.status)
     assertEquals(2, paused.attachmentCount)
     assertEquals(3, paused.contentRevision)
+    assertTrue(paused.canSteer)
+    assertNull(paused.delivery)
     assertTrue("Bidi override must be escaped", paused.reason!!.contains("\\u{202E}"))
 
     val uncertain = QueuedPromptItem.fromJson(
@@ -82,6 +85,7 @@ class QueuedPromptAndCoalescingTest {
       },
     )
     assertEquals(QueueStatus.UNCERTAIN, uncertain!!.status)
+    assertEquals("steer-unknown", uncertain.delivery)
     assertTrue(uncertain.status > paused.status)
   }
 

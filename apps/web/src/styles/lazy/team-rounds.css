@@ -178,6 +178,12 @@
     border-radius: var(--r-6);
     background: var(--sunken);
   }
+  .team-member-queue-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-6);
+  }
   .team-member-queue-label {
     color: var(--muted);
     font-size: var(--fs-meta);

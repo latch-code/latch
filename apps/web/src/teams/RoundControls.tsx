@@ -430,6 +430,7 @@ export function MemberSpeakLine({
   const [delivery, setDelivery] = useState<TeamMemberDelivery>('queue')
   const [canSteer, setCanSteer] = useState(false)
   const [queue, setQueue] = useState<PromptQueueItem[]>([])
+  const [memberRun, setMemberRun] = useState<{ running: boolean; runId?: string | undefined }>({ running: false })
   const [editingQueue, setEditingQueue] = useState<{ id: string; text: string }>()
   const [queueBusy, setQueueBusy] = useState(false)
   const [error, setError] = useState('')
@@ -441,6 +442,10 @@ export function MemberSpeakLine({
       const detail = await api<TaskDetail>(`tasks/${encodeURIComponent(member.sessionId)}`, signal ? { signal } : {})
       setCanSteer(detail.steer === true)
       setQueue(detail.queue ?? [])
+      setMemberRun({
+        running: detail.summary.status === 'running' || detail.summary.status === 'waiting-approval' || detail.approvals.length > 0,
+        runId: detail.summary.runId ?? detail.summary.live?.runId,
+      })
     } catch {
       /* Queue and steer capabilities stay conservative if detail cannot be read. */
     }
@@ -492,9 +497,45 @@ export function MemberSpeakLine({
     try {
       await api(`tasks/${encodeURIComponent(member.sessionId)}/queue/${encodeURIComponent(editingQueue.id)}`, {
         method: 'PATCH',
-        body: { prompt: editingQueue.text.trim() },
+        body: { text: editingQueue.text.trim() },
       })
       setEditingQueue(undefined)
+      await readMemberDetail()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setQueueBusy(false)
+    }
+  }
+
+  const resumableQueue: PromptQueueItem[] = []
+  if (!queue.some(item => item.delivery === 'steer-unknown')) {
+    for (const item of queue) {
+      if (item.delivery || item.state === 'dropped') break
+      if (item.state === 'waiting') {
+        if (memberRun.running) continue
+        break
+      }
+      if (item.state === 'parked') resumableQueue.push(item)
+    }
+  }
+  const canResumeMemberQueue =
+    resumableQueue.length > 0 && (!memberRun.running ? queue[0]?.id === resumableQueue[0]?.id : !!memberRun.runId)
+
+  const resumeMemberQueue = async () => {
+    if (!member.sessionId || !canResumeMemberQueue || queueBusy) return
+    setQueueBusy(true)
+    setError('')
+    try {
+      await api(`tasks/${encodeURIComponent(member.sessionId)}/queue/resume`, {
+        method: 'POST',
+        body: {
+          orderRevision: queue[0]?.orderRevision ?? 0,
+          items: resumableQueue.map(item => ({ id: item.id, contentRevision: item.contentRevision ?? 0 })),
+          mode: memberRun.running ? 'arm' : 'send',
+          ...(memberRun.running && memberRun.runId ? { runId: memberRun.runId } : {}),
+        },
+      })
       await readMemberDetail()
     } catch (cause) {
       setError(errorMessage(cause))
@@ -523,7 +564,16 @@ export function MemberSpeakLine({
       </div>
       {queue.length > 0 && (
         <div className="team-member-queue">
-          <span className="team-member-queue-label">{TEAM_COPY.queuedHeading}</span>
+          <div className="team-member-queue-head">
+            <span className="team-member-queue-label">
+              {resumableQueue.length > 0 ? TEAM_COPY.queuedPausedHeading : TEAM_COPY.queuedHeading}
+            </span>
+            {canResumeMemberQueue && (
+              <Button size="xs" variant="outline" disabled={queueBusy} onClick={() => void resumeMemberQueue()}>
+                {TEAM_COPY.resumeQueued}
+              </Button>
+            )}
+          </div>
           <ul className="team-member-queue-list">
             {queue.map(item => (
               <li key={item.id} className="team-member-queue-item">

@@ -273,6 +273,8 @@ data class QueuedPromptItem(
   val text: String,
   val contentRevision: Int = 0,
   val status: QueueStatus = QueueStatus.WAITING,
+  val delivery: String? = null,
+  val canSteer: Boolean = false,
   val reason: String? = null,
   val attachmentCount: Int = 0,
   val truncated: Boolean = false,
@@ -280,11 +282,12 @@ data class QueuedPromptItem(
   companion object {
     fun fromJson(row: JsonObject): QueuedPromptItem? {
       val id = row["id"]?.str() ?: return null
+      val delivery = row["delivery"]?.str()?.takeIf { it.isNotBlank() }
       val status = when {
-        row["delivery"]?.str() in listOf("uncertain", "steer-unknown") -> QueueStatus.UNCERTAIN
+        delivery in listOf("uncertain", "steer-unknown") -> QueueStatus.UNCERTAIN
         row["state"]?.str() == "dropped" -> QueueStatus.DROPPED
         row["state"]?.str() == "parked" -> QueueStatus.PAUSED
-        row["delivery"]?.str() == "sending" -> QueueStatus.SENDING
+        delivery == "sending" -> QueueStatus.SENDING
         else -> QueueStatus.WAITING
       }
       return QueuedPromptItem(
@@ -292,6 +295,8 @@ data class QueuedPromptItem(
         text = row["text"]?.str() ?: row["prompt"]?.str() ?: "",
         contentRevision = row["contentRevision"]?.int() ?: 0,
         status = status,
+        delivery = delivery,
+        canSteer = row["canSteer"]?.bool() == true,
         reason = row["reason"]?.str()?.takeIf { it.isNotBlank() }?.let { SecurityText.escapeSecurityText(it) },
         attachmentCount = row["attachmentCount"]?.int()?.coerceAtLeast(0) ?: 0,
         truncated = row["truncated"]?.bool() == true,
@@ -573,6 +578,7 @@ data class LatchUiState(
   val loadingEarlier: Boolean = false,
   val prependGeneration: Int = 0,
   val queueRevision: Int = 0,
+  val queueResumeSupported: Boolean = false,
   val liveMessageId: String? = null,
   val liveText: String = "",
   val liveReasoning: String = "",
@@ -2397,11 +2403,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       postToast("已转为立即引导本轮")
       return
     }
-    val runId = _uiState.value.selectedSession?.runId
+    val session = _uiState.value.selectedSession
+    val isRunning = session?.status in setOf("running", "waiting-approval") || _uiState.value.activeApprovals.isNotEmpty()
+    val runId = session?.runId
     viewModelScope.launch {
       try {
         withContext(Dispatchers.IO) {
-          if (runId != null) {
+          if (isRunning && runId != null) {
             client.steerQueueItem(sessionId, item.id, runId = runId, contentRevision = item.contentRevision)
           } else {
             client.sendQueueItem(sessionId, item.id, contentRevision = item.contentRevision)
@@ -2409,6 +2417,104 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         }
         loadSessionDetail(sessionId)
       } catch (e: NativeException) {
+        postToast(e.message, isError = true)
+      }
+    }
+  }
+
+  fun resumeQueuedPrompts(sessionId: String) {
+    if (_uiState.value.conversationId != sessionId) return
+    val state = _uiState.value
+    val rows = state.queuedPrompts
+    if (rows.any { it.delivery == "steer-unknown" }) return
+    val isRunning = state.selectedSession?.status in setOf("running", "waiting-approval") || state.activeApprovals.isNotEmpty()
+    val resumable = ArrayList<QueuedPromptItem>()
+    for (row in rows) {
+      if (row.delivery != null || row.status == QueueStatus.DROPPED || row.status == QueueStatus.SENDING) break
+      if (row.status == QueueStatus.WAITING) {
+        if (isRunning) continue
+        break
+      }
+      if (row.status == QueueStatus.PAUSED) resumable.add(row)
+    }
+    if (resumable.isEmpty()) return
+    val runId = state.selectedSession?.runId
+    val client = workspaceClient
+    if (client == null) {
+      // Stage preview support
+      val ids = resumable.map { it.id }.toSet()
+      _uiState.update { st ->
+        st.copy(
+          queuedPrompts = if (isRunning) {
+            st.queuedPrompts.map { if (it.id in ids) it.copy(status = QueueStatus.WAITING, reason = null) else it }
+          } else {
+            st.queuedPrompts.drop(1).map { if (it.id in ids) it.copy(status = QueueStatus.WAITING, reason = null) else it }
+          },
+        )
+      }
+      postToast(if (isRunning) "已确认继续排队" else "已确认并开始发送")
+      return
+    }
+    val rev = state.queueRevision
+    val supportsResume = state.queueResumeSupported
+    viewModelScope.launch {
+      try {
+        withContext(Dispatchers.IO) {
+          if (supportsResume) {
+            val mode = if (isRunning) "arm" else "send"
+            if (mode == "arm" && runId == null) return@withContext
+            client.resumeQueue(
+              sessionId = sessionId,
+              orderRevision = rev,
+              items = resumable.map { it.id to it.contentRevision },
+              mode = mode,
+              runId = if (mode == "arm") runId else null,
+            )
+          } else if (!isRunning) {
+            val first = resumable.first()
+            client.sendQueueItem(sessionId, first.id, contentRevision = first.contentRevision)
+          }
+        }
+        loadSessionDetail(sessionId)
+      } catch (e: NativeException) {
+        loadSessionDetail(sessionId)
+        postToast(e.message, isError = true)
+      }
+    }
+  }
+
+  fun clearQueuedPrompts(sessionId: String, scope: String) {
+    if (_uiState.value.conversationId != sessionId) return
+    val state = _uiState.value
+    val targets = if (scope == "dropped") {
+      state.queuedPrompts.filter { it.status == QueueStatus.DROPPED }
+    } else {
+      state.queuedPrompts
+    }
+    if (targets.isEmpty()) return
+    val ids = targets.map { it.id }
+    val idSet = ids.toSet()
+    _uiState.update { st -> st.copy(queuedPrompts = st.queuedPrompts.filterNot { it.id in idSet }) }
+    val client = workspaceClient ?: return
+    val rev = state.queueRevision
+    val supportsResume = state.queueResumeSupported
+    viewModelScope.launch {
+      try {
+        val unknownRemoved = withContext(Dispatchers.IO) {
+          if (supportsResume) {
+            val res = client.clearQueue(sessionId = sessionId, orderRevision = rev, scope = scope, ids = ids)
+            (res["deliveryUnknownCount"]?.int() ?: 0) > 0
+          } else {
+            for (id in ids) client.deleteQueueItem(sessionId, id)
+            targets.any { it.delivery in listOf("uncertain", "steer-unknown", "sending") }
+          }
+        }
+        if (unknownRemoved) {
+          postToast("排队项已移除；此前的发送结果仍未确认，请核对会话记录。")
+        }
+        loadSessionDetail(sessionId)
+      } catch (e: NativeException) {
+        loadSessionDetail(sessionId)
         postToast(e.message, isError = true)
       }
     }
@@ -3222,7 +3328,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       (el as? JsonObject)?.get("taskId")?.str() ?: (el as? JsonObject)?.get("sessionId")?.str()
     }?.toSet().orEmpty()
 
-    val lookup = (catalog?.get("features") as? JsonObject)?.get("projectSessionLookup")?.bool() == true
+    val features = catalog?.get("features") as? JsonObject
+    val lookup = features?.get("projectSessionLookup")?.bool() == true
+    val queueResumeSupported = features?.get("queueResume")?.bool() == true
     val rawTasks = (snapshot["tasks"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
     val memberCountByLead = HashMap<String, Int>()
     for (t in rawTasks) {
@@ -3422,6 +3530,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         unavailableProjects = unavailableProjects,
         availableHarnesses = harnesses,
         availableProjects = projects,
+        queueResumeSupported = queueResumeSupported,
         sessions = tasks,
         notifications = notifications,
         workItems = workItems,
@@ -3599,7 +3708,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val msgWindow = detail["messageWindow"] as? JsonObject
     val winStart = overrideEarlierStart ?: (msgWindow?.get("start")?.int()?.let { (it - earlier.size).coerceAtLeast(0) } ?: 0)
     val winTotal = msgWindow?.get("total")?.int() ?: (earlier.size + rawMessagesArr.size)
-    val queueRev = detail["queueRevision"]?.int() ?: _uiState.value.queueRevision
+    val queueRev = (queueArr?.firstOrNull() as? JsonObject)?.get("orderRevision")?.int()
+      ?: detail["queueRevision"]?.int()
+      ?: 0
 
     val approvals = approvalsOf(sid, apprArr)
     val questions = questionsOf(sid, questArr)

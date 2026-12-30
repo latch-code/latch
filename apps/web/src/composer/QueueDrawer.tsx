@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import type { PromptQueueItem, QueuedPromptContent } from '@latch-code/protocol'
 import { ArrowDown, ArrowUp, GripVertical, ListOrdered } from 'lucide-react'
 import {
@@ -28,6 +28,14 @@ import { VisibleText, escapeHiddenCharacters } from '../components/VisibleText.t
 import { rowOf } from '../components/overlays.tsx'
 import { useClipped } from '../components/useClipped.ts'
 
+const CONTINUE_QUEUE_REASON = /^发送第一条后，后续消息将依次发送$/u
+
+function trimConfirmSuffix(reason: string | undefined): string | undefined {
+  if (!reason || CONTINUE_QUEUE_REASON.test(reason)) return undefined
+  const trimmed = reason.replace(/[，,。]?\s*请确认后(?:继续)?发送[。.]?$/u, '').trim()
+  return trimmed || undefined
+}
+
 const COPY = defineCopy(
   {
     attachments: (count: number) => `${formatNumber(count)} 个附件`,
@@ -43,7 +51,30 @@ const COPY = defineCopy(
     sending: '正在发送',
     notSent: (reason: string) => `未发送：${reason}`,
     changed: '权限或会话已变化',
-    send: '发送',
+    retry: '重试',
+    confirmArm: '确认继续',
+    confirmArmAll: (count: number) => `确认全部继续 (${formatNumber(count)})`,
+    confirmArmPrefix: (count: number) => `确认前 ${formatNumber(count)} 条`,
+    confirmSend: '确认并发送',
+    confirmSendAll: (count: number) => `确认并依次发送 (${formatNumber(count)})`,
+    confirmSendPrefix: (count: number) => `确认前 ${formatNumber(count)} 条并发送`,
+    armSummary: (cause: string | undefined, count: number) =>
+      `${cause ? `${cause} · ` : ''}${count > 1 ? '确认后本轮完成将依次自动发送' : '确认后本轮完成将自动发送'}`,
+    sendSummary: (cause: string | undefined, count: number) =>
+      `${cause ? `${cause} · ` : ''}${count > 1 ? '确认后将按顺序依次发送' : '确认后将立即发送'}`,
+    pausedSummaryReadOnly: (cause: string | undefined) => cause ?? '排队已暂停',
+    armUnsupported: '当前电脑暂不支持运行中恢复队列，请等本轮结束后确认。',
+    uncertainHeadNotice: '第 1 条发送结果未确认，请核对会话记录后再重试或移除。',
+    steerUnknownNotice: '追加结果未确认，请核对会话记录并移除后再继续。',
+    droppedAllNotice: '全部排队消息因权限或配置变化无法发送。',
+    droppedSomeNotice: (count: number) => `有 ${formatNumber(count)} 条失效消息阻塞队列，移除后可继续。`,
+    removeDropped: (count: number) => (count === 1 ? '移除失效项' : `移除 ${formatNumber(count)} 条失效项`),
+    clear: '清空',
+    clearAll: '清空队列',
+    confirmClearPrompt: (count: number, hasUnknown: boolean) =>
+      hasUnknown ? `确认清空全部 ${formatNumber(count)} 条（含未确认项）？` : `确认清空全部 ${formatNumber(count)} 条排队消息？`,
+    confirmClear: '确认清空',
+    cancel: '取消',
     steerHint: '追加到正在运行的这一轮',
     steer: '引导',
     steerUnavailable: '本轮暂不能从队列引导',
@@ -71,7 +102,33 @@ const COPY = defineCopy(
     sending: 'Sending',
     notSent: (reason: string) => `Unsent · ${reason}`,
     changed: 'Permissions or session changed',
-    send: 'Send',
+    retry: 'Retry',
+    confirmArm: 'Confirm',
+    confirmArmAll: (count: number) => `Confirm all (${formatNumber(count)})`,
+    confirmArmPrefix: (count: number) => `Confirm first ${formatNumber(count)}`,
+    confirmSend: 'Confirm & send',
+    confirmSendAll: (count: number) => `Confirm & send (${formatNumber(count)})`,
+    confirmSendPrefix: (count: number) => `Confirm & send first ${formatNumber(count)}`,
+    armSummary: (cause: string | undefined, count: number) =>
+      `${cause ? `${cause} · ` : ''}${count > 1 ? 'Will send in order after this turn' : 'Will send after this turn'}`,
+    sendSummary: (cause: string | undefined, count: number) =>
+      `${cause ? `${cause} · ` : ''}${count > 1 ? 'Will send in order now' : 'Will send now'}`,
+    pausedSummaryReadOnly: (cause: string | undefined) => cause ?? 'Queue paused',
+    armUnsupported: 'This computer cannot resume a paused queue during a turn. Confirm after it ends.',
+    uncertainHeadNotice: 'The first message’s delivery is unconfirmed. Check the conversation, then retry or remove it.',
+    steerUnknownNotice: 'An added message is unconfirmed. Check the conversation and remove it before resuming.',
+    droppedAllNotice: 'No queued messages can be sent after permission or session changes.',
+    droppedSomeNotice: (count: number) =>
+      `${formatNumber(count)} unsent ${count === 1 ? 'message blocks' : 'messages block'} the queue. Remove to continue.`,
+    removeDropped: (count: number) => (count === 1 ? 'Remove unsent' : `Remove ${formatNumber(count)} unsent`),
+    clear: 'Clear',
+    clearAll: 'Clear queue',
+    confirmClearPrompt: (count: number, hasUnknown: boolean) =>
+      hasUnknown
+        ? `Clear all ${formatNumber(count)} messages (including unconfirmed)?`
+        : `Clear all ${formatNumber(count)} queued messages?`,
+    confirmClear: 'Clear all',
+    cancel: 'Cancel',
     steerHint: 'Add to the running turn',
     steer: 'Steer',
     steerUnavailable: 'Queue steering unavailable for this turn',
@@ -198,9 +255,12 @@ interface QueueDrawerProps {
   deliveryBlocked?: string | undefined
   canRemove: boolean
   queueControl: boolean
+  queueResume?: boolean | undefined
+  runId?: string | undefined
   steerRunId?: string | undefined
   steerAttachments?: boolean | undefined
   running: boolean
+  hasApprovals?: boolean | undefined
   onEdit: ((id: string, content: QueuedPromptContent) => void) | undefined
   editingId?: string | undefined
   onRemovedUnknown(message: string): void
@@ -212,6 +272,88 @@ export function QueueDrawer(props: QueueDrawerProps) {
   return props.items.length ? <SessionQueue key={props.sessionId} {...props} /> : null
 }
 
+interface QueueSummary {
+  allFreeOfDelivery: boolean
+  hasWaitingFree: boolean
+  hasSending: boolean
+  hasUnknownDelivery: boolean
+  hasSteerUnknown: boolean
+  uncertainHead: PromptQueueItem | undefined
+  droppedItems: PromptQueueItem[]
+  parkedTotal: number
+  resumable: PromptQueueItem[]
+  resumableIds: ReadonlySet<string>
+  unknown: PromptQueueItem | undefined
+  dropped: PromptQueueItem | undefined
+  parked: PromptQueueItem | undefined
+  clearKey: string
+}
+
+/** Single-pass queue analysis memoized per items/running snapshot. */
+function analyzeQueue(items: readonly PromptQueueItem[], running: boolean, revision: number): QueueSummary {
+  let allFreeOfDelivery = true
+  let hasWaitingFree = false
+  let hasSending = false
+  let hasUnknownDelivery = false
+  let hasSteerUnknown = false
+  let parkedTotal = 0
+  let unknown: PromptQueueItem | undefined
+  let dropped: PromptQueueItem | undefined
+  let parked: PromptQueueItem | undefined
+  const droppedItems: PromptQueueItem[] = []
+  const resumable: PromptQueueItem[] = []
+  const ids: string[] = []
+  let prefixOpen = true
+
+  for (const item of items) {
+    ids.push(item.id)
+    if (item.delivery) {
+      allFreeOfDelivery = false
+      if (item.delivery === 'sending') hasSending = true
+      if (item.delivery === 'steer-unknown') {
+        hasSteerUnknown = true
+        hasUnknownDelivery = true
+        unknown ??= item
+      } else if (item.delivery === 'uncertain') {
+        hasUnknownDelivery = true
+        unknown ??= item
+      }
+      prefixOpen = false
+    } else if (item.state === 'waiting') {
+      hasWaitingFree = true
+      if (!running) prefixOpen = false
+    } else if (item.state === 'parked') {
+      parkedTotal++
+      parked ??= item
+      if (prefixOpen) resumable.push(item)
+    }
+    if (item.state === 'dropped') {
+      dropped ??= item
+      droppedItems.push(item)
+      prefixOpen = false
+    } else if (item.state === 'parked') {
+      parked ??= item
+    }
+  }
+  const effectiveResumable = hasSteerUnknown ? [] : resumable
+  return {
+    allFreeOfDelivery,
+    hasWaitingFree,
+    hasSending,
+    hasUnknownDelivery,
+    hasSteerUnknown,
+    uncertainHead: items[0]?.delivery === 'uncertain' ? items[0] : undefined,
+    droppedItems,
+    parkedTotal,
+    resumable: effectiveResumable,
+    resumableIds: new Set(effectiveResumable.map(entry => entry.id)),
+    unknown,
+    dropped,
+    parked,
+    clearKey: `${revision}:${ids.join(',')}`,
+  }
+}
+
 function SessionQueue({
   sessionId,
   items,
@@ -219,9 +361,12 @@ function SessionQueue({
   deliveryBlocked,
   canRemove,
   queueControl,
+  queueResume,
+  runId,
   steerRunId,
   steerAttachments,
   running,
+  hasApprovals,
   onEdit,
   editingId,
   onRemovedUnknown,
@@ -246,11 +391,29 @@ function SessionQueue({
   const summaryId = useId()
   const [busy, setBusy] = useState<string | null>(null),
     [notice, setNotice] = useState<{ cause: unknown }>()
+  const [confirmClearKey, setConfirmClearKey] = useState<string | null>(null)
   const changing = useRef(false)
   const [drag, setDrag] = useState<QueueDrag | null>(null)
-  const idle = !editingId && busy === null
-  const canOrder = queueControl && canSend && items.length > 1 && items.every(item => !item.delivery)
   const revision = items[0]?.orderRevision ?? 0
+  const analysis = useMemo(() => analyzeQueue(items, running, revision), [items, running, revision])
+  const idle = !editingId && busy === null
+  const canOrder = queueControl && canSend && items.length > 1 && analysis.allFreeOfDelivery
+  const {
+    clearKey,
+    hasSteerUnknown,
+    uncertainHead,
+    droppedItems,
+    parkedTotal,
+    resumable,
+    resumableIds,
+    unknown,
+    dropped,
+    parked,
+    hasWaitingFree,
+    hasSending,
+    hasUnknownDelivery,
+  } = analysis
+  const confirmingClear = expanded && confirmClearKey === clearKey && idle
   // A refresh can unmount the drag source without ever delivering dragend.
   if (
     drag
@@ -281,21 +444,49 @@ function SessionQueue({
       if (!controller.signal.aborted) setBusy(null)
     }
   }
+  const canResumeApi = queueResume ?? queueControl
+  const activeRunId = runId ?? steerRunId
   const canSteerRun = running && queueControl && !!steerRunId
-  const showSteerUnavailable = canSend && running && !canSteerRun && items.some(item => item.state === 'waiting' && !item.delivery)
-  const unknown = items.find(item => item.delivery === 'steer-unknown' || item.delivery === 'uncertain')
-  const dropped = items.find(item => item.state === 'dropped')
-  const parked = items.find(item => item.state === 'parked')
-  const blocked = unknown ?? dropped ?? parked
-  const status = unknown
-    ? COPY.deliveryUnknown
-    : dropped
-      ? COPY.checkQueue
-      : parked
-        ? COPY.paused
-        : items.some(item => item.delivery === 'sending')
-          ? COPY.sending
+  const showSteerUnavailable = canSend && running && !canSteerRun && hasWaitingFree
+  const canArm = running && canResumeApi && !!activeRunId
+  const canSendIdle = !running && resumable.length > 0 && items[0]?.id === resumable[0]?.id
+  const canConfirm = canSend && resumable.length > 0 && (canArm || canSendIdle)
+  const sharedPauseRaw = resumable[0]?.reason
+  const sharedCause = trimConfirmSuffix(sharedPauseRaw)
+  const partialConfirm = resumable.length > 0 && (resumable.length < parkedTotal || droppedItems.length > 0)
+  const confirmLabel = running
+    ? partialConfirm
+      ? COPY.confirmArmPrefix(resumable.length)
+      : resumable.length === 1
+        ? COPY.confirmArm
+        : COPY.confirmArmAll(resumable.length)
+    : partialConfirm
+      ? COPY.confirmSendPrefix(resumable.length)
+      : resumable.length === 1
+        ? COPY.confirmSend
+        : COPY.confirmSendAll(resumable.length)
+  const barSummary = hasSteerUnknown
+    ? COPY.steerUnknownNotice
+    : uncertainHead
+      ? COPY.uncertainHeadNotice
+      : resumable.length > 0
+        ? canConfirm
+          ? running
+            ? COPY.armSummary(sharedCause, resumable.length)
+            : COPY.sendSummary(sharedCause, resumable.length)
+          : canSend && running && !canResumeApi
+            ? COPY.armUnsupported
+            : COPY.pausedSummaryReadOnly(sharedCause ?? sharedPauseRaw)
+        : droppedItems.length > 0
+          ? droppedItems.length === items.length
+            ? COPY.droppedAllNotice
+            : COPY.droppedSomeNotice(droppedItems.length)
           : undefined
+  const showBar = !!barSummary
+  const barTone = droppedItems.length > 0 && resumable.length === 0 && !hasSteerUnknown && !uncertainHead ? 'error' : 'warn'
+  const showFooterClear = !showBar && canRemove && items.length > 1
+  const blocked = unknown ?? dropped ?? parked
+  const status = unknown ? COPY.deliveryUnknown : dropped ? COPY.checkQueue : parked ? COPY.paused : hasSending ? COPY.sending : undefined
   const tone = unknown ? 'warn' : dropped ? 'error' : parked ? 'warn' : undefined
   const error = notice && inlineError(notice.cause)
   const change = async (id: string, write: () => Promise<unknown>) => {
@@ -303,6 +494,7 @@ function SessionQueue({
     changing.current = true
     setBusy(id)
     setNotice(undefined)
+    setConfirmClearKey(null)
     try {
       await write()
     } catch (cause) {
@@ -327,6 +519,51 @@ function SessionQueue({
     order.splice(to, 0, id)
     void change(id + '/order', () => api(queuePath, { method: 'PUT', body: { baseOrder, order, baseRevision } }))
   }
+  const resumeQueue = () => {
+    if (!canConfirm || !idle || deliveryBlocked) return
+    if (canResumeApi) {
+      void change('queue/resume', () =>
+        api(queuePath + '/resume', {
+          method: 'POST',
+          body: {
+            orderRevision: revision,
+            items: resumable.map(entry => ({ id: entry.id, contentRevision: entry.contentRevision ?? 0 })),
+            mode: running ? 'arm' : 'send',
+            ...(running && activeRunId ? { runId: activeRunId } : {}),
+          },
+        }),
+      )
+      return
+    }
+    const head = resumable[0]
+    if (!head || running) return
+    void change(`${queuePath}/${encodeURIComponent(head.id)}`, () =>
+      api(`${queuePath}/${encodeURIComponent(head.id)}/send`, {
+        method: 'POST',
+        body: { contentRevision: head.contentRevision ?? 0 },
+      }),
+    )
+  }
+  const clearItems = (scope: 'all' | 'dropped', target: readonly PromptQueueItem[]) => {
+    if (!canRemove || !idle || !target.length) return
+    const ids = target.map(entry => entry.id)
+    void change(`queue/clear/${scope}`, async () => {
+      if (canResumeApi) {
+        const result = await api<{ deliveryUnknownCount?: number }>(queuePath + '/clear', {
+          method: 'POST',
+          body: { scope, orderRevision: revision, ids },
+        })
+        if (result.deliveryUnknownCount) onRemovedUnknown(COPY.removedUnknown)
+        return
+      }
+      let unknownRemoved = false
+      for (const id of ids) {
+        const result = await api<{ deliveryUnknown?: boolean }>(`${queuePath}/${encodeURIComponent(id)}`, { method: 'DELETE' })
+        if (result.deliveryUnknown) unknownRemoved = true
+      }
+      if (unknownRemoved) onRemovedUnknown(COPY.removedUnknown)
+    })
+  }
   return (
     <Drawer className="prompt-queue" label={COPY.queue} data-tone={tone}>
       <Button
@@ -339,6 +576,7 @@ function SessionQueue({
         aria-describedby={summaryId}
         onClick={() => {
           setDrag(null)
+          setConfirmClearKey(null)
           if (!expanded) setReveal(blocked?.id)
           setExpanded(open => !open)
         }}>
@@ -350,6 +588,70 @@ function SessionQueue({
         <Icon icon={expanded ? ChevronDownGlyph : ChevronRightGlyph} size={14} />
       </Button>
       <Collapse id={panelId} open={expanded} lazy onReveal={() => setExpanded(true)} aria-hidden={!expanded || undefined}>
+        {showBar && (
+          <div
+            className="prompt-queue-bar"
+            data-tone={barTone}
+            onKeyDown={event => {
+              if (event.key === 'Escape' && confirmingClear) {
+                event.stopPropagation()
+                setConfirmClearKey(null)
+              }
+            }}>
+            {confirmingClear ? (
+              <>
+                <span className="prompt-queue-bar-copy">{COPY.confirmClearPrompt(items.length, hasUnknownDelivery || hasSending)}</span>
+                <span className="prompt-queue-bar-actions">
+                  <Button size="xs" variant="ghost" disabled={!idle} onClick={() => setConfirmClearKey(null)}>
+                    {COPY.cancel}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    loading={busy === 'queue/clear/all'}
+                    disabled={!idle}
+                    onClick={() => clearItems('all', items)}>
+                    {COPY.confirmClear}
+                  </Button>
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="prompt-queue-bar-copy">
+                  <VisibleText text={barSummary} />
+                </span>
+                <span className="prompt-queue-bar-actions">
+                  {canConfirm && (
+                    <Button
+                      size="xs"
+                      variant={hasApprovals ? 'outline' : 'primary'}
+                      tooltip={deliveryBlocked}
+                      loading={busy === 'queue/resume' || busy === `${queuePath}/${encodeURIComponent(resumable[0]?.id ?? '')}`}
+                      disabled={!!deliveryBlocked || !idle}
+                      onClick={resumeQueue}>
+                      {confirmLabel}
+                    </Button>
+                  )}
+                  {canRemove && droppedItems.length > 0 && (
+                    <Button
+                      size="xs"
+                      variant={canConfirm ? 'ghost' : 'outline'}
+                      loading={busy === 'queue/clear/dropped'}
+                      disabled={!idle}
+                      onClick={() => clearItems('dropped', droppedItems)}>
+                      {COPY.removeDropped(droppedItems.length)}
+                    </Button>
+                  )}
+                  {canRemove && items.length > 1 && droppedItems.length < items.length && (
+                    <Button size="xs" variant="ghost" disabled={!idle} onClick={() => setConfirmClearKey(clearKey)}>
+                      {COPY.clear}
+                    </Button>
+                  )}
+                </span>
+              </>
+            )}
+          </div>
+        )}
         {showSteerUnavailable && <p className="prompt-queue-steer-hint">{COPY.steerUnavailable}</p>}
         <QueueRows
           items={items}
@@ -357,15 +659,21 @@ function SessionQueue({
           render={(item, index) => {
             const itemPath = `${queuePath}/${encodeURIComponent(item.id)}`
             const previous = items[index - 1]
+            const coveredByBar =
+              showBar
+              && resumableIds.has(item.id)
+              && (!item.reason || item.reason === sharedPauseRaw || CONTINUE_QUEUE_REASON.test(item.reason))
             const repeatedPause =
-              item.state === 'parked'
+              !coveredByBar
+              && item.state === 'parked'
               && !item.delivery
               && previous?.state === 'parked'
               && !previous.delivery
               && previous.reason === item.reason
             const steerAttachmentsBlocked = !!item.attachmentCount && !steerAttachments
             const canSteer = canSteerRun && item.canSteer && !steerAttachmentsBlocked && !item.delivery && item.state !== 'dropped'
-            const canResume = !running && index === 0 && item.state === 'parked' && item.delivery !== 'steer-unknown'
+            const canRetry = !running && index === 0 && item.delivery === 'uncertain'
+            const rowBlocked = item.state === 'dropped' || item.delivery === 'uncertain' || item.delivery === 'steer-unknown'
             const neighbors = [
               { to: index - 1, label: COPY.up, icon: ArrowUp },
               { to: index + 1, label: COPY.down, icon: ArrowDown },
@@ -408,6 +716,7 @@ function SessionQueue({
                 ref={item.id === reveal ? blockedRow : undefined}
                 tabIndex={-1}
                 aria-current={selected || undefined}
+                data-blocked={rowBlocked ? '' : undefined}
                 data-dragging={drag?.from === index ? '' : undefined}
                 data-drop={drag?.marker?.row === index ? drag.marker.edge : undefined}
                 onDragOver={event => {
@@ -478,6 +787,7 @@ function SessionQueue({
                   )}
                   {(item.state === 'parked' || item.delivery === 'sending')
                     && item.reason
+                    && !coveredByBar
                     && (repeatedPause ? (
                       <span className="sr-only">
                         <VisibleText text={item.reason} />
@@ -493,10 +803,10 @@ function SessionQueue({
                   <span className="prompt-queue-editing">{COPY.editing}</span>
                 ) : (
                   <span className="prompt-queue-actions">
-                    {(canSteer || canResume) && canSend && (
+                    {(canSteer || canRetry) && canSend && (
                       <Button
                         size="xs"
-                        variant={canSteer ? 'ghost' : 'primary'}
+                        variant={canSteer ? 'ghost' : hasApprovals ? 'outline' : 'primary'}
                         icon={canSteer ? SendGlyph : undefined}
                         tooltip={deliveryBlocked ?? (canSteer ? COPY.steerHint : undefined)}
                         loading={busy === itemPath}
@@ -508,10 +818,13 @@ function SessionQueue({
                                   method: 'POST',
                                   body: { runId: steerRunId, contentRevision: item.contentRevision ?? 0 },
                                 })
-                              : api(itemPath + '/send', { method: 'POST' }),
+                              : api(itemPath + '/send', {
+                                  method: 'POST',
+                                  body: { contentRevision: item.contentRevision ?? 0 },
+                                }),
                           )
                         }}>
-                        {canSteer ? COPY.steer : COPY.send}
+                        {canSteer ? COPY.steer : COPY.retry}
                       </Button>
                     )}
                     {editable && (
@@ -527,7 +840,7 @@ function SessionQueue({
                     )}
                     {canRemove && (
                       <IconButton
-                        className="prompt-queue-hover"
+                        className={rowBlocked ? undefined : 'prompt-queue-hover'}
                         size="xs"
                         icon={TrashGlyph}
                         label={COPY.remove}
@@ -542,6 +855,39 @@ function SessionQueue({
             )
           }}
         />
+        {showFooterClear && (
+          <div
+            className="prompt-queue-foot"
+            onKeyDown={event => {
+              if (event.key === 'Escape' && confirmingClear) {
+                event.stopPropagation()
+                setConfirmClearKey(null)
+              }
+            }}>
+            {confirmingClear ? (
+              <>
+                <span className="prompt-queue-bar-copy">{COPY.confirmClearPrompt(items.length, hasSending)}</span>
+                <span className="prompt-queue-bar-actions">
+                  <Button size="xs" variant="ghost" disabled={!idle} onClick={() => setConfirmClearKey(null)}>
+                    {COPY.cancel}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    loading={busy === 'queue/clear/all'}
+                    disabled={!idle}
+                    onClick={() => clearItems('all', items)}>
+                    {COPY.confirmClear}
+                  </Button>
+                </span>
+              </>
+            ) : (
+              <Button size="xs" variant="ghost" disabled={!idle} onClick={() => setConfirmClearKey(clearKey)}>
+                {COPY.clearAll}
+              </Button>
+            )}
+          </div>
+        )}
       </Collapse>
       {error && <InlineNotice tone="warn">{error}</InlineNotice>}
     </Drawer>

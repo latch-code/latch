@@ -468,6 +468,8 @@ private fun ConversationPane(
     onUploadAttachmentUri = { uri -> viewModel.uploadComposerAttachmentUri(sessionId, uri) },
     onRemoveAttachment = { lid -> viewModel.removeComposerAttachment(sessionId, lid) },
     onSteerQueuedPrompt = { item -> viewModel.steerQueuedPrompt(sessionId, item) },
+    onResumeQueuedPrompts = { viewModel.resumeQueuedPrompts(sessionId) },
+    onClearQueuedPrompts = { scope -> viewModel.clearQueuedPrompts(sessionId, scope) },
     onMoveQueuedPrompt = { itemId, delta -> viewModel.moveQueuedPrompt(sessionId, itemId, delta) },
     onEditQueuedPrompt = { itemId, txt, rev -> viewModel.editQueuedPrompt(sessionId, itemId, txt, rev) },
     onDeleteQueuedPrompt = { itemId -> viewModel.deleteQueuedPrompt(sessionId, itemId) },

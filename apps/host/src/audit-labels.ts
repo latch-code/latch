@@ -62,6 +62,8 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'task.prompt.edited': ['sessions', '修改排队的输入'],
   'task.prompt.reordered': ['sessions', '调整排队顺序'],
   'task.prompt.removed': ['sessions', '撤回排队的输入'],
+  'task.prompt.resumed': ['sessions', '确认恢复排队'],
+  'task.prompt.cleared': ['sessions', '清空排队输入'],
   'attachment.add': ['sessions', '添加附件'],
   'attachment.view': ['sessions', '查看附件'],
   'attachment.released': ['sessions', '释放附件'],

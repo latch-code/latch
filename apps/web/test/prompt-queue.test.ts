@@ -9,6 +9,7 @@ import { promptInputOf } from '../src/composer/PromptEditor.tsx'
 import { QueueDrawer } from '../src/composer/QueueDrawer.tsx'
 import { MessageRow } from '../src/components/MessageRow.tsx'
 import { submissionRequest } from '../src/core/api.ts'
+import { HostScope } from '../src/core/hostScope.tsx'
 import { shortcutBindings } from '../src/core/shortcutBindings.ts'
 import { followUpKeyLabels } from '../src/workbenchShortcuts.ts'
 // happy-dom has no popover layout. The composer still opens suggestions and handles all of the editor's keys.
@@ -367,12 +368,134 @@ describe('queued follow-up presentation', () => {
       body: { prompt: 'Next', requestId: 'same', queue: true },
     })
   })
-  it('lets a remote full-access viewer with run remove items while hiding edit and send', () => {
+  it('lets a remote full-access viewer with run remove items while hiding edit and confirm', () => {
     const html = tray([{ ...item, state: 'parked', reason: 'Host 已重启' }], false)
     expect(html).toContain('已暂停')
     expect(html).toContain('移除')
     expect(html).not.toContain('aria-label="编辑"')
-    expect(html).not.toContain('>发送<')
+    expect(html).not.toContain('确认并发送')
+    expect(html).not.toContain('确认继续')
+  })
+  it('offers one-click resume while running and when idle, removes dropped items, and requires inline confirmation before clearing all', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const calls: Array<{ path: string; options: unknown }> = []
+    const api = vi.fn(async (path: string, options?: unknown) => {
+      calls.push({ path, options })
+      return { resumed: true, removed: true, count: 2 }
+    }) as unknown as ComponentProps<typeof HostScope>['api']
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const mount = (items: PromptQueueItem[], options: Partial<ComponentProps<typeof QueueDrawer>> = {}) =>
+      act(() =>
+        root.render(
+          createElement(HostScope, {
+            api,
+            children: drawer(items, true, { queueResume: true, ...options }),
+          }),
+        ),
+      )
+    try {
+      const parked: PromptQueueItem[] = [
+        { ...item, id: 'p1', text: 'First review', state: 'parked', reason: 'Host 已重启，请确认后发送', canSteer: true },
+        { ...item, id: 'p2', text: 'Second verify', state: 'parked', reason: 'Host 已重启，请确认后发送', contentRevision: 2 },
+      ]
+      // Running + paused: one-click confirm arms the whole queue for the active run without steering.
+      mount(parked, { running: true, runId: 'run-7', steerRunId: 'run-7' })
+      act(() => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!.click())
+      const armBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '确认全部继续 (2)')
+      expect(armBtn).toBeDefined()
+      expect(host.querySelector('.prompt-queue-bar-copy')?.textContent).toContain('Host 已重启')
+      // Shared pause reason is consolidated into the action bar instead of repeated under each row.
+      expect(host.querySelectorAll('.prompt-queue-row .prompt-queue-reason')).toHaveLength(0)
+      await act(async () => {
+        armBtn!.click()
+      })
+      expect(calls.at(-1)).toEqual({
+        path: 'tasks/task/queue/resume',
+        options: {
+          method: 'POST',
+          body: {
+            orderRevision: 0,
+            items: [
+              { id: 'p1', contentRevision: 0 },
+              { id: 'p2', contentRevision: 2 },
+            ],
+            mode: 'arm',
+            runId: 'run-7',
+          },
+        },
+      })
+      // While waiting on an approval card, the confirm button yields primary accent to the approval card.
+      mount(parked, { running: true, runId: 'run-7', hasApprovals: true })
+      const outlineBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '确认全部继续 (2)')
+      expect(outlineBtn?.getAttribute('data-variant')).toBe('outline')
+      // Idle + paused: single queue-level confirm sends head and resumes followers, with no per-row send button.
+      mount(parked, { running: false })
+      const sendAllBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '确认并依次发送 (2)')
+      expect(sendAllBtn).toBeDefined()
+      expect([...host.querySelectorAll('.prompt-queue-row button')].map(b => b.textContent)).not.toContain('发送')
+      await act(async () => {
+        sendAllBtn!.click()
+      })
+      expect(calls.at(-1)).toEqual({
+        path: 'tasks/task/queue/resume',
+        options: {
+          method: 'POST',
+          body: {
+            orderRevision: 0,
+            items: [
+              { id: 'p1', contentRevision: 0 },
+              { id: 'p2', contentRevision: 2 },
+            ],
+            mode: 'send',
+          },
+        },
+      })
+      // Inline clear confirmation clears all items in one request.
+      const clearBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '清空')
+      expect(clearBtn).toBeDefined()
+      act(() => clearBtn!.click())
+      const confirmClearBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '确认清空')
+      expect(confirmClearBtn).toBeDefined()
+      await act(async () => {
+        confirmClearBtn!.click()
+      })
+      expect(calls.at(-1)).toEqual({
+        path: 'tasks/task/queue/clear',
+        options: { method: 'POST', body: { scope: 'all', orderRevision: 0, ids: ['p1', 'p2'] } },
+      })
+      // Dropped head blocks resume and offers one-click removal of dropped items.
+      mount([{ ...item, id: 'd1', state: 'dropped', reason: '已撤销' }, parked[1]!], { running: false })
+      expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('确认并'))).toBe(false)
+      const dropBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '移除失效项')
+      expect(dropBtn).toBeDefined()
+      await act(async () => {
+        dropBtn!.click()
+      })
+      expect(calls.at(-1)).toEqual({
+        path: 'tasks/task/queue/clear',
+        options: { method: 'POST', body: { scope: 'dropped', orderRevision: 0, ids: ['d1'] } },
+      })
+      // Uncertain head offers row-level 重试 (never bulk confirm).
+      mount([{ ...item, id: 'u1', state: 'parked', delivery: 'uncertain', reason: '发送结果未确认' }, parked[1]!], { running: false })
+      expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('确认并'))).toBe(false)
+      expect([...host.querySelectorAll('.prompt-queue-row button')].some(b => b.textContent === '重试')).toBe(true)
+      // Mixed [parked, dropped, parked] labels the partial prefix honestly as 确认前 1 条 and supports Escape to cancel clear.
+      mount([parked[0]!, { ...item, id: 'd2', state: 'dropped', reason: '已撤销' }, parked[1]!], { running: true, runId: 'run-7' })
+      expect([...host.querySelectorAll('button')].some(b => b.textContent === '确认前 1 条')).toBe(true)
+      const clearMixed = [...host.querySelectorAll('button')].find(b => b.textContent === '清空')!
+      act(() => clearMixed.click())
+      expect([...host.querySelectorAll('button')].some(b => b.textContent === '确认清空')).toBe(true)
+      act(() => {
+        host.querySelector('.prompt-queue-bar')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      expect([...host.querySelectorAll('button')].some(b => b.textContent === '确认清空')).toBe(false)
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
   })
   it('only offers per-item steering for the current run and eligible queue items', () => {
     const items = [

@@ -194,6 +194,8 @@ fun ConversationScreen(
   onUploadAttachmentUri: (Uri) -> Unit = {},
   onRemoveAttachment: (String) -> Unit = {},
   onSteerQueuedPrompt: (QueuedPromptItem) -> Unit = {},
+  onResumeQueuedPrompts: () -> Unit = {},
+  onClearQueuedPrompts: (scope: String) -> Unit = {},
   onMoveQueuedPrompt: (itemId: String, delta: Int) -> Unit = { _, _ -> },
   onEditQueuedPrompt: (itemId: String, newText: String, contentRevision: Int) -> Unit = { _, _, _ -> },
   onDeleteQueuedPrompt: (String) -> Unit = {},
@@ -515,9 +517,13 @@ fun ConversationScreen(
       key(state.activeHostId, sessionId, state.contentWindowExpiresAtMs) {
         PromptQueue(
           rows = state.queuedPrompts,
-          isRunning = isRunning,
+          isRunning = isRunning || state.activeApprovals.isNotEmpty(),
+          hasApprovals = state.activeApprovals.isNotEmpty(),
+          canArmWhileRunning = state.queueResumeSupported && state.selectedSession?.runId != null,
           isZh = isZh,
           onSteerOrSend = onSteerQueuedPrompt,
+          onResume = onResumeQueuedPrompts,
+          onClear = onClearQueuedPrompts,
           onMove = onMoveQueuedPrompt,
           onEdit = { editingQueueItem = it },
           onDelete = onDeleteQueuedPrompt,
@@ -1235,24 +1241,41 @@ private fun QueueStatus.label(isZh: Boolean): String = when (this) {
   QueueStatus.UNCERTAIN -> if (isZh) "结果未确认" else "Unconfirmed"
 }
 
+private fun trimQueueConfirmSuffix(reason: String?): String? {
+  var text = reason?.takeIf { it.isNotBlank() && it != "发送第一条后，后续消息将依次发送" } ?: return null
+  val suffixes = listOf("，请确认后继续发送", "，请确认后发送", ", 请确认后发送", "请确认后继续发送", "请确认后发送")
+  for (suffix in suffixes) {
+    if (text.endsWith(suffix)) {
+      text = text.removeSuffix(suffix)
+      break
+    }
+  }
+  return text.trim(' ', '，', ',', '。', '.').takeIf { it.isNotEmpty() }
+}
+
 /**
- * Window/host/session-isolated Prompt Queue (`Drawers.swift` `QueueChips` + `native/android/AGENTS.md`):
+ * Window/host/session-isolated Prompt Queue (`QueueDrawer.tsx` & `Drawers.swift` parity + `native/android/AGENTS.md`):
  * - Collapsed by default (`prompt_queue_toggle`), showing total count and highest-priority warning status.
- * - Expanded (`prompt_queue_items`) shows Host-ordered items, attachment count, deduplicated paused reasons,
- *   primary `"引导"` / `"发送"` action, and `⋯` overflow (`上移`, `下移`, `编辑`, `移除`).
+ * - Expanded (`prompt_queue_items`) shows a queue-level confirmation/clear action bar above Host-ordered items,
+ *   row-level `"引导"` (running & steerable) or `"重试"` (idle uncertain head), and `⋯` overflow (`上移`, `下移`, `编辑`, `移除`).
  */
 @Composable
 private fun PromptQueue(
   rows: List<QueuedPromptItem>,
   isRunning: Boolean,
+  hasApprovals: Boolean,
+  canArmWhileRunning: Boolean,
   isZh: Boolean,
   onSteerOrSend: (QueuedPromptItem) -> Unit,
+  onResume: () -> Unit,
+  onClear: (scope: String) -> Unit,
   onMove: (itemId: String, delta: Int) -> Unit,
   onEdit: (QueuedPromptItem) -> Unit,
   onDelete: (String) -> Unit,
 ) {
   val colors = LocalLatchColors.current
   var expanded by remember { mutableStateOf(false) }
+  var confirmClearKey by remember { mutableStateOf<String?>(null) }
   val status = remember(rows) { rows.maxOf { it.status } }
   val attention = status >= QueueStatus.PAUSED
   val tint = when {
@@ -1262,6 +1285,77 @@ private fun PromptQueue(
   }
   val shape = RoundedCornerShape(16.dp)
   val action = if (expanded) (if (isZh) "收起队列" else "Collapse queue") else (if (isZh) "展开队列" else "Expand queue")
+  val clearKey = remember(rows) { rows.joinToString(",") { "${it.id}:${it.contentRevision}" } }
+  val confirmingClear = expanded && confirmClearKey == clearKey
+
+  val hasSteerUnknown = rows.any { it.delivery == "steer-unknown" }
+  val uncertainHead = rows.firstOrNull()?.takeIf { it.delivery == "uncertain" }
+  val droppedItems = rows.filter { it.status == QueueStatus.DROPPED }
+  val resumable = remember(rows, isRunning, hasSteerUnknown) {
+    if (hasSteerUnknown) emptyList()
+    else buildList {
+      for (row in rows) {
+        if (row.delivery != null || row.status == QueueStatus.DROPPED || row.status == QueueStatus.SENDING) break
+        if (row.status == QueueStatus.WAITING) {
+          if (isRunning) continue
+          break
+        }
+        if (row.status == QueueStatus.PAUSED) add(row)
+      }
+    }
+  }
+  val resumableIds = remember(resumable) { resumable.map { it.id }.toSet() }
+  val canConfirm = resumable.isNotEmpty() && if (isRunning) canArmWhileRunning else rows.firstOrNull()?.id == resumable.first().id
+  val sharedPauseRaw = resumable.firstOrNull()?.reason
+  val sharedCause = trimQueueConfirmSuffix(sharedPauseRaw)
+  val parkedTotal = rows.count { it.status == QueueStatus.PAUSED && it.delivery == null }
+  val partialConfirm = resumable.size < parkedTotal || droppedItems.isNotEmpty()
+
+  val barSummary: String? = when {
+    hasSteerUnknown -> if (isZh) "追加结果未确认，请核对会话记录并移除后再继续。" else "An added message is unconfirmed. Check the conversation and remove it first."
+    uncertainHead != null -> if (isZh) "第 1 条发送结果未确认，请核对会话记录后再重试或移除。" else "The first message’s delivery is unconfirmed. Check the conversation, then retry or remove."
+    resumable.isNotEmpty() -> {
+      val prefix = sharedCause?.let { "$it · " } ?: ""
+      if (canConfirm) {
+        if (isRunning) {
+          prefix + if (isZh) {
+            if (resumable.size > 1) "确认后本轮完成将依次自动发送" else "确认后本轮完成将自动发送"
+          } else {
+            if (resumable.size > 1) "Will send in order after this turn" else "Will send after this turn"
+          }
+        } else {
+          prefix + if (isZh) {
+            if (resumable.size > 1) "确认后将按顺序依次发送" else "确认后将立即发送"
+          } else {
+            if (resumable.size > 1) "Will send in order now" else "Will send now"
+          }
+        }
+      } else if (isRunning && !canArmWhileRunning) {
+        if (isZh) "当前电脑暂不支持运行中恢复队列，请等本轮结束后确认。" else "Cannot resume during a turn on this computer. Confirm after it ends."
+      } else {
+        sharedCause ?: sharedPauseRaw ?: if (isZh) "排队已暂停" else "Queue paused"
+      }
+    }
+    droppedItems.isNotEmpty() -> if (droppedItems.size == rows.size) {
+      if (isZh) "全部排队消息因权限或配置变化无法发送。" else "No queued messages can be sent after permission or session changes."
+    } else {
+      if (isZh) "有 ${droppedItems.size} 条失效消息阻塞队列，移除后可继续。" else "${droppedItems.size} unsent message(s) block the queue. Remove to continue."
+    }
+    else -> null
+  }
+  val confirmLabel = if (isRunning) {
+    when {
+      partialConfirm -> if (isZh) "确认前 ${resumable.size} 条" else "Confirm first ${resumable.size}"
+      resumable.size == 1 -> if (isZh) "确认继续" else "Confirm"
+      else -> if (isZh) "确认全部继续 (${resumable.size})" else "Confirm all (${resumable.size})"
+    }
+  } else {
+    when {
+      partialConfirm -> if (isZh) "确认前 ${resumable.size} 条并发送" else "Confirm & send first ${resumable.size}"
+      resumable.size == 1 -> if (isZh) "确认并发送" else "Confirm & send"
+      else -> if (isZh) "确认并依次发送 (${resumable.size})" else "Confirm & send (${resumable.size})"
+    }
+  }
 
   Column(
     modifier = Modifier
@@ -1277,7 +1371,10 @@ private fun PromptQueue(
       modifier = Modifier
         .fillMaxWidth()
         .testTag("prompt_queue_toggle")
-        .clickable(role = Role.Button, onClickLabel = action) { expanded = !expanded }
+        .clickable(role = Role.Button, onClickLabel = action) {
+          confirmClearKey = null
+          expanded = !expanded
+        }
         .semantics {
           stateDescription = if (expanded) (if (isZh) "已展开" else "Expanded") else (if (isZh) "已收起" else "Collapsed")
         }
@@ -1303,19 +1400,136 @@ private fun PromptQueue(
       Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null, Modifier.size(20.dp), colors.muted)
     }
     if (expanded) {
+      if (barSummary != null) {
+        HorizontalDivider(color = colors.line)
+        val isErrorBar = droppedItems.isNotEmpty() && resumable.isEmpty() && !hasSteerUnknown && uncertainHead == null
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag("prompt_queue_bar"),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          if (confirmingClear) {
+            val hasUnknown = rows.any { it.delivery in listOf("uncertain", "steer-unknown", "sending") }
+            Text(
+              text = if (isZh) {
+                if (hasUnknown) "确认清空全部 ${rows.size} 条（含未确认项）？" else "确认清空全部 ${rows.size} 条排队消息？"
+              } else {
+                if (hasUnknown) "Clear all ${rows.size} messages (including unconfirmed)?" else "Clear all ${rows.size} queued messages?"
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.ink2,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(999.dp))
+                  .clickable { confirmClearKey = null }
+                  .padding(horizontal = 10.dp, vertical = 5.dp),
+              ) {
+                Text(if (isZh) "取消" else "Cancel", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+              }
+              Spacer(Modifier.width(6.dp))
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(999.dp))
+                  .background(colors.red.copy(alpha = 0.12f))
+                  .border(1.dp, colors.red.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                  .clickable {
+                    confirmClearKey = null
+                    onClear("all")
+                  }
+                  .padding(horizontal = 10.dp, vertical = 5.dp)
+                  .testTag("queue_clear_confirm"),
+              ) {
+                Text(if (isZh) "确认清空" else "Clear all", style = MaterialTheme.typography.labelMedium, color = colors.red)
+              }
+            }
+          } else {
+            Text(
+              text = barSummary,
+              style = MaterialTheme.typography.bodySmall,
+              color = if (isErrorBar) colors.red else colors.ink2,
+            )
+            if (canConfirm || droppedItems.isNotEmpty() || rows.size > 1) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                if (rows.size > 1 && droppedItems.size < rows.size) {
+                  Box(
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(999.dp))
+                      .clickable { confirmClearKey = clearKey }
+                      .padding(horizontal = 10.dp, vertical = 5.dp)
+                      .testTag("queue_clear_all"),
+                  ) {
+                    Text(if (isZh) "清空" else "Clear", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+                  }
+                }
+                if (droppedItems.isNotEmpty()) {
+                  Box(
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(999.dp))
+                      .background(colors.sunken)
+                      .border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp))
+                      .clickable { onClear("dropped") }
+                      .padding(horizontal = 10.dp, vertical = 5.dp)
+                      .testTag("queue_clear_dropped"),
+                  ) {
+                    Text(
+                      text = if (isZh) {
+                        if (droppedItems.size == 1) "移除失效项" else "移除 ${droppedItems.size} 条失效项"
+                      } else {
+                        if (droppedItems.size == 1) "Remove unsent" else "Remove ${droppedItems.size} unsent"
+                      },
+                      style = MaterialTheme.typography.labelMedium,
+                      color = colors.ink,
+                    )
+                  }
+                }
+                if (canConfirm) {
+                  Box(
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(999.dp))
+                      .background(if (hasApprovals) colors.sunken else colors.accent)
+                      .then(if (hasApprovals) Modifier.border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp)) else Modifier)
+                      .clickable { onResume() }
+                      .padding(horizontal = 12.dp, vertical = 5.dp)
+                      .testTag("queue_resume_confirm"),
+                  ) {
+                    Text(
+                      text = confirmLabel,
+                      style = MaterialTheme.typography.labelMedium,
+                      color = if (hasApprovals) colors.ink else Color.White,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
       HorizontalDivider(color = colors.line)
       LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 184.dp).testTag("prompt_queue_items")) {
         itemsIndexed(rows, key = { _, item -> item.id }) { index, item ->
           var itemMenuOpen by remember { mutableStateOf(false) }
           val previous = rows.getOrNull(index - 1)
-          val repeated = item.status == QueueStatus.PAUSED && previous?.status == item.status && previous.reason == item.reason
+          val coveredByBar = barSummary != null && item.id in resumableIds &&
+            (item.reason == null || item.reason == sharedPauseRaw || item.reason == "发送第一条后，后续消息将依次发送")
+          val repeated = !coveredByBar && item.status == QueueStatus.PAUSED && previous?.status == item.status && previous.reason == item.reason
+          val canSteerRow = isRunning && item.canSteer && item.delivery == null && item.status != QueueStatus.DROPPED
+          val canRetryRow = !isRunning && index == 0 && item.delivery == "uncertain"
+          val editable = item.status != QueueStatus.DROPPED && item.delivery == null
           if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), color = colors.line)
           Row(
             modifier = Modifier
               .fillMaxWidth()
               .padding(horizontal = 12.dp, vertical = 8.dp)
               .semantics {
-                if (repeated) stateDescription = item.reason ?: item.status.label(isZh)
+                if (repeated || coveredByBar) stateDescription = item.reason ?: item.status.label(isZh)
               },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1330,7 +1544,7 @@ private fun PromptQueue(
                 val label = if (isZh) "$count 个附件" else if (count == 1) "1 attachment" else "$count attachments"
                 Text(label, style = MaterialTheme.typography.bodySmall, color = colors.muted)
               }
-              if (item.status != QueueStatus.WAITING && !repeated) {
+              if (item.status != QueueStatus.WAITING && !coveredByBar && !repeated) {
                 val reason = if (item.status == QueueStatus.SENDING) null else item.reason
                 val color = when (item.status) {
                   QueueStatus.DROPPED -> colors.red
@@ -1342,20 +1556,22 @@ private fun PromptQueue(
             }
 
             if (item.status != QueueStatus.SENDING) {
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(999.dp))
-                  .background(colors.sunken)
-                  .border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp))
-                  .clickable { onSteerOrSend(item) }
-                  .padding(horizontal = 10.dp, vertical = 5.dp)
-                  .testTag("queue_primary_${item.id}"),
-              ) {
-                Text(
-                  text = if (isRunning) (if (isZh) "引导" else "Steer") else (if (isZh) "发送" else "Send"),
-                  style = MaterialTheme.typography.labelMedium,
-                  color = colors.ink,
-                )
+              if (canSteerRow || canRetryRow) {
+                Box(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.sunken)
+                    .border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp))
+                    .clickable { onSteerOrSend(item) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("queue_primary_${item.id}"),
+                ) {
+                  Text(
+                    text = if (canSteerRow) (if (isZh) "引导" else "Steer") else (if (isZh) "重试" else "Retry"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.ink,
+                  )
+                }
               }
 
               Box {
@@ -1369,13 +1585,15 @@ private fun PromptQueue(
                     .testTag("queue_more_${item.id}"),
                 )
                 DropdownMenu(expanded = itemMenuOpen, onDismissRequest = { itemMenuOpen = false }) {
-                  DropdownMenuItem(
-                    text = { Text(if (isRunning) (if (isZh) "立即引导本轮" else "Steer Now") else (if (isZh) "立即发送" else "Send Now")) },
-                    onClick = {
-                      itemMenuOpen = false
-                      onSteerOrSend(item)
-                    },
-                  )
+                  if (canSteerRow || canRetryRow) {
+                    DropdownMenuItem(
+                      text = { Text(if (canSteerRow) (if (isZh) "立即引导本轮" else "Steer Now") else (if (isZh) "重试发送" else "Retry Send")) },
+                      onClick = {
+                        itemMenuOpen = false
+                        onSteerOrSend(item)
+                      },
+                    )
+                  }
                   if (index > 0) {
                     DropdownMenuItem(
                       text = { Text(if (isZh) "上移" else "Move Up") },
@@ -1394,13 +1612,15 @@ private fun PromptQueue(
                       },
                     )
                   }
-                  DropdownMenuItem(
-                    text = { Text(if (isZh) "编辑内容…" else "Edit…") },
-                    onClick = {
-                      itemMenuOpen = false
-                      onEdit(item)
-                    },
-                  )
+                  if (editable) {
+                    DropdownMenuItem(
+                      text = { Text(if (isZh) "编辑内容…" else "Edit…") },
+                      onClick = {
+                        itemMenuOpen = false
+                        onEdit(item)
+                      },
+                    )
+                  }
                   DropdownMenuItem(
                     text = { Text(if (isZh) "从队列移除" else "Remove", color = colors.red) },
                     onClick = {
@@ -1410,6 +1630,57 @@ private fun PromptQueue(
                   )
                 }
               }
+            }
+          }
+        }
+      }
+      if (barSummary == null && rows.size > 1) {
+        HorizontalDivider(color = colors.line)
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          if (confirmingClear) {
+            Text(
+              text = if (isZh) "确认清空全部 ${rows.size} 条排队消息？" else "Clear all ${rows.size} queued messages?",
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.ink2,
+              modifier = Modifier.weight(1f),
+            )
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable { confirmClearKey = null }
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+              Text(if (isZh) "取消" else "Cancel", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+            }
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(colors.red.copy(alpha = 0.12f))
+                .border(1.dp, colors.red.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                .clickable {
+                  confirmClearKey = null
+                  onClear("all")
+                }
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .testTag("queue_clear_confirm"),
+            ) {
+              Text(if (isZh) "确认清空" else "Clear all", style = MaterialTheme.typography.labelMedium, color = colors.red)
+            }
+          } else {
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable { confirmClearKey = clearKey }
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .testTag("queue_clear_all"),
+            ) {
+              Text(if (isZh) "清空队列" else "Clear queue", style = MaterialTheme.typography.labelMedium, color = colors.muted)
             }
           }
         }

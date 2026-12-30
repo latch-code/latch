@@ -237,6 +237,8 @@ export const SESSION_ACTIONS = {
   'task.prompt.edited': z.strictObject({ sessionId: opaqueId, itemId: opaqueId }),
   'task.prompt.reordered': z.strictObject({ sessionId: opaqueId, count }),
   'task.prompt.removed': z.strictObject({ sessionId: opaqueId, itemId: opaqueId }),
+  'task.prompt.resumed': z.strictObject({ sessionId: opaqueId, count, mode: z.enum(['arm', 'send']) }),
+  'task.prompt.cleared': z.strictObject({ sessionId: opaqueId, count, scope: z.enum(['all', 'dropped']) }),
   'attachment.add': attachmentEvent,
   'attachment.view': attachmentEvent,
   /** A device let go of its own uploads reserved for submissions it gave up; only those no saved message needs. */
