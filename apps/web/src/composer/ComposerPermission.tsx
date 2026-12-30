@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 import { ICON_STROKE, Popover, Spinner, Tooltip } from '@latch-code/ui'
+import { permissionNote } from '../agents/personWords.ts'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { MODE_COPY } from '../core/securityCopy.ts'
 import { MODE_ICONS, PermissionPanel } from './PermissionList.tsx'
 import { permissionTip, type PermissionView } from './permission.ts'
 
@@ -46,12 +48,14 @@ export function permissionControlTip(view: PermissionView): string {
  */
 export function ComposerPermission({
   permission,
+  externalAgent,
   submitted,
   lazy = false,
   draft = false,
   awaited = false,
 }: {
   permission: ComposerPermissionState | undefined
+  externalAgent?: string | undefined
   submitted?: { view: PermissionView; hint: string } | undefined
   /** A session not started yet, whose modes may not be read: words beside the glyph say when they will be. */
   draft?: boolean
@@ -87,6 +91,7 @@ export function ComposerPermission({
             className="chip composer-permission"
             data-amber={view.amber ? '' : undefined}
             data-lock={view.amber ? '' : undefined}
+            data-agent-boundary={externalAgent ? '' : undefined}
             data-unread={draft && view.unread ? '' : undefined}
             aria-label={COPY.current(label)}
             aria-busy={pending || undefined}>
@@ -98,6 +103,19 @@ export function ComposerPermission({
       {permission && (
         <PermissionPanel view={permission.view} onChoose={permission.onChoose} keepOpen pending={pending} feedback={permission.feedback} />
       )}
+      {externalAgent && <AgentPermissionDetail name={externalAgent} view={view} />}
     </Popover>
+  )
+}
+
+function AgentPermissionDetail({ name, view }: { name: string; view: PermissionView }) {
+  const boundary = MODE_COPY.firstStart(escapeHiddenCharacters(name))
+  const note = permissionNote(view)
+  return (
+    <p className="permission-in-effect" data-lock="">
+      <strong>{boundary.label}</strong>
+      {note?.tone === 'neutral' && <span>{note.detail}</span>}
+      <span>{boundary.detail}</span>
+    </p>
   )
 }

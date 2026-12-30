@@ -24,6 +24,7 @@ import { defineCopy } from '../core/i18n.ts'
 import type { AvatarState } from './avatarFace.ts'
 import { isolationBrief } from './helpers.ts'
 import { ACTIVITY_WORDS } from './model.ts'
+import type { PermissionNoteValue } from './personWords.ts'
 import type { WakeChip } from './wakes.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 
@@ -147,17 +148,15 @@ export function LockedAgents() {
 
 /**
  * 「不先问你」 or 「权限没确认」 beside a helper's name, amber, or a mode Latch has no word for, neutral; the reason behind
- * ⓘ (agents/personWords.ts). The words stay on every width: amber always comes with text.
+ * ⓘ (agents/personWords.ts). Only a no-ask warning can be redundant with the composer.
  */
 export function PermissionNote({
   words,
   detail,
   tone,
+  noAsk,
   panel,
-}: {
-  words: string
-  detail: string
-  tone: 'warn' | 'neutral'
+}: PermissionNoteValue & {
   panel?: { view: PermissionView; onChoose: (value: string) => void } | undefined
 }) {
   const [open, setOpen] = useState(false)
@@ -177,7 +176,7 @@ export function PermissionNote({
           // 不先问你 and 权限没确认 look the same under every customisation (tokens.css).
           data-lock={tone === 'warn' ? '' : undefined}
           aria-label={COPY.detailOf(words)}
-          // A warning keeps its words beside the name; the neutral boundary is its shield, its words behind it.
+          data-no-ask={noAsk ? '' : undefined}
           data-icon-only={tone === 'warn' ? undefined : ''}
           title={tone === 'warn' ? undefined : words}>
           {tone === 'warn' && <span>{words}</span>}
