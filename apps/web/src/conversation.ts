@@ -355,12 +355,16 @@ export function withoutEchoedFailures(messages: Message[]): Message[] {
 }
 
 /** The immutable committed history. A body-only frame can reuse this whole projection. */
-export function projectTurns(messages: Message[], previous: readonly Turn[] = []) {
+export function projectTurns(
+  messages: Message[],
+  previous: readonly Turn[] = [],
+  byId: ReadonlyMap<string, Message> = new Map(messages.map(message => [message.id, message])),
+) {
   const turns = stableTurns(previous, turnsOf(withoutEchoedFailures(collapseCompactions(messages))))
   return {
     turns,
     history: turns.slice(0, -1),
-    ids: new Set(messages.map(message => message.id)),
+    byId,
     switches: settingSwitches(turns),
     index: turns.map(turn => ({ key: turn.key, at: turnTimes(turn).startedAt })),
     messageFacts: runMessageFacts(messages, turns),
@@ -373,7 +377,7 @@ export type TranscriptProjection = ReturnType<typeof projectTurns>
 export function liveTurn(projection: TranscriptProjection, detail: TaskDetail): Turn | undefined {
   const last = projection.turns.at(-1)
   const id = liveMessageId(detail)
-  if (!isLive(detail) || projection.ids.has(id)) return last
+  if (!isLive(detail) || projection.byId.has(id)) return last
   const message: Message = {
     id,
     role: 'assistant',

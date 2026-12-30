@@ -42,38 +42,61 @@ const ReplyQuoteBlock = memo(function ReplyQuoteBlock({
 }) {
   useLocale()
   const source = useContext(ReplyQuoteSource)
-  const interactive = source?.id === quote.sessionId
+  return (
+    <QuoteBlock
+      text={quote.text}
+      preceded={preceded}
+      followed={followed}
+      action={
+        source?.id === quote.sessionId ? { tip: QUOTE_COPY.source, label: QUOTE_COPY.sourceFor, open: () => source.open(quote) } : undefined
+      }
+    />
+  )
+})
+
+export function QuoteBlock({
+  text,
+  preceded,
+  followed,
+  action,
+}: {
+  text: string
+  preceded?: boolean
+  followed?: boolean
+  action: { tip: string; label(excerpt: string): string; open(button: HTMLButtonElement): void } | undefined
+}) {
   const spacing = {
     'data-preceded': preceded ? '' : undefined,
     'data-followed': followed ? '' : undefined,
   }
-  if (!interactive) {
+  const content = (
+    <span className="user-reply-quote-text">
+      <VisibleText text={text} />
+    </span>
+  )
+  if (!action) {
     return (
       <span className="user-reply-quote" {...spacing}>
-        <span className="user-reply-quote-text">
-          <VisibleText text={quote.text} />
-        </span>
+        {content}
       </span>
     )
   }
   return (
-    <Tooltip content={QUOTE_COPY.source} describe={false}>
+    <Tooltip content={action.tip} describe={false}>
       <button
         type="button"
         className="user-reply-quote"
         {...spacing}
-        aria-label={QUOTE_COPY.sourceFor(quotePreviewLabel(quote.text))}
-        onClick={() => source.open(quote)}>
-        <span className="user-reply-quote-text">
-          <VisibleText text={quote.text} />
-        </span>
+        aria-label={action.label(quotePreviewLabel(text))}
+        onClick={event => action.open(event.currentTarget)}>
+        {content}
         <span className="user-reply-quote-jump" aria-hidden="true">
           <Icon icon={CornerUpLeft} size={12} />
         </span>
       </button>
     </Tooltip>
   )
-})
+}
 
 function TerminalExcerptView({ excerpt }: { excerpt: TerminalExcerpt }) {
   return (
@@ -198,12 +221,14 @@ function TextWithQuotes({
 }
 
 /** A person's message: its fenced blocks as code, the rest with its chips. */
-function UserTextParts({ text, refs }: { text: string; refs?: readonly FileMention[] }) {
-  const catalogue = useContext(SentCatalogue)
+export function UserTextParts({ text, refs, continuation }: { text: string; refs?: readonly FileMention[]; continuation?: boolean }) {
+  const sent = useContext(SentCatalogue)
   const parts = useMemo(() => fencedParts(text), [text])
-  if (!parts.some(part => part.kind === 'code')) return <MentionedText text={text} refs={refs} catalogue={catalogue} />
+  const fenced = parts.some(part => part.kind === 'code')
+  if (!fenced && !continuation) return <MentionedText text={text} refs={refs} catalogue={sent} />
   // A command is only the message's first word: text after a block starts a part, not the message.
-  const later = { ...catalogue, commands: undefined, actions: undefined }
+  const later = { ...sent, commands: undefined, actions: undefined }
+  if (!fenced) return <MentionedText text={text} refs={refs} catalogue={later} />
   const selected = refs?.slice(0, 32).filter(isFileReference) ?? []
   const texts = parts.filter(part => part.kind === 'text').map(part => part.text)
   const unplaced = selected.filter(ref => !texts.some(part => mentionRange(part, ref)))
@@ -223,7 +248,7 @@ function UserTextParts({ text, refs }: { text: string; refs?: readonly FileMenti
             text={part.text.replace(/^\n|\n$/gu, '')}
             refs={selected}
             rest={false}
-            catalogue={index === 0 ? catalogue : later}
+            catalogue={index === 0 && !continuation ? sent : later}
           />
         ),
       )}

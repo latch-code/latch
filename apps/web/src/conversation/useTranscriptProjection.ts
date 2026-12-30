@@ -50,7 +50,6 @@ function stabilizeMessages(
 interface CachedProjection {
   sessionId: string
   rawMessages: Message[]
-  byId: Map<string, Message>
   locale: Locale
   projection: TranscriptProjection
 }
@@ -67,13 +66,13 @@ class ProjectionCache {
     if (hit?.sessionId === sessionId && hit.locale === locale) return hit
     const previous = this.last?.sessionId === sessionId ? this.last : undefined
     const stabilized = previous
-      ? stabilizeMessages(previous.byId, previous.rawMessages, messages)
-      : { messages, byId: new Map(messages.map(message => [message.id, message])), unchanged: false }
+      ? stabilizeMessages(previous.projection.byId, previous.rawMessages, messages)
+      : { messages, byId: undefined, unchanged: false }
     const projection =
       previous && previous.locale === locale && stabilized.unchanged
         ? previous.projection
-        : projectTurns(stabilized.messages, previous?.projection.turns)
-    return { sessionId, rawMessages: messages, byId: stabilized.byId, locale, projection }
+        : projectTurns(stabilized.messages, previous?.projection.turns, stabilized.byId)
+    return { sessionId, rawMessages: messages, locale, projection }
   }
 
   commit(next: CachedProjection | undefined) {

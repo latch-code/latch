@@ -1367,7 +1367,7 @@ export function ConversationView({
                       key={`latest:${selectedId}`}
                       show={!reading.isFollowing}
                       onJump={jumpToLatest}
-                      blocks={(current.history?.total ?? current.messages.length) + (liveId && !projection.ids.has(liveId) ? 1 : 0)}
+                      blocks={(current.history?.total ?? current.messages.length) + (liveId && !projection.byId.has(liveId) ? 1 : 0)}
                     />
                   )}
                 </div>

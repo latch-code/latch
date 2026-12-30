@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as protocol from '@latch-code/protocol'
 import type {
   AppSnapshot,
   CustomAgentDetail,
@@ -71,6 +72,43 @@ function heavyDetail(stepCount: number): TaskDetail {
 }
 
 describe('heavy multi-step transcript rendering and memoization', () => {
+  it('updates a reply when its source arrives without reformatting it on later commits', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const format = vi.spyOn(protocol, 'formatQuestionReply')
+    const detail = heavyDetail(0)
+    const question: Message = {
+      id: 'question',
+      role: 'assistant',
+      text: 'Which one?',
+      suggestedQuestions: [{ title: 'Which one?', options: ['First', 'Last'] }],
+      suggestedAnswer: { answers: [{ questionId: 'q0', label: 'Which one?', choices: ['First'] }] },
+    }
+    const reply: Message = { id: 'reply', role: 'user', questionReplyTo: question.id, text: '> Which one?\n\nFirst' }
+    const render = (messages: Message[], liveText = '') =>
+      act(async () =>
+        root.render(createElement(Transcript, { detail: { ...detail, messages, liveText }, approvals: [], harnessName: 'Codex' })),
+      )
+    try {
+      await render([reply])
+      expect(container.querySelector('.user-question-reply')).toBeNull()
+      const messages = [question, reply, ...detail.messages]
+      await render(messages)
+      expect(container.querySelector('.user-question-reply dd')?.textContent).toBe('First')
+      expect(format).toHaveBeenCalledOnce()
+      await render(messages, 'Streaming')
+      await render([...structuredClone(messages), { id: 'tail', role: 'user', text: 'Next' }])
+      expect(format).toHaveBeenCalledOnce()
+      await render([reply])
+      expect(container.querySelector('.user-question-reply')).toBeNull()
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
   it('defers mounting hidden tool cards on closed 305-step turns and hydrates on open, findOpen, and revealMessageId', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const container = document.createElement('div')

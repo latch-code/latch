@@ -618,6 +618,15 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.question-result dt[data-question-id] {
+  width: fit-content;
+  border-radius: var(--r-4);
+}
+.question-result dt[data-question-id]:focus {
+  color: var(--ink);
+  background: var(--hover);
+  outline-offset: var(--sp-2);
+}
 
 .turn-phase.phase-question {
   color: var(--amber);

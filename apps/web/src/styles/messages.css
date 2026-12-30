@@ -2594,6 +2594,17 @@ button.summary-file:hover {
   }
 }
 
+.user-question-reply {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-12);
+}
+.user-question-reply .user-reply-quote-text {
+  text-wrap: pretty;
+}
+.user-question-reply button {
+  -webkit-tap-highlight-color: transparent;
+}
 .user-reply-quote {
   position: relative;
   display: flex;
@@ -2646,6 +2657,10 @@ button.user-reply-quote > .user-reply-quote-text {
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.user-bubble[data-finding] .user-question-reply .user-reply-quote-text {
+  display: block;
+  overflow: visible;
 }
 .user-reply-quote-jump {
   display: inline-flex;
