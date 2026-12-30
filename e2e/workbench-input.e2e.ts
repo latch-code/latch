@@ -261,3 +261,210 @@ it.each([{ name: 'chromium', engine: chromium }, ...(MAC_BROWSER ? [{ name: 'web
     }
   },
 )
+
+it.each([{ name: 'chromium', engine: chromium }, ...(MAC_BROWSER ? [{ name: 'webkit', engine: webkit }] : [])])(
+  '$name grows the composer without transient scrollbars or line-wrap jumps and keeps text width steady across the scroll threshold',
+  async ({ engine }) => {
+    const plugin: HarnessPlugin = {
+      id: 'composer-scroll-stability',
+      name: '输入框滚动稳定验收',
+      version: '1',
+      description: 'Local fixture only.',
+      activate(context) {
+        context.registerProvider({
+          id: 'composer-model',
+          name: '本地验收模型',
+          model: 'fixture',
+          async *stream() {
+            yield { type: 'text', text: '收到。' }
+            yield { type: 'finish', reason: 'stop' }
+          },
+        })
+      },
+    }
+    const host = await startTestHost({ demo: false, plugins: [plugin], providerId: 'composer-model' })
+    const browser = await engine.launch(
+      engine === chromium ? { ...browserLaunchOptions(), ignoreDefaultArgs: ['--hide-scrollbars'] } : undefined,
+    )
+    // Keep motion enabled so the 120ms `.cm-scroller` height transition actually runs.
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'no-preference' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const folder = join(host.root, 'composer-project')
+      await mkdir(folder)
+      const added = await owner.addFolders({ name: '输入项目', paths: [folder] })
+      const { workspace } = (await added.json()) as { workspace: { id: string } }
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          prompt: '初始消息',
+          workspaceId: workspace.id,
+          model: { providerId: 'composer-model', model: 'fixture' },
+        },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+      await enrollBrowser(page, host, { name: '输入框验收', scopes: ['admin'] })
+      await connected(page)
+      await choose(page, '初始消息')
+      const textbox = page.locator('.workspace .composer-input [role="textbox"]').first()
+      await textbox.waitFor()
+      await textbox.click()
+
+      const twoLineDraft =
+        '我发现我们现在的侧边栏拖拽以及左右侧栏的出现和消失没有流畅的过渡动画，而且存在比较严重的不跟手问题，请整体帮我排查下现在的 UI 表现和性能问题，分析出我们的瓶颈在哪'
+
+      const before = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>('.workspace .composer-input .cm-scroller')!
+        const content = scroller.querySelector<HTMLElement>('.cm-content')!
+        const style = getComputedStyle(content)
+        return {
+          height: scroller.getBoundingClientRect().height,
+          textBoxWidth: content.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight),
+          overflowY: getComputedStyle(scroller).overflowY,
+          scrollable: scroller.hasAttribute('data-scrollable'),
+        }
+      })
+      expect(before.overflowY).toBe('clip')
+      expect(before.scrollable).toBe(false)
+
+      // Instrument every animation frame across the 120ms growth transition while pasting 2 lines.
+      const transitionCheck = page.evaluate(draft => {
+        const scroller = document.querySelector<HTMLElement>('.workspace .composer-input .cm-scroller')!
+        const content = scroller.querySelector<HTMLElement>('.cm-content')!
+        let scrollEvents = 0
+        const onScroll = () => {
+          scrollEvents++
+        }
+        scroller.addEventListener('scroll', onScroll, { passive: true })
+
+        const data = new DataTransfer()
+        data.setData('text/plain', draft)
+        content.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+
+        return new Promise<{
+          scrollEvents: number
+          maxScrollTop: number
+          maxTrackWidth: number
+          sawScrollable: boolean
+          sawUiScrolling: boolean
+          overflowValues: string[]
+          lineWidths: number[]
+          finalHeight: number
+          finalTextBoxWidth: number
+        }>(resolve => {
+          const started = performance.now()
+          let maxScrollTop = 0
+          let maxTrackWidth = 0
+          let sawScrollable = false
+          let sawUiScrolling = false
+          const overflowValues = new Set<string>()
+          const lineWidths = new Set<number>()
+          const sample = () => {
+            const scrollerStyle = getComputedStyle(scroller)
+            const contentStyle = getComputedStyle(content)
+            maxScrollTop = Math.max(maxScrollTop, scroller.scrollTop)
+            maxTrackWidth = Math.max(maxTrackWidth, scroller.offsetWidth - scroller.clientWidth)
+            if (scroller.hasAttribute('data-scrollable')) sawScrollable = true
+            if (scroller.classList.contains('ui-scrolling')) sawUiScrolling = true
+            overflowValues.add(scrollerStyle.overflowY)
+            const textBoxWidth = Math.round(
+              content.clientWidth - Number.parseFloat(contentStyle.paddingLeft) - Number.parseFloat(contentStyle.paddingRight),
+            )
+            lineWidths.add(textBoxWidth)
+            if (performance.now() - started < 240) {
+              requestAnimationFrame(sample)
+              return
+            }
+            scroller.removeEventListener('scroll', onScroll)
+            const finalStyle = getComputedStyle(content)
+            resolve({
+              scrollEvents,
+              maxScrollTop,
+              maxTrackWidth,
+              sawScrollable,
+              sawUiScrolling,
+              overflowValues: [...overflowValues],
+              lineWidths: [...lineWidths],
+              finalHeight: scroller.getBoundingClientRect().height,
+              finalTextBoxWidth:
+                content.clientWidth - Number.parseFloat(finalStyle.paddingLeft) - Number.parseFloat(finalStyle.paddingRight),
+            })
+          }
+          requestAnimationFrame(sample)
+        })
+      }, twoLineDraft)
+
+      const result = await transitionCheck
+      expect(result.scrollEvents).toBe(0)
+      expect(result.maxScrollTop).toBe(0)
+      expect(result.maxTrackWidth).toBe(0)
+      expect(result.sawScrollable).toBe(false)
+      expect(result.sawUiScrolling).toBe(false)
+      expect(result.overflowValues).toEqual(['clip'])
+      expect(result.lineWidths).toHaveLength(1)
+      expect(result.finalHeight).toBeGreaterThan(before.height + 16)
+      expect(Math.abs(result.finalTextBoxWidth - before.textBoxWidth)).toBeLessThanOrEqual(1)
+
+      // Crossing `--prompt-max-height` enables scrolling while keeping the text box width identical (zero horizontal reflow).
+      const longDraft = Array.from({ length: 12 }, (_, index) => `第 ${index + 1} 行：${twoLineDraft}`).join('\n')
+      await textbox.fill(longDraft)
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            document.querySelector<HTMLElement>('.workspace .composer-input .cm-scroller')!.hasAttribute('data-scrollable'),
+          ),
+        )
+        .toBe(true)
+      const scrolled = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>('.workspace .composer-input .cm-scroller')!
+        const content = scroller.querySelector<HTMLElement>('.cm-content')!
+        const style = getComputedStyle(content)
+        scroller.scrollTop = 48
+        return {
+          overflowY: getComputedStyle(scroller).overflowY,
+          height: scroller.getBoundingClientRect().height,
+          maxHeight: Number.parseFloat(getComputedStyle(scroller).maxHeight),
+          trackWidth: scroller.offsetWidth - scroller.clientWidth,
+          textBoxWidth: content.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight),
+          scrollTop: scroller.scrollTop,
+        }
+      })
+      expect(scrolled.overflowY).toBe('auto')
+      expect(scrolled.height).toBeLessThanOrEqual(scrolled.maxHeight + 1)
+      expect(scrolled.trackWidth).toBe(10)
+      expect(scrolled.scrollTop).toBeGreaterThan(0)
+      expect(Math.abs(scrolled.textBoxWidth - before.textBoxWidth)).toBeLessThanOrEqual(1)
+
+      // Shrinking back under `--prompt-max-height` exits scrollable mode, resets scrollTop to 0, and keeps text width unchanged.
+      await textbox.fill(twoLineDraft)
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            document.querySelector<HTMLElement>('.workspace .composer-input .cm-scroller')!.hasAttribute('data-scrollable'),
+          ),
+        )
+        .toBe(false)
+      const shrunk = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>('.workspace .composer-input .cm-scroller')!
+        const content = scroller.querySelector<HTMLElement>('.cm-content')!
+        const style = getComputedStyle(content)
+        return {
+          overflowY: getComputedStyle(scroller).overflowY,
+          scrollTop: scroller.scrollTop,
+          textBoxWidth: content.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight),
+        }
+      })
+      expect(shrunk.overflowY).toBe('clip')
+      expect(shrunk.scrollTop).toBe(0)
+      expect(Math.abs(shrunk.textBoxWidth - before.textBoxWidth)).toBeLessThanOrEqual(1)
+    } finally {
+      await context.close()
+      await browser.close()
+      await host.close()
+    }
+  },
+  120_000,
+)

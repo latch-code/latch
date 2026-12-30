@@ -517,4 +517,119 @@ describe('the prompt editor', () => {
     expect(state.draft).toBe('send me')
     expect(promptInputOf(host!.querySelector('.cm-content'))?.value).toBe('send me')
   })
+
+  it('clips below max-height, enables scrolling only past max-height, resets scrollTop, and refits on window resize', () => {
+    let contentHeight = 48
+    const flushFrames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      flushFrames.push(callback)
+      return flushFrames.length
+    })
+    const cancelRaf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const flush = () => {
+      while (flushFrames.length) {
+        const next = flushFrames.shift()!
+        next(performance.now())
+      }
+    }
+    try {
+      const { view } = mount('')
+      view.scrollDOM.style.maxHeight = '232px'
+      vi.spyOn(view.contentDOM, 'getBoundingClientRect').mockImplementation(() => ({
+        height: contentHeight,
+        width: 600,
+        top: 0,
+        left: 0,
+        right: 600,
+        bottom: contentHeight,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }))
+
+      // 1-line -> 2-line growth stays clipped (no scrollable attribute).
+      contentHeight = 72
+      act(() => {
+        view.dispatch({ changes: { from: 0, insert: '第一行\n第二行' }, userEvent: 'input.paste' })
+        flush()
+      })
+      expect(view.scrollDOM.style.height).toBe('72px')
+      expect(view.scrollDOM.hasAttribute('data-scrollable')).toBe(false)
+      expect(view.scrollDOM.scrollTop).toBe(0)
+
+      // Crossing maxHeight turns scrolling on and caps height at maxHeight.
+      contentHeight = 264
+      act(() => {
+        view.dispatch({ changes: { from: view.state.doc.length, insert: '\n'.repeat(10) }, userEvent: 'input.paste' })
+        flush()
+      })
+      expect(view.scrollDOM.style.height).toBe('232px')
+      expect(view.scrollDOM.hasAttribute('data-scrollable')).toBe(true)
+
+      // Shrinking back below maxHeight exits scrollable mode and clears any prior scrollTop.
+      view.scrollDOM.scrollTop = 32
+      contentHeight = 72
+      act(() => {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '回退两行' }, userEvent: 'delete' })
+        flush()
+      })
+      expect(view.scrollDOM.style.height).toBe('72px')
+      expect(view.scrollDOM.hasAttribute('data-scrollable')).toBe(false)
+      expect(view.scrollDOM.scrollTop).toBe(0)
+
+      // A viewport height shrink clamps maxHeight (e.g. 24dvh); expanding the window again refits height and exits scrolling.
+      contentHeight = 192
+      view.scrollDOM.style.maxHeight = '144px'
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+        flush()
+      })
+      expect(view.scrollDOM.style.height).toBe('144px')
+      expect(view.scrollDOM.hasAttribute('data-scrollable')).toBe(true)
+
+      view.scrollDOM.style.maxHeight = '232px'
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+        flush()
+      })
+      expect(view.scrollDOM.style.height).toBe('192px')
+      expect(view.scrollDOM.hasAttribute('data-scrollable')).toBe(false)
+    } finally {
+      raf.mockRestore()
+      cancelRaf.mockRestore()
+    }
+  })
+
+  it('keeps conversation chip DOM intact across parent re-renders with new callback closures and invokes the latest handler', () => {
+    const token = '[conversation-ref:12345678-1234-1234-1234-1234567890ab] 历史会话 · read_conversation_reference'
+    const first = vi.fn()
+    const second = vi.fn()
+    const { view, render } = mount(`看看 ${token}`, { openReference: first })
+    const button = view.contentDOM.querySelector<HTMLButtonElement>('button.prompt-chip[data-kind="conversation"]')
+    expect(button).not.toBeNull()
+
+    const dispatch = vi.spyOn(view, 'dispatch')
+    // Re-render with fresh wrapper objects and a new openReference closure, matching Composer renders on every keystroke.
+    render({
+      openReference: second,
+      catalogue: {
+        commands: catalogue.commands?.map(item => ({ ...item })),
+        skills: catalogue.skills?.map(item => ({ ...item })),
+        members: catalogue.members?.map(item => ({ ...item })),
+      },
+      refs: refs.map(ref => ({ ...ref })),
+      attributes: { label: '继续对话' },
+    })
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(view.contentDOM.querySelector('button.prompt-chip[data-kind="conversation"]')).toBe(button)
+
+    button!.click()
+    expect(first).not.toHaveBeenCalled()
+    expect(second).toHaveBeenCalledWith(token)
+
+    // Removing openReference cleanly downgrades the interactive button to a static span.
+    render({ openReference: undefined })
+    expect(view.contentDOM.querySelector('button.prompt-chip[data-kind="conversation"]')).toBeNull()
+    expect(view.contentDOM.querySelector('span.prompt-chip[data-kind="conversation"]')).not.toBeNull()
+  })
 })

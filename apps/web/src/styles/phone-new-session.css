@@ -69,4 +69,5 @@
 .composer-sheet .composer-input {
   --prompt-min-height: calc(var(--lh-input) * 5 + 16px);
   --prompt-padding: var(--sp-12);
+  --prompt-padding-end: var(--sp-12);
 }
