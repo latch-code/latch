@@ -725,6 +725,32 @@ describe('the shell', () => {
       await save('code-light')
       await checkTools()
       expect(await divider()).toEqual(['49px', '0px', '1px'])
+      const leadGeometry = () =>
+        page.evaluate(() => {
+          const rect = (selector: string) => document.querySelector(selector)?.getBoundingClientRect()
+          const railBox = rect('.work-rail')!
+          const markBox = rect('.titlebar-lead .brand-mark')!
+          const titleNode = document.querySelector<HTMLElement>('.titlebar-wordmark-text')
+          const titleBox = titleNode?.getBoundingClientRect()
+          const groupLabel = document.querySelector<HTMLElement>('#session-navigation .sidebar-group-label')
+          const groupTextLeft = groupLabel
+            ? groupLabel.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(groupLabel).paddingLeft)
+            : null
+          return {
+            railCenter: Math.round((railBox.left + railBox.width / 2) * 10) / 10,
+            railRight: Math.round(railBox.right * 10) / 10,
+            markLeft: Math.round(markBox.left * 10) / 10,
+            markCenter: Math.round((markBox.left + markBox.width / 2) * 10) / 10,
+            titleLeft: titleBox ? Math.round(titleBox.left * 10) / 10 : null,
+            titleTruncated: titleNode ? titleNode.scrollWidth > titleNode.clientWidth + 0.5 : null,
+            groupTextLeft: groupTextLeft === null ? null : Math.round(groupTextLeft * 10) / 10,
+          }
+        })
+      const codeLead = await leadGeometry()
+      expect(codeLead.markCenter).toBe(codeLead.railCenter)
+      expect(codeLead.titleLeft).toBe(codeLead.railRight + 18)
+      expect(codeLead.titleLeft).toBe(codeLead.groupTextLeft)
+      expect(codeLead.titleTruncated).toBe(false)
       // The 50px rail stays pure icon-only: the lit button takes its solid variant and tooltips open to the right.
       expect(await rail.locator('[data-short]').count()).toBe(0)
       expect(await lit()).toEqual(['项目与代码'])
@@ -740,6 +766,15 @@ describe('the shell', () => {
       await strip.getByRole('button', { name: '总览', exact: true }).waitFor()
       expect(await places()).toEqual(stood)
       expect(await lit()).toEqual(['Agent 与聊天室'])
+      const agentsLead = await leadGeometry()
+      expect(agentsLead.titleLeft).toBe(codeLead.titleLeft)
+      expect(agentsLead.titleTruncated).toBe(false)
+      expect(
+        await strip
+          .locator('.sidebar-nav-row svg')
+          .first()
+          .evaluate(node => Math.round(node.getBoundingClientRect().left * 10) / 10),
+      ).toBe(codeLead.titleLeft)
       await save('agents-light')
 
       // A page with its own button takes the light from the list, which stays the one in the column.
@@ -769,8 +804,10 @@ describe('the shell', () => {
       await checkTools()
       expect(await places()).toEqual(stood)
       expect(await divider()).toBeNull()
+      expect((await leadGeometry()).markLeft).toBe(codeLead.markLeft)
       await list('项目与代码').hover()
       await page.locator('.work-peek-title').waitFor()
+      expect(await page.locator('.work-peek-title').evaluate(node => Number.parseFloat(getComputedStyle(node).paddingLeft))).toBe(18)
       expect(await lit()).toEqual(['项目与代码'])
       await tool('全局看板').hover()
       await page.locator('.work-peek-title').waitFor({ state: 'hidden' })
