@@ -108,36 +108,32 @@ describe('the wide window’s session list', () => {
     localStorage.clear()
   })
 
-  it('keeps only the direct draft selected and a proposal accessible through the project without a badge', async () => {
+  it('keeps no row selected on a new session start, keeps proposals accessible without a badge, and still shows parked drafts', async () => {
     const visits: Array<[string, string | undefined]> = []
+    const resumed: string[] = []
+    const branch = {
+      attention: 0,
+      failed: 0,
+      running: 0,
+      work: [],
+      rooms: [],
+      coordinator: {
+        projectId: 'agent',
+        revision: 0,
+        milestone: 1,
+        memoryCount: 0,
+        proposals: [{ id: 'p1', title: 'Review', state: 'open' as const }],
+      },
+    }
     await mount(null, snapshot, noop, {
-      drafting: 'agent',
       settings: true,
       room: noop,
       open: (project, item) => visits.push([project, item]),
       grouped: new Set(),
-      children: new Map([
-        [
-          'agent',
-          {
-            attention: 0,
-            failed: 0,
-            running: 0,
-            work: [],
-            rooms: [],
-            coordinator: {
-              projectId: 'agent',
-              revision: 0,
-              milestone: 1,
-              memoryCount: 0,
-              proposals: [{ id: 'p1', title: 'Review', state: 'open' }],
-            },
-          },
-        ],
-      ]),
+      children: new Map([['agent', branch]]),
     })
-    expect(host!.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
-    expect(host!.querySelector('.project-draft')?.getAttribute('aria-current')).toBe('page')
+    expect(host!.querySelectorAll('[aria-current="page"]')).toHaveLength(0)
+    expect(host!.querySelector('.project-draft')).toBeNull()
     expect(host!.querySelector('[data-space-primary]')?.hasAttribute('aria-pressed')).toBe(false)
     const fold = host!.querySelector<HTMLButtonElement>('.project-fold')!
     await press(fold)
@@ -145,6 +141,22 @@ describe('the wide window’s session list', () => {
     await press(host!.querySelector<HTMLButtonElement>('.project-open')!)
     expect(visits).toEqual([['agent', undefined]])
     expect(fold.getAttribute('aria-expanded')).toBe('false')
+
+    await press(fold)
+    await mount(null, snapshot, noop, {
+      parked: new Set(['agent']),
+      resume: id => resumed.push(id),
+      settings: true,
+      room: noop,
+      open: (project, item) => visits.push([project, item]),
+      grouped: new Set(),
+      children: new Map([['agent', branch]]),
+    })
+    const parkedDraft = host!.querySelector<HTMLButtonElement>('.project-draft')
+    expect(parkedDraft).not.toBeNull()
+    expect(parkedDraft?.getAttribute('aria-current')).toBeNull()
+    await press(parkedDraft!)
+    expect(resumed).toEqual(['agent'])
   })
 
   it('keeps the fold separate from jumping to a pending session, skipping the current one', async () => {

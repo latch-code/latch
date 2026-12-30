@@ -1206,4 +1206,44 @@ describe('sidebar rows', () => {
           await page.context().close()
         }
       })
+
+  it('opens the new-session dialog in a saved project without inserting a draft row or shifting sidebar rows', async () => {
+    const page = await open(1440, 900, 'light', false, true)
+    try {
+      const shelf = (id: string) => page.locator(`[data-shelf="project:${id}"]`)
+      const rowTops = () =>
+        page
+          .locator('#session-navigation .session-item-main[data-task-id]')
+          .evaluateAll(elements =>
+            elements.map(element => [element.getAttribute('data-task-id'), Math.round(element.getBoundingClientRect().top)]),
+          )
+      await page.locator(`[data-task-id="${realId}"]`).click()
+      await page.locator(`[data-task-id="${realId}"][aria-current="page"]`).waitFor()
+      const before = await rowTops()
+
+      await shelf('atlas').locator('.shelf-head').hover()
+      await page.getByRole('button', { name: '在 atlas-workbench-with-a-long-name 中新建会话', exact: true }).click()
+      await page.locator('.workbench-home').waitFor()
+      await expect.poll(() => page.locator('.workbench-home .home-headline').textContent()).toContain('atlas-workbench-with-a-long-name')
+      expect(await page.locator('#session-navigation .project-draft').count()).toBe(0)
+      expect(await page.locator('#session-navigation [aria-current="page"]').count()).toBe(0)
+      expect(await rowTops()).toEqual(before)
+      await page.screenshot({ path: `${OUT}/new-session-no-draft-row--light.png`, animations: 'disabled' })
+
+      await shelf('beacon').locator('.shelf-head').hover()
+      await page.getByRole('button', { name: '在 beacon 中新建会话', exact: true }).click()
+      await expect.poll(() => page.locator('.workbench-home .home-headline').textContent()).toContain('beacon')
+      expect(await page.locator('#session-navigation .project-draft').count()).toBe(0)
+      expect(await rowTops()).toEqual(before)
+
+      // Leaving without writing anything returns to the previous session with zero vertical shift.
+      await page.locator(`[data-task-id="${realId}"]`).click()
+      await page.locator(`[data-task-id="${realId}"][aria-current="page"]`).waitFor()
+      expect(await page.locator('.workbench-home').count()).toBe(0)
+      expect(await page.locator('#session-navigation .project-draft').count()).toBe(0)
+      expect(await rowTops()).toEqual(before)
+    } finally {
+      await page.context().close()
+    }
+  })
 })

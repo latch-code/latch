@@ -4858,8 +4858,8 @@ export function useShellLayout({
     ownHostId,
     {
       space: localSpace,
-      // As in this Mac's own list, a session under the start page or the board stays the marked one: its row leads back.
-      ...(selectedId ? { taskId: selectedId } : {}),
+      // A session kept mounted under the start page is not on stage; its row still leads back on click.
+      ...(selectedId && !route.start ? { taskId: selectedId } : {}),
       ...(profileOwner && !route.start ? { agentId: profileOwner } : {}),
       ...(activeRoom ? { roomId: activeRoom } : {}),
       ...(route.projectId && !board ? { workspaceId: route.projectId } : {}),

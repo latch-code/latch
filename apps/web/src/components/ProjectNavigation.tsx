@@ -527,13 +527,12 @@ export function ParkedProjectDraft({ id }: { id: string }) {
 }
 
 /** Keep a quiet project compact. Surface project actions above personal sessions while it is active or shared. */
-export function ProjectFacets({ id, onNewIn }: { id: string; onNewIn: ((id: string) => void) | undefined }) {
+export function ProjectFacets({ id }: { id: string }) {
   const { tree, row } = useProjectBranch(id)
   const active = useContext(LocalProject)
   const rail = useContext(SidebarRail)
   const needsYou = useProjectNeeds(id)
   if (!tree || id === 'default') return null
-  const drafting = tree.drafting === id
   const resume = tree.parked?.has(id) ? tree.resume : undefined
   const { home, governance } = projectAttention(row, needsYou)
   const hasTeam = !!(
@@ -544,7 +543,7 @@ export function ProjectFacets({ id, onNewIn }: { id: string; onNewIn: ((id: stri
     || row?.rooms.length
   )
   const showWorkspace = !rail && (hasTeam || active === id)
-  if (!showWorkspace && !drafting && !resume) return null
+  if (!showWorkspace && !resume) return null
   return (
     <div className="project-facets">
       {showWorkspace && (
@@ -576,16 +575,6 @@ export function ProjectFacets({ id, onNewIn }: { id: string; onNewIn: ((id: stri
         </>
       )}
       {resume && <ParkedProjectDraft id={id} />}
-      {drafting && onNewIn && (
-        <button
-          className="project-child project-draft"
-          type="button"
-          aria-current={tree.offStage ? undefined : 'page'}
-          onClick={() => onNewIn(id)}>
-          <SquarePen size={14} aria-hidden="true" />
-          <span>{COPY.draft}</span>
-        </button>
-      )}
     </div>
   )
 }

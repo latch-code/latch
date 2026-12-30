@@ -37,7 +37,6 @@ export function useProjectBranches(snapshot: AppSnapshot, scope: string) {
 export interface ProjectTree {
   /** Another computer is on stage: the rows of this Mac's own place stay in the list, but none of them is the current one. */
   offStage?: boolean | undefined
-  drafting?: string | undefined
   parked?: ReadonlySet<string> | undefined
   resume?: ((id: string) => void) | undefined
   governance?: string | undefined
