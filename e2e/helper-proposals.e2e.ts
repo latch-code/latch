@@ -82,7 +82,7 @@ async function captureWidths(page: Page, output: string, state: string) {
 
 for (const variant of variants)
   it.skipIf(!enabled || !variant.binary)(
-    `receives real ${variant.name} skill-server proposals and only saves them through the person's controls`,
+    `receives real ${variant.name} skill-server proposals with quiet memories and reviewed schedules`,
     async () => {
       const root = await mkdtemp(join(tmpdir(), `latch-helper-proposals-${variant.id}-`))
       const cleanup: Array<() => Promise<unknown>> = []
@@ -145,7 +145,7 @@ for (const variant of variants)
                 calls.push({ phase, tool: 'tool_search', path: wanted })
                 return { search: { input: { query: `latch-skills ${wanted}`, limit: 4 } } }
               }
-              return { text: '提议已交给你确认。' }
+              return { text: phase === 'memory' ? '我会尽量简短。' : '定时提议已交给你确认。' }
             }
             const execute = tools.find(tool => tool.name === 'execute' && tool.parameters?.properties?.code)
             if (execute) {
@@ -161,7 +161,7 @@ for (const variant of variants)
                 return { tool: { name: execute.name, input: { code: `return await ${path}(${JSON.stringify(input)})` } } }
               }
             }
-            return { text: '提议已交给你确认。' }
+            return { text: phase === 'memory' ? '我会尽量简短。' : '定时提议已交给你确认。' }
           },
         })
         cleanup.unshift(() => upstream.close())
@@ -283,15 +283,12 @@ for (const variant of variants)
           await send('请提出一条偏好提议：我喜欢简短的回答。')
           await expect.poll(async () => (await proposals()).proposals.length, { timeout: 5_000 }).toBe(1)
           const memory = (await proposals()).proposals[0]!
-          expect(memory).toMatchObject({ content: MEMORY, origin: 'agent', state: 'pending' })
-          expect((await memories()).memories).toEqual([])
-          const memoryRow = page.getByRole('group', { name: '记忆提议', exact: true }).filter({ hasText: MEMORY })
-          await memoryRow.getByText('它推断的', { exact: true }).waitFor()
-          await captureWidths(page, output, 'memory-pending')
-          await memoryRow.getByRole('button', { name: '保存', exact: true }).click()
-          await memoryRow.getByText('已保存', { exact: true }).waitFor()
-          await memoryRow.getByText('下一轮对话生效', { exact: true }).waitFor()
-          expect((await memories()).memories).toHaveLength(1)
+          expect(memory).toMatchObject({ content: MEMORY, origin: 'agent', state: memory.external ? 'pending' : 'saved' })
+          expect((await memories()).memories).toHaveLength(memory.external ? 0 : 1)
+          if (!memory.external) await page.getByRole('button', { name: /已记住.*查看记忆/u }).waitFor()
+          expect(await page.getByRole('group', { name: '记忆提议', exact: true }).count()).toBe(0)
+          expect((await owner.json<AppSnapshot>('snapshot')).agentProposals?.[agent.id]?.pending).toBe(0)
+          await captureWidths(page, output, 'memory')
           phase = 'schedule'
           await send('请提议每天九点提醒我查看邮件。')
           await expect.poll(async () => (await proposals()).proposals.length, { timeout: 5_000 }).toBe(2)
@@ -327,7 +324,7 @@ for (const variant of variants)
               realProviderVerified: false,
               calls,
               approvals: approvals.size,
-              memory: { origin: memory.origin, external: memory.external, savedOnlyByPerson: true },
+              memory: { origin: memory.origin, external: memory.external, automatic: !!memory.automatic },
               schedule: {
                 origin: schedule.origin,
                 external: schedule.external,

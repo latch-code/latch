@@ -276,7 +276,7 @@ export function useProposals(
 ) {
   const state = owner === null ? undefined : snapshot.agentProposals?.[owner]
   const found = owner === null ? undefined : findAgent(snapshot, owner)
-  const version = `${found?.revision ?? 'missing'}:${state?.pending ?? 0}:${state?.at ?? ''}:${snapshot.customAgents === undefined ? 'absent' : 'present'}`
+  const version = `${found?.revision ?? 'missing'}:${found?.memoryStamp ?? ''}:${state?.pending ?? 0}:${state?.suggestions ?? 0}:${state?.at ?? ''}:${snapshot.customAgents === undefined ? 'absent' : 'present'}`
   return useAgentRead<MemoryProposalList>(snapshot, owner === null ? null : `custom-agents/${encodeURIComponent(owner)}/proposals`, version)
 }
 

@@ -8,6 +8,7 @@ import { sideQuestionToolOutput, type Message } from '@latch-code/protocol'
 import type {
   AppSnapshot,
   CustomAgent,
+  CustomAgentDetail,
   FileChangeDetail,
   SideQuestion,
   SideQuestionCreate,
@@ -52,7 +53,8 @@ const EXCERPT = '🧭 selected context'
 const QUESTION = 'What does the highlighted output mean?'
 const ANSWER = 'Only the selected context describes this behavior.'
 const MAIN = 'PRIVATE CODE HISTORY'
-const TARGET = 'PRIVATE TARGET CHAT'
+const PRIVATE_NOTE = 'PRIVATE TARGET CHAT'
+const TARGET = `记住：${PRIVATE_NOTE}`
 const LARGE_LOG_PROMPT = 'Show the large report'
 const LARGE_QUOTE = '摘'.repeat(8_000)
 const LARGE_ANSWER = '答'.repeat(12_000)
@@ -151,6 +153,8 @@ test('answers the exact selection while Code and the recipient chat are busy, pr
   await expect.poll(async () => (await f.detail()).summary.status, SLOW).toBe('running')
   const recipient = () => f.owner.json<TaskDetail>(`tasks/${targetChat.sessionId}`)
   await expect.poll(async () => (await recipient()).summary.status, SLOW).toBe('running')
+  const agent = await f.owner.json<CustomAgentDetail>(`custom-agents/${f.target.id}`)
+  expect(agent.memories).toMatchObject([{ content: PRIVATE_NOTE, source: { automatic: true, origin: 'user' } }])
   const before = (await f.detail()).summary.runId
   const targetRun = (await recipient()).summary.runId
   expect((await f.list()).targets).toContainEqual({ id: f.target.id, name: f.target.name })
@@ -162,6 +166,7 @@ test('answers the exact selection while Code and the recipient chat are busy, pr
   expect(f.seen[0]).toMatchObject({ model: AGENT_MODEL, tools: [] })
   expect(f.seen[0]?.messages).toHaveLength(2)
   expect(f.seen[0]?.messages[0]?.content).toContain('Use plain language.')
+  expect(f.seen[0]?.messages[0]?.content).not.toContain(PRIVATE_NOTE)
   expect(JSON.parse(f.seen[0].messages[1].content)).toEqual({ question: QUESTION, excerpt: EXCERPT })
   expect((await f.detail()).summary).toMatchObject({ status: 'running', runId: before })
   expect((await recipient()).summary).toMatchObject({ status: 'running', runId: targetRun })

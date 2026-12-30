@@ -35,7 +35,8 @@ const COPY = defineCopy(
     exportReadFailed: '没有读到要导出的内容，请重试。',
     exportFailed: '没有导出，请重试。',
     export: '导出',
-    exportDetail: '包含名称、它是谁和做什么、沟通风格、指令、头像样式、已保存的记忆和定时。不含模型、项目、技能、密钥和对话。',
+    exportDetail:
+      '包含名称、它是谁和做什么、沟通风格、指令、头像样式、手动保存的记忆和定时。不含对话中直接记下的内容、模型、项目、技能、密钥和对话。',
     exportRole: '文件包含沟通风格，分享前请核对表达偏好和工作边界。',
     exportOrder: '文件包含沟通风格和回答顺序，需要支持第 2 版格式的 Latch 才能导入。',
     tone: '沟通风格',
@@ -82,7 +83,7 @@ const COPY = defineCopy(
     exportFailed: 'Couldn’t export. Try again.',
     export: 'Export',
     exportDetail:
-      'Contains the name, who it is and what it does, communication style, instructions, avatar style, saved memories and schedules. Models, projects, skills, keys and chats are excluded.',
+      'Includes the name, role, communication style, instructions, avatar style, manually saved memories and schedules. Excludes notes recorded in chat, models, projects, skills, keys and chats.',
     exportRole: 'Includes the communication style. Check the voice and boundaries before sharing.',
     exportOrder: 'Includes the communication style and response order. Import requires a version of Latch that reads v2 files.',
     tone: 'Speaking style',

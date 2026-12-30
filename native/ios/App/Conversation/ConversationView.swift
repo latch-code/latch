@@ -810,7 +810,7 @@ struct ConversationView: View {
     /** This topic's proposals and the 「记住…」 the Host did not keep, each after its turn; none outside 我的 Agent. */
     private func placedProposals(_ turns: [PhoneTurn]) -> [String: [PhoneProposal]] {
         guard let frame, hasContent else { return [:] }
-        let pending = model.proposals[frame.owner] ?? []
+        let pending = PhoneProposals.decisions(model.proposals[frame.owner] ?? [], snapshot: model.snapshot)
         let refusals = PhoneProposals.refusals(model.detail)
         guard !pending.isEmpty || !refusals.isEmpty else { return [:] }
         return PhoneProposals.place(pending + refusals, sessionId: id,

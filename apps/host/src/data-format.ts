@@ -23,7 +23,8 @@ const current = {
   // A handoff says when the person started an Agent's task themselves (13); rooms record who answers by default and
   // Agents name the role template they came from (12); project governance is 11, room reminders 10, chat history 9.
   // Room questions can have an answer plan with follow-up turns (14).
-  revision: 14,
+  // Personal chat memory sources, the per-Agent learning preference and inferred brief segments (15).
+  revision: 15,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 

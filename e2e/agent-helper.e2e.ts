@@ -109,12 +109,13 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     const actions = opening.getByRole('group', { name: '可以这样开始' }).getByRole('button')
     expect(await actions.count()).toBe(3)
     // A Harness Latch has no card for: what it is for, and what works on any Harness; never a folder or command it may lack.
-    expect(await actions.allTextContents()).toEqual(['查资料，写成一页摘要', '记住一件事', '拆解下一步'])
+    expect(await actions.allTextContents()).toEqual(['查资料，写成一页摘要', '拆解下一步', '对比几份材料'])
     await shoot(page, 'chat-opening', SIZES)
     expect(unboundReads).toBe(0)
 
     // A click fills the input and sends nothing.
     const input = page.getByRole('textbox', { name: '给小林发消息', exact: true })
+    await opening.getByRole('button', { name: '更多建议', exact: true }).click()
     await opening.getByRole('button', { name: '记住一件事' }).click()
     expect(await promptValue(input)).toBe('记住：')
     await opening.getByRole('button', { name: '查资料，写成一页摘要' }).click()
@@ -168,14 +169,14 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
       .first()
       .waitFor()
     await page.screenshot({ path: join(OUTPUT, 'chat-digest--1440-light.png'), animations: 'disabled' })
-    // The echo provider can turn its input context into a proposed memory. Verify the outstanding
-    // review, then dismiss it before checking the empty queue and the shortcut back to the personal chat.
+    // An optional memory suggestion from the echoed digest is never an inbox decision.
     await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status).toBe('idle')
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).click()
     const home = page.locator('.agents-home')
     await home.waitFor()
     const proposalsPath = 'custom-agents/' + agent.id + '/proposals'
-    const pending = (await owner.json<MemoryProposalList>(proposalsPath)).proposals.filter(row => row.state === 'pending')
+    const pending = (await owner.json<MemoryProposalList>(proposalsPath)).proposals.filter(row => row.state === 'pending' && row.kind)
+    expect((await owner.json<AppSnapshot>('snapshot')).agentProposals?.[agent.id]?.pending ?? 0).toBe(pending.length)
     if (pending.length) {
       await home.getByText(pending.length + ' 条待确认提议', { exact: true }).waitFor()
       for (const proposal of pending) {

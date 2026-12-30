@@ -30,8 +30,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
@@ -848,8 +852,13 @@ private fun AgentHomeWorkbench(
   val isZh = state.isZh
   val canEdit = state.canEditAgent() && !state.agentProfileLoading && !state.agentProfileError
   var newMemoryText by remember(agent.id, state.projectAccess) { mutableStateOf("") }
+  var showSuggestions by remember(agent.id, state.projectAccess) { mutableStateOf(false) }
+  var addingMemory by remember(agent.id, state.projectAccess) { mutableStateOf(false) }
   androidx.compose.runtime.LaunchedEffect(state.agentMemories) {
-    if (newMemoryText.isNotBlank() && state.agentMemories.any { it.text == newMemoryText.trim() }) newMemoryText = ""
+    if (newMemoryText.isNotBlank() && state.agentMemories.any { it.text == newMemoryText.trim() }) {
+      newMemoryText = ""
+      addingMemory = false
+    }
   }
 
   val delegatedSessions = remember(state.sessions, agent.dispatched, state.agentBatches) {
@@ -942,15 +951,49 @@ private fun AgentHomeWorkbench(
 
     // 4. Memory Proposals & Saved Memories
     item(key = "memories_card") {
-      SettingsCard(title = if (isZh) "私有记忆与提议" else "Private Memories & Proposals") {
+      SettingsCard(
+        title = if (isZh) "私有记忆" else "Private memories",
+        action = {
+          IconButton(onClick = { addingMemory = !addingMemory }, enabled = canEdit || addingMemory) {
+            if (addingMemory) Icon(Icons.Filled.Close, if (isZh) "收起记忆输入框" else "Hide memory editor")
+            else Icon(Icons.Outlined.Add, if (isZh) "添加记忆" else "Add memory")
+          }
+        },
+      ) {
+        if (addingMemory) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+              value = newMemoryText,
+              onValueChange = { newMemoryText = it },
+              label = { Text(if (isZh) "新记忆" else "New memory") },
+              singleLine = true,
+              enabled = canEdit,
+              modifier = Modifier.weight(1f),
+            )
+            Button(
+              onClick = { onAddMemory(newMemoryText.trim()) },
+              enabled = newMemoryText.isNotBlank() && canEdit,
+              colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+              modifier = Modifier.heightIn(min = 44.dp),
+            ) {
+              Text(if (isZh) "记住" else "Save")
+            }
+          }
+          Spacer(Modifier.height(8.dp))
+        }
         if (state.agentMemoryProposals.isNotEmpty()) {
-          Text(
-            text = if (isZh) "待你确认的记忆提议" else "Pending Memory Proposals",
-            style = MaterialTheme.typography.labelLarge,
-            color = colors.amber,
-          )
-          Spacer(Modifier.height(6.dp))
-          state.agentMemoryProposals.forEach { prop ->
+          val count = state.agentMemoryProposals.size
+          TextButton(onClick = { showSuggestions = !showSuggestions }) {
+            Icon(
+              if (showSuggestions) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+              contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.muted,
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(if (isZh) {
+              if (showSuggestions) "收起记忆建议" else "记忆建议（$count）"
+            } else if (showSuggestions) "Hide suggestions" else "Memory suggestions ($count)", color = colors.muted)
+          }
+          if (showSuggestions) state.agentMemoryProposals.asReversed().forEach { prop ->
             MemoryProposalCard(
               proposal = prop,
               enabled = canEdit,
@@ -964,7 +1007,7 @@ private fun AgentHomeWorkbench(
 
         if (state.agentMemories.isEmpty() && !state.agentProfileError && !state.agentProfileLoading) {
           Text(
-            text = if (isZh) "尚未保存专属记忆。可手动添加偏好与项目约定。" else "No memories saved yet.",
+            text = if (isZh) "还没有记忆" else "No memories yet",
             style = MaterialTheme.typography.bodySmall,
             color = colors.muted,
           )
@@ -980,29 +1023,6 @@ private fun AgentHomeWorkbench(
           }
         }
 
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedTextField(
-            value = newMemoryText,
-            onValueChange = { newMemoryText = it },
-            placeholder = { Text(if (isZh) "添加一条持久记忆或偏好…" else "Add a persistent memory…") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-          )
-          Button(
-            onClick = {
-              val t = newMemoryText.trim()
-              if (t.isNotEmpty()) {
-                onAddMemory(t)
-              }
-            },
-            enabled = newMemoryText.isNotBlank() && canEdit,
-            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
-            modifier = Modifier.heightIn(min = 44.dp),
-          ) {
-            Text(if (isZh) "记住" else "Save")
-          }
-        }
       }
     }
 
@@ -1140,7 +1160,7 @@ private fun MemoryProposalCard(
       .border(1.dp, colors.amber.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
       .padding(12.dp),
   ) {
-    if (proposal.external) Text(if (isZh) "来自外部内容，记住前请核对" else "External content. Check before saving.", color = colors.amber)
+    if (proposal.external) Text(if (isZh) "来自外部内容，保存后仅作资料。" else "External content. Saved as reference only.", color = colors.amber)
     Text(proposal.text, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
     if (proposal.reason.isNotBlank()) {
       Spacer(Modifier.height(2.dp))
@@ -1154,7 +1174,7 @@ private fun MemoryProposalCard(
         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
         modifier = Modifier.heightIn(min = 36.dp),
       ) {
-        Text(if (isZh) "记住" else "Remember")
+        Text(if (proposal.external) (if (isZh) "保存为资料" else "Save as reference") else (if (isZh) "记住" else "Remember"))
       }
       OutlinedButton(enabled = enabled, onClick = onDismiss, modifier = Modifier.heightIn(min = 36.dp)) {
         Text(if (isZh) "忽略" else "Ignore", color = colors.ink2)
@@ -1182,6 +1202,7 @@ private fun MemoryItemRow(
     Column(modifier = Modifier.weight(1f)) {
       Text(memory.text, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (memory.inferred) Text(if (isZh) "它推断的" else "Inferred", style = MaterialTheme.typography.labelSmall, color = colors.muted)
         if (memory.externalSource) {
           StatusPillTag(if (isZh) "来自外部内容" else "External source", colors.amberSoft, colors.amber)
         }
@@ -1880,6 +1901,7 @@ fun SettingsScreen(
 @Composable
 private fun SettingsCard(
   title: String,
+  action: (@Composable () -> Unit)? = null,
   content: @Composable () -> Unit,
 ) {
   val colors = LocalLatchColors.current
@@ -1891,8 +1913,15 @@ private fun SettingsCard(
       .border(1.dp, colors.line, RoundedCornerShape(12.dp))
       .padding(16.dp),
   ) {
-    Text(title, style = MaterialTheme.typography.titleMedium, color = colors.ink)
-    Spacer(Modifier.height(10.dp))
+    if (action == null) {
+      Text(title, style = MaterialTheme.typography.titleMedium, color = colors.ink)
+      Spacer(Modifier.height(10.dp))
+    } else {
+      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = colors.ink, modifier = Modifier.weight(1f))
+        action()
+      }
+    }
     content()
   }
 }

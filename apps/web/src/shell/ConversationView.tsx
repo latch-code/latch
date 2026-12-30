@@ -399,7 +399,8 @@ export function ConversationView({
     [projectIndex, shell.projectWorkDecisions, shell.stopping, projectTime, connection, shell.openProjectSession],
   )
   const sourceReplies = useTopicSourceReplies(shell, current, projection.turns, showTranscript)
-  const placeProposals = useTopicProposals(shell, current)
+  // A retry on the Agent home may have replaced a failed, cached read while the chat was hidden.
+  const placeProposals = useTopicProposals(shell, showTranscript ? current : null)
   const placeLearning = useTopicLearning(shell, current)
   const placeResults = useTopicResults(shell, current)
   const placeBoard = useSessionBoardProposals(shell, current)

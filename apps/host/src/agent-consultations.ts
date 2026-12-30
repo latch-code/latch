@@ -372,6 +372,11 @@ export class ConsultationTurns {
     return person?.runId === runId ? person : undefined
   }
 
+  /** Personal tools in a chat-only run have an input scope but no file-tracking lifecycle. */
+  personalInput(): PersonPrompt | undefined {
+    return this.input.getStore()
+  }
+
   isPersonPrompt(owner: string, requestId: string): boolean {
     const person = this.input.getStore()
     return person?.owner === owner && person.requestId === requestId

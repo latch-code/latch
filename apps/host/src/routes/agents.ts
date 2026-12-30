@@ -81,6 +81,7 @@ export interface AgentRouteDeps {
 const AGENT_DEFINITION_BYTES = 2 * CONFIG_BODY_LIMIT
 
 const deletion = z.strictObject({ requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u) })
+const proposalDecision = deletion.extend({ expectedKind: z.literal('memory').optional() })
 /**
  * Deleting an Agent: `folder: 'delete'` with `seen` removes for good the homes the dialog showed, each only if it still
  * holds what it showed. Without it (nothing was shown, or a page from before this choice) the homes are kept, and
@@ -263,6 +264,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
       ({
         customAgents: true,
         agentLearningOverview: true,
+        agentAutoMemory: true,
         agentTemplateId: true,
         agentHarnessSwitch: true,
         agentWorkComputer: true,
@@ -852,11 +854,11 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
           actor.authorize()
           json(res, list)
         } else if (method === 'POST' && proposalId && verb === 'save') {
-          const { requestId } = deletion.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
-          await edit(owner, () => agents.saveProposal(owner, proposalId, requestId, actor))
+          const { requestId, expectedKind } = proposalDecision.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
+          await edit(owner, () => agents.saveProposal(owner, proposalId, requestId, actor, expectedKind))
         } else if (method === 'POST' && proposalId && verb === 'dismiss') {
-          const { requestId } = deletion.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
-          reply(await agents.dismissProposal(owner, proposalId, requestId, actor))
+          const { requestId, expectedKind } = proposalDecision.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
+          reply(await agents.dismissProposal(owner, proposalId, requestId, actor, expectedKind))
         } else throw new AppError(404, 'not-found', '接口不存在。')
         return true
       }

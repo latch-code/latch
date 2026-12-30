@@ -66,7 +66,9 @@ struct AgentProfileSheet: View {
             let next = await model.readAgent(id)
             if next != .loading { read = next }
         }
-        .task(id: [PhoneProposals.signature(model.snapshot, owner: id), model.verifiedUntil == nil ? "closed" : "open"]) { await model.loadProposals(id) }
+        .task(id: [PhoneProposals.signature(model.snapshot, owner: id), model.verifiedUntil == nil ? "closed" : "open", part.rawValue]) {
+            await model.loadProposals(id, includeSuggestions: part == .memory)
+        }
         // What the window showed goes with it.
         .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { dismiss() } }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
@@ -427,9 +429,9 @@ struct ProposalRow: View {
         case .dismissed: Text("不要了").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
         case .pending:
             HStack(spacing: 8) {
-                Button { decide(saving: false) } label: { busyLabel("不要", on: working == false) }
+                Button { decide(saving: false) } label: { busyLabel("忽略", on: working == false) }
                     .buttonStyle(PhoneActionStyle(.quiet))
-                Button { decide(saving: true) } label: { busyLabel("保存", on: working == true) }
+                Button { decide(saving: true) } label: { busyLabel(proposal.external ? "保存为资料" : "保存", on: working == true) }
                     .buttonStyle(PhoneActionStyle(compact ? .secondary : .primary))
             }
             // The two answers keep their words; the origin beside them gives way.
@@ -501,13 +503,26 @@ private struct MemorySection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             let pending = PhoneProposals.pending(model.proposals[owner] ?? [])
+            let automatic = model.snapshot["catalog"]["features"]["agentAutoMemory"].bool
+            if automatic {
+                Text(PhoneMemories.automaticHint(detail, harness: model.engineInfo(detail["agent"]["harnessId"].string)))
+                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
             if !pending.isEmpty {
-                Text("提议").scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted)
-                ForEach(pending) { ProposalRow(owner: owner, proposal: $0, compact: true, saved: reload) }
+                if automatic {
+                    DisclosureGroup("记忆建议（\(pending.count)）") {
+                        Text("这些建议还没加入记忆，可以忽略。来自外部内容的建议保存后仅作资料。")
+                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                        ForEach(pending.reversed()) { ProposalRow(owner: owner, proposal: $0, compact: true, saved: reload) }
+                    }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                } else {
+                    Text("提议").scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted)
+                    ForEach(pending) { ProposalRow(owner: owner, proposal: $0, compact: true, saved: reload) }
+                }
             }
             HStack(spacing: 6) {
                 Text("只给这个 Agent").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                HintButton(label: "只给这个 Agent", text: "只有你能写或保存，只有这个 Agent 会用，工具不会改写它。内置 Harness 每轮重新读取；外部 Harness 在清空上下文后重新读取。")
+                HintButton(label: "只给这个 Agent", text: automatic ? "直接说「记住…」就能保存。可以随时修改、删除，或在电脑端暂停自动记忆。" : "只有你能写或保存，只有这个 Agent 会用。")
                 Spacer()
                 Button { editing = MemoryDraft(memory: nil, text: "") } label: { PhoneActionLabel("添加记忆", systemImage: "plus", iconOnly: true) }
                     .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink).disabled(!canWrite || !held.isEmpty)

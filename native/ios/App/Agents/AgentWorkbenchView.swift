@@ -138,10 +138,10 @@ struct AgentWorkbenchView: View {
     private var slice: PhoneAgentWorkbenchSlice? { dashboard.workbenches[owner] }
     private var agentRecord: NativeJSON { PhoneAgents.record(model.snapshot, id: owner) }
     private var pendingProposals: [PhoneProposal] {
-        (model.proposals[owner] ?? []).filter { $0.state == .pending && !$0.refused }
+        PhoneProposals.decisions(model.proposals[owner] ?? [], snapshot: model.snapshot).filter { $0.state == .pending && !$0.refused }
     }
     private var memoryProposals: [PhoneProposal] {
-        pendingProposals.filter { $0.schedule == nil }
+        pendingProposals.filter { $0.schedule == nil && !$0.external }
     }
     var body: some View {
         let incomingLark = larkInbox.filter { $0.latest.owner == owner }
@@ -303,8 +303,9 @@ struct AgentWorkbenchView: View {
     }
 
     private func needsYouSection(_ slice: PhoneAgentWorkbenchSlice) -> some View {
+        let remaining = max(0, slice.pendingProposals - pendingProposals.count)
         let total = slice.attentionTopics.count + slice.delegatedAttention.count + slice.handoffAttention.count
-            + slice.readyDeliveries.count + slice.replyAttention.count + pendingProposals.count
+            + slice.readyDeliveries.count + slice.replyAttention.count + pendingProposals.count + remaining
         return VStack(alignment: .leading, spacing: 10) {
             AgentsSectionHeader(title: "需要你", count: total, symbol: "flag", symbolTint: PhoneTheme.amberIcon)
             VStack(spacing: 8) {
@@ -374,6 +375,10 @@ struct AgentWorkbenchView: View {
                 ForEach(slice.handoffAttention + slice.readyDeliveries) { handoff in
                     handoffRow(handoff, deliver: handoff.bucket == .delivery)
                 }
+            }
+            if remaining > 0 {
+                Text("还有 \(remaining) 条提议，可在电脑上查看。")
+                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
             if !pendingProposals.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {

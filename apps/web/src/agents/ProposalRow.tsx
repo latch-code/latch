@@ -15,6 +15,8 @@ const COPY = defineCopy(
     saved: '已保存',
     dismissed: '不要了',
     dismiss: '不要',
+    ignore: '忽略',
+    reference: '保存为资料',
     save: '保存',
     categories: {
       preference: '偏好',
@@ -31,6 +33,8 @@ const COPY = defineCopy(
     saved: 'Saved',
     dismissed: 'Dismissed',
     dismiss: 'Dismiss',
+    ignore: 'Ignore',
+    reference: 'Save as reference',
     save: 'Save',
     categories: {
       preference: 'Preference',
@@ -53,6 +57,7 @@ export function ProposalRow({
   effect,
   disabled,
   compact = false,
+  optional = false,
 }: {
   owner: string
   proposal: MemoryProposal
@@ -63,6 +68,7 @@ export function ProposalRow({
   disabled: boolean
   /** In the memory panel, where the lead is the section's own. */
   compact?: boolean
+  optional?: boolean
 }) {
   const base = `custom-agents/${encodeURIComponent(owner)}/proposals/${encodeURIComponent(proposal.id)}`
   const own =
@@ -71,7 +77,7 @@ export function ProposalRow({
   const row = proposalRowState(proposal, own)
   const locked = disabled || writes.saving || writes.held
   const decide = (verb: 'save' | 'dismiss') => {
-    void writes.run(`proposal:${proposal.id}:${verb}`, `${base}/${verb}`, 'POST', {})
+    void writes.run(`proposal:${proposal.id}:${verb}`, `${base}/${verb}`, 'POST', optional ? { expectedKind: 'memory' } : {})
   }
   const open = row.kind === 'pending' || row.kind === 'saving' || row.kind === 'dismissing' || row.kind === 'failed'
   return (
@@ -113,7 +119,7 @@ export function ProposalRow({
               onClick={() => {
                 decide('dismiss')
               }}>
-              {COPY.dismiss}
+              {optional ? COPY.ignore : COPY.dismiss}
             </Button>
             <Button
               size="sm"
@@ -124,12 +130,13 @@ export function ProposalRow({
               onClick={() => {
                 decide('save')
               }}>
-              {COPY.save}
+              {optional && proposal.external ? COPY.reference : COPY.save}
             </Button>
           </span>
         )}
       </div>
-      {(row.kind === 'unknown' || row.kind === 'failed') && <WriteNotice state={own} onRetry={() => void writes.retry()} />}
+      {/* A suggestion can disappear on refresh. Its recovery notice lives outside the disclosure. */}
+      {!optional && (row.kind === 'unknown' || row.kind === 'failed') && <WriteNotice state={own} onRetry={() => void writes.retry()} />}
     </section>
   )
 }

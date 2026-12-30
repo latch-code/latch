@@ -387,10 +387,11 @@ extension PhoneModel {
     }
 
     /** An owner's proposals, read again when the snapshot says they changed; skips zero-pending network calls on cold open. */
-    func loadProposals(_ owner: String) async {
+    func loadProposals(_ owner: String, includeSuggestions: Bool = false) async {
         guard PhoneAgents.validId(owner), agentAccess == .ready else { proposals.drop(owner); return }
         let pendingCount = snapshot["agentProposals"][owner]["pending"].integer ?? 0
-        if pendingCount == 0, (proposals[owner] ?? []).isEmpty { return }
+        let suggestions = includeSuggestions && (snapshot["agentProposals"][owner]["suggestions"].integer ?? 0) > 0
+        if !suggestions, pendingCount == 0, (proposals[owner] ?? []).isEmpty { return }
         await yieldWhileOpeningPrimaryBody()
         guard !Task.isCancelled, agentAccess == .ready else { return }
         // Only this owner's latest read is adopted; a lock or a closed window drops the token with the lists.

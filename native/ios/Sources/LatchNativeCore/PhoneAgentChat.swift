@@ -235,6 +235,11 @@ public enum PhoneProposals {
     }
     /** Pending memory proposals, for 记忆: a schedule proposal is no memory and is not listed there. */
     public static func pending(_ proposals: [PhoneProposal]) -> [PhoneProposal] { proposals.filter { $0.state == .pending && $0.schedule == nil } }
+    /** The inbox and conversation must agree, including when a schedule and an optional suggestion arrive together. */
+    public static func decisions(_ proposals: [PhoneProposal], snapshot: NativeJSON) -> [PhoneProposal] {
+        guard snapshot["catalog"]["features"]["agentAutoMemory"].bool else { return proposals }
+        return proposals.filter { $0.schedule != nil || $0.refused }
+    }
     public static func originWords(_ origin: String) -> String { origin == "user" ? "你说的" : "它推断的" }
     /** When a saved memory reaches the Agent: the built-in Harness reads memories each turn; an external one with a topic's first turn. */
     public static func effectWords(_ harness: NativeJSON) -> String { harness["agentContext"].string == "private" ? "已生效" : "清空上下文后生效" }
@@ -258,7 +263,9 @@ public enum PhoneProposals {
     /** What the snapshot says of an owner's proposals; a page reads them again when it changes. Counts only, never text. */
     public static func signature(_ snapshot: NativeJSON, owner: String) -> String {
         let state = snapshot["agentProposals"][owner]
-        return (state["pending"].integer.map { "\($0)" } ?? "-") + ":" + (state["at"].string ?? "")
+        let pending = state["pending"].integer.map(String.init) ?? "-"
+        let suggestions = state["suggestions"].integer.map { "+\($0)" } ?? ""
+        return pending + suggestions + ":" + (state["at"].string ?? "")
     }
     public static func save(owner: String, proposalId: String) throws -> NativePendingWrite { try decide(owner, proposalId, "save") }
     public static func dismiss(owner: String, proposalId: String) throws -> NativePendingWrite { try decide(owner, proposalId, "dismiss") }
@@ -276,6 +283,17 @@ public enum PhoneProposals {
 
 /** A memory's source and its last change, as the 记忆 section shows them. */
 public enum PhoneMemories {
+    public static func automaticHint(_ detail: NativeJSON, harness: NativeJSON) -> String {
+        if detail["agent"]["autoMemoryOff"].bool { return "自动记忆已暂停。你仍可以直接说「记住…」。" }
+        guard harness["agentContext"].string == "private" || harness["skills"].string == "server" else {
+            return "当前运行方式只会参考已有记忆。你仍可以说「记住…」。"
+        }
+        if detail["memories"].array.contains(where: { !$0["owned"].bool && ($0["imported"] != .null || $0["source"]["external"].bool) }) {
+            return "记忆中有外部资料，新的推断只列为建议。你仍可以说「记住…」。"
+        }
+        return "从对话中记下你的偏好和经验，只在你和它聊天时参考。"
+    }
+
     /** Deleted memories whose text the Host still keeps for 撤销, newest first. */
     public static func deleted(_ detail: NativeJSON) -> [NativeJSON] {
         let present = Set(detail["memories"].array.compactMap { $0["id"].string })

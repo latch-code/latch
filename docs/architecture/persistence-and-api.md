@@ -29,7 +29,7 @@ sources:
 
 ### 数据目录文件清单
 
-- 格式修订号 14，保留第 9 版的同事聊天历史、第 10 版的聊天室问题提醒，第 12 版在聊天室记录中增加 `replies`，第 13 版在交接记录中增加 `direct`，第 14 版允许聊天室的严格记录保存 `plan.mode: "answer"`。工作项可保存版本化交付证据与验收回执。`projects/ledger.json` 和 `projects/governance.json` 分别保存项目协作记录和治理配置。`projects/worktree-cleanups.json` 保存设备范围内的工作树回收请求摘要、批次指纹和回执。回执过期后保留不可重放的请求标识摘要。`settings.json` 保存已经停用的项目 ID。`projects/coordinators.json` 保存项目统筹、项目记忆、各期对话索引与写入回执。`agents/session-follows.json` 仅存设备和来源标识、关注条件、游标、提醒与回执，无会话正文。两者均用 `AgentJournal` 串行写入。升级前应先备份完整数据目录。
+- 格式修订号 15，保留第 9 版的同事聊天历史、第 10 版的聊天室问题提醒，第 12 版在聊天室记录中增加 `replies`，第 13 版在交接记录中增加 `direct`，第 14 版允许聊天室的严格记录保存 `plan.mode: "answer"`。第 15 版加入个人对话记忆来源、可选建议标记、`autoMemoryOff`、推断片段和自动记录的审计类型。工作项可保存版本化交付证据与验收回执。`projects/ledger.json` 和 `projects/governance.json` 分别保存项目协作记录和治理配置。`projects/worktree-cleanups.json` 保存设备范围内的工作树回收请求摘要、批次指纹和回执。回执过期后保留不可重放的请求标识摘要。`settings.json` 保存已经停用的项目 ID。`projects/coordinators.json` 保存项目统筹、项目记忆、各期对话索引与写入回执。`agents/session-follows.json` 仅存设备和来源标识、关注条件、游标、提醒与回执，无会话正文。两者均用 `AgentJournal` 串行写入。升级前应先备份完整数据目录。
 - 聊天室消息可附 `plan` 和 `asksPerson`，待办可附 `roomSource` 与 `reviewed`。共享摘要、普通快照、私有设备窗口与导出使用各自的投影，不能把个人角色或跟进记录并入项目摘要。
 
 数据目录本身权限 `0700`（非符号链接、属当前用户），所有私有目录与原子写入临时前缀登记于 `apps/host/src/data-entries.ts` 的 `PRIVATE_ENTRIES`。
@@ -138,6 +138,8 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | `GET /workspaces/:id/(folder-)branches`、`POST …/branches/switch`、`/tasks/:id/worktree(s)…`、`/workspaces/:id/worktree(s)…`、`/worktree-cleanup-policy` | 读分支与策略 `view`，切换与工作树操作 `run`（除读策略外均需 `files`，私有工作树需 `all`） | 分支读取与安全切换、单仓/多仓工作树检查、释放与自动回收策略 |
 
 ### 项目与协作路由
+
+个人 Agent 的 `PATCH /custom-agents/:id` 可带 `autoMemory`、`baseRevision` 与 `requestId`。关闭开关单独提交时属于收紧权限。Host 在同一次日志写入中记录对话来源和新记忆，先完成 `agent.memory.proposed` 及 `agent.changed`（`via: automatic`）审计。自动写的前后摘要只覆盖该 Agent 的记忆与提议。提议以来源键去重。保存或忽略时可传 `expectedKind: 'memory'`，Host 在回执查找后拒绝处理其他类型，提议淘汰后原请求仍可重试。查看 `GET /custom-agents/:id/proposals` 时，仍在记忆列表的自动记录带 `automatic` 和 `memoryId`。分层和使用范围见[个人对话记忆](agents-and-teams.md#人格共享画像与记忆)。
 
 以下路径均在 `/link/api` 下。功能探测使用 `projectCoordinators`、`sessionFollows`、`roomCollaboration`、`agentPersona` 与 `workItemReview`。具体检查见[项目统筹和个人协作](project-coordination.md#项目统筹)。
 

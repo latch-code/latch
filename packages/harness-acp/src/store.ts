@@ -415,7 +415,9 @@ const planEntry = z.object({
   priority: z.enum(['high', 'medium', 'low']).optional(),
   note: z.string().max(1000).optional(),
 })
-const agentBrief = z.object({ segments: z.array(z.object({ source: z.enum(['latch', 'user', 'material']), text: z.string() })) })
+const agentBrief = z.object({
+  segments: z.array(z.object({ source: z.enum(['latch', 'user', 'inferred', 'material']), text: z.string() })),
+})
 // Its steps are messages, and may hold its own subagents.
 const subagentStats = z.object({
   toolCount: count.optional(),

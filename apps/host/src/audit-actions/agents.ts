@@ -148,7 +148,7 @@ export const AGENT_ACTIONS = {
     after: hex64,
     customAgentId: opaqueId.optional(),
     /** A memory saved from a proposal, put back by 撤销, or confirmed as the person's own (设为我说的). */
-    via: z.enum(['proposal', 'undo', 'own']).optional(),
+    via: z.enum(['proposal', 'automatic', 'undo', 'own']).optional(),
     /** 「谁能找它」 after a change that touched it: everyone a plugin lets through, or the list and how many are on it. */
     reach: z.enum(['open', 'listed']).optional(),
     reachPeople: count.optional(),
@@ -183,7 +183,7 @@ export const AGENT_ACTIONS = {
     promptHash: hex64,
   }),
   'agent.imported': z.strictObject({ customAgentId: opaqueId, memories: count, schedules: count, fileHash: hex64 }),
-  /** A memory proposal kept pending for the person; never its text. */
+  /** Submission to the Agent's proposal channel. An automatic save has a separate agent.changed record. */
   'agent.memory.proposed': z.strictObject({
     origin: z.enum(['user', 'agent']),
     external: z.boolean(),

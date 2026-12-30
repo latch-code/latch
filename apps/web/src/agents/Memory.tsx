@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   AGENT_MEMORY_CATEGORIES,
   CORE_MEMORY_LIMITS,
   GENERAL_FACT_LIMITS,
   USER_PROFILE_MAX_CHARS,
+  inferredMemory,
   outsideMemory,
   type AgentMemory,
   type AgentMemoryCategory,
@@ -25,6 +26,7 @@ import {
   SearchField,
   StatusWord,
   Switch,
+  SwitchRow,
   TextAreaField,
   EditGlyph,
   PinGlyph,
@@ -39,13 +41,15 @@ import { ProposalRow } from './ProposalRow.tsx'
 import { SkillProposalRow } from './SkillProposalRow.tsx'
 import { originWords } from './proposals.ts'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
+import { useRetainedAgentWrites } from './useRetainedAgentWrites.ts'
+import { autoMemoryPolicy, suggestionPolicy } from './memoryWrites.ts'
 import { MessageError } from '../core/api.ts'
-import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
 /** How many pins before the limit its count appears, while there is still room to choose. */
 const CORE_NEAR_LIMIT = 4
 
-type MemoryFilter = 'all' | 'core' | AgentMemoryCategory
+type MemoryFilter = 'all' | 'core' | 'inferred' | AgentMemoryCategory
 
 const COPY = defineCopy(
   {
@@ -64,6 +68,16 @@ const COPY = defineCopy(
     shareDetail:
       '把「关于你」（及曾保留的通用记忆）只读带给这个 Agent，标明是你告诉 Latch 的。导入的和来自外部内容的不带。最多带最近的 24 条、6 KB。只有能查看全部内容的设备发出的对话才会带入。',
     thisAgent: '只给这个 Agent',
+    autoMemory: '自动记忆',
+    autoOn: '从对话中记下你的偏好和经验，只在你和它聊天时参考。',
+    autoWithMaterial: '记忆中有外部资料，新的推断只列为建议。你仍可以说「记住…」。',
+    autoUnavailable: '当前运行方式只会参考已有记忆。你仍可以说「记住…」来添加记忆。',
+    autoOff: '已暂停记录和使用它的推断。你仍可以直接说「记住…」。',
+    autoHelp: '关闭后保留已有记录，暂停使用推断。已发给模型的内容会留在原上下文中。',
+    inferred: '自动记下',
+    suggestions: (count: number) => `记忆建议（${formatNumber(count)}）`,
+    suggestionDetail: '可以忽略这些建议。外部内容保存后仅作资料，参考这些资料时，新的推断也只列为建议。',
+    personalMemoryDetail: '你说「记住…」时会直接保存。自动记录只用于个人对话，和共享的「关于你」分开。你可以随时修改或删除。',
     memoryDetail:
       '只有你能写，只有这个 Agent 会用，工具不会改写它。标为「核心」的记忆优先常驻在每轮上下文（最多 24 条、8 KB），其余记忆由 Agent 按需检索。导入的和来自外部内容的记忆只作为资料带给 Agent，点「设为我说的」后才算你的话。',
     coreBadge: '核心',
@@ -131,6 +145,20 @@ const COPY = defineCopy(
     shareDetail:
       'Shares “About you” (and any confirmed General memories) read-only with this Agent as your own words. Excludes imports and external content. Up to 24 entries and 6 KB, only in conversations started on devices with full access.',
     thisAgent: 'Used only by this Agent',
+    autoMemory: 'Automatic memory',
+    autoOn: 'Learn preferences and lessons from your chats for this Agent to reference only when chatting with you.',
+    autoWithMaterial:
+      'With external references in memory, new inferences stay as suggestions. You can still say “Remember…” to save a note.',
+    autoUnavailable: 'This engine can use existing memories. Say “Remember…” to add a new one.',
+    autoOff: 'Learning and using inferences is paused. You can still say “Remember…” to save a memory.',
+    autoHelp:
+      'Turning this off keeps existing notes and pauses their use. Anything already sent to the model stays in its original context.',
+    inferred: 'Automatic',
+    suggestions: (count: number) => plural(count, { one: '{n} memory suggestion', other: '{n} memory suggestions' }),
+    suggestionDetail:
+      'You can ignore these suggestions. External content is saved as reference material. While using it, the Agent keeps new inferences as suggestions.',
+    personalMemoryDetail:
+      'Say “Remember…” to save something directly. Chat notes stay separate from your shared “About you” profile. You can edit or delete them any time.',
     memoryDetail:
       'Only you can write these memories, and only this Agent uses them. Core memories are prioritized in every turn (up to 24 entries, 8 KB), while remaining memories are recalled on demand. Imported memories and external content stay reference material until you choose Mark as my words.',
     coreBadge: 'Core',
@@ -185,6 +213,103 @@ const COPY = defineCopy(
     deleteFailed: 'Couldn’t delete the memory. See the explanation on this page.',
   },
 )
+
+interface AutomaticMemory {
+  agent: CustomAgentSummary
+  canLearn: boolean
+  deviceId: string
+  allowed: boolean
+  onSaved: (saved: CustomAgent) => void
+}
+
+const AutoMemoryControls = memo(function AutoMemoryControls({
+  agent,
+  canLearn,
+  deviceId,
+  allowed,
+  onSaved,
+  disabled,
+  onReload,
+  proposals,
+  effect,
+  hasMaterial,
+}: AutomaticMemory & {
+  disabled: boolean
+  onReload: () => void
+  proposals: MemoryProposal[]
+  effect: string | undefined
+  hasMaterial: boolean
+}) {
+  const toggle = useRetainedAgentWrites(autoMemoryPolicy, agent.id, deviceId, allowed, onReload)
+  const decisions = useRetainedAgentWrites(suggestionPolicy, agent.id, deviceId, allowed, onReload)
+  const [expanded, setExpanded] = useState(false)
+  const locked = disabled || !allowed
+  const suggestions = proposals.filter(item => item.kind === undefined && item.state === 'pending')
+  const adopt = (saved: CustomAgent | undefined) => {
+    if (saved) onSaved(saved)
+  }
+  return (
+    <>
+      <SwitchRow
+        title={COPY.autoMemory}
+        checked={!agent.autoMemoryOff}
+        disabled={locked || toggle.storageBlocked || toggle.held || toggle.saving}
+        description={
+          agent.autoMemoryOff ? COPY.autoOff : !canLearn ? COPY.autoUnavailable : hasMaterial ? COPY.autoWithMaterial : COPY.autoOn
+        }
+        tooltip={COPY.autoHelp}
+        onCheckedChange={next => {
+          void toggle
+            .run<CustomAgent>('memory:auto', `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
+              autoMemory: next,
+              baseRevision: agent.revision,
+            })
+            .then(adopt)
+        }}
+      />
+      <WriteNotice
+        state={toggle.state}
+        onRetry={() => void toggle.retry<CustomAgent>().then(adopt)}
+        onReload={() => {
+          toggle.clear()
+          onReload()
+        }}
+        onAbandon={() => void toggle.abandonPending()}
+      />
+      <WriteNotice
+        state={decisions.storageBlocked ? null : decisions.state}
+        onRetry={() => void decisions.retry()}
+        onReload={() => {
+          decisions.clear()
+          onReload()
+        }}
+        onAbandon={() => void decisions.abandonPending()}
+      />
+      {suggestions.length > 0 && (
+        <details className="agent-memory-suggestions" onToggle={event => setExpanded(event.currentTarget.open)}>
+          <summary>{COPY.suggestions(suggestions.length)}</summary>
+          {expanded && (
+            <div className="agent-memory-proposals">
+              <p>{COPY.suggestionDetail}</p>
+              {suggestions.toReversed().map(proposal => (
+                <ProposalRow
+                  key={proposal.id}
+                  owner={agent.id}
+                  proposal={proposal}
+                  writes={decisions}
+                  effect={effect}
+                  disabled={locked || decisions.storageBlocked}
+                  compact
+                  optional
+                />
+              ))}
+            </div>
+          )}
+        </details>
+      )}
+    </>
+  )
+})
 
 /** A memory saved from a proposal: who it came from, its topic (a link while the topic is listed) and when. */
 function MemorySource({
@@ -384,8 +509,8 @@ function CategoryPicker({
 }
 
 /**
- * 记忆: shared user profile first, then proposals waiting for the person, then saved memories with core pinning,
- * semantic categories, instant search/filter, and 7-day undo.
+ * 记忆: the personal chat's notes, optional suggestions and a separate shared profile. On older Hosts all
+ * proposals still require a decision.
  */
 export function MemoryTab({
   owner,
@@ -403,6 +528,8 @@ export function MemoryTab({
   onOpenTopic,
   knowsYou,
   sharedProfile,
+  automatic,
+  link,
 }: {
   owner: string
   memories: AgentMemory[]
@@ -424,6 +551,8 @@ export function MemoryTab({
   knowsYou?: { agent: CustomAgentSummary; canRun: boolean } | undefined
   /** Workspace-wide 「关于你」 profile and per-Agent sharing switch. */
   sharedProfile?: SharedProfileBinding | undefined
+  automatic?: AutomaticMemory | undefined
+  link?: { memoryId: string } | undefined
 }) {
   const [adding, setAdding] = useState(false)
   const [text, setText] = useState('')
@@ -431,6 +560,7 @@ export function MemoryTab({
   const [newCategory, setNewCategory] = useState<AgentMemoryCategory | undefined>(undefined)
   const [editing, setEditing] = useState<{
     id: string
+    baseRevision: number
     text: string
     pinned: boolean
     category: AgentMemoryCategory | undefined
@@ -440,6 +570,25 @@ export function MemoryTab({
   const [filter, setFilter] = useState<MemoryFilter>('all')
   const [query, setQuery] = useState('')
   const [batchSaving, setBatchSaving] = useState(false)
+  const linked = useRef<HTMLLIElement>(null)
+  const [previousLink, setPreviousLink] = useState(link)
+  // A new receipt can point outside the current search. Later typing must not keep snapping back to this entry.
+  if (link !== previousLink) {
+    setPreviousLink(link)
+    if (link) {
+      setFilter('all')
+      setQuery('')
+    }
+  }
+  const hasTarget = !!link && memories.some(row => row.id === link.memoryId)
+  useEffect(() => {
+    if (!link || !hasTarget) return undefined
+    const frame = requestAnimationFrame(() => {
+      linked.current?.scrollIntoView({ block: 'nearest' })
+      linked.current?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [link, hasTarget])
 
   const base = `custom-agents/${encodeURIComponent(owner)}/memories`
   const locked = disabled || writes.saving || writes.held || batchSaving
@@ -448,7 +597,8 @@ export function MemoryTab({
   const waiting = proposals.filter(
     proposal => proposal.state === 'pending' || writes.state?.write.key.startsWith(`proposal:${proposal.id}:`) === true,
   )
-  const trustedPending = waiting.filter(proposal => proposal.state === 'pending' && !proposal.external && proposal.kind === undefined)
+  const decisions = automatic ? waiting.filter(proposal => proposal.kind === 'skill') : waiting
+  const trustedPending = decisions.filter(proposal => proposal.state === 'pending' && !proposal.external && proposal.kind === undefined)
   const deleted = changes.filter(change => change.operation === 'delete' && !memories.some(memory => memory.id === change.memoryId))
 
   const coreCount = useMemo(() => memories.filter(memory => memory.pinned && !outsideMemory(memory)).length, [memories])
@@ -481,13 +631,14 @@ export function MemoryTab({
     return indexedMemories
       .filter(({ memory, folded }) => {
         if (filter === 'core' && !memory.pinned) return false
-        if (filter !== 'all' && filter !== 'core' && memory.category !== filter) return false
+        if (filter === 'inferred' && !inferredMemory(memory)) return false
+        if (filter !== 'all' && filter !== 'core' && filter !== 'inferred' && memory.category !== filter) return false
         if (terms.length > 0 && !terms.every(term => folded.includes(term))) return false
         return true
       })
       .toSorted((a, b) => {
         if (Boolean(a.memory.pinned) !== Boolean(b.memory.pinned)) return a.memory.pinned ? -1 : 1
-        return a.index - b.index
+        return b.index - a.index
       })
       .map(row => row.memory)
   }, [indexedMemories, filter, query])
@@ -495,10 +646,11 @@ export function MemoryTab({
   const filterOptions = useMemo<Array<{ value: MemoryFilter; label: string }>>(
     () => [
       { value: 'all', label: COPY.filterAll },
+      ...(memories.some(inferredMemory) || filter === 'inferred' ? [{ value: 'inferred' as const, label: COPY.inferred }] : []),
       { value: 'core', label: COPY.coreBadge },
       ...AGENT_MEMORY_CATEGORIES.map(cat => ({ value: cat, label: COPY.categories[cat] })),
     ],
-    [],
+    [memories, filter],
   )
 
   // 撤销 and 清除 carry the revision shown, so a change made elsewhere since is not undone or cleared unseen.
@@ -542,12 +694,23 @@ export function MemoryTab({
 
   const effectiveProfileBinding: SharedProfileBinding | undefined =
     sharedProfile ?? (knowsYou ? { agent: knowsYou.agent, canRun: knowsYou.canRun } : undefined)
+  const profileRow = effectiveProfileBinding && <KnowsYou binding={effectiveProfileBinding} disabled={disabled} writes={writes} />
 
   return (
     <div className="agent-memory">
-      {effectiveProfileBinding && <KnowsYou binding={effectiveProfileBinding} disabled={disabled} writes={writes} />}
+      {automatic && (
+        <AutoMemoryControls
+          {...automatic}
+          proposals={proposals}
+          effect={effect}
+          disabled={locked}
+          hasMaterial={memories.some(outsideMemory)}
+          onReload={onReload}
+        />
+      )}
+      {!automatic && profileRow}
       <div className="agent-memory-bar">
-        <Hint label={COPY.thisAgent}>{COPY.memoryDetail}</Hint>
+        <Hint label={COPY.thisAgent}>{automatic ? COPY.personalMemoryDetail : COPY.memoryDetail}</Hint>
         {coreCount >= CORE_MEMORY_LIMITS.count - CORE_NEAR_LIMIT && (
           <span className="agent-memory-core-meter">{COPY.coreCount(coreCount, CORE_MEMORY_LIMITS.count)}</span>
         )}
@@ -564,11 +727,11 @@ export function MemoryTab({
           </Button>
         )}
       </div>
-      {waiting.length > 0 && (
+      {decisions.length > 0 && (
         <section className="agent-memory-proposals" aria-label={COPY.proposals}>
           <div className="agent-memory-proposals-head">
             <h4>
-              {COPY.proposals} <span className="agent-memory-count">{formatNumber(waiting.length)}</span>
+              {COPY.proposals} <span className="agent-memory-count">{formatNumber(decisions.length)}</span>
             </h4>
             {trustedPending.length >= 2 && (
               <Button size="xs" variant="outline" disabled={locked} loading={batchSaving} onClick={() => void saveAllTrusted()}>
@@ -576,7 +739,7 @@ export function MemoryTab({
               </Button>
             )}
           </div>
-          {waiting.map(proposal =>
+          {decisions.map(proposal =>
             proposal.kind === 'skill' ? (
               <SkillProposalRow
                 key={proposal.id}
@@ -715,7 +878,7 @@ export function MemoryTab({
                           content: editing.text.trim(),
                           pinned: editing.pinned,
                           category: editing.category ?? null,
-                          baseRevision: memory.revision,
+                          baseRevision: editing.baseRevision,
                         })
                         .then(done => {
                           if (done) {
@@ -775,7 +938,12 @@ export function MemoryTab({
               )
             }
             return (
-              <li key={memory.id} className="agent-memory-row" data-pinned={memory.pinned ? '' : undefined}>
+              <li
+                key={memory.id}
+                className="agent-memory-row"
+                data-pinned={memory.pinned ? '' : undefined}
+                ref={memory.id === link?.memoryId ? linked : undefined}
+                tabIndex={memory.id === link?.memoryId ? -1 : undefined}>
                 <div className="agent-memory-text">
                   {memory.category && (
                     <span className="agent-memory-badges">
@@ -857,6 +1025,7 @@ export function MemoryTab({
                       writes.clear()
                       setEditing({
                         id: memory.id,
+                        baseRevision: memory.revision,
                         text: memory.content,
                         pinned: Boolean(memory.pinned),
                         category: memory.category,
@@ -878,6 +1047,7 @@ export function MemoryTab({
           })}
         </ul>
       )}
+      {automatic && profileRow}
       {deleted.length > 0 && (
         <ul className="agent-memory-list agent-memory-deleted" aria-label={COPY.deleted}>
           {deleted.map(change => {

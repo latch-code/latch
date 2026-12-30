@@ -97,6 +97,57 @@ it('refuses to build a local turn for an Agent assigned to another computer', ()
   )
 })
 
+it('keeps automatic notes inside personal chats, including on the first turn and on live context changes', () => {
+  const note = memory('先列风险，再给排期', {
+    source: {
+      proposalId: 'prp_00000000-0000-4000-8000-000000000000',
+      origin: 'agent',
+      external: false,
+      automatic: true,
+      sessionId: 'chat',
+      messageId: 'turn',
+      proposedAt: '2026-11-01T00:00:00.000Z',
+    },
+  })
+  const own = [memory('验收前跑测试'), note]
+  const standard = plans(agent(), [], own)
+  const direct = { direct: true }
+  expect(standard.agentContext(AGENT_ID, 'standard', 'all', direct).instructions).toContain(JSON.stringify(note.content))
+  expect(standard.agentContext(AGENT_ID, 'standard', 'work', direct).instructions).not.toContain(note.content)
+  expect(standard.agentContext(AGENT_ID, 'standard', 'all', { ...direct, consultation: true }).instructions).not.toContain(note.content)
+  expect(standard.projectContext(AGENT_ID, 'standard', true).instructions).toContain('验收前跑测试')
+  expect(standard.projectContext(AGENT_ID, 'standard', true).instructions).not.toContain(note.content)
+  expect(standard.roomReviewContext(AGENT_ID, 'standard').instructions).not.toContain(note.content)
+  const schedule = standard.automation({
+    customAgentId: AGENT_ID,
+    name: 'r',
+    prompt: 'p',
+    schedule: { kind: 'daily', time: '09:00' },
+    notify: false,
+  })
+  expect(schedule.agentContext?.instructions).toContain('验收前跑测试')
+  expect(schedule.agentContext?.instructions).not.toContain(note.content)
+
+  const saved = agent({ harnessId: 'fake' })
+  const externalPlans = plans(saved, [], own)
+  const next = () => externalPlans.peekSessionLiveSyncNote('chat', AGENT_ID, 'fake', 'all', true)
+  const segment = { source: 'inferred', text: JSON.stringify(note.content) }
+  expect(externalPlans.agentContext(AGENT_ID, 'fake', 'all', direct).brief?.segments).toContainEqual(segment)
+  externalPlans.prepareSessionLiveSync(AGENT_ID, 'fake', 'all', true)('chat')
+  expect(next().note).toBeUndefined()
+  saved.autoMemoryOff = true
+  note.content = '个人对话中新改的偏好'
+  note.revision++
+  const paused = next()
+  expect(paused.note).toBeUndefined()
+  paused.commit()
+  delete saved.autoMemoryOff
+  const resumed = next()
+  expect(resumed.note?.segments).toContainEqual({ source: 'inferred', text: JSON.stringify(note.content) })
+  resumed.commit()
+  expect(next().note).toBeUndefined()
+})
+
 describe('「认识你」: what the person confirmed in 通用', () => {
   it('takes only the person’s own words: never imported or external memories, and the person-claimed ones again', () => {
     const own = memory('我叫小林，住在杭州')

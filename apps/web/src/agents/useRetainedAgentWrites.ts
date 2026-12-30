@@ -14,12 +14,12 @@ export const isWriteId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(value)
 
 export interface RetainedWritePolicy {
-  bucket: 'learning' | 'schedule' | 'execution' | 'dispatch' | `result-run.${string}`
+  bucket: 'learning' | 'schedule' | 'execution' | 'dispatch' | 'auto-memory' | 'memory-suggestion' | `result-run.${string}`
   emptyKey: string
   copy: { pending: string; lost?: string; unread: string; storage: string; invalid: string }
   /** Only these fixed operations can be sent. Never read a path or method from storage. */
   build(owner: string, key: unknown, body: unknown): AgentWrite | null
-  /** A schedule is always private. Only public rating, restore and run-request fields can survive a reload. */
+  /** A schedule is always private. Only explicitly allowlisted fields without private text can survive a reload. */
   memoryOnly: boolean
   /** How long the Host may take before the answer counts as lost; the page's usual time otherwise. */
   timeoutMs?: number

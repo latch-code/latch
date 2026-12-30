@@ -143,7 +143,7 @@ OpenAI Chat Completions、Responses 与 Anthropic Messages 服务可直接在设
 - **`HarnessHostOptions` 关键约束**（完整类型见 [harness.ts](../../packages/sdk/src/harness.ts)）：私有存储放 `dataDir`（`<数据目录>/harnesses/<id>`），会话临时文件放 0700 `tmpRoot`（会话删或 Host 停即清）；`cwd` 须属 `workspaces()`；时间统一取 `clock()`；`securityEvent` 中唯有 `tool-judged` 返回 Promise（审计写失败被拒时须取消本轮）；`modelGateway` 凭据按进程 `open`/`close` 且绝不入参数/URL/日志/消息；`turnEnded` 仅在不走模型网关（或内置调插件服务）时上报；`askUser` 在结果落盘后调 `questionSettled`；团队与提议回调（`teamRoster`/`dispatchTeam`、`teamMember`/`noteTeam`、`proposeWork`、`proposeMemory`/`proposeSchedule`/`proposeSkill`、`recallMemory`）、附件回调（`readAttachment`/`attachmentPath`/`saveAttachment` 只存引用不拷入工作区）、`trackFiles` 与 `extensionReportProject` 均以 Host 授权为准。
 
 - **异步回答。** `PromptOptions.questionReply` 与 `SteerOptions.questionReply` 仅由 Host 的提问接口在校验后构造，携带助手行 ID、已确认的目标和答案序号。普通提示词、插件输入和消息里的引用文本均不触发这条路径。参见 [Codex 驱动](../harnesses/codex.md#异步提问)。
-- **个人 Agent 提议。** 会话执行上下文带 `proposals` 时，Driver 可调用 `proposeMemory`、`proposeSchedule` 或 `proposeSkill`。Host 只创建待人确认的提议，不直接保存或运行。每个会话的提议通道内按 `key` 去重，来源不明时将 `external` 设为真，拒绝原因不复述内容。见[提议通道与外部记忆](../architecture/agents-and-teams.md#定义迁移家目录与基础能力)。
+- **个人 Agent 提议。** 会话执行上下文带 `proposals` 时，Driver 可调用 `proposeMemory`、`proposeSchedule` 或 `proposeSkill`。Host 核对本人回合与来源后才可自动记忆。插件 Harness 的记忆仅作可选建议，技能和定时均须人确认。每个会话的提议通道内按 `key` 去重，来源不明时将 `external` 设为真，拒绝原因不复述内容。见[提议通道与外部记忆](../architecture/agents-and-teams.md#定义迁移家目录与基础能力)。
 
 ### Bridge 契约
 

@@ -1,7 +1,7 @@
-import { useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { useCallback, useMemo, type ReactNode } from 'react'
 
 import type { MemoryProposal, TaskDetail } from '@latch-code/protocol'
-import { StatusWord } from '@latch-code/ui'
+import { Button, HistoryGlyph, StatusWord } from '@latch-code/ui'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { topicOwner } from './chat.ts'
 import { ProposalRow } from './ProposalRow.tsx'
@@ -11,15 +11,19 @@ import { proposalDraft } from './activity.ts'
 import { effectWords, placeProposals } from './proposals.ts'
 import { useProposals } from './useAgentData.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { reachesHost } from './connection.ts'
 
 const COPY = defineCopy(
   {
     notSaved: '没有记下',
+    remembered: (count: number) => (count === 1 ? '已记住' : `已记住 ${formatNumber(count)} 条`),
+    openMemory: '查看记忆',
   },
   {
     notSaved: 'Couldn’t save',
+    remembered: (count: number) => plural(count, { one: 'Remembered', other: 'Remembered {n} notes' }),
+    openMemory: 'View memory',
   },
 )
 
@@ -33,7 +37,7 @@ export function useTopicProposals(
 ): ((turns: ReadonlyArray<{ key: string }>) => ReadonlyMap<string, ReactNode>) | undefined {
   const owner = detail ? (topicOwner(detail.summary) ?? null) : null
   const { read, reload } = useProposals(shell.snapshot, owner)
-  const { refresh } = shell
+  const { refresh, openProfile } = shell
   const writes = useAgentWrites(
     useCallback(() => {
       reload()
@@ -42,10 +46,15 @@ export function useTopicProposals(
   )
   const hasSession = owner !== null && detail !== null
   const sessionId = detail?.summary.id ?? ''
+  const autoMemory = shell.catalog?.features?.agentAutoMemory === true
   const proposals = useMemo(
     () =>
-      hasSession && 'value' in read && read.value ? read.value.proposals.filter(proposal => proposal.source.sessionId === sessionId) : [],
-    [hasSession, read, sessionId],
+      hasSession && 'value' in read && read.value
+        ? read.value.proposals.filter(
+            proposal => proposal.source.sessionId === sessionId && (!autoMemory || proposal.kind || proposal.automatic),
+          )
+        : [],
+    [hasSession, read, sessionId, autoMemory],
   )
   // The person's 「记住…」 the Host did not keep: on its own turn, with why.
   const refusals: MemoryProposal[] = useMemo(
@@ -65,8 +74,6 @@ export function useTopicProposals(
   const effect = effectWords(shell.catalog?.harnesses.find(harness => harness.id === detail?.summary.harnessId))
   const disabled = !reachesHost(shell.connection) || !shell.access.scopes.has('run')
   const schedulesOn = shell.catalog?.features?.automations === true
-  const openProfileRef = useRef(shell.openProfile)
-  openProfileRef.current = shell.openProfile
   const messages = detail?.messages
   return useMemo(() => {
     if (!hasSession || (!proposals.length && !refusals.length) || !messages || owner === null) return undefined
@@ -75,39 +82,62 @@ export function useTopicProposals(
         [...placeProposals([...proposals, ...refusals], sessionId, messages, turns)].map(([key, items]) => [
           key,
           <div key={`proposals:${key}`} className="memory-proposals">
-            {items.map(proposal =>
-              proposal.kind === 'schedule' ? (
-                <ScheduleProposalRow
-                  key={proposal.id}
-                  owner={owner}
-                  proposal={proposal}
-                  writes={writes}
-                  disabled={disabled}
-                  {...(schedulesOn
-                    ? {
-                        onOpen: () => {
-                          openProfileRef.current(owner, 'schedules', {
-                            proposalId: proposal.id,
-                            draft: proposalDraft(proposal),
-                            external: proposal.external,
-                          })
-                        },
-                      }
-                    : {})}
-                />
-              ) : proposal.kind === 'skill' ? (
-                <SkillProposalRow key={proposal.id} owner={owner} proposal={proposal} writes={writes} effect={effect} disabled={disabled} />
-              ) : proposal.id.startsWith('refused:') ? (
-                <p key={proposal.id} className="memory-proposal-refused" role="status">
-                  <StatusWord tone="failed">{COPY.notSaved}</StatusWord>
-                  <span>{proposal.content}</span>
-                </p>
-              ) : (
-                <ProposalRow key={proposal.id} owner={owner} proposal={proposal} writes={writes} effect={effect} disabled={disabled} />
-              ),
+            {items.some(item => item.automatic) && (
+              <Button
+                className="memory-receipt"
+                variant="ghost"
+                size="sm"
+                icon={HistoryGlyph}
+                onClick={() => {
+                  const memoryId = items.findLast(item => item.automatic)?.memoryId
+                  openProfile(owner, memoryId ? { memoryId } : 'memory')
+                }}>
+                {COPY.remembered(items.filter(item => item.automatic).length)}
+                <span className="sr-only">{COPY.openMemory}</span>
+              </Button>
             )}
+            {items
+              .filter(item => !item.automatic)
+              .map(proposal =>
+                proposal.kind === 'schedule' ? (
+                  <ScheduleProposalRow
+                    key={proposal.id}
+                    owner={owner}
+                    proposal={proposal}
+                    writes={writes}
+                    disabled={disabled}
+                    {...(schedulesOn
+                      ? {
+                          onOpen: () => {
+                            openProfile(owner, 'schedules', {
+                              proposalId: proposal.id,
+                              draft: proposalDraft(proposal),
+                              external: proposal.external,
+                            })
+                          },
+                        }
+                      : {})}
+                  />
+                ) : proposal.kind === 'skill' ? (
+                  <SkillProposalRow
+                    key={proposal.id}
+                    owner={owner}
+                    proposal={proposal}
+                    writes={writes}
+                    effect={effect}
+                    disabled={disabled}
+                  />
+                ) : proposal.id.startsWith('refused:') ? (
+                  <p key={proposal.id} className="memory-proposal-refused" role="status">
+                    <StatusWord tone="failed">{COPY.notSaved}</StatusWord>
+                    <span>{proposal.content}</span>
+                  </p>
+                ) : (
+                  <ProposalRow key={proposal.id} owner={owner} proposal={proposal} writes={writes} effect={effect} disabled={disabled} />
+                ),
+              )}
           </div>,
         ]),
       )
-  }, [hasSession, proposals, refusals, messages, owner, sessionId, writes, effect, disabled, schedulesOn])
+  }, [hasSession, proposals, refusals, messages, owner, sessionId, writes, effect, disabled, schedulesOn, openProfile])
 }

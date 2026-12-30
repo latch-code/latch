@@ -48,8 +48,9 @@ export function personalChatModel(snapshot: AppSnapshot, task: TaskSummary | und
 
 /** Where the profile panel opens: its top, 记忆, 资料库, 即将进行, or the settings form. */
 export type ProfileSection =
-  | { skillUse: string; skillId?: never }
-  | { skillId: string; skillUse?: never }
+  | { skillUse: string; skillId?: never; memoryId?: never }
+  | { skillId: string; skillUse?: never; memoryId?: never }
+  | { memoryId: string; skillId?: never; skillUse?: never }
   | 'memory'
   | 'library'
   | 'schedules'

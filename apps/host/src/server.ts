@@ -61,7 +61,16 @@ import {
   selectProjectForSessionLookup,
   summarizeProjectSessions,
 } from './project-session-lookup.ts'
-import { CustomAgents, harnessFixed, looksSecret, rememberRequest, type AgentActor, type FirstChatStart } from './custom-agents.ts'
+import {
+  CustomAgents,
+  canLearnFromPrompt,
+  declinesMemory,
+  harnessFixed,
+  looksSecret,
+  rememberRequest,
+  type AgentActor,
+  type FirstChatStart,
+} from './custom-agents.ts'
 import { DataExports } from './data-export.ts'
 import { AgentFolders, HomeHelper, archiveLabel } from './agent-folders.ts'
 import { withGeneralHomeSessions } from './agent-home-sessions.ts'
@@ -4335,8 +4344,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const roomTurnCallers = new Map<string, RoomTurnAuthority & { runId: string }>()
     const teamReturnInput = new AsyncLocalStorage<TeamReturnInput | undefined>()
     const teamVerifications = new Map<string, TeamVerification>()
+    // An ACP proposal file may finish draining just after the run settles. Keep only the last personal turn's
+    // provenance for that check. This grants no tools or session access to a settled run.
+    const memoryTurns = new Map<
+      string,
+      { runId: string; owner: string; requestId: string; caller: DeviceCaller; epoch: string | undefined }
+    >()
     lifecycleListeners.on('runStarted', ({ sessionId, runId }) => {
       consultationTurns.start(sessionId, runId)
+      memoryTurns.delete(sessionId)
+      const person = consultationTurns.personForRun(sessionId, runId)
+      if (person && !person.project) {
+        memoryTurns.set(sessionId, {
+          runId,
+          owner: person.owner,
+          requestId: person.requestId,
+          caller: person.caller,
+          epoch: person.deviceScopeEpoch,
+        })
+        if (memoryTurns.size > 128) memoryTurns.delete(memoryTurns.keys().next().value!)
+      }
       const roomTurn = roomTurnInput.getStore()
       if (roomTurn) {
         roomTurnCallers.set(sessionId, { ...roomTurn, runId })
@@ -4369,6 +4396,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     lifecycleListeners.on('runSettled', ({ sessionId, runId }) => {
       consultationTurns.end(sessionId, runId)
+      if (memoryTurns.get(sessionId)?.runId === runId) {
+        if (hub?.ownerOf(sessionId) === STANDARD) memoryTurns.delete(sessionId)
+        else
+          setTimeout(() => {
+            if (memoryTurns.get(sessionId)?.runId === runId) memoryTurns.delete(sessionId)
+          }, 30_000).unref()
+      }
       browserRisks.delete(sessionId)
       if (roomTurnCallers.get(sessionId)?.runId === runId) roomTurnCallers.delete(sessionId)
       agentBatches?.end(sessionId, runId)
@@ -4382,6 +4416,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
       consultationTurns.end(sessionId)
+      memoryTurns.delete(sessionId)
       roomTurnCallers.delete(sessionId)
       agentBatches?.end(sessionId)
       githubRuns.forget(sessionId)
@@ -5586,12 +5621,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         for (const group of uploads) await bindPromptAttachments(group.actor.deviceId, group.ids, sessionId)
         if (input.itemId) queueAudits.delete(input.itemId)
         // Only now is it the person's message in the session; a withdrawn one never gets here.
-        await rememberFromPerson(
-          { deviceId: actor.deviceId, actor: { deviceId: actor.deviceId, listener: actor.listener, via: 'http' } },
-          sessionId,
-          input.text,
-          input.requestId,
-        )
+        await rememberFromPerson(actor, sessionId, input.text, input.requestId)
       }),
       canSteer: (id, withAttachments) => harnessHub.supportsQueuedSteer(id, withAttachments),
       async steer(actor, sessionId, input) {
@@ -5635,12 +5665,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         if (outcome === 'injected') {
           queueAudits.delete(input.itemId)
-          await rememberFromPerson(
-            { deviceId: actor.deviceId, actor: { deviceId: actor.deviceId, listener: actor.listener, via: 'http' } },
-            sessionId,
-            input.text,
-            input.requestId,
-          )
+          await rememberFromPerson(actor, sessionId, input.text, input.requestId)
         } else noteFailedAction(seq, sender)
         return outcome
       },
@@ -7195,11 +7220,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             writers,
           )
           if (agent && typeof sent !== 'object' && sent !== 'replayed')
-            await rememberFromPerson({ deviceId: caller.device.id, actor: actorOf(caller) }, sessionId, agent.remember, input.requestId)
+            await rememberFromPerson(caller, sessionId, agent.remember, input.requestId)
         },
         // Keyed by device and request, so a proposal already made for it is not made again.
         async remember(caller, sessionId, text, requestId) {
-          await rememberFromPerson({ deviceId: caller.device.id, actor: actorOf(caller) }, sessionId, text, requestId)
+          await rememberFromPerson(caller, sessionId, text, requestId)
         },
         async agentChat(caller, customAgentId) {
           customAgents.assertWorksHere(customAgentId)
@@ -8564,24 +8589,93 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function sessionOwner(sessionId: string): string | undefined {
       return hub?.agentOf(sessionId)?.customAgentId ?? (hub?.generalChatOf(sessionId) ? GENERAL_AGENT_ID : undefined)
     }
-    /**
-     * A driver's `propose_memory`. The owner is the session's, from the Host's records; a first turn may ask before its
-     * start has been recorded, so it waits a little for that. Kept pending for the person, never saved here.
-     */
+    function isPersonalChat(owner: string, sessionId: string, startInput?: { caller: DeviceCaller; requestId: string }): boolean {
+      if (
+        sessionOwner(sessionId) !== owner
+        || harnessHub.unattended(sessionId)
+        || harnessHub.automationOf(sessionId)
+        || harnessHub.pageOriginOf(sessionId)
+        || harnessHub.projectCoordinatorOf(sessionId)
+        || agentRooms.membershipOf(sessionId)
+      )
+        return false
+      return customAgents.matchesChat(
+        owner,
+        sessionId,
+        startInput && { deviceId: startInput.caller.device.id, requestId: startInput.requestId },
+      )
+    }
+
+    /** Bind learning and recall to the actual person, current chat and exact input. Never trust driver-supplied provenance. */
+    async function personalMemoryTurn(
+      owner: string,
+      sessionId: string,
+      messageId?: string,
+      submitted?: Pick<TaskDetail, 'summary' | 'messages'>,
+    ) {
+      // Standard chat mode does not track files and skips runStarted. Its tool runs in the original prompt scope.
+      const prompt = harnessHub.ownerOf(sessionId) === STANDARD ? consultationTurns.personalInput() : undefined
+      const turn =
+        memoryTurns.get(sessionId)
+        ?? (prompt?.owner === owner && !prompt.project
+          ? { requestId: prompt.requestId, owner, caller: prompt.caller, epoch: prompt.deviceScopeEpoch, runId: undefined }
+          : undefined)
+      if (!messageId || !turn || turn.owner !== owner) return undefined
+      const current = () => isPersonalChat(owner, sessionId, turn)
+      if (!current()) return undefined
+      const authorize = () => {
+        if (
+          (turn.runId && memoryTurns.get(sessionId) !== turn)
+          || !current()
+          || turn.epoch !== devices.prFollowEpoch(turn.caller.device.id)
+        )
+          throw new AppError(403, 'agent-recall-denied', '当前对话的记忆权限已变化。')
+        agentAccess(turn.caller)
+        agentAccess(turn.caller, true)
+      }
+      if (!submitted) authorize()
+      const detail = submitted ?? (await harnessHub.detailRows(sessionId, { requestId: turn.requestId }))
+      authorize()
+      const message = detail.messages.find(row => row.role === 'user' && row.id === messageId && row.requestId === turn.requestId)
+      if (
+        message?.personalChatInput !== 'direct'
+        || message.steered
+        || (turn.runId ? detail.summary.runId !== turn.runId : detail.summary.mode !== 'chat')
+        || detail.summary.archived
+        || detail.summary.forkOf
+        || detail.summary.imported
+      )
+        return undefined
+      return { authorize }
+    }
+
+    /** A driver's submission is eligible only on a verified personal input with no outside material. */
     async function proposeFromAgent(driver: HarnessDriver, input: MemoryProposalInput): Promise<void> {
       const { owner, external } = await proposingSession(driver, input)
-      await customAgents.propose({
-        owner,
-        key: `agent:${input.sessionId}:${input.key}`,
-        content: input.content,
-        ...(input.reason ? { reason: input.reason } : {}),
-        ...(input.category ? { category: input.category } : {}),
-        origin: 'agent',
-        external,
-        source: { sessionId: input.sessionId, ...(input.messageId ? { messageId: input.messageId } : {}) },
-        actor: { listener: 'host' },
-      })
-      refresh()
+      // Standard identifies a run by its opening message even after a steer. Check all writers'
+      // opt-outs, including drivers without a message ID. A mixed input has no single author.
+      const submitted = await harnessHub.detailRows(input.sessionId, 'last-turn')
+      const inputs = submitted.messages.filter(row => row.role === 'user')
+      const turn = inputs.some(row => row.steered)
+        ? undefined
+        : await personalMemoryTurn(owner, input.sessionId, input.messageId, submitted)
+      // With a Code quote, an explicit note and an outside suggestion can coexist.
+      if (inputs.some(row => (turn ? !canLearnFromPrompt(row.text) : declinesMemory(row.text)))) return
+      const stored = await customAgents.recordMemory(
+        {
+          owner,
+          key: `agent:${input.sessionId}:${input.key}`,
+          content: input.content,
+          ...(input.reason ? { reason: input.reason } : {}),
+          ...(input.category ? { category: input.category } : {}),
+          origin: 'agent',
+          external: external || !turn,
+          source: { sessionId: input.sessionId, ...(input.messageId ? { messageId: input.messageId } : {}) },
+          actor: { listener: 'host' },
+        },
+        turn ? { direct: true, authorize: turn.authorize } : { direct: false },
+      )
+      if (stored) refreshPrivate()
     }
     /**
      * A driver's `propose_schedule`: through the same session check, caps, secret check, external mark and audit as a
@@ -8991,7 +9085,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
     }
     /**
-     * A driver's `recall_memory`, read-only: the same session check as a proposal, then only that owner's confirmed
+     * A driver's `recall_memory`, read-only: the same session check as a proposal, then only that owner's eligible
      * memories, bounded. The query is counted in the owner's activity; a count that cannot be written fails nothing.
      */
     async function recallFromAgent(driver: HarnessDriver, input: MemoryRecallInput): Promise<MemoryRecallResult> {
@@ -9002,8 +9096,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       enforceSource()
       const { owner } = await proposingSession(driver, { sessionId: input.sessionId, external: false })
       enforceSource()
-      const result = customAgents.recall(owner, input.query, input.limit)
+      const turn = await personalMemoryTurn(owner, input.sessionId, input.messageId)
+      const result = customAgents.recall(owner, input.query, input.limit, !!turn)
       await recalledByAgent(owner, { sessionId: input.sessionId, ...(input.messageId ? { messageId: input.messageId } : {}) })
+      turn?.authorize()
       enforceSource()
       return result
     }
@@ -9047,11 +9143,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
     /**
-     * The person's own 「记住…」 in a session of 我的 Agent: a proposal from their words, which they still save. Their
+     * An explicit 「记住…」 applies only to the author’s own words in a personal chat. Their
      * message goes to the Harness either way. Answers why nothing was kept, never with the text.
      */
     async function rememberFromPerson(
-      person: { deviceId: string; actor: AuditActor },
+      person: DeviceCaller | QueueActor,
       sessionId: string,
       prompt: string,
       requestId: string,
@@ -9059,21 +9155,32 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const quote = codeContextStart(prompt)
       const content = rememberRequest(quote === undefined ? prompt : prompt.slice(0, quote))
       const owner = content === undefined ? undefined : sessionOwner(sessionId)
-      if (content === undefined || owner === undefined || devices.get(person.deviceId)?.dataScope !== 'all') return undefined
+      const deviceId = 'device' in person ? person.device.id : person.deviceId
+      if (content === undefined || owner === undefined || devices.get(deviceId)?.dataScope !== 'all') return undefined
       try {
-        await customAgents.propose({
-          owner,
-          key: `user:${person.deviceId}:${requestId}`,
-          content,
-          origin: 'user',
-          external: false,
-          source: { sessionId, requestId },
-          actor: person.actor,
-        })
-        refresh()
+        const caller = 'device' in person ? person : queuedCaller(person)
+        const access = agentAccess(caller, true)
+        const direct = isPersonalChat(owner, sessionId)
+        const check = () => {
+          access.authorize()
+          if (direct && !isPersonalChat(owner, sessionId)) throw new AppError(409, 'agent-changed', '对话已变化，没有记下。')
+        }
+        const stored = await customAgents.recordMemory(
+          {
+            owner,
+            key: `user:${deviceId}:${requestId}`,
+            content,
+            origin: 'user',
+            external: false,
+            source: { sessionId, requestId },
+            actor: access.actor,
+          },
+          { direct, authorize: check },
+        )
+        if (stored) refreshPrivate()
         return undefined
       } catch (error) {
-        const reason = error instanceof AppError && error.status < 500 ? error.message : '没有记下：提议暂时无法保存。'
+        const reason = error instanceof AppError && error.status < 500 ? error.message : '暂时无法确认是否已记下，请稍后查看记忆。'
         // The turn row says it too, for a message sent from a queue, where no answer goes back to the person.
         const rows = (memoryRefusals.get(sessionId) ?? []).filter(row => row.requestId !== requestId)
         memoryRefusals.set(sessionId, [...rows, { requestId, reason }].slice(-8))
@@ -14265,9 +14372,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       authorize()
       const detail = await harnessHub.detailRows(sessionId, 'inputs').catch(() => undefined)
-      const messageId = detail?.messages.findLast(m => m.role === 'user')?.id
+      const source = detail?.messages.findLast(m => m.role === 'user')
+      const messageId = source?.id
       authorize()
-      const result = customAgents.recall(owner, parsed.data.query.trim(), parsed.data.limit)
+      const direct =
+        !!person && source?.personalChatInput === 'direct' && source.requestId === person.requestId && isPersonalChat(owner, sessionId)
+      const result = customAgents.recall(owner, parsed.data.query.trim(), parsed.data.limit, direct)
       if (result.matches.some(match => match.external)) {
         await harnessHub.markOutsideContent(sessionId)
         authorize()
@@ -21708,24 +21818,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           input.prompt,
         )
       }
-      const started = input.customAgentId ? await startAgentChat(caller, input, start) : await start()
-      const chat = input.customAgentId && !customAgents.hasPending() ? customAgents.chat(input.customAgentId) : undefined
-      const current = chat?.state === 'ready' && chat.sessionId === started.sessionId
-      if (current && input.customAgentId)
+      if (!input.customAgentId) return start()
+      const { sessionId, settledNow } = await startAgentChat(caller, input, start)
+      const chat = !customAgents.hasPending() ? customAgents.chat(input.customAgentId) : undefined
+      const current = chat?.state === 'ready' && chat.sessionId === sessionId
+      if (current)
         await automations
-          .adoptResults(input.customAgentId, started.sessionId)
+          .adoptResults(input.customAgentId, sessionId)
           .catch(error => log(`Agent 对话没有收下定时结果：${errorText(error)}`))
+      // A retried first request must not recreate a note somebody deleted after the original receipt.
       const refused =
-        current && input.prompt
-          ? await rememberFromPerson(
-              { deviceId: caller.device.id, actor: actorOf(caller) },
-              started.sessionId,
-              input.prompt,
-              input.requestId,
-            )
-          : undefined
-      if (input.customAgentId) agentAccess(caller, true)
-      return { ...started, ...(refused ? { memoryRefused: refused } : {}) }
+        current && settledNow && input.prompt
+          ? await rememberFromPerson(caller, sessionId, input.prompt, input.requestId)
+          : memoryRefusals.get(sessionId)?.find(row => row.requestId === input.requestId)?.reason
+      agentAccess(caller, true)
+      return { sessionId, ...(refused ? { memoryRefused: refused } : {}) }
     }
 
     /**
@@ -21868,7 +21975,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       caller: DeviceCaller,
       input: z.infer<typeof createTaskSchema>,
       start: (dispatched: () => void) => Promise<{ sessionId: string }>,
-    ): Promise<{ sessionId: string }> {
+    ): Promise<{ sessionId: string; settledNow?: true }> {
       const owner = input.customAgentId!
       const actor = agentAccess(caller, true)
       if (input.forkOf || input.editOf || input.appDraft) throw new AppError(409, 'agent-chat-fork', '请在 Code 中复制或继续这个会话。')
@@ -21954,7 +22061,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       firstChatsInFlight.set(owner, operation)
       const created = await operation
       actor.authorize()
-      return created
+      return { sessionId: created.sessionId, settledNow: true }
     }
 
     /**
@@ -22360,6 +22467,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'run')
         const prompt = fork ? fork.text + (input.prompt || '请接着这个会话继续。') : input.prompt
         const startScope = withoutPrivateContext ? undefined : devices.get(caller.device.id)?.dataScope
+        const directPersonalInput =
+          input.customAgentId
+          && consultationTurns.isPersonPrompt(input.customAgentId, input.requestId)
+          && !outsideStart
+          && codeContext === undefined
+          && !fork
+          && !edited
+          && !seed
+          && !pageStart
+          && !mentionsConversationReference(input.prompt)
+        const personalMemory = !!directPersonalInput && !agentConsultation && !input.autoTeam
         // Only the person's own first message to an Agent nobody has talked with; never another Agent, a schedule, an
         // event, a plugin, a room or a planning turn.
         const firstReply =
@@ -22387,7 +22505,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 const { agent: _a, proposals: _p, generalChat: _g, ...rest } = generalCtx
                 return rest
               }
-              const ctx = agentPlans.agentContext(roomMemberStart.agentId, harnessId, startScope, false)
+              const ctx = agentPlans.agentContext(roomMemberStart.agentId, harnessId, startScope)
               const { agent: _a, ...rest } = ctx
               return rest
             })()
@@ -22400,7 +22518,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 const { proposals: _p, generalChat: _g, ...rest } = generalCtx
                 return rest
               }
-              const ctx = agentPlans.agentContext(reviewStart.agentReviewerId, harnessId, startScope, false)
+              const ctx = agentPlans.agentContext(reviewStart.agentReviewerId, harnessId, startScope)
               const { agent: _a, proposals: _p, ...rest } = ctx
               return rest
             })()
@@ -22410,9 +22528,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ?? roomAgentContext
           ?? reviewAgentContext
           ?? (generalChat
-            ? agentPlans.generalChatContext(harnessId, startScope)
+            ? agentPlans.generalChatContext(harnessId, startScope, personalMemory)
             : customAgentId
-              ? agentPlans.agentContext(customAgentId, harnessId, startScope, agentConsultation === 'text-only', firstReply)
+              ? agentPlans.agentContext(customAgentId, harnessId, startScope, {
+                  consultation: agentConsultation === 'text-only',
+                  firstReply,
+                  direct: personalMemory,
+                })
               : undefined)
           ?? (fork && privateSession(fork.source)
             ? { instructions: '', revision: sha256Hex(canonicalJson(['fork', fork.source.id])) }
@@ -22453,7 +22575,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const syncOwner = agentContext?.agent?.customAgentId ?? (generalChat && agentContext ? GENERAL_AGENT_ID : undefined)
         const seedSync =
           syncOwner && harness?.agentContext === 'first-turn'
-            ? agentPlans.prepareSessionLiveSync(syncOwner, harnessId, startScope)
+            ? agentPlans.prepareSessionLiveSync(syncOwner, harnessId, startScope, personalMemory)
             : undefined
         if (!harness || !hub!.has(harnessId)) throw new AppError(409, 'harness-unavailable', `Harness ${harnessId} 未启用`)
         if (harness.status !== 'ready') {
@@ -22737,16 +22859,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
           recheck(caller, 'run')
         }
-        const directPersonalInput =
-          input.customAgentId
-          && consultationTurns.isPersonPrompt(input.customAgentId, input.requestId)
-          && !outsideStart
-          && codeContext === undefined
-          && !fork
-          && !edited
-          && !seed
-          && !pageStart
-          && !mentionsConversationReference(input.prompt)
         if (
           directPersonalInput
           && input.customAgentId
@@ -23551,6 +23663,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const sessionHarness = await hub!.harnessOf(id)
       await rereadOutdated(sessionHarness)
       refuseOutdated(sessionHarness)
+      const historyOwner = sessionOwner(id)
+      const directPersonalInput =
+        historyOwner
+        && consultationTurns.isPersonPrompt(historyOwner, input.requestId)
+        && !withoutPrivateContext
+        && !carriesOutsideContent
+        && !input.teamRequest
+        && !unattended
       const firstReply =
         !projectTurn
         && !withoutPrivateContext
@@ -23571,6 +23691,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             input.freshContext,
             liveSync,
             firstReply,
+            !!historyOwner && !!directPersonalInput && !input.autoTeam && isPersonalChat(historyOwner, id),
           ),
         attachmentModel = input.model ?? agentTurn?.defaultModel,
         attachments = await promptAttachments(
@@ -23614,7 +23735,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       try {
         authorizeDispatch()
-        const historyOwner = sessionOwner(id)
         const roomMember = roomMembershipForTurn(id)
         const turnPracticeOwner = historyOwner ?? roomMember?.agentId ?? hub!.projectCoordinatorOf(id)?.agentId
         const hubProject = hub!.projectOf(id)
@@ -23634,13 +23754,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ]
           .filter(Boolean)
           .join('\n\n')
-        const directPersonalInput =
-          historyOwner
-          && consultationTurns.isPersonPrompt(historyOwner, input.requestId)
-          && !withoutPrivateContext
-          && !carriesOutsideContent
-          && !input.teamRequest
-          && !unattended
         if (directPersonalInput && historyOwner && !auto && !attachments.length && !fileRefs.length)
           consultationTurns.allowProjectRead(historyOwner, input.requestId)
         const sessionHarnessInfo = hub!.info(harnessId)
@@ -23813,6 +23926,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       freshContext = false,
       liveSync?: { commit?: () => void },
       firstReply = false,
+      direct = false,
     ): AgentExecutionContext | undefined {
       const contextKind = hub!.info(harnessId)?.agentContext
       const roomTurn = roomTurnInput.getStore()
@@ -23839,23 +23953,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (customAgents.needsGeneralMigration())
           throw new AppError(503, 'agent-migration-pending', '「通用」的记录仍在整理，请稍后再继续这条对话。')
         if (!customAgents.general()) throw new AppError(409, 'agent-deleted', '这个 Agent 已删除，请在新会话中继续。')
-        if (contextKind === 'private') return agentPlans.generalChatContext(harnessId, dataScope)
+        if (contextKind === 'private') return agentPlans.generalChatContext(harnessId, dataScope, direct)
       }
       // A deleted Agent's session on a first-turn engine continues without a note, as it did before notes existed.
       if (noteOnly && !customAgents.find(owner.customAgentId)) return undefined
       try {
         const context = isGeneral
-          ? agentPlans.generalChatContext(harnessId, dataScope)
-          : agentPlans.agentContext(owner.customAgentId, harnessId, dataScope, false, firstReply)
+          ? agentPlans.generalChatContext(harnessId, dataScope, direct)
+          : agentPlans.agentContext(owner.customAgentId, harnessId, dataScope, { firstReply, direct })
         if (!context) return undefined
         if (freshContext && contextKind === 'first-turn') {
-          const apply = agentPlans.prepareSessionLiveSync(owner.customAgentId, harnessId, dataScope)
+          const apply = agentPlans.prepareSessionLiveSync(owner.customAgentId, harnessId, dataScope, direct)
           const seed = () => apply(sessionId)
           if (liveSync) liveSync.commit = seed
           else seed()
         }
         if (noteOnly) {
-          const evaluated = agentPlans.peekSessionLiveSyncNote(sessionId, owner.customAgentId, harnessId, dataScope)
+          const evaluated = agentPlans.peekSessionLiveSyncNote(sessionId, owner.customAgentId, harnessId, dataScope, direct)
           if (liveSync) liveSync.commit = evaluated.commit
           const serverSkills = hub!.info(harnessId)?.skills === 'server'
           if (!evaluated.note && !serverSkills) return undefined
@@ -24714,7 +24828,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // A queued message proposes when it is sent from the queue, not now.
         const refused =
           input.prompt && typeof sent !== 'object' && sent !== 'replayed' && sent !== 'replayed-steered'
-            ? await rememberFromPerson({ deviceId: caller.device.id, actor: actorOf(caller) }, id, input.prompt, input.requestId)
+            ? await rememberFromPerson(caller, id, input.prompt, input.requestId)
             : undefined
         const memory = refused ? { memoryRefused: refused } : {}
         if (sent === 'steered' || sent === 'replayed-steered') {

@@ -2576,6 +2576,10 @@ export function useShellLayout({
    */
   const openProfile = useStableCallback((owner: string, section?: ProfileSection, prefill?: SchedulePrefill) => {
     fileFromProfile.current = null
+    // The receipt moves focus into a specific memory. Escape should come back to that turn.
+    if (typeof section === 'object' && section.memoryId) {
+      panelReturn.current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
+    }
     setProfile(previous => ({ owner, ...(section ? { section } : {}), ...(prefill ? { prefill } : {}), nonce: (previous?.nonce ?? 0) + 1 }))
   })
   /** Restore focus to the matching control when available, including after a change of viewport. */

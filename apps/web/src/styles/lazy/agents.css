@@ -461,8 +461,18 @@
     gap: var(--sp-4);
     padding: var(--sp-10) var(--sp-8) var(--sp-10) var(--sp-16);
   }
+  /* Keep the first screen eager. Skip layout for distant notes without removing find or keyboard targets. */
+  .agent-memory-list > .agent-memory-row:nth-child(n + 9):not(.agent-memory-edit) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 78px;
+  }
+  .agent-memory-row:focus {
+    background: var(--sunken);
+    outline-offset: -2px;
+  }
   .agent-memory-text {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-4);
     flex: 1;
     min-width: 0;
@@ -483,6 +493,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-4) var(--sp-8);
+    max-width: 100%;
   }
   .agent-memory-topic {
     max-width: 100%;
@@ -508,6 +519,25 @@
     display: grid;
     gap: var(--sp-8);
   }
+  .agent-memory-suggestions {
+    min-width: 0;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .agent-memory-suggestions > summary {
+    padding-block: var(--sp-8);
+    cursor: pointer;
+    font-weight: 500;
+  }
+  .agent-memory-suggestions > summary:hover,
+  .agent-memory-suggestions .memory-proposal-text {
+    color: var(--ink);
+  }
+  .agent-memory-suggestions .agent-memory-proposals > p {
+    margin: 0;
+    line-height: var(--lh-ui-para);
+  }
   .agent-memory-proposals > h4 {
     margin: 0;
     color: var(--muted);
@@ -527,6 +557,11 @@
     display: grid;
     gap: var(--sp-8);
     margin: var(--sp-16) 0 var(--sp-24);
+  }
+  .memory-proposals .memory-receipt {
+    justify-self: start;
+    color: var(--muted);
+    font-size: var(--fs-caption);
   }
   .memory-proposal {
     display: grid;
@@ -6484,6 +6519,20 @@
   .agent-memory-toolbar {
     display: grid;
     gap: var(--sp-8);
+  }
+  .agent-memory-filters {
+    flex-wrap: wrap;
+  }
+  @media (max-width: 767.98px), (pointer: coarse) {
+    .agent-memory-filters {
+      gap: var(--sp-4);
+    }
+    .agent-memory-filters .ui-tab {
+      justify-content: center;
+      min-width: 44px;
+      min-height: 44px;
+      padding-inline: var(--sp-8);
+    }
   }
   .agent-memory-filter-empty {
     display: flex;

@@ -91,6 +91,15 @@ func sideQuestionFixture(_ workspace: NativeWorkspace, session: String) async th
 
     let next = try NativePendingWrite(method: .post, path: "/link/api/tasks/\(session)/prompt", fields: ["prompt": .string("Continue working in Code.")])
     _ = try await workspace.submit(next)
+    // A new verification challenge revokes this window. Let the Host finish checking the diff under the
+    // original authorization while the write still has no acknowledgement, then recover the exact result.
+    var answered: NativeJSON?
+    for _ in 0..<100 {
+        let rows = try await workspace.readSideQuestions(session)["questions"].array
+        guard rows.count == 1, let row = rows.first, PhoneSideQuestions.matches(row, write: request) else { throw NativeFailure.invalidRecord }
+        if row["status"].string == "completed", row["answer"].string?.isEmpty == false { answered = row; break }
+        try await Task.sleep(for: .milliseconds(30))
+    }
     await workspace.invalidateContentWindow(lease)
     do { _ = try await workspace.pendingWrites(sideSession: session); throw NativeFailure.invalidRecord }
     catch NativeFailure.expired {}
@@ -100,14 +109,8 @@ func sideQuestionFixture(_ workspace: NativeWorkspace, session: String) async th
 
     let receipt = try await workspace.submit(saved, mustBePending: true)["question"]
     guard PhoneSideQuestions.matches(receipt, write: request), let id = receipt["id"].string else { throw NativeFailure.invalidRecord }
-    var completed = false
-    for _ in 0..<100 {
-        let list = try await workspace.readSideQuestions(session)
-        guard list["questions"].array.count == 1, list["questions"].array.first?["id"].string == id else { throw NativeFailure.invalidRecord }
-        let row = list["questions"].array[0]
-        if row["status"].string == "completed", row["answer"].string?.isEmpty == false { completed = true; break }
-        try await Task.sleep(for: .milliseconds(30))
-    }
+    let recovered = try await workspace.readSideQuestions(session)["questions"].array
+    let completed = answered == receipt && recovered == [receipt]
     let kept = try await largeSideQuestionsFixture(workspace, session: session, path: path, first: id)
     let cleared = try await workspace.pendingWrites(sideSession: session).isEmpty
     _ = await workspace.closeOpening()

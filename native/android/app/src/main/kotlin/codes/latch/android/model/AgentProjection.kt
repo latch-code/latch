@@ -56,6 +56,7 @@ internal data class AgentProjection(val agents: List<PersonalAgentItem>, val sch
       val agents = summaries.mapNotNull { a ->
         val id = a.word("id")?.takeIf(ProjectRequests::validAgent) ?: return@mapNotNull null
         val avatar = a["avatar"] as? JsonObject
+        val proposals = (snapshot["agentProposals"] as? JsonObject)?.get(id) as? JsonObject
         val slot = slots[id]
         val own = topics[id].orEmpty().filterNot { it.archived }
         val dispatched = slot?.sessionId?.let { chat ->
@@ -78,7 +79,8 @@ internal data class AgentProjection(val agents: List<PersonalAgentItem>, val sch
           status = status, scheduleCount = scheduleCounts[id] ?: 0,
           phase = slot?.phase ?: PersonalAgentChats.Phase.UNCONFIRMED,
           available = a.flag("available"), unavailable = a.text("unavailableReason"),
-          profileVersion = listOf(a["profileRevision"], a["memoryStamp"], a["memoryCount"], a["revision"]).joinToString("/"),
+          profileVersion = listOf(a["profileRevision"], a["memoryStamp"], a["memoryCount"], a["revision"],
+            proposals?.get("suggestions"), proposals?.get("pending"), proposals?.get("at")).joinToString("/"),
         )
       }
       return AgentProjection(agents, schedules.filter { row -> agents.any { it.id == row.ownerAgentId } })
@@ -97,8 +99,10 @@ internal data class AgentProfile(
         suggestions["proposals"] !is JsonArray || dispatch["batches"] !is JsonArray) return null
       val memories = detail.rows("memories").mapNotNull { row ->
         val external = listOf("source", "imported").any { (row[it] as? JsonObject)?.flag("external") == true }
+        val source = row["source"] as? JsonObject
         AgentMemoryItem(row.word("id") ?: return@mapNotNull null, row.text("content"), external,
-          FastTime.relativeLabel(row.word("updatedAt"), isZh = zh))
+          FastTime.relativeLabel(row.word("updatedAt"), isZh = zh),
+          inferred = source?.word("origin") == "agent" && source.flag("automatic"))
       }
       // A schedule or skill requires its own change preview. Never present it as a memory.
       val proposals = suggestions.rows("proposals").mapNotNull { row ->

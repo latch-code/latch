@@ -39,7 +39,10 @@ const plugin: HarnessPlugin = {
       model: 'fixture',
       async *stream({ messages, tools }) {
         const last = messages.at(-1)
-        if (last?.role === 'user' && JSON.stringify(last).includes('hold')) await held.promise
+        if (last?.role === 'user' && JSON.stringify(last).includes('hold')) {
+          holdStarted.resolve()
+          await held.promise
+        }
         if (last?.role === 'tool' && last.toolCallId === 'skill-apply') await held.promise
         if (last?.role === 'user' && last.content.startsWith('skill-') && tools.some(tool => tool.name === 'use_personal_skill')) {
           const command = last.content.split(' ')[0]!
@@ -84,7 +87,14 @@ const plugin: HarnessPlugin = {
         if (last?.role === 'user' && JSON.stringify(last).includes('propose') && tools.some(tool => tool.name === 'propose_memory')) {
           yield {
             type: 'tool-call',
-            call: { id: `call-${randomUUID()}`, name: 'propose_memory', arguments: { content: 'AGENT PROPOSAL' } },
+            call: {
+              id: `call-${randomUUID()}`,
+              name: 'propose_memory',
+              arguments: {
+                content: last.content.includes('from the schedule') ? 'SCHEDULE PROPOSAL' : 'AGENT PROPOSAL',
+                category: 'preference',
+              },
+            },
           }
           yield { type: 'finish', reason: 'tool-calls' }
           return
@@ -105,6 +115,7 @@ function deferred() {
   return { promise, resolve }
 }
 let held = deferred()
+let holdStarted = deferred()
 /** `withGeneral`: a data directory an earlier version left with a 通用 in it, which the Host keeps as an Agent. */
 async function fixture(withGeneral = false) {
   const seed = withGeneral ? { seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) } : {}
@@ -116,7 +127,7 @@ async function fixture(withGeneral = false) {
 const settled = (owner: Awaited<ReturnType<TestHost['enroll']>>, id: string) =>
   expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${id}`)).summary.status).toBe('idle')
 
-test('the agent and the person propose, nothing is saved until the person saves, and only a full-scope device learns of it', async () => {
+test('an explicit request and a personal inference are remembered without an inbox decision, only for a full-scope device', async () => {
   const { host, owner } = await fixture()
   const agent = await owner.json<CustomAgent>('custom-agents', {
     method: 'POST',
@@ -134,75 +145,71 @@ test('the agent and the person propose, nothing is saved until the person saves,
   const start = { customAgentId: agent.id, prompt: '记住：我用 pnpm', requestId: randomUUID() }
   const { sessionId } = await owner.json<{ sessionId: string }>('tasks', { method: 'POST', body: start })
   await settled(owner, sessionId)
+  // This provider ignores opt-outs and calls the tool anyway. The Host still withholds the note and suggestion.
+  const list = () => owner.json<MemoryProposalList>(`custom-agents/${agent.id}/proposals`)
+  await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { prompt: '这次请别记住。propose', requestId: randomUUID() } })
+  await settled(owner, sessionId)
+  expect((await list()).proposals).toHaveLength(1)
   await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { prompt: 'please propose', requestId: randomUUID() } })
   await settled(owner, sessionId)
-  const list = () => owner.json<MemoryProposalList>(`custom-agents/${agent.id}/proposals`)
   await expect.poll(async () => (await list()).proposals.length).toBe(2)
   const [mine, inferred] = (await list()).proposals as [MemoryProposal, MemoryProposal]
   expect(mine).toMatchObject({
     content: '我用 pnpm',
     origin: 'user',
     external: false,
-    state: 'pending',
+    state: 'saved',
+    automatic: true,
     source: { sessionId, requestId: start.requestId },
   })
   const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`)
-  const second = detail.messages.filter(message => message.role === 'user')[1]!
+  const source = detail.messages.findLast(message => message.role === 'user')!
   expect(inferred).toMatchObject({
     content: 'AGENT PROPOSAL',
     origin: 'agent',
+    category: 'preference',
+    state: 'saved',
+    automatic: true,
     external: false,
-    source: { sessionId, messageId: second.id },
+    source: { sessionId, messageId: source.id },
   })
   // The person's words went to the Harness as written, and a retry of the start proposes nothing more.
   expect(detail.messages[0]!.text).toBe('记住：我用 pnpm')
   await owner.json('tasks', { method: 'POST', body: start })
   expect((await list()).proposals).toHaveLength(2)
-  expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).memories).toEqual([])
-  expect((await owner.json<AppSnapshot>('snapshot')).agentProposals?.[agent.id]).toMatchObject({ pending: 2 })
+  const saved = await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)
+  expect(saved.memories).toMatchObject([
+    { id: mine.memoryId, content: '我用 pnpm', source: { proposalId: mine.id, origin: 'user', automatic: true, sessionId } },
+    { id: inferred.memoryId, content: 'AGENT PROPOSAL', category: 'preference', source: { origin: 'agent', automatic: true } },
+  ])
+  expect((await owner.json<AppSnapshot>('snapshot')).agentProposals?.[agent.id]).toMatchObject({ pending: 0 })
 
-  // A device without the full data scope learns nothing of them and cannot decide.
   const limited = await host.enroll({ listener: 'loopback-tcp' })
   await owner.json(`devices/${limited.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
   expect((await limited.request(`custom-agents/${agent.id}/proposals`)).status).toBe(403)
+  expect((await limited.request(`custom-agents/${agent.id}/memories`)).status).toBe(403)
   expect(await limited.json<AppSnapshot>('snapshot')).not.toHaveProperty('agentProposals')
   const save = { requestId: randomUUID() }
   expect((await limited.request(`custom-agents/${agent.id}/proposals/${mine.id}/save`, { method: 'POST', body: save })).status).toBe(403)
-
-  // Save one, dismiss the other; replays answer the same.
-  const saved = await owner.json<{ proposal: MemoryProposal; memory: AgentMemory }>(`custom-agents/${agent.id}/proposals/${mine.id}/save`, {
-    method: 'POST',
-    body: save,
-  })
-  expect(saved.memory).toMatchObject({ content: '我用 pnpm', source: { proposalId: mine.id, origin: 'user', sessionId } })
-  const again = await owner.json<{ memory: AgentMemory }>(`custom-agents/${agent.id}/proposals/${mine.id}/save`, {
-    method: 'POST',
-    body: save,
-  })
-  expect(again.memory.id).toBe(saved.memory.id)
-  const dismiss = { requestId: randomUUID() }
-  for (let round = 0; round < 2; round++)
-    expect(
-      await owner.json<MemoryProposal>(`custom-agents/${agent.id}/proposals/${inferred.id}/dismiss`, { method: 'POST', body: dismiss }),
-    ).toMatchObject({ proposalId: inferred.id, proposal: { state: 'dismissed' } })
-  expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).memories.map(memory => memory.id)).toEqual([saved.memory.id])
+  expect((await owner.request(`custom-agents/${agent.id}/proposals/${mine.id}/save`, { method: 'POST', body: save })).status).toBe(409)
+  const memory = saved.memories[0]
 
   // Undo of an edit, through the route.
-  await owner.json(`custom-agents/${agent.id}/memories/${saved.memory.id}`, {
+  await owner.json(`custom-agents/${agent.id}/memories/${memory.id}`, {
     method: 'PATCH',
     body: { requestId: randomUUID(), baseRevision: 1, content: '我用 npm' },
   })
   expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).memoryChanges).toEqual([
-    expect.objectContaining({ memoryId: saved.memory.id, operation: 'update' }),
+    expect.objectContaining({ memoryId: memory.id, operation: 'update' }),
   ])
   // Undo needs the revision the person saw.
-  const stale = await owner.request(`custom-agents/${agent.id}/memories/${saved.memory.id}/undo`, {
+  const stale = await owner.request(`custom-agents/${agent.id}/memories/${memory.id}/undo`, {
     method: 'POST',
     body: { requestId: randomUUID(), baseRevision: 1 },
   })
   expect(stale.status).toBe(409)
   expect(await stale.json()).toMatchObject({ error: 'agent-changed' })
-  const undone = await owner.json<AgentMemory>(`custom-agents/${agent.id}/memories/${saved.memory.id}/undo`, {
+  const undone = await owner.json<AgentMemory>(`custom-agents/${agent.id}/memories/${memory.id}/undo`, {
     method: 'POST',
     body: { requestId: randomUUID(), baseRevision: 2 },
   })
@@ -221,6 +228,7 @@ test('the agent and the person propose, nothing is saved until the person saves,
   // Neither the text nor the secret is in the audit log.
   const audit = await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8')
   expect(audit).toContain('agent.memory.proposed')
+  expect(audit).toContain('"via":"automatic"')
   expect(audit).not.toContain('pnpm')
   expect(audit).not.toContain('AGENT PROPOSAL')
   expect(audit).not.toContain('sk-proj')
@@ -246,6 +254,21 @@ test('a conversation with 通用 takes proposals as its own, and a plain session
   await owner.json(`tasks/${plain.sessionId}/prompt`, { method: 'POST', body: { prompt: '记住：别的', requestId: randomUUID() } })
   await settled(owner, plain.sessionId)
   expect((await owner.json<MemoryProposalList>('custom-agents/general/proposals')).proposals).toHaveLength(1)
+})
+
+test('replaying a first chat request cannot resurrect a deleted duplicate of a handwritten note', async () => {
+  const { owner } = await fixture()
+  const agent = await owner.json<CustomAgent>('custom-agents', {
+    body: { requestId: randomUUID(), name: 'Replay', harnessId: 'standard', mode: 'chat', model },
+  })
+  const base = `custom-agents/${agent.id}/memories`
+  const note = await owner.json<AgentMemory>(base, { body: { requestId: randomUUID(), content: '用 pnpm' } })
+  const start = { requestId: randomUUID(), customAgentId: agent.id, prompt: '记住：用 pnpm' }
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', { body: start })
+  await settled(owner, sessionId)
+  await owner.json(`${base}/${note.id}`, { method: 'DELETE', body: { requestId: randomUUID() } })
+  expect(await owner.json('tasks', { body: start })).toMatchObject({ sessionId })
+  expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).memories).toEqual([])
 })
 
 test('everything a scheduled run proposes is external, and a 只对话 Agent session can propose', async () => {
@@ -287,7 +310,11 @@ test('everything a scheduled run proposes is external, and a 只对话 Agent ses
     .poll(async () => (await owner.json<AutomationDetail>(`automations/${automation.id}`)).automation.lastRun?.state, { timeout: 8000 })
     .toBe('completed')
   const run = (await owner.json<AutomationDetail>(`automations/${automation.id}`)).automation.lastRun!.sessionId
-  await expect.poll(async () => (await list()).proposals.find(item => item.source.sessionId === run)?.external).toBe(true)
+  await expect
+    .poll(async () => (await list()).proposals.find(item => item.source.sessionId === run))
+    .toMatchObject({ external: true, state: 'pending' })
+  expect((await owner.json<AppSnapshot>('snapshot')).agentProposals?.[agent.id]).toMatchObject({ pending: 0, suggestions: 1 })
+  expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).memories.map(row => row.content)).toEqual(['AGENT PROPOSAL'])
 })
 
 test('a driver proposes only into its own sessions of an Agent, and a plugin driver cannot say a proposal is not external', async () => {
@@ -355,7 +382,47 @@ test('a driver proposes only into its own sessions of an Agent, and a plugin dri
   expect((await owner.json<MemoryProposalList>(`custom-agents/${plugged.agent.id}/proposals`)).proposals).toEqual([
     expect.objectContaining({ content: 'PLUGIN PROPOSAL', external: true }),
   ])
+  // A driver with no message ID cannot bypass a person's opt-out.
+  await owner.json(`tasks/${plugged.sessionId}/prompt`, { body: { prompt: '这次别记住。', requestId: randomUUID() } })
+  await settled(owner, plugged.sessionId)
+  await options!.proposeMemory!({ sessionId: plugged.sessionId, content: 'IGNORED PROPOSAL', external: false, key: 'e' })
+  expect((await owner.json<MemoryProposalList>(`custom-agents/${plugged.agent.id}/proposals`)).proposals).toHaveLength(1)
 }, 30_000)
+
+test.each([
+  { prompt: '这次别记住。', optOut: true },
+  { prompt: '再列出验收方法。', optOut: false },
+])('a steer limits memory before the Agent submits its note on the original turn ($prompt)', async ({ prompt, optOut }) => {
+  const { owner } = await fixture()
+  const agent = await owner.json<CustomAgent>('custom-agents', {
+    body: { requestId: randomUUID(), name: '追加输入', description: '', harnessId: 'standard', mode: 'agent', model },
+  })
+  held = deferred()
+  holdStarted = deferred()
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    body: { customAgentId: agent.id, prompt: 'hold then propose', requestId: randomUUID() },
+  })
+  try {
+    await holdStarted.promise
+    const steer = await owner.json(`tasks/${sessionId}/prompt`, {
+      body: { prompt, steer: true, requestId: randomUUID() },
+    })
+    expect(steer).toMatchObject({ steered: true })
+  } finally {
+    held.resolve()
+  }
+  await settled(owner, sessionId)
+  const list = () => owner.json<MemoryProposalList>(`custom-agents/${agent.id}/proposals`)
+  expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).memories).toEqual([])
+  if (!optOut) {
+    expect((await list()).proposals).toMatchObject([{ state: 'pending', external: true }])
+    return
+  }
+  expect((await list()).proposals).toEqual([])
+  await owner.json(`tasks/${sessionId}/prompt`, { body: { prompt: 'propose', requestId: randomUUID() } })
+  await settled(owner, sessionId)
+  expect((await list()).proposals).toMatchObject([{ state: 'saved', automatic: true }])
+})
 
 test('a queued 「记住…」 proposes when it is sent, a withdrawn one never, and a refusal shows on its turn', async () => {
   const { owner } = await fixture()
@@ -451,6 +518,14 @@ test('propose_skill creates and evolves ownSkills in-place on save and rejects s
   })
   expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).agent.ownSkills ?? []).toEqual([])
 
+  for (const verb of ['save', 'dismiss']) {
+    const denied = await owner.request(`custom-agents/${agent.id}/proposals/${v1.id}/${verb}`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), expectedKind: 'memory' },
+    })
+    expect(denied.status).toBe(409)
+    expect(await denied.json()).toMatchObject({ error: 'agent-proposal-kind' })
+  }
   const saveReq = { requestId: randomUUID() }
   const savedV1 = await owner.json<{ skillId: string; agent: CustomAgent }>(`custom-agents/${agent.id}/proposals/${v1.id}/save`, {
     method: 'POST',

@@ -6743,6 +6743,15 @@ describe('agent context', () => {
     const material: Message = { ...user('u1'), agentBrief: { segments: [{ source: 'material', text: 'imported' }] } }
     expect(proposalTurn({ acp, messages: [material, user('u2')] })).toEqual({ messageId: 'u2', external: true })
     const fresh = user('u3', true)
+    const attached: Message = {
+      ...user('with-attachment'),
+      attachments: [{ id: 'A'.repeat(22), name: 'note.txt', kind: 'text', mime: 'text/plain', size: 32, sha256: '0'.repeat(64) }],
+    }
+    const referenced: Message = { ...user('with-file'), fileRefs: [{ root: 'default', path: 'notes.txt' }] }
+    for (const outside of [attached, referenced, { ...attached, steered: true as const }]) {
+      expect(proposalTurn({ acp, messages: [outside, user('u2')] }).external).toBe(true)
+      expect(proposalTurn({ acp, messages: [outside, fresh] }).external).toBe(false)
+    }
     expect(proposalTurn({ acp, messages: [material, fresh] })).toEqual({ messageId: 'u3', external: false })
     expect(proposalTurn({ acp, messages: [material, { ...fresh, agentBrief: material.agentBrief! }] })).toEqual({
       messageId: 'u3',

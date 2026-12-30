@@ -26,6 +26,15 @@ const base: OpeningInput = {
 }
 
 describe('an Agent speaks first', () => {
+  it('opens with tasks and keeps explicit memory available in More suggestions when the Host can learn', () => {
+    const { first, rest } = openingChoices(openingActions({ ...base, autoMemory: true }), undefined, [])
+    expect(first.map(item => item.id)).toEqual(['duty', 'steps', 'compare'])
+    expect(rest).toMatchObject([{ id: 'remember', text: '记住：' }])
+    const busy = openingActions({ ...base, autoMemory: true, canDispatchCode: true, canSearchWeb: true, canUseGitHub: true })
+    const choices = openingChoices(busy, undefined, [])
+    expect(choices.first.map(item => item.id)).not.toContain('remember')
+    expect(choices.rest.map(item => item.id)).toContain('remember')
+  })
   it('offers three things it can really do, the most specific first', () => {
     const builtin = openingActions({
       ...base,

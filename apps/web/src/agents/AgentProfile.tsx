@@ -7,6 +7,7 @@ import { ProfileSlot } from './ProfileSlot.tsx'
 import {
   GENERAL_AGENT_ID,
   LADDER_MODE,
+  canPropose,
   ownChoice,
   type AgentComputer,
   type AutomationSummary,
@@ -72,6 +73,7 @@ import { workbenchDraftState } from './workbench.ts'
 import { SkillHistory } from './SkillHistory.tsx'
 import { AgentProjectSkills } from './AgentProjectSkills.tsx'
 import { MemoryTab } from './Memory.tsx'
+import { agentIndex } from './agentIndex.ts'
 import { agentActivity, dutyLine, findAgent, scheduleWords } from './model.ts'
 import { IdentityContractDialog, voiceStyleLabel } from './PersonaStudio.tsx'
 import { Availability, LockedAgents, WakeSource } from './parts.tsx'
@@ -124,6 +126,7 @@ const COPY = defineCopy(
     missing: '找不到这个 Agent',
     missingDetail: '它可能已在别处删除。',
     readFailed: '读取失败',
+    proposalsFailed: '未能同步提议',
     retry: '重试',
     confirmingDetail: '结果确认前不能读取或修改 Agent，Mac 会自己重试。',
     profileTabs: '资料页签',
@@ -158,6 +161,7 @@ const COPY = defineCopy(
     missing: 'Agent not found',
     missingDetail: 'It may have been deleted elsewhere.',
     readFailed: 'Couldn’t load the Agent',
+    proposalsFailed: 'Couldn’t refresh proposals',
     retry: 'Retry',
     confirmingDetail: 'You can read or edit the Agent once your Mac confirms the result. Your Mac will retry automatically.',
     profileTabs: 'Profile tabs',
@@ -285,7 +289,10 @@ export function AgentProfile({
       : undefined
   const [view, setView] = useState<View>(() => viewOf(section))
   const highlight = typeof section === 'object' ? section.skillUse : undefined
-  const [tab, setTab] = useState<ProfileTab>(typeof section === 'object' ? 'learning' : section === 'library' ? 'library' : 'memory')
+  const memoryLink = typeof section === 'object' && section.memoryId ? section : undefined
+  const [tab, setTab] = useState<ProfileTab>(
+    typeof section === 'object' && !memoryLink ? 'learning' : section === 'library' ? 'library' : 'memory',
+  )
   const [logOpen, setLogOpen] = useState(false)
   const [identityOpen, setIdentityOpen] = useState(false)
   /** 「按时间」 was opened from 设置, which stays mounted under it: unsaved words there are still there on the way back. */
@@ -328,7 +335,8 @@ export function AgentProfile({
     void refreshShell()
   }, [reloadDetail, reloadProposals, refreshShell])
   const writes = useAgentWrites(settle)
-  const memoryWrites = useAgentWrites(settleMemoryOnly)
+  const canWriteMemory = access.scopes.has('view') && access.scopes.has('run') && snapshot.device.dataScope === 'all'
+  const memoryWrites = useAgentWrites(settleMemoryOnly, undefined, { deviceId: snapshot.device.id, allowed: canWriteMemory })
   const skillWrites = useLearningWrites(
     owner,
     snapshot.device.id,
@@ -349,11 +357,11 @@ export function AgentProfile({
   useLasting(() => {
     setFromSettings(undefined)
     setView(viewOf(section))
-    if (section === 'memory') setTab('memory')
+    if (section === 'memory' || memoryLink) setTab('memory')
     else if (section === 'library') setTab('library')
     else if (typeof section === 'object') setTab('learning')
     body.current?.scrollTo({ top: 0 })
-  }, [section, nonce])
+  }, [section, memoryLink, nonce])
   useLasting(() => {
     writes.clear()
     memoryWrites.clear()
@@ -604,7 +612,7 @@ export function AgentProfile({
       <div ref={body} className="agent-profile-body">
         {locked && <LockedAgents />}
         {!locked && detail.read.state === 'missing' && <EmptyState title={COPY.missing} description={COPY.missingDetail} />}
-        {!locked && detail.read.state === 'failed' && !value && (
+        {!locked && detail.read.state === 'failed' && (!value || (view === 'main' && tab === 'memory')) && (
           <InlineNotice tone="error" title={COPY.readFailed} action={<Button onClick={settle}>{COPY.retry}</Button>}>
             {detail.read.message}
           </InlineNotice>
@@ -787,6 +795,11 @@ export function AgentProfile({
                 aria-label={COPY.memory}
                 tabIndex={0}
                 hidden={tab !== 'memory'}>
+                {tab === 'memory' && proposalRead.state === 'failed' && detail.read.state !== 'failed' && (
+                  <InlineNotice tone="error" title={COPY.proposalsFailed} action={<Button onClick={reloadProposals}>{COPY.retry}</Button>}>
+                    {proposalRead.message}
+                  </InlineNotice>
+                )}
                 {tab === 'memory'
                   && (value ? (
                     <MemoryTab
@@ -801,7 +814,19 @@ export function AgentProfile({
                       }
                       effect={effectWords(harness)}
                       writes={memoryWrites}
-                      disabled={held}
+                      disabled={held || !canWriteMemory}
+                      automatic={
+                        catalog?.features?.agentAutoMemory && summary && !summary.workComputer
+                          ? {
+                              agent: summary,
+                              canLearn: !!harness && canPropose(harness),
+                              deviceId: snapshot.device.id,
+                              allowed: canWriteMemory,
+                              onSaved: detail.adopt,
+                            }
+                          : undefined
+                      }
+                      link={memoryLink}
                       onReload={settleMemoryOnly}
                       onBatchSaveStateChange={active => {
                         batchMemorySavingRef.current = active
@@ -832,7 +857,7 @@ export function AgentProfile({
                         })
                         reloadList()
                       }}
-                      topicTitle={id => snapshot.tasks.find(task => task.id === id)?.title}
+                      topicTitle={id => agentIndex(snapshot).tasks.get(id)?.title}
                       onOpenTopic={shell.choose}
                       sharedProfile={
                         summary && !general && !summary.workComputer
