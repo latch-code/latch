@@ -18,6 +18,7 @@ export const UNIFIED_COPY = defineCopy(
     pin: '置顶',
     unpin: '取消置顶',
     movePinFirst: '移到最前',
+    undoOrder: '撤销排序',
     reorderPinHint: '拖动调整顺序',
     expandPins: (count: number) => `展开全部 ${count} 个置顶`,
     collapsePins: '收起',
@@ -46,6 +47,7 @@ export const UNIFIED_COPY = defineCopy(
     pin: 'Pin',
     unpin: 'Unpin',
     movePinFirst: 'Move to front',
+    undoOrder: 'Undo move',
     reorderPinHint: 'Drag to reorder',
     expandPins: (count: number) => `Show all ${count} pinned`,
     collapsePins: 'Collapse',
@@ -622,7 +624,10 @@ export function useUnifiedPins(
           })
         }, OPTIMISTIC_PIN_FALLBACK_MS)
         timersRef.current.set(item.key, fallback)
-        await onRefresh()
+        // An accepted pin survives a failed snapshot refresh.
+        await onRefresh().catch((cause: unknown) => {
+          if (seqRef.current.get(item.key) === seq) onError(errorMessage(cause))
+        })
       } catch (cause) {
         if (seqRef.current.get(item.key) !== seq) return
         setEntries(prev => {
@@ -799,45 +804,4 @@ export function useUnifiedPinsCollapsed(hostId: string | undefined, deviceId: st
   }, [storageKey])
 
   return [collapsed, toggle] as const
-}
-
-function readPinOrder(storageKey: string | undefined): string[] {
-  if (!storageKey || typeof window === 'undefined') return []
-  try {
-    const raw = window.localStorage.getItem(storageKey)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return [...new Set(parsed.filter((item): item is string => typeof item === 'string' && item.length > 0))].slice(0, 128)
-  } catch {
-    return []
-  }
-}
-
-/** Per-host custom order for the unified 置顶 dock (Agents and Rooms mixed freely via drag-and-drop). */
-export function useUnifiedPinOrder(hostId: string | undefined): readonly [readonly string[], (order: readonly string[]) => void] {
-  const storageKey = `latch.agent-pins-order.${hostId ?? ''}`
-  const [order, setOrder] = useState<string[]>(() => readPinOrder(storageKey))
-  const loadedKey = useRef(storageKey)
-  useEffect(() => {
-    if (loadedKey.current === storageKey) return
-    loadedKey.current = storageKey
-    setOrder(readPinOrder(storageKey))
-  }, [storageKey])
-
-  const saveOrder = useCallback(
-    (next: readonly string[]) => {
-      const cleaned = [...new Set(next.filter(key => typeof key === 'string' && key.length > 0))].slice(0, 128)
-      setOrder(cleaned)
-      try {
-        if (cleaned.length > 0) window.localStorage.setItem(storageKey, JSON.stringify(cleaned))
-        else window.localStorage.removeItem(storageKey)
-      } catch {
-        /* ignore quota errors */
-      }
-    },
-    [storageKey],
-  )
-
-  return [order, saveOrder] as const
 }

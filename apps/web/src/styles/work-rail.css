@@ -15,6 +15,12 @@
   padding-block-end: calc(var(--workbench-connection-height, 0px) + var(--stage-gutter));
   padding-inline-end: var(--stage-gutter);
 }
+/* Continue the rail through the frame's top and bottom gutters without enlarging its hit targets. */
+:root[data-palette='mono'] .app-shell.v3-frame:not([data-embedded-stage]) {
+  background-image: linear-gradient(var(--work-rail) 0 0);
+  background-size: var(--rail-size) 100%;
+  background-repeat: no-repeat;
+}
 /*
  * Last in this shell and over the stage of another computer (z 4), so it cuts that one's corners too. It is four strips,
  * each a layer of its own, around no box: one box over the stage, an empty one included, or strips left to merge with
@@ -125,8 +131,8 @@
 .v3-frame[data-lights] {
   --rail-line-top: var(--title-row);
 }
-/* The rail and the list are one ground: a selected row is a flat fill one step above hover, never a raised card. */
-.v3-frame > .sidebar {
+/* The three alternate palettes keep their original shared navigation surface. */
+:root:not([data-palette='mono']) .v3-frame > .sidebar {
   --selected: var(--press);
   --selected-ring: none;
 }
@@ -156,7 +162,7 @@
 }
 .app-shell.v3-frame > .titlebar:not([data-embedded])::before {
   background: var(--sidebar);
-  box-shadow: none;
+  box-shadow: inset var(--rail-size) 0 0 var(--work-rail);
   visibility: visible;
 }
 .v3-frame .titlebar:not([data-shut]) .titlebar-lead {
@@ -213,6 +219,8 @@
   gap: var(--rail-gap);
 }
 .work-rail {
+  --sidebar: var(--work-rail);
+  --surface: var(--work-rail);
   --rail-hit: 36px;
   --rail-gap: var(--sp-4);
   position: relative;
@@ -222,6 +230,16 @@
   padding-block: var(--sp-8);
   background: var(--sidebar);
   z-index: 1;
+}
+/* Static edge lighting never samples the windows or the scrolling content underneath. */
+@media (min-width: 1024px) and (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+  :root[data-palette='mono']:not([data-floating-material='solid'])
+    .v3-frame:not([data-preview-space])
+    > .sidebar
+    > :is(.work-rail, .sidebar-body),
+  :root[data-palette='mono']:not([data-floating-material='solid']) .v3-frame > .titlebar {
+    box-shadow: var(--work-sheen);
+  }
 }
 /* Only the command group scrolls on short displays. The global tools stay in reach. */
 .rail-commands {

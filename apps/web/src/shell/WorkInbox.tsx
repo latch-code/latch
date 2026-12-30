@@ -1,15 +1,28 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, ArrowUpRight, Check, ChevronLeft, Flag, Inbox, MessageSquare, RefreshCw, TriangleAlert } from 'lucide-react'
+import {
+  ArrowUpRight,
+  CornerUpLeft,
+  Check,
+  ChevronLeft,
+  Flag,
+  Inbox,
+  MessageSquare,
+  RefreshCw,
+  TriangleAlert,
+  FileCheck,
+  CircleHelp,
+  ShieldCheck,
+} from 'lucide-react'
 import { Button, Dialog, IconButton, ResizeHandle } from '@latch-code/ui'
 import { isActionRequiredEntry, notificationRelativeTime } from '../core/notificationCenter.ts'
 import { useHostNow } from '../core/hostClock.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { ApiError, errorMessage } from '../core/api.ts'
 import { attend, checkSettle, openedSettle } from '../core/attend.ts'
-import { findNeedsYou, type NeedsYouItem } from '../core/needsYou.ts'
+import { findNeedsYou, inboxGroup, type NeedsYouItem } from '../core/needsYou.ts'
 import type { TaskSummary } from '@latch-code/protocol'
-import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { EVIDENCE_COPY } from '../agents/collaboration/evidence.ts'
 import { SourceReplyDialog } from '../agents/SourceReplies.tsx'
@@ -37,9 +50,11 @@ const COPY = defineCopy(
     listWidth: '调整「需要你」列表宽度',
     review: '查看并编辑回复',
     refresh: '刷新',
-    waiting: '需要你确认',
-    problem: '需要核对',
-    select: '选择一项查看',
+    decision: '需要你确认',
+    check: '需要核对',
+    result: '结果和提议',
+    returnToWork: '回到刚才的工作',
+    pending: (n: number) => `${formatNumber(n)} 项待处理`,
     unknown: '已核对结果',
     confirm: '确认已核对执行结果？',
     reason: '这会移除本次结果未知的提醒，不会重新执行，也不会把任务标为成功。请先核对文件或外部操作的真实结果。',
@@ -64,9 +79,11 @@ const COPY = defineCopy(
     listWidth: 'Resize the Needs you list',
     review: 'Review and edit reply',
     refresh: 'Refresh',
-    waiting: 'Decisions',
-    problem: 'Check results',
-    select: 'Choose a request',
+    decision: 'Decisions',
+    check: 'Needs checking',
+    result: 'Results and proposals',
+    returnToWork: 'Back to your work',
+    pending: (n: number) => plural(n, { one: '{n} pending item', other: '{n} pending items' }),
     unknown: 'Mark verified',
     confirm: 'Have you checked the actual results?',
     reason:
@@ -342,35 +359,80 @@ function Review({ item, shell }: { item: NeedsYouItem; shell: ShellState }) {
 }
 
 export default function WorkInbox({ shell }: { shell: ShellState }) {
-  const { needsYou: items, route, phone, onStage, ownHostId, visitInbox } = shell
+  const { needsYou: items, route, phone, onStage, ownHostId, visitInbox, rememberInboxItem } = shell
   const now = useHostNow()
   const detail = useRef<HTMLElement>(null)
   const initial = route.inboxKey
   const [position, place] = useState(0)
-  const [chosen, choose] = useState(initial)
   const [shown, setShown] = useState(!!initial)
-  const found = findNeedsYou(items, chosen)
+  const found = findNeedsYou(items, initial)
   const exact = found ? items.indexOf(found) : -1
   const current = items[exact < 0 ? Math.min(position, items.length - 1) : exact]
   const currentKey = current?.key
   const currentHost = current?.hostId
   if (exact >= 0 && position !== exact) place(exact)
-  if (exact < 0 && currentKey && onStage) choose(currentKey)
-  // Only advance a remote detail after the previous item disappears, never just for opening the list.
+  if (!currentKey && position !== 0) place(0)
+  if (!currentKey && shown) setShown(false)
+  const inList = useRef(false)
+  const list = useRef<HTMLElement>(null)
+  const select = (item: NeedsYouItem) => {
+    if (item.hostId && item.hostId !== ownHostId) visitInbox(item.key)
+    else {
+      rememberInboxItem(item.key)
+      setShown(true)
+    }
+  }
+  const step = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    const target = event.target
+    if (!(target instanceof HTMLElement) || (!list.current?.contains(target) && target !== detail.current)) return
+    const buttons = list.current?.querySelectorAll<HTMLButtonElement>('button[data-group]')
+    if (!buttons) return
+    const index = Array.from(buttons).findIndex(button => button.contains(target))
+    const here = index === -1 ? items.indexOf(current) : index
+    const next = here + (event.key === 'ArrowDown' ? 1 : -1)
+    event.preventDefault()
+    if (!items[next]) return
+    buttons[next]?.focus({ preventScroll: true })
+    buttons[next]?.scrollIntoView({ block: 'nearest' })
+    inList.current = true
+    select(items[next])
+  }
+  // An empty queue ends the sequence. A later arrival may be previewed here, but cannot move the
+  // person to a different computer until they open it.
   const previous = useRef(initial)
   useLayoutEffect(() => {
-    if (!onStage || !currentKey) return
+    if (!onStage) return
     const before = previous.current
     previous.current = currentKey
-    if (before && before !== currentKey && currentHost && currentHost !== ownHostId && (!phone || shown)) visitInbox(currentKey)
-  }, [currentKey, currentHost, onStage, ownHostId, visitInbox, phone, shown])
+    if (!currentKey || (phone && !shown)) return
+    if (currentHost && currentHost !== ownHostId && before && before !== currentKey) visitInbox(currentKey)
+    else if (currentKey !== initial) rememberInboxItem(currentKey)
+  }, [currentKey, currentHost, initial, onStage, ownHostId, visitInbox, phone, shown, rememberInboxItem])
   const focus = phone && shown && !!current
-  useBackLayer(focus && shell.onStage, () => setShown(false))
+  const backToList = () => {
+    inList.current = true
+    setShown(false)
+  }
+  useBackLayer(focus && shell.onStage, backToList)
+  const wasEmpty = useRef(false)
   useEffect(() => {
-    if (onStage && currentKey && (!phone || shown)) {
-      detail.current?.scrollTo(0, 0)
-      detail.current?.focus({ preventScroll: true })
+    if (!onStage) return
+    const arriving = wasEmpty.current
+    wasEmpty.current = !currentKey
+    if (!currentKey || arriving) {
+      inList.current = false
+      return
     }
+    const selected = list.current?.querySelector<HTMLButtonElement>('[aria-current]')
+    selected?.scrollIntoView({ block: 'nearest' })
+    if (!phone || shown) {
+      detail.current?.scrollTo(0, 0)
+      if (!inList.current) detail.current?.focus({ preventScroll: true })
+      else selected?.focus({ preventScroll: true })
+    } else if (inList.current) selected?.focus({ preventScroll: true })
+    inList.current = false
   }, [currentKey, phone, shown, onStage])
   const grid = useRef<HTMLDivElement>(null)
   const saved = shell.preferences.inboxListWidth
@@ -390,15 +452,22 @@ export default function WorkInbox({ shell }: { shell: ShellState }) {
     save: next => setPreference('inboxListWidth', next),
   })
   const back = () => {
-    if (focus) setShown(false)
+    if (focus) backToList()
     else shell.leaveInbox()
   }
   const header = (
     <div className="inbox-head">
-      <IconButton label={focus ? COPY.list : COPY.back} icon={phone ? ChevronLeft : ArrowLeft} onClick={back} />
+      {phone && <IconButton label={focus ? COPY.list : COPY.back} icon={ChevronLeft} onClick={back} />}
       <h1>{COPY.title}</h1>
-      <span>{formatNumber(items.length)}</span>
+      <span className="inbox-head-count" aria-live="polite">
+        {COPY.pending(shell.inboxCount)}
+      </span>
       <IconButton size="sm" icon={RefreshCw} label={COPY.refresh} onClick={() => void shell.refresh()} />
+      {!phone && (
+        <Button size="xs" variant="ghost" icon={CornerUpLeft} onClick={back}>
+          {COPY.back}
+        </Button>
+      )}
     </div>
   )
   return (
@@ -408,43 +477,61 @@ export default function WorkInbox({ shell }: { shell: ShellState }) {
         <div className="inbox-empty">
           <Inbox size={28} />
           <h2>{COPY.empty}</h2>
+          <Button size="sm" variant="outline" onClick={shell.leaveInbox}>
+            {COPY.returnToWork}
+          </Button>
         </div>
       ) : (
-        <div ref={grid} className="inbox-grid" style={saved === undefined ? undefined : { '--inbox-list-width': saved + 'px' }}>
+        <div
+          ref={grid}
+          className="inbox-grid"
+          onKeyDown={step}
+          style={saved === undefined ? undefined : { '--inbox-list-width': saved + 'px' }}>
           {!focus && (
-            <nav aria-label={COPY.title} className="inbox-list">
-              {items.map(item => {
+            <nav ref={list} aria-label={COPY.title} className="inbox-list">
+              {items.map((item, index) => {
                 const entry = item.notification
-                const Glyph = item.replyId ? MessageSquare : entry.category === 'problem' ? TriangleAlert : Flag
+                const group = inboxGroup(item)
+                const first = index === 0 || inboxGroup(items[index - 1]) !== group
+                const Glyph =
+                  group === 'result'
+                    ? FileCheck
+                    : group === 'check'
+                      ? TriangleAlert
+                      : item.replyId || entry.roomId
+                        ? MessageSquare
+                        : entry.kind === 'question'
+                          ? CircleHelp
+                          : entry.kind === 'approval' || entry.kind === 'plan-approval'
+                            ? ShieldCheck
+                            : Flag
                 return (
-                  <button
-                    type="button"
-                    key={item.key}
-                    data-inbox-host={item.hostId}
-                    data-inbox-decision={entry.category === 'decision' ? item.sessions.join(' ') || undefined : undefined}
-                    aria-current={current?.key === item.key ? 'true' : undefined}
-                    onClick={() => {
-                      if (item.hostId && item.hostId !== ownHostId) visitInbox(item.key)
-                      else {
-                        choose(item.key)
-                        setShown(true)
-                      }
-                    }}>
-                    <Glyph aria-hidden="true" size={15} />
-                    <span>
-                      <strong>
-                        <VisibleText text={needsYouTitle(item)} />
-                      </strong>
-                      <small>{needsYouWords(item)}</small>
-                      <small>
-                        <VisibleText
-                          text={[computerOf(item, shell), entry.projectName, entry.at && notificationRelativeTime(entry.at, now)]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        />
-                      </small>
-                    </span>
-                  </button>
+                  <Fragment key={item.key}>
+                    {first && <h2 className="inbox-group">{COPY[group]}</h2>}
+                    <button
+                      type="button"
+                      data-group={group}
+                      data-alert={entry.risk === 'elevated' || entry.kind === 'failed' ? '' : undefined}
+                      data-inbox-host={item.hostId}
+                      data-inbox-decision={entry.category === 'decision' ? item.sessions.join(' ') || undefined : undefined}
+                      aria-current={current?.key === item.key ? 'true' : undefined}
+                      onClick={() => select(item)}>
+                      <Glyph aria-hidden="true" size={15} />
+                      <span>
+                        <strong>
+                          <VisibleText text={needsYouTitle(item)} />
+                        </strong>
+                        <small>{needsYouWords(item)}</small>
+                        <small>
+                          <VisibleText
+                            text={[computerOf(item, shell), entry.projectName, entry.at && notificationRelativeTime(entry.at, now)]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          />
+                        </small>
+                      </span>
+                    </button>
+                  </Fragment>
                 )
               })}
             </nav>

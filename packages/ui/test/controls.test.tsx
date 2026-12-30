@@ -58,8 +58,8 @@ describe('switch', () => {
         'rgb(255, 255, 255)',
       ])
       await press(screen.getByRole('switch'))
-      await expect.poll(() => style(thumb).backgroundColor).toBe('rgb(25, 25, 25)')
-      await expect.poll(() => style(toggle, '::before').backgroundColor).toBe('rgb(231, 231, 231)')
+      await expect.poll(() => style(thumb).backgroundColor).toBe('rgb(17, 17, 17)')
+      await expect.poll(() => style(toggle, '::before').backgroundColor).toBe('rgb(242, 242, 242)')
     } finally {
       if (theme === undefined) delete dataset.theme
       else dataset.theme = theme

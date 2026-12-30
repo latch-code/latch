@@ -7,8 +7,8 @@ import type { ProjectAction } from './projectNavigation.ts'
  * The unit is one thing to go and deal with, however many requests are open in it: a 待办 with its sessions (as it is one
  * card on the board), else a conversation, a chat room, a reply draft, a step of a project, an Agent's proposals. The
  * Host decides what waits (`board`, `approvals`, rooms, projects, the notification feed); nothing regroups that. The list
- * is put together in one place (`needsYouOf`, ../needsYouList.ts), and a number on a surface is its size or the size of a
- * part of it (`needsYouIn`), never a count of its own.
+ * is put together in one place (`needsYouOf`, ../needsYouList.ts), and badges count only decisions and checks. Results stay available
+ * in this same list without asking for attention.
  */
 export interface NeedsYouItem {
   /** Stable while the thing waits: its computer, its kind and its own ID there. */
@@ -27,6 +27,8 @@ export interface NeedsYouItem {
   sessions: readonly string[]
   /** The Agent chat to open for it, where no conversation of its own waits. */
   chat?: string
+  /** The task finished. Its Agent will receive the result with the person's next message. */
+  withNextMessage?: true
   /** Open requests in it, as its row says; one where only the thing itself is known. */
   requests: number
   /** What its row says: the most urgent notice about it, or one made from the Host's own state. */
@@ -132,7 +134,37 @@ export function needsYouIn(items: readonly NeedsYouItem[], scope: NeedsYouScope)
   )
 }
 
-export const needsYouCount = (items: readonly NeedsYouItem[], scope: NeedsYouScope): number => needsYouIn(items, scope).length
+export const INBOX_GROUPS = ['decision', 'check', 'result'] as const
+export type InboxGroup = (typeof INBOX_GROUPS)[number]
+
+/** The Host owns each row. A decision or failure on a delivery always takes precedence over the result. */
+export function inboxGroup(item: NeedsYouItem): InboxGroup {
+  const action = item.projectAction?.kind
+  const { kind, category } = item.notification
+  if (item.roomDecisionId || item.replyId || item.kind === 'reach') return 'decision'
+  if (kind === 'approval' || kind === 'plan-approval' || (kind === 'question' && item.notices.length > 0)) return 'decision'
+  if (category === 'problem' || kind === 'stuck' || kind === 'schedule-paused' || action === 'verification' || action === 'resume')
+    return 'check'
+  if (
+    item.kind === 'proposals'
+    || item.follow?.kind === 'result'
+    || action === 'proof'
+    || action === 'proposal'
+    || item.kind === 'dispatch'
+    || category === 'ready'
+  )
+    return 'result'
+  return 'decision'
+}
+
+export const countsForInbox = (item: NeedsYouItem) => inboxGroup(item) !== 'result'
+
+export function needsYouCount(items: readonly NeedsYouItem[], scope?: NeedsYouScope): number {
+  const rows = scope ? needsYouIn(items, scope) : items
+  let count = 0
+  for (const item of rows) if (countsForInbox(item)) count++
+  return count
+}
 
 /**
  * What of its part of the list a page of 我的 Agent draws no other row for: a followed conversation's reminder, a paused
@@ -148,7 +180,8 @@ export function needsYouBeside(items: readonly NeedsYouItem[], drawn: ReadonlySe
 }
 
 /** What a listed conversation waits in: itself, or the 待办 it is part of. */
-const waitsIn = (sessions: Groups, id: string) => (sessions.get(id) ?? []).filter(({ kind }) => kind === 'session' || kind === 'work')
+const waitsIn = (sessions: Groups, id: string) =>
+  (sessions.get(id) ?? []).filter(item => (item.kind === 'session' || item.kind === 'work') && countsForInbox(item))
 
 /** Which of these conversations wait in the list, and how many things of it they are together. */
 export function needsYouAmong(items: readonly NeedsYouItem[], sessionIds: readonly string[]): { rows: boolean[]; count: number } {
@@ -171,7 +204,7 @@ export function needsYouUnder(
   { tasks = [], sessions }: { tasks?: readonly string[]; sessions: readonly string[] },
 ): NeedsYouItem[] {
   const found = new Set<NeedsYouItem>()
-  for (const id of tasks) for (const item of items) if (item.kind === 'work' && item.itemId === id) found.add(item)
+  for (const id of tasks) for (const item of items) if (item.kind === 'work' && item.itemId === id && countsForInbox(item)) found.add(item)
   const index = indexOf(items).sessions
   for (const id of sessions) for (const item of waitsIn(index, id)) found.add(item)
   return [...found]

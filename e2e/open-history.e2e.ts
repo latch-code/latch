@@ -120,6 +120,43 @@ describe('opening a session on a short newest page', () => {
     expect(Math.max(...samples.map(frame => frame.gap))).toBeLessThan(32)
     expect(samples.every(frame => Math.abs(frame.top - last.top) <= 1)).toBe(true)
   }
+  it('reads the earlier page only when a query needs it and finds the first turn', async () => {
+    const { page, open } = await setup(540)
+    try {
+      const loads: string[] = []
+      page.on('request', request => {
+        if (new URL(request.url()).pathname.endsWith('/' + sessionId + '/history')) loads.push(request.method())
+      })
+      await open()
+      await page.locator(`[data-message-id="${lastPromptId}"]`).waitFor()
+      await page.evaluate(afterPaint)
+      expect(loads).toHaveLength(0)
+      await page.keyboard.press('Meta+f')
+      const search = page.getByRole('search', { name: '会话内查找', exact: true })
+      const field = search.getByRole('searchbox')
+      await field.waitFor()
+      await page.evaluate(afterPaint)
+      expect(loads).toHaveLength(0)
+      await field.fill('第 0 问')
+      await expect.poll(() => loads.length).toBe(1)
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              [...(CSS.highlights.get('latch-find-current') ?? [])][0]?.startContainer.parentElement?.closest<HTMLElement>(
+                '[data-message-id]',
+              )?.dataset.messageId,
+          ),
+        )
+        .toBe(firstPromptId)
+      await field.press('Escape')
+      await search.waitFor({ state: 'hidden' })
+      expect(loads).toHaveLength(1)
+    } finally {
+      await page.close()
+    }
+  })
+
   it('shows a filled first frame when switching to a cold or warm session', async () => {
     const { page, open, frames, filled } = await setup(3200)
     try {

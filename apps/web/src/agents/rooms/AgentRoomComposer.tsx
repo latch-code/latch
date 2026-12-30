@@ -1,4 +1,15 @@
-import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type Ref } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type Ref,
+} from 'react'
 import { AtSign, CornerUpLeft, FileText, Hash, Square } from 'lucide-react'
 import {
   looksSecret,
@@ -8,7 +19,6 @@ import {
   type AgentRoomMessage,
   type AgentRoomPost,
   type AppSnapshot,
-  type AttachmentRef,
   type AttachmentSelection,
   type ComputerSummary,
   type CustomAgentSummary,
@@ -27,8 +37,8 @@ import {
 import { PromptEditor, type PromptInput } from '../../composer/PromptEditor.tsx'
 import type { PromptCatalogue } from '../../composer/prompt-tokens.ts'
 import { joinDraft } from '../../core/draftHandoff.ts'
-import { errorMessage, isUncertain, newRequestId, storageScope } from '../../core/api.ts'
-import { rememberRoomDraft, roomDraft } from '../../core/roomDrafts.ts'
+import { errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { resolvedRoomAddress, type RoomDraft, type RoomPostAddress, type RoomSend } from '../../core/roomDrafts.ts'
 import { useApi } from '../../core/hostScope.tsx'
 import type { SendKey } from '../../preferences.ts'
 import { shellComputers } from '../../core/shell.ts'
@@ -37,7 +47,8 @@ import { mentionMarker } from '../../fileMentions.ts'
 import { useAttachments } from '../../hooks/useAttachments.ts'
 import { useMentionFileSearch } from '../../hooks/useMentionFileSearch.ts'
 import { useDelayedFlag } from '../../hooks/useSteady.ts'
-import { useLasting } from '../../hooks/useMounted.ts'
+import { useMounted } from '../../hooks/useMounted.ts'
+import { useStableCallback } from '../../hooks/useStableCallback.ts'
 import { peekLocalAttachmentRefs } from '../../preview/mediaCache.ts'
 import { EXCHANGE_COPY, type ExchangeOrigin } from '../collaboration/RoomExchange.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
@@ -115,22 +126,6 @@ function sessionToneOf(task: TaskSummary): { tone: 'waiting' | 'running' | 'fail
   return { tone: 'idle', label: ROOM_COPY.sessionStatusIdle }
 }
 
-type RoomAddress = Pick<AgentRoomPost, 'targetAgentId' | 'targetAgentIds' | 'expectedResponders' | 'expectedMentions' | 'plan'>
-
-interface PendingUnknownRoomSend {
-  interruptMessageIds?: string[]
-  requestId: string
-  text: string
-  /** Reuse the same recipients when either the binding or posting receipt is lost. */
-  address: () => Promise<RoomAddress>
-  sessionRefs: string[]
-  fileRefs: AgentRoomFileRef[]
-  attachmentIds: string[]
-  optimisticAttachments: AttachmentRef[]
-  replyToId?: string
-  at: string
-}
-
 /**
  * Isolated Agent Chat Room composer owning `draft`, `sessionRefs`, `fileRefs`, `@` / `#` autocomplete, and
  * write-idempotent unknown-outcome retry state — completely decoupled from streaming room text updates.
@@ -162,12 +157,12 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   roomRules,
   canWrite,
   backdropClear = false,
-  optimisticStatus,
+  store,
+  audience,
   replyTarget,
   questionReply,
   replyBanner,
   onClearReply,
-  onOptimisticMessage,
   onDetailUpdated,
   onAgentBound,
   onStopAll,
@@ -206,12 +201,12 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   roomRules: boolean
   canWrite: boolean
   backdropClear?: boolean
-  optimisticStatus: AgentRoomMessage['status'] | undefined
+  store: RoomDraft
+  audience: string
   replyTarget: AgentRoomMessage | null
   questionReply?: QuestionReply | undefined
   replyBanner: RoomReplyBanner | undefined
   onClearReply: () => void
-  onOptimisticMessage: (msg: AgentRoomMessage | null) => void
   onDetailUpdated: (room: AgentRoomDetail) => void
   onAgentBound?: (agent: CustomAgentSummary) => void
   onStopAll: () => void
@@ -222,9 +217,13 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const api = useApi()
   const computersBridge = shellComputers()
 
-  // Text typed in this room before it was last left, so switching rooms does not lose it.
-  const draftOrigin = storageScope(api)
-  const [ordinaryDraft, editOrdinary] = useState(() => roomDraft(draftOrigin, deviceId, roomId))
+  const mounted = useMounted()
+  const ordinary = useSyncExternalStore(store.subscribe, store.read, store.read)
+  const { text: ordinaryDraft, sessionRefs, fileRefs, picks: ordinaryPicks } = ordinary
+  const { edit: editOrdinary, setSessionRefs, setFileRefs, setPicks: setOrdinaryPicks } = store
+  const pending = useSyncExternalStore(store.subscribe, store.readPending, store.readPending)
+  const pendingUnknown = pending && !pending.sending ? pending : null
+  const retryable = pendingUnknown?.send?.audience === audience
   // Keep the normal draft, including attachments, out of the answer and out of its receipt.
   const responseKey = questionReply && questionReply.question.id + ':' + questionReply.mode
   const [editing, setEditing] = useState(responseKey)
@@ -237,15 +236,9 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const setDraft = questionReply ? editResponse : editOrdinary
   const write = useQuestionWrite(roomId, questionReply, canWrite, onDetailUpdated, onRefresh, text => onToast({ text, tone: 'error' }))
   const [steering, setSteering] = useState(false)
-  const [sessionRefs, setSessionRefs] = useState<Array<{ id: string; title: string }>>([])
-  const [fileRefs, setFileRefs] = useState<AgentRoomFileRef[]>([])
-  const [posting, setSending] = useState(false)
-  const sending = posting || write.locked
+  const sending = !!pending?.sending || write.locked
   const [confirming, confirmInterrupt] = useState<string>()
-  const [pendingUnknown, setPendingUnknown] = useState<PendingUnknownRoomSend | null>(null)
   const sendingRef = useRef(false)
-  // Picks belong only to this draft. After a reload an ambiguous address must be chosen again.
-  const [ordinaryPicks, setOrdinaryPicks] = useState(() => new Map<string, string>())
   const [responsePicks, setResponsePicks] = useState(() => new Map<string, string>())
   const picks = questionReply ? responsePicks : ordinaryPicks
   const setPicks = questionReply ? setResponsePicks : setOrdinaryPicks
@@ -268,9 +261,6 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   useEffect(() => {
     draftRef.current = draft
   }, [draft])
-  useEffect(() => {
-    rememberRoomDraft(draftOrigin, deviceId, roomId, ordinaryDraft)
-  }, [ordinaryDraft, draftOrigin, deviceId, roomId])
   useEffect(() => {
     setMentionTrigger(null)
     setResponsePicks(new Map())
@@ -305,21 +295,6 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     locked: sending || pendingUnknown !== null,
     connectionReported,
   })
-
-  // Auto-reconcile an uncertain write the instant Host confirms the matching `requestId` in `detail.messages`.
-  useEffect(() => {
-    if (!pendingUnknown || optimisticStatus !== undefined) return
-    if (pendingUnknown.attachmentIds.length) attachments.clear()
-    if (pendingUnknown.replyToId) onClearReply()
-    setPendingUnknown(null)
-  }, [pendingUnknown, optimisticStatus, attachments, onClearReply])
-
-  // Do not carry an address choice or a pending send over to a different room or computer.
-  useLasting(() => {
-    setPendingUnknown(null)
-    setOrdinaryPicks(new Map())
-    setResponsePicks(new Map())
-  }, [roomId, api.scope])
 
   const dictationScope = responseKey ? `room:${roomId}:${responseKey}` : `room:${roomId}`
   const showDictation = canWrite
@@ -366,7 +341,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         return {
           text: inputRef.current?.value ?? draftRef.current,
           hasReferences,
-          locked: !!(sendingRef.current || pendingUnknown || steering || dictating || write.locked || attachments.preparing),
+          locked: !!(sendingRef.current || pending || steering || dictating || write.locked || attachments.preparing),
         }
       },
       clearIfUnchanged(text: string) {
@@ -389,7 +364,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         inputRef.current?.focus()
       },
     }),
-    [applyDraftEdit, pendingUnknown, steering, dictating, write.locked, attachments.preparing, hasReferences],
+    [applyDraftEdit, pending, steering, dictating, write.locked, attachments.preparing, hasReferences],
   )
 
   const deliverableDirectRemotes = useMemo(() => directRemotes.filter(item => item.deliverable), [directRemotes])
@@ -589,7 +564,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const plainText = textRouting && !sessionRefs.length && !fileRefs.length && !attachments.items.length && !replyTarget
   // Attachments, a quote or a reference never change who answers a draft that `@`s nobody.
   const unaddressed = !recipients.mentions.length && !recipients.ambiguous
-  const addressPreview = useMemo<RoomAddress | undefined>(
+  const addressPreview = useMemo<RoomPostAddress | undefined>(
     () =>
       unaddressed
         ? roomDefaultAddress(defaultReply.ids, roomRules)
@@ -711,10 +686,11 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
           return id && messageId && responder?.interrupted.includes(id) ? [messageId] : []
         })
       : undefined
-  const confirmationKey = JSON.stringify([responder?.targets, interruptMessageIds, replyTarget?.id, draft])
+  const confirmationKey = JSON.stringify([audience, responder?.targets, interruptMessageIds, replyTarget?.id, draft])
+  const currentSubmission = useStableCallback(() => (canWrite && !addressProblem && !responseKey ? confirmationKey : undefined))
   const submitMessage = async (event?: FormEvent, confirmed = false) => {
     event?.preventDefault()
-    if (!canWrite || sendingRef.current || dictating || addressProblem || pendingUnknown) return
+    if (!canWrite || sendingRef.current || dictating || addressProblem || store.readPending() || !store.current()) return
     if (response) {
       if (sendable && response.plan) await write.send(draft, response.plan)
       return
@@ -735,7 +711,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       attachmentIds = resolved
     }
 
-    const optimisticAttachments: AttachmentRef[] = attachmentIds.length
+    const optimisticAttachments = attachmentIds.length
       ? (() => {
           const cached = peekLocalAttachmentRefs(api, attachmentIds)
           if (cached.length === attachmentIds.length) return cached
@@ -754,13 +730,12 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     const activeFiles = fileRefs.filter(ref => clean.includes(mentionMarker(ref)))
     const replyToId = replyTarget?.id
     const sentAt = new Date().toISOString()
-    sendingRef.current = true
-    setSending(true)
-    setPendingUnknown(null)
-    setDraft('')
-    setSessionRefs([])
-    setFileRefs([])
-    setPicks(new Map())
+    if (!mounted.current || !store.current() || store.readPending()) return
+    // Waiting for attachments may outlive a change of audience, quoted reply or interrupt target.
+    if (store.read() !== ordinary || currentSubmission() !== confirmationKey) {
+      onToast({ text: ROOM_COPY.interruptedChanged, tone: 'error' })
+      return
+    }
     setMentionTrigger(null)
     const optimisticBase: AgentRoomMessage = {
       id: `pending_${requestId}`,
@@ -775,11 +750,10 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       status: 'sending',
       requestId,
     }
-    onOptimisticMessage(optimisticBase)
 
     // Scope the choice to this send. Resolving again by display name during a retry could pick a different Agent.
-    let bound: RoomAddress | undefined = addressPreview
-    const address = async (): Promise<RoomAddress> => {
+    let bound: RoomPostAddress | undefined = addressPreview
+    const address = async (): Promise<RoomPostAddress> => {
       if (bound) return bound
       // Older Hosts can otherwise drop later addressees when they see handoff language.
       const pinTargets = recipients.pinned || (!directMentions && recipients.targets.length > 1)
@@ -796,7 +770,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
               requestId: bindReqId,
               resolvedCache: resolvedBindingsRef.current,
             })
-            onAgentBound?.(boundAgentSummary(target, boundId))
+            if (mounted.current && store.current()) onAgentBound?.(boundAgentSummary(target, boundId))
             return { target, id: boundId }
           }),
         )
@@ -808,105 +782,56 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       }
       return (bound ??= {})
     }
-    try {
-      const targets = await address()
-      const result = await postAgentRoomMessage(api, roomId, {
-        requestId,
-        ...(interruptMessageIds ? { interruptMessageIds } : {}),
-        text: clean,
-        ...targets,
-        ...(refs.length ? { sessionRefs: refs } : {}),
-        ...(activeFiles.length ? { fileRefs: activeFiles } : {}),
-        ...(attachmentIds.length ? { attachmentIds } : {}),
-        ...(replyToId ? { replyToId } : {}),
-      })
-      if (attachmentIds.length) attachments.clear()
-      if (replyToId) onClearReply()
-      onDetailUpdated(result.room)
-      onOptimisticMessage(null)
-      onRefresh()
-      if (result.remoteDispatches?.length && computersBridge?.dispatchRoomTurns) {
-        const dispatchRes = await computersBridge.dispatchRoomTurns(
-          roomId,
-          result.remoteDispatches.map(entry => entry.messageId),
-        )
-        if (!dispatchRes.ok && dispatchRes.error === 'gesture-required') {
-          void computersBridge.syncRoomTurns?.().catch(() => {})
-        } else if (!dispatchRes.ok && dispatchRes.error !== 'cancelled' && dispatchRes.message) {
-          onToast({ text: dispatchRes.message, tone: 'error' })
-        }
-        onRefresh()
-      }
-    } catch (cause) {
-      if (isUncertain(cause)) {
-        // AGENTS.md invariant: keep unknown-outcome writes with their original `requestId` so retries are idempotent
-        // and never duplicate text back into the composer when Host may already have accepted the turn.
-        setPendingUnknown({
-          requestId,
-          ...(interruptMessageIds ? { interruptMessageIds } : {}),
-          text: clean,
-          address,
-          sessionRefs: refs,
-          fileRefs: activeFiles,
-          attachmentIds,
-          optimisticAttachments,
-          ...(replyToId ? { replyToId } : {}),
-          at: sentAt,
-        })
-        onOptimisticMessage({ ...optimisticBase, status: 'unknown' })
-      } else {
-        onOptimisticMessage(null)
-        // Keep text inserted from a card while the previous send was in flight.
-        setDraft(current => joinDraft(clean, current))
-        setSessionRefs(savedSessionRefs)
-        setFileRefs(activeFiles)
-        setPicks(current => new Map([...picks, ...current]))
-        onToast({ text: errorMessage(cause), tone: 'error' })
-      }
-    } finally {
-      sendingRef.current = false
-      setSending(false)
+    const input: AgentRoomPost = {
+      requestId,
+      ...(interruptMessageIds ? { interruptMessageIds } : {}),
+      text: clean,
+      ...(refs.length ? { sessionRefs: refs } : {}),
+      ...(activeFiles.length ? { fileRefs: activeFiles } : {}),
+      ...(attachmentIds.length ? { attachmentIds } : {}),
+      ...(replyToId ? { replyToId } : {}),
     }
+    await post({ input, address, message: optimisticBase, audience }, false)
   }
 
-  const retryPendingUnknown = async () => {
-    if (!pendingUnknown || sendingRef.current || !canWrite) return
-    const payload = pendingUnknown
+  const post = async (send: RoomSend, retry: boolean) => {
+    if (!canWrite || sendingRef.current || send.audience !== audience || !store.start(send, retry)) return
+    const { input, address } = send
+    const { requestId } = input
     sendingRef.current = true
-    setSending(true)
-    const optimisticBase: AgentRoomMessage = {
-      id: `pending_${payload.requestId}`,
-      at: payload.at,
-      author: { kind: 'person', deviceId },
-      letter: 'chat',
-      text: payload.text,
-      ...(payload.sessionRefs.length ? { sessionRefs: payload.sessionRefs } : {}),
-      ...(payload.fileRefs.length ? { fileRefs: payload.fileRefs } : {}),
-      ...(payload.optimisticAttachments.length ? { attachments: payload.optimisticAttachments } : {}),
-      ...(payload.replyToId ? { replyToId: payload.replyToId } : {}),
-      status: 'sending',
-      requestId: payload.requestId,
-    }
-    onOptimisticMessage(optimisticBase)
+    let result: Awaited<ReturnType<typeof postAgentRoomMessage>>
     try {
-      const targets = await payload.address()
-      const result = await postAgentRoomMessage(api, roomId, {
-        requestId: payload.requestId,
-        ...(payload.interruptMessageIds ? { interruptMessageIds: payload.interruptMessageIds } : {}),
-        text: payload.text,
-        ...targets,
-        ...(payload.sessionRefs.length ? { sessionRefs: payload.sessionRefs } : {}),
-        ...(payload.fileRefs.length ? { fileRefs: payload.fileRefs } : {}),
-        ...(payload.attachmentIds.length ? { attachmentIds: payload.attachmentIds } : {}),
-        ...(payload.replyToId ? { replyToId: payload.replyToId } : {}),
-      })
-      if (payload.attachmentIds.length) attachments.clear()
-      if (payload.replyToId) onClearReply()
-      setPendingUnknown(null)
-      onDetailUpdated(result.room)
-      onOptimisticMessage(null)
-      onRefresh()
-      if (result.remoteDispatches?.length && computersBridge?.dispatchRoomTurns) {
+      const targets = await address()
+      if (!store.current() || store.readPending()?.send !== send) return
+      send.address = resolvedRoomAddress(targets)
+      result = await postAgentRoomMessage(api, roomId, { ...input, ...targets })
+      const echo = result?.message
+      if (
+        result?.room?.room?.id !== roomId
+        || echo?.author?.kind !== 'person'
+        || echo.author.deviceId !== deviceId
+        || echo.requestId !== requestId
+      ) {
+        store.uncertain(send)
+        return
+      }
+    } catch (cause) {
+      if (store.readPending()?.send !== send || !store.current()) return
+      // A later refusal does not settle an earlier unknown write.
+      if (retry || isUncertain(cause)) store.uncertain(send)
+      else store.finish(requestId, ordinary)
+      if (!isUncertain(cause)) onToast({ text: errorMessage(cause), tone: 'error' })
+      return
+    } finally {
+      sendingRef.current = false
+    }
+    if (!store.current()) return
+    if (store.finish(requestId) && input.attachmentIds?.length) attachments.clear()
+    if (mounted.current) onDetailUpdated(result.room)
+    onRefresh()
+    // The Host already accepted the message. A separate delivery failure must never put it back in the editor.
+    if (result.remoteDispatches?.length && computersBridge?.dispatchRoomTurns) {
+      try {
         const dispatchRes = await computersBridge.dispatchRoomTurns(
           roomId,
           result.remoteDispatches.map(entry => entry.messageId),
@@ -916,22 +841,15 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         } else if (!dispatchRes.ok && dispatchRes.error !== 'cancelled' && dispatchRes.message) {
           onToast({ text: dispatchRes.message, tone: 'error' })
         }
-        onRefresh()
+      } catch (cause) {
+        if (store.current()) onToast({ text: errorMessage(cause), tone: 'error' })
       }
-    } catch (cause) {
-      // A later rejection cannot settle a write whose first receipt never arrived.
-      onOptimisticMessage({ ...optimisticBase, status: 'unknown' })
-      if (!isUncertain(cause)) onToast({ text: errorMessage(cause), tone: 'error' })
-    } finally {
-      sendingRef.current = false
-      setSending(false)
+      onRefresh()
     }
   }
 
   const discardPendingUnknown = () => {
-    if (pendingUnknown?.replyToId) onClearReply()
-    setPendingUnknown(null)
-    onOptimisticMessage(null)
+    if (pendingUnknown) store.finish(pendingUnknown.requestId)
   }
 
   const syncPendingUnknown = () => {
@@ -941,9 +859,13 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
   const onComposerKeyDown = (event: globalThis.KeyboardEvent): boolean => {
     if (event.isComposing || inputRef.current?.composing) return false
+    // Match the main composer. A modified newline or backwards Tab must not accept a suggestion.
+    if (event.key === 'Enter' && (event.shiftKey || event.altKey || (event.ctrlKey && event.metaKey))) return false
+    if (event.key === 'Tab' && (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey)) return false
     if (showSuggestPopover) {
       if (event.key === 'Escape') {
         event.preventDefault()
+        event.stopPropagation()
         setMentionTrigger(null)
         return true
       }
@@ -960,7 +882,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         }
         if (event.key === 'Enter' || event.key === 'Tab') {
           event.preventDefault()
-          pickMention(mentionIdx)
+          if (!event.repeat) pickMention(mentionIdx)
           return true
         }
       }
@@ -970,10 +892,10 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       questionReply.change(draft, 'cancel')
       return true
     }
-    const sendOnEnter = sendKey === 'mod-enter' ? (event.metaKey || event.ctrlKey) && !event.altKey : !event.shiftKey
+    const sendOnEnter = sendKey === 'enter' || event.metaKey || event.ctrlKey
     if (event.key === 'Enter' && sendOnEnter) {
       event.preventDefault()
-      void submitMessage()
+      if (!event.repeat && sendable) void submitMessage()
       return true
     }
     return false
@@ -1216,15 +1138,17 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                 <Button size="xs" variant="outline" disabled={sending} onClick={syncPendingUnknown}>
                   {ROOM_COPY.unknownSendSync}
                 </Button>
-                <Button size="xs" variant="primary" disabled={!canWrite || sending} onClick={() => void retryPendingUnknown()}>
-                  {ROOM_COPY.unknownSendRetry}
-                </Button>
+                {retryable && (
+                  <Button size="xs" variant="primary" disabled={!canWrite || sending} onClick={() => void post(pendingUnknown.send!, true)}>
+                    {ROOM_COPY.unknownSendRetry}
+                  </Button>
+                )}
                 <Button size="xs" variant="ghost" disabled={sending} onClick={discardPendingUnknown}>
                   {ROOM_COPY.unknownSendDiscard}
                 </Button>
               </div>
             }>
-            {ROOM_COPY.unknownSendHint}
+            {retryable ? ROOM_COPY.unknownSendHint : ROOM_COPY.unknownSendCheck}
           </InlineNotice>
         )}
 
@@ -1349,7 +1273,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
           {!questionReply && canWrite && (
             <AttachmentDrafts
               controller={attachments}
-              locked={sending}
+              locked={sending || !!pendingUnknown}
               onRestore={text => {
                 const input = inputRef.current
                 if (!input?.insertText(text)) return false

@@ -251,14 +251,14 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
     await shot(page, 'board', 1440, 'light')
     expect(await columnFill('attention')).not.toBe(await columnFill('todo'))
     await shot(page, 'board', 1440, 'dark')
-    // Dark monochrome keeps both columns on the black canvas. Hover lifts the entire card, including its footer.
+    // Dark monochrome keeps both columns on the same canvas. Hover lifts the entire card, including its footer.
     expect(await columnFill('attention')).toBe(await columnFill('todo'))
     const ordinaryCard = card(page, done1)
     const mainButton = ordinaryCard.locator('.work-board-card-main')
     const cardFill = () => ordinaryCard.evaluate(el => getComputedStyle(el).backgroundColor)
-    expect(await cardFill()).toBe('rgb(8, 8, 8)')
+    expect(await cardFill()).toBe('rgb(30, 30, 30)')
     await mainButton.hover()
-    await expect.poll(cardFill).toBe('rgb(21, 21, 21)')
+    await expect.poll(cardFill).toBe('rgb(34, 34, 34)')
     expect(await mainButton.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
     await page.mouse.move(0, 0)
 
@@ -422,10 +422,10 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
     await shot(page, 'list', 1440, 'light')
     await shot(page, 'list', 1440, 'dark')
     const viewSwitch = board(page).getByRole('radiogroup', { name: '看法', exact: true })
-    expect(await viewSwitch.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(0, 0, 0)')
+    expect(await viewSwitch.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(13, 13, 13)')
     await expect
       .poll(() => viewSwitch.getByRole('radio', { name: '表', checked: true }).evaluate(el => getComputedStyle(el).backgroundColor))
-      .toBe('rgb(12, 12, 12)')
+      .toBe('rgb(30, 30, 30)')
     await board(page)
       .getByRole('button', { name: /^已结束/u })
       .click()

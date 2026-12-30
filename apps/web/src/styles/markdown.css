@@ -560,6 +560,12 @@ a[data-local-link] {
   overflow-y: hidden;
   max-height: calc(18 * var(--lh-code) + var(--sp-2) + var(--sp-12));
 }
+/* Scrollable padding is still part of the clipping area. Keep the bottom inset outside the 18
+ * visible rows, preserving the box height when the live tail switches back to the first lines. */
+.message-code.is-collapsed:not(.is-tail) pre {
+  padding-bottom: 0;
+  border-bottom: var(--sp-12) solid transparent;
+}
 /*
  * While a long block arrives it shows its newest lines, so what changes is what is visible. The note and 17 lines stand
  * exactly as tall as 18 lines with their padding, so the block keeps its height when it closes and returns to its top.

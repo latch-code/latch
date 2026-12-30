@@ -47,6 +47,7 @@ function Harness() {
   const [detail, setDetail] = useState<TaskDetail | null>(null)
   const [options, setOptions] = useState<Partial<Omit<ComponentProps<typeof Transcript>, 'detail' | 'projection'>>>({})
   const [find, setFind] = useState(false)
+  const [hasQuery, setHasQuery] = useState(false)
   const [markState, setMarkState] = useState<HarnessMarkState>({})
   const clockRef = useRef(1_000)
   const projection = useTranscriptProjection(detail)
@@ -120,7 +121,9 @@ function Harness() {
           revision={0}
           messages={detail.messages}
           onReveal={reading.reveal}
+          onQueryActive={setHasQuery}
           onClose={() => {
+            setHasQuery(false)
             setFind(false)
           }}
         />
@@ -143,7 +146,7 @@ function Harness() {
               projection={projection}
               replyViewport={reading.containerRef}
               getReadingMessageId={reading.getReadingMessageId}
-              findOpen={find}
+              findOpen={find && hasQuery}
               onReveal={reading.reveal}
               newMarkMessageId={newMark}
               approvals={detail.approvals ?? none}

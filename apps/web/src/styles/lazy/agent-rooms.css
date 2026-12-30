@@ -123,10 +123,6 @@
   .agent-room-nav-item > :is(.agent-room-nav-row, .agent-room-nav-more) {
     grid-area: 1 / 1;
   }
-  .agent-room-nav-row[data-current] {
-    background: var(--hover);
-    color: var(--ink);
-  }
   .agent-room-nav-editing {
     cursor: default;
   }

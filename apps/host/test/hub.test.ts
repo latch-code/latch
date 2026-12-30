@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -1314,6 +1315,60 @@ describe('host-level session metadata', () => {
     await expect(second.updateMeta('missing', { pinned: true })).rejects.toMatchObject({ status: 404 })
     await second.updateMeta('s-1', { archived: true })
     expect(moved.mock.calls).toEqual([['s-1'], ['s-1']])
+  })
+
+  it.each([
+    { reviewOf: { reviewId: 'review', sourceSessionId: 'source' } },
+    { roomOf: { roomId: 'room', agentId: 'agent' } },
+    { projectCoordinatorOf: { projectId: 'project', agentId: 'agent', milestone: 1 } },
+  ])('keeps a backing session classified from the first notification for %o', async membership => {
+    const tasks = [summary('source')]
+    const outside = external(tasks)
+    const neighbor = external()
+    const { hub: value } = await hub(undefined, 'ext')
+    await value.attach(driver('ext'), mount(outside.bridge))
+    await value.attach(driver('other'), mount(neighbor.bridge))
+    await value.listTasks()
+    const first = new Map<string, boolean>()
+    value.subscribe(id => {
+      if (id && !first.has(id)) first.set(id, value.admitsConversationReference(id))
+    })
+    outside.bridge.createTask.mockImplementationOnce(async () => {
+      outside.notify('source')
+      neighbor.notify('foreign')
+      tasks.push(summary('child', 'running'))
+      outside.notify('child')
+      outside.notify('unrelated')
+      // A driver announces the session before flushing its receipt and returning the ID.
+      const rows = await value.listTasks()
+      expect(rows.find(row => row.id === 'child')).toMatchObject(membership)
+      expect(rows.find(row => row.id === 'source')).not.toMatchObject(membership)
+      return { sessionId: 'child' }
+    })
+    await value.createTask({ prompt: 'fixture', requestId: randomUUID(), ...membership })
+    expect(first.get('source')).toBe(true)
+    expect(first.get('foreign')).toBe(true)
+    expect(first.get('unrelated')).toBe(true)
+    expect(first.get('child')).toBe(false)
+  })
+
+  it('does not attribute a later notification to a completed or rejected start in the same async scope', async () => {
+    const outside = external()
+    const { hub: value } = await hub(undefined, 'ext')
+    await value.attach(driver('ext'), mount(outside.bridge))
+    const late: Array<() => void> = []
+    outside.bridge.createTask.mockImplementation(async input => {
+      late.push(AsyncLocalStorage.bind(() => outside.notify(input.prompt)))
+      if (input.prompt === 'late-failed') throw new Error('fixture failure')
+      return { sessionId: 'silent' }
+    })
+    const roomOf = { roomId: 'room', agentId: 'agent' }
+    await value.createTask({ prompt: 'late-success', requestId: randomUUID(), roomOf })
+    await expect(value.createTask({ prompt: 'late-failed', requestId: randomUUID(), roomOf })).rejects.toThrow('fixture failure')
+    expect(value.roomOf('silent')).toEqual(roomOf)
+    for (const notify of late) notify()
+    expect(value.roomOf('late-success')).toBeUndefined()
+    expect(value.roomOf('late-failed')).toBeUndefined()
   })
 
   it('names a moved conversation by its Host title from the first time it is listed, and lists its fork once that is written', async () => {

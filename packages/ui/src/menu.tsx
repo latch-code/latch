@@ -211,7 +211,12 @@ function useContextGesture(
     }
     const down = (event: PointerEvent) => {
       held = false
-      if (event.pointerType === 'mouse' || keepsNativeMenu(event.target, null)) return
+      if (event.pointerType === 'mouse') {
+        // A new right-click (or Mac Control-click) is distinct even within the duplicate-event window.
+        if (event.button === 2 || (event.button === 0 && event.ctrlKey)) opened = Number.NEGATIVE_INFINITY
+        return
+      }
+      if (keepsNativeMenu(event.target, null)) return
       start = { x: event.clientX, y: event.clientY }
       clearTimeout(timer)
       timer = setTimeout(() => {

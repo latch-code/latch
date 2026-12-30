@@ -303,9 +303,8 @@ button.attachment-tile-face:disabled {
   height: 26px;
   padding-inline-start: 2px;
   border-radius: var(--r-full);
-  background: color-mix(in srgb, var(--tip-bg) 64%, transparent);
+  background: var(--tip-bg);
   color: var(--tip-ink);
-  backdrop-filter: blur(6px);
 }
 .attachment-tile-play svg {
   fill: currentColor;

@@ -87,7 +87,7 @@ import {
   SessionDrafts,
   PLUGIN_CREATION_DRAFT,
 } from '../core/sessionDrafts.ts'
-import { forgetRoomDrafts } from '../core/roomDrafts.ts'
+import { forgetRoomDrafts, retainRoomAuthority } from '../core/roomDrafts.ts'
 import { forgetPrivateAgentCreation } from '../core/agentCreation.ts'
 import { joinDraft, takeHandedDraft } from '../core/draftHandoff.ts'
 import type { SessionConfigFeedback } from '../composer/modelReasoning.ts'
@@ -431,6 +431,10 @@ export function useSessionController({
   // Ignore last-seen churn, but invalidate every access boundary used by private editors.
   const access = useMemo(() => deviceAccess(snapshot, shell, api), [scopesKey, shell, api])
   const privateVisible = snapshot.device.dataScope === 'all' && snapshot.device.scopes.includes('view')
+  const roomAuthority = snapshotAuthority(snapshot)
+  useLayoutEffect(() => {
+    retainRoomAuthority(origin, snapshot.device.id, roomAuthority)
+  }, [origin, snapshot.device.id, roomAuthority])
   /** The same condition the conversation reads its per-turn records under (`ConversationView`). */
   const readsTurnChanges = catalog?.features?.changes === true && readsProjectFiles(snapshot.device.dataScope)
   const readsFiles = catalog?.features?.filePreview === true

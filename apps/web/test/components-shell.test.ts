@@ -67,6 +67,7 @@ describe('inbox', () => {
       createElement(WorkInbox, {
         shell: {
           needsYou,
+          inboxCount: needsYou.length,
           route: { entry: 'sessions', inbox: true },
           phone: true,
           onStage: true,
@@ -88,8 +89,9 @@ describe('inbox', () => {
     expect(render([entry('there', 'build-mini')], 0)).toContain('build-mini')
   })
 
-  it('says an empty inbox in one phrase', () => {
-    expect(render([], 1)).toMatch(/<h2>暂时没有需要你的事项<\/h2><\/div>/u)
+  it('offers the return trip when the inbox is empty', () => {
+    expect(render([], 1)).toContain('<h2>暂时没有需要你的事项</h2>')
+    expect(render([], 1)).toContain('回到刚才的工作')
   })
 })
 

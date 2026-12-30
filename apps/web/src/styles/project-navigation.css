@@ -393,6 +393,21 @@
   min-width: 0;
   gap: var(--sp-4);
 }
+.project-pins {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.project-pins :is(.project-grip, .project-child[aria-keyshortcuts]) {
+  cursor: grab;
+  user-select: none;
+}
+.project-pins [data-project-source] {
+  opacity: 0.45;
+}
+.session-list[data-project-drag] .project-pins :is(.project-grip, .project-child) {
+  cursor: grabbing;
+}
 /* The whole row owns its fill. Keep the action in flow so the text never shifts under the pointer. */
 .project-pin {
   gap: 0;

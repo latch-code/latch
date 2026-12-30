@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Clock3,
+  LayoutDashboard,
+  Store,
   FolderGit2,
   MessageSquare,
   MessagesSquare,
@@ -23,6 +25,7 @@ import { snapshotAuthority } from '../core/useHarness.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { projectName } from '../projects.tsx'
 import { SHELL_COPY } from './copy.ts'
+import { WORK_NAV } from './SpaceNav.tsx'
 import type { ShellRoute } from './routes.ts'
 import type { ShellState } from './useShellLayout.tsx'
 
@@ -57,22 +60,40 @@ const C = defineCopy(
   },
 )
 type Visit = {
-  kind: 'project' | 'session' | 'room' | 'agent' | 'profile' | 'inbox' | 'home' | 'agents' | 'schedules' | 'topics' | 'new'
+  kind:
+    | 'project'
+    | 'session'
+    | 'room'
+    | 'agent'
+    | 'profile'
+    | 'inbox'
+    | 'home'
+    | 'agents'
+    | 'schedules'
+    | 'topics'
+    | 'new'
+    | 'board'
+    | 'marketplace'
   id: string
   work?: 'code' | 'collaboration'
   /** The visit's own route. A project page is found where it was left, a new Agent's page with what it was opened from. */
   route?: ShellRoute
+  inboxOrigin?: ShellState['inboxOrigin']
 }
 type Trail = { scope: string; stack: Visit[]; index: number; recent: Visit[]; seeking?: number }
 const same = (a: Visit | undefined, b: Visit) => a?.kind === b.kind && a.id === b.id && a.work === b.work
-function remember(items: Visit[], { route: _, ...next }: Visit): Visit[] {
+function remember(items: Visit[], { kind, id, work }: Visit): Visit[] {
   // 新建 Agent is a form, not a place to look for.
-  if (next.kind === 'new') return items
-  return [next, ...items.filter(v => v.kind !== next.kind || v.id !== next.id)].slice(0, 7)
+  if (kind === 'new') return items
+  return [{ kind, id, ...(work ? { work } : {}) }, ...items.filter(v => v.kind !== kind || v.id !== id)].slice(0, 7)
 }
-function current(shell: ShellState): Visit | undefined {
-  const { route, selectedId } = shell
-  if (!shell.onStage || shell.underSettings || shell.board || shell.marketplace || shell.remoteStageActive) return
+function current(shell: ShellState, underneath = false): Visit | undefined {
+  if (!shell.onStage || shell.underSettings || shell.remoteStageActive) return undefined
+  if (!underneath) {
+    if (shell.marketplace) return shell.marketplaceBackInPage ? undefined : { kind: 'marketplace', id: '' }
+    if (shell.board) return { kind: 'board', id: '' }
+  }
+  const { pageUnderMarket: route, selectedId } = shell
   if (route.entry === 'agents') {
     if (route.roomId) return { kind: 'room', id: route.roomId }
     if (route.myAgent) {
@@ -84,8 +105,8 @@ function current(shell: ShellState): Visit | undefined {
     if (route.schedules) return { kind: 'schedules', id: '' }
     if (!route.agent) return { kind: 'agents', id: '' }
   }
-  if (route.entry !== 'sessions') return
-  if (route.inbox) return { kind: 'inbox', id: '' }
+  if (route.entry !== 'sessions') return undefined
+  if (route.inbox) return { kind: 'inbox', id: '', route, inboxOrigin: shell.inboxOrigin }
   if (route.projectId) return { kind: 'project', id: route.projectId, route }
   if (route.start) return { kind: 'home', id: '' }
   if (selectedId) {
@@ -93,12 +114,16 @@ function current(shell: ShellState): Visit | undefined {
     const owner = task?.id === selectedId && isPersonalChat(shell.snapshot, task) ? topicOwner(task) : undefined
     return owner ? { kind: 'agent', id: owner } : { kind: 'session', id: selectedId }
   }
+  return undefined
 }
 type Destination = { label: string; caption: string; icon: LucideIcon; go: () => void }
 // Resolve titles and access only on the current Host. Never retain message text or stale action closures in history.
-function resolve(shell: ShellState, { kind, id, work, route }: Visit): Destination | undefined {
+function resolve(shell: ShellState, { kind, id, work, route, inboxOrigin }: Visit): Destination | undefined {
   const { snapshot } = shell
-  if (!shell.access.scopes.has('view')) return
+  if (!shell.access.scopes.has('view')) return undefined
+  if (kind === 'board') return { label: WORK_NAV.board, caption: '', icon: LayoutDashboard, go: () => shell.openBoard() }
+  if (kind === 'marketplace' && shell.canBrowseMarketplace)
+    return { label: SHELL_COPY.marketplace, caption: '', icon: Store, go: shell.openMarketplace }
   if (kind === 'project') {
     const w = shell.catalog?.workspaces.find(p => p.id === id && !p.unavailable)
     const go = () => (route ? shell.returnToProject(route) : shell.showProject(id))
@@ -109,9 +134,9 @@ function resolve(shell: ShellState, { kind, id, work, route }: Visit): Destinati
     if (t && !t.archived && !isBackingSession(t))
       return { label: t.title, caption: t.worktree?.branch ?? t.branch ?? C.session, icon: SquareTerminal, go: () => shell.choose(id) }
   }
-  if (kind === 'inbox') return { label: C.inbox, caption: '', icon: Inbox, go: () => shell.visitInbox() }
+  if (kind === 'inbox') return { label: C.inbox, caption: '', icon: Inbox, go: () => shell.visitInbox(route?.inboxKey, inboxOrigin) }
   if (kind === 'home' && shell.canStart) return { label: C.home, caption: '', icon: MessageSquare, go: shell.visitHome }
-  if (!readsAgents(snapshot)) return
+  if (!readsAgents(snapshot)) return undefined
   if (kind === 'room') {
     const r = snapshot.agentRooms?.find(room => room.id === id && !room.archived)
     if (r) return { label: r.title, caption: C.room, icon: MessagesSquare, go: () => shell.openAgentRoom(id) }
@@ -140,17 +165,18 @@ function resolve(shell: ShellState, { kind, id, work, route }: Visit): Destinati
   if (kind === 'new' && route && shell.access.scopes.has('run'))
     return { label: SHELL_COPY.newAgent, caption: '', icon: UserRound, go: () => shell.openMyAgent(route.myAgent, true) }
   if (kind === 'agents') return { label: C.agents, caption: '', icon: UserRound, go: () => shell.openMyAgent() }
+  return undefined
 }
 const History = createContext<{ back?: () => void; forward?: () => void } | null>(null)
 const focusSelector =
   'button:not([disabled]):not([aria-disabled="true"]),a[href]:not([aria-disabled="true"]),input:not([disabled]):not([aria-disabled="true"]),textarea:not([disabled]):not([aria-disabled="true"]),[contenteditable="true"],[tabindex="0"]:not([aria-disabled="true"])'
 const preferredSelector =
-  '[aria-current="page"]:not([disabled]):not([aria-disabled="true"]),[aria-checked="true"]:not([disabled]):not([aria-disabled="true"]),textarea:not([disabled]):not([aria-disabled="true"]),[contenteditable="true"]'
+  ':is([aria-current="page"],.inbox-list [aria-current="true"],[aria-checked="true"]):not([disabled]):not([aria-disabled="true"]),textarea:not([disabled]):not([aria-disabled="true"]),[contenteditable="true"]'
 function cycle(frame: HTMLElement, reverse: boolean) {
   const areas = [
     '.work-rail',
-    '.sidebar-body',
-    '.board-surface:not([hidden]):not([inert]),.project-workspace:not([inert]),.work-inbox:not([inert]),.workspace:not([inert]),.code-home:not([inert]),.agents-page:not([hidden]):not([inert]),.marketplace-workspace:not([hidden]):not([inert]),.apps-page:not([hidden]):not([inert])',
+    '.sidebar-body, .inbox-list',
+    '.board-surface:not([hidden]):not([inert]),.project-workspace:not([inert]),.work-inbox:not([inert]) .inbox-preview,.workspace:not([inert]),.code-home:not([inert]),.agents-page:not([hidden]):not([inert]),.marketplace-workspace:not([hidden]):not([inert]),.apps-page:not([hidden]):not([inert])',
     '.pj-panel,.inspector-column,.quick-chat',
     '.terminal-dock',
   ]
@@ -200,13 +226,14 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
     const target = resolve(shell, next)
     if (!target) return
     save({ ...trail, seeking: index })
-    target.go()
+    // A covered page is still mounted. Reveal it directly to preserve drafts, focus and the scroll anchor.
+    if (shell.marketplace && (shell.keepBoard ? next.kind === 'board' : same(current(shell, true), next))) shell.dismissMarketplace()
+    else if (shell.board && same(current(shell, true), next)) shell.showView('chat')
+    else target.go()
   })
   const action = useMemo(() => {
     if (!shell.workbenchRail) return null
-    // 看板 is no visit: the buttons keep their place and wait for one.
-    if (shell.board) return {}
-    if (!enabled || trail.scope !== scope) return {}
+    if (!enabled || trail.scope !== scope || (shell.marketplace && shell.marketplaceBackInPage)) return {}
     const step = (delta: number) => {
       for (let i = trail.index + delta; i >= 0 && i < trail.stack.length; i += delta) {
         const v = trail.stack[i]
@@ -219,7 +246,9 @@ export function WorkHistory({ shell, children }: { shell: ShellState; children: 
     return { ...(back ? { back } : {}), ...(forward ? { forward } : {}) }
   }, [
     shell.workbenchRail,
-    shell.board,
+    shell.marketplace,
+    shell.marketplaceBackInPage,
+    shell.canBrowseMarketplace,
     enabled,
     trail,
     shell.snapshot.tasks,

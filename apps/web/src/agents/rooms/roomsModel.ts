@@ -205,7 +205,8 @@ export const ROOM_COPY = defineCopy(
     loadingRoom: '正在加载聊天室…',
     syncFailed: '同步聊天室更新失败',
     unknownSendTitle: '发送结果未确认，Latch 可能已在处理。',
-    unknownSendHint: '请先同步状态，或重试同一次提交（沿用原请求标识，不会重复发送）。',
+    unknownSendHint: '先同步状态，或用原请求重试。放弃核对不会撤回已送达的消息。',
+    unknownSendCheck: '请同步后核对原消息。原内容不可用或聊天室已变更，无法直接重试。放弃核对不会撤回消息。',
     unknownSendRetry: '重试同一次提交',
     unknownSendSync: '同步状态',
     unknownSendDiscard: '放弃',
@@ -453,7 +454,9 @@ export const ROOM_COPY = defineCopy(
     loadingRoom: 'Loading chat room…',
     syncFailed: 'Could not sync latest room updates',
     unknownSendTitle: 'Send outcome unconfirmed; Latch may still be processing it.',
-    unknownSendHint: 'Sync to check, or retry the same request (reuses the original request ID so it will not duplicate).',
+    unknownSendHint: 'Sync to check or retry the original request. Discarding this check does not recall a delivered message.',
+    unknownSendCheck:
+      'Sync to check the original message. Its contents are unavailable or the room changed, so it cannot be retried. Discarding this check does not undo the send.',
     unknownSendRetry: 'Retry same send',
     unknownSendSync: 'Sync state',
     unknownSendDiscard: 'Discard',
@@ -1032,7 +1035,11 @@ function sameRoomMessage(existing: AgentRoomMessage, updated: AgentRoomMessage):
 
 /** Stable React key across optimistic `pending_<requestId>` and Host-confirmed person messages so the bubble never remounts. */
 export function roomMessageKey(message: Pick<AgentRoomMessage, 'id' | 'requestId' | 'author'>): string {
-  return message.author.kind === 'person' && message.requestId ? `req:${message.requestId}` : message.id
+  return message.author.kind === 'person' && message.requestId ? `req:${message.author.deviceId}:${message.requestId}` : message.id
+}
+
+export function hasRoomReceipt(messages: readonly AgentRoomMessage[], requestId: string, deviceId: string) {
+  return messages.some(m => m.author.kind === 'person' && m.author.deviceId === deviceId && m.requestId === requestId)
 }
 
 /** Appends an optimistic person message only while no confirmed message with the same `requestId` exists (zero duplicate frame). */
@@ -1041,7 +1048,11 @@ export function mergeOptimisticRoomMessages(
   optimisticMsg: AgentRoomMessage | null,
 ): readonly AgentRoomMessage[] {
   if (!optimisticMsg) return messages
-  if (optimisticMsg.requestId && messages.some(m => m.requestId === optimisticMsg.requestId)) {
+  if (
+    optimisticMsg.author.kind === 'person'
+    && optimisticMsg.requestId
+    && hasRoomReceipt(messages, optimisticMsg.requestId, optimisticMsg.author.deviceId)
+  ) {
     return messages
   }
   return [...messages, optimisticMsg]

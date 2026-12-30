@@ -303,7 +303,12 @@ export function AppShell({
   // 对话's start screen: the new session's input over the session kept under it. Under 看板 it is not drawn at all, so
   // only one new-session input is ever mounted (看板's 新建 holds it then).
   const startRoute = route.entry === 'sessions' && route.start === true && !board
-  const pendingStart = startRoute && catalog?.features?.messageIdentity && submission.startingMessage
+  const pendingStart =
+    startRoute
+    && !route.inbox
+    && (!route.projectId || route.projectId === submission.startingMessage?.submission.workspaceId)
+    && catalog?.features?.messageIdentity
+    && submission.startingMessage
   const start = startRoute && !pendingStart
   const workspace = route.projectId && start ? catalog?.workspaces.find(w => w.id === route.projectId && w.id !== 'default') : undefined
   const projectSession = useMemo<{ identity: string; buffers: ProjectBuffers }>(
@@ -339,7 +344,7 @@ export function AppShell({
   const needsYou = useMemo(() => ({ all: shell.needsYou, here: shell.needsYouHere }), [shell.needsYou, shell.needsYouHere])
   const boardWaits = needsYouCount(shell.needsYouHere, { board: true }) > 0
   const startCounts = (
-    <StartCounts needsYou={shell.needsYou.length} work={counts} onNeedsYou={() => shell.visitInbox()} onGroup={shell.openBoard} />
+    <StartCounts needsYou={shell.inboxCount} work={counts} onNeedsYou={() => shell.visitInbox()} onGroup={shell.openBoard} />
   )
   // Warm heavy optional preview, terminal, and file-icon sprite assets once idle and connected.
   useEffect(() => {
@@ -436,7 +441,7 @@ export function AppShell({
     () => ({
       rail: shell.workbenchRail,
       compactComputers,
-      count: shell.needsYou.length,
+      count: shell.inboxCount,
       inbox: atInbox,
       openInbox,
       openBoard: openGlobalBoard,
@@ -447,7 +452,7 @@ export function AppShell({
     [
       shell.workbenchRail,
       compactComputers,
-      shell.needsYou.length,
+      shell.inboxCount,
       atInbox,
       openInbox,
       openGlobalBoard,
@@ -801,7 +806,7 @@ export function AppShell({
                     <ViewSwitch value={shell.preferences.workView} waiting={boardWaits} onView={shell.showView} />
                   </div>
                   <PhoneSessionList
-                    inbox={{ count: shell.needsYou.length, label: WORK_NAV.inbox, open: openInbox }}
+                    inbox={{ count: shell.inboxCount, hasItems: shell.needsYou.length > 0, label: WORK_NAV.inbox, open: openInbox }}
                     host={<PhoneComputer shell={shell} />}
                     notifications={<NotificationCenter shell={shell} size="lg" />}
                     space={entries.includes('agents') ? 'code' : undefined}
@@ -915,7 +920,7 @@ export function AppShell({
                   />
                 </aside>
               ) : null}
-              {sidebarColumn && !shell.layer && (
+              {sidebarColumn && !shell.layer && !shell.inboxRail && (
                 <ResizeHandle
                   className="sidebar-resize"
                   label={SHELL_COPY.sidebarWidth}
@@ -1120,7 +1125,7 @@ export function AppShell({
                 )}
                 {route.inbox && start && (
                   <section className="workbench-home work-inbox" inert={drawer.open || board || undefined}>
-                    <WorkInbox key={route.inboxKey} shell={shell} />
+                    <WorkInbox shell={shell} />
                   </section>
                 )}
                 {!workspace && !route.inbox && (start || coveredHome) && (

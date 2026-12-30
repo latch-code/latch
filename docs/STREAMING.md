@@ -80,6 +80,8 @@ Provider.stream             Standard Runtime             Host                   
 
 **列表阶段更新与聊天室实时流。** 网页以 `activity=1` 订阅时，普通代码会话的运行阶段变化可携带 `activityUpdate`（涉及私有数据、待办或团队汇总时沿用完整列表同步）；网页仅在连接已同步、完整快照版本不低于 `baseRevision` 且列表仍是同一次 `runId` 时原地更新运行状态、更新时间与用量，不推进原快照版本。聊天室成员流式回应时，Host 向非原生 `all` 连接按 75 ms 合并推送 `agent-room.live`，向原生连接（及 `nativeReplay`）按 260 ms 节流发送附带 `roomLive: { roomId, liveRevision }` 的私有 `tasks-invalidated`（不推进 `listGeneration` 与快照版本，同时屏蔽 `roomOf`/`reviewOf` 支线会话单纯阶段切换的列表失效），原生端仅对当前打开的聊天室拉取 `?after=` 增量并按修订号单调合并；回合进入审批、完成或失败终态时跳过节流立即结算。
 
+Standard 成员在本轮生成时，先核对聊天室的请求号和当前执行轮次，再以新的 `liveMessageId` 识别 `liveText`，沿用同一个聊天室消息 ID 展示脱敏后的正文。预览不包含推理或工具参数。停止成员时保留已显示的片段和停止说明。预览不触发派发、提及或工作树切换，完成时仍读取已写入历史的消息。
+
 **私有会话与外部收件箱。** 私有会话（个人 Agent、通用、接入、定时与 `agentPrivate`）的 `task-state` 与 `tasks-invalidated` 绝不发给 `dataScope !== 'all'` 的设备，连不含 ID 的失效提示也不发送；原生重放同样按读者过滤，`agent-room.live` 在私有定义待确认期间静默。网页侧栏、总览、主页与当前话题共用纯内存私有收件箱，按可见话题、最近入站时间与回复修订刷新；飞书来信在最新一轮正文进入视口后才计已读（本地仅存话题标识与入站时间，不落盘正文预览），设备、权限或 Host 实例变化时立即清空。
 
 **版本、顺序与 `host-state`。**

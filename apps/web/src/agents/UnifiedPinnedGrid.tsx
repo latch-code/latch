@@ -196,16 +196,16 @@ const PinnedTile = memo(function PinnedTile({
                 <Icon icon={Users} size={16} />
               </span>
             ) : remote.avatar ? (
-              <AgentAvatar avatar={remote.avatar} size={36} state={!remote.live ? 'resting' : faceState} still />
+              <AgentAvatar avatar={remote.avatar} size={32} state={!remote.live ? 'resting' : faceState} still />
             ) : (
-              <span className="remote-agent-monogram" data-size="36" data-state={!remote.live ? 'resting' : faceState} aria-hidden="true">
+              <span className="remote-agent-monogram" data-size="32" data-state={!remote.live ? 'resting' : faceState} aria-hidden="true">
                 {Array.from(item.title.trim())[0]?.toUpperCase() || 'A'}
               </span>
             )
           ) : item.kind === 'room' ? (
-            <RoomAvatarCollage avatars={item.memberAvatars ?? []} signature={item.memberSignature ?? ''} size={36} />
+            <RoomAvatarCollage avatars={item.memberAvatars ?? []} signature={item.memberSignature ?? ''} size={32} />
           ) : (
-            <AgentAvatar avatar={item.row?.avatar ?? 'unknown'} size={36} state={faceState} still />
+            <AgentAvatar avatar={item.row?.avatar ?? 'unknown'} size={32} state={faceState} still />
           )}
           {remote && (
             <span className="unified-pin-remote-badge" title={remote.name} aria-hidden="true">
@@ -283,6 +283,8 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
   activeKey,
   frozen,
   canWrite,
+  expanded,
+  onExpand,
   folded: controlledFolded,
   onToggleFold,
   onReorder,
@@ -296,6 +298,8 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
   activeKey?: string
   frozen: boolean
   canWrite: boolean
+  expanded: boolean
+  onExpand: (expanded: boolean) => void
   folded?: boolean
   onToggleFold?: () => void
   onReorder?: (orderedKeys: string[]) => void
@@ -307,8 +311,8 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
 }) {
   useLocale()
   const [localFolded, setLocalFolded] = useState(false)
-  const [expanded, setExpanded] = useState(false)
   const [capacity, setCapacity] = useState(4)
+  const [undo, setUndo] = useState<{ previous: string[]; expected: string; key: string }>()
 
   const sectionRef = useRef<HTMLElement>(null)
   const gridRef = useRef<HTMLUListElement>(null)
@@ -360,7 +364,13 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
     return () => {
       cancelDragRef.current?.()
     }
-  }, [keysSignature])
+  }, [keysSignature, displayColumns, folded, expanded])
+  if (undo && keysSignature !== undo.expected) setUndo(undefined)
+  useEffect(() => {
+    if (!undo) return undefined
+    const expiry = setTimeout(() => setUndo(undefined), 8000)
+    return () => clearTimeout(expiry)
+  }, [undo])
 
   const overflow = items.length > capacity
   const shown = useMemo(() => (expanded || !overflow ? items : items.slice(0, capacity)), [expanded, overflow, items, capacity])
@@ -406,6 +416,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
     const prev = prevRectsRef.current
     prevRectsRef.current = null
     if (!prev || !motionAllowed()) return
+    const moves: { el: HTMLLIElement; dx: number; dy: number }[] = []
     for (const [k, el] of cellRefs.current) {
       const oldRect = prev.get(k)
       if (!oldRect) continue
@@ -413,24 +424,24 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
       const dx = oldRect.left - newRect.left
       const dy = oldRect.top - newRect.top
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue
-      el.style.transition = 'none'
-      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`
-      void el.offsetWidth
-      el.style.transition = 'transform 180ms cubic-bezier(0.2, 0.9, 0.2, 1)'
-      el.style.transform = ''
-      const clear = () => {
-        el.style.transition = ''
-      }
-      el.addEventListener('transitionend', clear, { once: true })
+      moves.push({ el, dx, dy })
+    }
+    for (const { el, dx, dy } of moves) {
+      el.animate([{ transform: `translate3d(${dx}px, ${dy}px, 0)` }, { transform: 'none' }], {
+        duration: 180,
+        easing: 'cubic-bezier(0.2, 0.9, 0.2, 1)',
+      })
     }
   }, [shownSignature])
 
-  const commitVisibleOrder = useCallback((nextVisible: readonly string[]) => {
+  const commitVisibleOrder = useCallback((nextVisible: readonly string[], key: string) => {
     const save = onReorderRef.current
     if (!save) return
     const visibleSet = new Set(nextVisible)
     const rest = allKeysRef.current.filter(key => !visibleSet.has(key))
-    save([...nextVisible, ...rest])
+    const next = [...nextVisible, ...rest]
+    setUndo({ previous: allKeysRef.current, expected: next.join('\0'), key })
+    save(next)
   }, [])
 
   const handleMoveFirst = useCallback(
@@ -439,9 +450,10 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
       const next = moveKeyInList(allKeysRef.current, item.key, 0)
       if (next.join('\0') === allKeysRef.current.join('\0')) return
       captureRects()
-      onReorderRef.current(next)
+      refocusKeyRef.current = item.key
+      commitVisibleOrder(next, item.key)
     },
-    [captureRects],
+    [captureRects, commitVisibleOrder],
   )
 
   const canReorder = Boolean(onReorder) && items.length > 1
@@ -493,12 +505,13 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
 
       const applyGpuDisplacements = (order: readonly string[]) => {
         if (!initialOrder || slotBoxes.length !== initialOrder.length) return
+        const rank = new Map(order.map((key, index) => [key, index]))
         for (let origIdx = 0; origIdx < initialOrder.length; origIdx += 1) {
           const key = initialOrder[origIdx]!
           const el = cellRefs.current.get(key)
           if (!el) continue
-          const newIdx = order.indexOf(key)
-          if (newIdx < 0) continue
+          const newIdx = rank.get(key)
+          if (newIdx === undefined) continue
           const fromBox = slotBoxes[origIdx]!
           const toBox = slotBoxes[newIdx]!
           const dx = Math.round(toBox.left - fromBox.left)
@@ -571,7 +584,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
         if (changed && finalOrder) {
           // Keep cells positioned visually until React commits the new DOM order in useLayoutEffect for a 0px drop jump.
           clearTransformsOnCommitRef.current = true
-          commitVisibleOrder(finalOrder)
+          commitVisibleOrder(finalOrder, itemKey)
           // Safety cleanup if an external store rejected or deferred the commit.
           requestAnimationFrame(() => {
             if (!clearTransformsOnCommitRef.current) return
@@ -638,7 +651,6 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
             section.dataset.reordering = ''
             if (sourceCell) sourceCell.dataset.dragSource = ''
             document.body.append(clone)
-            return
           }
           // Update ghost transform synchronously inside pointermove for 0ms 1:1 cursor tracking.
           ghost.style.transform = `translate3d(${Math.round(x - grabOffsetX)}px, ${Math.round(y - grabOffsetY)}px, 0) scale(1.05)`
@@ -656,6 +668,10 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
         'pointerup',
         released => {
           if (released.pointerId !== pointerId) return
+          if (ghost && activeOrder) {
+            const target = targetIndexAt(released.clientX, released.clientY)
+            if (target >= 0 && target !== currentIndex) activeOrder = moveKeyInList(activeOrder, itemKey, target)
+          }
           stop(Boolean(ghost))
         },
         { signal },
@@ -706,7 +722,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
       event.preventDefault()
       refocusKeyRef.current = itemKey
       captureRects()
-      commitVisibleOrder(moveKeyInList(visible, itemKey, to))
+      commitVisibleOrder(moveKeyInList(visible, itemKey, to), itemKey)
     },
     [captureRects, commitVisibleOrder],
   )
@@ -731,6 +747,19 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
             </span>
           </button>
         </Tooltip>
+        {undo && undo.expected === keysSignature && onReorder && !folded && (
+          <button
+            type="button"
+            className="unified-pins-undo"
+            onClick={() => {
+              captureRects()
+              refocusKeyRef.current = undo.key
+              onReorder(undo.previous)
+              setUndo(undefined)
+            }}>
+            {UNIFIED_COPY.undoOrder}
+          </button>
+        )}
       </div>
       <Collapse open={!folded}>
         <ul
@@ -760,7 +789,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
           ))}
         </ul>
         {overflow && (
-          <button type="button" className="unified-pins-toggle" onClick={() => setExpanded(v => !v)}>
+          <button type="button" className="unified-pins-toggle" aria-expanded={expanded} onClick={() => onExpand(!expanded)}>
             <Icon icon={expanded ? ChevronUp : ChevronDown} size={12} />
             <span>{expanded ? UNIFIED_COPY.collapsePins : UNIFIED_COPY.expandPins(items.length)}</span>
           </button>

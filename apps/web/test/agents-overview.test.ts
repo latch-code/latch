@@ -370,7 +370,7 @@ describe('the place’s mark and what the overview lists', () => {
         tasks: [...chats, code('done', { board: { card: true, group: 'deliver' } })],
         items: [work('check', ['done'], 'deliver', { dispatchedSessionIds: ['done'] })],
       },
-      marks: [true, false],
+      marks: [false, false],
       counted: 0,
     },
     'a step of a project': {
@@ -416,14 +416,14 @@ describe('the place’s mark and what the overview lists', () => {
     },
     'a followed session’s result': {
       snapshot: { tasks: [...chats, code('watched')], sessionFollows: [follow('man', 'watched', 'result')] },
-      marks: [false, true],
-      counted: 1,
+      marks: [false, false],
+      counted: 0,
       rows: ['会话 watched小满跟进提醒 · 新结果'],
     },
     proposals: {
       snapshot: { agentProposals: { man: { pending: 2, at: at(5) } } },
-      marks: [false, true],
-      counted: 1,
+      marks: [false, false],
+      counted: 0,
       rows: ['2 条待确认提议'],
     },
     'outside messages held for the owner': {
@@ -472,7 +472,9 @@ describe('the place’s mark and what the overview lists', () => {
     rows.forEach((words, index) => expect(listed[index]).toContain(words))
     // A place that calls has the thing in its list, and the list is not empty where the number is not zero.
     if (marks[1]) expect(listed.length).toBeGreaterThan(0)
-    expect(listed.length > 0).toBe(counted > 0)
+    // Results and proposals keep a readable row even when there is no actionable badge.
+    if (counted > 0) expect(listed.length).toBeGreaterThan(0)
+    else expect(page.querySelector('.agents-home-waiting .work-overview-group-heading .ui-count')).toBeNull()
   })
 
   it('opens a follow on its evidence, a room in place, and the rest on the 「需要你」 page', () => {

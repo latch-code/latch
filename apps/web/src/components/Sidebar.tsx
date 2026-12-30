@@ -1,3 +1,4 @@
+import { sessionPinKey } from '../pinOrder.ts'
 import { LocalProject, ProjectShortcuts, ProjectPins, resolvePins, PIN_COPY } from './ProjectPins.tsx'
 import { DispatchShelf } from './DispatchShelf.tsx'
 import { DispatchProvider, nextStop, useDispatchMembers } from './dispatched.ts'
@@ -327,7 +328,7 @@ const SessionGroupView = memo(function SessionGroupView({
     }
     return map
   }, [shown.byLead, foldedSet, statusOf, frozen, needsYou.here])
-  const row = ({ item: task, leaving }: { item: TaskSummary; leaving: boolean }) => {
+  const row = ({ item: task, leaving }: { item: TaskSummary; leaving: boolean }, pinReorder?: ProjectReorder) => {
     const project = (waiting || pinned) && workspaces ? projectOf(task, workspaces) : undefined
     const harness = taskHarness(snapshot, task)
     const memberCount = shown.byLead.get(task.id)?.length
@@ -349,6 +350,7 @@ const SessionGroupView = memo(function SessionGroupView({
         project={project && projectName(project)}
         inWaitingShelf={waiting}
         inPinnedShelf={pinned}
+        pinReorder={pinReorder}
         selected={selected}
         unread={task.id !== selectedId && group.unread?.has(task.id) === true}
         stopping={cancelling.has(task.id)}
@@ -407,16 +409,24 @@ const SessionGroupView = memo(function SessionGroupView({
         ))}
       {(!group.project || rows.length > 0 || linked) && (
         <Collapse open={hideHead || !folded}>
-          {pins && <ProjectPins rows={pins} />}
+          {pins && (
+            <ProjectPins
+              rows={pins}
+              sessions={rows.map(item => ({
+                key: sessionPinKey(item.item.id),
+                render: pinReorder => row(item, pinReorder),
+              }))}
+            />
+          )}
           {rail && linked && group.project && (
             <DispatchShelf id={group.project.id} selectedId={selectedId} menu={menu} clearing={clearing} now={now} />
           )}
           {linked && group.project && <ProjectFacets id={group.project.id} onNewIn={onNewIn} />}
-          <ul>{rows.map(row)}</ul>
+          {!pins && <ul>{rows.map(item => row(item))}</ul>}
           {more && (
             <>
               <Collapse className="session-rest" open={whole} lazy immediate={snap}>
-                <ul>{restRows.map(row)}</ul>
+                <ul>{restRows.map(item => row(item))}</ul>
               </Collapse>
               <Tooltip side="right" content={moreHidden?.words}>
                 <button ref={moreButton} type="button" className="session-more" aria-expanded={whole} onClick={toggleMore}>

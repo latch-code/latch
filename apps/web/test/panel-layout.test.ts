@@ -142,10 +142,10 @@ describe('the docked quick chat', () => {
 })
 
 describe('the inbox list', () => {
-  it('is 30% of the page within 248 and 370 until dragged', () => {
+  it('is 30% of the page within 248 and 264 until dragged', () => {
     expect(inboxListWidth(undefined, 760)).toBe(INBOX_LIST_MIN)
-    expect(inboxListWidth(undefined, 1000)).toBe(300)
-    expect(inboxListWidth(undefined, 2000)).toBe(370)
+    expect(inboxListWidth(undefined, 1000)).toBe(264)
+    expect(inboxListWidth(undefined, 2000)).toBe(264)
   })
 
   it('leaves the detail 440, and never goes under its own minimum', () => {

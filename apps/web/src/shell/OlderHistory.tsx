@@ -344,5 +344,5 @@ export function OlderHistoryRow({ detail }: { detail: Held }) {
   )
 }
 
-/** In-session find searches what is drawn: with it open, the whole history is read and drawn. */
-export const useFindWholeHistory = (detail: Held | null, findOpen: boolean): boolean => useWholeHistory(detail, findOpen)
+/** A nonempty query searches the entire rendered history. */
+export const useFindWholeHistory = (detail: Held | null, searching: boolean): boolean => useWholeHistory(detail, searching)

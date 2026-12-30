@@ -126,7 +126,8 @@ describe('the phone stack', () => {
       // The list is the page: its header, its search and what waits first, and no drawer anywhere.
       await reachable(list.getByRole('button', { name: '新建会话', exact: true }))
       await reachable(list.getByRole('searchbox', { name: '搜索会话', exact: true }))
-      await reachable(list.locator('.phone-group[data-shelf="waiting"]').locator('[data-task-id]').first())
+      await reachable(list.locator('.phone-inbox'))
+      expect(await list.locator('.phone-group[data-shelf="waiting"]').count()).toBe(0)
       await reachable(page.locator('.phone-tabs').getByRole('button', { name: '设置', exact: true }))
       expect(await page.locator('.sidebar, .drawer-backdrop, main.workspace').count()).toBe(0)
       await noHorizontalOverflow(page)

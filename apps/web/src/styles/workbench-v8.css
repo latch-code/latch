@@ -5,7 +5,7 @@
   --canvas: var(--work-canvas);
   --raised: var(--work-raised);
   --card: var(--work-raised);
-  --sunken: var(--work-well, var(--work-sunken));
+  --sunken: var(--work-sunken);
   --seg-track: var(--work-seg-track);
   --ink: var(--work-ink);
   --ink-2: var(--work-ink-2);
@@ -13,20 +13,20 @@
   --faint: var(--work-faint);
   --line: var(--work-line);
   --line-strong: var(--work-line-strong);
-  --sidebar: var(--work-rail);
+  --sidebar: var(--work-list, var(--work-rail));
   --title-row: 52px;
   --fs-ui: var(--fs-work-ui);
   --lh-ui: var(--lh-work-ui);
   --fs-caption: var(--fs-work-caption);
   --lh-caption: var(--lh-work-caption);
   --sh-lift: var(--work-card-shadow);
-  --content-width: 860px;
+  --content-width: 780px;
   --gutter: 40px;
   background: var(--canvas);
 }
-/* Keep syntax colours on the same opaque surface across workbench palettes. */
+/* Keep syntax colours on one solid background across device palettes. */
 .app-shell .message-content .message-code {
-  --sunken: var(--work-sunken);
+  --sunken: var(--work-code, var(--work-sunken));
 }
 .app-shell {
   grid-template-rows: var(--title-row) minmax(0, 1fr);

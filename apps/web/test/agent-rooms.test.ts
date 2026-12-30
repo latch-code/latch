@@ -955,8 +955,12 @@ describe('agent rooms web model', () => {
     }
 
     // Same React key before and after Host confirmation so the DOM bubble never unmounts/remounts.
-    expect(roomMessageKey(optimistic)).toBe(`req:${reqId}`)
-    expect(roomMessageKey(confirmed)).toBe(`req:${reqId}`)
+    expect(roomMessageKey(optimistic)).toBe(`req:dev_1:${reqId}`)
+    expect(roomMessageKey(confirmed)).toBe(`req:dev_1:${reqId}`)
+
+    const another = { ...confirmed, author: { kind: 'person' as const, deviceId: 'dev_2' } }
+    expect(roomMessageKey(another)).not.toBe(roomMessageKey(confirmed))
+    expect(mergeOptimisticRoomMessages([another], optimistic)).toEqual([another, optimistic])
 
     // Before server message arrives -> optimistic bubble appends cleanly.
     expect(mergeOptimisticRoomMessages([earlier], optimistic)).toEqual([earlier, optimistic])

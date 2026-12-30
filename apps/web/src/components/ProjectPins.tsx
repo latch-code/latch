@@ -1,3 +1,4 @@
+import { useSidebarReorder, type ProjectReorder } from './useProjectReorder.ts'
 import { useListedWork, useStageItem } from './dispatched.ts'
 import { useProjectBranch } from './projectTree.ts'
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
@@ -18,6 +19,7 @@ export const PIN_COPY = defineCopy(
     coordinated: '已指定统筹',
     room: '聊天室',
     pin: '置顶项目',
+    drag: '拖动调整置顶顺序，也可按 Alt + ↑ 或 ↓',
     unpin: '取消置顶',
     session: '置顶会话',
     shelf: '置顶',
@@ -32,6 +34,7 @@ export const PIN_COPY = defineCopy(
     coordinated: 'Has coordinator',
     room: 'Room',
     pin: 'Pin project',
+    drag: 'Drag or use Alt + ↑ or ↓ to reorder pins',
     unpin: 'Unpin',
     session: 'Pin session',
     shelf: 'Pinned',
@@ -45,6 +48,7 @@ export const PIN_COPY = defineCopy(
 
 export function useProjectShortcuts(shell: ShellState) {
   const {
+    codePins,
     ownHostId: home,
     computerFocus: focus,
     activeHostId,
@@ -64,6 +68,7 @@ export function useProjectShortcuts(shell: ShellState) {
     const selected = new Set(pins.map(projectPinKey))
     return {
       pins,
+      codePins,
       home,
       focus,
       active,
@@ -88,7 +93,7 @@ export function useProjectShortcuts(shell: ShellState) {
         else navigateComputer(hostId, { kind: 'project', workspaceId: id })
       },
     }
-  }, [home, device, focus, stored, active, activeHostId, task, room, openRemoteSession, showProject, navigateComputer])
+  }, [codePins, home, device, focus, stored, active, activeHostId, task, room, openRemoteSession, showProject, navigateComputer])
 }
 
 type Shortcuts = ReturnType<typeof useProjectShortcuts>
@@ -142,7 +147,13 @@ export function resolvePins(
   })
 }
 
-export function ProjectPins({ rows }: { rows: ReturnType<typeof resolvePins> }) {
+export function ProjectPins({
+  rows,
+  sessions,
+}: {
+  rows: ReturnType<typeof resolvePins>
+  sessions?: { key: string; render: (reorder: ProjectReorder) => ReactNode }[]
+}) {
   const links = useContext(ProjectShortcuts)
   const local = useContext(LocalProject)
   const { tree } = useProjectBranch(local)
@@ -150,27 +161,39 @@ export function ProjectPins({ rows }: { rows: ReturnType<typeof resolvePins> }) 
   const stageItem = useStageItem()
   // The project's own row in the list below stands for its open task or governance page.
   const inside = tree?.governance ?? (work.some(item => item.id === stageItem) ? local : undefined)
-  if (!links || !rows.length) return null
-  return (
-    <div className="project-pins">
-      {rows.map(row => {
-        const { pin } = row
-        const project = pin.hostId === links.home ? local : links.active
-        const active =
-          (pin.hostId !== links.home || pin.id !== inside)
-          && links.activeHostId === pin.hostId
-          && (pin.kind === 'project' ? project : links.task) === pin.id
-        return <PinnedRow key={projectPinKey(pin)} row={row} active={active} open={links.open} />
-      })}
-    </div>
-  )
+  const entries = new Map<string, (reorder: ProjectReorder) => ReactNode>()
+  if (links) {
+    for (const row of rows) {
+      const { pin } = row
+      const project = pin.hostId === links.home ? local : links.active
+      const active =
+        (pin.hostId !== links.home || pin.id !== inside)
+        && links.activeHostId === pin.hostId
+        && (pin.kind === 'project' ? project : links.task) === pin.id
+      const key = projectPinKey(pin)
+      entries.set(key, reorder => <PinnedRow key={key} row={row} active={active} open={links.open} reorder={reorder} />)
+    }
+  }
+  for (const session of sessions ?? []) entries.set(session.key, session.render)
+  const ids = links?.codePins.order.filter(key => entries.has(key)) ?? [...entries.keys()]
+  const reorder = useSidebarReorder({
+    ids,
+    save: sessions ? links?.codePins.move : undefined,
+    itemSelector: '[data-pin-key]',
+    itemIdOf: row => row.dataset.pinKey,
+    labelOf: button => button.querySelector('.session-title')?.textContent ?? button.textContent ?? '',
+  })
+  if (!entries.size) return null
+  return <ul className="project-pins">{ids.map(key => entries.get(key)?.(reorder))}</ul>
 }
 
 function PinnedRow({
   row: { pin, name, computer, offline },
   active,
   open,
+  reorder,
 }: {
+  reorder: ProjectReorder
   row: ReturnType<typeof resolvePins>[number]
   active: boolean
   open: Shortcuts['open']
@@ -178,12 +201,14 @@ function PinnedRow({
   const title = escapeHiddenCharacters([name, computer, offline ? PIN_COPY.offline : undefined].filter(Boolean).join(' · '))
   const [ref, cut] = useCutText<HTMLButtonElement>(title)
   return (
-    <div className="project-pin" data-pinned-host={pin.hostId}>
+    <li className="project-pin" data-pinned-host={pin.hostId} data-pin-key={projectPinKey(pin)}>
       <Tooltip content={cut ? title : undefined} describe={false}>
         <button
           ref={ref}
           type="button"
           className="project-child"
+          {...reorder}
+          aria-description={reorder ? PIN_COPY.drag : undefined}
           aria-label={title}
           aria-current={active ? 'page' : undefined}
           onClick={() => open(pin.hostId, pin.kind, pin.id)}>
@@ -206,6 +231,6 @@ function PinnedRow({
         label={PIN_COPY.remove(escapeHiddenCharacters(name))}
         onClick={() => setProjectPin(pin, false)}
       />
-    </div>
+    </li>
   )
 }

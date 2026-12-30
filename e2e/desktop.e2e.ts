@@ -470,16 +470,14 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(await about.locator('p').innerText()).toMatch(/^版本 \d+\.\d+\.\d+/u)
       expect(await about.locator('img').evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true)
       expect(await about.locator('script').count()).toBe(0)
-      await expect
-        .poll(() =>
-          application!.evaluate(({ BrowserWindow }) =>
-            BrowserWindow.getAllWindows()
-              .find(window => window.webContents.getURL() === 'latch://app/about')!
-              .getBackgroundColor()
-              .toLowerCase(),
-          ),
+      const aboutBackground = () =>
+        application!.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows()
+            .find(window => window.webContents.getURL() === 'latch://app/about')!
+            .getBackgroundColor()
+            .toLowerCase(),
         )
-        .toBe('#0c0c0c')
+      await expect.poll(aboutBackground).toBe('#1e1e1e')
 
       const checkAboutAppearance = async (name?: string) => {
         const workbench = await page.evaluate(() => {
@@ -514,6 +512,13 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         const workbench = BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === 'latch://app/link/')
         workbench!.focus()
       })
+      await themes.getByRole('radio', { name: '浅色', exact: true }).click()
+      await page.locator('html[data-theme="light"][data-palette="mono"]').waitFor({ state: 'attached' })
+      await expect.poll(aboutBackground).toBe('#ffffff')
+      await checkAboutAppearance('about-light-mono')
+      await themes.getByRole('radio', { name: '深色', exact: true }).click()
+      await page.locator('html[data-theme="dark"][data-palette="mono"]').waitFor({ state: 'attached' })
+      await expect.poll(aboutBackground).toBe('#1e1e1e')
       await palettes.getByRole('radio', { name: '雾蓝', exact: true }).click()
       await page.locator('html[data-theme="dark"][data-palette="cool"]').waitFor({ state: 'attached' })
       await checkAboutAppearance('about-dark-cool')

@@ -122,7 +122,7 @@
   background-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
-/* The palette is a dialog like any other (the scrim, the blur, --m-sheet), standing near the top of the window. */
+/* The palette uses the standard scrim and --m-sheet transition near the top of the window. */
 .command-palette.ui-modal-dialog {
   width: min(var(--layer-lg), calc(100vw - var(--sp-32)));
   max-height: min(420px, calc(100dvh - 12vh - var(--sp-16)));

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { loadavg } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import type { AgentRoomDetail, AppSnapshot, CustomAgent, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { chromium, type Locator, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
@@ -79,35 +80,33 @@ async function openRow(page: Page, row: Locator, text: string) {
 }
 
 /** Keydown to the task after the next animation frame, as in the backdrop benchmark. */
-async function measureTyping(page: Page) {
-  const editor = page.locator('.composer-stack .cm-content:visible').first()
+async function measureTyping(page: Page, editor = page.locator('.composer-stack .cm-content:visible').first()) {
   await editor.focus()
+  await expect
+    .poll(() => editor.evaluate(node => node instanceof HTMLElement && node === document.activeElement && node.isContentEditable))
+    .toBe(true)
   const text = 'abcdefghijklmnopqrstuvwx'
-  const measured = editor.evaluate(
-    (element, count) =>
-      new Promise<number[]>(resolve => {
-        const samples: number[] = []
-        const onKey = (event: Event) => {
-          const at = event.timeStamp
-          requestAnimationFrame(() =>
-            setTimeout(() => {
-              samples.push(performance.now() - at)
-              if (samples.length === count) {
-                element.removeEventListener('keydown', onKey)
-                resolve(samples)
-              }
-            }, 0),
-          )
-        }
-        element.addEventListener('keydown', onKey)
-        element.setAttribute('data-measuring-typing', '')
-      }),
-    text.length,
-  )
-  await page.locator('[data-measuring-typing]').waitFor({ state: 'attached' })
-  await page.keyboard.type(text, { delay: 80 })
-  await expect.poll(() => editor.textContent()).toBe(text)
-  return measured
+  const probe = await editor.evaluateHandle(element => {
+    const samples: number[] = []
+    const onKey = (event: Event) => {
+      const at = event.timeStamp
+      requestAnimationFrame(() => setTimeout(() => samples.push(performance.now() - at), 0))
+    }
+    element.addEventListener('keydown', onKey)
+    return {
+      samples,
+      finish: () => element.removeEventListener('keydown', onKey),
+    }
+  })
+  try {
+    await page.keyboard.type(text, { delay: 80 })
+    await expect.poll(() => editor.textContent()).toBe(text)
+    await expect.poll(() => probe.evaluate(record => record.samples.length)).toBe(text.length)
+    return await probe.evaluate(record => record.samples)
+  } finally {
+    await probe.evaluate(record => record.finish())
+    await probe.dispose()
+  }
 }
 
 it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
@@ -185,12 +184,23 @@ it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
           heap.push({ switches: i + 1, usedSize, nodes, jsEventListeners })
         }
       }
-      await page.keyboard.press('Meta+Shift+Digit1')
-      await transcript.getByText(codePrompt, { exact: true }).first().waitFor()
-      const keys = await measureTyping(page)
       const label = process.env.LATCH_SPACE_LABEL ?? 'local'
       if (!/^[a-z0-9-]{1,48}$/u.test(label)) throw new Error('Invalid benchmark label')
       const output = 'test-results/space-performance'
+      await page.keyboard.press('Meta+Shift+Digit1')
+      await transcript.getByText(codePrompt, { exact: true }).first().waitFor()
+      let keys: number[]
+      try {
+        keys = await measureTyping(page)
+      } catch (error) {
+        // A lost keystroke fails the run, but the earlier, complete switching measurements are
+        // still useful for diagnosis. Never replace a successful run or persist the input.
+        if (soak) {
+          await mkdir(output, { recursive: true })
+          await writeFile(join(output, label + '-switches-only.json'), JSON.stringify({ samples, heap }, null, 2) + '\n')
+        }
+        throw error
+      }
       await mkdir(output, { recursive: true })
       await writeFile(join(output, label + '.json'), JSON.stringify({ keys, samples, ...(soak ? { heap } : {}) }, null, 2) + '\n')
     } finally {
@@ -295,3 +305,124 @@ it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
   },
   300_000,
 )
+
+// Opt in with LATCH_ROOM_BENCH=1. Two Code streams remain active while typing into a streaming room.
+// A high-DPI browser viewport exercises rendering. It cannot measure the window compositor or display power.
+it.skipIf(process.env.LATCH_ROOM_BENCH !== '1')('measures room input beside two simultaneous Code streams', async () => {
+  const label = process.env.LATCH_SPACE_LABEL ?? 'local'
+  if (!/^[a-z0-9-]{1,48}$/u.test(label)) throw new Error('Invalid benchmark label')
+  const cpu = Number(process.env.LATCH_ROOM_CPU ?? '1')
+  const model = { providerId: 'room-benchmark', model: 'fixture' }
+  const stopStreams = new AbortController()
+  let active = 0
+  const plugin: HarnessPlugin = {
+    id: model.providerId,
+    name: 'Room fixture',
+    version: '1',
+    description: 'Local streams',
+    activate(ctx) {
+      ctx.registerProvider({
+        id: model.providerId,
+        name: 'Room fixture',
+        model: model.model,
+        async *stream({ signal }) {
+          active++
+          try {
+            for (let index = 0; !stopStreams.signal.aborted && !signal.aborted && index < 1600; index++) {
+              yield { type: 'text', text: '核对第 ' + (index + 1) + ' 项。' + (index % 12 === 11 ? '\n\n' : '') }
+              await delay(45)
+            }
+            yield { type: 'finish', reason: 'stop' }
+          } finally {
+            active--
+          }
+        },
+      })
+    },
+  }
+  const host = await startTestHost({ demo: false, providerId: model.providerId, plugins: [plugin] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: '验收助手', harnessId: 'standard', mode: 'agent', skills: [], model },
+    })
+    const { room } = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '并行验收', memberIds: [agent.id] },
+    })
+    const page = await browser.newPage({ viewport: { width: 2560, height: 1440 }, deviceScaleFactor: 2, locale: 'zh-CN' })
+    await enrollBrowser(page, host, { name: 'Room bench' })
+    const device = host.host.security.devices.list().find(item => item.name === 'Room bench')!
+    expect((await owner.confirmed('devices/' + device.id, { method: 'PATCH', body: { dataScope: 'all' } })).ok).toBe(true)
+    await page.reload()
+    await connected(page)
+    await page.getByRole('radio', { name: 'Agent 与聊天室', exact: true }).first().click()
+    await page.locator('#session-navigation .agent-room-nav-row').filter({ hasText: '并行验收' }).click()
+    const editor = page.locator('.agent-room-input-wrap .cm-content:visible')
+    await editor.waitFor()
+    const cdp = await page.context().newCDPSession(page)
+    if (cpu > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpu })
+    await owner.json('agent-rooms/' + room.room.id + '/messages', {
+      method: 'POST',
+      body: { requestId: randomUUID(), targetAgentId: agent.id, text: '逐项复核' },
+    })
+    for (let i = 1; i <= 2; i++) {
+      await host.host.bridge.createTask({ prompt: '代码会话 ' + i, mode: 'chat', model, requestId: randomUUID() })
+    }
+    await expect.poll(() => active, { timeout: 10000 }).toBe(3)
+    const output = page.locator('.agent-room-msg-agent').last()
+    await expect.poll(() => output.textContent()).toContain('核对第')
+    const results = []
+    // Counterbalance order: a longer reply should not systematically penalise either mode.
+    for (const reduce of [false, true, true, false]) {
+      await cdp.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-transparency', value: reduce ? 'reduce' : 'no-preference' }],
+      })
+      await editor.fill('')
+      await delay(400)
+      const before = await output.textContent()
+      const probe = await page.evaluateHandle(() => {
+        const gaps: number[] = []
+        const long: number[] = []
+        const observer = new PerformanceObserver(list => {
+          for (const entry of list.getEntries()) long.push(entry.duration)
+        })
+        observer.observe({ type: 'longtask' })
+        let previous = 0
+        let frame = 0
+        const sample = (at: number) => {
+          if (previous) gaps.push(at - previous)
+          previous = at
+          frame = requestAnimationFrame(sample)
+        }
+        frame = requestAnimationFrame(sample)
+        return () => {
+          cancelAnimationFrame(frame)
+          observer.disconnect()
+          const rail = getComputedStyle(document.querySelector('.work-rail')!)
+          return { gaps, long, sheen: rail.boxShadow !== 'none', filter: rail.backdropFilter, scale: devicePixelRatio }
+        }
+      })
+      const keys = await measureTyping(page, editor)
+      const metrics = await probe.evaluate(stop => stop())
+      await probe.dispose()
+      expect(metrics.filter).toBe('none')
+      expect(metrics.scale).toBe(2)
+      expect(keys).toHaveLength(24)
+      expect(await output.textContent()).not.toBe(before)
+      expect(active).toBe(3)
+      results.push({ reduce, cpu, load: loadavg()[0], keys, ...metrics })
+    }
+    stopStreams.abort()
+    await expect.poll(() => active).toBe(0)
+    const directory = 'test-results/space-performance'
+    await mkdir(directory, { recursive: true })
+    await writeFile(join(directory, label + '-room.json'), JSON.stringify(results, null, 2) + '\n')
+  } finally {
+    stopStreams.abort()
+    await browser.close()
+    await host.close()
+  }
+})

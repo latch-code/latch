@@ -609,6 +609,26 @@ describe('resizable sidebar', () => {
     await sidebar.locator(`[data-task-id="${other}"]`).click()
     await page.keyboard.press('Alt+1')
     await expect.poll(() => first.getAttribute('aria-current')).toBe('page')
+    await owner.json(`tasks/${other}`, { method: 'PATCH', body: { pinned: true } })
+    const shelf = sidebar.locator('[data-shelf="pinned"]')
+    const top = () => first.getAttribute('data-task-id')
+    await shelf.locator(`[data-task-id="${other}"]`).waitFor()
+    expect(await top()).toBe(pinned)
+    await first.press('Alt+ArrowDown')
+    await expect.poll(top).toBe(other)
+    await page.keyboard.press('Alt+1')
+    await expect.poll(() => first.getAttribute('aria-current')).toBe('page')
+    await page.reload()
+    await expect.poll(top).toBe(other)
+    const target = await shelf.locator(`[data-task-id="${pinned}"]`).boundingBox()
+    await first.locator('.project-grip').hover()
+    await page.mouse.down()
+    await page.mouse.move(target!.x + 24, target!.y + target!.height - 3, { steps: 8 })
+    await page.mouse.up()
+    await expect.poll(top).toBe(pinned)
+    for (const id of [pinned, other]) {
+      expect(await sidebar.locator(`.session-group:not([data-shelf="pinned"]) [data-task-id="${id}"]`).count()).toBe(1)
+    }
   })
 
   it('keeps the next project below the folding project throughout the animation', async () => {
@@ -858,8 +878,7 @@ describe('session panel', () => {
       // Only results nobody can vouch for take a second line.
       expect(await height(id)).toBe(id === 'forced' ? 46 : 34)
       expect(await row(id).locator('.session-meta').count()).toBe(id === 'forced' ? 1 : 0)
-      // The Harness remains in the name but its brand no longer repeats on every line.
-      expect(await row(id).locator('.session-line .brand-tile').count()).toBe(0)
+      expect(await row(id).locator('.session-lead .brand-tile').count()).toBe(1)
       expect(await row(id).locator('.session-item-main').ariaSnapshot()).toContain('Latch 内置')
       expect(await row(id).locator('.session-item-main').ariaSnapshot()).not.toContain('默认模型')
     }

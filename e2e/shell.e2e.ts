@@ -132,8 +132,8 @@ describe('the shell', () => {
     await page.screenshot({ path: `${CONNECTION_SHOTS}/board-1440-dark.png`, animations: 'disabled' })
     const fill = (element: Element) => getComputedStyle(element).backgroundColor
     const checkTrack = async (group: Locator) => {
-      expect(await group.evaluate(fill)).toBe('rgb(0, 0, 0)')
-      await expect.poll(() => group.getByRole('radio', { checked: true }).evaluate(fill)).toBe('rgb(12, 12, 12)')
+      expect(await group.evaluate(fill)).toBe('rgb(13, 13, 13)')
+      await expect.poll(() => group.getByRole('radio', { checked: true }).evaluate(fill)).toBe('rgb(30, 30, 30)')
     }
     await checkTrack(page.locator('.shell-view-switch'))
     await switchView(page, 'chat')
@@ -816,7 +816,7 @@ describe('the shell', () => {
     }
   })
 
-  it('puts each rail place on the stage and leaves the rail and the column where they stand', async () => {
+  it('keeps the rail and restores the original column after the inbox borrows its place', async () => {
     const page = await open(1440, 900, '入口都在右边')
     try {
       await allData(page)
@@ -881,10 +881,11 @@ describe('the shell', () => {
       await inbox.waitFor()
       await expect.poll(lit).toEqual(['需要你'])
       expect(await inColumn()).toBe('Agent 与聊天室')
-      expect(await frame()).toEqual(stood)
+      expect(await frame()).toEqual(['collapsed', 50, 50])
       await list('Agent 与聊天室').click()
       await inbox.waitFor({ state: 'hidden' })
       await agents.waitFor()
+      expect(await frame()).toEqual(stood)
       await expect.poll(lit).toEqual(['Agent 与聊天室'])
       // From 需要你, 项目与代码 is still where it was left, with its draft.
       await tool('需要你').click()
@@ -1346,6 +1347,43 @@ describe('the shell', () => {
       expect(await homeInput(page).evaluate(input => document.activeElement === input)).toBe(true)
       await page.keyboard.type('work')
       expect(await promptValue(homeInput(page))).toBe('work')
+    } finally {
+      await page.context().close()
+    }
+  })
+
+  it('does not take focus back from an editor entered on the first frame after a space shortcut', async () => {
+    const { sessionId } = await host.host.bridge.createTask({ prompt: '切换后继续输入', mode: 'chat', requestId: randomUUID() })
+    const page = await open(1440, 900, '切换输入焦点')
+    try {
+      await allData(page)
+      await openSession(page, sessionId)
+      const field = page.locator('main.workspace .composer-stack .cm-content:visible').first()
+      await field.waitFor()
+      await page.keyboard.press('Meta+Shift+Digit2')
+      await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-space-primary'))).toBe(true)
+      // Enter the field before the delayed navigation fallback. No polling or key delay may hide this race.
+      await page.evaluate(() => {
+        const enter = (event: KeyboardEvent) => {
+          if (event.code !== 'Digit1') return
+          window.removeEventListener('keydown', enter, true)
+          requestAnimationFrame(() => {
+            const editor = Array.from(document.querySelectorAll<HTMLElement>('main.workspace .composer-stack .cm-content')).find(
+              node => node.checkVisibility() && !node.closest('[inert]') && node.isContentEditable,
+            )
+            editor?.focus()
+            if (editor && editor === document.activeElement) editor.dataset.focusedOnSwitch = ''
+          })
+        }
+        window.addEventListener('keydown', enter, true)
+      })
+      await page.keyboard.press('Meta+Shift+Digit1')
+      await field.waitFor()
+      await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+      expect(await field.getAttribute('data-focused-on-switch')).toBe('')
+      expect(await field.evaluate(node => node === document.activeElement)).toBe(true)
+      await page.keyboard.type('keep typing')
+      await expect.poll(() => promptValue(field)).toBe('keep typing')
     } finally {
       await page.context().close()
     }

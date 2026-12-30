@@ -142,7 +142,7 @@ export function projectPinsOf(input: unknown): ProjectPin[] {
 export function setProjectPin(pin: ProjectPin, enabled: boolean) {
   const key = projectPinKey(pin)
   const rest = snapshot().projectPinsByComputer.filter(row => projectPinKey(row) !== key)
-  setPreference('projectPinsByComputer', enabled ? projectPinsOf([pin, ...rest]) : rest)
+  setPreference('projectPinsByComputer', enabled ? projectPinsOf([...rest.slice(-127), pin]) : rest)
 }
 
 export interface Preferences {

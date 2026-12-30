@@ -26,7 +26,7 @@ it(
   'creates an Agent Chat Room, runs live @mention auto-relay, inspects/steers side thread, switches engine mid-task, and stays clean across viewports and dark theme',
   SLOW,
   async () => {
-    const host = await startTestHost({ demo: false })
+    const host = await startTestHost({ demo: false, hostName: '工作 Mac' })
     const browser = await chromium.launch(browserLaunchOptions())
     await mkdir(OUT, { recursive: true })
     try {
@@ -140,6 +140,12 @@ it(
       // Type `@小` in PromptEditor to trigger autocomplete popup, pick `@小满`, and verify live highlight chip appears inside composer!
       const composer = page.locator('.agent-room-input-wrap [role="textbox"]')
       await composer.click()
+      await page.keyboard.type('@小')
+      await page.locator('.agent-room-suggest').waitFor()
+      await page.keyboard.press('Shift+Enter')
+      await expect.poll(() => composer.locator('.cm-line').count()).toBe(2)
+      expect(await composer.locator('.prompt-chip').count()).toBe(0)
+      await composer.press('ControlOrMeta+a')
       await page.keyboard.type('@小')
       await page.locator('.agent-room-suggest').waitFor({ state: 'visible', timeout: 5_000 })
       await page.locator('.agent-room-suggest-item').first().click({ timeout: 5_000 })
@@ -326,7 +332,17 @@ it(
       await firstAgentMsg.getByRole('button', { name: '引用', exact: true }).click({ timeout: 5_000 })
       await page.locator('.agent-room-reply-bar').waitFor({ state: 'visible', timeout: 5_000 })
       await composer.click()
+      const revisitRoom = async () => {
+        const chats = page.locator('#session-navigation .unified-chats-section')
+        await chats.locator('button[data-agent-id]').filter({ hasText: '小满' }).first().click()
+        await page.getByRole('textbox', { name: '给小满发消息', exact: true }).waitFor({ timeout: 5000 })
+        await chats.locator('button.agent-room-nav-row').filter({ hasText: '桌面端联调' }).click()
+        await composer.waitFor()
+      }
       await page.keyboard.type('好的收到，已核对')
+      await revisitRoom()
+      await page.locator('.agent-room-reply-bar').waitFor({ timeout: 5000 })
+      await expect.poll(() => composer.textContent()).toContain('好的收到，已核对')
       await page.getByRole('button', { name: '发送' }).click({ timeout: 5_000 })
       const inlineQuote = page.locator('button.agent-room-quote-inline').last()
       await inlineQuote.waitFor({ state: 'visible', timeout: 5_000 })
@@ -349,6 +365,24 @@ it(
         )
         .toBe(true)
       await page.screenshot({ path: join(OUT, 'desktop-dark-quote-anchored.png') })
+      const readingOffset = () =>
+        firstAgentMsg.evaluate(element => {
+          const viewport = element.closest('.agent-room-timeline')!
+          return Math.round(element.getBoundingClientRect().top - viewport.getBoundingClientRect().top)
+        })
+      // Let the native smooth jump finish before recording the user's reading position.
+      await page.locator('.agent-room-timeline').evaluate(async node => {
+        let stable = 0
+        let previous = node.scrollTop
+        while (stable < 4) {
+          await new Promise(requestAnimationFrame)
+          stable = previous === node.scrollTop ? stable + 1 : 0
+          previous = node.scrollTop
+        }
+      })
+      const previousOffset = await readingOffset()
+      await revisitRoom()
+      await expect.poll(async () => Math.abs((await readingOffset()) - previousOffset)).toBeLessThanOrEqual(2)
 
       // Governance assertions: ZERO spurious notifications on the Bell badge, ZERO leaked room sessions in Code sidebar,
       // and in 我的 Agent the left-sidebar toggle sits on the LEFT inside `.titlebar-lead` (never stranded on the far right),
@@ -900,6 +934,118 @@ it(
     }
   },
 )
+
+it('retries the same room message once after switching rooms and retains only a check after reload', async () => {
+  const host = await startTestHost({ demo: true, hostName: '工作 Mac' })
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({
+    locale: 'zh-CN',
+    viewport: { width: 1440, height: 900 },
+    reducedMotion: 'reduce',
+    colorScheme: 'light',
+  })
+  page.setDefaultTimeout(8000)
+  try {
+    await mkdir(OUT, { recursive: true })
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: '联调助手', harnessId: 'standard', mode: 'agent', skills: [] },
+    })
+    const create = (title: string) =>
+      owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title, memberIds: [agent.id], replies: { mode: 'mentions' } },
+      })
+    const { room } = await create('重试验收')
+    await create('其他讨论')
+    const base = 'agent-rooms/' + room.room.id
+    const posts: { text: string; requestId: string }[] = []
+    const delivered = '已送达，只有回执丢失'
+    let accepted = false
+    await fullScopeBrowser(page, host, owner, 'Room retry')
+    await page.route(`**/link/api/${base}/messages`, async route => {
+      if (route.request().method() !== 'POST') return route.continue()
+      posts.push(route.request().postDataJSON())
+      if (posts.at(-1)?.text === delivered) {
+        const response = await route.fetch()
+        accepted = response.ok()
+        await response.dispose()
+        return route.abort('failed')
+      }
+      return posts.length === 2 ? route.continue() : route.abort('failed')
+    })
+    const composer = page.locator('.agent-room-input-wrap [role="textbox"]')
+    const choose = async (title: string) => {
+      const row = page.locator('#session-navigation button.agent-room-nav-row').filter({ hasText: title })
+      if (!(await row.isVisible())) await showSidebarSpace(page, 'Agent 与聊天室')
+      await row.click()
+      await page.getByRole('heading', { name: title, exact: true }).waitFor()
+      await composer.waitFor()
+    }
+    await choose('重试验收')
+    const send = page.getByRole('button', { name: '发送', exact: true })
+    const retry = page.getByRole('button', { name: '重试同一次提交' })
+    await composer.fill('核对原请求')
+    await send.click()
+    await retry.waitFor()
+    await choose('其他讨论')
+    expect(await retry.count()).toBe(0)
+    expect(await composer.textContent()).not.toContain('核对原请求')
+    await composer.fill('另一间的草稿')
+    await choose('重试验收')
+    await retry.waitFor()
+    await composer.fill('暂时不发送这段')
+    const selectedRoom = page.locator('#session-navigation .agent-room-nav-row[aria-current="page"]')
+    await expect.poll(() => selectedRoom.evaluate(node => getComputedStyle(node).backgroundColor)).toBe('rgb(255, 255, 255)')
+    await page.screenshot({ path: join(OUT, 'room-send-unknown.png'), animations: 'disabled' })
+    expect(posts).toHaveLength(1)
+    await retry.click()
+    await retry.waitFor({ state: 'detached' })
+    expect(posts).toHaveLength(2)
+    expect(posts[0]).toEqual(posts[1])
+    expect(await composer.textContent()).toContain('暂时不发送这段')
+    const messages = async () => (await owner.json<AgentRoomDetail>(base)).messages.filter(m => m.author.kind === 'person')
+    await expect.poll(async () => (await messages()).map(m => m.text)).toEqual(['核对原请求'])
+    await expect.poll(() => page.locator('.agent-room-timeline .user-bubble').count()).toBe(1)
+    await choose('其他讨论')
+    await expect.poll(() => composer.textContent()).toContain('另一间的草稿')
+    await choose('重试验收')
+    await send.click()
+    await retry.waitFor()
+    expect(posts).toHaveLength(3)
+    expect(posts[2]?.requestId).not.toBe(posts[0]?.requestId)
+    const saved = await page.evaluate(() =>
+      Object.entries(sessionStorage)
+        .filter(([key]) => key.startsWith('latch.room-send.'))
+        .map(([, id]) => id),
+    )
+    expect(saved).toEqual([posts[2]?.requestId])
+    await page.reload()
+    await connected(page)
+    await choose('重试验收')
+    await page.getByText('发送结果未确认，Latch 可能已在处理。', { exact: true }).waitFor()
+    expect(await retry.count()).toBe(0)
+    expect(await composer.textContent()).not.toContain('暂时不发送这段')
+    await page.locator('.agent-room-unknown-actions').getByRole('button', { name: '放弃', exact: true }).click()
+    await page.locator('.agent-room-unknown-actions').waitFor({ state: 'hidden' })
+    expect(posts).toHaveLength(3)
+    expect(await messages()).toHaveLength(1)
+
+    // The Host accepted the message but its HTTP response was lost. Its echo must settle the original write.
+    await composer.fill(delivered)
+    await send.click()
+    await expect.poll(() => accepted).toBe(true)
+    await expect.poll(async () => (await messages()).map(m => m.text)).toEqual(['核对原请求', delivered])
+    await expect.poll(() => page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith('latch.room-send.')))).toBe(false)
+    await expect.poll(() => page.locator('.agent-room-timeline .user-bubble').filter({ hasText: delivered }).count()).toBe(1)
+    expect(await retry.count()).toBe(0)
+    expect(posts).toHaveLength(4)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
 
 it('browses attachments and generated files without opening the member session or preloading its transcript', async () => {
   let workspace = ''

@@ -23,13 +23,13 @@
     font-size: var(--fs-heading);
     font-weight: 600;
   }
-  .inbox-head span,
+  .inbox-head-count,
   .inbox-kicker {
     font-size: var(--fs-caption);
     color: var(--muted);
   }
   /* A tenth entry takes the place already kept for its digit, so the refresh button stays put. */
-  .inbox-head span {
+  .inbox-head-count {
     min-width: 2ch;
     font-variant-numeric: tabular-nums;
   }
@@ -40,7 +40,7 @@
   }
   .inbox-grid {
     /* A dragged list sets its width inline. The numbers match `inboxListWidth`; the handle stands on the track's edge. */
-    --inbox-list-width: clamp(248px, 30%, 370px);
+    --inbox-list-width: clamp(248px, 30%, 264px);
     --inbox-list-track: max(248px, min(var(--inbox-list-width), 100% - 440px));
     position: relative;
     display: grid;
@@ -79,10 +79,21 @@
   .inbox-list {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-6);
-    padding: var(--sp-12);
-    padding-inline-end: calc(var(--sp-12) - var(--ui-scrollbar-gutter));
+    gap: var(--sp-2);
+    background: var(--sidebar);
+    padding: var(--sp-8);
+    padding-inline-end: calc(var(--sp-8) - var(--ui-scrollbar-gutter));
     border-right: 1px solid var(--line);
+  }
+  .inbox-group {
+    margin: var(--sp-12) var(--sp-10) var(--sp-4);
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    font-weight: 500;
+    line-height: var(--lh-caption);
+  }
+  .inbox-group:first-child {
+    margin-top: var(--sp-4);
   }
   .inbox-list button {
     display: flex;
@@ -90,10 +101,10 @@
     min-width: 0;
     width: 100%;
     text-align: left;
-    gap: var(--sp-10);
+    gap: var(--sp-8);
     color: var(--ink);
-    padding: var(--sp-12);
-    border-radius: var(--r-12);
+    padding: var(--sp-8) var(--sp-10);
+    border-radius: var(--r-8);
     border: 0;
     cursor: pointer;
     font: inherit;
@@ -107,13 +118,13 @@
     box-shadow: var(--selected-ring);
   }
   .inbox-list svg {
-    color: var(--amber-icon);
+    color: var(--muted);
     flex: none;
     margin-top: var(--sp-2);
   }
   .inbox-list button span {
     display: grid;
-    gap: var(--sp-4);
+    gap: var(--sp-2);
     min-width: 0;
     flex: 1;
   }
@@ -134,7 +145,13 @@
     line-height: var(--lh-caption);
   }
   .inbox-list button small:first-of-type {
-    color: var(--amber);
+    color: var(--ink-2);
+  }
+  .inbox-list [data-group='decision'] svg {
+    color: var(--amber-icon);
+  }
+  .inbox-list button[data-alert] svg {
+    color: var(--red);
   }
   .inbox-preview {
     padding: var(--sp-32) calc(var(--sp-32) - var(--ui-scrollbar-gutter));
@@ -142,7 +159,7 @@
   }
   .inbox-detail {
     margin: 0 auto;
-    max-width: 700px;
+    max-width: 780px;
     display: flex;
     align-items: flex-start;
     gap: var(--sp-12);

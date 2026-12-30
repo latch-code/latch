@@ -2725,7 +2725,7 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
 })
 
 it('collapses and expands the 我的 Agent 置顶 dock and persists across reload on desktop and phone', async () => {
-  const host = await startTestHost({ plugins: [fixture] })
+  const host = await startTestHost({ hostName: '工作 Mac', plugins: [fixture] })
   const browser = await chromium.launch(browserLaunchOptions())
   try {
     const owner = await host.enroll({ listener: 'unix' })
@@ -2830,7 +2830,7 @@ it('collapses and expands the 我的 Agent 置顶 dock and persists across reloa
 })
 
 it('scales 置顶 columns as the sidebar widens and supports drag-and-drop & keyboard reordering across reloads', async () => {
-  const host = await startTestHost({ plugins: [fixture] })
+  const host = await startTestHost({ hostName: '工作 Mac', plugins: [fixture] })
   const browser = await chromium.launch(browserLaunchOptions())
   try {
     const owner = await host.enroll({ listener: 'unix' })
@@ -2877,6 +2877,15 @@ it('scales 置顶 columns as the sidebar widens and supports drag-and-drop & key
     await expect.poll(() => grid.locator('.unified-pin-btn').count()).toBe(3)
     expect(await narrowestPin()).toBeGreaterThanOrEqual(56)
     await pinsSection.locator('.unified-pins-toggle').waitFor({ state: 'visible' })
+    const expandPins = pinsSection.locator('.unified-pins-toggle')
+    expect(await expandPins.getAttribute('aria-expanded')).toBe('false')
+    await expandPins.press('Enter')
+    await expect.poll(() => grid.locator('.unified-pin-btn').count()).toBe(6)
+    expect(await expandPins.getAttribute('aria-expanded')).toBe('true')
+    await expandPins.press('Space')
+    await expect.poll(() => grid.locator('.unified-pin-btn').count()).toBe(3)
+    expect(await expandPins.getAttribute('aria-expanded')).toBe('false')
+    await expandPins.blur()
     await page.screenshot({ path: `${OUT}/agent-pins-sidebar-default-light.png`, animations: 'disabled' })
 
     // Drag the sidebar handle wider: 5 columns at 394px, then 6 at 444px, which puts all 6 pins on one row and removes the
@@ -2908,7 +2917,10 @@ it('scales 置顶 columns as the sidebar widens and supports drag-and-drop & key
     await page.emulateMedia({ colorScheme: 'light' })
 
     const pinLabels = () => grid.locator('.unified-pin-label').allTextContents()
+    const chatRows = () => agentsNav(page).locator('.unified-chats-section .unified-im-title').allTextContents()
     expect(await pinLabels()).toEqual(names)
+    const timeline = await chatRows()
+    expect(timeline).toEqual(expect.arrayContaining(names))
 
     // Drag the 6th pin (`己六`) onto the 1st pin (`甲一`) and verify instant reorder without falsely opening `己六`.
     const fromBox = (await grid.locator('.unified-pin-btn').nth(5).boundingBox())!
@@ -2949,6 +2961,41 @@ it('scales 置顶 columns as the sidebar widens and supports drag-and-drop & key
     await firstPin.focus()
     await page.keyboard.press('Alt+ArrowRight')
     await expect.poll(pinLabels).toEqual(['乙二', '甲一', '丙三', '己六', '丁四', '戊五'])
+    await pinsSection.getByRole('button', { name: '撤销排序' }).click()
+    await expect.poll(pinLabels).toEqual(expectedAfterRightDrag)
+    await firstPin.hover()
+    await page.mouse.down()
+    await page.mouse.move(slowTo.x + slowTo.width / 2, slowTo.y + slowTo.height / 2)
+    await page.locator('.unified-pin-drag-ghost').waitFor()
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await expect.poll(pinLabels).toEqual(expectedAfterRightDrag)
+    expect(await page.locator('.unified-pin-drag-ghost').count()).toBe(0)
+    expect(await chatRows()).toEqual(timeline)
+
+    // The shortcut indicates the same conversation, while only its original row gets a selected surface.
+    await firstPin.click()
+    await page.mouse.move(800, 550)
+    const original = agentsNav(page).locator('.unified-im-row').filter({ hasText: '甲一' })
+    await expect.poll(() => original.getAttribute('aria-current')).toBe('page')
+    await expect.poll(() => original.evaluate(node => getComputedStyle(node).backgroundColor)).toBe('rgb(255, 255, 255)')
+    const avatar = firstPin.locator('.unified-pin-avatar-wrap')
+    expect(await widthOf(avatar)).toBe(32)
+    expect(await avatar.evaluate(node => getComputedStyle(node).boxShadow)).not.toBe('none')
+    expect(await firstPin.evaluate(node => getComputedStyle(node).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
+    await page.getByRole('textbox', { name: '给甲一发消息', exact: true }).click()
+    expect(await avatar.evaluate(node => getComputedStyle(node).boxShadow)).not.toBe('none')
+    await page.screenshot({ path: `${OUT}/agent-pins-selected-light.png`, animations: 'disabled' })
+    // Re-pin from the lower list with an overflowing dock. The previous sequence stays in place.
+    await widen(-180)
+    await expect.poll(() => widthOf(sidebar)).toBe(264)
+    await original.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: '取消置顶', exact: true }).click()
+    await expect.poll(pinLabels).toEqual(['乙二', '丙三', '己六'])
+    await original.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: '置顶', exact: true }).click()
+    await expect.poll(pinLabels).toEqual(['乙二', '丙三', '己六', '丁四', '戊五', '甲一'])
+    expect(await original.count()).toBe(1)
 
     await context.close()
   } finally {

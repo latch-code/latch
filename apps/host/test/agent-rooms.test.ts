@@ -3319,6 +3319,98 @@ describe('Host Agent Chat Rooms integration', () => {
     },
   )
 
+  it.each(['finish', 'stop', 'different turn', 'different request'])(
+    'previews only the current Standard reply before settlement and keeps its room row stable on %s',
+    SLOW,
+    async outcome => {
+      const release = deferred()
+      const preview = outcome === 'stop' ? '@记录员 请核对第一段可见正文' : '第一段可见正文'
+      const provider: ModelProvider = {
+        id: 'room-preview',
+        name: 'Room preview',
+        model: 'fixture',
+        async *stream() {
+          yield { type: 'reasoning', text: '仅限内部过程' }
+          yield { type: 'text', text: preview }
+          await release.promise
+          yield { type: 'text', text: '，第二段完成。' }
+          yield { type: 'finish', reason: 'stop' }
+        },
+      }
+      const { host, roomId, read, post, stopMember, untilDetached } = await setupStopRoom(true, {
+        demo: false,
+        providerId: provider.id,
+        plugins: [
+          {
+            id: provider.id,
+            version: '1',
+            name: 'Local stream',
+            description: '',
+            activate(ctx) {
+              ctx.registerProvider(provider)
+            },
+          },
+        ],
+      })
+      const restricted = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'work' })
+      const reply = async () => (await read()).messages.findLast(row => row.author.kind === 'agent')
+      // A different turn in the same backing session can have its own live message ID.
+      // A new ID alone is insufficient evidence that its text belongs in this room.
+      const readDetail = HarnessHub.prototype.detail
+      let sawUnrelated = false
+      const unrelatedId = randomUUID()
+      const lookup =
+        outcome === 'different turn' || outcome === 'different request'
+          ? vi.spyOn(HarnessHub.prototype, 'detail').mockImplementation(async function (this: HarnessHub, id: string) {
+              const detail = await readDetail.call(this, id)
+              if (detail.liveText !== preview) return detail
+              sawUnrelated = true
+              if (outcome === 'different turn') return { ...detail, summary: { ...detail.summary, runId: unrelatedId } }
+              return { ...detail, messages: detail.messages.map(row => (row.role === 'user' ? { ...row, requestId: unrelatedId } : row)) }
+            })
+          : undefined
+      try {
+        await post('@检查员 在完成前显示第一段')
+        const row = await waitFor(async () => {
+          const latest = await reply()
+          return latest?.sideSessionId ? latest : undefined
+        })
+        if (lookup) {
+          await expect.poll(() => sawUnrelated, { timeout: 3000 }).toBe(true)
+          expect((await reply())?.text).not.toContain(preview)
+        } else {
+          await expect.poll(async () => (await host.host.bridge.detail(row.sideSessionId!)).liveText).toBe(preview)
+          await expect.poll(async () => (await reply())?.text, { timeout: 3000 }).toBe(preview)
+        }
+        expect(await reply()).toMatchObject({ id: row.id, status: 'running' })
+        expect(JSON.stringify(await read())).not.toContain('仅限内部过程')
+        const blocked = await restricted.request('agent-rooms/' + roomId)
+        expect(blocked.ok).toBe(false)
+        expect(await blocked.text()).not.toContain('第一段可见正文')
+        if (outcome === 'stop') {
+          const stopping = stopMember()
+          await untilDetached()
+          release.resolve()
+          await stopping
+          const final = await read()
+          expect(final.messages.filter(message => message.author.kind === 'agent')).toMatchObject([
+            { id: row.id, status: 'cancelled', text: preview + '\n\n（已手动停止）' },
+          ])
+          expect(final.room.activeSpeakers ?? []).toEqual([])
+          return
+        }
+        release.resolve()
+        await expect.poll(async () => (await reply())?.status).toBe('completed')
+        const answers = (await read()).messages.filter(message => message.author.kind === 'agent')
+        expect(answers).toHaveLength(1)
+        expect(answers[0]).toMatchObject({ id: row.id, text: '第一段可见正文，第二段完成。' })
+      } finally {
+        lookup?.mockRestore()
+        release.resolve()
+      }
+    },
+  )
+
   it(
     'returns HTTP 201 immediately with starting placeholders, streams scoped agent-room.live frames without leaking to narrow devices, and retires orphan sessions on mid-startup stop',
     SLOW,

@@ -6,8 +6,8 @@ import type { AgentRoomMessage, AgentRoomReplies, CustomAgentSummary } from '@la
 import { AgentRoomComposer } from '../src/agents/rooms/AgentRoomComposer.tsx'
 import { CollaborationPending } from '../src/agents/collaboration/receipt.ts'
 import type { QuestionReply } from '../src/agents/rooms/QuestionReply.tsx'
-import { roomDefaultReply } from '../src/agents/rooms/roomsModel.ts'
-import { forgetRoomDrafts, rememberRoomDraft, roomDraft } from '../src/core/roomDrafts.ts'
+import { queueRoomSessionRef, roomDefaultReply } from '../src/agents/rooms/roomsModel.ts'
+import { forgetRoomDrafts, retainRoomAuthority, roomDraftFor } from '../src/core/roomDrafts.ts'
 import { forgetStoredDrafts } from '../src/core/sessionDrafts.ts'
 
 const stamp = '2026-12-23T00:00:00.000Z'
@@ -35,6 +35,7 @@ const otherComputer = 'latch://h-0123456789abcdef'
 
 function mount(
   options: {
+    audience?: string
     speakingLocalIds?: string
     room?: string
     deviceId?: string
@@ -87,12 +88,12 @@ function mount(
           defaultReply,
           roomRules: options.replies !== undefined,
           canWrite: true,
-          optimisticStatus: undefined,
+          store: roomDraftFor(location.origin, options.deviceId ?? 'desktop', options.room ?? roomId),
+          audience: options.audience ?? 'initial',
           replyTarget: options.questionReply?.question ?? options.replyTarget ?? null,
           replyBanner: options.questionReply ? { speaker: '小满', text: options.questionReply.question.text } : undefined,
           questionReply: options.questionReply,
           onClearReply: vi.fn(),
-          onOptimisticMessage: vi.fn(),
           onDetailUpdated: vi.fn(),
           onAgentBound: vi.fn(),
           onStopAll: vi.fn(),
@@ -156,16 +157,31 @@ it('says before sending who will answer: the default responder or all the named 
   }
 })
 
+function receipt(input: unknown, deviceId = 'desktop') {
+  return Response.json({
+    room: { room: { id: roomId } },
+    message: { ...(typeof input === 'object' ? input : {}), author: { kind: 'person', deviceId } },
+  })
+}
+
+async function messageBody(input: RequestInfo | URL, init?: RequestInit): Promise<Record<string, unknown> | undefined> {
+  const url = input instanceof Request ? input.url : String(input)
+  if (!url.endsWith('/messages')) return undefined
+  const body = input instanceof Request ? await input.text() : init?.body
+  if (typeof body !== 'string') throw new Error('Expected a JSON message body')
+  return JSON.parse(body)
+}
+
 /** Everything posted to the room, as the Host would receive it. */
-function recordPosts() {
+function recordPosts(unknown = false) {
   quietPage()
   const sent: Record<string, unknown>[] = []
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input instanceof Request ? input.url : input).endsWith('/messages'))
-        sent.push(JSON.parse(input instanceof Request ? await input.text() : String(init?.body)))
-      return new Response(JSON.stringify({ room: {}, message: {} }), { status: 200, headers: { 'content-type': 'application/json' } })
+      const body = await messageBody(input, init)
+      if (body) sent.push(body)
+      return unknown ? Response.json({ room: {}, message: {} }) : receipt(sent.at(-1))
     }),
   )
   return sent
@@ -208,8 +224,9 @@ it('keeps the original quote and answer after a refusal, independent of a normal
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input instanceof Request ? input.url : input).endsWith('/messages')) {
-        posts.push(JSON.parse(input instanceof Request ? await input.text() : String(init?.body)))
+      const body = await messageBody(input, init)
+      if (body) {
+        posts.push(body)
         return new Response(JSON.stringify({ error: 'room-responder-busy', message: '正在处理' }), {
           status: 409,
           headers: { 'content-type': 'application/json' },
@@ -218,7 +235,7 @@ it('keeps the original quote and answer after a refusal, independent of a normal
       return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
     }),
   )
-  rememberRoomDraft(location.origin, 'desktop', roomId, '留在这里的普通消息')
+  roomDraftFor(location.origin, 'desktop', roomId).edit('留在这里的普通消息')
   const view = mount({ questionReply: reply, replies: { mode: 'one', agentId: laozhou.id }, speakingLocalIds: xiaoman.id })
   try {
     await view.start()
@@ -228,7 +245,7 @@ it('keeps the original quote and answer after a refusal, independent of a normal
     await submit(view)
     expect(view.container.querySelector('.agent-room-reply-bar')?.textContent).toContain('小满')
     expect(view.container.querySelector('[role=textbox]')?.textContent).toContain('按原方案继续')
-    expect(roomDraft(location.origin, 'desktop', roomId)).toBe('留在这里的普通消息')
+    expect(roomDraftFor(location.origin, 'desktop', roomId).read().text).toBe('留在这里的普通消息')
     expect(reply.sent).not.toHaveBeenCalled()
     expect(posts[0]).toMatchObject({ text: '按原方案继续', replyToId: quoted.id, plan: { mode: 'answer', responders: [xiaoman.id] } })
     expect(posts[0]).not.toHaveProperty('interruptMessageIds')
@@ -243,7 +260,7 @@ it('keeps the original quote and answer after a refusal, independent of a normal
 })
 
 it('releases an unknown reply to the receipt checker without locking the ordinary draft or reposting a different answer', async () => {
-  const sent = recordPosts()
+  const sent = recordPosts(true)
   const { reply } = pendingQuestion()
   const options: { questionReply?: QuestionReply } = { questionReply: reply }
   const view = mount(options)
@@ -498,6 +515,162 @@ it('keeps an unsent draft when the room is left and reopened, and forgets it wit
   }
 })
 
+it('keeps the referenced session identity with a draft across room switches', async () => {
+  const posts = recordPosts()
+  const first = mount()
+  try {
+    await first.start()
+    const draft = roomDraftFor(location.origin, 'desktop', roomId)
+    await act(async () => {
+      draft.edit('请继续 @docs:notes.md')
+      draft.setFileRefs([{ root: 'docs', path: 'notes.md' }])
+    })
+    await act(async () => {
+      queueRoomSessionRef(roomId, { id: 'task-original', title: '同名会话' })
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    })
+  } finally {
+    first.unmount()
+  }
+  const again = mount()
+  try {
+    await again.start()
+    await submit(again)
+    expect(posts).toEqual([expect.objectContaining({ sessionRefs: ['task-original'], fileRefs: [{ root: 'docs', path: 'notes.md' }] })])
+  } finally {
+    again.unmount()
+  }
+})
+
+it('holds an in-flight room send across unmount, then retries the exact request after a lost response', async () => {
+  quietPage()
+  const posts: unknown[] = []
+  let resolve!: (response: Response) => void
+  const pending = new Promise<Response>(give => {
+    resolve = give
+  })
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const body = await messageBody(input, init)
+    if (body) {
+      posts.push(body)
+      if (posts.length === 1) return pending
+    }
+    return receipt(posts.at(-1))
+  })
+  const first = mount({ replyTarget: quoted })
+  try {
+    await first.start()
+    await first.type('等回执')
+    await submit(first)
+    expect(posts).toHaveLength(1)
+  } finally {
+    first.unmount()
+  }
+  const again = mount()
+  try {
+    await again.start()
+    await submit(again)
+    expect(posts).toHaveLength(1)
+    await act(async () => resolve(Response.json({ error: 'timeout' }, { status: 408 })))
+    expect(again.container.textContent).toContain('重试同一次提交')
+  } finally {
+    again.unmount()
+  }
+  const last = mount()
+  try {
+    await last.start()
+    await last.type('另一段草稿')
+    await submit(last)
+    expect(posts).toHaveLength(1)
+    const retry = [...last.container.querySelectorAll('button')].find(button => button.textContent === '重试同一次提交')
+    await act(async () => retry!.click())
+    expect(posts).toEqual([posts[0], posts[0]])
+    expect(posts[1]).toMatchObject({ replyToId: quoted.id, text: '等回执', requestId: expect.any(String) })
+    expect(last.container.textContent).not.toContain('重试同一次提交')
+    expect(last.container.textContent).toContain('另一段草稿')
+  } finally {
+    last.unmount()
+  }
+})
+
+it('treats an echo for a different device as unknown and blocks retries to a changed room audience', async () => {
+  quietPage()
+  const posts: unknown[] = []
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const body = await messageBody(input, init)
+    if (!body) return Response.json({})
+    posts.push(body)
+    return receipt(posts.at(-1), 'elsewhere')
+  })
+  const original = mount()
+  try {
+    await original.start()
+    await original.type('只给原来的组员')
+    await submit(original)
+    expect(original.container.textContent).toContain('重试同一次提交')
+  } finally {
+    original.unmount()
+  }
+  const changed = mount({ audience: 'new-member' })
+  try {
+    await changed.start()
+    expect(changed.container.textContent).toContain('同步状态')
+    expect(changed.container.textContent).not.toContain('重试同一次提交')
+    await submit(changed)
+    expect(posts).toHaveLength(1)
+  } finally {
+    changed.unmount()
+  }
+})
+
+it('restores a refused send beside new edits without duplicating references or losing the quoted reply', () => {
+  const store = roomDraftFor(location.origin, 'desktop', roomId)
+  const requestId = crypto.randomUUID()
+  const originalFile = { root: 'app', path: 'view.ts' }
+  const otherFile = { root: 'test', path: 'view.ts' }
+  store.edit('第一段')
+  store.setQuote(quoted)
+  store.setSessionRefs([{ id: 'first', title: '会话一' }])
+  store.setFileRefs([originalFile])
+  const original = store.read()
+  expect(
+    store.start(
+      { input: { requestId, text: original.text }, message: quoted, address: () => Promise.resolve({}), audience: 'initial' },
+      false,
+    ),
+  ).toBe(true)
+  store.edit('第二段')
+  store.setFileRefs([originalFile, otherFile])
+  store.setSessionRefs([...original.sessionRefs, { id: 'next', title: '会话二' }])
+  expect(store.finish(requestId, original)).toBe(true)
+  expect(store.read().text).toMatch(/第一段\s+第二段/u)
+  expect(store.read().sessionRefs.map(ref => ref.id)).toEqual(['first', 'next'])
+  expect(store.read().fileRefs).toEqual([originalFile, otherFile])
+  expect(store.readQuote()).toBe(quoted)
+  expect(store.readPending()).toBeNull()
+})
+
+it('drops closed drafts and retry contents on an authority change, leaving only the opaque receipt ID', () => {
+  forgetStoredDrafts(location.origin, 'desktop')
+  const original = roomDraftFor(location.origin, 'desktop', roomId, 'scope-1')
+  const requestId = crypto.randomUUID()
+  original.edit('内部计划')
+  original.setQuote(quoted)
+  const send = { input: { requestId, text: '内部计划' }, message: quoted, address: () => Promise.resolve({}), audience: 'initial' }
+  expect(original.start(send, false)).toBe(true)
+  original.uncertain(send)
+  expect(sessionStorage.getItem(original.key)).toBe(requestId)
+  retainRoomAuthority(location.origin, 'desktop', 'scope-2')
+  expect(original.current()).toBe(false)
+  expect(original.finish(requestId)).toBe(false)
+  const again = roomDraftFor(location.origin, 'desktop', roomId, 'scope-1')
+  expect(again.readQuote()).toBeNull()
+  expect(again.read().text).toBe('')
+  expect(again.readPending()).toEqual({ requestId, sending: false })
+  expect(again.finish(requestId)).toBe(true)
+  expect(sessionStorage.getItem(original.key)).toBeNull()
+})
+
 it('keeps room drafts apart by computer and by device, and clears only what was asked', async () => {
   quietPage()
   const first = mount()
@@ -516,20 +689,20 @@ it('keeps room drafts apart by computer and by device, and clears only what was 
     phone.unmount()
   }
   // The same room id on another computer is another room.
-  rememberRoomDraft(otherComputer, 'desktop', roomId, '另一台电脑上的草稿')
-  expect(roomDraft(location.origin, 'desktop', roomId)).toBe('这台电脑上写到一半')
+  roomDraftFor(otherComputer, 'desktop', roomId).edit('另一台电脑上的草稿')
+  expect(roomDraftFor(location.origin, 'desktop', roomId).read().text).toBe('这台电脑上写到一半')
 
   // That computer's device list changing leaves this computer's draft alone, and keeps its own current device's.
-  rememberRoomDraft(otherComputer, 'tablet', roomId, '平板上的草稿')
+  roomDraftFor(otherComputer, 'tablet', roomId).edit('平板上的草稿')
   forgetStoredDrafts(otherComputer, 'desktop')
-  expect(roomDraft(otherComputer, 'desktop', roomId)).toBe('另一台电脑上的草稿')
-  expect(roomDraft(otherComputer, 'tablet', roomId)).toBe('')
-  expect(roomDraft(location.origin, 'desktop', roomId)).toBe('这台电脑上写到一半')
+  expect(roomDraftFor(otherComputer, 'desktop', roomId).read().text).toBe('另一台电脑上的草稿')
+  expect(roomDraftFor(otherComputer, 'tablet', roomId).read().text).toBe('')
+  expect(roomDraftFor(location.origin, 'desktop', roomId).read().text).toBe('这台电脑上写到一半')
 
   // Losing sight of private content clears one computer's room drafts, every device's.
   forgetRoomDrafts(otherComputer)
-  expect(roomDraft(otherComputer, 'desktop', roomId)).toBe('')
-  expect(roomDraft(location.origin, 'desktop', roomId)).toBe('这台电脑上写到一半')
+  expect(roomDraftFor(otherComputer, 'desktop', roomId).read().text).toBe('')
+  expect(roomDraftFor(location.origin, 'desktop', roomId).read().text).toBe('这台电脑上写到一半')
 })
 
 it('pins simultaneous responders on Hosts that only support reviewed text plans', async () => {

@@ -1,3 +1,6 @@
+import { sessionPinKey } from '../pinOrder.ts'
+import { PIN_COPY } from './ProjectPins.tsx'
+import type { ProjectReorder } from './useProjectReorder.ts'
 import { memo, useContext, useEffect, useRef, useState } from 'react'
 import { escapeSecurityText, type TaskSummary } from '@latch-code/protocol'
 import { Tooltip } from '@latch-code/ui'
@@ -74,6 +77,7 @@ export const LocalSessionRow = memo(function LocalSessionRow({
   project,
   inWaitingShelf,
   inPinnedShelf = false,
+  pinReorder,
   selected,
   unread,
   stopping,
@@ -113,6 +117,7 @@ export const LocalSessionRow = memo(function LocalSessionRow({
   inWaitingShelf: boolean
   /** Drawn inside the 置顶 shelf, which itself says it is pinned; in its own place its accessible words say so. */
   inPinnedShelf?: boolean
+  pinReorder?: ProjectReorder
   selected: boolean
   unread: boolean
   stopping: boolean
@@ -201,10 +206,12 @@ export const LocalSessionRow = memo(function LocalSessionRow({
     .filter(Boolean)
     .map(word => COPY.detailSeparator + word)
     .join('')
-  const lead = <SessionLead mark={rowMark(status)} />
+  const fold = memberCount !== undefined && onFoldMembers
+  const lead = <SessionLead mark={rowMark(status)}>{!fold && <MarkTile mark={harnessMark} size={14} bare />}</SessionLead>
   return (
     <li
       className="session-entry"
+      data-pin-key={inPinnedShelf ? sessionPinKey(task.id) : undefined}
       data-team-member={member ? '' : undefined}
       data-flip-id={task.id}
       data-leaving={leaving ? '' : undefined}
@@ -218,9 +225,7 @@ export const LocalSessionRow = memo(function LocalSessionRow({
         archived={task.archived}
         pinnedCopy={inPinnedShelf}
         data-renaming={renaming ? '' : undefined}>
-        {memberCount !== undefined && onFoldMembers && (
-          <TeamFold count={memberCount} folded={membersFolded} hidden={membersHidden} onToggle={() => onFoldMembers(task.id)} />
-        )}
+        {fold && <TeamFold count={memberCount} folded={membersFolded} hidden={membersHidden} onToggle={() => fold(task.id)} />}
         {renaming ? (
           <div className="session-item-main">
             <span className="session-line">
@@ -253,7 +258,13 @@ export const LocalSessionRow = memo(function LocalSessionRow({
               ref={main}
               type="button"
               className="session-item-main"
-              draggable={!!referenceDrag && !leaving}
+              draggable={!!referenceDrag && !leaving && !pinReorder}
+              aria-keyshortcuts={pinReorder?.['aria-keyshortcuts']}
+              aria-description={pinReorder ? PIN_COPY.drag : undefined}
+              onClickCapture={pinReorder ? event => pinReorder.onClickCapture(event) : undefined}
+              onPointerDown={event => {
+                if (pinReorder && event.target instanceof Element && event.target.closest('.project-grip')) pinReorder.onPointerDown(event)
+              }}
               onDragStart={event => referenceDrag?.start(event, task)}
               onDragEnd={() => referenceDrag?.end()}
               data-task-id={leaving ? undefined : task.id}
@@ -265,12 +276,21 @@ export const LocalSessionRow = memo(function LocalSessionRow({
                 startRename()
               }}
               onKeyDown={event => {
+                pinReorder?.onKeyDown(event)
                 if (event.key !== 'F2' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
                 if (startRename()) event.preventDefault()
               }}>
               <span className="session-line">
-                {lead}
-                <span className="session-title">{title}</span>
+                {pinReorder ? (
+                  <span className="project-grip" title={PIN_COPY.drag}>
+                    {lead}
+                  </span>
+                ) : (
+                  lead
+                )}
+                <span className="session-title" draggable={!!pinReorder && !!referenceDrag && !leaving}>
+                  {title}
+                </span>
                 {handoffWaits && (
                   <span className="session-handoff" aria-hidden="true">
                     {COPY.returnPending}

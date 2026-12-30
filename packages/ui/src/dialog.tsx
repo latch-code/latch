@@ -23,7 +23,7 @@ import { EASING, MOTION, usePresence } from './motion.tsx'
  * Opens and closes a native modal dialog with `open`. The browser makes the rest of the page inert; this keeps Tab
  * inside the dialog (it wraps from the last control to the first), moves focus in on opening and gives it back to
  * the control that had it on closing. Escape and a press on the scrim close it when `dismissible`. A modal opened while
- * another is open is marked `data-stacked`: only the outermost one dims and blurs the page, so the blur never doubles.
+ * another is open is marked `data-stacked` so that only the outermost one dims the page.
  */
 function useModal(
   ref: RefObject<HTMLDialogElement | null>,
@@ -417,7 +417,7 @@ interface DialogContent {
 /**
  * A desktop dialog: md (400) for a confirmation, lg (560) for a form, xl (720) for two columns. A 56px header (title,
  * optional subtitle, close), the body with 24px sides, and a 56px footer on the sidebar's grey with up to two md buttons
- * on the right and a note on the left. It fades in from a scale of .985 over --m-sheet on the blurred scrim. A panel
+ * on the right and a note on the left. It fades in from a scale of .985 over --m-sheet on the dimmed scrim. A panel
  * whose changes apply at once has no 确定 button.
  */
 export function Dialog({

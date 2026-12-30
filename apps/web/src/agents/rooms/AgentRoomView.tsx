@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type PointerEvent,
   type ReactNode,
   type WheelEvent,
@@ -89,7 +90,8 @@ import { VisibleText } from '../../components/VisibleText.tsx'
 import { FileOpenContext, FolderOpenContext } from '../../preview/fileContext.ts'
 import { useHeightTransition } from '../../hooks/useHeightTransition.ts'
 import { discardAttachmentTray } from '../../hooks/useAttachments.ts'
-import { forgetRoomDraft } from '../../core/roomDrafts.ts'
+import { forgetRoomDraft, roomDraftFor, type RoomReading } from '../../core/roomDrafts.ts'
+import { clearAttachmentTray } from '../../hooks/useAttachments.ts'
 import { useStableCallback } from '../../hooks/useStableCallback.ts'
 import { useDelayedFlag, useSteady } from '../../hooks/useSteady.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
@@ -127,6 +129,7 @@ import {
   isRoomCodeReference,
   isUnsettledLocalRoomStatus,
   mergeOptimisticRoomMessages,
+  hasRoomReceipt,
   patchAgentRoom,
   plainRoomQuoteExcerpt,
   RELAY_LIMIT_STEPS,
@@ -1634,6 +1637,35 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   )
 }, areAgentRoomMessageRowPropsEqual)
 
+/** Read geometry only at rest or when leaving. A dispatch group and a windowed-out row have the same key as their slot. */
+function roomReading(el: HTMLElement, stream: HTMLElement, firstId: string): RoomReading {
+  const top = el.getBoundingClientRect().top
+  const rows = stream.children
+  let from = 0
+  let to = rows.length
+  while (from < to) {
+    const mid = (from + to) >>> 1
+    if (rows[mid].getBoundingClientRect().bottom <= top) from = mid + 1
+    else to = mid
+  }
+  const row = rows[from]
+  const key = row?.getAttribute('data-room-block') ?? row?.getAttribute('data-room-block-slot')
+  return {
+    top: el.scrollTop,
+    firstId,
+    ...(row && key ? { block: { key, offset: row.getBoundingClientRect().top - top } } : {}),
+  }
+}
+
+function positionInRoom(el: HTMLElement, stream: HTMLElement, saved: RoomReading, firstId: string) {
+  if (saved.block) {
+    const key = CSS.escape(saved.block.key)
+    const row = stream.querySelector(`[data-room-block="${key}"], [data-room-block-slot="${key}"]`)
+    if (row) return el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.block.offset
+  }
+  return firstId === saved.firstId ? saved.top : undefined
+}
+
 export function AgentRoomView({
   shell,
   roomId,
@@ -1730,7 +1762,10 @@ export function AgentRoomView({
 
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
-  const [quoteTarget, setReplyTarget] = useState<AgentRoomMessage | null>(null)
+  // AgentsPage keys this view by authority and room. Only the composer subscribes to typing.
+  const [store] = useState(() => roomDraftFor(storageScope(api), snapshot.device.id, roomId, snapshotAuthority(snapshot)))
+  const quoteTarget = useSyncExternalStore(store.subscribe, store.readQuote, store.readQuote)
+  const setReplyTarget = store.setQuote
   const [responding, selectResponse] = useState<{
     question: AgentRoomMessage
     mode: ReplyMode
@@ -1745,7 +1780,12 @@ export function AgentRoomView({
   if (responding && (!active || !shell.access.scopes.has('run') || responding.authority !== snapshotAuthority(snapshot)))
     selectResponse(undefined)
   if (recordSource && (!active || !shell.access.scopes.has('run'))) setRecordSource(undefined)
-  const [optimisticMsg, setOptimisticMsg] = useState<AgentRoomMessage | null>(null)
+  const pending = useSyncExternalStore(store.subscribe, store.readPending, store.readPending)
+  const optimisticMsg = useMemo(() => {
+    const message = pending?.send?.message
+    if (!message) return null
+    return pending?.sending && message.status !== 'sending' ? { ...message, status: 'sending' as const } : message
+  }, [pending])
   const [optimisticBoundAgents, setOptimisticBoundAgents] = useState<CustomAgentSummary[]>([])
   const [stoppingRemoteIds, setStoppingRemoteIds] = useState<ReadonlySet<string>>(() => new Set())
   const [retryingRoomAgents, setRetryingRoomAgents] = useState<ReadonlySet<string>>(() => new Set())
@@ -1755,7 +1795,8 @@ export function AgentRoomView({
   const streamRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<AgentRoomComposerHandle>(null)
   const pinnedRoomRef = useRef<string | null>(null)
-  const prevActiveRef = useRef(active)
+  const restoring = useRef<RoomReading | undefined>(undefined)
+  const lastSend = useRef(optimisticMsg?.requestId)
   const followBottomRef = useRef(true)
   const prependAnchorRef = useRef<{ firstId: string; height: number; top: number } | null>(null)
   const readerIntentUntilRef = useRef(0)
@@ -1830,11 +1871,9 @@ export function AgentRoomView({
   )
 
   useEffect(() => {
-    if (!optimisticMsg || !detail) return
-    if (detail.messages.some(m => m.requestId === optimisticMsg.requestId)) {
-      setOptimisticMsg(null)
-    }
-  }, [detail, optimisticMsg])
+    if (!pending || detail?.room.id !== roomId || !hasRoomReceipt(detail.messages, pending.requestId, snapshot.device.id)) return
+    if (store.finish(pending.requestId) && pending.send?.input.attachmentIds?.length) clearAttachmentTray(api, 'room:' + roomId)
+  }, [api, detail, pending, store, roomId, snapshot.device.id])
 
   const firstMessageId = detail?.messages[0]?.id ?? ''
   const lastMessage = detail?.messages.at(-1)
@@ -1886,6 +1925,8 @@ export function AgentRoomView({
   const jumpToLatest = useCallback(() => {
     const el = scrollRef.current
     pendingAnchorRef.current = null
+    restoring.current = undefined
+    store.savePosition(undefined)
     smoothJumpUntilRef.current = 0
     followBottomRef.current = true
     readerIntentUntilRef.current = 0
@@ -1893,7 +1934,7 @@ export function AgentRoomView({
     touchHeldRef.current = false
     setAway(false)
     if (el) writeRoomScrollTop(el, el.scrollHeight)
-  }, [writeRoomScrollTop])
+  }, [store, writeRoomScrollTop])
 
   const scrollAndHighlightMessage = useCallback(
     (targetId: string): boolean => {
@@ -2043,38 +2084,80 @@ export function AgentRoomView({
     return () => cancelAnimationFrame(frame)
   }, [active, roomFocus, focusTargetReady, handleJumpToMessage, focusedDecision, chooseQuestion, beginReply, detail?.messages])
 
-  // Pre-paint anchoring ONLY for structural events: room entry/reactivation, loadOlder prepend, and immediate user send.
+  // Activity may hide the page before cleanup. Capture the last visible anchor at scroll end as well.
+  const rememberReading = useStableCallback(() => {
+    const el = scrollRef.current
+    const stream = streamRef.current
+    if (!el || !stream || !el.clientHeight || restoring.current || !store.current()) return
+    store.savePosition(followBottomRef.current ? undefined : roomReading(el, stream, firstMessageId))
+  })
+  useLayoutEffect(() => {
+    if (!active || !detailMatchesRoom) return undefined
+    const el = scrollRef.current
+    el?.addEventListener('scrollend', rememberReading)
+    return () => {
+      rememberReading()
+      el?.removeEventListener('scrollend', rememberReading)
+      pinnedRoomRef.current = null
+    }
+  }, [active, detailMatchesRoom, rememberReading])
+
+  // Restore an explicit reading position before paint. Only a new send or a deliberate jump returns to the tail.
   useLayoutEffect(() => {
     const el = scrollRef.current
-    if (!el || !detailMatchesRoom) return
-
+    const stream = streamRef.current
+    if (!el || !stream || !active || !detailMatchesRoom) return
+    const entering = pinnedRoomRef.current !== roomId
+    const sent = !!optimisticMsg && optimisticMsg.requestId !== lastSend.current
+    lastSend.current = optimisticMsg?.requestId
+    if (entering) {
+      pinnedRoomRef.current = roomId
+      readerIntentUntilRef.current = 0
+      restoring.current = roomFocus && roomFocus.seq !== handledFocusSeqRef.current ? undefined : store.readPosition()
+    }
+    if (restoring.current && !sent) {
+      const top = positionInRoom(el, stream, restoring.current, firstMessageId)
+      if (top !== undefined) {
+        restoring.current = undefined
+        followBottomRef.current = false
+        setAway(true)
+        writeRoomScrollTop(el, top)
+        return
+      }
+      if (entering && detail.hasOlder) {
+        followBottomRef.current = false
+        void loadOlder(AGENT_ROOM_LIMITS.messages)
+        return
+      }
+      if (loadingOlder) return
+      restoring.current = undefined
+      jumpToLatest()
+      return
+    }
+    if (entering || sent) {
+      jumpToLatest()
+      return
+    }
     const anchor = prependAnchorRef.current
     if (anchor && firstMessageId && firstMessageId !== anchor.firstId) {
       prependAnchorRef.current = null
       const delta = el.scrollHeight - anchor.height
       if (delta > 0) writeRoomScrollTop(el, anchor.top + delta)
-      return
     }
-
-    const reactivated = !prevActiveRef.current && active
-    prevActiveRef.current = active
-    const enteringRoom = pinnedRoomRef.current !== roomId || reactivated
-    if (enteringRoom) {
-      if (el.clientHeight <= 0 && !active) return
-      pinnedRoomRef.current = roomId
-      followBottomRef.current = true
-      readerIntentUntilRef.current = 0
-      setAway(false)
-      writeRoomScrollTop(el, el.scrollHeight)
-      return
-    }
-
-    if (optimisticMsg) {
-      followBottomRef.current = true
-      setAway(false)
-      writeRoomScrollTop(el, el.scrollHeight)
-    }
-  }, [roomId, detailMatchesRoom, firstMessageId, optimisticMsg, active, writeRoomScrollTop])
+  }, [
+    roomId,
+    detailMatchesRoom,
+    firstMessageId,
+    optimisticMsg,
+    active,
+    store,
+    roomFocus,
+    detail?.hasOlder,
+    loadingOlder,
+    loadOlder,
+    writeRoomScrollTop,
+    jumpToLatest,
+  ])
 
   // Ongoing streaming / message-append follow-pinning runs in a coalesced rAF instead of forcing synchronous layout per tick.
   useEffect(() => {
@@ -2163,7 +2246,7 @@ export function AgentRoomView({
 
   const handleTimelineScroll = useCallback(() => {
     const el = scrollRef.current
-    if (!el || pinnedRoomRef.current !== roomId) return
+    if (!el || pinnedRoomRef.current !== roomId || el.clientHeight <= 0) return
     if (writtenTopRef.current !== null && Math.abs(el.scrollTop - writtenTopRef.current) < 1) {
       writtenTopRef.current = null
       return
@@ -2171,19 +2254,20 @@ export function AgentRoomView({
     writtenTopRef.current = null
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight
     const readerActive = pointerHeldRef.current || touchHeldRef.current || performance.now() < readerIntentUntilRef.current
+    if (readerActive) restoring.current = undefined
     if (distance <= 24) {
       if (performance.now() < smoothJumpUntilRef.current) return
       if (!followBottomRef.current) {
         followBottomRef.current = true
+        store.savePosition(undefined)
         setAway(false)
       }
     } else if (readerActive && distance > 64) {
-      if (followBottomRef.current) {
-        followBottomRef.current = false
-        setAway(true)
-      }
+      followBottomRef.current = false
+      setAway(true)
+      store.savePosition({ top: el.scrollTop, firstId: firstMessageId })
     }
-  }, [roomId])
+  }, [roomId, firstMessageId, store])
 
   const handleTimelineWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
     if (event.deltaY === 0 || event.ctrlKey) return
@@ -2402,6 +2486,9 @@ export function AgentRoomView({
   }, [timelineDerived.timelineBlocks])
   const roomKeepKeys = useMemo(() => {
     const keep: string[] = []
+    // The anchor can arrive after the first render when an older page is fetched.
+    const restoreKey = store.readPosition()?.block?.key
+    if (restoreKey) keep.push(restoreKey)
     if (anchoredMessage) {
       const anchoredKey = blockKeyByMsgId.get(anchoredMessage.id)
       if (anchoredKey) keep.push(anchoredKey)
@@ -2414,7 +2501,7 @@ export function AgentRoomView({
       }
     }
     return keep
-  }, [anchoredMessage, blockKeyByMsgId, timelineDerived.timelineBlocks])
+  }, [anchoredMessage, blockKeyByMsgId, timelineDerived.timelineBlocks, store])
   const blockWindow = useRoomBlockWindow({
     scroller: scrollRef,
     roomId,
@@ -3680,12 +3767,12 @@ export function AgentRoomView({
                 roomRules={roomRules}
                 canWrite={canWrite}
                 backdropClear={showBackdrop}
-                optimisticStatus={optimisticMsg?.status}
+                store={store}
+                audience={roomAddress(currentRoom)}
                 replyTarget={replyTarget}
                 questionReply={inlineReply}
                 replyBanner={replyBanner}
                 onClearReply={handleClearReply}
-                onOptimisticMessage={setOptimisticMsg}
                 onDetailUpdated={setDetail}
                 onAgentBound={handleAgentBound}
                 onStopAll={handleStopAll}

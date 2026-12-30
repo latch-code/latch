@@ -30,6 +30,7 @@ const over = ([r, g, b, a]: Rgba, base: Rgba): Rgba => [r * a + base[0] * (1 - a
 const linear = (channel: number) => (channel / 255 <= 0.04045 ? channel / 255 / 12.92 : ((channel / 255 + 0.055) / 1.055) ** 2.4)
 const luminance = ([r, g, b]: Rgba) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
 const contrast = (a: Rgba, b: Rgba) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05)
+const gray = (n: number) => [n, n, n, 1]
 
 /** Both themes' colours: the light tokens with the dark block over them. */
 const themes = () => {
@@ -437,6 +438,29 @@ describe('design tokens', () => {
     }
   })
 
+  it('uses three neutral ink levels on the entire monochrome workbench', () => {
+    const preview = document.createElement('span')
+    preview.dataset.palette = 'mono'
+    document.body.append(preview)
+    try {
+      for (const theme of ['light', 'dark']) {
+        preview.style.colorScheme = theme
+        const read = (token: string) => {
+          preview.style.color = `var(--${token})`
+          return colour(getComputedStyle(preview).color)
+        }
+        const surfaces = ['work-rail', 'work-list', 'work-canvas', 'work-composer', 'work-sunken', 'bubble'].map(read)
+        const text = ['work-ink', 'work-ink-2', 'work-muted', 'work-faint'].map(read)
+        expect(surfaces).toEqual((theme === 'light' ? [239, 246, 252, 255, 243, 240] : [11, 17, 22, 30, 13, 34]).map(gray))
+        expect(text).toEqual((theme === 'light' ? [20, 61, 92, 92] : [242, 199, 148, 148]).map(gray))
+        expect(read('syn-comment')).toEqual(read('work-muted'))
+        for (const ink of text) for (const ground of surfaces) expect(contrast(ink, ground)).toBeGreaterThanOrEqual(5.2)
+      }
+    } finally {
+      preview.remove()
+    }
+  })
+
   it('uses the monochrome floating surface across ordinary dark overlays and keeps the locked drawer on its own surface', () => {
     const root = document.documentElement
     const previous = root.dataset.theme
@@ -455,7 +479,7 @@ describe('design tokens', () => {
     document.body.append(host)
     try {
       root.dataset.theme = 'dark'
-      for (const element of surfaces) expect(colour(getComputedStyle(element).backgroundColor), element.className).toEqual([12, 12, 12, 1])
+      for (const element of surfaces) expect(colour(getComputedStyle(element).backgroundColor), element.className).toEqual([30, 30, 30, 1])
       expect(colour(getComputedStyle(secure).backgroundColor)).toEqual(colour(themes().dark.get('--raised')!))
     } finally {
       host.remove()
@@ -522,7 +546,7 @@ describe('design tokens', () => {
     const [lockChosen] = blocks(`:root[data-theme='dark'] ${scope}`)
     // Layout, motion and the surface under an element stay free; every other token is locked.
     const free =
-      /^--(?:sidebar-width|sidebar-open-width|inspector-width|inspector-open-width|content-width|gutter|topbar-height|touch|layer-(?:xs|sm|md|lg|xl)|z-[a-z]+|scrim-blur|m-[a-z]+|e-[a-z]+|surface)$/u
+      /^--(?:sidebar-width|sidebar-open-width|inspector-width|inspector-open-width|content-width|gutter|topbar-height|touch|layer-(?:xs|sm|md|lg|xl)|z-[a-z]+|m-[a-z]+|e-[a-z]+|surface)$/u
     const expected = (theme: Map<string, string>) => [...theme].filter(([name]) => !free.test(name))
     expect([...(lockLight ?? [])]).toEqual(expected(block(':root')))
     expect([...(lockSystem ?? [])]).toEqual(expected(block(":root[data-theme='dark']")))
@@ -605,7 +629,7 @@ describe('design tokens', () => {
     expect(order.map(([name]) => name)).toEqual(['--z-float', '--z-scrim', '--z-slide', '--z-focus', '--z-page', '--z-toast'])
     const levels = order.map(([, value]) => Number(value))
     expect(levels.every((value, index) => index === 0 || value > levels[index - 1]!)).toBe(true)
-    expect(light.get('--scrim-blur')).toBe('4px')
+    expect(light.has('--scrim-blur')).toBe(false)
   })
 
   it('draws no corner shape: rounded rectangles take their radius from the scale alone', () => {

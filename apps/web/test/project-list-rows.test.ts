@@ -214,11 +214,13 @@ describe('a project in the list', () => {
     expect(list.open).toHaveBeenCalledExactlyOnceWith('p', undefined, 'governance')
   })
 
-  it('counts a delivery nobody has checked, as its amber flag says, until it is checked', () => {
+  it('keeps a delivery accessible without a project badge before and after review', () => {
     const deliver: Board = { group: 'deliver' }
     const list = mount([session('t', deliver)], [task('t', deliver)])
-    expect(list.find('.shelf-number')!.textContent).toBe('1')
-    list.click('.shelf-jump')
+    expect(list.find('.shelf-number')).toBeNull()
+    expect(list.find('.shelf-jump')).toBeNull()
+    list.click('.project-workers')
+    list.click('[data-work-item="i-t"]')
     expect(list.open).toHaveBeenCalledExactlyOnceWith('p', 'i-t')
     act(() => root!.unmount())
     host!.remove()

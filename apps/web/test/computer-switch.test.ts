@@ -17,6 +17,7 @@ import { buildRemoteFeedItems, buildRemotePinnedItems, RemoteAgentAvatar } from 
 import { CloudHandoffDialog } from '../src/handoffs/CloudHandoffDialog.tsx'
 import { clearPendingCloudHandoff, getPendingCloudHandoff } from '../src/handoffs/handoffStore.ts'
 import { ComputersSettings } from '../src/settings/ComputersSettings.tsx'
+import { roomDraftFor } from '../src/core/roomDrafts.ts'
 import { AgentRoomComposer } from '../src/agents/rooms/AgentRoomComposer.tsx'
 import { AgentRoomCreateDialog } from '../src/agents/rooms/AgentRoomCreateDialog.tsx'
 import { parseRoomPromptTrigger } from '../src/agents/rooms/AgentRoomDrawer.tsx'
@@ -542,10 +543,10 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
     // Level 2: remote projects are collapsible shelves led by their fold, with nested Level-3 sessions.
     const projectNode = remoteSection.querySelector<HTMLElement>('[data-other-project="p1"]')!
     expect(projectNode.querySelector('.shelf-head svg')!.classList).toContain('shelf-chevron')
-    // Drawn as this Mac's rows: state before the title, no repeated brand, and the status in words for a screen reader.
+    // Remote rows keep the Harness and activity in one slot, with the state in words for a screen reader.
     expect(projectNode.querySelector('.session-lead .state-mark[data-state="waiting"]')).toBeTruthy()
     expect(projectNode.querySelector('.shelf-number')!.textContent).toBe('1')
-    expect(projectNode.querySelector('.session-line img')).toBeNull()
+    expect(projectNode.querySelector('.session-lead img')?.getAttribute('src')).toContain('codex')
     expect(projectNode.querySelector('[data-other-task="task-1"] .sr-only')!.textContent).toContain('需要你')
     act(() => projectNode.querySelector<HTMLButtonElement>('.other-project-toggle')!.click())
     expect(onFold).toHaveBeenLastCalledWith(`computer:${remoteId}:project:p1`)
@@ -565,6 +566,8 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
     })
     expect(container.querySelectorAll('[data-other-project]')).toHaveLength(0)
     expect(container.querySelectorAll('[data-other-task]')).toHaveLength(2)
+    expect(container.querySelector('[data-other-task="task-1"] .session-lead img')?.getAttribute('src')).toContain('codex')
+    expect(container.querySelector('[data-other-task="task-2"] .session-lead .ui-tile[data-glyph]')).toBeTruthy()
   } finally {
     act(() => root.unmount())
     container.remove()
@@ -993,7 +996,8 @@ it('appends paginated older remote sessions without overwriting previous pages',
 })
 
 it('projects pinned remote Agents into unified pinned items and renders monogram fallback when avatar is absent', () => {
-  const pinned = buildRemotePinnedItems(
+  const keys = [`${remoteId}:agent-1`]
+  const feed = buildRemoteFeedItems(
     [
       { hostId: localId, name: 'studio', local: true, state: 'online' },
       {
@@ -1013,12 +1017,15 @@ it('projects pinned remote Agents into unified pinned items and renders monogram
         ],
       },
     ],
-    [`${remoteId}:agent-1`],
+    [],
+    keys,
     {},
     '2026-12-21T00:00:00Z',
     undefined,
   )
+  const pinned = buildRemotePinnedItems(feed, keys)
   expect(pinned).toHaveLength(1)
+  expect(pinned[0]).toBe(feed[0])
   expect(pinned[0]).toMatchObject({
     kind: 'agent',
     key: `remote:${remoteId}:agent-1`,
@@ -1094,7 +1101,7 @@ it('preserves mounted SSH terminal tabs without calling close when resizing betw
   }
 })
 
-it('projects unpinned remote Agents and Rooms into the unified IM feed with live/offline metadata', () => {
+it('keeps pinned remote Agents and Rooms in the timeline and shares status with the shortcut', () => {
   const feed = buildRemoteFeedItems(
     [
       { hostId: localId, name: 'studio', local: true, state: 'online' },
@@ -1138,7 +1145,8 @@ it('projects unpinned remote Agents and Rooms into the unified IM feed with live
     '2026-12-21T00:00:00Z',
     undefined,
   )
-  expect(feed.map(item => item.key)).toEqual([`remote:${remoteId}:rm_1`, `remote:${remoteId}:agt_1`])
+  expect(feed.map(item => item.key)).toEqual([`remote:${remoteId}:rm_1`, `remote:${remoteId}:agt_2`, `remote:${remoteId}:agt_1`])
+  expect(feed[1]).toMatchObject({ title: '已置顶助手', state: 'running', pinnedAt: '1' })
   expect(feed[0]).toMatchObject({
     kind: 'room',
     title: '云端讨论',
@@ -1147,7 +1155,7 @@ it('projects unpinned remote Agents and Rooms into the unified IM feed with live
     unread: true,
     remoteComputer: { hostId: remoteId, name: 'build-bravo', live: true, itemId: 'rm_1', canRun: true },
   })
-  expect(feed[1]).toMatchObject({
+  expect(feed[2]).toMatchObject({
     kind: 'agent',
     title: '云端执行助手',
     state: 'idle',
@@ -2348,6 +2356,7 @@ it('shows unbound devbox/SSH agents in @ autocomplete, binds and invites them on
           },
           message: {
             id: 'rmsg_' + 'P'.repeat(16),
+            requestId: postBodies.at(-1)?.requestId,
             at: '2026-12-23T00:00:00.000Z',
             author: { kind: 'person', deviceId: 'desktop' },
             text: '@devbox 小助手 你好呀',
@@ -2395,11 +2404,11 @@ it('shows unbound devbox/SSH agents in @ autocomplete, binds and invites them on
           defaultReply: { ids: [localAgentId], names: [localAgent.name], line: '' },
           roomRules: true,
           canWrite: true,
-          optimisticStatus: undefined,
+          store: roomDraftFor(location.origin, 'desktop', roomId),
+          audience: 'initial',
           replyTarget: null,
           replyBanner: undefined,
           onClearReply: vi.fn(),
-          onOptimisticMessage: vi.fn(),
           onDetailUpdated: vi.fn(),
           onAgentBound,
           onStopAll: vi.fn(),

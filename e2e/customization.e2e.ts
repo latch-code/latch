@@ -249,12 +249,17 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
           const previewEditor = await background(choice.locator('.appearance-palette-composer'))
           await choice.click()
           const tile = await background(choice.locator('.appearance-palette'))
-          const rail = await background(page.locator('.app-shell > .sidebar'))
+          const rail = await background(page.locator('.app-shell > .sidebar .work-rail'))
           const editor = await background(canvas.locator('.composer'))
           expect(await background(canvas)).toBe(tile)
           expect(rail).toBe(await background(choice.locator('.appearance-palette-rail')))
           expect(editor).toBe(previewEditor)
-          if (theme === 'dark' && name === '黑白') expect([tile, rail, editor]).toEqual(['rgb(0, 0, 0)', 'rgb(8, 8, 8)', 'rgb(12, 12, 12)'])
+          if (name === '黑白') {
+            const list = await background(page.locator('.app-shell > .sidebar'))
+            expect([rail, list, tile, editor]).toEqual(
+              (theme === 'dark' ? [11, 17, 22, 30] : [239, 246, 252, 255]).map(n => `rgb(${n}, ${n}, ${n})`),
+            )
+          }
           colors.add(tile)
         }
         expect(colors.size).toBe(4)
@@ -323,7 +328,7 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
       const factory = await shownAccent(page)
       expect(await background(preview('跟随工作台'))).toBe(factory)
       const followInk = () => preview('跟随工作台').evaluate(element => getComputedStyle(element).color)
-      expect(await followInk()).toBe('rgb(25, 25, 25)')
+      expect(await followInk()).toBe('rgb(17, 17, 17)')
       const shared = await apply(EXTREME)
       await expect.poll(() => shownAccent(page)).not.toBe(factory)
       await expect.poll(() => background(preview('跟随工作台'))).toBe(await shownAccent(page))
@@ -434,7 +439,7 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
       await setTransparency('no-preference')
       await choose('实色')
       expect(await floatingLook(picker)).toEqual(SOLID)
-      expect(await background(picker)).toBe('rgb(12, 12, 12)')
+      expect(await background(picker)).toBe('rgb(30, 30, 30)')
       await page.reload()
       await connected(page)
       expect(await page.locator('html').getAttribute('data-floating-material')).toBe('solid')

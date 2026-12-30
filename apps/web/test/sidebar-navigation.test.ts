@@ -74,19 +74,22 @@ describe('project navigation', () => {
     const queue = needsYouOf([], state)
     expect(queue).toHaveLength(5)
     // The row's number is its part of the one list; the branch only says where a press lands.
-    expect(projectAttention(branch, needsYouIn(queue, { project: 'p' }))).toMatchObject({ home: 3, total: 5, governance: true })
+    expect(projectAttention(branch, needsYouIn(queue, { project: 'p' }))).toMatchObject({ home: 1, total: 3, governance: true })
     expect(queue.find(item => item.projectAction?.kind === 'verification')?.notification.sessionTitle).toBe('LT-44 · Inspect response')
     expect(placeWaits(queue, true).agents).toBe(true)
     const proposals = project.proposals!.map(row => ({ ...row }))
     branch.coordinator = { ...project, proposals }
     delete branch.coordinator.governancePending
-    expect(projectAttention(branch, queue).itemId).toBe('proposal:new')
+    // An open proposal remains available but cannot displace a verification behind a badge.
+    expect(projectAttention(branch, queue).itemId).toBe('proposal:read')
     proposals.find(row => row.id === 'new')!.state = 'unassigned'
     expect(projectAttention(branch, queue).itemId).toBe('proposal:read')
     proposals.find(row => row.id === 'read')!.state = 'completed'
     expect(projectAttention(branch, queue).roomId).toBe('r')
     branch.rooms = []
-    expect(projectAttention(branch, queue).itemId).toBe('item')
+    const proof = queue.filter(item => item.projectAction?.kind === 'proof')
+    expect(proof).toHaveLength(1)
+    expect(projectAttention(branch, proof)).toMatchObject({ total: 0, home: 0, itemId: undefined })
   })
   it('shows dispatched branches for the owning project only and keeps streaming work in place', () => {
     const state = source()

@@ -14,7 +14,7 @@ import { readsAgents } from './agents/model.ts'
 import { reachState } from './agents/reach.ts'
 import { groupOf, boardCards } from './board/model.ts'
 import { remoteCards } from './board/remote.ts'
-import { needsYouKey, type NeedsYouItem, type NeedsYouKind } from './core/needsYou.ts'
+import { INBOX_GROUPS, inboxGroup, needsYouKey, type NeedsYouItem, type NeedsYouKind } from './core/needsYou.ts'
 import { needsReview, type NotificationCenterEntry } from './core/notificationCenter.ts'
 import { listedAgentMap, mutedAgentFailure, retiredAgentChat } from './core/projection.ts'
 import { projectActions, projectSources, projectTaskIndex } from './core/projectNavigation.ts'
@@ -46,7 +46,7 @@ interface Draft {
   requests?: number
   notices: NotificationCenterEntry[]
   roomId?: string
-  extra: Pick<NeedsYouItem, 'itemId' | 'projectId' | 'projectAction' | 'replyId' | 'follow' | 'roomDecisionId' | 'chat'>
+  extra: Pick<NeedsYouItem, 'itemId' | 'projectId' | 'projectAction' | 'replyId' | 'follow' | 'roomDecisionId' | 'chat' | 'withNextMessage'>
 }
 
 /**
@@ -342,7 +342,8 @@ function fromSnapshot(
       const held = reachState(snapshot, id)?.held ?? 0
       for (const [kind, requests] of [['proposals', proposals] as const, ['reach', held] as const]) {
         if (!requests) continue
-        const draft = drafts.open(kind, id, { at: '', reason: 'question', title })
+        const at = kind === 'proposals' ? snapshot.agentProposals?.[id]?.at : snapshot.agentReach?.[id]?.at
+        const draft = drafts.open(kind, id, { at: at ?? '', reason: 'question', title })
         draft.spaces.add('agents')
         draft.agents.add(id)
         draft.requests = requests
@@ -367,13 +368,14 @@ function fromSnapshot(
           (!unstarted && standing)
           || drafts.open('dispatch', target?.id ?? handoff.id, {
             at: handoff.updatedAt,
-            reason: handoff.status === 'start-failed' ? 'failed' : handoff.status === 'start-unknown' ? 'unknown-outcome' : 'question',
+            reason: handoff.status === 'start-failed' ? 'failed' : handoff.status === 'start-unknown' ? 'unknown-outcome' : 'completed',
             title: target && cleanNotificationTitle(target.title, 80),
           })
         draft.agents.add(owner)
         if (draft.kind === 'dispatch') {
           draft.spaces.add('agents')
           draft.extra.chat = handoff.sourceSessionId
+          if (handoff.agentDelivery?.state === 'carry') draft.extra.withNextMessage = true
         }
       }
     }
@@ -382,7 +384,6 @@ function fromSnapshot(
 
   // ---- What only a notice says -------------------------------------------------------------------------------------
   const seen = new Set<string>()
-  const order = new Map<string, number>()
   for (const notice of notices) {
     if (seen.has(notice.eventId)) continue
     seen.add(notice.eventId)
@@ -409,19 +410,13 @@ function fromSnapshot(
       }
     }
     draft.notices.push(notice)
-    if (!order.has(draft.key)) order.set(draft.key, order.size)
   }
-  return inOrder(drafts.items(projectNames), order)
+  return drafts.items(projectNames)
 }
-
-/** The most urgent notices first, then what only the Host's state tells. */
-const inOrder = (items: readonly NeedsYouItem[], order: ReadonlyMap<string, number>) =>
-  items.toSorted((a, b) => (order.get(a.key) ?? order.size) - (order.get(b.key) ?? order.size))
 
 /** What waits on a computer this window has not opened: only what its directory names. */
 function fromDirectory(computer: ComputerSummary, notices: readonly NotificationCenterEntry[]): NeedsYouItem[] {
   const drafts = new Drafts(computer.hostId, computer.name)
-  const order = new Map<string, number>()
   const sessions = new Map((computer.sessions ?? []).map(session => [session.taskId, session]))
   const rooms = new Map((computer.rooms ?? []).map(room => [room.id, room]))
   const projectNames = new Map((computer.projects ?? []).map(project => [project.id, project.name]))
@@ -449,7 +444,6 @@ function fromDirectory(computer: ComputerSummary, notices: readonly Notification
         ? sessionDraft(notice.sessionId, init)
         : drafts.open('notice', notice.eventId, init)
     draft.notices.push(notice)
-    if (!order.has(draft.key)) order.set(draft.key, order.size)
   }
   for (const { task, meta } of remoteCards(computer, undefined, ''))
     if (inAttention(task))
@@ -461,11 +455,11 @@ function fromDirectory(computer: ComputerSummary, notices: readonly Notification
   for (const room of rooms.values())
     if (room.status === 'waiting' || room.status === 'failed')
       roomDraft(room.id, { at: room.updatedAt, reason: room.status === 'failed' ? 'failed' : 'question', title: room.title })
-  return inOrder(drafts.items(projectNames), order)
+  return drafts.items(projectNames)
 }
 
 /**
- * The window's list: this page's computer, then every other one that answers. `notifications` are the window's own
+ * The window's list, oldest first in each group across all online computers. `notifications` are the window's own
  * (`queueEntries`), so what this device has read and dismissed stays out exactly as it does under the bell.
  */
 export function needsYouOf(
@@ -501,7 +495,17 @@ export function needsYouOf(
       result.push(card === undefined ? item : { ...item, card })
     }
   }
-  return result
+  // Order the whole window together. Unknown dates follow dated items in their original stable order.
+  const ordered = result.map(item => {
+    let at = Date.parse(item.notification.at)
+    for (const notice of item.notices) {
+      const other = Date.parse(notice.at)
+      if (other < at || !Number.isFinite(at)) at = other
+    }
+    return { item, group: INBOX_GROUPS.indexOf(inboxGroup(item)), at: Number.isFinite(at) ? at : Number.MAX_SAFE_INTEGER }
+  })
+  ordered.sort((a, b) => a.group - b.group || a.at - b.at)
+  return ordered.map(row => row.item)
 }
 
 /**

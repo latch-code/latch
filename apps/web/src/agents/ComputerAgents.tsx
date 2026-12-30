@@ -115,63 +115,18 @@ function remotePreviewText(
   return { text: '' }
 }
 
-/** Projects pinned remote Agents/Rooms into `UnifiedChatItem`s so they merge directly into the top `UnifiedPinnedGrid`. */
-export function buildRemotePinnedItems(
-  computers: readonly ComputerSummary[] | undefined,
-  pinKeys: readonly string[],
-  seenMap: Readonly<Record<string, string>>,
-  seenBaseline: string,
-  activeRemoteKey: string | undefined,
-): UnifiedChatItem[] {
-  if (!computers?.length || !pinKeys.length) return []
-  const byKey = new Map<string, RemoteRow>()
-  for (const computer of computers) {
-    if (computer.local) continue
-    for (const row of rowsOf(computer)) byKey.set(row.key, row)
+// Both paths refer to the same row, including its read cursor and live status.
+export function buildRemotePinnedItems(feed: readonly UnifiedChatItem[], pinKeys: readonly string[]): UnifiedChatItem[] {
+  if (!pinKeys.length) return []
+  const byKey = new Map(feed.filter(item => item.pinnedAt).map(item => [item.key, item]))
+  const pins: UnifiedChatItem[] = []
+  for (const key of pinKeys) {
+    const item = byKey.get(`remote:${key}`)
+    if (item) pins.push(item)
   }
-  const items: UnifiedChatItem[] = []
-  for (let i = 0; i < pinKeys.length; i += 1) {
-    const rawKey = pinKeys[i]!
-    const found = byKey.get(rawKey)
-    if (!found) continue
-    const { computer, item } = found
-    const isAgent = 'name' in item
-    const title = isAgent ? item.name : item.title
-    const live = computer.state === 'online'
-    const preview = remotePreviewText(computer, item)
-    const seenAt = seenMap[rawKey] ?? seenBaseline
-    const unreadMention = !isAgent && rawKey !== activeRemoteKey && live && Boolean(item.lastMentionAt && item.lastMentionAt > seenAt)
-    const unread = unreadMention || (rawKey !== activeRemoteKey && live && Boolean(item.lastReplyAt && item.lastReplyAt > seenAt))
-    items.push({
-      kind: isAgent ? 'agent' : 'room',
-      key: `remote:${rawKey}`,
-      id: item.id,
-      title,
-      state: live ? item.status : 'idle',
-      pinnedAt: '1',
-      ...(item.lastReplyAt ? { activityAt: item.lastReplyAt } : {}),
-      previewText: preview.text,
-      ...(preview.tone ? { previewTone: preview.tone } : {}),
-      unread,
-      ...(unreadMention ? { unreadMention: true } : {}),
-      ...(item.lastReplyAt ? { lastReplyAt: item.lastReplyAt } : {}),
-      lastReplyFromOther: Boolean(item.lastReplyAt),
-      baseOrder: 10_000 + i,
-      remoteComputer: {
-        hostId: computer.hostId,
-        name: computer.name,
-        live,
-        itemId: item.id,
-        canRun: live && computer.canRun && !!computer.agents,
-        ...(isAgent ? { available: item.available, activeCodeCount: item.activeCodeCount } : {}),
-        ...(isAgent && item.avatar ? { avatar: item.avatar } : {}),
-      },
-    })
-  }
-  return items
+  return pins
 }
 
-/** Projects unpinned remote Agents/Rooms into `UnifiedChatItem`s so they merge directly into the single unified `聊天` list. */
 export function buildRemoteFeedItems(
   computers: readonly ComputerSummary[] | undefined,
   computerOrder: readonly string[],
@@ -191,7 +146,6 @@ export function buildRemoteFeedItems(
   for (const computer of ordered) {
     const live = computer.state === 'online'
     for (const row of rowsOf(computer)) {
-      if (pinnedSet.has(row.key)) continue
       const { item } = row
       const isAgent = 'name' in item
       const title = isAgent ? item.name : item.title
@@ -202,6 +156,7 @@ export function buildRemoteFeedItems(
       items.push({
         kind: isAgent ? 'agent' : 'room',
         key: `remote:${row.key}`,
+        ...(pinnedSet.has(row.key) ? { pinnedAt: '1' } : {}),
         id: item.id,
         title,
         state: live ? item.status : 'idle',
