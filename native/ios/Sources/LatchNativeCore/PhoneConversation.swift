@@ -1518,11 +1518,12 @@ public enum PhoneConversation {
     public static func rejectionNoteTooLong(_ text: String) -> Bool {
         text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > rejectionNoteLimit
     }
+    public static let offlineGate = "Mac 不在线"
     /** Whether this phone may type into the session, and the plain line in place of the field when it may not. */
     public static func inputGate(summary: NativeJSON, permission: NativeJSON, canRun: Bool, connected: Bool) -> String? {
         // Latch no longer runs an assistant's private context, so nothing can continue its session.
         if summary["personal"] != .null { return "这个会话来自已移除的 Agent，只能查看" }
-        if !connected { return "Mac 不在线" }
+        if !connected { return offlineGate }
         return permissionGate(summary: summary, permission: permission, canRun: canRun)
     }
     /** An already-open, ordinary Code conversation can still edit local text until its content window closes. */

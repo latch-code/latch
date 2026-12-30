@@ -156,15 +156,12 @@ export class FairScheduler {
       quota = this.options.quota(),
       elapsed = Math.max(0, Math.min(1, (now - this.at) / 1000))
     this.at = now
-    if (quota.dayEndsAt !== this.dayEndsAt) {
+    const newDay = quota.dayEndsAt !== this.dayEndsAt
+    const paused = !quota.healthy || !quota.calibrated || quota.rate <= 0
+    if (newDay) {
       // The global tokens carry over, capped below by the new day's budget; the per-prefix accounting starts again.
       this.daily.fill(0)
       this.dayEndsAt = quota.dayEndsAt
-      for (const group of this.groups.values()) {
-        group.tokens = 0
-        group.fresh = true
-        group.routes.clear()
-      }
     }
     const active = this.recent
     this.recent = new Map()
@@ -175,16 +172,21 @@ export class FairScheduler {
         active.set(prefix, routes)
       }
     for (const [prefix, group] of this.groups) {
-      if (!active.has(prefix) && (now - group.lastActiveAt > IDLE_RETAIN_MS || this.groups.size > this.options.maxConnections * 2)) {
+      const idle = !active.has(prefix)
+      if (idle && (paused || now - group.lastActiveAt > IDLE_RETAIN_MS || this.groups.size > this.options.maxConnections * 2)) {
         this.groups.delete(prefix)
-      } else if (!active.has(prefix)) {
+      } else if (newDay || paused) {
+        // Waiting frames survive a sampling gap. Keep their prefix records, but no spendable credit.
+        group.tokens = 0
+        group.fresh = true
+        group.routes.clear()
+      } else if (idle) {
         for (const [route, bucket] of group.routes) if (now - bucket.lastActiveAt > IDLE_RETAIN_MS) group.routes.delete(route)
       }
     }
-    if (!quota.healthy || !quota.calibrated || quota.rate <= 0) {
+    if (paused) {
       this.global = 0
       this.usable = false
-      this.groups.clear()
       return
     }
     const rate = quota.rate,

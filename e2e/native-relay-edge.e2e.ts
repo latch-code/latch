@@ -1,8 +1,10 @@
 import { createServer, type Server } from 'node:https'
-import { createHash, createPrivateKey, generateKeyPairSync, sign, webcrypto } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { createHash, createPrivateKey, generateKeyPairSync, sign, webcrypto, X509Certificate } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
+import { channel } from 'node:diagnostics_channel'
 import type { Duplex } from 'node:stream'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { connect, type AddressInfo } from 'node:net'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,6 +20,7 @@ import { EdgeNode } from '@latch-code/relay-edge/node'
 import type { EdgeEnv, EdgePlatform, EdgeRequest, EdgeResponse, EdgeSubtle, EdgeWebSocket } from '@latch-code/relay-edge/platform'
 import type { NativeLinkInfo } from '@latch-code/protocol'
 import { startRelay } from '@latch-code/relay'
+import { buildSwiftFixture, swiftFixturePath } from '@latch-code/testkit'
 import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
@@ -294,7 +297,7 @@ it('closes the winning edge origin when its exact lease is revoked', async () =>
   await vi.waitFor(() => expect(releases.sort()).toEqual([a.origin, b.origin].sort()))
 }, 60_000)
 
-it('adds a Workers relay from its file in the real Host, tests it, signs both addresses, refuses another key and removes it', async () => {
+async function workersHost() {
   const seed = nodeCrypto.random(32),
     token = nodeCrypto.random(32),
     relayId = Buffer.from(nodeCrypto.random(16)).toString('hex')
@@ -321,7 +324,67 @@ it('adds a Workers relay from its file in the real Host, tests it, signs both ad
     extraUrls: [`https://localhost:${relay.second}/`],
     registrationKey: `lrt1.${Buffer.from(token).toString('base64url')}`,
   }
+  return { host, relay, home, desktop, file, relayId, relayKey, keyHash }
+}
 
+it.skipIf(process.platform !== 'darwin')(
+  'keeps the Swift stream and reading window on the same Workers relay across standby',
+  async () => {
+    await buildSwiftFixture()
+    const binary = await swiftFixturePath()
+    const { relay, desktop, file: profile } = await workersHost()
+    const added = await desktop.confirmed('native/relays', { method: 'POST', body: { requestId: crypto.randomUUID(), profile } })
+    expect(added.ok).toBe(true)
+    await expect.poll(async () => (await desktop.json<NativeLinkInfo>('native/info')).relays[0]?.status).toBe('connected')
+    const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+    // Up to three cycles fit inside one unrenewed reading window.
+    const cycles = /^[1-3]$/u.test(process.env.LATCH_RELAY_SOAK ?? '') ? Number(process.env.LATCH_RELAY_SOAK) : 0
+    const pingTimes: number[] = []
+    if (cycles) {
+      // Count actual client PINGs on the SSE session, without retaining request headers or payloads.
+      const streams = channel('http2.server.stream.created')
+      const observe = (event: unknown) => {
+        if (!event || typeof event !== 'object' || !('stream' in event) || !('headers' in event)) return
+        const { headers, stream } = event
+        if (!headers || typeof headers !== 'object' || !(':path' in headers) || headers[':path'] !== '/link/api/events') return
+        if (!stream || typeof stream !== 'object' || !('session' in stream) || !(stream.session instanceof EventEmitter)) return
+        const opened = performance.now()
+        stream.session.on('ping', () => pingTimes.push(Math.round(performance.now() - opened)))
+      }
+      streams.subscribe(observe)
+      cleanup.push(() => {
+        streams.unsubscribe(observe)
+      })
+    }
+    const input = {
+      operation: 'nativeRelayHold',
+      payload: invitation.payload,
+      trustAnchor: new X509Certificate(relay.certificate.cert).raw.toString('hex'),
+      cycles,
+    }
+    const output = await new Promise<string>((done, reject) => {
+      const child = execFile(binary, [], { env: {}, timeout: cycles ? cycles * 240_000 : 30_000 }, (error, stdout) => {
+        if (error) reject(error)
+        else done(stdout)
+      })
+      child.stdin!.end(JSON.stringify(input))
+    })
+    const result = JSON.parse(output)
+    expect(result).toMatchObject({ verifiedReturns: Math.max(1, cycles), signatures: 1 })
+    if (cycles) {
+      console.info('Swift relay idle stream', { cycles, heartbeats: result.heartbeats, pingTimesMs: pingTimes })
+      expect(result.heartbeats).toBeGreaterThanOrEqual(3 * cycles)
+      expect(pingTimes.length).toBeGreaterThanOrEqual(2 * cycles)
+      // The 55 s deadline leaves room for the padding grid and local scheduling, but never another full 35 s tick.
+      expect(pingTimes[0]).toBeLessThan(60_000)
+      expect(pingTimes[1]! - pingTimes[0]!).toBeLessThan(60_000)
+    }
+  },
+  900_000,
+)
+
+it('adds a Workers relay from its file in the real Host, tests it, signs both addresses, refuses another key and removes it', async () => {
+  const { host, relay, home, desktop, file, relayId, relayKey, keyHash } = await workersHost()
   // A file naming another relay key: the node's signature does not match, nothing is saved.
   const other = Buffer.from(await nodeCrypto.publicKey(nodeCrypto.random(32))).toString('hex')
   const refusedId = crypto.randomUUID()

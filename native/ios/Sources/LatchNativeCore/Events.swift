@@ -209,21 +209,30 @@ final class NativeEventCollector: ChannelInboundHandler, @unchecked Sendable {
     private var opened = false
     private var finished = false
     private var timer: Scheduled<Void>?
+    private var idleDeadline = NIODeadline.distantPast
     private weak var context: ChannelHandlerContext?
     private let idleTimeoutSeconds: Int64
     init(ready: EventLoopPromise<Void>, continuation: AsyncThrowingStream<NativeEvent, Error>.Continuation, lease: BodyLease?, origin: NativeEventOrigin, idleTimeoutSeconds: Int64 = 45) {
         self.ready = ready; self.continuation = continuation; self.lease = lease; self.origin = origin; self.idleTimeoutSeconds = idleTimeoutSeconds
     }
-    func handlerAdded(context: ChannelHandlerContext) { self.context = context; arm(context) }
-    private func arm(_ context: ChannelHandlerContext) {
-        timer?.cancel()
-        timer = context.eventLoop.scheduleTask(in: .seconds(idleTimeoutSeconds)) { [self] in if let context = self.context { fail(context) } }
+    func handlerAdded(context: ChannelHandlerContext) {
+        self.context = context
+        idleDeadline = context.eventLoop.now + .seconds(idleTimeoutSeconds)
+        scheduleTimeout(context)
+    }
+    private func scheduleTimeout(_ context: ChannelHandlerContext) {
+        // Each NIOTS scheduled task allocates a Dispatch timer. Move the deadline on reads and rearm only on expiry.
+        timer = context.eventLoop.scheduleTask(deadline: idleDeadline) { [weak self] in
+            guard let self, let context = self.context, !self.finished else { return }
+            if context.eventLoop.now < self.idleDeadline { self.scheduleTimeout(context) }
+            else { self.fail(context) }
+        }
     }
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard !finished else { return }
         do {
             try lease?.requireValid()
-            arm(context)
+            idleDeadline = context.eventLoop.now + .seconds(idleTimeoutSeconds)
             switch unwrapInboundIn(data) {
             case let .head(head):
                 if head.status.code < 200 { return }

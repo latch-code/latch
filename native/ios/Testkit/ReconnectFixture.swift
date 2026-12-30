@@ -1,5 +1,5 @@
 import Foundation
-import LatchNativeCore
+@testable import LatchNativeCore
 import NIOCore
 import NIOEmbedded
 import NIOHTTP2
@@ -591,7 +591,118 @@ func livenessRules() throws -> [String: Any] {
     ordinary.embeddedEventLoop.advanceTime(by: .seconds(2))
     guard ordinary.isActive, try pings(ordinary).isEmpty else { throw fixtureFailure("liveness-ordinary-path-event") }
     _ = try? ordinary.finish()
-    return ["silentClosedAtMs": 20_000, "answeredStaysOpen": true, "routeProbe": true]
+    // A real multiplexer consumes non-root frames. A delayed ACK during a download must not end the parent.
+    let channel = EmbeddedChannel()
+    let loop = channel.embeddedEventLoop
+    let streams = HTTP2StreamMultiplexer(mode: .client, channel: channel, inboundStreamInitializer: {
+        $0.eventLoop.makeSucceededVoidFuture()
+    })
+    try channel.pipeline.syncOperations.addHandler(streams)
+    let monitor = NativeLivenessHandler(fast: false, pathProbe: true)
+    let installed = monitor.install(on: channel)
+    loop.run()
+    try installed.wait()
+    try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+    defer { _ = try? channel.finish(acceptAlreadyClosed: true) }
+    let child = HTTP2StreamID(1)
+    try channel.writeInbound(HTTP2Frame(streamID: child, payload: .headers(.init(headers: .init()))))
+    for _ in 0..<3 where channel.isActive {
+        let bytes = channel.allocator.buffer(string: "chunk")
+        try channel.writeInbound(HTTP2Frame(streamID: child, payload: .data(.init(data: .byteBuffer(bytes)))))
+        loop.advanceTime(by: .seconds(10))
+    }
+    let stayedOpen = channel.isActive
+    loop.advanceTime(by: .seconds(20))
+
+    let adaptive = EmbeddedChannel(handler: NativeLivenessHandler(fast: false, pathProbe: true,
+        interval: NativeLivenessHandler.adaptiveRelayInterval, adaptiveRelay: true))
+    try adaptive.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+    defer { _ = try? adaptive.finish(acceptAlreadyClosed: true) }
+    adaptive.embeddedEventLoop.advanceTime(by: .seconds(30))
+    let heartbeat = adaptive.allocator.buffer(string: ": heartbeat\n\n")
+    try adaptive.writeInbound(HTTP2Frame(streamID: child, payload: .data(.init(data: .byteBuffer(heartbeat)))))
+    adaptive.embeddedEventLoop.advanceTime(by: .seconds(24))
+    let quiet = try pings(adaptive).isEmpty
+    adaptive.embeddedEventLoop.advanceTime(by: .seconds(1))
+    let due = try pings(adaptive).count
+    // Mid-connection mode changes must switch both the cadence and standby behavior.
+    let mode = NativeLivenessHandler(fast: false, pathProbe: true)
+    let switching = EmbeddedChannel(handler: mode)
+    try switching.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+    defer { _ = try? switching.finish(acceptAlreadyClosed: true) }
+    guard let first = try pings(switching).first else { throw fixtureFailure("strict-opening-ping") }
+    try acknowledge(first, on: switching)
+    mode.setRelayMode(.adaptive)
+    switching.embeddedEventLoop.advanceTime(by: .seconds(34))
+    mode.setStandby(true)
+    switching.embeddedEventLoop.advanceTime(by: .seconds(25))
+    guard try pings(switching).isEmpty else { throw fixtureFailure("standby-ping") }
+    mode.setStandby(false)
+    guard let wake = try pings(switching).first else { throw fixtureFailure("wake-ping") }
+    try acknowledge(wake, on: switching)
+    mode.setRelayMode(.strict)
+    switching.embeddedEventLoop.advanceTime(by: .seconds(10))
+    let strictBeat = try pings(switching).count
+    return ["silentClosedAtMs": 20_000, "answeredStaysOpen": true, "routeProbe": true,
+        "multiplexedDataKeptAlive": stayedOpen, "closedAfterSilence": !channel.isActive, "keepaliveAt55s": quiet && due == 1,
+        "strictAfterWake": strictBeat == 1]
+}
+
+@MainActor private func recoverAfterRejectedHandoff(_ paired: ReconnectDevice, on path: String) async throws -> [String: Any] {
+    if path == "withdrawn" {
+        let verifier = NativeVerification(hostId: paired.device.hostId, deviceId: paired.device.deviceId)
+        let first = try await paired.open(), next = try await paired.open()
+        do { _ = try await verifier.verify(on: first) { try await paired.keys.signVerification($0) }; throw fixtureFailure("expected-lost-verification") }
+        catch NativeFailure.resultUnknown {}
+        let restore = try await verifier.prepareRestore(on: next)
+        guard let lease = try await verifier.installPrepared(prepare: restore, on: next) else { throw fixtureFailure("missing-prepared-lease") }
+        let unpublished = await verifier.currentLease() == nil && !lease.valid
+        await verifier.closeOpening()
+        do { try lease.publish(); throw fixtureFailure("published-after-withdrawal") }
+        catch NativeFailure.expired {}
+        await verifier.discardInstallation(restore, lease: lease, from: next, keeping: first)
+        guard !(await verifier.restoresWindow()) else { throw fixtureFailure("restored-after-withdrawal") }
+        await first.close(); await next.close()
+        return ["unpublished": unpublished, "valid": lease.valid, "signatures": await paired.keys.verificationCalls.value]
+    }
+    let vault = try EncryptedVault(directory: paired.directory.appendingPathComponent("handoff"), key: LinkBytes.random(32), binding: paired.device.hostId)
+    let workspace = try NativeWorkspace(device: paired.device, keys: paired.keys, vault: vault)
+    _ = try await workspace.install { try await paired.open() }
+    let original = try await workspace.listCheckpoint().transport
+    do { _ = try await workspace.verify(); throw fixtureFailure("expected-lost-verification") }
+    catch NativeFailure.resultUnknown {}
+    let ticket = await workspace.beginPathRound(cancelTransfers: false)
+    let next = try await paired.open()
+    let candidate = try await workspace.qualify(next, ticket: ticket, kind: .relay, upgrade: true)
+    guard case .recovered = candidate.window.state else { throw fixtureFailure("missing-candidate-recovery") }
+    if path == "locked" {
+        // Lose storage after qualification. Neither a displaced epoch nor a recovered window may look usable.
+        await vault.lock()
+        do { _ = try await workspace.installQualified(candidate); throw fixtureFailure("saved-to-locked-vault") }
+        catch NativeFailure.storageUnavailable {}
+        guard !original.valid, await workspace.resolveReturn(.kept(true), held: original) == .failed else { throw fixtureFailure("lost-epoch") }
+        let unpublished = await workspace.lease() == nil
+        let live = await workspace.hasActiveConnection()
+        await workspace.closeOpening()
+        return ["unpublished": unpublished, "valid": live, "signatures": await paired.keys.verificationCalls.value]
+    }
+    // Simulate a failure in the last synchronous step of a handoff, after the Host recovered the window.
+    let rejected = QualifiedNativePath(connection: next, snapshot: .null, snapshotEtag: nil,
+        snapshotWindowOpen: true, snapshotRead: candidate.snapshotRead, window: candidate.window, ticket: ticket,
+        reopen: nil, kind: .relay, upgrade: true)
+    do { _ = try await workspace.installQualified(rejected); throw fixtureFailure("invalid-swap") }
+    catch NativeFailure.invalidRecord {}
+    let unpublished = await workspace.lease() == nil
+    if path == "replacement" {
+        _ = try await workspace.install { try await paired.open() }
+    } else {
+        guard try await workspace.recheckWindow() else { throw fixtureFailure("lost-original-proof") }
+    }
+    guard let restored = await workspace.lease(), restored.valid else { throw fixtureFailure("unpublished-recovery") }
+    let verified = try await workspace.verify()
+    let valid = verified.valid && verified.sameWindow(as: restored)
+    await workspace.closeOpening()
+    return ["unpublished": unpublished, "valid": valid, "signatures": await paired.keys.verificationCalls.value]
 }
 
 /** Against a loopback Host: dial timing, a late direct path, relay delay, upgrade with the window rechecked, and PINGs. */
@@ -601,6 +712,45 @@ func livenessRules() throws -> [String: Any] {
     var timings: [String: Double] = [:], result: [String: Any] = [:]
     func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
     var verifications = 0
+    // A candidate can die between qualification and selection, while another answer still owns the workspace.
+    if input["closedCandidate"] as? Bool == true {
+        let installs = ReconnectInstalls()
+        let workspace = try paired.workspace(prefetch: false, installed: installs.record)
+        let owner = NativePathOwner()
+        let relay = try NativePathCandidate(id: "return-relay", kind: .relay) { try await paired.open() }
+        await owner.recordPrematureLoss(candidateId: relay.id, kind: .relay)
+        _ = try await owner.migrate([relay], recovering: true, workspace: workspace)
+        await owner.forgetFailures(preservePremature: true)
+        let recoveredReady = await owner.upgradeDeadline([], preferredRelay: relay) == nil
+        let existing = installs.epoch
+        let ticket = await workspace.beginPathRound(cancelTransfers: false)
+        let candidate = try await paired.open()
+        let path = try await workspace.qualify(candidate, ticket: ticket, kind: .relay, upgrade: true)
+        await candidate.close()
+        let rejected = (try? await workspace.installQualified(path)) == nil
+        let stillReading = (try? await workspace.snapshot()) != nil && existing?.valid == true
+        let count = installs.count
+        // A replacement can finish the swap before its task returns. The old probe's answer wins delivery.
+        guard let existing else { throw fixtureFailure("missing-original") }
+        let swapped = FixtureGate(), fresh = try await paired.open()
+        let report = await NativeReturnRace.run(recheck: {
+            try await swapped.wait()
+            return true
+        }, replace: {
+            do { _ = try await workspace.install { fresh } }
+            catch { await swapped.release(); throw error }
+            await swapped.release()
+            try await Task.sleep(for: .seconds(5))
+        }, probe: .zero)
+        guard report == .kept(true), !existing.valid else { throw fixtureFailure("return-race-order") }
+        let liveOutcome = await workspace.resolveReturn(report, held: existing)
+        await fresh.close()
+        let closedOutcome = await workspace.resolveReturn(report, held: existing)
+        await workspace.closeOpening()
+        return ["rejected": rejected, "stillReading": stillReading, "installs": count, "recoveredReady": recoveredReady,
+            "usedActualWinner": liveOutcome == .replaced, "recoveredClose": closedOutcome == .failed]
+    }
+    if let recovery = input["lostProof"] as? String { return try await recoverAfterRejectedHandoff(paired, on: recovery) }
     do {
         let workspace = try paired.workspace(prefetch: false)
         let paths = NativePathOwner()
@@ -830,8 +980,16 @@ func livenessRules() throws -> [String: Any] {
         let relayStartsAfterPrematureLoss = await relay.starts
         let prematureCooldownSkippedDirect = !directStartsAfterPrematureLoss.contains(99) && relayStartsAfterPrematureLoss.contains(99)
         guard prematureCooldownSkippedDirect else { throw fixtureFailure("premature-loss-cooldown") }
+        // Recovery can try the only available relay. A failure must not shorten its prior 45 s penalty to 15 s.
+        await paths.recordPrematureLoss(candidateId: probe.id, kind: .relay)
+        await paths.recordPrematureLoss(candidateId: probe.id, kind: .relay)
+        let penalty = await paths.upgradeDeadline([], preferredRelay: probe)
+        _ = try? await paths.migrate([probe], recovering: true, workspace: workspace)
+        let remaining = await paths.upgradeDeadline([], preferredRelay: probe)
+        let retried = await relay.starts.last == 3
         result["relayCooldown"] = ["ordinaryDialSkipsCooling": skippedOnOrdinaryDial, "readyRelayPreferred": preferredReady,
                                    "onlyRelayRetried": retriedOnlyRelay, "directStillCools": directStillCools,
+                                   "earlyLossPenaltyKept": retried && penalty != nil && penalty == remaining,
                                    "recoveredRelayReady": reused, "directOnly": directOnly != nil, "lateOnly": lateOnly != nil && retriedEarliest]
         await workspace.closeOpening()
     }

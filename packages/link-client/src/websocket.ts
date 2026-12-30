@@ -72,13 +72,18 @@ interface RelaySocketPolicy {
 }
 const EDGE_PING_MIN_SPACING_MS = 16_000
 const TEXT_PING_MIN_SPACING_MS = 2_000
+interface ReceivedFrame {
+  message: RelayMessage
+  payloadBytes: number
+  wireBytes: number
+}
 export class RelaySocket {
   readonly closed: Promise<void>
   private readonly stream: Duplex
   private readonly outgoingMask: boolean
   private readonly parser: WebSocketParser
-  private readonly queue: RelayMessage[] = []
-  private waiter?: { resolve(value: RelayMessage): void; reject(error: Error): void }
+  private readonly queue: ReceivedFrame[] = []
+  private waiter?: { resolve(value: ReceivedFrame): void; reject(error: Error): void }
   private failure?: Error
   private bytes = 0
   private heartbeat?: ReturnType<typeof setTimeout>
@@ -102,8 +107,6 @@ export class RelaySocket {
   private readPaddingBytes = 0
   private readonly outer?: RelayOuterPadding
   private outerDone = false
-  private readonly receivedBytes = new WeakMap<RelayMessage, number>()
-  private readonly queuedPayloadBytes = new WeakMap<RelayMessage, number>()
   private receiving = false
   private validWrite: () => boolean = () => true
   constructor(stream: Duplex, client: boolean, head?: Uint8Array, policy: RelaySocketPolicy = {}) {
@@ -186,7 +189,7 @@ export class RelaySocket {
   private feed(chunk: Uint8Array): void {
     try {
       if (this.policy.permitted?.() === false) throw new Error('Relay egress unavailable')
-      for (const frame of this.parser.feed(chunk)) {
+      const consumed = this.parser.feedWhile(chunk, frame => {
         const frameBytes =
           frame.payload.length + (frame.payload.length <= 125 ? 2 : frame.payload.length <= 65535 ? 4 : 10) + (this.outgoingMask ? 0 : 4)
         this.readWireBytes += frameBytes
@@ -210,7 +213,7 @@ export class RelaySocket {
           if (kind === RELAY_TEXT_PING && !this.outgoingMask) {
             void this.writeFrame(encodeTextKeepalive(RELAY_TEXT_PONG)).catch(() => this.close(4302))
           }
-          continue
+          return true
         }
         if (frame.opcode === 8) {
           if (frame.payload.length === 1) throw new Error('Invalid relay close')
@@ -219,33 +222,40 @@ export class RelaySocket {
             throw new Error('Invalid relay close code')
           new TextDecoder('utf-8', { fatal: true }).decode(frame.payload.slice(2))
           this.close(code)
-          return
+          return false
         }
         if (frame.opcode === 9) {
           void this.writeFrame(encodeFrame({ opcode: 10, payload: frame.payload }, this.outgoingMask ? randomBytes(4) : undefined)).catch(
             () => this.close(4302),
           )
-          continue
+          return true
         }
-        if (frame.opcode === 10) continue
-        const message = decodeMessage(frame.payload, this.policy.version)
-        this.receivedBytes.set(message, frameBytes)
+        if (frame.opcode === 10) return true
+        const message = decodeMessage(frame.payload, this.policy.version, 'owned')
         if (message.type === 'pad') this.readPaddingBytes += frameBytes
-        if (message.type === 'pad' && this.outgoingMask && !this.policy.beforeReceive) continue
-        if (message.type === 'pong' && this.policy.applicationPing && this.outgoingMask) continue
+        if (message.type === 'pad' && this.outgoingMask && !this.policy.beforeReceive) return true
+        if (message.type === 'pong' && this.policy.applicationPing && this.outgoingMask) return true
+        // The queue holds payload bytes, while traffic accounting includes the WebSocket header and mask.
+        const incoming = { message, payloadBytes: frame.payload.length, wireBytes: frameBytes }
         if (this.waiter) {
           const waiter = this.waiter
           this.waiter = undefined
-          waiter.resolve(message)
+          waiter.resolve(incoming)
         } else {
           this.bytes += frame.payload.length
           const maxBytes = Math.max(131_072, this.policy.receiveHighWaterMark?.() ?? 262_144)
           if (this.queue.length >= 16 || this.bytes > maxBytes) throw new RangeError('Relay receive limit')
-          this.queuedPayloadBytes.set(message, frame.payload.length)
-          this.queue.push(message)
-          if (this.queue.length >= 8 || this.bytes >= (this.policy.receiveHighWaterMark?.() ?? 131_072)) this.stream.pause()
+          this.queue.push(incoming)
+          if (this.queue.length >= 8 || this.bytes >= (this.policy.receiveHighWaterMark?.() ?? 131_072)) {
+            this.stream.pause()
+            if (this.spliced) return false
+          }
         }
-      }
+        return true
+      })
+      // pause() only affects future reads. Put the unparsed suffix ahead of those reads, without
+      // decoding it into more queue entries or charging its wire bytes twice.
+      if (!this.failure && consumed < chunk.length) this.stream.unshift(chunk.subarray(consumed))
     } catch {
       this.close(4400)
     }
@@ -261,8 +271,8 @@ export class RelaySocket {
           this.close(4102)
           throw new Error('Relay receive timed out')
         }
-        const message = await this.nextMessage(Number.isFinite(remaining) ? remaining : 0)
-        if (this.policy.beforeReceive && !(await this.policy.beforeReceive(this.receivedBytes.get(message)!))) {
+        const { message, wireBytes } = await this.nextMessage(Number.isFinite(remaining) ? remaining : 0)
+        if (this.policy.beforeReceive && !(await this.policy.beforeReceive(wireBytes))) {
           this.close(4302)
           throw new Error('Relay traffic unavailable')
         }
@@ -277,13 +287,13 @@ export class RelaySocket {
       this.receiving = false
     }
   }
-  private async nextMessage(timeoutMs: number): Promise<RelayMessage> {
+  private async nextMessage(timeoutMs: number): Promise<ReceivedFrame> {
     if (this.waiter) throw new Error('Relay receive already pending')
-    const message = this.queue.shift()
-    if (message) {
-      this.bytes -= this.queuedPayloadBytes.get(message) ?? encodeMessage(message, this.policy.version).length
+    const incoming = this.queue.shift()
+    if (incoming) {
+      this.bytes -= incoming.payloadBytes
       if (this.queue.length <= 4 && this.bytes < (this.policy.receiveHighWaterMark?.() ?? 131_072)) this.stream.resume()
-      return message
+      return incoming
     }
     if (this.failure) throw this.failure
     return new Promise((resolve, reject) => {
@@ -314,8 +324,8 @@ export class RelaySocket {
     if (outer && message.type === 'data' && message.data.length > 12_000) {
       if (message.data.length > 16_384) throw new RangeError('DATA too large')
       await Promise.all([
-        this.send({ type: 'data', data: message.data.slice(0, 12_000) }),
-        this.send({ type: 'data', data: message.data.slice(12_000) }),
+        this.send({ type: 'data', data: message.data.subarray(0, 12_000) }),
+        this.send({ type: 'data', data: message.data.subarray(12_000) }),
       ])
       return
     }
@@ -416,7 +426,13 @@ export class RelaySocket {
     const pending = Math.max(this.queuedSendBytes, this.actualWriteBytes)
     const coverActive = Boolean(this.outer && !this.outerDone)
     return {
-      bufferedBytes: this.bytes + pending + (this.outer?.bufferedBytes() ?? 0) + this.stream.writableLength,
+      bufferedBytes:
+        this.bytes
+        + this.parser.bufferedBytes
+        + this.stream.readableLength
+        + pending
+        + (this.outer?.bufferedBytes() ?? 0)
+        + this.stream.writableLength,
       pendingWriteBytes: pending + (this.outer?.bufferedBytes() ?? 0),
       writtenBytes: this.writtenBytes,
       coverActive,

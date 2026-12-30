@@ -1007,7 +1007,9 @@ struct PhoneWindowKey: Equatable {
     private var installedPathAt: ContinuousClock.Instant?
     private var upgradeStabilizeUntil: ContinuousClock.Instant?
     /** Single-flight coalescer for list-only `refresh(includeSelectedBody: false)` calls on the same transport & window. */
-    private var inflightListRefresh: (transport: NativeTransportEpoch, windowEpoch: UUID, task: Task<Bool, Never>)?
+    private var inflightListRefresh: (transport: NativeTransportEpoch, windowEpoch: UUID, task: Task<Bool, Never>)? {
+        willSet { inflightListRefresh?.task.cancel() }
+    }
     /** Defers non-critical background reads past Relay's initial 3.5 s small-cell cover window without slowing Direct LAN. */
     func relayCoverBackoff(minimum: Duration) -> Duration {
         guard activePathKind == .relay, let installedAt = installedPathAt else { return minimum }
@@ -1350,8 +1352,6 @@ struct PhoneWindowKey: Equatable {
     var notifiesPrivate: Bool { hasContentWindow && privateSnapshot.confirmed && !hold.holding }
     /** When the App left the foreground with content kept, on the clock that counts sleep. */
     private var backgroundedAt: ContinuousClock.Instant?
-    /** A return's probe and replacement decide; a failure seen beside them does not start a second recovery. */
-    private var returnRacing = false
     private var returnPresentation: Task<Void, Never>?
     /** What the open conversation showed when the App left the foreground, and the first message that came after it. */
     var awayMark: PhoneAwayMark?
@@ -1460,6 +1460,7 @@ struct PhoneWindowKey: Equatable {
     private var transportWatch: Task<Void, Never>?
     private(set) var generation = UUID() {
         didSet {
+            if resumingHold { resumingHold = false }
             projectPins = nil; projectPinWrite = nil
             submittingRequestId = nil
             initialDial = nil
@@ -1667,6 +1668,8 @@ struct PhoneWindowKey: Equatable {
         UIApplication.shared.endBackgroundTask(task)
     }
     private func prepareForHold() {
+        if resumingHold { resumingHold = false }
+        settleReturnPresentation()
         // The process may not come back from the background: unsent text goes to the vault while the window is open.
         archiveDrafts(to: workspace)
         rememberInterruptedUploads()
@@ -1689,8 +1692,8 @@ struct PhoneWindowKey: Equatable {
         refreshTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect()
         // The process may not come back from the background: flush dirty session bodies and stream cursors now.
         if let workspace {
-            Task {
-                await workspace.setPaddingStandby(true)
+            Task { [weak self] in
+                if let self, self.hold.holding, self.workspace === workspace { await workspace.setPaddingStandby(true) }
                 await workspace.flushDirtyBodies()
                 await workspace.flushCursors()
             }
@@ -1835,7 +1838,12 @@ struct PhoneWindowKey: Equatable {
             await connect(pushTarget, resumePreviousSession: false)
             return
         }
+        let heldSince = backgroundedAt
+        func currentReturn() -> Bool {
+            generation == current && backgroundedAt == heldSince && storageAvailable && !hold.holding && !Task.isCancelled
+        }
         await workspace.setPaddingStandby(false)
+        guard currentReturn() else { return }
         returningFromPark = (resumed == .parked)
         beginReturnPresentation(current)
         // Ready attachments come back with the window they were bound to; a refused window takes them down with it.
@@ -1849,6 +1857,9 @@ struct PhoneWindowKey: Equatable {
             // schedules secondary computer watchers once the primary transport settles.
             if let transport = installedTransport, transportReady {
                 recoverTransport(on: transport)
+            } else if connected, let displaced = installedTransport, !displaced.valid {
+                // A replacement may have withdrawn this epoch while the App was going into the background.
+                await recoverFailedHandoff(from: displaced)
             } else {
                 retryConnection()
                 if transportReady { settleReturnPresentation() }
@@ -1857,44 +1868,44 @@ struct PhoneWindowKey: Equatable {
         }
         // Probe the kept socket uncontested first (no concurrent `/snapshot` or body SSE crowding the padded Relay
         // pipe), so healthy connections answer well inside `probeWindow` without spawning duplicate replacement dials.
-        resumingHold = true
-        returnRacing = true
-        defer {
-            if generation == current {
-                resumingHold = false
-                returnRacing = false
-            }
-        }
         let probeWindow = NativeReturnRace.probeDuration(for: activePathKind)
-        let outcome = await NativeReturnRace.run(
-            recheck: { try await workspace.recheckWindow() },
-            replace: { [weak self] in
-                guard let self, self.generation == current else { throw CancellationError() }
-                try await self.dialRound(host, workspace: workspace, current: current, recovering: true)
-            },
-            replacing: { [weak self] in self?.timeline.record(.replacement) },
-            probe: probeWindow)
-        returnRacing = false
+        resumingHold = true
+        let report = await hold.checkReturn { [weak self] in
+            await NativeReturnRace.run(
+                recheck: { try await workspace.recheckWindow() },
+                replace: { [weak self] in
+                    guard let self, self.generation == current, !self.hold.holding, self.storageAvailable else { throw CancellationError() }
+                    try await self.dialRound(host, workspace: workspace, current: current, recovering: true)
+                },
+                replacing: { [weak self] in self?.timeline.record(.replacement) },
+                probe: probeWindow)
+        }
+        guard generation == current, backgroundedAt == heldSince else { return }
         resumingHold = false
-        guard generation == current, storageAvailable else { return }
+        guard let report, currentReturn() else { return }
+        // Re-enable the close watcher before checking the winner, so a close during this await is also handled.
+        let winner = installedTransport
+        let outcome = await workspace.resolveReturn(report, held: transport)
+        guard currentReturn(), installedTransport === winner else { return }
         switch outcome {
         case .replaced:
-            // adoptTransport took over: it bound the resumed window, adopted the checkpoint and reopened the streams.
             settleReturnPresentation()
             scheduleWatchOthersAfterConnect(current: current)
             await bookRefresher?.connectionChanged()
-            guard generation == current else { return }
+            guard currentReturn(), installedTransport === winner else { return }
             await refreshControlPending()
             return
         case .failed:
             if let proof = await workspace.verifiedRevocation() { await retire(host, proof: proof); return }
-            if installedTransport === transport { recoverTransport(on: transport) }
+            guard currentReturn(), installedTransport === winner else { return }
+            if let winner, winner.valid { recoverTransport(on: winner) }
+            else { await recoverFailedHandoff(from: winner) }
             return
         case let .kept(kept):
             timeline.record(.recheck)
             guard installedTransport === transport, transport.valid else { return }
             let lease = kept ? await workspace.lease() : nil
-            guard generation == current, installedTransport === transport, transport.valid, storageAvailable, !hold.holding else { return }
+            guard currentReturn(), installedTransport === transport, transport.valid else { return }
             if let lease, (try? bindBodyLease(lease, current: current)) != nil {
                 // Same window: nothing on screen changes, and the renewal timer starts again.
             } else if let bodyLease {
@@ -1903,9 +1914,9 @@ struct PhoneWindowKey: Equatable {
             }
             settleReturnPresentation()
             let listed = await refresh(includeSelectedBody: false)
-            guard generation == current, storageAvailable, !hold.holding, connected else { return }
+            guard currentReturn(), installedTransport === transport, transportReady else { return }
             if !listed {
-                guard await refresh(includeSelectedBody: false) else { return }
+                guard await refresh(includeSelectedBody: false), currentReturn(), installedTransport === transport, transportReady else { return }
                 startEvents(forceRestart: true)
             } else {
                 startEvents()
@@ -3143,21 +3154,22 @@ struct PhoneWindowKey: Equatable {
                 return await existing.task.value
             }
             let task = Task { @MainActor [weak self] () -> Bool in
-                guard let self else { return false }
+                guard let self, !Task.isCancelled else { return false }
                 return await self.performRefresh(workspace: workspace, includeSelectedBody: false)
             }
             inflightListRefresh = (transport, windowEpoch, task)
             let result = await task.value
-            if inflightListRefresh?.transport === transport && inflightListRefresh?.windowEpoch == windowEpoch {
-                inflightListRefresh = nil
-            }
+            if inflightListRefresh?.task == task { inflightListRefresh = nil }
             return result
         }
         return await performRefresh(workspace: workspace, includeSelectedBody: includeSelectedBody)
     }
     private func performRefresh(workspace: NativeWorkspace, includeSelectedBody: Bool) async -> Bool {
-        let current = generation, selected = sessionId, transport = installedTransport
-        func sameConnection() -> Bool { generation == current && !restoringTransport && installedTransport === transport && transport?.valid != false }
+        let current = generation, selected = sessionId, transport = installedTransport, heldSince = backgroundedAt
+        func sameConnection() -> Bool {
+            !Task.isCancelled && !hold.holding && backgroundedAt == heldSince && generation == current
+                && !restoringTransport && installedTransport === transport && transport?.valid != false
+        }
         var reading = privateSnapshot.epoch
         do {
             let lease = await workspace.lease()
@@ -3542,8 +3554,17 @@ struct PhoneWindowKey: Equatable {
         if transportReady { _ = await refresh() }
         else if restoringTransport || offline { retryConnection() }
     }
+    /** A failed save or a background transition can leave the old epoch withdrawn without a new close watcher. */
+    private func recoverFailedHandoff(from previous: NativeTransportEpoch?) async {
+        guard let previous, !previous.valid, let workspace, await workspace.verifiedRevocation() == nil, !Task.isCancelled else { return }
+        beginTransportRecovery(on: previous)
+    }
     private func recoverTransport(on transport: NativeTransportEpoch) {
-        guard installedTransport === transport, transportReady, storageAvailable, !hold.holding, !returnRacing,
+        guard transport.valid else { return }
+        beginTransportRecovery(on: transport)
+    }
+    private func beginTransportRecovery(on transport: NativeTransportEpoch) {
+        guard installedTransport === transport, connected, storageAvailable, !hold.holding, !resumingHold,
               let interruption = reconnectPresentation.begin() else { return }
         if reconnectingNoticeVisible { reconnectingNoticeVisible = false }
         eventTask?.cancel(); eventTask = nil; streamSessionId = nil; streamTransport = nil; streamHasLease = false; inflightListRefresh = nil; refreshTask?.cancel(); initialListTask?.cancel()
@@ -3552,7 +3573,7 @@ struct PhoneWindowKey: Equatable {
         // If a newly installed path died shortly after connecting (60 s for Direct LAN so weak/isolated Wi-Fi cannot
         // loop `Relay <-> Direct` every 20-40 s; 20 s for Relay), cool it down BEFORE the next dial round starts.
         var premature: (id: String, kind: NativePathCandidate.Kind)?
-        if !returningFromPark, let installedAt = installedPathAt,
+        if transport.valid, !returningFromPark, let installedAt = installedPathAt,
            let candidateId = installedCandidateId, let kind = activePathKind {
             let prematureWindow: Duration = kind == .direct ? .seconds(60) : .seconds(20)
             if installedAt.duration(to: .now) < prematureWindow {
@@ -3985,7 +4006,9 @@ struct PhoneWindowKey: Equatable {
             reconnectPresentation.beginRound(withRelay: available.contains { $0.kind == .relay } && currentNetworkPath?.status != .unsatisfied)
         }
         // Pass `recovering` (not `replacing`) so offline reconnect rounds still retry cooled-down relays instead of skipping all relays for 60 s.
-        _ = try await paths.migrate(available, later: later, relayDelay: delay, directDelay: directDelay, recovering: recovering, workspace: workspace)
+        let previous = installedTransport
+        do { _ = try await paths.migrate(available, later: later, relayDelay: delay, directDelay: directDelay, recovering: recovering, workspace: workspace) }
+        catch { await recoverFailedHandoff(from: previous); throw error }
         let kind = await workspace.installedPathKind()
         guard generation == current else { return }
         if activePathKind != kind { activePathKind = kind }
@@ -4074,6 +4097,7 @@ struct PhoneWindowKey: Equatable {
                     if kind == .direct { self.scheduleProximity(workspace) }
                     return
                 }
+                await self.recoverFailedHandoff(from: transport)
                 guard attempts < 2 else { return }
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
@@ -4158,12 +4182,14 @@ struct PhoneWindowKey: Equatable {
             guard generation == current, storageAvailable, !hold.holding else { return false }
             let directs = (try? await directCandidates(host, browser: discovery, requested: hints)) ?? []
             guard !directs.isEmpty else { return false }
+            let previous = installedTransport
             if await paths.upgrade(directs, preferredRelay: nil, workspace: workspace) {
                 guard generation == current else { return false }
                 let kind = await workspace.installedPathKind()
                 activePathKind = kind
                 return kind == .direct
             }
+            await recoverFailedHandoff(from: previous)
             return false
         }
         if !(selectedHost?.id == host.id && transportReady) { await connect(host, requested: hints) }

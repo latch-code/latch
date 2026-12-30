@@ -17,14 +17,17 @@ package final class NativeRelayHandshakeDeadline: @unchecked Sendable {
     private let lock = NSLock()
     private let limit: NIODeadline
     private var next: NIODeadline
+    private var progressed = false
     package init(now: NIODeadline = .now()) {
         limit = now + Self.total; next = now + Self.step
     }
     package func advanced(at now: NIODeadline = .now()) {
         lock.lock(); defer { lock.unlock() }
         guard now < next else { return }
+        progressed = true
         next = min(now + Self.step, limit)
     }
+    var hasProgressed: Bool { lock.withLock { progressed } }
     package var deadline: NIODeadline { lock.lock(); defer { lock.unlock() }; return next }
 }
 
@@ -193,6 +196,15 @@ final class HostProofGate: ChannelInboundHandler, RemovableChannelHandler, @unch
                 scheduleDeadline(on: loop, at: next)
             } else { fail(context) }
         }
+    }
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        // NIOTS can return to waiting after losing the outer TLS socket. The upgrade and admission
+        // already sent on that socket cannot carry over. Let the dialer retry with a fresh handshake.
+        if !settled, event is NIOTSNetworkEvents.WaitingForConnectivity, state.relayDeadline?.hasProgressed == true {
+            fail(context)
+            return
+        }
+        context.fireUserInboundEventTriggered(event)
     }
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var incoming = unwrapInboundIn(data)

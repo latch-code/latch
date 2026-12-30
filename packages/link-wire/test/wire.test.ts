@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   concat,
   decodeMessage,
@@ -81,6 +81,61 @@ describe('bounded binary link records', () => {
     expect(() => new WebSocketParser(true).feed(new Uint8Array([0x82, 0]))).toThrow()
     expect(() => new WebSocketParser(false).feed(new Uint8Array([0x02, 0]))).toThrow()
     expect(() => new WebSocketParser(false).feed(new Uint8Array([0x82, 127, 0, 0, 0, 0, 0, 2, 0, 0]))).toThrow()
+  })
+  it('owns the partial frame when a Node socket reuses the previous input buffer', () => {
+    const parser = new WebSocketParser(true)
+    const frame = encodeFrame({ opcode: 2, payload: Uint8Array.of(1, 2, 3, 4) }, Uint8Array.of(1, 2, 3, 4))
+    const head = Buffer.from(frame.subarray(0, -1))
+    expect(parser.feed(head)).toEqual([])
+    head.fill(0)
+    expect(parser.feed(frame.subarray(-1))).toEqual([{ opcode: 2, payload: Uint8Array.of(1, 2, 3, 4) }])
+  })
+  it('copies a fragmented relay frame in linear space across small reads', () => {
+    const parser = new WebSocketParser(true)
+    const frame = encodeFrame({ opcode: 2, payload: new Uint8Array(16_385).fill(7) }, Uint8Array.of(1, 2, 3, 4))
+    const copy = vi.spyOn(Uint8Array.prototype, 'set')
+    let copied = 0,
+      received = 0
+    try {
+      for (let at = 0; at < frame.length; at += 64) received += parser.feed(frame.subarray(at, at + 64)).length
+      for (const [bytes] of copy.mock.calls) copied += bytes.length
+    } finally {
+      copy.mockRestore()
+    }
+    expect(received).toBe(1)
+    expect(copied).toBeLessThan(frame.length * 4)
+  })
+  it.each(['data', 'pad'] as const)('only shares %s storage when the decoder takes ownership of the frame', type => {
+    const source = Buffer.from(encodeMessage({ type, data: new Uint8Array(16_384).fill(42) }, 2))
+    const copied = decodeMessage(source, 2)
+    const owned = decodeMessage(source, 2, 'owned')
+    if (copied.type !== type || owned.type !== type) throw new Error('Expected a payload')
+    expect(owned.data.buffer).toBe(source.buffer)
+    source.fill(0)
+    expect(copied.data[0]).toBe(42)
+    expect(owned.data[0]).toBe(0)
+    expect(() => decodeMessage(new Uint8Array(16_386).fill(type === 'data' ? 0 : 1), 2, 'owned')).toThrow()
+    if (type === 'pad') expect(() => decodeMessage(Uint8Array.of(1), 1, 'owned')).toThrow()
+  })
+  it('pauses at exact frame boundaries across a fragmented header and a read larger than the parser buffer', () => {
+    const parser = new WebSocketParser(true)
+    const frames = Array.from({ length: 6 }, (_, i) =>
+      encodeFrame({ opcode: 2, payload: new Uint8Array(16_385).fill(i) }, Uint8Array.of(1, 2, 3, 4)),
+    )
+    const bytes = concat(...frames, Uint8Array.of(0x02, 0x80))
+    expect(parser.feed(bytes.subarray(0, 3))).toEqual([])
+    const seen: number[] = []
+    let start = 3
+    for (const count of [5, 1]) {
+      const stop = seen.length + count
+      start += parser.feedWhile(bytes.subarray(start), frame => {
+        seen.push(frame.payload[0])
+        return seen.length < stop
+      })
+      expect(start).toBe(frames[0].length * stop)
+    }
+    expect(seen).toEqual([0, 1, 2, 3, 4, 5])
+    expect(() => parser.feed(bytes.subarray(start))).toThrow('Invalid WebSocket header')
   })
   it('returns missed events or an explicit checkpoint across compaction and Host epochs', () => {
     const log = new ResumeLog<string>('boot-a', 2)

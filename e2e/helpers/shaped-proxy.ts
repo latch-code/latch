@@ -97,8 +97,13 @@ export async function startShapedProxy(target: { host: string; port: number }, l
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
+  const disconnect = () => {
+    for (const entry of pipes) for (const socket of entry.sockets) socket.destroy()
+  }
   return {
     port: (server.address() as AddressInfo).port,
+    /** Drop the current TCP sessions while leaving the endpoint available for a reconnect. */
+    disconnect,
     /** Bytes delivered, phone to relay and relay to phone, over closed and open connections. */
     stats(): { up: number; down: number } {
       let liveUp = 0,
@@ -110,7 +115,7 @@ export async function startShapedProxy(target: { host: string; port: number }, l
       return { up: up + liveUp, down: down + liveDown }
     },
     async close(): Promise<void> {
-      for (const entry of pipes) for (const socket of entry.sockets) socket.destroy()
+      disconnect()
       await new Promise<void>(done => server.close(() => done()))
     },
   }

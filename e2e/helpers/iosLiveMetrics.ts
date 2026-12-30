@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { expect } from 'vitest'
 import type { TestDevice } from '@latch-code/testkit'
+import type { startRelay } from '@latch-code/relay'
 import type { TestHost } from './host.ts'
 
 const KINDS = ['task-state', 'task-delta', 'tasks-invalidated', 'refresh', 'host-state', 'heartbeat', 'snapshot', 'detail'] as const
@@ -42,9 +43,19 @@ export async function iosLiveMetrics(target: TestHost, owner: TestDevice) {
   }
 }
 
+type LiveRelay = Pick<Awaited<ReturnType<typeof startRelay>>, 'status'>
+
+function relayMetrics(relay: LiveRelay) {
+  const { connections, controls, webSockets } = relay.status()
+  return { connections, controls, receivedBytes: webSockets.receivedBytes, writtenBytes: webSockets.writtenBytes }
+}
+
 /** Five-second, bounded samples survive the manual run; an explicit .metrics flag may request an extra sample. */
-export function iosLiveMetricRecorder(output: string, targets: Array<{ host: TestHost; owner: TestDevice }>) {
-  const samples: Array<{ hosts: Array<{ host: number; value: Awaited<ReturnType<typeof iosLiveMetrics>> | { unavailable: true } }> }> = []
+export function iosLiveMetricRecorder(output: string, targets: Array<{ host: TestHost; owner: TestDevice }>, relay?: LiveRelay) {
+  const samples: Array<{
+    hosts: Array<{ host: number; value: Awaited<ReturnType<typeof iosLiveMetrics>> | { unavailable: true } }>
+    relay?: ReturnType<typeof relayMetrics>
+  }> = []
   let previous = 0
   return async (force = false) => {
     if (!force && Date.now() - previous < 5000) return
@@ -55,7 +66,7 @@ export function iosLiveMetricRecorder(output: string, targets: Array<{ host: Tes
       hosts.push({ host: index + 1, value })
     }
     if (samples.length >= 2048) samples.pop()
-    samples.push({ hosts })
+    samples.push({ hosts, ...(relay ? { relay: relayMetrics(relay) } : {}) })
     await writeFile(join(output, 'traffic.json'), JSON.stringify(samples, null, 2) + '\n', { mode: 0o600 })
   }
 }

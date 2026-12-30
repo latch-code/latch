@@ -7,6 +7,8 @@ type Event = ChangeEvent | TaskStateEvent
 const MAX_EVENT_BYTES = 1_048_000
 // NativeBodyState has eight ledger positions, including the final `resumed` cursor.
 const BODY_REPLAY_FRAMES = 7
+// The Swift list stream buffers 64 events, including the closing resumed marker.
+const LIST_REPLAY_FRAMES = 63
 const BODY_REPLAY_BYTES = 262_144
 
 /**
@@ -121,7 +123,8 @@ export class NativeReplay {
     }
     const latestOnly = bytes > BODY_REPLAY_BYTES
     let events = this.mergeNotices(visible, latestOnly ? latest : undefined)
-    if (sessionId === undefined || events.length <= BODY_REPLAY_FRAMES) return events
+    if (sessionId === undefined) return events.length <= LIST_REPLAY_FRAMES ? events : undefined
+    if (events.length <= BODY_REPLAY_FRAMES) return events
     // Removing intermediate full states can join adjacent invalidations. Never discard an intervening
     // refresh to make room: a checkpoint is cheaper than overflowing and replaying the same burst again.
     if (latest && !latestOnly) events = this.mergeNotices(events, latest)
@@ -129,24 +132,34 @@ export class NativeReplay {
   }
   private mergeNotices(visible: readonly Event[], latest?: TaskStateEvent): Event[] {
     const events: Event[] = []
-    for (const event of visible) {
+    let rooms: Set<string> | undefined
+    let next: Event | undefined
+    // Scan backwards so the first hint we see for each room is its last cursor in this run.
+    for (let index = visible.length - 1; index >= 0; index--) {
+      const event = visible[index]!
       if (latest && event.type === 'task-state' && event !== latest) continue
-      const previous = events.at(-1)
-      if (
-        previous
-        && previous.type !== 'task-state'
+      if (event.type === 'tasks-invalidated' && event.roomLive) {
+        next = undefined
+        rooms ??= new Set()
+        if (rooms.has(event.roomLive.roomId)) continue
+        rooms.add(event.roomLive.roomId)
+        events.push(event)
+        continue
+      }
+      // A list refresh cannot subsume a room revision. Non-room events end this run.
+      if (rooms?.size) rooms.clear()
+      const superseded =
+        next
         && event.type !== 'task-state'
-        && this.bodyRefreshSession(previous) === this.bodyRefreshSession(event)
-        && (event.type === 'refresh'
-          || (previous.type === 'tasks-invalidated'
-            && (event.roomLive !== undefined
-              ? previous.roomLive?.roomId === event.roomLive.roomId
-              : previous.roomLive === undefined && (previous.sessionId !== undefined || event.sessionId === undefined))))
-      )
-        events[events.length - 1] = event
-      else events.push(event)
+        && next.type !== 'task-state'
+        && this.bodyRefreshSession(event) === this.bodyRefreshSession(next)
+        && (next.type === 'refresh'
+          || (event.type === 'tasks-invalidated' && (event.sessionId !== undefined || next.sessionId === undefined)))
+      if (!superseded) events.push(event)
+      // Match adjacent input events even when the next one is itself superseded.
+      next = event
     }
-    return events
+    return events.reverse()
   }
   resume(epoch: string, after: number, sessionId: string | undefined): { kind: 'events'; events: Event[] } | { kind: 'checkpoint' } {
     const result = this.log.resume(epoch, after, () => ({

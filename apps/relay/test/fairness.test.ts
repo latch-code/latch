@@ -124,6 +124,24 @@ describe('asynchronous hierarchical forwarding credits', () => {
     f.scheduler.close()
     await Promise.all([over, other])
   })
+  it('resumes waiting relay legs without stale credit after a quota sampling gap', async () => {
+    const f = fixture()
+    const prefixes = ['192.0.2.0/24', '198.51.100.0/24']
+    const pending = f.scheduler.wait(1, prefixes, 'spliced', 300, true)
+    f.step(100)
+    f.healthy(false)
+    f.step(2000)
+    const other = f.scheduler.wait(2, ['203.0.113.0/24'], 'new', 100, true)
+    f.step(2000)
+    expect(f.scheduler.status()).toMatchObject({ waiting: 2, queuedBytes: 400 })
+    f.healthy(true)
+    f.step(50)
+    expect(f.scheduler.status().waiting).toBe(2)
+    for (let i = 0; i < 10; i++) f.step(50)
+    expect(f.scheduler.status()).toMatchObject({ waiting: 0, queuedBytes: 0 })
+    expect(await Promise.all([pending, other])).toEqual([true, true])
+    f.scheduler.close()
+  })
 })
 
 it('serves the full connection limit and reuses the drained queue on the next round', async () => {

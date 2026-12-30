@@ -3,10 +3,11 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import { FAKE_ACP_AGENT, fakeConversation, writeFakeHistory, type TestDevice } from '@latch-code/testkit'
-import { expect, it } from 'vitest'
+import { createSelfSignedRelayCertificate, startRelay } from '@latch-code/relay'
+import { expect, it, vi } from 'vitest'
 import type { AutomationDetail, AutomationList, CustomAgent, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -17,6 +18,7 @@ import { pairingStagePage } from './helpers/iosPairingStage.ts'
 import { iosSlashEnvironment, prepareIosSlash, seedIosPromptHistory } from './helpers/iosSlash.ts'
 import { iosLiveMetricRecorder, seedIosStream } from './helpers/iosLiveMetrics.ts'
 import { verifyIosQueuedScreenshots } from './helpers/iosQueueScreenshots.ts'
+import { startShapedProxy } from './helpers/shaped-proxy.ts'
 
 const run = promisify(execFile)
 const PREFIX = 'latch-live-'
@@ -27,6 +29,7 @@ const SCHEDULE_MODEL = { providerId: 'ios-live-schedule', model: 'fixture' }
 const SLASH = process.env.LATCH_IOS_SLASH === '1'
 /** Optional read-only Host counters and actual ACP history for the App body-stream acceptance pass. */
 const METRICS = process.env.LATCH_IOS_LIVE_METRICS === '1'
+const RELAY = process.env.LATCH_IOS_LIVE_RELAY === '1'
 const WORK = process.env.LATCH_IOS_LIVE_WORK === '1'
 /** The fake Agent really reports these ACP options; no fixture fills permission or model DTOs by hand. */
 const LIVE_AGENT_ENV = { FAKE_ACP_CONFIG: 'legacy', ...(SLASH ? iosSlashEnvironment : {}) }
@@ -146,6 +149,63 @@ async function lanAddress(): Promise<string | undefined> {
 /** The code goes to the simulator's clipboard through stdin only: never an argument, the environment, a file or a log. */
 const toClipboard = writeDeviceClipboard
 
+/** The simulator shares the Mac's interface addresses. Exercise the real fallback without allowing self-dials on LAN. */
+async function startLiveRelay(owner: TestDevice) {
+  const tls = createSelfSignedRelayCertificate('127.0.0.1')
+  const relayId = randomBytes(16)
+  const token = randomBytes(32)
+  const relay = await startRelay({
+    host: '127.0.0.1',
+    port: 0,
+    cert: tls.cert,
+    key: tls.key,
+    relayId,
+    registrationToken: token,
+    maxConnections: 32,
+    gateway: {
+      binary: resolve('dist/relay/latch-relay-tls'),
+      maxHandshakes: 8,
+      handshakesPerSecond: 100,
+      handshakeBurst: 8,
+      prefixFraction: 1,
+    },
+  })
+  let proxy: Awaited<ReturnType<typeof startShapedProxy>> | undefined
+  try {
+    // Both legs use the same endpoint, adding 150 ms to each round trip between App and Host.
+    proxy = await startShapedProxy({ host: '127.0.0.1', port: relay.port }, { rttMs: 75, mbps: 20 })
+    const endpoint = `127.0.0.1:${proxy.port}`
+    expect((await owner.confirmed('policy', { method: 'PATCH', body: { hostEgressAllow: { add: [endpoint] } } })).status).toBe(200)
+    const profile = {
+      relayId: relayId.toString('hex'),
+      url: `https://${endpoint}/`,
+      spkiHash: tls.spkiHash,
+      registrationKey: `lrt1.${token.toString('base64url')}`,
+    }
+    const added = await owner.confirmed('native/relays', { method: 'POST', body: { requestId: randomUUID(), profile } })
+    expect(added.status).toBe(201)
+    await vi.waitFor(() => expect(relay.status().routes).toBe(3), { timeout: 5000 })
+    return {
+      ...relay,
+      disconnect: proxy.disconnect,
+      async close() {
+        await proxy?.close()
+        await relay.close()
+      },
+    }
+  } catch (error) {
+    await proxy?.close()
+    await relay.close()
+    throw error
+  }
+}
+
+/** The Host allocates a fresh stream id on every successful SSE subscription, including cursor resumes. */
+async function activeRelayStreams(owner: TestDevice) {
+  const { connections } = await owner.json<{ connections: Array<{ id: number; listener: string; closedAt?: string }> }>('traffic')
+  return connections.filter(c => c.listener === 'native-relay' && c.closedAt === undefined).map(c => c.id)
+}
+
 async function pairingCode(owner: TestDevice): Promise<string> {
   const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
   return invitation.payload
@@ -262,6 +322,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_LIVE !== '1')(
     let owned = false
     let host: TestHost | undefined
     let other: TestHost | undefined
+    let relay: Awaited<ReturnType<typeof startLiveRelay>> | undefined
     let metrics: ReturnType<typeof iosLiveMetricRecorder> | undefined
     try {
       derived = await mkdtemp(join(tmpdir(), 'latch-ios-live-'))
@@ -360,6 +421,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_LIVE !== '1')(
         return enrolled
       }
       const owner = await prepare(host, 'A')
+      if (RELAY) relay = await startLiveRelay(owner)
       if (WORK) await addWorkItem(host, owner, agents.get(host)!)
       if (METRICS) await seedIosStream(host, owner, agents.get(host)!)
       if (ATTACH) {
@@ -393,7 +455,11 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_LIVE !== '1')(
           : undefined
       const otherOwner = other ? await prepare(other, 'B') : undefined
       if (METRICS) {
-        metrics = iosLiveMetricRecorder(output, [{ host, owner }, ...(other && otherOwner ? [{ host: other, owner: otherOwner }] : [])])
+        metrics = iosLiveMetricRecorder(
+          output,
+          [{ host, owner }, ...(other && otherOwner ? [{ host: other, owner: otherOwner }] : [])],
+          relay,
+        )
         await metrics(true)
       }
 
@@ -484,6 +550,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_LIVE !== '1')(
           ...(status ? [`read-only public stage: ${status.url}`] : []),
           ...(other ? [`fresh code for the second computer: touch ${HOLD}.pair2`] : []),
           ...(METRICS ? [`read-only traffic sample: touch ${HOLD}.metrics`] : []),
+          ...(relay ? [`disconnect active relay sessions: touch ${HOLD}.drop-relay`] : []),
         ]
         await writeFile(`${HOLD}.info`, [...info, ...(refused ? [refused] : [])].join('\n') + '\n')
         const deadline = Date.now() + HOLD_MS
@@ -492,6 +559,25 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_LIVE !== '1')(
           const forcedMetrics = METRICS && existsSync(`${HOLD}.metrics`)
           if (forcedMetrics) await rm(`${HOLD}.metrics`, { force: true })
           await metrics?.(forcedMetrics)
+          if (relay && existsSync(`${HOLD}.drop-relay`)) {
+            await rm(`${HOLD}.drop-relay`, { force: true })
+            const before = await activeRelayStreams(owner)
+            expect(before.length).toBeGreaterThan(0)
+            record('relay-drop', 1)
+            relay.disconnect()
+            await savePhases()
+            await vi.waitFor(
+              async () => {
+                const after = await activeRelayStreams(owner)
+                expect(after.length).toBeGreaterThan(0)
+                expect(after.some(id => before.includes(id))).toBe(false)
+              },
+              { timeout: 60_000, interval: 250 },
+            )
+            record('relay-reconnected', 1)
+            await savePhases()
+            await metrics?.(true)
+          }
           if (existsSync(`${HOLD}.pair`) && Date.now() < deadline) {
             await rm(`${HOLD}.pair`, { force: true })
             if (!GUI_CLIPBOARD) await toClipboard(udid, '')
@@ -568,6 +654,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_LIVE !== '1')(
         await rm(`${HOLD}.run`, { force: true })
         await rm(`${HOLD}.fail`, { force: true })
         if (METRICS) await rm(`${HOLD}.metrics`, { force: true })
+        if (relay) await rm(`${HOLD}.drop-relay`, { force: true })
         if (GUI_CLIPBOARD) await rm(`${HOLD}.clipboard-info`, { force: true })
       } else if (PAIR_MS) {
         const deadline = Date.now() + PAIR_MS
@@ -578,6 +665,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_LIVE !== '1')(
         await watch()
         expect(host.host.security.devices.nativeCandidates().length).toBe(1)
         expect(written).toBeUndefined()
+        if (relay) await expect.poll(async () => (await activeRelayStreams(owner)).length, { timeout: 30_000 }).toBeGreaterThan(0)
         await pause(3000)
         await simctl('io', udid, 'screenshot', join(output, 'paired.png'))
       }
@@ -628,6 +716,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_LIVE !== '1')(
       }
       await other?.close().catch(() => {})
       await host?.close().catch(() => {})
+      await relay?.close()
       if (derived) await rm(derived, { recursive: true, force: true })
     }
   },

@@ -57,45 +57,40 @@ public enum NativeReturnRace {
         replacing: @MainActor () -> Void = {},
         probe: Duration = NativeReturnRace.probe
     ) async -> Outcome {
-        let (arrivals, sink) = AsyncStream<Arrival>.makeStream()
-        let probing = Task {
-            let answer = try? await recheck()
-            sink.yield(.probe(answer))
-        }
-        let timer = Task {
-            do { try await Task.sleep(for: probe) } catch { return }
-            sink.yield(.deadline)
-        }
-        var replacement: Task<Void, Never>?
-        var probeDone = false, replacementDone = false
-        defer { timer.cancel(); sink.finish() }
-        func startReplacement() {
-            guard replacement == nil else { return }
-            replacing()
-            replacement = Task { @MainActor in
-                do { try await replace(); sink.yield(.replacement(true)) } catch { sink.yield(.replacement(false)) }
+        // Leaving the foreground or changing computers cancels the probe and the replacement together.
+        // Wait for the losing dial to release its channel before a new return can reuse the same workspace.
+        return await withTaskGroup(of: Arrival.self) { group in
+            guard !Task.isCancelled else { return .failed }
+            defer { group.cancelAll() }
+            group.addTask { .probe(try? await recheck()) }
+            group.addTask {
+                try? await Task.sleep(for: probe)
+                return .deadline
             }
-        }
-        for await arrival in arrivals {
-            switch arrival {
-            case .deadline:
-                if !probeDone { startReplacement() }
-            case let .probe(answer):
-                probeDone = true
-                if let answer {
-                    replacement?.cancel()
-                    return .kept(answer)
+            var probeDone = false, replacingStarted = false, replacementDone = false
+            while let arrival = await group.next(), !Task.isCancelled {
+                switch arrival {
+                case .deadline: break
+                case let .probe(answer):
+                    if let answer { return .kept(answer) }
+                    // A failed probe starts the replacement immediately, even before the deadline.
+                    probeDone = true
+                case let .replacement(installed):
+                    if installed { return .replaced }
+                    replacementDone = true
                 }
-                // The kept connection failed outright: no reason to wait for the deadline.
-                startReplacement()
-                if replacementDone { return .failed }
-            case let .replacement(installed):
-                replacementDone = true
-                if installed { probing.cancel(); return .replaced }
-                if probeDone { return .failed }
+                if probeDone && replacementDone { return .failed }
+                if !replacingStarted {
+                    replacingStarted = true
+                    replacing()
+                    group.addTask {
+                        do { try Task.checkCancellation(); try await replace(); return .replacement(true) }
+                        catch { return .replacement(false) }
+                    }
+                }
             }
+            return .failed
         }
-        return .failed
     }
 }
 

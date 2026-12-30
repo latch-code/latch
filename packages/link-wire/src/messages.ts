@@ -182,7 +182,8 @@ export function encodeMessage(message: RelayMessage, version: RelayWireVersion =
   }
   return concat(uint(tags[message.type], 1), body)
 }
-export function decodeMessage(bytes: Uint8Array, version: RelayWireVersion = 1): RelayMessage {
+/** For a freshly allocated frame, DATA and PAD can take ownership of its storage without another payload copy. */
+export function decodeMessage(bytes: Uint8Array, version: RelayWireVersion = 1, storage: 'copy' | 'owned' = 'copy'): RelayMessage {
   if (version !== 1 && version !== 2) throw new RangeError('Unsupported relay protocol')
   const reader = new Reader(bytes, MAX_MESSAGE)
   const tag = reader.number(1)
@@ -191,10 +192,10 @@ export function decodeMessage(bytes: Uint8Array, version: RelayWireVersion = 1):
   switch (tag) {
     case 0:
       if (bytes.length > MAX_DATA + 1) throw new RangeError('DATA too large')
-      return { type: 'data', data: bytes.slice(1) }
+      return { type: 'data', data: storage === 'owned' ? bytes.subarray(1) : new Uint8Array(bytes.subarray(1)) }
     case 1:
       if (version !== 2 || bytes.length > MAX_DATA + 1) throw new RangeError('Invalid outer padding')
-      return { type: 'pad', data: bytes.slice(1) }
+      return { type: 'pad', data: storage === 'owned' ? bytes.subarray(1) : new Uint8Array(bytes.subarray(1)) }
     case 32:
       if (reader.number(1) !== 1) throw new RangeError('Protocol version')
       value = { type: 'hello' }

@@ -589,6 +589,7 @@ public struct NativeNetworkChangeFilter: Sendable {
     public enum Return: Equatable, Sendable { case none, kept, parked }
     private let limit: Duration
     private var timer: Task<Void, Never>?
+    private var returnCheck: Task<NativeReturnRace.Outcome, Never>?
     private var finish: (@MainActor () -> Void)?
     private var park: (@MainActor () -> Void)?
     private var staying = false
@@ -614,8 +615,23 @@ public struct NativeNetworkChangeFilter: Sendable {
         let kept = !parked
         end(); return kept ? .kept : .parked
     }
-    /** Lock, revocation, a computer switch or sign-out: the caller tears down itself. */
-    public func release() { end() }
+    /** The scene's active notification can outlive its foreground interval. Only the current return may publish. */
+    public func checkReturn(_ check: @escaping @MainActor () async -> NativeReturnRace.Outcome) async -> NativeReturnRace.Outcome? {
+        guard !staying, returnCheck == nil else { return nil }
+        let task = Task { await check() }
+        returnCheck = task
+        let outcome = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: { task.cancel() }
+        guard returnCheck == task else { return nil }
+        returnCheck = nil
+        return outcome
+    }
+    /** A new hold, lock, revocation, computer switch or sign-out ends any outstanding foreground check. */
+    public func release() {
+        returnCheck?.cancel(); returnCheck = nil
+        end()
+    }
     /** The time ran out or the held connection died: only the connection goes, and the background task ends. */
     public func expired() {
         guard staying, !parked else { return }

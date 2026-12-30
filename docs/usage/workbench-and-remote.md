@@ -195,10 +195,13 @@ pnpm desktop -- --tailnet \
 - `--tls-cert`、`--tls-key`（本人所有 `0600` 普通文件，位于数据与项目目录之外，距到期不足 14 天告警，覆盖文件自动热加载）、`--public-origin` 须同时提供；监听地址须为具体 IP（`--tailnet`、`--lan` 或 `--tls-host <IP>`，禁 `0.0.0.0`/`::`），且 HTTPS 入口主动断开本机网卡发起的连接。
 - 运行 `pnpm latch device invite`（默认无 `admin`，可用 `--scopes view,run,approve:standard,approve:elevated,admin` 赋权；撤销邀请者时受邀设备自动降为仅查看待复核），10 分钟内用手机浏览器扫码并在电脑上确认。
 
-**iPhone 与 iPad 原生 App**：在 Mac 桌面端「设置 › 设备 › 显示二维码」用 App 扫码（或粘贴配对码）并在 Mac 上确认：
+**iPhone 与 iPad 原生 App**
 
-- 首次配对须在可互访局域网（跨私网子网须逐位核对两端六位数字；隔离办公网可插 USB 线开启 iPhone 个人热点，纯数据线无热点尚未实现）。配对后优先直连（不转发 Bonjour 的网络可点「用 Mac 的局域网地址重连」或重扫新码，可用 `--native-host` / `--native-port` 固定入口），异网经「设置 › 连接转发」接入的自建 Linux 或共享 Cloudflare Workers 中继端到端加密连回（见 [RELAY.md](../RELAY.md)）。
-- 原生工作台提供与桌面一致的统一看板（iPhone 状态胶囊/多列切换、iPad 五列分栏）、多 Agent 聊天室与互动卡片、`@` 搜索项目文件/派活团队成员/转交待办发言、5 秒撤销、只读子 Agent 面板、通知中心已读同步，以及相册/相机/剪贴板媒体发送与运行中「引导」注入（视频自动剥离共享敏感元数据且不重编码，界面规范见 [原生待办与审阅](../design/agents-and-board.md#原生待办与审阅)）。
+在 Mac 上选「设置 › 设备 › 显示二维码」。用 App 扫码或粘贴配对码，再在 Mac 确认。
+
+- 首次配对需局域网互通，跨子网须逐位核对两端六位码。网络隔离可用 USB 个人热点。仅插线配对尚未实现。
+- 默认优先直连。无 Bonjour 时点「用 Mac 的局域网地址重连」或重扫新码，可用 `--native-host`、`--native-port` 固定入口。跨网可在「设置 › 连接转发」接入自建 Linux 或共享 Cloudflare Workers [中继](../RELAY.md)，保持端到端加密。断线自动重连，离线可点「重试」。
+- [原生工作台](../design/agents-and-board.md#原生待办与审阅)支持统一看板（iPhone 状态胶囊或多列，iPad 五列）、多 Agent 聊天室、互动卡片、`@` 搜索项目文件、派活团队成员或转交待办发言、5 秒撤销、只读子 Agent 面板、通知已读同步和运行中「引导」。可从相册、相机或剪贴板发送媒体，视频自动去除共享敏感元数据，不重编码。
 
 **桌面端添加其他电脑**：
 1. **SSH 一键连接（推荐，免 HTTPS 证书）**：被连接的 Mac 可先在「设置 → 电脑」展开「这台 Mac › 经 SSH 被连」核对系统「远程登录」（未开可一键跳转共享设置）、命令行与当前工作台身份一致性并一键复制 `user@host` 地址；在当前 Mac「设置 → 电脑 → 添加电脑」输入 `user@host[:端口]`、点选局域网自动发现的附近 SSH 主机或 `~/.ssh/config` 主机，经本机 `0600` POSIX FIFO 完成指纹核对、密码/口令/OTP 登录（不转发 `ssh-agent`，密码不落盘；可选在系统安全存储托管专用 Ed25519 免密重连密钥；远端 `sshd` 须允许本地转发），自动探测 `/Applications/Latch.app`（与 `~/Applications/Latch.app`）内置命令及常见版本管理器路径，经确认后可后台拉起未运行的远端 Host 并建立私有 Unix 套接字 SSH 隧道完成配对（目标有活跃 L3 会话时拒绝）。
