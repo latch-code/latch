@@ -162,6 +162,8 @@ describe('the rail', () => {
       await draw(extra)
       expect(names('button')).toEqual(all)
     }
+    expect(mount.querySelector('button[aria-label="新建会话"]')?.className).toBe('ui-icon-button')
+    expect(mount.querySelector('button[aria-label="搜索"]')?.className).toBe('ui-icon-button')
     const press = (name: string) => act(async () => mount.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!.click())
     await press('定时任务')
     await press('插件市场')
