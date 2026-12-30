@@ -1611,7 +1611,7 @@ it('releases the Settings modal only after the terminal panel accepts the select
   }
 })
 
-it('keeps systemd persistence warning visible on the computer card after initial SSH install collapses Add panel (A6) and aligns remote room deliverability (B5)', async () => {
+function persistenceSettings(systemdStatus: 'failed' | 'enabled-no-linger') {
   const hostView: ComputersView = {
     computers: [
       { hostId: localId, name: 'studio', local: true, state: 'online' },
@@ -1625,19 +1625,23 @@ it('keeps systemd persistence warning visible on the computer card after initial
         directoryVersion: 1,
         canRun: true,
         canDeliverAgent: true,
-        systemdStatus: 'failed',
+        systemdStatus,
       },
     ],
   }
-  const addOverSsh = vi.fn(async () => ({ ok: true as const, hostId: remoteId, systemdStatus: 'failed' as const }))
-  const manageSsh = vi.fn(async () => ({ ok: true as const, hostId: remoteId, systemdStatus: 'enabled' as const }))
+  const addOverSsh = vi.fn(async () => ({ ok: true as const, hostId: remoteId, systemdStatus }))
+  const manageSsh = vi.fn(async (): Promise<ComputerResult> => ({ ok: true, hostId: remoteId, systemdStatus: 'enabled' }))
+  let update!: (view: ComputersView) => void
   window.latchShell = {
     kind: 'electron',
     platform: 'darwin',
     devMode: true,
     computers: {
       list: async () => hostView,
-      subscribe: () => () => {},
+      subscribe: callback => {
+        update = callback
+        return () => {}
+      },
       open: async () => ({ ok: true }),
       addOverSsh,
       manageSsh,
@@ -1647,36 +1651,123 @@ it('keeps systemd persistence warning visible on the computer card after initial
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
+  return {
+    container,
+    manageSsh,
+    // The closing animation briefly leaves an inert copy of the dialog in the document.
+    dialog: () => document.querySelector<HTMLDialogElement>('dialog.confirm-dialog[open]'),
+    render: () => act(async () => root.render(createElement(ComputersSettings, { initialComputer: remoteId }))),
+    progress: (adding: NonNullable<ComputersView['adding']> | null) => act(async () => update({ ...hostView, adding })),
+    dispose: () => {
+      act(() => root.unmount())
+      container.remove()
+      delete window.latchShell
+      vi.unstubAllGlobals()
+    },
+  }
+}
+
+it('reports each systemd retry even when the computer still starts Latch only at login', async () => {
+  const { container, manageSsh, dialog, render, progress, dispose } = persistenceSettings('enabled-no-linger')
+  vi.useFakeTimers({ toFake: ['Date'] })
   try {
-    await act(async () => {
-      root.render(createElement(ComputersSettings, { initialComputer: remoteId }))
-    })
+    await render()
+    const drawer = container.querySelector<HTMLElement>(`[data-computer-tools="${remoteId}"]`)!
+    const retry = () => drawer.querySelector<HTMLButtonElement>('[data-ssh-systemd]')!
+    const confirm = async () => {
+      await act(async () => retry().click())
+      await act(async () => [...dialog()!.querySelectorAll('button')].find(button => button.textContent === '配置自启动')!.click())
+    }
+    expect(drawer.textContent).not.toContain('仍仅在登录时启动')
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const trigger = retry()
+      let finish!: (result: ComputerResult) => void
+      manageSsh.mockReturnValueOnce(
+        new Promise<ComputerResult>(resolve => {
+          finish = resolve
+        }),
+      )
+      await confirm()
+      expect(manageSsh).toHaveBeenNthCalledWith(attempt, remoteId, 'systemd')
+      // Before main publishes any progress, a second click must not reopen the confirmation.
+      expect(drawer.textContent).toContain('正在配置常驻')
+      expect(drawer.textContent).not.toContain('仍仅在登录时启动')
+      expect(retry()).toBe(trigger)
+      expect(trigger.getAttribute('aria-busy')).toBe('true')
+      await act(async () => retry().click())
+      expect(dialog()).toBeNull()
+      await progress({ stage: 'ssh', managing: remoteId, sshTarget: 'linux-srv' })
+      expect(drawer.textContent).toContain('正在配置常驻')
+      expect(drawer.textContent).not.toContain('正在重新连接')
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-ssh-tools]')!.click())
+      await progress(null)
+      expect(trigger.getAttribute('aria-busy')).toBe('true')
+      vi.setSystemTime(new Date(2026, 11, 30, 14, 30, attempt))
+      await act(async () => finish({ ok: true, hostId: remoteId, systemdStatus: 'enabled-no-linger' }))
+      expect(drawer.isConnected).toBe(true)
+      expect(drawer.textContent).toContain(`14:30:0${attempt}`)
+      expect(drawer.textContent).toContain('仍仅在登录时启动')
+      expect(drawer.textContent).toContain('loginctl enable-linger')
+      expect(drawer.textContent).not.toContain('正在配置常驻')
+    }
+
+    manageSsh.mockResolvedValueOnce({ ok: true, hostId: remoteId, systemdStatus: 'failed' })
+    await confirm()
+    expect(drawer.querySelector('[role="alert"]')?.textContent).toContain('常驻配置失败')
+    manageSsh.mockResolvedValueOnce({ ok: false, error: 'ssh-login', message: 'raw SSH error' })
+    await confirm()
+    expect(drawer.querySelector('[role="alert"]')?.textContent).toContain('拒绝了这次 SSH 登录')
+    expect(drawer.textContent).not.toContain('raw SSH error')
+    expect(drawer.textContent).not.toContain('常驻配置失败')
+
+    for (const error of ['ssh-timeout', 'failed']) {
+      manageSsh.mockResolvedValueOnce({ ok: false, error, message: 'raw SSH error' })
+      await confirm()
+      expect(drawer.querySelector('[role="status"][data-tone="warn"][data-lock]')?.textContent).toContain('未能确认常驻配置结果')
+      expect(drawer.querySelector('[role="alert"]')).toBeNull()
+    }
+    manageSsh.mockRejectedValueOnce(new Error('raw SSH error'))
+    await confirm()
+    expect(drawer.textContent).toContain('未能确认常驻配置结果')
+    expect(drawer.textContent).not.toContain('raw SSH error')
+    manageSsh.mockResolvedValueOnce({ ok: false, error: 'add-cancelled', message: '' })
+    await confirm()
+    expect(drawer.textContent).not.toContain('未能确认常驻配置结果')
+    expect(drawer.querySelector('[role="alert"]')).toBeNull()
+    expect(retry().hasAttribute('aria-busy')).toBe(false)
+  } finally {
+    vi.useRealTimers()
+    dispose()
+  }
+})
+
+it('keeps systemd persistence warning visible on the computer card after initial SSH install collapses Add panel (A6) and aligns remote room deliverability (B5)', async () => {
+  const { container, manageSsh, dialog, render, dispose } = persistenceSettings('failed')
+  try {
+    await render()
     const cardRow = container.querySelector<HTMLElement>(`[data-computer="${remoteId}"]`)!
     expect(cardRow.textContent).toContain('未设常驻')
     const notice = container.querySelector<HTMLElement>('[data-systemd-status="failed"]')
     expect(notice?.textContent).toContain('systemd 常驻配置未成功')
     const retryBtn = container.querySelector<HTMLButtonElement>('[data-ssh-systemd]')!
     await act(async () => retryBtn.click())
-    const confirm = () => document.querySelector<HTMLElement>('.confirm-dialog')!
-    expect(confirm().textContent).toContain('linux-srv')
-    expect(confirm().textContent).toContain('latch-host.service')
-    expect(confirm().textContent).toContain('linger')
-    await act(async () => [...confirm().querySelectorAll('button')].find(button => button.textContent === '取消')!.click())
+    expect(dialog()!.textContent).toContain('linux-srv')
+    expect(dialog()!.textContent).toContain('latch-host.service')
+    expect(dialog()!.textContent).toContain('linger')
+    await act(async () => [...dialog()!.querySelectorAll('button')].find(button => button.textContent === '取消')!.click())
     expect(manageSsh).not.toHaveBeenCalled()
     await act(async () => retryBtn.click())
-    await act(async () => [...confirm().querySelectorAll('button')].find(button => button.textContent === '配置自启动')!.click())
+    await act(async () => [...dialog()!.querySelectorAll('button')].find(button => button.textContent === '配置自启动')!.click())
     expect(manageSsh).toHaveBeenCalledExactlyOnceWith(remoteId, 'systemd')
-    expect(container.querySelector<HTMLElement>('[data-systemd-status="enabled"]')?.textContent).toContain('已启用')
+    expect(container.querySelector('[data-systemd-status="enabled"][data-tone="ok"]')?.textContent).toContain('已启用开机自启')
+    expect(container.querySelector('[data-ssh-systemd]')).toBe(retryBtn)
     // R5 UI + P2 #1: Even after systemd is enabled (or unknown after restart), a quiet `后台常驻` trigger remains available,
     // no duplicate `终端与端口` button appears, and the expanded drawer never adds a second primary button.
     expect(container.querySelector('[data-ssh-systemd]')?.textContent).toContain('后台常驻')
     expect([...container.querySelectorAll('button')].filter(b => b.textContent?.includes('终端与端口'))).toHaveLength(0)
     expect([...container.querySelectorAll('button[data-variant="primary"]')].length).toBeLessThanOrEqual(1)
   } finally {
-    act(() => root.unmount())
-    container.remove()
-    delete window.latchShell
-    vi.unstubAllGlobals()
+    dispose()
   }
 
   // B5: Shared remote room deliverability matches main-process `workAgents()` rules and explains ineligible candidates.

@@ -2861,6 +2861,10 @@
     color: var(--green);
   }
 
+  .computers-ssh-strip[data-tone='error'] .computers-ssh-strip-text {
+    color: var(--red);
+  }
+
   .computers-ssh-strip-text {
     overflow-wrap: anywhere;
     flex: 1 1 220px;
