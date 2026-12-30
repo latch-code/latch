@@ -18,8 +18,8 @@
     }
     /* AgentChat and AgentWorkbench share the exact same 52px topbar-frame geometry as active Agent chats and Group
      Chat Rooms, spanning row 1 on desktop for zero vertical jump across 对话 / 主页 / 代码会话 / 协作 and room
-     switching. Keep z-index below `.titlebar-views` (z-index: 3) so top-right window controls remain clickable; the
-     room the head leaves them is in workbench-v8.css with its other padding, whose layer wins over this one. */
+     switching. Keep z-index below `.titlebar-views` and leave window dragging to `.titlebar`. A second drag region
+     here would cover the window controls in Electron even though they paint above this header. */
     .app-shell > .agents-page[data-view='chat'] {
       grid-row: 1 / 3;
       margin-top: 0;
@@ -43,16 +43,6 @@
     }
     :root[data-motion='reduce'] .app-shell[data-sidebar-toggled] > .agents-page[data-view='chat'] {
       transition: none;
-    }
-    .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] .agent-chat-main > .topbar-frame:not([data-phone]) {
-      -webkit-app-region: drag;
-    }
-    :root:is([data-resizing], [data-pin-dragging])
-      .app-shell
-      > .agents-page[data-view='chat']
-      .agent-chat-main
-      > .topbar-frame:not([data-phone]) {
-      -webkit-app-region: no-drag;
     }
     .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] .agent-chat-profile {
       padding-top: var(--title-row);
