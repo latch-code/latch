@@ -7,7 +7,7 @@ import { expect, it } from 'vitest'
 import type { AppSnapshot, CustomAgent, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { noHorizontalOverflow, openSession } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSession, permissionControl, permissionModes, permissionWords, reachable } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'
 
 it.each([true, false])('keeps one accessible helper boundary before and after its first topic (readback=%s)', async readback => {
@@ -46,7 +46,7 @@ it.each([true, false])('keeps one accessible helper boundary before and after it
     })
     const browser = await chromium.launch(browserLaunchOptions())
     cleanup.unshift(() => browser.close())
-    const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' })
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce', hasTouch: true })
     cleanup.unshift(() => context.close())
     const page = await context.newPage()
     page.setDefaultTimeout(15_000)
@@ -62,7 +62,8 @@ it.each([true, false])('keeps one accessible helper boundary before and after it
       .click()
     const output = join('test-results', 'helper-boundary', readback ? 'known' : 'unread')
     await mkdir(output, { recursive: true })
-    const check = async (state: string) => {
+    const heights = new Map<number, number>()
+    const check = async (state: 'new' | 'topic' | 'reopened' | 'full-access') => {
       if (state !== 'new') {
         // An idle Host can be ahead of the page. The prompt alone is visible before mode readback settles.
         const transcript = page.getByLabel('会话记录', { exact: true })
@@ -70,28 +71,37 @@ it.each([true, false])('keeps one accessible helper boundary before and after it
         await transcript.locator('.message-assistant:not(.is-live) .message-text').waitFor()
       }
       const boundary = page.locator('.agent-frame .agent-boundary-trigger').filter({ visible: true })
-      expect(await boundary.count()).toBe(1)
+      const unconfirmed = !readback && state !== 'new'
+      const trigger = unconfirmed ? boundary : permissionControl(page)
+      await trigger.waitFor()
       expect(await page.locator('.transcript .session-start-note').filter({ hasText: '不隔离' }).count()).toBe(0)
-      if (!readback && state !== 'new') expect(await boundary.textContent()).toContain('权限没确认')
-      // The neutral boundary is its shield beside the name; its words are its name and its popover's.
-      else expect(await boundary.getAttribute('aria-label')).toBe('Latch 不隔离 小林：说明')
-      for (const [width, colorScheme] of [
-        [1440, 'light'],
-        [768, 'dark'],
-        [390, 'dark'],
-      ] as const) {
+      for (const width of [1440, 768, 320, 390]) {
         await page.setViewportSize({ width, height: 1000 })
-        await page.emulateMedia({ colorScheme })
-        await noHorizontalOverflow(page)
-        await page.screenshot({ path: join(output, `${state}-${width}-${colorScheme}.png`), animations: 'disabled' })
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme })
+          await noHorizontalOverflow(page)
+          if (unconfirmed) expect(await boundary.innerText()).toContain('权限没确认')
+          else expect(await boundary.count()).toBe(0)
+          const header = page.locator('.topbar-frame:visible')
+          if (state === 'reopened') heights.set(width, await header.evaluate(node => node.clientHeight))
+          if (!unconfirmed && colorScheme === 'light') await reachable(trigger, { touchTarget: true })
+          if (state === 'full-access') {
+            expect(await header.evaluate(node => node.clientHeight)).toBe(heights.get(width))
+            expect(await trigger.innerText()).toBe('Full Access')
+            expect(await trigger.getAttribute('data-lock')).toBe('')
+          }
+          await page.screenshot({ path: join(output, `${state}-${width}-${colorScheme}.png`), animations: 'disabled' })
+        }
       }
-      await boundary.click()
-      await page
-        .getByText(/能读写这台 Mac 上的文件并运行命令/u)
-        .filter({ visible: true })
-        .waitFor()
+      if (state === 'full-access') await trigger.press('Enter')
+      else await trigger.click()
+      const detail = page.getByText(/能读写这台 Mac 上的文件并运行命令/u).filter({ visible: true })
+      await detail.waitFor()
+      if (!unconfirmed) await page.getByText('Latch 不隔离 小林', { exact: true }).filter({ visible: true }).waitFor()
       await page.screenshot({ path: join(output, `${state}-detail-390-dark.png`), animations: 'disabled' })
       await page.keyboard.press('Escape')
+      await detail.waitFor({ state: 'hidden' })
+      if (state === 'full-access') await expect.poll(() => trigger.evaluate(button => button === document.activeElement)).toBe(true)
       await page.setViewportSize({ width: 1440, height: 1000 })
       await page.emulateMedia({ colorScheme: 'light' })
     }
@@ -108,6 +118,13 @@ it.each([true, false])('keeps one accessible helper boundary before and after it
     await page.reload()
     await connected(page)
     await check('reopened')
+    if (readback) {
+      await permissionControl(page).click()
+      await permissionModes(page).getByRole('radio', { name: 'Full Access', exact: true }).click()
+      await expect.poll(() => permissionWords(page)).toBe('权限：Full Access')
+      await page.keyboard.press('Escape')
+      await check('full-access')
+    }
     // A Code session still carries the original first-start note in its transcript.
     // First-start is per launch fingerprint, so give this control its own confirmed definition.
     await owner.confirmedJson('agents', {

@@ -74,14 +74,13 @@ export function TopicFrame({
   // starts (scope, limits, its own chat slot); a refusal or failure changes nothing here.
   const chatSession = personalChat(snapshot, owner)
   const found = findAgent(snapshot, owner)
+  const currentChat = current !== null && chatSession?.state === 'ready' && chatSession.sessionId === current
   // The Host warms no kept 通用's chat: its chat carries no Agent of the shape a warm-up binds.
   const warmable =
     owner !== GENERAL_AGENT_ID
     && !!found
     && !found.workComputer
-    && current !== null
-    && chatSession?.state === 'ready'
-    && chatSession.sessionId === current
+    && currentChat
     && connection === 'connected'
     && snapshot.device.dataScope === 'all'
     && access.scopes.has('run')
@@ -93,8 +92,7 @@ export function TopicFrame({
   const name = named?.name ?? 'Agent'
   const state = useMemo(() => agentActivity(snapshot, found ?? { id: owner, available: false }), [snapshot, found, owner])
   const gone = snapshot.customAgents !== undefined && !found
-  // The permission chip is not in a helper's input, so what it would warn of (and 1-click mode switching on an open chat)
-  // lives here: the open topic's own mode as its session reports it, or on a new topic what the helper's Harness declares.
+  // Prefer the open topic's own mode once the Harness has reported it.
   const detail = shell.current
   const configFeedback = current === null ? undefined : shell.configFeedback?.get(current)
   const topicHarness =
@@ -172,13 +170,16 @@ export function TopicFrame({
       <Unavailable reason={found.unavailableReason} onRepair={repair} />
     ) : undefined
   const canReadProfile = readsAgents(snapshot) && access.scopes.has('view') && !gone
-  const permission = note ? (
-    <PermissionNote {...note} detail={boundary ? `${note.detail} ${boundary}` : note.detail} panel={topicPanel} />
-  ) : boundary ? (
-    <IsolationNote name={name} panel={topicPanel} />
-  ) : topicPanel ? (
-    <PermissionNote words={topicPanel.view.label} detail={topicPanel.view.line} tone="neutral" panel={topicPanel} />
-  ) : null
+  // In a primary chat the composer owns the permission menu and the external Agent explanation.
+  const primaryChat = viewMode === 'chat' && !found?.workComputer && (current === null || currentChat)
+  const permission =
+    primaryChat && note?.tone !== 'warn' ? null : note ? (
+      <PermissionNote {...note} detail={boundary ? `${note.detail} ${boundary}` : note.detail} panel={topicPanel} />
+    ) : boundary ? (
+      <IsolationNote name={name} panel={topicPanel} />
+    ) : topicPanel ? (
+      <PermissionNote words={topicPanel.view.label} detail={topicPanel.view.line} tone="neutral" panel={topicPanel} />
+    ) : null
   const needsYou = canReadProfile ? needsYouCount(shell.needsYouHere, { agent: owner }) : 0
   const external = current !== null && viewMode === 'chat' && shell.external?.bySession.has(current)
   const activeTab: AgentPageTab =

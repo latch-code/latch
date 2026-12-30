@@ -22,7 +22,7 @@ const TITLE = '春日计划'
 afterEach(() => vi.unstubAllEnvs())
 
 async function personOnly(page: Page) {
-  expect(await page.locator('.agent-frame .agent-boundary-trigger').filter({ visible: true }).count()).toBe(1)
+  expect(await page.locator('.agent-frame .agent-boundary-trigger').filter({ visible: true }).count()).toBe(0)
   expect(await page.locator('.transcript .session-start-note').filter({ hasText: '不隔离' }).count()).toBe(0)
   const text = await page.evaluate(() =>
     [...document.querySelectorAll<HTMLElement>('.topbar, .agent-chat-title, .transcript, .composer, .agent-delegate')]
@@ -35,7 +35,7 @@ async function personOnly(page: Page) {
           if (
             !parent?.checkVisibility()
             || parent.closest(
-              '.message-content, .user-bubble-text, .reasoning-text, [popover], .sr-only, [inert], [aria-hidden="true"], [hidden]',
+              '.message-content, .user-bubble-text, .reasoning-text, [data-composer-control], [popover], .sr-only, [inert], [aria-hidden="true"], [hidden]',
             )
           )
             continue
@@ -46,7 +46,7 @@ async function personOnly(page: Page) {
       .join('\n'),
   )
   expect(text).not.toMatch(/Harness|Codex|OpenCode|\bpi\b|模型|引擎|tokens|gpt-5\.5/u)
-  expect(await page.locator('[data-composer-control]').filter({ visible: true }).count()).toBe(0)
+  expect(await page.locator('[data-composer-control="permission"]').filter({ visible: true }).count()).toBe(1)
 }
 
 async function capture(page: Page, file: string) {

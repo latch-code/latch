@@ -9,7 +9,17 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, installFakeGh, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { motionEnded, noHorizontalOverflow, openAgentSettingsGroup, reachable, settleShell, tooltipText } from './helpers/layout.ts'
+import {
+  motionEnded,
+  noHorizontalOverflow,
+  openAgentSettingsGroup,
+  permissionControl,
+  permissionModes,
+  permissionWords,
+  reachable,
+  settleShell,
+  tooltipText,
+} from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -120,6 +130,12 @@ it('explains queued personal chat scope before sending and offers history again 
     await place(page, '我的 Agent').click()
     await page.locator(`button[data-agent-id="${agent.id}"]`).filter({ visible: true }).first().click()
     const input = page.getByRole('textbox', { name: '给小管家发消息', exact: true })
+    await permissionControl(page).click()
+    await permissionModes(page).getByRole('radio', { name: '不再询问', exact: true }).click()
+    await expect.poll(() => permissionWords(page)).toBe('权限：不再询问')
+    await page.keyboard.press('Escape')
+    const noAsk = page.locator('.agent-frame').getByText('不先问你', { exact: true })
+    expect(await noAsk.isVisible()).toBe(false)
     await input.fill('开始整理')
     await input.press('Meta+Enter')
     const transcript = page.getByLabel('会话记录', { exact: true })
@@ -161,8 +177,19 @@ it('explains queued personal chat scope before sending and offers history again 
     }
     const mac = await page.evaluate(() => navigator.platform.startsWith('Mac'))
     await followup.press(mac ? 'Meta+Enter' : 'Control+Enter')
-    await page.getByRole('region', { name: '排队发送', exact: true }).waitFor()
+    const queue = page.getByRole('region', { name: '排队发送', exact: true })
+    await queue.waitFor()
     await note.waitFor({ state: 'detached' })
+    await queue.getByRole('button', { name: '展开排队消息', exact: true }).click()
+    await queue.getByRole('button', { name: '编辑', exact: true }).click()
+    const editor = page.getByRole('form', { name: '正在编辑排队消息', exact: true })
+    await editor.waitFor()
+    expect(await permissionControl(page).count()).toBe(0)
+    expect(await noAsk.isVisible()).toBe(true)
+    await editor.getByRole('button', { name: '取消', exact: true }).click()
+    await followup.waitFor()
+    expect(await permissionWords(page)).toBe('权限：不再询问')
+    expect(await noAsk.isVisible()).toBe(false)
     expect(offers).toEqual([{ prompt: '开始整理', lookup: true }])
     release()
     await transcript.getByText('已收到：也请看一下回归清单', { exact: true }).waitFor()

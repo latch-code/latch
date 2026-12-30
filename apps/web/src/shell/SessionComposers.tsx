@@ -1903,6 +1903,7 @@ export function SessionComposer({
                   lazy
                   draft={selectedId === null || personalAgentChat}
                   permission={composerPermission}
+                  externalAgent={personalAgentChat && (shownStart ? draftHarness : harnessInfo)?.level === 'L3' ? speaker.name : undefined}
                   awaited={awaitingDetail}
                   submitted={shownStart && draftMode ? { view: draftMode, hint: shownStartHint } : undefined}
                 />

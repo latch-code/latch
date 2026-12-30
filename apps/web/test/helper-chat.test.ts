@@ -103,7 +103,7 @@ describe('the status words of a helper, from real events only', () => {
     expect(toolWord({ toolName: undefined })).toBe('在动手')
   })
 
-  it('keeps the safety facts once the permission chip is gone: 不先问你 and 权限没确认, never the default', () => {
+  it('distinguishes no-ask modes from permissions that cannot be confirmed', () => {
     expect(permissionNote(draftPermission(codex, 'agent'))).toBeUndefined()
     expect(permissionNote(draftPermission(builtin, 'agent'))).toBeUndefined()
     expect(permissionNote(draftPermission(pi, 'agent'))).toMatchObject({ words: '不先问你', tone: 'warn' })
@@ -400,7 +400,12 @@ describe('creating a helper: 「运行方式」', () => {
 })
 
 describe('a helper’s frame on an open topic', () => {
-  const frame = (harness: typeof pi | typeof codex, permission?: TaskDetail['permission'], config?: TaskDetail['config']) => {
+  const frame = (
+    harness: typeof pi | typeof codex,
+    permission?: TaskDetail['permission'],
+    config?: TaskDetail['config'],
+    primary = false,
+  ) => {
     const summary = {
       harnessId: harness.id,
       id: 's1',
@@ -425,7 +430,14 @@ describe('a helper’s frame on an open topic', () => {
       canAutomate: false,
     }
     const shell = {
-      snapshot: { tasks: [summary], approvals: [], customAgents: [agent], catalog: catalog(), device: { dataScope: 'all' } },
+      snapshot: {
+        tasks: [summary],
+        approvals: [],
+        customAgents: [agent],
+        device: { dataScope: 'all' },
+        catalog: { ...catalog(), features: { singleAgentChat: true } },
+        agentChats: { agt_1: { state: 'ready', sessionId: primary ? 's1' : 's2' } },
+      },
       needsYouHere: [],
       catalog: catalog(),
       connection: 'connected',
@@ -454,18 +466,21 @@ describe('a helper’s frame on an open topic', () => {
   it('keeps 不先问你 and 权限没确认 beside the name, in words, with that Latch does not isolate it', () => {
     const unasked = frame(pi)
     expect(unasked).toContain('agent-boundary-trigger is-warn')
+    expect(unasked).toContain('data-no-ask')
     expect(unasked).toContain('不先问你')
     // Its ⓘ, whose detail says Latch does not isolate it either (permissionNote above).
     expect(unasked).toContain('不先问你：说明')
     const unread = frame(codex, { level: 'L3', enforcer: 'NONE', notes: [], approvals: 'prompts', readback: 'none' })
     expect(unread).toContain('权限没确认')
+    expect(unread).not.toContain('data-no-ask')
     // Asking first is not an amber warning, but it still does not imply isolation.
     expect(frame(codex, { level: 'L3', enforcer: 'NONE', notes: [], approvals: 'prompts', readback: 'mode' })).not.toContain(
       'agent-boundary-trigger is-warn',
     )
   })
 
-  it('keeps the isolation boundary reachable on an ask-first topic after the permission chip is removed', () => {
+  it('leaves confirmed permissions to the main composer and keeps the boundary on a history topic', () => {
+    expect(frame(codex, undefined, undefined, true)).not.toContain('agent-boundary-trigger')
     const html = frame(codex, { level: 'L3', enforcer: 'NONE', notes: [], approvals: 'prompts', readback: 'mode' })
     expect(html).toContain('Latch 不隔离 小抄')
     expect(html).toContain('Latch 不隔离 小抄：说明')

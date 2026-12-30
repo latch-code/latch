@@ -1504,6 +1504,23 @@ button.overview-agent-line:hover {
   padding-inline: 0;
   border-radius: var(--r-full);
 }
+/* Keep the warning when queue editing, dictation or delivery recovery takes the place of the mode button. */
+.topbar-frame:has(
+  ~ :is(.workspace-body, .agent-chat-composer) .composer:not([hidden]) .composer-controls:not([inert]) .composer-permission[data-amber]
+) {
+  .agent-boundary-trigger[data-no-ask] {
+    display: none;
+  }
+  &:has([data-no-ask]):not(:has(.agent-frame-notices[data-unavailable], .agent-wake-chip)) {
+    .agent-frame-chips,
+    .agent-frame-notices {
+      display: none;
+    }
+    .agent-frame[data-phone] {
+      display: flex;
+    }
+  }
+}
 /* Graceful degradation based on actual topbar width: keeps a single crisp 52px row across desktop sizes. */
 @container agent-topbar (max-width: 790px) {
   .agent-frame:not([data-phone]) .agent-frame-duty {

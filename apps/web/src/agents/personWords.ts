@@ -169,14 +169,9 @@ export interface PermissionNoteValue {
   words: string
   detail: string
   tone: 'warn' | 'neutral'
+  noAsk?: true
 }
 
-/**
- * What must stay said once the permission chip is gone from a helper's input: 「不先问你」 when it does not ask before it
- * acts (a mode or Harness that does not ask), 「权限没确认」 when Latch cannot read its mode back,
- * and a mode Latch has no word for by its own name, neutral. Asking first, the default, says nothing. `detail` goes
- * behind ⓘ, names no Harness, and says that Latch does not isolate it either.
- */
 /** The Host expected a verifiable mode, but its current report does not establish it. Unreadable native modes alone are not a lock. */
 export function helperPermissionBlocked(detail: TaskDetail | null | undefined, pendingMode?: string): boolean {
   if (!detail || (!detail.summary.agent && !detail.summary.generalChat) || detail.summary.mode === 'chat') return false
@@ -204,7 +199,7 @@ export function permissionNote(view: PermissionView | undefined, unconfirmed = f
       tone: 'warn',
     }
   if (!view) return undefined
-  if (view.amber) return { words: COPY.noAsk, detail: COPY.noAskDetail, tone: 'warn' }
+  if (view.amber) return { words: COPY.noAsk, detail: COPY.noAskDetail, tone: 'warn', noAsk: true }
   const unnamed = view.rows?.find(row => row.current && !row.tier)
   if (unnamed)
     return {

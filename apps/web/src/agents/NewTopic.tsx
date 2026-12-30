@@ -614,7 +614,7 @@ export function NewTopic({
                 {showDraftControls && modelChoice && (
                   <>
                     <ComposerControl name="permission">
-                      <ComposerPermission permission={draftPermState} draft />
+                      <ComposerPermission permission={draftPermState} externalAgent={harness?.level === 'L3' ? name : undefined} draft />
                     </ComposerControl>
                     <ComposerControl name="model">
                       <DraftModelControl

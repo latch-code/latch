@@ -753,6 +753,19 @@ button.prompt-chip {
   min-width: 28px;
   justify-content: center;
 }
+/* The personal Agent's permission control is also the way to its local-access explanation.
+ * Extend the 36px touch row equally on both sides without shifting the editor or the other controls. */
+@media (pointer: coarse) {
+  .composer-toolbar .composer-permission[data-agent-boundary] {
+    min-width: 44px;
+    height: 44px;
+    margin-block: calc(-1 * var(--sp-4));
+  }
+  /* Adjacent icon buttons extend their tap area into the gap on touch screens. */
+  .composer-toolbar .composer-permission[data-agent-boundary]:not([data-amber]) {
+    margin-inline: var(--sp-6);
+  }
+}
 .composer-permission:not([data-amber]) {
   padding: 0 var(--sp-6);
 }
