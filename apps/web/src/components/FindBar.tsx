@@ -70,6 +70,36 @@ interface Scanned {
   row: HTMLElement
 }
 type Found = Scanned & { key: string }
+
+/** Bring a match into a code preview without expanding a long block or taking focus from Find.
+ * Restore only scroll offsets that still belong to the search when the reader leaves the match. */
+function revealCodeMatch(range: Range): (() => void) | undefined {
+  const pre = range.startContainer.parentElement?.closest<HTMLPreElement>('.message-code pre')
+  if (!pre) return undefined
+  const rect = range.getBoundingClientRect()
+  const box = pre.getBoundingClientRect()
+  const x = box.left + pre.clientLeft
+  const y = box.top + pre.clientTop
+  const width = pre.clientWidth
+  const height = pre.clientHeight
+  if (!rect.height || !width || !height) return undefined
+  const top = pre.scrollTop
+  const left = pre.scrollLeft
+  if (rect.top < y || rect.bottom > y + height) {
+    const line = Number.parseFloat(getComputedStyle(pre).lineHeight) || rect.height
+    pre.scrollTop = Math.round((top + rect.top - y - (height - rect.height) / 2) / line) * line
+  }
+  if (rect.left < x || rect.right > x + width) pre.scrollLeft = left + rect.left - x - Math.max(0, (width - rect.width) / 2)
+  const movedTop = pre.scrollTop
+  const movedLeft = pre.scrollLeft
+  if (movedTop === top && movedLeft === left) return undefined
+  return () => {
+    if (!pre.isConnected) return
+    if (movedTop !== top && pre.scrollTop === movedTop) pre.scrollTop = top
+    if (movedLeft !== left && pre.scrollLeft === movedLeft) pre.scrollLeft = left
+  }
+}
+
 /** Floats over the conversation, which keeps its width. */
 export function FindBar({
   sessionId,
@@ -80,6 +110,7 @@ export function FindBar({
   focusRequest = 0,
   fallbackFocus,
   onReveal,
+  onQueryActive,
   onClose,
 }: {
   sessionId: string
@@ -94,6 +125,7 @@ export function FindBar({
   /** Where focus goes on closing when what had it is gone, as a palette that opened this is. */
   fallbackFocus?: RefObject<{ focus(options?: FocusOptions): void } | null>
   onReveal: (id: string, offset?: number) => void
+  onQueryActive: (active: boolean) => void
   onClose: () => void
 }) {
   const locale = useLocale()
@@ -111,10 +143,12 @@ export function FindBar({
   // where they are. Only a match that has not been shown yet moves the view, so a rescan landing before the frame that
   // shows it does not lose the step.
   const shownMatch = useRef<{ key: string; positioned: boolean } | null>(null)
+  const restoreCode = useRef<(() => void) | undefined>(undefined)
   const scanned = useRef({ query: '', sessionId, source })
   useEffect(() => {
     const fallback = fallbackFocus?.current
     return () => {
+      restoreCode.current?.()
       document.querySelector<HTMLElement>('.transcript-content')?.style.removeProperty(CLEARANCE)
       const back = previous.current?.isConnected ? previous.current : fallback
       back?.focus({ preventScroll: true })
@@ -247,6 +281,8 @@ export function FindBar({
   useEffect(() => {
     const target = found[index]
     if (!target) {
+      restoreCode.current?.()
+      restoreCode.current = undefined
       document.querySelector<HTMLElement>('.transcript-content')?.style.removeProperty(CLEARANCE)
       return
     }
@@ -274,6 +310,8 @@ export function FindBar({
       const previous = shownMatch.current
       if (previous?.key === target.key && (previous.positioned || !range)) return
       shownMatch.current = { key: target.key, positioned: range !== undefined }
+      restoreCode.current?.()
+      restoreCode.current = range ? revealCodeMatch(range) : undefined
       const pane = target.row.closest('.transcript')
       if (!range || !pane) {
         onReveal(target.messageId)
@@ -329,7 +367,17 @@ export function FindBar({
           next(event.shiftKey ? -1 : 1)
         }
       }}>
-      <SearchField ref={input} variant="ghost" label={COPY.label} placeholder={COPY.placeholder} value={query} onValueChange={setQuery} />
+      <SearchField
+        ref={input}
+        variant="ghost"
+        label={COPY.label}
+        placeholder={COPY.placeholder}
+        value={query}
+        onValueChange={value => {
+          setQuery(value)
+          if (!!value !== !!query) onQueryActive(!!value)
+        }}
+      />
       <ValuePicker<Source>
         label={COPY.source}
         value={source}

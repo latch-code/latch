@@ -165,7 +165,7 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 | `VITE_LATCH_UI_PERF=1` | `packages/ui/test/v9-performance.test.tsx` | 组件每帧脚本耗时；`VITE_LATCH_UI_PERF_ENFORCE=1` 开启 8 ms 预算断言 |
 | `LATCH_WORKSPACE_SOAK=1`、`LATCH_LARGE_HISTORY_BENCH=1` | `e2e/workspace-stability.e2e.ts` | 跨全部分区循环切换后的 GC 堆/节点/监听器留存；8 轮长回复流量及切换会话后旧详情数组弱引用回收（至多保留 1 份） |
 | `LATCH_ACP_SESSION_BENCH=1` | `e2e/acp-session-performance.e2e.ts` | 20 轮与 5,000 轮合成历史下的首帧发送反馈、Agent 实收延迟与事件循环延迟（`LATCH_ACP_SESSION_{SAMPLES,PROFILE,LABEL}`） |
-| `LATCH_SPACE_BENCH=1` | `e2e/space-performance.e2e.ts` | 60 行侧栏旁打字帧耗时、双会话切换与 25 会话冷打开/悬停预热对比（`LATCH_SPACE_{LABEL,SOAK,THROTTLE}`） |
+| `LATCH_SPACE_BENCH=1` | `e2e/space-performance.e2e.ts` | 60 行侧栏旁打字帧耗时、双会话切换与 25 会话冷打开/悬停预热对比（`LATCH_SPACE_{LABEL,SOAK,THROTTLE}`）。`LATCH_SPACE_SOAK=1` 时，切换后若输入检查失败，保留切换和内存样本到 `*-switches-only.json`，测试仍失败。 |
 | `LATCH_ENTRY_BENCH=1` | `e2e/session-entry.e2e.ts` | 逐帧记录进会话正文位移、像素变化与请求数（`LATCH_ENTRY_{DELAY,BUSY,CPU,LABEL}`） |
 | `LATCH_EVERYDAY_BENCH=1` | `e2e/everyday-performance.e2e.ts` | 100 会话已热身工作台上的滚动、悬停、切会话、打字、侧栏/面板/菜单动作的帧间隔、Event Timing 与样式计算量（`LATCH_EVERYDAY_{VIEWPORT,CPU,LABEL,TRACE,ENFORCE_BUDGET}`） |
 | `LATCH_STREAM_BENCH=1` | `e2e/stream-performance.e2e.ts` | 流式回复帧脚本、长任务、边流边打字与 React 提交计数（`LATCH_STREAM_{LABEL,TRANSPORT,PROFILE,QUIET,MOTION,ENFORCE_BUDGET,VIEWPORT,DRAWING,TYPING,RENDERS}`） |
@@ -203,6 +203,6 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/mult
 
 `LATCH_PROJECT_STORE_BENCH=1` 运行 `apps/host/test/project-coordinators.test.ts` 的持久化测量。在临时目录分别创建 24、256 个统筹项目，后者含 10,000 份回执。每个项目有 8 条记忆。记录摘要、写盘、同请求重试和重新打开的耗时，检查重试未重复生效、其他项目不变、重启后版本可读。结果只含规模和时间，不含正文。
 
-`LATCH_PROJECT_BENCH=1` 运行 `e2e/project-workbench.e2e.ts` 的多项目切换，`LATCH_SPACE_LABEL` 区分样本。核对工作区切换、列表切换的响应时间、保留的草稿、无关读取与写入。设置 `LATCH_PROJECT_CPU=4` 让浏览器 CPU 降速四倍。可用 `LATCH_PROJECT_PROFILE=1` 单独采样，不与正常计时混用。另设 `LATCH_PROJECT_SOAK=1` 时切换 480 次，空闲 120 秒，记录垃圾回收后的堆、DOM、监听器和主线程占用，再回到原草稿。`LATCH_PROJECT_SOAK=extended` 使用同一流程切换项目 2,880 次、侧栏 5,760 次，之后连续空闲 10 分钟。`LATCH_EVERYDAY_ENTRY=1` 运行 `e2e/everyday-performance.e2e.ts` 的首屏测量。报告分开列出有无浏览器缓存的首个可编辑帧、资源数和传输量。比较两版要用相同机器、数据、浏览器与降速参数，交替顺序重复测量，并单独检查普通聊天、长历史、切换和空闲。
+`LATCH_PROJECT_BENCH=1` 运行 `e2e/project-workbench.e2e.ts` 的多项目切换，`LATCH_SPACE_LABEL` 区分样本。核对项目打开和侧栏预览耗时、草稿、无关读取与写入。项目从点击计时，侧栏收起后分别悬停预览两个列表，耗时包含悬停等待（`filterTrigger: hover-preview`）。点击空间图标会离开项目页，另由往返场景验收。设置 `LATCH_PROJECT_CPU=4` 让浏览器 CPU 降速四倍。可用 `LATCH_PROJECT_PROFILE=1` 单独采样，不与正常计时混用。另设 `LATCH_PROJECT_SOAK=1` 时切换 480 次，空闲 120 秒，记录垃圾回收后的堆、DOM、监听器和主线程占用，再回到原草稿。`LATCH_PROJECT_SOAK=extended` 使用同一流程切换项目 2,880 次、侧栏 5,760 次，之后连续空闲 10 分钟。`LATCH_EVERYDAY_ENTRY=1` 运行 `e2e/everyday-performance.e2e.ts` 的首屏测量。报告分开列出有无浏览器缓存的首个可编辑帧、资源数和传输量。比较两版要用相同机器、数据、浏览器与降速参数，交替顺序重复测量，并单独检查普通聊天、长历史、切换和空闲。
 
 `apps/host/test/session-follows.test.ts` 核对设备和项目访问、版本、游标与幂等。`apps/host/test/agent-rooms.test.ts` 核对计划受众、接力和决定。`agent-room-replies.test.ts` 覆盖首位成员失败仍启动其余点名成员、单条答复幂等、排队后复核受众及保留摘录限制。`project-coordinators.test.ts` 检查从同项目已保存答复记入决定不会再启动成员。网页用例另核对旧 Host、普通草稿隔离、失败保留文字，以及按触发消息定位接力与重试。`e2e/agent-collaboration.e2e.ts` 在临时 Host 上用本地模型夹具覆盖实际读取、跟进提示、聊天室追问、决定转任务、试用角色和多来源验收。验收覆盖多屏切换、断线重读期间隐藏旧内容、跨项目移除摘录后只发送问题、失联后复用回执、发回行级反馈与人工复核。`apps/host/test/work-item-routes.test.ts` 检查待处理、已发出或 Agent 声称已修都不能替代人的复核。截图保存到 `test-results/agent-collaboration/`。

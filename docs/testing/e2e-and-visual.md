@@ -61,6 +61,10 @@ e2e 在同一 Vitest 进程内通过 `startTestHost` 启动临时 Host 并加载
 - Web 的 `agent-persona-memory.test.ts` 验证原消息与轮次精确匹配、样本不足、排除评价和通过率升降。`learning-writes.test.ts` 验证结果未知时重试、原页面丢失纠正原文后阻止重发、撤权与跨设备隔离。
 - 交回结果用 `returned-result.test.ts` 核对验收原文、证据来源、仅摘要、证据缺失与权限不足。`e2e/handoffs.e2e.ts` 验证从原聊天打开交回的文件和消息，以及数据范围收窄后的展示。
 
+### 聊天室并发输入
+
+运行 `LATCH_ROOM_BENCH=1 LATCH_SPACE_LABEL=local pnpm exec vitest run --config e2e/vitest.config.ts e2e/space-performance.e2e.ts`。两个代码会话与一个聊天室使用本地夹具同时输出。2560 × 1440、设备像素比 2 的浏览器交替启用和关闭「减少透明度」，每轮检查 24 个按键及聊天室正文确实更新。按键到下一帧后的延时、帧间隔与长任务保存在 `test-results/space-performance/local-room.json`。可用 `LATCH_ROOM_CPU=4` 模拟较慢的 CPU。此测试不覆盖真实显示器、桌面合成和功耗。
+
 ## 组件测试（浏览器模式）
 
 `@latch-code/ui` 在 Vitest 浏览器模式中调用无头 Chromium/Chrome（`LATCH_BROWSER_PATH` 优先），随 `pnpm test` 与 `pre-push` 一起执行。模拟触屏的文件（`vitest.config.ts` 的 `TOUCH_FILES`）隔离在独立实例 `@latch-code/ui-touch` 中运行（非该实例调用 `onTouchScreen` 直接报错）：在没有物理指点设备的 Linux CI 无头浏览器中，关闭触屏模拟后页面不再匹配 `(hover: hover)`，若共用同一浏览器实例会导致后续悬停用例全部失败。两者合并运行使用 `--project '@latch-code/ui*'`。

@@ -25,7 +25,8 @@ const C = defineCopy(
   },
 )
 export function useRailPreview(shell: ShellState) {
-  const enabled = shell.workbenchRail && shell.sidebarCollapsed && !shell.underSettings && !shell.marketplace && !shell.sidebarDrag
+  const enabled =
+    shell.workbenchRail && !shell.inboxRail && shell.sidebarCollapsed && !shell.underSettings && !shell.marketplace && !shell.sidebarDrag
   const [peek, set] = useState<Space>()
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const cancel = useStableCallback(() => clearTimeout(timer.current))
@@ -134,7 +135,7 @@ export function WorkRail({
   // column is shut and opened by its own control; a click here only opens a shut one, to show the list it asks for.
   const choose = (space: Space) => {
     preview.close()
-    if (sidebarCollapsed) shell.setSidebarShut(false)
+    if (sidebarCollapsed && !shell.inboxRail) shell.setSidebarShut(false)
     shell.goSpace(space)
   }
   /** Keeps the previewed list open in the column. The stage stays: the preview was a look at the list, not a visit. */
@@ -219,7 +220,7 @@ export function WorkRail({
             label={WORK_NAV.inbox}
             icon={InboxGlyph}
             lit={lit === 'inbox'}
-            count={shell.needsYou.length}
+            count={shell.inboxCount}
             onClick={() => shell.visitInbox()}
           />
           <RailPage label={WORK_NAV.board} icon={BoardGlyph} lit={lit === 'board'} {...keys('view')} onClick={() => shell.openBoard()} />

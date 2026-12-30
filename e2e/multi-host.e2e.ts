@@ -10,7 +10,7 @@ import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { openEntry, openSection, openSessions } from './helpers/layout.ts'
+import { motionEnded, openEntry, openSection, openSessions, showTooltip } from './helpers/layout.ts'
 
 const SHOTS = 'test-results/multi-host'
 const ADD_SHOTS = 'test-results/computers-add'
@@ -310,8 +310,13 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
             if (fail) {
               await pasteLink.click()
               const failure = linkRow.locator('[data-add-failed="invalid-link"]')
-              await failure.hover()
+              await failure.waitFor()
+              // A row moving under a still pointer deliberately does not trigger a tooltip.
+              await motionEnded(page)
+              await page.mouse.move(0, 0)
+              const { tip } = await showTooltip(page, failure)
               await page.getByRole('tooltip').waitFor()
+              expect(await tip.textContent()).toContain('点「复制链接」，再回来粘贴')
             }
             await page.evaluate(() => document.fonts.ready)
             await page.screenshot({ path: join(ADD_SHOTS, `${name}--${theme}--1440.png`), animations: 'disabled' })
@@ -462,12 +467,10 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
               ?.getBackgroundColor()
               .toLowerCase(),
           )
-        const aboutOpened = app.waitForEvent('window')
-        await showAboutFrom(page)
-        const about = await aboutOpened
+        const [about] = await Promise.all([app.waitForEvent('window'), showAboutFrom(page)])
         const aboutColor = () => about.locator('body').evaluate(body => getComputedStyle(body).backgroundColor)
-        await expect.poll(aboutBackground).toBe('#fcfcfc')
-        await expect.poll(aboutColor).toBe('rgb(252, 252, 252)')
+        await expect.poll(aboutBackground).toBe('#ffffff')
+        await expect.poll(aboutColor).toBe('rgb(255, 255, 255)')
         await openEntry(bPage, '外观')
         const remoteThemes = bPage.getByRole('radiogroup', { name: '主题' })
         await remoteThemes.getByRole('radio', { name: '深色', exact: true }).click()
@@ -477,11 +480,11 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           const shell = Reflect.get(globalThis, 'latchShell') as { lights: { fullScreen(): Promise<boolean> } }
           await shell.lights.fullScreen()
         })
-        expect(await aboutBackground()).toBe('#fcfcfc')
-        expect(await aboutColor()).toBe('rgb(252, 252, 252)')
+        expect(await aboutBackground()).toBe('#ffffff')
+        expect(await aboutColor()).toBe('rgb(255, 255, 255)')
         await showAboutFrom(bPage)
-        await expect.poll(aboutBackground).toBe('#0c0c0c')
-        await expect.poll(aboutColor).toBe('rgb(12, 12, 12)')
+        await expect.poll(aboutBackground).toBe('#1e1e1e')
+        await expect.poll(aboutColor).toBe('rgb(30, 30, 30)')
         expect(app.windows()).toHaveLength(3)
         await about.close()
         await remoteThemes.getByRole('radio', { name: '跟随系统', exact: true }).click()

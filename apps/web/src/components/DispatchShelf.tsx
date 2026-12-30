@@ -139,7 +139,9 @@ const TaskRow = memo(function TaskRow({
             }}
             onDragEnd={() => drag?.end()}>
             <span className="session-line">
-              <SessionLead mark={state}>{avatar && <AgentAvatar size={18} avatar={avatar} still />}</SessionLead>
+              <SessionLead mark={state}>
+                {avatar ? !state && <AgentAvatar size={18} avatar={avatar} still /> : single && <MarkTile size={14} mark={mark} bare />}
+              </SessionLead>
               <span className="session-title">
                 <VisibleText text={item.title} />
               </span>

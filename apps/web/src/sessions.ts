@@ -1,3 +1,4 @@
+import { sessionPinKey } from './pinOrder.ts'
 import {
   escapeSecurityText,
   isBackingSession,
@@ -664,6 +665,8 @@ export function listedSessions(
     space,
     expanded = false,
     projectTree = false,
+    separateInbox = false,
+    pinOrder,
     projectItems,
     projectOrder,
     teams,
@@ -680,6 +683,8 @@ export function listedSessions(
     /** 我的 Agent: 最近委托 shows every delegation (全部). */
     expanded?: boolean
     projectTree?: boolean
+    separateInbox?: boolean
+    pinOrder?: readonly string[]
     /** Work listed under its project instead of as individual session rows. */
     projectItems?: AppSnapshot['items']
     projectOrder?: readonly string[] | undefined
@@ -697,7 +702,7 @@ export function listedSessions(
   const grouped = byProject && projectItems?.length ? projectTreeOf({ tasks, items: projectItems }).grouped : undefined
   const direct = grouped?.size ? visible.filter(task => !grouped.has(task.id)) : visible
   const groups = groupSessions(direct, workspaces, {
-    ...(browsing && !projectTree ? { waitingFrom: inSpace(tasks, space) } : {}),
+    ...(browsing && !projectTree && !separateInbox ? { waitingFrom: inSpace(tasks, space) } : {}),
     ...(browsing && projectTree ? { pinnedShelf: true } : {}),
     ...(projectTree ? { layout, sort } : {}),
     teams,
@@ -706,6 +711,11 @@ export function listedSessions(
   const rows = shelves
     .filter(group => !folded.has(group.id))
     .flatMap(group => {
+      if (group.id === 'pinned' && pinOrder?.length) {
+        const rank = new Map(pinOrder.map((key, index) => [key, index]))
+        const position = (task: TaskSummary) => rank.get(sessionPinKey(task.id)) ?? Infinity
+        return group.tasks.toSorted((a, b) => position(a) - position(b))
+      }
       const shown = foldMembers(group.tasks, group.members, folded).tasks
       const cut = browsing && projectTree && cutsShelf(group.id) && !folded.has(shelfMoreKey(group.id))
       return cut ? cutShelf(shown, group.members, selectedId).head : shown

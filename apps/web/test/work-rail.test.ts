@@ -86,7 +86,8 @@ describe('the rail', () => {
       sidebarCollapsed: false,
       waits: { code: true, agents: true },
       chatUnread: { count: 2 },
-      needsYou: [{}, {}, {}],
+      needsYou: [{}, {}, {}, {}],
+      inboxCount: 3,
       openAgentSchedules: () => calls.push('schedules'),
       openMarketplace: () => calls.push('marketplace'),
       ...extra,
@@ -199,6 +200,7 @@ describe('the tablet rail', () => {
             waits: { code: false, agents: false },
             chatUnread: { count: 0 },
             needsYou: [],
+            inboxCount: 0,
             ...extra,
           } as unknown as ShellState,
         }),
@@ -244,7 +246,7 @@ describe('the tablet rail', () => {
 
   it('counts what waits once, on 需要你, whatever page is on stage', async () => {
     for (const extra of [{}, { board: true }, { route: { entry: 'sessions', inbox: true } }]) {
-      await draw({ needsYou: [{}, {}], waits: { code: true, agents: true }, ...extra })
+      await draw({ needsYou: [{}, {}, {}], inboxCount: 2, waits: { code: true, agents: true }, ...extra })
       const counts = [...mount.querySelectorAll('.ui-count')].map(count => [
         count.closest('button')?.getAttribute('aria-label'),
         count.textContent,

@@ -17,8 +17,17 @@ import { boardColumns, NO_FILTERS } from '../src/board/model.ts'
 import { remoteCards } from '../src/board/remote.ts'
 import { projectAttention } from '../src/core/projectNavigation.ts'
 import { listedAgentMap } from '../src/core/projection.ts'
-import { findNeedsYou, needsYouAmong, needsYouCount, needsYouIn, needsYouUnder, type NeedsYouItem } from '../src/core/needsYou.ts'
+import {
+  findNeedsYou,
+  inboxGroup,
+  needsYouAmong,
+  needsYouCount,
+  needsYouIn,
+  needsYouUnder,
+  type NeedsYouItem,
+} from '../src/core/needsYou.ts'
 import { needsYouHolds, needsYouOf } from '../src/needsYouList.ts'
+import { needsYouWords } from '../src/shell/needsYouWords.ts'
 import {
   buildNotificationCenter,
   emptyNotificationLedger,
@@ -209,7 +218,11 @@ describe('one list for 「需要你」', () => {
   it('says the same number in the page, the start screen and every part of the window', () => {
     const state = busy()
     const items = listed(state)
+    const inboxCount = needsYouCount(items)
+    expect(inboxCount).toBe(15)
+    expect(ids(items.filter(row => inboxGroup(row) === 'result'))).toEqual(['project:web:proposal:open', 'proposals:agt_1', 'work:checked'])
     const shell = {
+      inboxCount,
       needsYou: items,
       needsYouHere: items,
       route: { entry: 'sessions', inbox: true },
@@ -224,11 +237,14 @@ describe('one list for 「需要你」', () => {
     } as unknown as ShellState
     const page = renderToStaticMarkup(createElement(WorkInbox, { shell }))
     expect(page.match(/data-inbox-host/gu)).toHaveLength(items.length)
-    expect(page).toContain(`<span>${items.length}</span>`)
+    expect(page).toContain(`<span class="inbox-head-count" aria-live="polite">${inboxCount} 项待处理</span>`)
+    expect(page.indexOf('需要你确认')).toBeLessThan(page.indexOf('需要核对'))
+    expect(page.indexOf('需要核对')).toBeLessThan(page.indexOf('结果和提议'))
+    expect(page.match(/class="inbox-group"/gu)).toHaveLength(3)
     const start = renderToStaticMarkup(
-      createElement(StartCounts, { needsYou: items.length, work: { running: 1, deliver: 0, done: 0 }, onNeedsYou() {}, onGroup() {} }),
+      createElement(StartCounts, { needsYou: inboxCount, work: { running: 1, deliver: 0, done: 0 }, onNeedsYou() {}, onGroup() {} }),
     )
-    expect(start).toContain(`<span class="start-count-value">${items.length}</span><span>需要你</span>`)
+    expect(start).toContain(`<span class="start-count-value">${inboxCount}</span><span>需要你</span>`)
   })
 
   it('has exactly the cards of the board’s column, for the whole board and for each project', () => {
@@ -241,18 +257,18 @@ describe('one list for 「需要你」', () => {
       const page = cardsInProject(state, id, NOW).groups.attention
       expect(needsYouCount(items, { board: true, project: id }), id).toBe(page.length)
     }
-    // The project's own number adds what is not a card: its rooms, its steps and the delivery to check.
+    // Its rooms and actionable steps count. Proposals and deliveries stay visible without a badge.
     const all = needsYouIn(items, { project: 'web' })
     const attention = projectAttention(undefined, all)
-    expect(attention.total).toBe(all.length)
-    expect(attention.home).toBe(all.length - needsYouCount(all, { kind: 'room' }) - 1)
+    expect(attention.total).toBe(all.length - 2)
+    expect(attention.home).toBe(attention.total - needsYouCount(all, { kind: 'room' }) - 1)
   })
 
   it('gives an Agent the rows of its own home, and the overview theirs together with the rooms', () => {
     const state = busy()
     const items = listed(state)
     for (const [id, count] of [
-      ['agt_1', 5],
+      ['agt_1', 4],
       ['agt_2', 2],
     ] as const) {
       const rows = agentWorkbenchData(state, id)
@@ -261,14 +277,12 @@ describe('one list for 「需要你」', () => {
         rows.attentionSessions.length
           + rows.attentionMembers.length
           + rows.attentionDelegated.length
-          + rows.readyDeliveries.length
           + rows.replyDrafts.length
-          + Number(rows.pendingProposals > 0)
           + Number(rows.heldRequests > 0),
         id,
       ).toBe(count)
     }
-    expect(needsYouCount(items, { overview: true })).toBe(5 + 2 + 2)
+    expect(needsYouCount(items, { overview: true })).toBe(4 + 2 + 2)
     expect(needsYouCount(items, { agent: 'agt_3' })).toBe(0)
   })
 
@@ -419,12 +433,41 @@ describe('what is in it is the Host’s to say', () => {
     })
     const items = listed(state)
     expect(ids(items)).toEqual(['work:job'])
-    expect(needsYouCount(items, { agent: 'agt_1' })).toBe(1)
+    expect(needsYouCount(items, { agent: 'agt_1' })).toBe(0)
     expect(needsYouCount(items, { board: true })).toBe(0)
     // Without the check it is the Agent's alone, and opens the chat that sent it.
     const alone = listed({ ...state, items: [] })
     expect(ids(alone)).toEqual(['dispatch:work'])
     expect(alone[0]!.chat).toBe('talk')
+    expect(needsYouCount(alone)).toBe(0)
+    expect(placeWaits(alone, true)).toEqual({ code: false, agents: false })
+    const held = listed({
+      ...state,
+      items: [],
+      handoffs: [handoff('h', 'talk', 'work', { status: 'returned', agentDelivery: { state: 'carry', since: time } })],
+    })
+    expect(ids(held)).toEqual(['dispatch:work'])
+    expect(needsYouCount(held)).toBe(0)
+    expect(needsYouWords(held[0])).toContain('下一条消息')
+  })
+
+  it('counts team proposals that require a decision even when optional suggestions are present', () => {
+    const entries = needsYouOf(
+      [
+        {
+          eventId: 'prp:team',
+          kind: 'proposal-ready',
+          category: 'decision',
+          targetId: 'team',
+          at: time,
+          active: true,
+          unread: true,
+        },
+      ],
+      snapshot([], { catalog, customAgents: [agent('agt_1')], agentProposals: { agt_1: { pending: 2, at: time } } }),
+    )
+    expect(entries.map(inboxGroup)).toEqual(['decision', 'result'])
+    expect(needsYouCount(entries)).toBe(1)
   })
 })
 
@@ -563,6 +606,27 @@ describe('several computers', () => {
       { taskId: 'seen', title: 'Seen', status: 'failed', boardGroup: 'done', updatedAt: time },
     ],
     rooms: [{ id: 'rm_9', title: 'Room', status: 'waiting', updatedAt: time }],
+  })
+
+  it('orders decisions and checks by time across computers, leaving undated results visible', () => {
+    const own = here()
+    const older = '2026-12-01T12:00:00Z'
+    const remote = snapshot([asks('old', { updatedAt: older }), failed('broken', { updatedAt: older })], {
+      catalog,
+      host: { hostId: 'box', devMode: false, presence: { status: 'unavailable' }, tls: null },
+      customAgents: [agent('agt_1')],
+      agentProposals: { agt_1: { pending: 3, at: time } },
+    })
+    const all = needsYouOf([], own, [box], new Map([['box', remote]]))
+    expect(all.map(row => [row.hostId, inboxGroup(row)])).toEqual([
+      ['box', 'decision'],
+      ['here', 'decision'],
+      ['box', 'check'],
+      ['box', 'result'],
+    ])
+    expect(needsYouCount(all)).toBe(3)
+    expect(needsYouCount(all, { host: 'box' })).toBe(2)
+    expect(needsYouCount(all, { agent: 'agt_1' })).toBe(0)
   })
 
   it('reads a computer it has not opened from its directory, as the board does, and forgets one that went away', () => {

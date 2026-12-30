@@ -1,6 +1,6 @@
 /*
  * Native <dialog> variants whose content owns its layout: a centred dialog and a full page. A dialog is the pop face
- * with the modal radius and the dialog shadow over the blurred scrim; it fades in from a scale of .985 over --m-sheet;
+ * with the modal radius and the dialog shadow over the dimmed scrim; it fades in from a scale of .985 over --m-sheet;
  * a page covers the window without a shadow. On a phone a modal is the same bottom sheet as Sheet (dialog.css). A
  * dialog and a sheet go the way they came in 70% of the time, through a still picture of them (useLeaveBehind in
  * dialog.tsx).
@@ -19,8 +19,6 @@
 }
 .ui-modal::backdrop {
   background: var(--scrim);
-  -webkit-backdrop-filter: blur(var(--scrim-blur));
-  backdrop-filter: blur(var(--scrim-blur));
   animation: ui-fade-in var(--m-sheet) var(--e-sheet);
 }
 .ui-modal-surface {

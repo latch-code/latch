@@ -44,6 +44,7 @@ sources:
 - **启动挂载与无界面预设自动绑定。** Host 启动时始终挂载内置 `standard` 及所有已启用的 ACP Agent 与 `--plugin` Harness。无界面 Host（`headless: true`）另探测 `PATH` 上的官方 `AGENT_PRESETS`，对未在 `presetBindings` 留有移除墓碑的预设自动绑定并写 `agent.defined`（`stepup: 'preset'`）审计，绝不自动绑定自定义命令。默认 Harness 按 `--harness <id>` → 已保存且就绪的默认项 → `standard` 回退。
 - **`HarnessHub` 路由与故障隔离。** `HarnessHub` 对外暴露单一 `Bridge`：
   - **全局唯一 ID**：会话与审批 ID 原样透传（> 256 字符无法写入 `sessions-meta.json`）；新建 ID 冲突返回 502 `session-id-collision`，审批 ID 跨驱动冲突拒绝路由。
+  - **后台会话归属**。审查、聊天室和项目协调会话可能在创建回执到达前就发出更新。Host 在广播首次更新前标明所属审查、聊天室或项目，让侧栏、搜索和引用权限从第一条更新起就能识别它们。仅本次创建的驱动首次报出的新 ID 可提前绑定，已有会话、其他驱动和创建结束后的迟到通知不继承这次归属。
   - **按需轻量读取**：无需消息正文的调用走 `detailHead`，只需局部行的走 `detailRows`（搜索、附件核对与资料库均不拉完整详情）。
   - **信任分级与字段隔离**：`trustOf` 将内置受控驱动标为 L1，ACP 与插件驱动固定标 L3（驱动只能往低报）。`harnessId` 由 Hub 消费；自备模型的驱动选用 Latch 模型服务时由 Host 经 `pairRoute` 重算 `modelRoute` 并按进程签发 `lmg1.` 网关凭据。单驱动列表故障不拖垮全局快照。
   - **热卸载保护**：启停插件或修改 Agent 启动命令/参数前先卸载旧 Driver，存在运行中或待审批会话时拒 409 `harness-busy`；仅改显示名称就地更新不中断会话。

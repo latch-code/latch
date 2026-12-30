@@ -121,21 +121,22 @@ const statusKey = (status: RowStatus) => (status.kind === 'ended' ? `ended:${sta
  * Match the Agent list: an arc while work runs, an amber flag for attention, an alert for failures.
  * Only an unread reply uses a plain dot. The row's accessible words say the same.
  */
-export function StateMark({ state }: { state: RowMark }) {
+export function StateMark({ state, overIcon = false }: { state: RowMark; overIcon?: boolean }) {
   return (
     <span className="state-mark" data-state={state} aria-hidden="true">
-      {state === 'running' && <Spinner size={12} />}
-      {state === 'waiting' && <Icon icon={WaitingGlyph} size={14} />}
-      {state === 'failed' && <Icon icon={AlertGlyph} size={14} />}
+      {state === 'running' && <Spinner size={overIcon ? 20 : 12} />}
+      {state === 'waiting' && <Icon icon={WaitingGlyph} size={overIcon ? 12 : 14} />}
+      {state === 'failed' && <Icon icon={AlertGlyph} size={overIcon ? 12 : 14} />}
     </span>
   )
 }
 
-/** Reserve one quiet column for live status. A person doing a dispatched task can take the slot at rest. */
+/** Status shares the Harness slot so a live update never moves the title. */
 export function SessionLead({ mark, children }: { mark: RowMark | undefined; children?: ReactNode }) {
   return (
-    <span className="session-lead" aria-hidden="true">
-      {mark ? <StateMark state={mark} /> : children}
+    <span className="session-lead" data-overlay={mark && children ? '' : undefined} aria-hidden="true">
+      {children}
+      {mark && <StateMark state={mark} overIcon={!!children} />}
     </span>
   )
 }

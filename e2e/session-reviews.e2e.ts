@@ -169,6 +169,18 @@ it('drives 1-click cross-agent review, live progress, multi-viewport light/dark 
     await firstTurn.hover()
     const reviewBtn = firstTurn.getByRole('button', { name: '请 Claude Code 看一眼', exact: true })
     await reachable(reviewBtn)
+    const sidebarRows = await page.evaluateHandle(() => {
+      const seen = new Set<string>()
+      const record = () => {
+        for (const row of document.querySelectorAll<HTMLElement>('[data-task-id]')) {
+          if (row.dataset.taskId && row.getClientRects().length) seen.add(row.dataset.taskId)
+        }
+      }
+      const observer = new MutationObserver(record)
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-task-id'] })
+      record()
+      return { seen, observer }
+    })
     await reviewBtn.click()
 
     // Live running review card appears immediately beneath the turn; child session never appears in the sidebar.
@@ -176,12 +188,24 @@ it('drives 1-click cross-agent review, live progress, multi-viewport light/dark 
     await card.waitFor({ state: 'visible' })
     await expect.poll(() => card.getAttribute('data-status'), SLOW).toBe('running')
     await expect.poll(() => reviewBtn.count()).toBe(0)
-    expect(await page.locator('[data-task-id]').filter({ visible: true }).count()).toBe(1)
+    expect(
+      await page
+        .locator('[data-task-id]')
+        .filter({ visible: true })
+        .evaluateAll(rows => rows.map(row => row.getAttribute('data-task-id'))),
+    ).toEqual([sessionId])
     await page.screenshot({ path: join(OUT, 'running--1440--light.png'), animations: 'disabled' })
 
     // Release the reviewer gate so findings arrive in real time.
     await writeFile(firstReviewGate, 'ok\n')
     await expect.poll(() => card.getAttribute('data-status'), SLOW).toBe('completed')
+    expect(
+      await sidebarRows.evaluate(({ seen, observer }) => {
+        observer.disconnect()
+        return [...seen]
+      }),
+    ).toEqual([sessionId])
+    await sidebarRows.dispose()
     await card.getByText('count 为 0 时返回 NaN', { exact: true }).waitFor()
     await card.getByText('src/rate.ts:3', { exact: true }).waitFor()
 

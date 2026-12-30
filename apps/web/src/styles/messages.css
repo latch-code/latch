@@ -2710,8 +2710,6 @@ button.user-reply-quote:focus-visible > .user-reply-quote-jump {
 /* The phone attachment menu can still be modal when the picker opens. Once it closes, the picker owns the scrim. */
 body:not(:has(dialog:modal:not(.reference-dialog))) .reference-dialog[data-stacked]::backdrop {
   background: var(--scrim);
-  -webkit-backdrop-filter: blur(var(--scrim-blur));
-  backdrop-filter: blur(var(--scrim-blur));
 }
 
 /* The search and authorization stay in place while the list scrolls. */

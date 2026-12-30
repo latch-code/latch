@@ -120,11 +120,12 @@ describe('dialog', () => {
     ])
     const body = getComputedStyle(surface.querySelector('.ui-dialog-body')!)
     expect([body.paddingTop, body.paddingInlineStart]).toEqual(['4px', '24px'])
-    // It opens from a scale of .985 over --m-sheet, over a scrim that blurs the page by 4px.
-    expect([getComputedStyle(dialog).transitionDuration.split(', ')[0], getComputedStyle(dialog, '::backdrop').backdropFilter]).toEqual([
-      '0.26s',
-      'blur(4px)',
-    ])
+    // Keep the dimming and entrance animation without a full-window filter.
+    const shade = getComputedStyle(dialog, '::backdrop')
+    expect(getComputedStyle(dialog).transitionDuration.split(', ')[0]).toBe('0.26s')
+    expect(shade.backdropFilter).toBe('none')
+    expect(shade.backgroundColor).toBe(getComputedStyle(dialog).getPropertyValue('--scrim').trim())
+    await expect.poll(() => shade.opacity).toBe('1')
     await expect.poll(() => getComputedStyle(dialog).scale).toBe('1')
   })
 
@@ -389,15 +390,19 @@ describe('bottom sheet', () => {
     expect(outerClosed).toHaveBeenCalledOnce()
   })
 
-  it('lets only the outermost modal dim and blur the page: one opened over it brings no scrim of its own', async () => {
+  it('dims only behind the outermost modal and never blurs the whole page', async () => {
     const screen = await render(<Nested />)
     await userEvent.click(screen.getByRole('button', { name: '模型' }))
     const inner = screen.getByRole('dialog', { name: '模型' }).element()
     const outer = screen.getByRole('dialog', { name: '新会话' }).element()
     await expect.element(inner).toBeVisible()
     expect([outer.hasAttribute('data-stacked'), inner.hasAttribute('data-stacked')]).toEqual([false, true])
-    expect(getComputedStyle(inner, '::backdrop').backdropFilter).toBe('none')
-    expect(getComputedStyle(outer, '::backdrop').backdropFilter).toBe('blur(4px)')
+    const inside = getComputedStyle(inner, '::backdrop')
+    const outside = getComputedStyle(outer, '::backdrop')
+    expect([inside.backdropFilter, outside.backdropFilter]).toEqual(['none', 'none'])
+    expect(inside.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(outside.backgroundColor).toBe(getComputedStyle(outer).getPropertyValue('--scrim').trim())
+    expect(outside.backgroundColor).not.toBe(inside.backgroundColor)
   })
 
   it('closes when its top is dragged down past a third of its height', async () => {

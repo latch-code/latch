@@ -242,7 +242,7 @@ describe('主页 as an inbox', () => {
     expect(group('completed')!.querySelector('h3')?.textContent).toBe('最近完成')
   })
 
-  it('lists a followed session’s reminder and a paused schedule, and counts them', async () => {
+  it('lists a follow result and a paused schedule, counting only the paused schedule', async () => {
     const paused = { ...schedule('晨报', 'completed'), state: 'paused' } as AutomationSummary
     const shell = shellOf(
       {
@@ -284,7 +284,8 @@ describe('主页 as an inbox', () => {
     expect(groups()[0]).toBe('attention')
     const rows = [...group('attention')!.querySelectorAll<HTMLElement>('.work-overview-list > li')]
     expect(rows.map(row => row.querySelector('.work-overview-row-title')?.textContent)).toEqual(['晨报', '盯着的会话'])
-    expect(group('attention')!.querySelector('h3 + *')?.textContent).toBe(String(needsYouHere.length))
+    expect(needsYouHere).toHaveLength(2)
+    expect(group('attention')!.querySelector('h3 + *')?.textContent).toBe('1')
     await pressed(rows[1]!.querySelector('button')!)
     expect(shell.openEvidence).toHaveBeenCalledExactlyOnceWith({ agentId: 'agt_1', sessionId: 'watched', noticeId: 'n' })
     await pressed(rows[0]!.querySelector('button')!)

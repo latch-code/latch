@@ -1,3 +1,4 @@
+import { useCodePinOrder } from '../pinOrder.ts'
 import { CollaborationPending } from '../agents/collaboration/receipt.ts'
 import { projectRequestStorage } from '../core/projectRequestStorage.ts'
 import { storageScope } from '../core/apiHost.ts'
@@ -139,7 +140,7 @@ import { useHostRegistry, type StageColumn } from '../core/hostRegistry.tsx'
 import { isActionRequiredEntry, mergeRemoteNotifications, projectReadKey, queueEntries } from '../core/notificationCenter.ts'
 import type { Handoff } from '@latch-code/protocol'
 import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
-import { findNeedsYou, needsYouIn, type NeedsYouItem } from '../core/needsYou.ts'
+import { findNeedsYou, needsYouIn, needsYouCount, type NeedsYouItem } from '../core/needsYou.ts'
 import { needsYouHolds, needsYouOf } from '../needsYouList.ts'
 import { sameData } from '../conversation.ts'
 
@@ -519,6 +520,7 @@ export function useShellLayout({
   const [trail, setTrail] = useState<ReturnTrail>()
   const [projectPlaces] = useState((): ProjectPlaces => ({ left: new WeakMap() }))
   const preferences = usePreferences()
+  const codePins = useCodePinOrder(ownHostId, preferences.projectPinsByComputer, snapshot)
   /** 看板 is this Mac's. Another computer's workbench has only the page of a 待办 of its own, in the conversation's place. */
   const [itemShown, setItemShown] = useState(false)
   const itemPage = useItemPage(api, snapshot.device.id)
@@ -671,7 +673,9 @@ export function useShellLayout({
     onStage,
     atStart: () => {
       const place = routeRef.current
-      return place.entry === 'sessions' && place.start === true
+      // The inbox and all project pages share the new-session input slot. A receipt belongs to the
+      // page that sent it, even when another start page is now using that same slot.
+      return place.entry === 'sessions' && place.start === true && !place.inbox && place.projectId === pageUnderMarket.projectId
     },
     onRoomSelect: (roomId, decision, focusMessageId) => openAgentRoom(roomId, decision, focusMessageId),
     onMarkUnread: id => markExternalUnread(id),
@@ -696,7 +700,7 @@ export function useShellLayout({
     },
     onForegroundSent: () => {
       // A late receipt may settle the input, but must not undo an explicit navigation away from it.
-      if (routeRef.current.entry !== 'sessions') return
+      if (routeRef.current.entry !== 'sessions' || routeRef.current.inbox) return
       routeRef.current = { entry: 'sessions' }
       updateRoute(routeRef.current)
       setFilter('all')
@@ -858,6 +862,7 @@ export function useShellLayout({
     if (phone && session.inputId === null && !routeRef.current.start) showHome()
   }, [phone, session.inputId, session.projectAsk.request])
   useEffect(() => {
+    // A shortcut targets the place's primary action. Leave its first frame free for deliberate input.
     if (hasStart && routeRef.current.entry === 'sessions') focusNextFrame(homeComposerRef)
   }, [hasStart])
   const searchRef = useRef<HTMLInputElement>(null)
@@ -1347,7 +1352,9 @@ export function useShellLayout({
   const adjacent = remoteStageActive ? stageColumn : onStage ? inlinePanel : undefined
   const sidebarWidth = clampSidebar(storedSidebar, windowWidth, adjacent?.min, adjacent?.mainMin)
   // The window has one sidebar: a layer lays its title row out by whether this Mac's is open beside it.
-  const sidebarCollapsed = layer ? (frame?.sidebarShut ?? false) : sidebarShut
+  // The inbox supplies its own list beside the rail. Do not change the person's saved sidebar preference.
+  const inboxRail = workbenchRail && !boardOnStage && !marketplace && !!(remoteStageActive ? computers.position?.inbox : route.inbox)
+  const sidebarCollapsed = layer ? (frame?.sidebarShut ?? false) : sidebarShut || inboxRail
   // What stands left of the conversation: the open sidebar, or a tablet's rail.
   const panelLeft = layer
     ? (frame?.stageLeft ?? 0)
@@ -1743,7 +1750,7 @@ export function useShellLayout({
         if (ownHostId) frame?.openSettings(section, ownHostId, extra)
         return
       }
-      if (!marketplace && !remoteStageActive) leaveBoard()
+      if (!workbenchRail && !marketplace && !remoteStageActive) leaveBoard()
       const targetHostId = extra?.targetHostId ?? (remoteStageActive ? computers.settledHostId : undefined)
       setSettings({ ...(section ? { section } : {}), ...extra, ...(targetHostId ? { targetHostId } : {}) })
     },
@@ -2079,6 +2086,8 @@ export function useShellLayout({
       search: phone ? search : '',
       folded: readFolded(shelvesKey(api, snapshot.device.id)),
       projectTree: !phone,
+      pinOrder: codePins.order,
+      separateInbox: phone,
       projectItems: !phone || catalog?.projectFolders ? snapshot.items : undefined,
       projectOrder,
       teams: snapshot.teams,
@@ -3142,7 +3151,7 @@ export function useShellLayout({
       frame.toggleSidebar()
       return
     }
-    if (boardWindow) return
+    if (boardWindow || inboxRail) return
     if (!drawerMode) setSidebarShut(!sidebarCollapsed)
     else if (frameEntry === 'sessions' || marketplace) drawer.setOpen(!drawer.open)
   }
@@ -3182,7 +3191,7 @@ export function useShellLayout({
     liveSnapshotsByHost,
     localRoomTitles,
   ])
-  // The one 「需要你」 list of this window. Every count of it, wherever it is drawn, is this list's size or a part's.
+  // Every surface counts the same decisions and checks. The detail page also retains results.
   const windowNeedsYou = layer ? frame?.needsYou : undefined
   const [keepNeedsYou] = useState(equalKeeper<readonly NeedsYouItem[]>)
   const needsYou = useMemo(
@@ -3200,8 +3209,9 @@ export function useShellLayout({
   // The Dock and the menu bar show this same number while the window is open. Only this Mac's own shell says it.
   const dock = layer || currentShell()?.remote ? undefined : currentShell()?.notifications
   const reportNeedsYou = dock?.needsYou
-  const needsHere = needsYouHere.length
-  const needsElsewhere = needsYou.length - needsHere
+  const needsHere = useMemo(() => needsYouCount(needsYouHere), [needsYouHere])
+  const inboxCount = useMemo(() => needsYouCount(needsYou), [needsYou])
+  const needsElsewhere = inboxCount - needsHere
   useEffect(() => {
     reportNeedsYou?.(needsHere, needsElsewhere)
   }, [reportNeedsYou, needsHere, needsElsewhere])
@@ -3222,17 +3232,46 @@ export function useShellLayout({
   const leaveDock = dock?.leave
   useEffect(() => () => leaveDock?.(), [leaveDock])
   const { hasUnreadReady, windowFront } = session
-  const title = windowTitle(windowFront, SHELL_COPY.untitled, needsYou.length, hasUnreadReady)
+  const title = windowTitle(windowFront, SHELL_COPY.untitled, inboxCount, hasUnreadReady)
   useEffect(() => {
     if (onStage) document.title = DEVELOPMENT_PROFILE ? `[Dev] ${title}` : title
   }, [title, onStage])
   // One entry point for the window, with a private return route in each workbench. Never carry drafts between Hosts.
   const inboxComputer = useRef<string | undefined>(undefined)
-  const inboxOrigin = useRef<ShellRoute | undefined>(undefined)
+  const inboxOrigin = useRef<{ scope: string; route: ShellRoute; sessionId: string | null; board: boolean; market: boolean } | undefined>(
+    undefined,
+  )
+  // A previous device, Host instance or permission set cannot lend a return path to this visit.
+  useLayoutEffect(
+    () => () => {
+      inboxComputer.current = undefined
+      inboxOrigin.current = undefined
+    },
+    [sessionListScope],
+  )
+  const rememberInboxItem = useStableCallback((key: string) => {
+    const here = routeRef.current
+    if (!here.inbox || here.inboxKey === key) return
+    routeRef.current = { ...here, inboxKey: key }
+    updateRoute(routeRef.current)
+  })
   const restoreInboxRoute = useStableCallback(() => {
     if (!routeRef.current.inbox) return
-    setRoute(inboxOrigin.current ?? { entry: 'sessions' })
-    if (!routeRef.current.inbox) inboxOrigin.current = undefined
+    const origin = inboxOrigin.current?.scope === sessionListScope ? inboxOrigin.current : undefined
+    if (
+      origin?.route.entry === 'sessions'
+      && !origin.route.start
+      && origin.sessionId
+      && origin.sessionId !== selectedId
+      && snapshot.tasks.some(task => task.id === origin.sessionId && !task.archived)
+    ) {
+      choose(origin.sessionId)
+    } else setRoute(origin?.route ?? { entry: 'sessions' })
+    if (!routeRef.current.inbox) {
+      inboxOrigin.current = undefined
+      if (origin?.board) openBoard()
+      if (origin?.market && canBrowseMarketplace) openMarketplace()
+    }
   })
   const returnFromInbox = useStableCallback((fromHost: string | undefined) => {
     const hostId = inboxComputer.current
@@ -3245,8 +3284,19 @@ export function useShellLayout({
     if (layer) frame?.returnFromInbox?.(ownHostId)
     else returnFromInbox(ownHostId)
   })
-  const showInbox = useStableCallback((key?: string) => {
-    if (!routeRef.current.inbox) inboxOrigin.current = routeRef.current
+  const showInbox = useStableCallback((key?: string, origin?: typeof inboxOrigin.current) => {
+    const previous = marketplace ? pageUnderMarket : routeRef.current
+    if (!previous.inbox)
+      inboxOrigin.current =
+        origin?.scope === sessionListScope
+          ? origin
+          : {
+              scope: sessionListScope,
+              route: previous,
+              sessionId: selectedId,
+              board: keepBoard,
+              market: marketplace && !marketOrigin,
+            }
     if (remoteStageActive) returnToLocalStage()
     drawer.setOpen(false)
     closeSettings()
@@ -3254,10 +3304,11 @@ export function useShellLayout({
     setProfile(null)
     setRoute({ entry: 'sessions', start: true, inbox: true, ...(key ? { inboxKey: key } : {}) })
   })
-  const visitInbox = useStableCallback((key?: string) => {
+  const visitInbox = useStableCallback((key?: string, origin?: typeof inboxOrigin.current) => {
     if (!key && !layer && !(remoteStageActive ? computers.position?.inbox : routeRef.current.inbox))
       inboxComputer.current = registry?.stageHostId ?? ownHostId
-    const target = key ? findNeedsYou(needsYou, key) : needsYou[0]
+    if (!key && routeRef.current.inbox && !remoteStageActive && !board && !marketplace) return
+    const target = key ? findNeedsYou(needsYou, key) : phone ? undefined : needsYou[0]
     if (target?.hostId && target.hostId !== ownHostId) {
       const from = routeRef.current
       drawer.setOpen(false)
@@ -3265,7 +3316,7 @@ export function useShellLayout({
       navigateComputer(target.hostId, { kind: 'inbox', key: target.key }, undefined, () => {
         if (from.inbox && routeRef.current === from) restoreInboxRoute()
       })
-    } else showInbox(target?.key)
+    } else showInbox(target?.key, origin)
   })
   // What this Mac's shell offers the workbench of another computer standing on its stage.
   const frameShut = sidebarColumn && sidebarCollapsed
@@ -5139,6 +5190,8 @@ export function useShellLayout({
     layer,
     onStage,
     frame,
+    codePins,
+    pageUnderMarket,
     ownHostId,
     switchStartComputer,
     external,
@@ -5166,6 +5219,10 @@ export function useShellLayout({
     sidebarLens,
     setLens,
     needsYou,
+    inboxCount,
+    inboxRail,
+    inboxOrigin: inboxOrigin.current?.scope === sessionListScope ? inboxOrigin.current : undefined,
+    rememberInboxItem,
     needsYouHere,
     visitInbox,
     leaveInbox,

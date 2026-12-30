@@ -28,7 +28,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { useMounted } from '../hooks/useMounted.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
-import { needsYouBeside, needsYouIn } from '../core/needsYou.ts'
+import { needsYouBeside, needsYouCount, needsYouIn } from '../core/needsYou.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { topicSourceChip } from './TopicSourceChip.tsx'
@@ -406,7 +406,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   // The number is the one every other surface shows for this Agent. The rows have what is loaded here, and let a session
   // go the moment this page asks it to stop.
   const needs = needsYouIn(shell.needsYouHere, { agent: owner })
-  const needsYou = needs.length
+  const needsYou = needsYouCount(needs)
   const beside = needsYouBeside(
     needs,
     new Set([

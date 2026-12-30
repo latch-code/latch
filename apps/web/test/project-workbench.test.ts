@@ -1,3 +1,4 @@
+import { reconcilePinOrder, reorderVisiblePins, sessionPinKeys } from '../src/pinOrder.ts'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
@@ -770,6 +771,29 @@ describe('task ownership and project attention', () => {
     )
     expect(queue.map(row => row.notification.eventId)).toEqual(['unread', 'verify'])
   })
+})
+
+it('keeps hidden pins in place while appending new projects and sessions after a manual move', () => {
+  const saved = ['session:two', 'offline', 'project', 'session:one']
+  const moved = reorderVisiblePins(saved, ['project', 'session:one', 'session:two'])
+  expect(moved).toEqual(['project', 'offline', 'session:one', 'session:two'])
+  expect(reconcilePinOrder(moved, saved.toReversed())).toBe(moved)
+  expect(reconcilePinOrder(moved, ['session:new', 'session:two', 'project', 'offline'])).toEqual([
+    'project',
+    'offline',
+    'session:two',
+    'session:new',
+  ])
+  expect(reorderVisiblePins(saved, ['gone', 'project'])).toEqual(saved)
+  expect(reorderVisiblePins(saved, ['project', 'project'])).toEqual(saved)
+})
+
+it('retains missing pin positions on a partial listing and removes explicit unpins even while offline', () => {
+  const saved = ['session:missing', 'project', 'session:unpin', 'session:here']
+  const tasks = [{ id: 'here', pinned: true }, { id: 'unpin' }, { id: 'new', pinned: true }]
+  const order = (complete: boolean) => reconcilePinOrder(saved, ['project', ...sessionPinKeys(saved, tasks, complete)])
+  expect(order(false)).toEqual(['session:missing', 'project', 'session:here', 'session:new'])
+  expect(order(true)).toEqual(['project', 'session:here', 'session:new'])
 })
 
 it('resolves only allowed pin targets from the current directory and never persists names', () => {

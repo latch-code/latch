@@ -121,6 +121,17 @@ describe('streaming render', () => {
     await page.waitForFunction(() => typeof window.showDetail === 'function')
   }
   const show = (value: TaskDetail) => page.evaluate(next => window.showDetail(next), value)
+  // Virtual turns exchange estimated heights for measured ones after the first paint. Take the
+  // baseline only once both frames agree, before issuing the input whose effect is being measured.
+  const settleTranscript = (view: Locator) =>
+    view.evaluate(async element => {
+      await document.fonts.ready
+      let height: number
+      do {
+        height = element.scrollHeight
+        await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+      } while (element.scrollHeight !== height)
+    })
   const scrollTop = (top: number) =>
     page.evaluate(value => {
       const element = document.querySelector('.transcript')!
@@ -269,15 +280,7 @@ describe('streaming render', () => {
     const live = page.locator('[data-message-id="reply-live"]')
     await expect.poll(() => live.textContent()).toContain('正在回复')
     const mounted = page.locator('[data-message-id]')
-    // The first measurement replaces estimated slots with real turns. Count only reads after that layout has settled.
-    await page.locator('.transcript').evaluate(async view => {
-      await document.fonts.ready
-      let height: number
-      do {
-        height = view.scrollHeight
-        await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))
-      } while (view.scrollHeight !== height)
-    })
+    await settleTranscript(page.locator('.transcript'))
     // Far history stays in slots. The settled row beside the active turn is mounted throughout.
     expect(await page.locator('[data-turn-slot="user-0"]').count()).toBe(1)
     expect(await mounted.count()).toBeLessThan(past.length)
@@ -1271,6 +1274,12 @@ describe('streaming render', () => {
     await code.locator('.syn-keyword', { hasText: 'const' }).first().waitFor()
     // Colours reach the first lines shown, not all forty.
     expect(await code.locator('.syn-keyword', { hasText: 'const' }).count()).toBeLessThanOrEqual(19)
+    // Keep the bottom inset outside the clipping edge. Padding inside a scroller reveals half of line 19.
+    const visibleLines = await code.locator('pre').evaluate(pre => {
+      const style = getComputedStyle(pre)
+      return (pre.clientHeight - parseFloat(style.paddingTop)) / parseFloat(style.lineHeight)
+    })
+    expect(visibleLines).toBeCloseTo(18, 1)
   })
 
   it('keeps a finished line’s DOM nodes as more arrive and when the block closes, and the reply’s ID throughout', async () => {
@@ -1459,6 +1468,52 @@ describe('streaming render', () => {
     expect(await chatTop()).toBe(reading)
     await page.mouse.wheel(0, 60)
     await expect.poll(chatTop).toBeGreaterThan(reading)
+  })
+
+  it('reveals a match past both edges of a folded code block and restores the preview after search', async () => {
+    await open(390, 844)
+    const lines = Array.from({ length: 42 }, (_, n) => (n === 33 ? 'x'.repeat(114) + ' hidden-token' : 'line ' + n))
+    await show(
+      detail([
+        { id: 'u', role: 'user', text: '代码' },
+        { id: 'a', role: 'assistant', text: '```text\n' + lines.join('\n') + '\n```' },
+      ]),
+    )
+    const pre = page.locator('.message-code.is-collapsed pre')
+    await pre.waitFor()
+    const height = await pre.evaluate(el => el.getBoundingClientRect().height)
+    await page.evaluate(() => window.openFind())
+    const search = page.getByRole('searchbox')
+    await search.fill('hidden-token')
+    await expect.poll(() => page.getByRole('search').getByRole('status').textContent()).toBe('1/1')
+    await expect
+      .poll(() =>
+        pre.evaluate(node => {
+          const hit = CSS.highlights.get('latch-find-current')?.values().next().value
+          if (!(hit instanceof Range)) return false
+          const rect = hit.getBoundingClientRect()
+          const surface = node.getBoundingClientRect()
+          const x = surface.left + node.clientLeft,
+            y = surface.top + node.clientTop
+          return rect.left >= x && rect.right <= x + node.clientWidth && rect.top >= y && rect.bottom <= y + node.clientHeight
+        }),
+      )
+      .toBe(true)
+    expect(await pre.evaluate(el => el.getBoundingClientRect().height)).toBe(height)
+    expect(await search.evaluate(el => el === document.activeElement)).toBe(true)
+    await search.press('Escape')
+    await expect.poll(() => pre.evaluate(el => [el.scrollLeft, el.scrollTop])).toEqual([0, 0])
+    await page.evaluate(() => window.openFind())
+    await search.fill('hidden-token')
+    await expect.poll(() => pre.evaluate(el => el.scrollLeft)).toBeGreaterThan(100)
+    await pre.evaluate(el => {
+      el.scrollLeft = 50
+    })
+    await search.press('Escape')
+    await expect.poll(() => pre.evaluate(el => [el.scrollLeft, el.scrollTop])).toEqual([50, 0])
+    await page.getByRole('button', { name: /展开全部/u }).click()
+    await expect.poll(() => page.locator('.message-code pre').evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThan(height)
+    expect(await page.locator('.message-code code').textContent()).toContain('hidden-token')
   })
 
   it('finds the lines a plain open block brings back when expanded', async () => {
@@ -1666,13 +1721,19 @@ describe('streaming render', () => {
 
     const track = rail.locator('.conversation-rail-track')
     const transcript = page.locator('.transcript')
-    const readingTop = () => transcript.evaluate(element => element.scrollTop)
+    const reading = () =>
+      transcript.evaluate(element => ({
+        top: element.scrollTop,
+        height: element.scrollHeight,
+        anchor: element.querySelector('[data-message-id="reply-live"]')!.getBoundingClientRect().top - element.getBoundingClientRect().top,
+      }))
     const trackTop = () => track.evaluate(element => element.scrollTop)
-    const initialTop = await readingTop()
+    await settleTranscript(transcript)
+    const initial = await reading()
     await newest.hover()
     await page.mouse.wheel(0, -800)
     await expect.poll(() => markerInView(newest)).toBe(false)
-    expect(await readingTop()).toBe(initialTop)
+    expect(await reading()).toEqual(initial)
     const browsingTop = await trackTop()
     await page.evaluate(() => window.appendLive('，仍在处理'))
     await expect.poll(() => page.locator('[data-message-id="reply-live"]').textContent()).toContain('仍在处理')
@@ -1957,9 +2018,13 @@ describe('streaming render', () => {
 
     it('finds a word in a far turn and lands on it', async () => {
       await open()
-      await show(detail(prose(40, paragraphs)))
+      await show(detail(prose(72, paragraphs)))
       await page.waitForTimeout(300)
+      const first = page.locator('[data-turn-slot="user-0"]')
+      expect(await first.count()).toBe(1)
       await page.evaluate(() => window.openFind())
+      await page.getByRole('searchbox').waitFor()
+      expect(await first.count()).toBe(1)
       await page.getByRole('searchbox').fill('word5x0')
       await expect.poll(() => page.getByRole('search').getByRole('status').textContent()).toBe('1/1')
       const seen = () =>

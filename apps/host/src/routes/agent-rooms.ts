@@ -615,6 +615,23 @@ function inspectTurn(detail: TaskDetail, priorIds: ReadonlySet<string>): TurnTel
   }
 }
 
+/** Standard keeps the current message outside history until it settles. This preview never drives room actions. */
+function standardRoomPreview(detail: TaskDetail, run: ActiveRun): string | undefined {
+  if (detail.summary.harnessId !== 'standard' || !detail.liveMessageId || run.priorMessageIds.has(detail.liveMessageId)) return undefined
+  const text = detail.liveText
+  if (!text || holdsPendingWorktreeMarkerPrefix(text) || holdsPendingRoomMarkerPrefix(text, [ROOM_NO_REPLY_MARKER]) || isRoomNoReply(text))
+    return undefined
+  // The backing session may also receive private follow-ups. Match the same turn the room can cancel.
+  const { runId } = detail.summary
+  if (
+    !runId
+    || !run.turnRequestId
+    || !detail.messages.findLast(m => m.role === 'user' && m.requestId === run.turnRequestId && m.turnId === runId)
+  )
+    return undefined
+  return cleanRoomReply(text.replace(/\p{Surrogate}/gu, '�')) || undefined
+}
+
 interface PendingRelay {
   agentId: string
   triggerMessageId?: string
@@ -1832,7 +1849,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           && ((run.canUpgradeWorktree === true && holdsPendingWorktreeMarkerPrefix(telemetry.assistantText))
             || holdsPendingRoomMarkerPrefix(telemetry.assistantText, [ROOM_NO_REPLY_MARKER]))
         const cleanedText = !holdMarkerPrefix && telemetry.assistantText ? cleanRoomReply(telemetry.assistantText) : ''
-        const nextText = cleanedText || undefined
+        const nextText = standardRoomPreview(detail, run) || cleanedText || (run.liveText !== undefined ? '' : undefined)
         const nextWaitingApproval = status === 'waiting-approval'
         const nextActivity = nextWaitingApproval ? '需要你审批' : telemetry.activeTool ? `正在执行 ${telemetry.activeTool}` : undefined
         const approvalChanged = nextWaitingApproval !== run.waitingApproval

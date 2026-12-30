@@ -1,9 +1,9 @@
 /*
- * Dialogs: native modal <dialog> elements over the scrim, which blurs what is behind it by --scrim-blur. The element
+ * Dialogs: native modal <dialog> elements over a dimmed, unfiltered scrim. The element
  * itself is only a transparent frame; the surface inside carries the pop colour, the modal radius and the dialog shadow,
  * so a design sheet can show it in place. A dialog fades in from a scale of .985 over --m-sheet and the scrim with it;
  * closing plays it backwards in 70% of the time on the exit curve. A modal opened over another (data-stacked) brings no
- * scrim of its own: the one under it already dims and blurs the page.
+ * scrim of its own. The one under it already dims the page.
  */
 .ui-dialog,
 .ui-sheet {
@@ -73,8 +73,6 @@
 .ui-dialog::backdrop,
 .ui-sheet::backdrop {
   background: var(--scrim);
-  -webkit-backdrop-filter: blur(var(--scrim-blur));
-  backdrop-filter: blur(var(--scrim-blur));
   opacity: 0;
   transition:
     opacity calc(var(--m-sheet) * 0.7) var(--e-exit),

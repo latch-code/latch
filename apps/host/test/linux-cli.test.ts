@@ -1,7 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import { existsSync } from 'node:fs'
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { IncomingMessage } from 'node:http'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -407,8 +410,34 @@ it('enforces atomic verified-head worktree commit & folder checks and resolves t
     expect((await owner.json<{ tasks: unknown[] }>('snapshot')).tasks).toHaveLength(1)
 
     const other = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'all' })
-    const reads = (['detail', 'detailHead', 'detailRows', 'detailSummary'] as const).map(name => vi.spyOn(HarnessHub.prototype, name))
-    const list = vi.spyOn(HarnessHub.prototype, 'listTasksProven')
+    // Tool discovery and notification reconciliation read from the same Hub in the background.
+    // Record only reads descended from each HTTP lookup, and require a receipt read in both requests.
+    const lookup = new AsyncLocalStorage<string[]>()
+    const calls: string[][] = []
+    const requests = channel('http.server.request.start')
+    const start = (message: unknown) => {
+      if (!message || typeof message !== 'object' || !('request' in message) || !(message.request instanceof IncomingMessage)) return
+      const { request } = message
+      if (request.method !== 'GET' || !request.url?.startsWith('/link/api/tasks/by-request/')) return
+      const reads: string[] = []
+      calls.push(reads)
+      lookup.enterWith(reads)
+    }
+    const hub = host.host.bridge
+    const methods = ['detail', 'detailHead', 'detailRows', 'detailSummary', 'listTasksProven'] as const
+    const reads = methods.map(name => {
+      const original = hub[name]
+      return vi.spyOn(hub, name).mockImplementation((...args: unknown[]) => {
+        lookup.getStore()?.push(name)
+        return Reflect.apply(original, hub, args)
+      })
+    })
+    const get = Reflect.get(TaskCreateReceipts.prototype, 'get')
+    const receipt = vi.spyOn(TaskCreateReceipts.prototype, 'get').mockImplementation(function (this: TaskCreateReceipts, key) {
+      lookup.getStore()?.push('get')
+      return get.call(this, key)
+    })
+    requests.subscribe(start)
     try {
       for (const [device, requestId] of [
         [owner, randomUUID()],
@@ -418,11 +447,12 @@ it('enforces atomic verified-head worktree commit & folder checks and resolves t
         expect(absent.status).toBe(404)
         expect(await absent.json()).toMatchObject({ error: 'task-request-missing' })
       }
-      expect(list).not.toHaveBeenCalled()
-      for (const read of reads) expect(read).not.toHaveBeenCalled()
+      expect(calls).toEqual([['get'], ['get']])
     } finally {
+      requests.unsubscribe(start)
+      lookup.disable()
+      receipt.mockRestore()
       for (const read of reads) read.mockRestore()
-      list.mockRestore()
     }
   } finally {
     await host.close()

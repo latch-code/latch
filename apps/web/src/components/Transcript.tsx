@@ -1474,7 +1474,7 @@ interface TranscriptProps {
   /** The teams this session started: a message that is one's results shows as its members' results, not as a bubble. */
   teams?: readonly TeamSummary[] | undefined
   codeReturns?: ReadonlySet<string> | undefined
-  /** True while in-session find is open so any deferred closed disclosures mount on demand for search. */
+  /** Mount deferred disclosures while searching for a nonempty query. */
   findOpen?: boolean | undefined
   /** A message ID currently being revealed so its enclosing deferred disclosure mounts immediately. */
   revealMessageId?: string | undefined

@@ -56,7 +56,6 @@
     --work-sunken: #eceef1;
     --work-rail: var(--work-sunken);
     --work-seg-track: var(--work-sunken);
-    --mono-layer: #fcfcfc;
     --work-float: var(--work-raised);
     --work-float-tint: color-mix(in srgb, var(--work-float) 82%, transparent);
     --work-float-filter: blur(18px) saturate(1.14);
@@ -391,7 +390,6 @@
     --tip-radius: var(--r-6);
     --layer-radius: var(--r-12);
     --modal-radius: var(--r-16);
-    --scrim-blur: 4px;
     --z-float: 20;
     --z-scrim: 30;
     --z-slide: 40;
@@ -595,7 +593,6 @@
       --work-canvas: #1c1e22;
       --work-raised: #24262b;
       --work-sunken: #17191c;
-      --mono-layer: #0c0c0c;
       --work-ink: #eff0f2;
       --work-ink-2: #d5d9de;
       --work-muted: #a8aeb8;
@@ -747,7 +744,6 @@
     --work-canvas: #1c1e22;
     --work-raised: #24262b;
     --work-sunken: #17191c;
-    --mono-layer: #0c0c0c;
     --work-ink: #eff0f2;
     --work-ink-2: #d5d9de;
     --work-muted: #a8aeb8;
@@ -897,27 +893,41 @@
     :root[data-palette],
     [data-palette] {
       --work-composer: var(--work-raised);
+      --work-code: light-dark(#f3f3f3, #0d0d0d);
       --work-faint: light-dark(#5c6672, #9ba2ad);
       --pop: var(--work-float);
     }
     :root[data-palette='mono'],
     [data-palette='mono'] {
-      --work-rail: light-dark(#e9e9e9, #080808);
-      --work-canvas: light-dark(#f5f5f5, #000000);
-      --work-well: light-dark(var(--work-sunken), var(--mono-layer));
-      --work-seg-track: light-dark(var(--work-sunken), var(--work-canvas));
-      --seg-track: light-dark(var(--sunken), var(--work-canvas));
-      --seg-on: light-dark(#ffffff, var(--mono-layer));
-      --work-raised: light-dark(#ffffff, #151515);
-      --work-composer: light-dark(var(--work-raised), var(--mono-layer));
-      --work-float: var(--mono-layer);
-      --work-ink: light-dark(#1e1e1e, #f0f0f0);
-      --work-ink-2: light-dark(#424242, #d8d8d8);
-      --work-muted: light-dark(#555555, #adadad);
-      --work-faint: light-dark(#636363, #a0a0a0);
-      --bubble: light-dark(#e9edf3, var(--work-raised));
-      --glass: light-dark(rgba(255, 255, 255, 0.88), color-mix(in srgb, var(--work-float) 88%, transparent));
-      --tip-bg: light-dark(#17171a, var(--work-float));
+      --work-rail: light-dark(#efefef, #0b0b0b);
+      --work-list: light-dark(#f6f6f6, #111111);
+      --work-canvas: light-dark(#fcfcfc, #161616);
+      --work-sunken: var(--work-code);
+      --work-seg-track: var(--work-sunken);
+      --seg-track: var(--work-sunken);
+      --seg-on: var(--work-raised);
+      --work-raised: light-dark(#ffffff, #1e1e1e);
+      --work-float: var(--work-raised);
+      --work-ink: light-dark(#141414, #f2f2f2);
+      --work-ink-2: light-dark(#3d3d3d, #c7c7c7);
+      --work-muted: light-dark(#5c5c5c, #949494);
+      --work-faint: var(--work-muted);
+      --syn-comment: var(--work-muted);
+      --work-line: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.07));
+      --work-line-strong: light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.14));
+      --work-card-shadow:
+        inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.05)), 0 0 0 1px var(--work-line),
+        0 2px 6px light-dark(rgba(0, 0, 0, 0.03), rgba(0, 0, 0, 0.12)),
+        0 12px 24px -16px light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.45));
+      --work-sheen: inset 0 12px 20px -12px light-dark(rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.012));
+      --hover: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.05));
+      --press: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+      --selected: light-dark(#ffffff, rgba(255, 255, 255, 0.08));
+      --selected-ring:
+        inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.035)), 0 0 0 1px light-dark(rgba(0, 0, 0, 0.045), transparent);
+      --bubble: light-dark(#f0f0f0, #222222);
+      --glass: color-mix(in srgb, var(--work-float) 88%, transparent);
+      --tip-bg: light-dark(#141414, var(--work-float));
     }
     :root[data-palette='graphite'],
     [data-palette='graphite'] {
@@ -947,10 +957,10 @@
 
     :root[data-device-accent],
     [data-accent-sample] {
-      --preset-accent: light-dark(#242424, #e7e7e7);
+      --preset-accent: light-dark(#141414, #f2f2f2);
       --preset-accent-hover: light-dark(#101010, #f7f7f7);
-      --preset-accent-ink: light-dark(#292929, #e7e7e7);
-      --preset-on-accent: light-dark(#ffffff, #191919);
+      --preset-accent-ink: light-dark(#141414, #f2f2f2);
+      --preset-on-accent: light-dark(#ffffff, #111111);
       --preset-accent-soft: color-mix(in srgb, var(--preset-accent-ink) 13%, transparent);
       --preset-accent-shadow:
         inset 0 1px 0 rgba(255, 255, 255, 0.16),
@@ -1000,7 +1010,6 @@
     --work-sunken: #eceef1 !important;
     --work-rail: var(--work-sunken) !important;
     --work-seg-track: var(--work-sunken) !important;
-    --mono-layer: #fcfcfc !important;
     --work-float: var(--work-raised) !important;
     --work-float-tint: color-mix(in srgb, var(--work-float) 82%, transparent) !important;
     --work-float-filter: blur(18px) saturate(1.14) !important;
@@ -1276,7 +1285,6 @@
       --work-canvas: #1c1e22 !important;
       --work-raised: #24262b !important;
       --work-sunken: #17191c !important;
-      --mono-layer: #0c0c0c !important;
       --work-ink: #eff0f2 !important;
       --work-ink-2: #d5d9de !important;
       --work-muted: #a8aeb8 !important;
@@ -1427,7 +1435,6 @@
     --work-canvas: #1c1e22 !important;
     --work-raised: #24262b !important;
     --work-sunken: #17191c !important;
-    --mono-layer: #0c0c0c !important;
     --work-ink: #eff0f2 !important;
     --work-ink-2: #d5d9de !important;
     --work-muted: #a8aeb8 !important;
@@ -1580,7 +1587,7 @@
    */
   @supports (color: light-dark(white, black)) {
     :root[data-palette='mono'] :is(.terminal-panel[data-secure], .terminal-panel[data-secure] *) {
-      --canvas: light-dark(#f5f5f5, #000000) !important;
+      --canvas: light-dark(#fcfcfc, #161616) !important;
     }
     :root[data-palette='graphite'] :is(.terminal-panel[data-secure], .terminal-panel[data-secure] *) {
       --canvas: light-dark(#f3f4f6, #1c1e23) !important;

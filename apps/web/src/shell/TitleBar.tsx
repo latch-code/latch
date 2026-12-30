@@ -101,7 +101,7 @@ export function TitleBar({
     startNew,
     goEntry,
     snapshot,
-    needsYou,
+    inboxCount,
     needsYouHere,
     setTitleSlot,
   } = shell
@@ -109,7 +109,7 @@ export function TitleBar({
   const spaces = shellSpaces(shell)
   const desktop = currentShell()
   const lights = useTrafficLights()
-  const waiting = needsYou.length
+  const waiting = inboxCount
   // The button shows only while something waits, so its count is told the value it rose from.
   const waitingBefore = useLivePrevious(waiting)
   const sessions = route.entry === 'sessions'
@@ -216,6 +216,7 @@ export function TitleBar({
           {shell.workbenchRail && !board && <HistoryButtons />}
           {!board
             && !embedded
+            && !shell.inboxRail
             && (sidebarColumn ? (
               <IconButton
                 ref={sidebarToggle}

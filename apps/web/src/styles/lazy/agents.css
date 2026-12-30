@@ -5341,9 +5341,8 @@
   .unified-pins-section {
     contain: layout style;
     margin-top: var(--sp-10);
-    padding-bottom: var(--sp-8);
+    padding-bottom: var(--sp-4);
     margin-bottom: var(--sp-2);
-    border-bottom: 1px solid var(--line);
   }
   .unified-pins-section[data-folded] {
     padding-bottom: var(--sp-6);
@@ -5352,8 +5351,23 @@
     height: 24px;
     padding: 0 var(--sp-2);
   }
+  .unified-pins-undo {
+    flex: none;
+    white-space: nowrap;
+    padding-inline: var(--sp-4);
+    height: 24px;
+    color: var(--ink-2);
+    font-size: var(--fs-meta);
+    border-radius: var(--r-6);
+    cursor: pointer;
+  }
+  .unified-pins-undo:is(:hover, :focus-visible) {
+    background: var(--hover);
+    color: var(--ink);
+  }
   .unified-pins-head-btn {
     display: flex;
+    min-width: 0;
     align-items: center;
     gap: var(--sp-4);
     width: 100%;
@@ -5510,7 +5524,6 @@
     background: var(--press);
   }
   .unified-pin-btn[data-current] {
-    background: var(--hover);
     color: var(--ink);
   }
   .unified-pin-avatar-wrap {
@@ -5518,8 +5531,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
     flex-shrink: 0;
     border-radius: var(--r-12);
   }
@@ -5625,7 +5638,8 @@
     padding-inline-end: var(--sp-32);
   }
   .agent-row[data-current] > .space-agent.unified-im-row {
-    background: var(--hover);
+    background: var(--selected);
+    box-shadow: var(--selected-ring);
     color: var(--ink);
   }
   .unified-im-row .session-title-field {
@@ -5974,12 +5988,13 @@
   .remote-agent-monogram[data-state='resting'] {
     opacity: 0.45;
   }
+  .remote-agent-monogram[data-size='32'],
   .unified-pin-remote-room {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
     border-radius: var(--r-12);
     border: 1px solid var(--line);
     background: var(--band);

@@ -35,16 +35,22 @@ const item = {
 let root: Root
 let container: HTMLElement
 const api = vi.fn()
+const remember = vi.fn()
+const visitInbox = vi.fn()
 const refresh = vi.fn(async () => {})
-const open = (scopes: string[]) =>
+const open = (scopes: string[], rows: NeedsYouItem[] = [item], inboxKey?: string, phone = false) =>
   act(async () =>
     root.render(
       createElement(WorkInbox, {
         shell: {
           api,
           refresh,
-          needsYou: [item],
-          route: { entry: 'sessions', inbox: true },
+          needsYou: rows,
+          inboxCount: rows.length,
+          visitInbox,
+          phone,
+          rememberInboxItem: remember,
+          route: { entry: 'sessions', inbox: true, inboxKey },
           connection: 'connected',
           onStage: true,
           ownHostId: 'here',
@@ -72,11 +78,50 @@ afterEach(async () => {
   container.remove()
   api.mockReset()
   refresh.mockClear()
+  remember.mockClear()
+  visitInbox.mockClear()
   vi.unstubAllGlobals()
+})
+
+const other = { ...item, hostId: 'other', key: needsYouKey('other', 'session', 'broken') }
+it('advances to another computer only when the current item actually leaves a nonempty queue', async () => {
+  await open(['view'], [item, other], item.key)
+  await open(['view'], [other, item], item.key)
+  expect(visitInbox).not.toHaveBeenCalled()
+  await open(['view'], [other], item.key)
+  expect(visitInbox).toHaveBeenCalledExactlyOnceWith(other.key)
+})
+
+it('keeps the local workbench and keyboard focus when a new remote item arrives after the queue emptied', async () => {
+  await open(['view'], [item], item.key)
+  await open(['view'], [], item.key)
+  const outside = document.body.appendChild(document.createElement('button'))
+  try {
+    outside.focus()
+    await open(['view'], [other], item.key)
+    expect(visitInbox).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(outside)
+    await act(async () => container.querySelector<HTMLButtonElement>('.inbox-list button')!.click())
+    expect(visitInbox).toHaveBeenCalledExactlyOnceWith(other.key)
+  } finally {
+    outside.remove()
+  }
+})
+
+it('shows a fresh list on a phone after the previous detail was the last remaining item', async () => {
+  await open(['view'], [item], item.key, true)
+  expect(container.querySelector('.inbox-preview')).not.toBeNull()
+  await open(['view'], [], item.key, true)
+  expect(container.querySelector('.inbox-empty')).not.toBeNull()
+  await open(['view'], [other], item.key, true)
+  expect(container.querySelector('.inbox-list button')).not.toBeNull()
+  expect(container.querySelector('.inbox-preview')).toBeNull()
+  expect(visitInbox).not.toHaveBeenCalled()
 })
 
 it('lets a failure with no notice go through the Host, and says so when the Host did not take it', async () => {
   await open(['view', 'run'])
+  expect(remember).toHaveBeenCalledExactlyOnceWith(item.key)
   api.mockRejectedValueOnce(new ApiError(503, 'storage-unavailable', '暂时无法保存，请重试。'))
   await act(async () => button()!.click())
   expect(api).toHaveBeenCalledExactlyOnceWith('tasks/broken/attend', { method: 'POST', body: { settle: 'run-1', opened: true } })

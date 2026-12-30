@@ -735,15 +735,18 @@ describe('a default responder that is still answering', () => {
     await owner.json(`${room.path}/steer`, { method: 'POST', body: { requestId: randomUUID(), sessionId, text: '单独处理一下' } })
     await waitFor(async () => ((await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status === 'running' ? true : undefined))
     const { message } = await room.post({ text: '看这条' })
+    // A real session update can start the coalescing window just before we observe the burst.
+    const emit = Reflect.get(hub, 'emit') as (id: string) => void
+    emit.call(hub, sessionId)
     const looks = [vi.spyOn(hub, 'fastListedTask'), vi.spyOn(hub, 'detailSummary')]
     const looked = () => looks.flatMap(spy => spy.mock.calls).filter(([id]) => id === sessionId).length
     // What a streaming turn does: one event a chunk.
-    const emit = Reflect.get(hub, 'emit') as (id: string) => void
     for (let chunk = 0; chunk < 200; chunk++) {
       emit.call(hub, sessionId)
       if (chunk % 20 === 0) await new Promise(resolve => setTimeout(resolve, 5))
     }
-    expect(looked()).toBeGreaterThan(0)
+    // The trailing look can run after the last chunk has arrived.
+    await expect.poll(looked).toBeGreaterThan(0)
     expect(looked()).toBeLessThan(10)
     expect((await room.read()).room.waiting).toHaveLength(1)
     await open('note')

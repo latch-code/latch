@@ -352,13 +352,13 @@
       background: var(--hover);
     }
   }
-  /* On the black canvas, the whole card lifts together, including its actions and session rows. */
+  /* The whole card lifts together, including its actions and session rows. */
   :where([data-palette='mono']) .work-board-cards .work-board-card:where(:not([data-decision], [data-kind='proposal'])) {
-    background-color: light-dark(var(--card), var(--work-rail));
+    background-color: var(--card);
 
     @media (hover: hover) {
       &:hover {
-        background-color: var(--card);
+        background-color: light-dark(var(--card), var(--bubble));
       }
       & > .work-board-card-main:hover {
         background-color: light-dark(var(--hover), transparent);

@@ -25,6 +25,7 @@ const output = process.env.LATCH_SHOTS_DIR ?? 'test-results/project-workbench'
 const name = '星图工作台'
 const other = '桌面客户端'
 const waiting = '补齐离线重试的回归用例'
+const failure = '检查异常退出后的恢复'
 const active = '核对任务切换时的草稿恢复'
 const finished = '整理跨端接力的验收记录'
 const check = '回顾项目进度，告诉我下一步需要确认什么。'
@@ -88,6 +89,7 @@ async function projectFixture() {
         async *stream({ messages, signal }) {
           const prompt = messages.findLast(item => item.role === 'user')?.content
           const last = messages.at(-1)
+          if (prompt === failure) throw new Error('无法读取本轮结果')
           if (last?.role === 'user' && last.content === patchPrompt) {
             yield {
               type: 'tool-call',
@@ -386,10 +388,30 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
     await fold.click()
     await open.click({ button: 'right' })
     await page.getByRole('menuitem', { name: '置顶项目', exact: true }).click()
-    await page.locator('.project-pins').getByRole('button', { name, exact: true }).waitFor()
+    const shelf = page.locator('.project-pins')
+    const pinNames = () => shelf.locator('.project-child > span').allTextContents()
+    const originalPin = shelf.getByRole('button', { name, exact: true })
+    const otherPin = shelf.getByRole('button', { name: other, exact: true })
+    await originalPin.waitFor()
+    await button(page, '打开项目 ' + other).click({ button: 'right' })
+    await page.getByRole('menuitem', { name: '置顶项目', exact: true }).click()
+    await expect.poll(pinNames).toEqual([name, other])
+    await otherPin.press('Alt+ArrowUp')
+    await expect.poll(pinNames).toEqual([other, name])
+    expect(await otherPin.evaluate(node => node === document.activeElement)).toBe(true)
     await page.reload()
     await connected(page)
-    await page.locator('.project-pins').getByRole('button', { name, exact: true }).waitFor()
+    await expect.poll(pinNames).toEqual([other, name])
+    const targetPin = (await otherPin.boundingBox())!
+    await originalPin.hover()
+    await page.mouse.down()
+    await page.mouse.move(targetPin.x + targetPin.width / 2, targetPin.y + 3, { steps: 6 })
+    await page.mouse.up()
+    await expect.poll(pinNames).toEqual([name, other])
+    expect(await current.count()).toBe(0)
+    await otherPin.hover()
+    await shelf.getByRole('button', { name: '取消置顶 ' + other, exact: true }).click()
+    await expect.poll(pinNames).toEqual([name])
     await open.click({ button: 'right' })
     await page.getByRole('menuitem', { name: '取消置顶', exact: true }).click()
     await page.locator('.project-pins').waitFor({ state: 'detached' })
@@ -765,6 +787,54 @@ it('creates a discussion and schedule in the chosen project without leaving a dr
   }
 })
 
+it('goes back through the inbox, marketplace and board without disturbing the parked conversation', async () => {
+  const { host, complete, release } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(8500)
+  try {
+    await enrollBrowser(page, host, { name: '工作台往返', scopes: ['view', 'run', 'admin'], dataScope: 'all' })
+    await openSession(page, complete)
+    const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+    await input.fill(draft)
+    const rail = page.locator('.work-rail')
+    const travel = page.locator('.work-travel')
+    const back = button(travel, '后退')
+    const next = button(travel, '前进')
+    const board = page.locator('.board-surface:not([inert])')
+    const market = page.locator('.marketplace-workspace:not([hidden])')
+    await button(rail, '全局看板').click()
+    await board.waitFor()
+    const settings = await openSettings(page)
+    await closeSettings(settings)
+    await board.waitFor()
+    await button(rail, '插件市场').click()
+    await market.waitFor()
+    await button(rail, '需要你').click()
+    await page.locator('.inbox-preview').waitFor()
+    await button(page, '返回工作台').click()
+    await market.waitFor()
+    await back.click()
+    await page.locator('.inbox-preview').waitFor()
+    await back.click()
+    await market.waitFor()
+    await back.click()
+    await board.waitFor()
+    await back.click()
+    await expect.poll(() => promptValue(input)).toBe(draft)
+    await next.click()
+    await board.waitFor()
+    await next.click()
+    await market.waitFor()
+    await next.click()
+    await page.locator('.inbox-preview [data-approval-id]').first().waitFor()
+  } finally {
+    release()
+    await browser.close()
+    await host.close()
+  }
+})
+
 it('advances the inbox only on host settlement and restores the exact project', async () => {
   await mkdir(output, { recursive: true })
   const { host, owner, next, target, release } = await projectFixture()
@@ -791,7 +861,21 @@ it('advances the inbox only on host settlement and restores the exact project', 
     await preview.locator('[data-approval-id]').first().waitFor()
     const first = await decision.getAttribute('data-work-session')
     const second = first === target ? otherTask.sessionId : target
-    expect([target, otherTask.sessionId]).toContain(first)
+    expect(first).toBe(target)
+    expect(await page.locator('.inbox-group').allTextContents()).toEqual(['需要你确认'])
+    expect(await page.locator('.inbox-head-count').textContent()).toBe('2 项待处理')
+    expect(await page.locator('.work-rail:visible').count()).toBe(1)
+    expect(await page.locator('#session-navigation .session-list:visible').count()).toBe(0)
+    await list.first().focus()
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(() => decision.getAttribute('data-work-session')).toBe(second)
+    await preview.getByRole('button', { name: '打开原会话', exact: true }).click()
+    await preview.waitFor({ state: 'hidden' })
+    await button(page.locator('.work-travel'), '后退').click()
+    await expect.poll(() => decision.getAttribute('data-work-session')).toBe(second)
+    await list.nth(1).focus()
+    await page.keyboard.press('ArrowUp')
+    await expect.poll(() => decision.getAttribute('data-work-session')).toBe(first)
     await capture(page, '09-two-incoming')
     for (const sessionId of [first, second]) {
       await expect.poll(() => decision.getAttribute('data-work-session')).toBe(sessionId)
@@ -809,6 +893,108 @@ it('advances the inbox only on host settlement and restores the exact project', 
     await expect.poll(() => button(page, '打开项目 ' + name).getAttribute('aria-current')).toBe('page')
   } finally {
     if (safe) await capture(page, '09-last').catch(() => {})
+    release()
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('keeps results in the inbox when the badge reaches zero and does not steal selection from an open proposal', async () => {
+  await mkdir(output, { recursive: true })
+  const { host, owner, id, agent, next, release } = await projectFixture()
+  const browser = await chromium.launch(browserLaunchOptions())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(8500)
+  let safe = false
+  try {
+    const room = await owner.json<{ room: { room: { id: string } } }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '跨端体验', memberIds: [agent.id] },
+    })
+    const roomId = room.room.room.id
+    const { message } = await owner.json<{ message: { id: string } }>('agent-rooms/' + roomId + '/messages', {
+      method: 'POST',
+      body: { requestId: randomUUID(), text: '把跨设备恢复的建议留在这里。' },
+    })
+    const proposal = '核对切换网络时的送达状态'
+    await owner.json('workspaces/' + id + '/proposals', {
+      method: 'POST',
+      body: {
+        kind: 'proposal',
+        roomId,
+        messageId: message.id,
+        requestId: randomUUID(),
+        baseRevision: 0,
+        milestone: 0,
+        title: proposal,
+        text: '检查双设备交替重连会不会重复写入。',
+      },
+    })
+    await enrollBrowser(page, host, { name: '分组验收', scopes: ['view', 'run', 'admin'], dataScope: 'all' })
+    await connected(page)
+    safe = true
+    const inbox = button(page.locator('.work-rail'), '需要你')
+    const badge = inbox.locator('.rail-count')
+    await expect.poll(() => badge.textContent()).toBe('1')
+    await inbox.click()
+    const list = page.locator('.inbox-list')
+    const decision = list.locator('[data-group="decision"]')
+    const needsCheck = list.locator('[data-group="check"]')
+    const result = list.locator('[data-group="result"]')
+    const preview = page.locator('.inbox-preview')
+    await result.filter({ hasText: proposal }).click()
+    await preview.getByText(proposal, { exact: true }).waitFor()
+    await owner.json('tasks', { method: 'POST', body: { requestId: randomUUID(), workspaceId: next, prompt: failure, mode: 'agent' } })
+    await needsCheck.waitFor()
+    await expect.poll(() => badge.textContent()).toBe('2')
+    expect(await result.getAttribute('aria-current')).toBe('true')
+    expect(await list.locator('.inbox-group').allTextContents()).toEqual(['需要你确认', '需要核对', '结果和提议'])
+    expect(await list.locator('button').count()).toBe(3)
+    await preview.focus()
+    await page.keyboard.press('Shift+F6')
+    await expect.poll(() => result.evaluate(node => node === document.activeElement)).toBe(true)
+    await page.keyboard.press('ArrowUp')
+    await expect.poll(() => needsCheck.getAttribute('aria-current')).toBe('true')
+    await page.keyboard.press('F6')
+    await expect.poll(() => preview.evaluate(node => node.contains(document.activeElement))).toBe(true)
+    await decision.click()
+    for (const [width, height] of [
+      [1440, 900],
+      [900, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await settleShell(page)
+      if (width < 768 && !(await list.isVisible())) await button(page, '返回「需要你」列表').click()
+      await list.waitFor()
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await expect.poll(() => page.locator('.inbox-head-count').textContent()).toBe('2 项待处理')
+        await noHorizontalOverflow(page)
+        await capture(page, `inbox-groups-${width}-${colorScheme}`)
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await settleShell(page)
+    await decision.click()
+    const allow = preview.getByRole('button', { name: /^允许/u }).first()
+    await expect.poll(() => allow.isEnabled()).toBe(true)
+    await allow.click()
+    await decision.waitFor({ state: 'detached' })
+    await expect.poll(() => badge.textContent()).toBe('1')
+    await expect.poll(() => needsCheck.getAttribute('aria-current')).toBe('true')
+    await button(preview, '标记已读').click()
+    await needsCheck.waitFor({ state: 'detached' })
+    await expect.poll(() => badge.count()).toBe(0)
+    expect(await page.locator('.inbox-head-count').textContent()).toBe('0 项待处理')
+    expect(await result.getAttribute('aria-current')).toBe('true')
+    await capture(page, 'inbox-results-only')
+    await button(page, '返回工作台').click()
+    await inbox.click()
+    await result.filter({ hasText: proposal }).waitFor()
+  } finally {
+    if (safe) await capture(page, 'inbox-groups-last').catch(() => {})
     release()
     await browser.close()
     await host.close()
@@ -1391,13 +1577,14 @@ interface ProjectTiming {
   response?: number
 }
 
-/** Start at the native click, after any scrolling by the driver. The second frame follows the committed visible state. */
+/** A project opens on click. A list previews on pointer entry, including its hover delay.
+ * The second frame follows the committed visible state in both cases. */
 async function measureProjectAction(page: Page, target: Locator, project?: string) {
   const timing = target.evaluate(
     (el, expected) =>
       new Promise<ProjectTiming>((resolve, reject) => {
         el.addEventListener(
-          'click',
+          expected ? 'click' : 'pointerenter',
           event => {
             const started = event.timeStamp
             let heading = 0
@@ -1405,7 +1592,7 @@ async function measureProjectAction(page: Page, target: Locator, project?: strin
               const selected = expected
                 ? document.querySelector('.project-open[aria-current=page]')?.getAttribute('aria-label') === el.getAttribute('aria-label')
                   && document.querySelector('.pj-head .pj-name h1')?.textContent === expected
-                : el.getAttribute('aria-checked') === 'true'
+                : el.getAttribute('aria-checked') === 'true' && el.closest('.app-shell')?.hasAttribute('data-preview-space')
               if (selected && !heading) heading = performance.now() - started
               const ready =
                 selected
@@ -1454,7 +1641,8 @@ async function measureProjectAction(page: Page, target: Locator, project?: strin
     project,
   )
   await page.locator('[data-project-sample]').waitFor({ state: 'attached' })
-  await target.click()
+  if (project) await target.click()
+  else await target.hover()
   const measured = await timing
   await target.evaluate(el => el.removeAttribute('data-project-sample'))
   return measured
@@ -1602,12 +1790,19 @@ it.skipIf(process.env.LATCH_PROJECT_BENCH !== '1')(
         const expected = target.id === lead.id ? draft : ''
         expect(await field.inputValue()).toBe(expected)
         const before = reads
+        // Clicking a space intentionally leaves the current project. Only the rail preview changes
+        // the list independently, without unmounting the project or starting another coordinator read.
+        await button(page, '收起侧栏').click()
+        await page.locator('#session-navigation .sidebar-body').waitFor({ state: 'hidden' })
         for (const lens of ['Agent 与聊天室', '项目与代码']) {
           const radio = page.locator('#session-navigation .space-switch').getByRole('radio', { name: lens, exact: true })
           filters.push((await measureProjectAction(page, radio)).elapsed)
+          expect(await page.locator('.work-peek-title').isVisible()).toBe(true)
           expect(await field.inputValue()).toBe(expected)
           expect(await page.locator('.pj-head .pj-name h1').textContent()).toBe(target.label)
         }
+        await button(page, '固定展开侧栏').click()
+        await page.locator('.app-shell[data-sidebar="open"]').waitFor()
         expect(reads).toBe(before)
         if ((i + 1) % (soak ? projects.length : 8) === 0) heap.push(await usage())
       }
@@ -1666,6 +1861,7 @@ it.skipIf(process.env.LATCH_PROJECT_BENCH !== '1')(
             cpuRate,
             phases,
             switches,
+            filterTrigger: 'hover-preview',
             filters,
             heap,
             idle,
@@ -3275,13 +3471,40 @@ it('preserves the original target of a direct draft through template setup, lens
     await button(page, '在 ' + other + ' 中新建会话').click()
     await expect.poll(() => editor.textContent()).toBe(direct)
     await capture(page, 'draft-recovery')
-    await editor.press('Enter')
     const snapshot = () => owner.json<AppSnapshot>('snapshot')
-    await expect.poll(async () => (await snapshot()).tasks.find(row => row.title === direct)?.workspaceId).toBe(id)
+    // The Host already has the task, but the caller hasn't received its receipt. Visiting a different
+    // project in this interval must leave the new page in front when the first request settles.
+    const gate = projectStep()
+    await page.route(
+      '**/link/api/tasks',
+      async route => {
+        const response = await route.fetch()
+        await gate.promise
+        await route.fulfill({ response })
+      },
+      { times: 1 },
+    )
+    const receipt = page.waitForResponse('**/link/api/tasks')
+    try {
+      await editor.press('Enter')
+      await expect.poll(async () => (await snapshot()).tasks.find(row => row.title === direct)?.workspaceId).toBe(id)
+      const pending = page.locator('main.workspace[data-pending-start]:not([inert])')
+      await pending.waitFor()
+      const original = await pending.getAttribute('data-pending-start')
+      await button(page.locator('.work-rail'), '需要你').click()
+      await page.locator('.inbox-grid, .inbox-empty').waitFor()
+      await button(page, '返回工作台').click()
+      await expect.poll(() => pending.getAttribute('data-pending-start')).toBe(original)
+      await button(page, '打开项目 ' + other).click()
+      await page.locator('.pj-head h1').filter({ hasText: other }).waitFor()
+    } finally {
+      gate.resolve()
+    }
+    expect((await receipt).ok()).toBe(true)
+    await editor.waitFor()
+    await expect.poll(() => page.locator('.pj-head h1').textContent()).toBe(other)
     // With no Code draft left, starting from the sidebar follows the project on screen, even if the
     // most recently used Code editor was on another project.
-    await button(page, '打开项目 ' + other).click()
-    await editor.waitFor()
     await button(page, '打开项目 ' + name).click()
     await expect.poll(() => lead.inputValue()).toBe(draft)
     await button(page.locator('.sidebar'), '新建会话').click()

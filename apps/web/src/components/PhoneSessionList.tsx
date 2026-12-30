@@ -443,7 +443,7 @@ export function PhoneSessionList({
   reviews,
   onReview,
 }: ProjectNavigationActions & {
-  inbox?: { count: number; label: string; open: () => void }
+  inbox?: { count: number; hasItems: boolean; label: string; open: () => void }
   onBrowseProjects?: () => void
   /** Rows whose changes wait on the person, with the words of their 「复核 N 处改动」. */
   reviews?: ReadonlyMap<string, string>
@@ -512,14 +512,15 @@ export function PhoneSessionList({
     () => (browsing && savedPins?.length ? resolvePins(savedPins, homeHost, snapshot.catalog?.workspaces, []) : []),
     [browsing, savedPins, homeHost, snapshot.catalog?.workspaces],
   )
+  const separateWaiting = browsing && !inbox
   const groups = useMemo(
     () =>
       groupSessions(direct, workspaces, {
         includeEmpty: projectSections,
         teams,
-        ...(browsing ? { waitingFrom: own } : {}),
+        ...(separateWaiting ? { waitingFrom: own } : {}),
       }),
-    [direct, workspaces, projectSections, teams, browsing, own, locale],
+    [direct, workspaces, projectSections, teams, separateWaiting, own, locale],
   )
   const archivedCount = own.filter(task => task.archived).length
   const context = `${filter}\u0000${search}`
@@ -577,11 +578,11 @@ export function PhoneSessionList({
             <span className="phone-archived-count">{archivedCount}</span>
           </button>
         )}
-        {inbox && inbox.count > 0 && !searching && !archived && (
+        {inbox && inbox.hasItems && !searching && !archived && (
           <button type="button" className="phone-inbox" onClick={inbox.open}>
             <Flag size={16} aria-hidden="true" />
             {inbox.label}
-            <span className="work-inbox-count">{inbox.count}</span>
+            {inbox.count > 0 && <span className="work-inbox-count">{inbox.count}</span>}
             <ChevronRight aria-hidden="true" size={16} />
           </button>
         )}

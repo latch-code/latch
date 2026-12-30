@@ -234,6 +234,7 @@ describe('sidebar rows', () => {
   it.each(['light', 'dark'] as const)('keeps both spaces in reach across computers and folded projects in %s', async colorScheme => {
     const context = await browser.newContext({
       viewport: { width: 1440, height: 916 },
+      deviceScaleFactor: 2,
       locale: 'zh-CN',
       reducedMotion: 'reduce',
       colorScheme,
@@ -314,7 +315,7 @@ describe('sidebar rows', () => {
           'Mac 远程连接方案',
           '更新命令行工具',
           '整理项目文档',
-          '校对英文文案',
+          '切换电脑后保留长会话的阅读位置与输入框里的草稿',
           '检查构建配置',
           '评测流程优化',
           'Review Lark 文档',
@@ -345,6 +346,7 @@ describe('sidebar rows', () => {
       const side = page.locator('#session-navigation')
       const remoteRow = side.locator('[data-other-task="other-task"]')
       await remoteRow.waitFor()
+      expect(await remoteRow.locator('.session-lead img').getAttribute('src')).toMatch(/codex/u)
       const work = side.locator('.sidebar-running')
       const code = side.getByRole('radio', { name: '项目与代码', exact: true })
       const chats = side.getByRole('radio', { name: 'Agent 与聊天室', exact: true })
@@ -354,6 +356,30 @@ describe('sidebar rows', () => {
       await page.mouse.move(800, 750)
       await side.screenshot({ path: `${OUT}/computers--${colorScheme}.png`, animations: 'disabled' })
       const local = row(page, 'side-1')
+      expect(await local.locator('.session-lead img').getAttribute('src')).toMatch(/claude/u)
+      // A saved, wider list gives the extra space to titles, including on another computer.
+      const separator = page.getByRole('separator', { name: '调整侧栏宽度', exact: true })
+      const widths = () => Promise.all([local, remoteRow].map(item => item.locator('.session-title').boundingBox()))
+      const initial = await widths()
+      const handle = (await separator.boundingBox())!
+      const x = handle.x + handle.width / 2
+      const y = handle.y + handle.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 102, y, { steps: 6 })
+      await page.mouse.up()
+      await expect.poll(() => separator.getAttribute('aria-valuenow')).toBe('366')
+      await page.reload()
+      await connected(page)
+      await remoteRow.waitFor()
+      await expect.poll(() => separator.getAttribute('aria-valuenow')).toBe('366')
+      expect(await widths()).toEqual(initial.map(box => ({ ...box, width: box!.width + 102 })))
+      await showShelvesWhole(page)
+      expect((await geometry(row(page, 'side-5'))).clipped).toBe(true)
+      await page.mouse.move(800, 750)
+      await side.screenshot({ path: `${OUT}/computers-wide--${colorScheme}.png`, animations: 'disabled' })
+      await separator.dblclick()
+      await expect.poll(() => separator.getAttribute('aria-valuenow')).toBe('264')
       await local.hover()
       await local.locator('.session-item-pin').waitFor()
       await side.screenshot({ path: `${OUT}/computers-hover--${colorScheme}.png`, animations: 'disabled' })
@@ -409,7 +435,6 @@ describe('sidebar rows', () => {
           .evaluate(element => element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === 'ellipsis'),
       ).toBe(true)
       // At the minimum size the computer selector is a menu, with space for both tools and the fold.
-      const separator = page.getByRole('separator', { name: '调整侧栏宽度', exact: true })
       await separator.press('Home')
       await scope.waitFor()
       await expect.poll(() => side.evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(220)
@@ -734,6 +759,12 @@ describe('sidebar rows', () => {
         await page.keyboard.press('Escape')
         await menu.waitFor({ state: 'hidden' })
         const task = row(page, 'itm-run')
+        expect(await task.locator('.session-lead img').getAttribute('src')).toMatch(/codex/u)
+        const pinned = row(page, 'own-pin').locator('.session-lead img')
+        expect(await pinned.evaluateAll(images => images.map(image => image.getAttribute('src')))).toEqual([
+          expect.stringMatching(/codex/u),
+          expect.stringMatching(/codex/u),
+        ])
         const preview = await showTooltip(page, task.locator('.session-item-main'))
         // The one-hour-old fixture belongs to yesterday during the first hour of the browser's day.
         const age = await page.evaluate(
@@ -761,50 +792,68 @@ describe('sidebar rows', () => {
     },
   )
 
-  it('keeps state beside the title and names the Harness, model and branch in the hover', async () => {
-    const page = await open(1440, 900, 'light')
-    try {
-      for (const id of [realId, 'command', 'routed', 'approval', 'asking', 'failed', 'read', 'unread', 'unreported', 'long']) {
-        const item = row(page, id)
-        expect(await item.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(34)
-        expect(await item.locator('.session-line .brand-tile, .session-line .ui-tile').count()).toBe(0)
-        expect(await item.locator('.session-meta').count()).toBe(0)
+  it.each(['light', 'dark'] as const)(
+    'keeps the Harness visible in every state and names it with the model and branch on hover in %s',
+    async theme => {
+      const page = await open(1440, 900, theme)
+      try {
+        for (const id of [realId, 'command', 'routed', 'approval', 'asking', 'failed', 'read', 'unread', 'unreported', 'long']) {
+          const item = row(page, id)
+          expect(await item.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(34)
+          const lead = item.locator('.session-lead')
+          expect(await lead.getAttribute('aria-hidden')).toBe('true')
+          const icon = lead.locator('.brand-tile, .ui-tile')
+          expect(await icon.count(), id).toBe(1)
+          expect(await icon.evaluate(element => [element.clientWidth, element.clientHeight]), id).toEqual([14, 14])
+          const slot = (await lead.boundingBox())!
+          expect(Math.round((await item.locator('.session-title').boundingBox())!.x - slot.x - slot.width), id).toBe(6)
+          expect(await item.locator('.session-meta').count()).toBe(0)
+        }
+        // Both surfaces use the session's own Harness, even when the model is routed elsewhere.
+        const marks: Record<string, RegExp> = { routed: /codex/u, approval: /claude/u, failed: /qwen/u, asking: /opencode/u }
+        for (const [id, file] of Object.entries(marks)) {
+          const image = row(page, id).locator('.session-lead img').filter({ visible: true })
+          const src = await image.getAttribute('src')
+          expect(src).toMatch(file)
+          if (id === 'asking') expect(src).toContain('opencode-' + theme)
+          await expect.poll(() => image.evaluate(element => element instanceof HTMLImageElement && element.naturalWidth > 0)).toBe(true)
+          const { tip, close } = await showTooltip(page, row(page, id).locator('.session-item-main'))
+          expect(await tip.locator('.session-peek-title img').filter({ visible: true }).getAttribute('src')).toBe(src)
+          expect(Math.round((await tip.locator('.session-peek-title .ui-tile').first().boundingBox())!.height)).toBe(14)
+          await close()
+        }
+        const states = { command: 'running', approval: 'waiting', asking: 'waiting', failed: 'failed', unread: 'unread' }
+        for (const [id, state] of Object.entries(states))
+          expect(await row(page, id).locator('.session-lead .state-mark').getAttribute('data-state'), id).toBe(state)
+        const running = row(page, 'routed')
+        const ring = (await running.locator('.state-mark .ui-spinner').boundingBox())!
+        const logo = (await running.locator('.session-lead .ui-tile').boundingBox())!
+        expect([ring.width, ring.height]).toEqual([20, 20])
+        expect([ring.x + 3, ring.y + 3]).toEqual([logo.x, logo.y])
+        expect(await row(page, 'read').locator('.state-mark').count()).toBe(0)
+        // A routed model is authoritative over the Harness-reported default, including in the accessible row name.
+        expect(await row(page, 'routed').locator('.session-item-main').ariaSnapshot()).toContain('kimi-k2.5')
+        expect(await row(page, 'routed').locator('.session-item-main').ariaSnapshot()).not.toContain('gpt-5.5')
+        expect(await row(page, 'read').locator('.session-item-main').ariaSnapshot()).toContain('deepseek-chat')
+        // A session that reported no model names none, anywhere: no guess, not even 默认模型.
+        expect(await row(page, 'unreported').locator('.session-item-main').ariaSnapshot()).not.toContain('默认模型')
+        const hover = (id: string) => tooltipText(page, row(page, id).locator('.session-item-main'))
+        expect(await hover('unreported')).toMatch(/^还没报告模型的会话[^·]+ · qwen$/u)
+        // The hover shows the full title, the state and time the row leaves out, the Harness, the current model and its
+        // route or branch.
+        expect(await hover('routed')).toMatch(/^经服务的会话在等模型 · [^·]+ · codex · kimi-k2\.5 · 经 Latch 网关$/u)
+        expect(await hover('approval')).toMatch(/^等批准的会话需要你 · 审批 · [^·]+ · claude-agent · claude-sonnet-5-5$/u)
+        expect(await hover('asking')).toMatch(/^有问题的会话需要你 · 2 个问题 · [^·]+ · opencode$/u)
+        expect(await row(page, 'asking').locator('.session-item-main').ariaSnapshot()).toContain('2 个问题')
+        expect(await row(page, 'asking').locator('.session-item-main').getAttribute('aria-current')).toBeNull()
+        expect(await hover('read')).toMatch(/^已读的会话[^·]+ · Latch 内置 · deepseek-chat · main$/u)
+        expect(await row(page, 'command').locator('.sr-only').textContent()).toMatch(/^，Latch 内置，deepseek-chat，在跑命令，/u)
+        expect(await row(page, 'approval').locator('.session-item-main').ariaSnapshot()).toContain('claude-agent')
+      } finally {
+        await page.context().close()
       }
-      // The real Harness icon is still available in the tooltip.
-      const marks: Record<string, RegExp> = { routed: /codex/u, approval: /claude/u, failed: /qwen/u, asking: /opencode/u }
-      for (const [id, file] of Object.entries(marks)) {
-        const { tip, close } = await showTooltip(page, row(page, id).locator('.session-item-main'))
-        expect(await tip.locator('.session-peek-title img').first().getAttribute('src')).toMatch(file)
-        expect(Math.round((await tip.locator('.session-peek-title .ui-tile').first().boundingBox())!.height)).toBe(14)
-        await close()
-      }
-      const states = { command: 'running', approval: 'waiting', asking: 'waiting', failed: 'failed', unread: 'unread' }
-      for (const [id, state] of Object.entries(states))
-        expect(await row(page, id).locator('.session-lead .state-mark').getAttribute('data-state'), id).toBe(state)
-      expect(Math.round((await row(page, 'routed').locator('.state-mark .ui-spinner').boundingBox())!.height)).toBe(12)
-      expect(await row(page, 'read').locator('.state-mark').count()).toBe(0)
-      // A routed model is authoritative over the Harness-reported default, including in the accessible row name.
-      expect(await row(page, 'routed').locator('.session-item-main').ariaSnapshot()).toContain('kimi-k2.5')
-      expect(await row(page, 'routed').locator('.session-item-main').ariaSnapshot()).not.toContain('gpt-5.5')
-      expect(await row(page, 'read').locator('.session-item-main').ariaSnapshot()).toContain('deepseek-chat')
-      // A session that reported no model names none, anywhere: no guess, not even 默认模型.
-      expect(await row(page, 'unreported').locator('.session-item-main').ariaSnapshot()).not.toContain('默认模型')
-      const hover = (id: string) => tooltipText(page, row(page, id).locator('.session-item-main'))
-      expect(await hover('unreported')).toMatch(/^还没报告模型的会话[^·]+ · qwen$/u)
-      // The hover shows the full title, the state and time the row leaves out, the Harness, the current model and its
-      // route or branch.
-      expect(await hover('routed')).toMatch(/^经服务的会话在等模型 · [^·]+ · codex · kimi-k2\.5 · 经 Latch 网关$/u)
-      expect(await hover('approval')).toMatch(/^等批准的会话需要你 · 审批 · [^·]+ · claude-agent · claude-sonnet-5-5$/u)
-      expect(await hover('asking')).toMatch(/^有问题的会话需要你 · 2 个问题 · [^·]+ · opencode$/u)
-      expect(await row(page, 'asking').locator('.session-item-main').ariaSnapshot()).toContain('2 个问题')
-      expect(await row(page, 'asking').locator('.session-item-main').getAttribute('aria-current')).toBeNull()
-      expect(await hover('read')).toMatch(/^已读的会话[^·]+ · Latch 内置 · deepseek-chat · main$/u)
-      expect(await row(page, 'command').locator('.sr-only').textContent()).toMatch(/^，Latch 内置，deepseek-chat，在跑命令，/u)
-      expect(await row(page, 'approval').locator('.session-item-main').ariaSnapshot()).toContain('claude-agent')
-    } finally {
-      await page.context().close()
-    }
-  })
+    },
+  )
 
   it.each(['light', 'dark'] as const)('keeps a pending handoff return visible in the compact tree in %s', async theme => {
     const page = await open(1440, 900, theme)

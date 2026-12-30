@@ -1,3 +1,4 @@
+import { reorderVisiblePins, usePinOrder } from '../pinOrder.ts'
 import { buildRemoteFeedItems, buildRemotePinnedItems, RemoteComputersFooter, RemoteUnifiedRow } from './ComputerAgents.tsx'
 import { currentShell } from '../core/shell.ts'
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -72,7 +73,6 @@ import {
   serverPinsMap,
   sortUnifiedFeed,
   UNIFIED_COPY,
-  useUnifiedPinOrder,
   useUnifiedPins,
   useUnifiedPinsCollapsed,
   useUnifiedSeen,
@@ -907,7 +907,7 @@ export function AgentsSpaceList({
   }, [snapshot.customAgents, snapshot.generalAgent, rooms])
   const { optimisticPins, togglePin } = useUnifiedPins(snapshot.host?.hostId, serverPins, refreshShell, toastError, livePinKeys)
   const [pinsFolded, togglePinsFolded] = useUnifiedPinsCollapsed(snapshot.host?.hostId, snapshot.device.id)
-  const [pinOrder, savePinOrder] = useUnifiedPinOrder(snapshot.host?.hostId)
+  const [pinOrder, savePinOrder] = usePinOrder(`latch.agent-pins-order.${snapshot.host?.hostId ?? ''}`)
 
   // The shell owns the read marks (`useChatUnread`), so this list and the number on the way to it cannot disagree.
   const { seen: seenState, readingKey } = shell.chatUnread
@@ -917,7 +917,7 @@ export function AgentsSpaceList({
   const remoteOnly = !!focus && focus !== shell.ownHostId
   const localOnly = !!focus && !remoteOnly
   const remoteScope = localDesktop ? `other.${snapshot.device.id}` : undefined
-  const [remotePins, saveRemotePins] = useUnifiedPinOrder(remoteScope)
+  const [remotePins, saveRemotePins] = usePinOrder(`latch.agent-pins-order.${remoteScope ?? ''}`)
   // What the computer on stage has open, as its own workbench reports it.
   const remoteActiveId = viewingRemote ? (shell.position?.roomId ?? shell.position?.agentId) : undefined
   const activeRemoteRawKey = remoteActiveId && viewingRemote && shell.activeHostId ? `${shell.activeHostId}:${remoteActiveId}` : undefined
@@ -951,13 +951,6 @@ export function AgentsSpaceList({
       }),
     [snapshot, rows, rooms, frozen, optimisticPins, seenState.seen, seenState.baseline, readingKey, pinOrder],
   )
-  const remotePinnedItems = useMemo(
-    () =>
-      localDesktop
-        ? buildRemotePinnedItems(shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, readingRemoteRawKey)
-        : [],
-    [localDesktop, shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, readingRemoteRawKey, locale],
-  )
   const remoteFeedItems = useMemo(
     () =>
       localDesktop
@@ -981,6 +974,7 @@ export function AgentsSpaceList({
       locale,
     ],
   )
+  const remotePinnedItems = useMemo(() => buildRemotePinnedItems(remoteFeedItems, remotePins), [remoteFeedItems, remotePins])
   const remoteComputers = useMemo(
     () => (localDesktop ? (shell.desktopComputers?.computers ?? []).filter(item => !item.local) : []),
     [localDesktop, shell.desktopComputers?.computers],
@@ -1014,14 +1008,25 @@ export function AgentsSpaceList({
     return orderPinnedItems([...local, ...remotePinnedItems], pinOrder)
   }, [pinned, remotePinnedItems, pinOrder, localDesktop, activeAgentId, focus, localOnly, remoteOnly])
   const effectivePinActiveKey = activeRemoteRawKey ? `remote:${activeRemoteRawKey}` : activeKey
+  // Preserve hidden and temporarily offline shortcuts when reordering a filtered view.
+  const fullPinOrder = () =>
+    orderPinnedItems(localDesktop ? [...pinned, ...remotePins.map(key => ({ key: `remote:${key}` }))] : pinned, pinOrder).map(
+      item => item.key,
+    )
+  const [pinsExpanded, setPinsExpanded] = useState(false)
+  const appendPin = (key: string) => {
+    savePinOrder([...fullPinOrder().filter(existing => existing !== key), key])
+    setPinsExpanded(true)
+    if (pinsFolded) togglePinsFolded()
+  }
   const toggleRemotePin = useStableCallback((rawKey: string) => {
     const unifiedKey = `remote:${rawKey}`
     if (remotePins.includes(rawKey)) {
       saveRemotePins(remotePins.filter(saved => saved !== rawKey))
       savePinOrder(pinOrder.filter(saved => saved !== unifiedKey))
     } else {
-      saveRemotePins([rawKey, ...remotePins])
-      savePinOrder([unifiedKey, ...pinOrder.filter(saved => saved !== unifiedKey)])
+      saveRemotePins([...remotePins, rawKey])
+      appendPin(unifiedKey)
     }
   })
   const handleManageComputer = useStableCallback((hostId: string) => {
@@ -1154,15 +1159,13 @@ export function AgentsSpaceList({
       toggleRemotePin(`${item.remoteComputer.hostId}:${item.remoteComputer.itemId}`)
       return
     }
+    if (!item.pinnedAt && item.revision !== undefined) appendPin(item.key)
     void togglePin(item)
   })
   const handleReorderPins = useStableCallback((orderedKeys: string[]) => {
     if (!localDesktop) return savePinOrder(orderedKeys)
     // Keep the slots of filtered pins, even while their computer cannot supply its directory.
-    const visible = new Set(orderedKeys)
-    const all = orderPinnedItems([...pinned, ...remotePins.map(key => ({ key: `remote:${key}` }))], pinOrder)
-    let index = 0
-    savePinOrder(all.map(item => (visible.has(item.key) ? orderedKeys[index++] : item.key)))
+    savePinOrder(reorderVisiblePins(fullPinOrder(), orderedKeys))
   })
   const handleRenameRoom = useStableCallback(async (room: AgentRoomSummary, title: string) => {
     try {
@@ -1266,6 +1269,8 @@ export function AgentsSpaceList({
       {!locked && !term && allPinned.length > 0 && (
         <UnifiedPinnedGrid
           items={allPinned}
+          expanded={pinsExpanded}
+          onExpand={setPinsExpanded}
           activeKey={effectivePinActiveKey}
           frozen={frozen}
           canWrite={canWrite}

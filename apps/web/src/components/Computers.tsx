@@ -38,7 +38,7 @@ import {
   type OtherWaiting,
 } from '../core/computers.ts'
 import type { ComputerDestination, ComputerSession } from '@latch-code/protocol'
-import { needsYouAmong, needsYouIn, type NeedsYouItem } from '../core/needsYou.ts'
+import { countsForInbox, needsYouAmong, needsYouIn, type NeedsYouItem } from '../core/needsYou.ts'
 import { foldSummary, ShelfEnd, type FoldSummary } from './ProjectNavigation.tsx'
 import { NeedsYouContext } from './projectTree.ts'
 import { MarkTile } from './BrandTile.tsx'
@@ -904,7 +904,9 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
             aria-current={selected ? 'page' : undefined}
             onClick={event => onOpenSession(hostId, session.taskId, event.metaKey)}>
             <span className="session-line">
-              <SessionLead mark={status === 'idle' ? undefined : status} />
+              <SessionLead mark={status === 'idle' ? undefined : status}>
+                <MarkTile mark={session.mark} size={14} bare />
+              </SessionLead>
               <span className="session-title">{title}</span>
             </span>
             <span className="sr-only">{`，${hostName}，${projectName}${word ? `，${word}` : ''}${live ? '' : COPY.offlineLabel}`}</span>
@@ -1129,7 +1131,10 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
   )
   const waitingRooms = live ? (project.rooms?.filter(room => room.status === 'waiting' || room.status === 'failed') ?? []) : []
   const waitCount = live ? (project.activity?.waiting ?? 0) : 0
-  const needs = useMemo(() => (project.id ? needsYouIn(all, { host: hostId, project: project.id }) : []), [all, hostId, project.id])
+  const needs = useMemo(
+    () => (project.id ? needsYouIn(all, { host: hostId, project: project.id }).filter(countsForInbox) : []),
+    [all, hostId, project.id],
+  )
   const busy = live && !!project.activity?.running
   const moreHidden = useMemo(
     () => (live && cut.rest.length > 0 && !whole && !projectShut ? projectActivitySummary(cut.rest, all) : undefined),

@@ -700,7 +700,8 @@ describe('visual capture of the real product', () => {
     const list = target.locator('#session-navigation')
     const head = list.locator('.phone-list-head')
     await reachable(head.getByRole('button', { name: '新建会话', exact: true }))
-    await reachable(list.locator('.phone-group[data-shelf="waiting"]').locator('[data-task-id]').first())
+    await reachable(list.locator('.phone-inbox'))
+    expect(await list.locator('.phone-group[data-shelf="waiting"]').count()).toBe(0)
     // The rows say their state in status words; the second line adds what the slot does not say, never a preview.
     const row = (id: string) => list.locator(`[data-task-id="${id}"]`)
     // Rows still moving when a click scrolls them into view land the list at a different offset on each run.

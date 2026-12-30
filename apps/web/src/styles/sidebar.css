@@ -494,10 +494,10 @@
 :is(.session-group, .device-section, .other-computer-project)[data-project-source] :is(.shelf-actions, .device-actions) {
   visibility: hidden;
 }
-:is(.session-group, .device-section, .other-computer-project)[data-project-drop] {
+:is(.session-group, .device-section, .other-computer-project, [data-pin-key])[data-project-drop] {
   position: relative;
 }
-:is(.session-group, .device-section, .other-computer-project)[data-project-drop]::after {
+:is(.session-group, .device-section, .other-computer-project, [data-pin-key])[data-project-drop]::after {
   content: '';
   position: absolute;
   inset-inline: var(--sp-8);
@@ -505,10 +505,10 @@
   pointer-events: none;
 }
 /* On the seam between two projects, which touch; in the space between two computers. */
-:is(.session-group, .other-computer-project)[data-project-drop='before']::after {
+:is(.session-group, .other-computer-project, [data-pin-key])[data-project-drop='before']::after {
   bottom: calc(100% - 1px);
 }
-:is(.session-group, .other-computer-project)[data-project-drop='after']::after {
+:is(.session-group, .other-computer-project, [data-pin-key])[data-project-drop='after']::after {
   top: calc(100% - 1px);
 }
 .device-section[data-project-drop='before']::after {
@@ -860,6 +860,32 @@
   display: grid;
   place-content: center;
   width: var(--sp-14);
+}
+.session-lead[data-overlay] {
+  position: relative;
+}
+.session-lead[data-overlay] .state-mark {
+  position: absolute;
+  pointer-events: none;
+}
+.session-lead[data-overlay] .state-mark[data-state='running'] {
+  inset: -3px;
+  width: 20px;
+  height: 20px;
+}
+.session-lead[data-overlay] .state-mark:not([data-state='running']) {
+  inset-inline-start: -8px;
+  bottom: -5px;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--r-full);
+  background: linear-gradient(var(--row-tint, transparent) 0 0), linear-gradient(var(--row-base, transparent) 0 0), var(--sidebar);
+}
+.session-lead[data-overlay] .state-mark[data-state='unread'] {
+  inset-inline-start: -5px;
+  bottom: -3px;
+  width: 9px;
+  height: 9px;
 }
 .session-lead .ui-spinner,
 .space-running .ui-spinner,

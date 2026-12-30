@@ -346,7 +346,11 @@ export function ConversationView({
   const loadingTranscript = preparing || (!starting && current === null && !activeSendingView && !sessionError)
   const printFailed = (text: string) => shell.setToast({ text, tone: 'error' })
   usePrintWholeHistory(current, printFailed)
-  const findComplete = useFindWholeHistory(current, findOpen)
+  // Opening the empty field must not fetch older pages or replace hundreds of offscreen slots.
+  const [hasFindQuery, setHasFindQuery] = useState(false)
+  if (!findOpen && hasFindQuery) setHasFindQuery(false)
+  const searching = findOpen && hasFindQuery
+  const findComplete = useFindWholeHistory(current, searching)
   const olderHeld = holdsOlder({ history: displayedHistory })
   const handing = catalog?.features?.handoffs === true && current !== null && !current.summary.personal
   // A topic of 我的 Agent is a conversation with the helper: it answers, under its own face and name.
@@ -1133,6 +1137,7 @@ export function ConversationView({
                       liveId={liveId}
                       messages={current.messages}
                       complete={findComplete}
+                      onQueryActive={setHasFindQuery}
                       focusRequest={findFocus}
                       fallbackFocus={composerRef}
                       onReveal={findReveal}
@@ -1297,7 +1302,7 @@ export function ConversationView({
                                                           onReveal={reading.reveal}
                                                           onInspectSubagent={shell.inspectSubagent}
                                                           contextToolMessageId={shell.contextToolMessageId}
-                                                          findOpen={findOpen}
+                                                          findOpen={searching}
                                                           revealMessageId={shell.revealMessageId}
                                                           newMarkMessageId={current.summary.id === selectedId ? shell.newMark : null}
                                                           {...(handing ? { onHandoff: handOff } : {})}

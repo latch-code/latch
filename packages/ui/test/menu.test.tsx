@@ -1658,6 +1658,31 @@ describe("a row's context menu", () => {
     await userEvent.keyboard('{Escape}')
   })
 
+  it('suppresses a repeated context event but accepts a second mouse gesture on the same row immediately', async () => {
+    const screen = await render(<Row onRename={() => {}} onOpen={() => {}} />)
+    const row = screen.getByTestId('row').element()
+    const menu = page.getByRole('menuitem', { name: '重命名' })
+    const gesture = (at: number, mouse: boolean) => {
+      const time = vi.spyOn(performance, 'now').mockReturnValue(at)
+      try {
+        if (mouse) row.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse', button: 2 }))
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 24, clientY: 24 }))
+      } finally {
+        time.mockRestore()
+      }
+    }
+    gesture(100, true)
+    await expect.element(menu).toBeVisible()
+    await userEvent.keyboard('{Escape}')
+    await expect.element(menu).not.toBeInTheDocument()
+    gesture(150, false)
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    await expect.element(menu).not.toBeInTheDocument()
+    gesture(200, true)
+    await expect.element(menu).toBeVisible()
+    await userEvent.keyboard('{Escape}')
+  })
+
   it('leaves the browser menu on text: a field, and a selection', async () => {
     const screen = await render(<Row onRename={() => {}} onOpen={() => {}} />)
     const input = screen.getByRole('textbox', { name: '备注' }).element()

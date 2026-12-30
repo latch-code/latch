@@ -376,6 +376,7 @@ export class HarnessHub implements Bridge {
    * project is recorded, so that run's lookup would otherwise file its changes under the default project.
    */
   private readonly creatingTask = new AsyncLocalStorage<{
+    pendingHarnessId: string | undefined
     workspaceId: string | undefined
     agentId: string | undefined
     automation: boolean
@@ -480,7 +481,7 @@ export class HarnessHub implements Bridge {
       bridge = mount.create()
       entry.unsubscribe = bridge.subscribe(sessionId => {
         if (this.entries.get(driver.id) !== entry) return
-        if (sessionId && !this.claim(driver.id, sessionId)) return
+        if (sessionId && !this.claim(driver.id, sessionId, 'notice')) return
         this.emit(sessionId)
         if (sessionId && entry.bridge) this.readRun(entry.bridge, sessionId)
         if (sessionId) this.silence.check()
@@ -1249,25 +1250,29 @@ export class HarnessHub implements Bridge {
       ...((allFolders ? folders !== undefined : entry.bridge.commandCatalogue) && workspaceId !== undefined ? { workspaceId } : {}),
       ...(allFolders && workspaceId !== undefined && folders !== undefined ? { folders } : {}),
     }
+    const creating = {
+      pendingHarnessId: reviewOf || roomOf || projectCoordinatorOf ? id : undefined,
+      workspaceId,
+      agentId: input.agentContext?.agent?.customAgentId,
+      automation: automationId !== undefined,
+      reviewOf,
+      roomOf,
+      projectCoordinatorOf,
+      pageOrigin: pageStart === true,
+      chatOnly: input.mode === 'chat',
+    }
     const result = await this.accept(entry as Member, bridge =>
       withHarnessPromptSource({ method: 'create', requestId: input.requestId, text: input.prompt }, () =>
-        this.creatingTask.run(
-          {
-            workspaceId,
-            agentId: input.agentContext?.agent?.customAgentId,
-            automation: automationId !== undefined,
-            reviewOf,
-            roomOf,
-            projectCoordinatorOf,
-            pageOrigin: pageStart === true,
-            chatOnly: input.mode === 'chat',
-          },
-          () => {
+        this.creatingTask.run(creating, async () => {
+          try {
             this.options.assertAgentWorksHere?.(input.agentContext?.agent?.customAgentId)
             authorizeMention?.()
-            return bridge.createTask(task)
-          },
-        ),
+            return await bridge.createTask(task)
+          } finally {
+            // Timers and later turns can inherit the async scope long after this call.
+            creating.pendingHarnessId = undefined
+          }
+        }),
       ),
     ).catch(async (error: unknown) => {
       settleReportSource?.()
@@ -1278,9 +1283,7 @@ export class HarnessHub implements Bridge {
       settleReportSource?.()
       throw new AppError(502, 'session-id-collision', `Harness ${id} 返回的会话标识已属于另一个 Harness`)
     }
-    if (reviewOf) this.reviewMembers.set(result.sessionId, structuredClone(reviewOf))
-    if (roomOf) this.roomMembers.set(result.sessionId, structuredClone(roomOf))
-    if (projectCoordinatorOf) this.projectMembers.set(result.sessionId, structuredClone(projectCoordinatorOf))
+    this.rememberMembership(result.sessionId, creating)
     if (historyImport && reserved === result.sessionId) this.rememberImport(result.sessionId, historyImport)
     if (!input.seed && !input.teamLeadWait) this.options.onSessionActive?.(result.sessionId)
     // Mark security-relevant flags in memory before any disk write so a failed write or early turn never widens visibility.
@@ -1433,6 +1436,21 @@ export class HarnessHub implements Bridge {
     return result
   }
 
+  private rememberMembership(sessionId: string, membership: Pick<HubCreateInput, 'reviewOf' | 'roomOf' | 'projectCoordinatorOf'>): void {
+    const { reviewOf, roomOf, projectCoordinatorOf } = membership
+    if (reviewOf) this.reviewMembers.set(sessionId, structuredClone(reviewOf))
+    if (roomOf) this.roomMembers.set(sessionId, structuredClone(roomOf))
+    if (projectCoordinatorOf) this.projectMembers.set(sessionId, structuredClone(projectCoordinatorOf))
+  }
+
+  /** The first notice can precede the create receipt. Bind only a new ID from this one start, before notifying readers. */
+  private bindStartingSession(harnessId: string, sessionId: string): void {
+    const creating = this.creatingTask.getStore()
+    if (creating?.pendingHarnessId !== harnessId || this.meta.get(sessionId)) return
+    creating.pendingHarnessId = undefined
+    this.rememberMembership(sessionId, creating)
+  }
+
   /** Cross-agent review child membership, known synchronously from the moment creation starts. */
   reviewOf(sessionId: string): SessionReviewMembership | undefined {
     const meta = this.meta.get(sessionId)
@@ -1446,7 +1464,7 @@ export class HarnessHub implements Bridge {
 
   private creatingReviewOf(sessionId: string): SessionReviewMembership | undefined {
     const creating = this.creatingTask.getStore()
-    return creating?.reviewOf && !this.routes.has(sessionId) ? creating.reviewOf : undefined
+    return creating?.pendingHarnessId && !this.routes.has(sessionId) ? creating.reviewOf : undefined
   }
 
   /** Agent Chat Room backing session membership, known synchronously from creation and retroactively via the room store. */
@@ -1462,7 +1480,7 @@ export class HarnessHub implements Bridge {
 
   private creatingRoomOf(sessionId: string): AgentRoomMembership | undefined {
     const creating = this.creatingTask.getStore()
-    return creating?.roomOf && !this.routes.has(sessionId) ? creating.roomOf : undefined
+    return creating?.pendingHarnessId && !this.routes.has(sessionId) ? creating.roomOf : undefined
   }
 
   /** An assistant's or a group's session; available even when the driver cannot list its tasks. */
@@ -2507,7 +2525,7 @@ export class HarnessHub implements Bridge {
   }
 
   /** First claim wins; a later driver reporting the same ID is hidden and logged once. */
-  private claim(harnessId: string, sessionId: string): boolean {
+  private claim(harnessId: string, sessionId: string, source?: 'notice'): boolean {
     const owner = this.routes.get(sessionId)
     if (owner === harnessId) return true
     if (owner && this.member(owner)) {
@@ -2518,6 +2536,7 @@ export class HarnessHub implements Bridge {
       return false
     }
     this.routes.set(sessionId, harnessId)
+    if (!owner && source === 'notice') this.bindStartingSession(harnessId, sessionId)
     return true
   }
 
@@ -2672,19 +2691,10 @@ export class HarnessHub implements Bridge {
     if (itemId) presented.itemId = itemId
     const teamOf = this.options.teamOf?.(summary.id)
     if (teamOf) presented.teamOf = teamOf
-    const creating = this.creatingTask.getStore()
-    if (creating?.reviewOf && !this.reviewMembers.has(summary.id) && !meta && !this.routes.has(summary.id)) {
-      this.reviewMembers.set(summary.id, structuredClone(creating.reviewOf))
-    }
     const reviewOf = this.reviewOf(summary.id)
     if (reviewOf) presented.reviewOf = reviewOf
-    if (creating?.roomOf && !this.roomMembers.has(summary.id) && !meta && !this.routes.has(summary.id)) {
-      this.roomMembers.set(summary.id, structuredClone(creating.roomOf))
-    }
     const roomOf = this.roomOf(summary.id)
     if (roomOf) presented.roomOf = roomOf
-    if (creating?.projectCoordinatorOf && !this.projectMembers.has(summary.id) && !meta && !this.routes.has(summary.id))
-      this.projectMembers.set(summary.id, structuredClone(creating.projectCoordinatorOf))
     const membership = this.projectMembers.get(summary.id) ?? meta?.projectCoordinatorOf
     if (membership) {
       const { startRequestId: _projectOrigin, ...visible } = membership

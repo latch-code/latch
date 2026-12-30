@@ -71,7 +71,7 @@ it('finds never-opened tool output, opens both disclosures, highlights each matc
         const draft = page.getByRole('textbox', { name: '继续对话', exact: true })
         const bubble = page.locator('.transcript .user-bubble').first()
         expect(await bubble.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(
-          width === 900 ? 'rgb(21, 21, 21)' : 'rgb(233, 237, 243)',
+          width === 900 ? 'rgb(34, 34, 34)' : 'rgb(240, 240, 240)',
         )
         await draft.fill('尚未发送的草稿')
         await draft.focus()
@@ -98,7 +98,7 @@ it('finds never-opened tool output, opens both disclosures, highlights each matc
           await find.getByRole('button', { name: '下一个匹配' }).hover()
           const tip = page.getByRole('tooltip', { name: /^下一个/u })
           await tip.waitFor()
-          expect(await tip.evaluate(element => getComputedStyle(element).backgroundColor)).toBe('rgb(12, 12, 12)')
+          expect(await tip.evaluate(element => getComputedStyle(element).backgroundColor)).toBe('rgb(30, 30, 30)')
           await page.mouse.move(0, 0)
         }
         await page.screenshot({ path: 'test-results/transcript-find/output-' + width + '.png', animations: 'disabled' })
@@ -112,7 +112,7 @@ it('finds never-opened tool output, opens both disclosures, highlights each matc
           })
           await expect
             .poll(() => find.evaluate(element => [getComputedStyle(element).backdropFilter, getComputedStyle(element).backgroundColor]))
-            .toEqual(['none', 'rgb(12, 12, 12)'])
+            .toEqual(['none', 'rgb(30, 30, 30)'])
         }
         await query.fill('报告')
         const source = find.getByRole('button', { name: /^消息来源/u })

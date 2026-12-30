@@ -108,7 +108,7 @@ describe('the wide window’s session list', () => {
     localStorage.clear()
   })
 
-  it('keeps only the direct draft selected and jumps to a pending proposal without expanding the shelf', async () => {
+  it('keeps only the direct draft selected and a proposal accessible through the project without a badge', async () => {
     const visits: Array<[string, string | undefined]> = []
     await mount(null, snapshot, noop, {
       drafting: 'agent',
@@ -141,8 +141,9 @@ describe('the wide window’s session list', () => {
     expect(host!.querySelector('[data-space-primary]')?.hasAttribute('aria-pressed')).toBe(false)
     const fold = host!.querySelector<HTMLButtonElement>('.project-fold')!
     await press(fold)
-    await press(host!.querySelector<HTMLButtonElement>('.shelf-jump')!)
-    expect(visits).toEqual([['agent', 'proposal:p1']])
+    expect(host!.querySelector('.shelf-jump')).toBeNull()
+    await press(host!.querySelector<HTMLButtonElement>('.project-open')!)
+    expect(visits).toEqual([['agent', undefined]])
     expect(fold.getAttribute('aria-expanded')).toBe('false')
   })
 

@@ -20,7 +20,7 @@ export const QUICK_CHAT_MIN = 320
 const QUICK_CHAT_GUTTERS = 16
 /** The inbox's list, and what its detail keeps beside it. */
 export const INBOX_LIST_MIN = 248
-const INBOX_LIST_MAX = 370
+const INBOX_LIST_MAX = 264
 const INBOX_DETAIL_MIN = 440
 export const PROFILE_DEFAULT = 400
 export const AGENT_PANEL_MIN = 320
