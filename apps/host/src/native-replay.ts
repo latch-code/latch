@@ -132,36 +132,34 @@ export class NativeReplay {
   }
   private mergeNotices(visible: readonly Event[], latest?: TaskStateEvent): Event[] {
     const events: Event[] = []
-    let rooms: Map<string, ChangeEvent> | undefined
-    for (const event of visible) {
+    let rooms: Set<string> | undefined
+    let next: Event | undefined
+    // Scan backwards so the first hint we see for each room is its last cursor in this run.
+    for (let index = visible.length - 1; index >= 0; index--) {
+      const event = visible[index]!
       if (latest && event.type === 'task-state' && event !== latest) continue
       if (event.type === 'tasks-invalidated' && event.roomLive) {
-        // Room hints point to a revision to fetch. Keep each room's last cursor in order, even when rooms interleave.
-        rooms ??= new Map()
-        rooms.delete(event.roomLive.roomId)
-        rooms.set(event.roomLive.roomId, event)
+        next = undefined
+        rooms ??= new Set()
+        if (rooms.has(event.roomLive.roomId)) continue
+        rooms.add(event.roomLive.roomId)
+        events.push(event)
         continue
       }
-      if (rooms?.size) {
-        // A list refresh carries no room liveRevision. It cannot replace the last room's hint.
-        events.push(...rooms.values(), event)
-        rooms.clear()
-        continue
-      }
-      const previous = events.at(-1)
-      if (
-        previous
-        && previous.type !== 'task-state'
+      // A list refresh cannot subsume a room revision. Non-room events end this run.
+      if (rooms?.size) rooms.clear()
+      const superseded =
+        next
         && event.type !== 'task-state'
-        && this.bodyRefreshSession(previous) === this.bodyRefreshSession(event)
-        && (event.type === 'refresh'
-          || (previous.type === 'tasks-invalidated' && (previous.sessionId !== undefined || event.sessionId === undefined)))
-      )
-        events[events.length - 1] = event
-      else events.push(event)
+        && next.type !== 'task-state'
+        && this.bodyRefreshSession(event) === this.bodyRefreshSession(next)
+        && (next.type === 'refresh'
+          || (event.type === 'tasks-invalidated' && (event.sessionId !== undefined || next.sessionId === undefined)))
+      if (!superseded) events.push(event)
+      // Match adjacent input events even when the next one is itself superseded.
+      next = event
     }
-    if (rooms?.size) events.push(...rooms.values())
-    return events
+    return events.reverse()
   }
   resume(epoch: string, after: number, sessionId: string | undefined): { kind: 'events'; events: Event[] } | { kind: 'checkpoint' } {
     const result = this.log.resume(epoch, after, () => ({

@@ -156,6 +156,22 @@ it('keeps the latest hint per active room in cursor order without crossing list 
   const refresh = replay.publish({ type: 'refresh', instanceId: 'boot-a', revision: 130 })
   expect(replay.compact([...after, refresh], undefined)).toEqual([...after.slice(-3), refresh])
 })
+it('preserves cursor order and both refreshes around a superseded session hint', () => {
+  const replay = new NativeReplay('boot-a')
+  const room = (roomId: string, revision: number) =>
+    replay.publish({ type: 'tasks-invalidated', instanceId: 'boot-a', revision, roomLive: { roomId, liveRevision: revision } })
+  room('a', 1)
+  room('b', 2)
+  room('a', 3)
+  replay.publish({ type: 'refresh', instanceId: 'boot-a', revision: 4 })
+  replay.publish({ type: 'tasks-invalidated', instanceId: 'boot-a', revision: 5, sessionId: 'other' })
+  replay.publish({ type: 'refresh', instanceId: 'boot-a', revision: 6 })
+  room('a', 7)
+  const resumed = replay.resume('boot-a', 0, undefined)
+  if (resumed.kind !== 'events') throw new Error('Expected a retained list cursor')
+  const compact = replay.compact(resumed.events, undefined)
+  expect(compact?.map(item => replay.cursorOf(item))).toEqual(['boot-a:2', 'boot-a:3', 'boot-a:4', 'boot-a:6', 'boot-a:7'])
+})
 it('requires a checkpoint after count or byte compaction and records an explicit refresh for oversized body events', () => {
   const log = new NativeReplay('boot-a')
   for (let revision = 1; revision <= 257; revision++) log.publish({ type: 'refresh', instanceId: 'boot-a', revision })
