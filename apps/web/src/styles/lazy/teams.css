@@ -47,6 +47,7 @@
   }
   .team-prompt-box {
     --prompt-padding: var(--sp-6) var(--sp-8);
+    --prompt-padding-end: var(--sp-8);
     --prompt-min-height: calc(2 * var(--lh-ui-para) + var(--sp-12));
     --prompt-max-height: 152px;
     min-width: 0;

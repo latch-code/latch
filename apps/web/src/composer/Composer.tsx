@@ -888,10 +888,10 @@ export function Composer({
       openReference={openReference}
       value={shownDraft}
       onChange={(value, caret) => {
-        setCompletion({ draft: value, at: caret })
+        setCompletion(current => (current?.draft === value && current?.at === caret ? current : { draft: value, at: caret }))
         onDraft(value)
       }}
-      onCaret={(at, value) => setCompletion({ draft: value, at })}
+      onCaret={(at, value) => setCompletion(current => (current?.draft === value && current?.at === at ? current : { draft: value, at }))}
       catalogue={catalogue}
       refs={fileMentions?.refs}
       hint={argumentHint}

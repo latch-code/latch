@@ -204,12 +204,13 @@
   font-size: var(--fs-prose);
   line-height: var(--lh-prose);
   --prompt-padding: var(--sp-16) var(--sp-16) var(--sp-8);
+  --prompt-padding-end: var(--sp-16);
   --prompt-min-height: calc(var(--lh-prose) + 24px);
   --prompt-max-height: 232px;
 }
 /* Its height follows its lines over --m-micro (PromptEditor measures and sets it), not with every key. */
 @media (prefers-reduced-motion: no-preference) {
-  .composer-input .cm-scroller {
+  :root:not([data-motion='reduce']) .composer-input .cm-scroller {
     transition: height var(--m-micro) var(--e-micro);
   }
 }
@@ -1743,6 +1744,7 @@ button.prompt-chip {
     font-size: var(--fs-input);
     line-height: var(--lh-input);
     --prompt-padding: var(--sp-12) var(--sp-12) var(--sp-4);
+    --prompt-padding-end: var(--sp-12);
     --prompt-min-height: calc(var(--lh-input) + 16px);
   }
   .composer-slash-button {

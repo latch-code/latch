@@ -703,6 +703,7 @@
   font-size: var(--fs-work-input);
   line-height: var(--lh-work-input);
   --prompt-padding: 0 var(--sp-16);
+  --prompt-padding-end: var(--sp-16);
   --prompt-min-height: 30px;
 }
 .workbench-home-composer .composer-toolbar {
@@ -1987,6 +1988,7 @@ button.overview-agent-line:hover {
     font-size: var(--fs-input);
     line-height: var(--lh-input);
     --prompt-padding: var(--sp-8) var(--sp-12);
+    --prompt-padding-end: var(--sp-12);
     --prompt-min-height: calc(var(--lh-input) + 16px);
   }
   .workbench-phone-heading .space-switch {

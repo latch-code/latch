@@ -63,9 +63,17 @@ interface ChipSource {
 
 // CodeMirror keeps the initial extension as long as the editor exists. Chips need labels, never the
 // command handlers that close over the full shell (including the previous session's history).
-function chipSource({ catalogue, refs, hint, openReference }: PromptEditorProps): ChipSource {
+function chipSource(
+  { catalogue, refs, hint, openReference }: Pick<PromptEditorProps, 'catalogue' | 'refs' | 'hint' | 'openReference'>,
+  invokeOpenReference: (token: string) => void,
+): ChipSource {
   const actions = catalogue.actions?.map(({ name, description }) => (description ? { name, description } : { name }))
-  return { catalogue: { ...catalogue, actions }, refs: refs ?? [], hint, openReference }
+  return {
+    catalogue: { ...catalogue, actions },
+    refs: refs ?? [],
+    hint,
+    openReference: openReference ? invokeOpenReference : undefined,
+  }
 }
 
 function initialSource(source: ChipSource) {
@@ -99,6 +107,8 @@ class ChipWidget extends WidgetType {
       && other.token === this.token
       && other.selected === this.selected
       && other.chip.kind === this.chip.kind
+      && (other.chip.kind === 'image' ? other.chip.figureIssue : undefined)
+        === (this.chip.kind === 'image' ? this.chip.figureIssue : undefined)
       && chipLabel(other.chip) === chipLabel(this.chip)
       && chipTip(other.chip) === chipTip(this.chip)
     )
@@ -261,7 +271,10 @@ const chipField = StateField.define<DecorationSet>({
   create: chipDecorations,
   update(value, transaction) {
     if (transaction.docChanged || transaction.effects.some(effect => effect.is(setSource))) return chipDecorations(transaction.state)
-    if (transaction.selection && (value.size || transaction.startState.field(typingToken) !== transaction.state.field(typingToken)))
+    if (!transaction.selection) return value
+    if (transaction.startState.field(typingToken) !== transaction.state.field(typingToken)) return chipDecorations(transaction.state)
+    // Collapsed caret movement never changes a chip's selected state; skip re-scanning the draft.
+    if (value.size && (!transaction.startState.selection.main.empty || !transaction.state.selection.main.empty))
       return chipDecorations(transaction.state)
     return value
   },
@@ -337,10 +350,11 @@ const urlHighlights = EditorView.decorations.compute(['doc'], state => {
 
 const hintField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
-  update(_value, transaction) {
+  update(value, transaction) {
+    if (!transaction.docChanged && !transaction.effects.some(effect => effect.is(setSource))) return value
     const hint = transaction.state.field(sourceField).hint
-    const length = transaction.state.doc.length
-    return hint ? Decoration.set(Decoration.widget({ widget: new HintWidget(hint), side: 1 }).range(length)) : Decoration.none
+    if (!hint) return value.size ? Decoration.none : value
+    return Decoration.set(Decoration.widget({ widget: new HintWidget(hint), side: 1 }).range(transaction.state.doc.length))
   },
   provide: field => EditorView.decorations.from(field),
 })
@@ -348,6 +362,9 @@ const hintField = StateField.define<DecorationSet>({
 /**
  * CodeMirror's own look stands down: the page's type, colours and padding (set as custom properties on
  * `.composer-input` in composer.css) and the platform's caret and selection, since no selection layer is drawn.
+ * While content fits within `--prompt-max-height`, both axes clip so CSS height transitions never establish a
+ * transient scroll container; `[data-scrollable]` enables vertical scrolling together with inline-end padding
+ * compensation for `--ui-scrollbar-gutter` so line wrapping stays fixed across the scroll threshold.
  */
 const look = EditorView.theme({
   '&': { color: 'inherit', fontSize: 'inherit', lineHeight: 'inherit' },
@@ -355,14 +372,21 @@ const look = EditorView.theme({
   '.cm-scroller': {
     fontFamily: 'inherit',
     lineHeight: 'inherit',
+    overflowX: 'clip',
+    overflowY: 'clip',
+    maxHeight: 'var(--prompt-max-height, 232px)',
+  },
+  '.cm-scroller[data-scrollable]': {
     overflowX: 'hidden',
     overflowY: 'auto',
-    maxHeight: 'var(--prompt-max-height, 232px)',
   },
   '.cm-content': {
     padding: 'var(--prompt-padding, 16px 16px 8px)',
     minHeight: 'var(--prompt-min-height, auto)',
     caretColor: 'var(--ink)',
+  },
+  '.cm-scroller[data-scrollable] > .cm-content': {
+    paddingInlineEnd: 'max(0px, calc(var(--prompt-padding-end, var(--sp-16, 16px)) - var(--ui-scrollbar-gutter, 0px)))',
   },
   '.cm-line': { padding: 'var(--prompt-line-padding, 0)' },
   '.cm-placeholder': { color: 'var(--muted)' },
@@ -375,21 +399,43 @@ const keys = keymap.of([
   ...standardKeymap.filter(binding => binding.key !== 'Enter'),
 ])
 
+interface HeightFit {
+  height: number
+  scrollable: boolean
+}
+
 /**
  * The input grows with its lines up to its maximum and then scrolls. The scroller's height is set from the content's,
- * so it can move over the motion token (composer.css) instead of jumping; under reduced motion it jumps.
+ * so it can move over the motion token (composer.css) instead of jumping; under reduced motion it jumps. Scrolling is
+ * only enabled once content truly exceeds `maxHeight`, preventing transient scrollbars and text reflow mid-transition.
  */
 function fitHeight(view: EditorView) {
   view.requestMeasure({
     key: fitHeight,
-    read: () => {
-      const max = parseFloat(getComputedStyle(view.scrollDOM).maxHeight)
-      const height = view.contentDOM.getBoundingClientRect().height
-      return Number.isFinite(max) ? Math.min(height, max) : height
+    read: (): HeightFit | null => {
+      const contentHeight = view.contentDOM.getBoundingClientRect().height
+      if (!(contentHeight > 0)) return null
+      const max = Number.parseFloat(getComputedStyle(view.scrollDOM).maxHeight)
+      const hasMax = Number.isFinite(max) && max > 0
+      // Require > 1px overflow so fractional maxHeight values (e.g. 24dvh) never flip scrollable without a real scrollbar.
+      const scrollable = hasMax && contentHeight > max + 1
+      // Ceil just below integer boundaries so fractional zoom/font metrics never clip a subpixel under overflow: clip.
+      const natural = Math.ceil(contentHeight - 0.05)
+      const height = hasMax ? Math.min(natural, max) : natural
+      return { height, scrollable }
     },
-    write: height => {
+    write: measured => {
+      if (!measured) return
+      const { scrollDOM } = view
+      const { height, scrollable } = measured
       const next = `${height}px`
-      if (height > 0 && view.scrollDOM.style.height !== next) view.scrollDOM.style.height = next
+      if (scrollDOM.style.height !== next) scrollDOM.style.height = next
+      const hadScrollable = scrollDOM.hasAttribute('data-scrollable')
+      if (scrollable !== hadScrollable) {
+        if (scrollable) scrollDOM.setAttribute('data-scrollable', '')
+        else scrollDOM.removeAttribute('data-scrollable')
+      }
+      if (!scrollable && scrollDOM.scrollTop !== 0) scrollDOM.scrollTop = 0
     },
   })
 }
@@ -460,12 +506,21 @@ export function PromptEditor(props: PromptEditorProps) {
     placeholder: new Compartment(),
     history: new Compartment(),
   })
-  const applied = useRef({ attributes: '', disabled: props.disabled, placeholder: props.placeholder, source: '' })
+  const invokeOpenReference = useRef((token: string) => {
+    latest.current.openReference?.(token)
+  })
+  const applied = useRef<{ attributes: Attributes; disabled: boolean; placeholder: string; source: SourceSnapshot }>({
+    attributes: { ...props.attributes },
+    disabled: props.disabled,
+    placeholder: props.placeholder,
+    source: sourceSnapshot(props),
+  })
   const appliedPreview = useRef<DictationPreview | undefined>(undefined)
 
   useLayoutEffect(() => {
     const parent = host.current
     if (!parent) return undefined
+    let disposed = false
     const { attributes, editable, placeholder, history: undo } = compartments.current
     const initial = latest.current
     // The ClipboardEvent has the text but no modifiers. A keyboard paste arrives before the keys are released.
@@ -484,7 +539,7 @@ export function PromptEditor(props: PromptEditorProps) {
         doc: initial.value,
         selection: { anchor: initial.value.length },
         extensions: [
-          initialSource(chipSource(initial)),
+          initialSource(chipSource(initial, invokeOpenReference.current)),
           browserExcerpts.compute([sourceField], state => state.field(sourceField).catalogue.browserAnchors),
           terminalExcerptField,
           referenceExcerptField,
@@ -549,17 +604,21 @@ export function PromptEditor(props: PromptEditorProps) {
         && (!event.altKey || event.metaKey)
         && (event.key.toLowerCase() === 'v' || (event.altKey && event.metaKey && event.code === 'KeyV'))
     }
-    editor.contentDOM.addEventListener('keydown', rememberPaste, true)
-    editor.contentDOM.addEventListener('keyup', clearPlainPaste, true)
-    editor.contentDOM.addEventListener('latch:plain-paste', () => {
+    const onPlainPaste = () => {
       // Expire the menu's intent if native paste does not produce an event (for example, with an empty clipboard).
       desktopPasteUntil = performance.now() + 500
-    })
+    }
+    // Viewport height changes update dvh-based `--prompt-max-height` without changing the inline `height` of `.cm-scroller`.
+    const onWindowResize = () => fitHeight(editor)
+    editor.contentDOM.addEventListener('keydown', rememberPaste, true)
+    editor.contentDOM.addEventListener('keyup', clearPlainPaste, true)
+    editor.contentDOM.addEventListener('latch:plain-paste', onPlainPaste)
+    window.addEventListener('resize', onWindowResize, { passive: true })
     applied.current = {
-      attributes: JSON.stringify(initial.attributes),
+      attributes: { ...initial.attributes },
       disabled: initial.disabled,
       placeholder: initial.placeholder,
-      source: sourceKey(initial),
+      source: sourceSnapshot(initial),
     }
     const input: PromptInput = {
       get element() {
@@ -601,18 +660,23 @@ export function PromptEditor(props: PromptEditorProps) {
     }
     fitHeight(editor)
     // Once the face has loaded the lines may wrap elsewhere. (A test DOM may have no font set.)
-    void document.fonts?.ready.then(() => fitHeight(editor))
+    void document.fonts?.ready.then(() => {
+      if (!disposed) fitHeight(editor)
+    })
     inputs.set(editor, input)
     view.current = editor
     inputHandle.current = input
     latest.current.inputRef.current = input
     latest.current.onCaret?.(completionCaret(editor.state), editor.state.doc.toString())
     return () => {
+      disposed = true
       if (latest.current.inputRef.current === input) latest.current.inputRef.current = null
       inputHandle.current = null
       view.current = null
       editor.contentDOM.removeEventListener('keydown', rememberPaste, true)
       editor.contentDOM.removeEventListener('keyup', clearPlainPaste, true)
+      editor.contentDOM.removeEventListener('latch:plain-paste', onPlainPaste)
+      window.removeEventListener('resize', onWindowResize)
       editor.destroy()
     }
   }, [])
@@ -656,23 +720,41 @@ export function PromptEditor(props: PromptEditorProps) {
     editor.update([cleared, restored])
   }, [props.value])
 
+  const {
+    attributes: propAttributes,
+    disabled: propDisabled,
+    placeholder: propPlaceholder,
+    catalogue: propCatalogue,
+    refs: propRefs,
+    hint: propHint,
+    openReference: propOpenReference,
+  } = props
+
   useLayoutEffect(() => {
     const editor = view.current
     if (!editor) return
     const { attributes, editable, placeholder } = compartments.current
     const done = applied.current
     const effects: StateEffect<unknown>[] = []
-    const attributeKey = JSON.stringify(props.attributes)
-    if (attributeKey !== done.attributes) effects.push(attributes.reconfigure(contentAttributes(props.attributes)))
-    if (props.disabled !== done.disabled) effects.push(editable.reconfigure(editability(props.disabled)))
-    if (props.placeholder !== done.placeholder) effects.push(placeholder.reconfigure(placeholderText(props.placeholder)))
-    const source = sourceKey(props)
-    if (source !== done.source || editor.state.field(sourceField).openReference !== props.openReference)
-      effects.push(setSource.of(chipSource(props)))
+    const attributesChanged = !attributesEqual(done.attributes, propAttributes)
+    if (attributesChanged) effects.push(attributes.reconfigure(contentAttributes(propAttributes)))
+    if (propDisabled !== done.disabled) effects.push(editable.reconfigure(editability(propDisabled)))
+    if (propPlaceholder !== done.placeholder) effects.push(placeholder.reconfigure(placeholderText(propPlaceholder)))
+    const nextSourceInput = { catalogue: propCatalogue, refs: propRefs, hint: propHint, openReference: propOpenReference }
+    const nextSource = sourceSnapshot(nextSourceInput)
+    const sourceChanged = !sameSource(done.source, nextSource)
+    if (sourceChanged) effects.push(setSource.of(chipSource(nextSourceInput, invokeOpenReference.current)))
+    // Always advance the snapshot to the latest structurally-equal references so future renders hit O(1) pointer checks
+    // and never pin stale catalogue arrays or closures from earlier renders.
+    applied.current = {
+      attributes: attributesChanged ? { ...propAttributes } : done.attributes,
+      disabled: propDisabled,
+      placeholder: propPlaceholder,
+      source: nextSource,
+    }
     if (!effects.length) return
-    applied.current = { attributes: attributeKey, disabled: props.disabled, placeholder: props.placeholder, source }
     editor.dispatch({ effects })
-  }, [props.attributes, props.disabled, props.placeholder, props.catalogue, props.refs, props.hint, props.openReference])
+  }, [propAttributes, propDisabled, propPlaceholder, propCatalogue, propRefs, propHint, propOpenReference])
 
   useLayoutEffect(() => {
     const editor = view.current
@@ -702,18 +784,78 @@ export function PromptEditor(props: PromptEditorProps) {
   return <div ref={host} className="prompt-editor" />
 }
 
-/** What decides the chips, without the members' marks (new elements on every render) beyond what they say. */
-function sourceKey({ catalogue, refs, hint }: Pick<PromptEditorProps, 'catalogue' | 'refs' | 'hint'>): string {
-  return JSON.stringify([
-    catalogue.commands?.map(item => [item.name, item.description]),
-    catalogue.skills?.map(item => [item.invocation, item.name, item.description]),
-    catalogue.actions?.map(item => [item.name, item.description]),
-    catalogue.members?.map(item => [item.token, item.name, item.title]),
-    catalogue.figureIssues,
-    catalogue.browserAnchors?.map(item => [item.text, item.label, item.hasNote]),
-    refs?.map(ref => [ref.root, ref.path, ref.directory]),
+interface SourceSnapshot {
+  commands: PromptCatalogue['commands']
+  skills: PromptCatalogue['skills']
+  actions: PromptCatalogue['actions']
+  members: PromptCatalogue['members']
+  figureIssues: PromptCatalogue['figureIssues']
+  browserAnchors: PromptCatalogue['browserAnchors']
+  refs: PromptEditorProps['refs']
+  hint: PromptEditorProps['hint']
+  hasOpenReference: boolean
+}
+
+function sourceSnapshot({
+  catalogue,
+  refs,
+  hint,
+  openReference,
+}: Pick<PromptEditorProps, 'catalogue' | 'refs' | 'hint' | 'openReference'>): SourceSnapshot {
+  return {
+    commands: catalogue.commands,
+    skills: catalogue.skills,
+    actions: catalogue.actions,
+    members: catalogue.members,
+    figureIssues: catalogue.figureIssues,
+    browserAnchors: catalogue.browserAnchors,
+    refs,
     hint,
-  ])
+    hasOpenReference: Boolean(openReference),
+  }
+}
+
+function attributesEqual(a: Attributes, b: Attributes): boolean {
+  return a.label === b.label && a.autocomplete === b.autocomplete && a.controls === b.controls && a.activeDescendant === b.activeDescendant
+}
+
+function sameList<T>(a: readonly T[] | undefined, b: readonly T[] | undefined, eq: (x: T, y: T) => boolean): boolean {
+  if (a === b) return true
+  const aLen = a?.length ?? 0
+  const bLen = b?.length ?? 0
+  if (aLen !== bLen) return false
+  for (let i = 0; i < aLen; i++) {
+    if (!eq(a![i]!, b![i]!)) return false
+  }
+  return true
+}
+
+function sameFigureIssues(a: PromptCatalogue['figureIssues'], b: PromptCatalogue['figureIssues']): boolean {
+  if (a === b) return true
+  const aKeys = a ? Object.keys(a) : []
+  const bKeys = b ? Object.keys(b) : []
+  if (aKeys.length !== bKeys.length) return false
+  for (const key of aKeys) {
+    const left = a![key]
+    const right = b?.[key]
+    if (!left || !right || left.kind !== right.kind || left.message !== right.message) return false
+  }
+  return true
+}
+
+/** What decides the chips, without the members' marks (new elements on every render) beyond what they say. */
+function sameSource(a: SourceSnapshot, b: SourceSnapshot): boolean {
+  return (
+    a.hint === b.hint
+    && a.hasOpenReference === b.hasOpenReference
+    && sameList(a.commands, b.commands, (x, y) => x.name === y.name && x.description === y.description)
+    && sameList(a.skills, b.skills, (x, y) => x.invocation === y.invocation && x.name === y.name && x.description === y.description)
+    && sameList(a.actions, b.actions, (x, y) => x.name === y.name && x.description === y.description)
+    && sameList(a.members, b.members, (x, y) => x.token === y.token && x.name === y.name && x.title === y.title)
+    && sameFigureIssues(a.figureIssues, b.figureIssues)
+    && sameList(a.browserAnchors, b.browserAnchors, (x, y) => x.text === y.text && x.label === y.label && x.hasNote === y.hasNote)
+    && sameList(a.refs, b.refs, (x, y) => x.root === y.root && x.path === y.path && x.directory === y.directory)
+  )
 }
 
 /**
