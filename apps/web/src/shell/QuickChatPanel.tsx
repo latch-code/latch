@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { ArrowUp, Expand, X } from 'lucide-react'
-import { Button, IconButton, Modal, ResizeHandle, ValuePicker } from '@latch-code/ui'
+import { beginPaneTransition, Button, IconButton, Modal, MOTION, ResizeHandle, ValuePicker, type ResizePhase } from '@latch-code/ui'
 import type { CustomAgentSummary, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { harnessName } from '../composerChoice.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
@@ -97,9 +97,10 @@ interface Props {
   visit: number
   /** 派活 has its form up, which stands in this chat: it must not go while the Host holds its Agents back. */
   hold: (open: boolean) => void
+  leaving?: boolean
 }
 
-export default function QuickChatPanel({ quick, check, shell, peer, peers, pick, close, over, visit, hold }: Props) {
+export default function QuickChatPanel({ quick, check, shell, peer, peers, pick, close, over, visit, hold, leaving = false }: Props) {
   const { appShell, route, quickChatBeside, setQuickChatDock } = shell
   const stage = shell.windowWidth - shell.panelLeft
   const projectSide = shell.inlinePanelWidth
@@ -114,39 +115,89 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
     && shell.placement?.kind !== 'sheet'
   // A narrower window takes from the project panel first, then from a chat dragged wide.
   const width = clampQuickChat(shell.preferences.quickChatWidth, route.projectId && projectSide ? stage - RIGHT_PANEL_MIN : room)
-  const paint = (next: number) => {
+  const draggingRef = useRef(false)
+  const lastCommitFromDrag = useRef(false)
+  const paint = (next: number, phase: ResizePhase) => {
     const host = appShell.current
     if (host?.hasAttribute('data-quick-chat')) host.style.setProperty('--quick-chat-width', quickChatSpace(next) + 'px')
+    if (phase === 'commit') {
+      lastCommitFromDrag.current = draggingRef.current
+      if (draggingRef.current) {
+        void host?.offsetWidth
+        draggingRef.current = false
+        host?.removeAttribute('data-resizing')
+      }
+    }
   }
   const resize = usePanelResize({
     width,
     min: QUICK_CHAT_MIN,
     max: quickChatMax(room),
+    begin() {
+      draggingRef.current = true
+      lastCommitFromDrag.current = false
+      appShell.current?.setAttribute('data-resizing', '')
+    },
     paint,
-    save: next => setPreference('quickChatWidth', next),
+    save: next => {
+      const deferNotify = lastCommitFromDrag.current
+      lastCommitFromDrag.current = false
+      setPreference('quickChatWidth', next, { deferNotify })
+    },
   })
   const initialFocus = useRef(true)
   const frame = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     // The chat may already be open, with this Agent or another one, when a name asks for it.
-    if (visit && !shell.coarse) frame.current?.querySelector('textarea')?.focus({ preventScroll: true })
-  }, [visit, shell.coarse])
-  useBackLayer(shell.phone, () => close())
+    if (!leaving && visit && !shell.coarse) frame.current?.querySelector('textarea')?.focus({ preventScroll: true })
+  }, [leaving, visit, shell.coarse])
+  useBackLayer(shell.phone && !leaving, () => close())
+  const transitionEnd = useRef<(() => void) | undefined>(undefined)
+  const latestWidth = useRef(width)
+  latestWidth.current = width
   useLayoutEffect(() => {
     const host = appShell.current
-    if (!host || !docked) return
-    host.setAttribute('data-quick-chat', '')
-    return () => {
+    if (!host) return undefined
+    if (!docked) {
       host.removeAttribute('data-quick-chat')
       host.style.removeProperty('--quick-chat-width')
       setQuickChatDock(0)
+      return undefined
     }
-  }, [appShell, docked, setQuickChatDock])
+    const active = !leaving
+    if (active) {
+      host.style.setProperty('--quick-chat-width', quickChatSpace(latestWidth.current) + 'px')
+      host.setAttribute('data-quick-chat', '')
+      setQuickChatDock(quickChatSpace(latestWidth.current))
+    } else {
+      host.removeAttribute('data-quick-chat')
+      setQuickChatDock(0)
+    }
+    transitionEnd.current?.()
+    transitionEnd.current = beginPaneTransition((active ? MOTION.panel : Math.round(MOTION.panel * 0.7)) + 40)
+    return undefined
+  }, [appShell, docked, leaving, setQuickChatDock])
   useLayoutEffect(() => {
-    if (!docked) return
-    appShell.current?.style.setProperty('--quick-chat-width', quickChatSpace(width) + 'px')
+    const host = appShell.current
+    if (!host || !docked || leaving) return undefined
+    host.style.setProperty('--quick-chat-width', quickChatSpace(width) + 'px')
     setQuickChatDock(quickChatSpace(width))
-  }, [appShell, docked, width, setQuickChatDock])
+    return undefined
+  }, [appShell, docked, leaving, width, setQuickChatDock])
+  useLayoutEffect(
+    () => () => {
+      transitionEnd.current?.()
+      const host = appShell.current
+      host?.removeAttribute('data-quick-chat')
+      host?.style.removeProperty('--quick-chat-width')
+      if (draggingRef.current) {
+        draggingRef.current = false
+        host?.removeAttribute('data-resizing')
+      }
+      setQuickChatDock(0)
+    },
+    [appShell, setQuickChatDock],
+  )
   useEffect(() => {
     if (!docked) return
     const onEscape = (event: KeyboardEvent) => {
@@ -270,7 +321,8 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
       />
     </>
   )
-  if (!docked)
+  if (!docked) {
+    if (leaving) return null
     return (
       <Modal variant="page" label={C.title} onClose={() => close()} className="qc-sheet">
         <TransferDismiss.Provider value={() => close(false)}>
@@ -280,12 +332,17 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
         </TransferDismiss.Provider>
       </Modal>
     )
+  }
   return (
     <>
-      <ResizeHandle className="qc-resize" label={C.width} {...resize} onReset={() => setPreference('quickChatWidth', undefined)} />
+      {!leaving && (
+        <ResizeHandle className="qc-resize" label={C.width} {...resize} onReset={() => setPreference('quickChatWidth', undefined)} />
+      )}
       <aside
         ref={frame}
         className="quick-chat qc-docked"
+        data-leaving={leaving ? '' : undefined}
+        inert={leaving || undefined}
         aria-label={C.title}
         data-area="rightpane"
         onKeyDown={event => {

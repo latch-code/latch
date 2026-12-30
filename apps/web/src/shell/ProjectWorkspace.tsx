@@ -7,7 +7,20 @@ import { useProjectLedger } from './useProjectLedger.ts'
 import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, PanelRight, Plus, Terminal, MessagesSquare, X, FolderGit2, FilePenLine } from 'lucide-react'
-import { Button, Icon, IconButton, LaptopGlyph, Menu, Modal, ResizeHandle, type MenuTriggerProps } from '@latch-code/ui'
+import {
+  beginPaneTransition,
+  Button,
+  Icon,
+  IconButton,
+  LaptopGlyph,
+  Menu,
+  Modal,
+  MOTION,
+  ResizeHandle,
+  usePresence,
+  type MenuTriggerProps,
+  type ResizePhase,
+} from '@latch-code/ui'
 import type { WorkspaceInfo } from '@latch-code/protocol'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -254,20 +267,73 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const { draftFilesOpen, setDraftFilesOpen, setInlinePanel } = shell
   const body = useRef<HTMLDivElement>(null)
   const title = shell.titleSlot?.closest<HTMLElement>('.titlebar')
-  const paintWidth = useStableCallback((next: number) => {
+  const titleRef = useRef<HTMLElement | null>(null)
+  titleRef.current = title ?? null
+  const panelDraggingRef = useRef(false)
+  const lastCommitFromDrag = useRef(false)
+  const paintWidth = useStableCallback((next: number, phase?: ResizePhase) => {
     // The grid and the title row share an edge. Keep the changing measure out of the rest of the shell.
-    if (!body.current?.hasAttribute('data-dual')) return
-    body.current.style.setProperty('--project-panel-width', next + 'px')
-    if (wide && title) title.style.setProperty('--project-panel-width', next + 'px')
+    if (body.current?.hasAttribute('data-dual')) {
+      body.current.style.setProperty('--project-panel-width', next + 'px')
+      if (wide && title) title.style.setProperty('--project-panel-width', next + 'px')
+    }
+    if (phase === 'commit') {
+      lastCommitFromDrag.current = panelDraggingRef.current
+      if (panelDraggingRef.current) {
+        void body.current?.offsetWidth
+        panelDraggingRef.current = false
+        body.current?.removeAttribute('data-resizing')
+        title?.removeAttribute('data-resizing')
+      }
+    }
   })
   const resizePanel = usePanelResize({
     width,
     min: RIGHT_PANEL_MIN,
     max: maxWidth,
+    begin() {
+      panelDraggingRef.current = true
+      lastCommitFromDrag.current = false
+      body.current?.setAttribute('data-resizing', '')
+      title?.setAttribute('data-resizing', '')
+    },
     paint: paintWidth,
     // A shortcut can close the column before the handle commits its last drag.
-    save: next => setPreference('projectPanel', { ...readPreferences().projectPanel, width: next }),
+    save: next => {
+      const deferNotify = lastCommitFromDrag.current
+      lastCommitFromDrag.current = false
+      setPreference('projectPanel', { ...readPreferences().projectPanel, width: next }, { deferNotify })
+    },
   })
+  const dualOpen = open && column
+  const dualPresence = usePresence(dualOpen, Math.round(MOTION.panel * 0.7))
+  // Treat initial mount or switching projects as placed immediately so an already-open panel does not replay slide-in.
+  const dualState = useRef({ open: dualOpen, id, placed: dualOpen })
+  if (dualState.current.id !== id) {
+    dualState.current = { open: dualOpen, id, placed: true }
+  } else if (dualState.current.open !== dualOpen) {
+    dualState.current = { open: dualOpen, id, placed: false }
+  }
+  const dualPlaced = dualState.current.placed
+  const lastDual = useRef(dualOpen)
+  const dualTransitionEnd = useRef<(() => void) | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (lastDual.current === dualOpen) return undefined
+    lastDual.current = dualOpen
+    dualTransitionEnd.current?.()
+    if (!dualPlaced) dualTransitionEnd.current = beginPaneTransition((dualOpen ? MOTION.panel : Math.round(MOTION.panel * 0.7)) + 40)
+    return undefined
+  }, [dualOpen, dualPlaced])
+  useEffect(
+    () => () => {
+      dualTransitionEnd.current?.()
+      if (panelDraggingRef.current) {
+        panelDraggingRef.current = false
+        titleRef.current?.removeAttribute('data-resizing')
+      }
+    },
+    [],
+  )
   useLayoutEffect(() => {
     if (!width || !shell.onStage) return undefined
     const frame = appShell.current
@@ -752,7 +818,13 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
           <QuickChatButton compact />
         </div>
       )}
-      <div ref={body} className="pj-body" data-dual={open && column ? '' : undefined}>
+      <div
+        ref={body}
+        className="pj-body"
+        data-column={column ? '' : undefined}
+        data-dual={dualOpen ? '' : undefined}
+        data-placed={dualPlaced ? '' : undefined}
+        data-folding={dualPresence.leaving ? '' : undefined}>
         <section
           className="pj-main"
           data-project-drop={lead && (!open || !column) ? '' : undefined}
@@ -866,14 +938,19 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
             onReset={() => setPreference('projectPanel', { open: preference.open })}
           />
         )}
-        {open
-          && (place.kind === 'sheet' ? (
-            <Modal label={COPY.panel} variant="page" className="pj-sheet" onClose={close}>
+        {open && place.kind === 'sheet' ? (
+          <Modal label={COPY.panel} variant="page" className="pj-sheet" onClose={close}>
+            {panelContent}
+          </Modal>
+        ) : column ? (
+          dualPresence.present && (
+            <div className="pj-panel-track" data-leaving={dualPresence.leaving ? '' : undefined} inert={dualPresence.leaving || undefined}>
               {panelContent}
-            </Modal>
-          ) : (
-            panelContent
-          ))}
+            </div>
+          )
+        ) : (
+          open && panelContent
+        )}
       </div>
       {editingRoutine && <ProjectRoutineManager shell={shell} projectId={id} target={routine.target} close={closeRoutine} />}
       {handing && <ProjectHandoff shell={shell} cards={cards} id={id} name={name} close={() => setHandoff(undefined)} />}

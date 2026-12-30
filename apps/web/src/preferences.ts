@@ -405,6 +405,15 @@ export function setRemoteProjectOrder(hostId: string, ids: string[]): void {
 
 let current: Preferences | null = null
 const listeners = new Set<() => void>()
+let notifyTimer: ReturnType<typeof setTimeout> | undefined
+
+function notifyListeners(): void {
+  if (notifyTimer !== undefined) {
+    clearTimeout(notifyTimer)
+    notifyTimer = undefined
+  }
+  for (const listener of listeners) listener()
+}
 
 function snapshot(): Preferences {
   current ??= parsePreferences(storageGet(KEY))
@@ -416,10 +425,20 @@ export function readPreferences(): Preferences {
   return snapshot()
 }
 
-export function setPreference<K extends keyof Preferences>(key: K, value: Preferences[K]): void {
+export function setPreference<K extends keyof Preferences>(
+  key: K,
+  value: Preferences[K],
+  options?: {
+    /** Persist synchronously, but notify React in the next task when DOM already reflects the dragged size. */ deferNotify?: boolean
+  },
+): void {
   current = { ...snapshot(), [key]: value }
   storageSet(KEY, JSON.stringify(current))
-  for (const listener of listeners) listener()
+  if (options?.deferNotify) {
+    if (notifyTimer === undefined) notifyTimer = setTimeout(notifyListeners, 0)
+    return
+  }
+  notifyListeners()
 }
 
 /**

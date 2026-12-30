@@ -186,7 +186,9 @@
     transition: padding-top var(--m-panel) var(--e-panel);
   }
   .app-shell[data-sidebar-toggled]:not([data-inspector='sheet']) .inspector-resize {
-    transition: top var(--m-panel) var(--e-panel);
+    transition:
+      right var(--m-panel) var(--e-panel),
+      top var(--m-panel) var(--e-panel);
   }
   .app-shell[data-sidebar-toggled][data-folding]:not([data-inspector='sheet']) .inspector-column:not([data-leaving]),
   .app-shell[data-sidebar-toggled][data-folding]:not([data-inspector='sheet']) .inspector-resize {

@@ -167,14 +167,11 @@ export function AppShell({
     viewport,
     phone,
     drawerMode,
-    sidebarDrag,
     infoPage,
     phoneSearching,
     setPhoneSearching,
     popping,
     pushed,
-    inspectorDrag,
-    sidebarSnapping,
     navigation,
     main,
     searchRef,
@@ -532,8 +529,8 @@ export function AppShell({
   const sshDockBottom = ssh.dockReservedBottom
   const sshDocks = ssh.docks
   useLayoutEffect(() => {
-    if (!stageDocked) {
-      setBaseStageAnchor(null)
+    if (!stageDocked || !sshDocks) {
+      setBaseStageAnchor(previous => (previous === null ? previous : null))
       return undefined
     }
     let frame = 0
@@ -553,9 +550,6 @@ export function AppShell({
       })
     }
     read()
-    // Only an SSH panel stands on the anchor. Without one it is read as the sidebar settles, not at every frame of a
-    // drag, which would draw the whole shell again each time.
-    if (!sshDocks) return undefined
     const observer = new ResizeObserver(scheduleRead)
     if (navigation.current) observer.observe(navigation.current)
     if (appShell.current) observer.observe(appShell.current)
@@ -612,9 +606,16 @@ export function AppShell({
     const frame = appShell.current
     const head = main.current?.querySelector<HTMLElement>(':scope > .workspace-view > .topbar')
     if (!frame || !head || phone) return undefined
+    let lastHeight = -1
+    const write = (height: number) => {
+      const next = Math.round(height)
+      if (next === lastHeight) return
+      lastHeight = next
+      frame.style.setProperty('--session-head', `${next}px`)
+    }
+    write(head.offsetHeight)
     const observer = new ResizeObserver(([entry]) => {
-      const height = Math.round(entry.borderBoxSize?.[0]?.blockSize ?? head.offsetHeight)
-      frame.style.setProperty('--session-head', `${height}px`)
+      write(entry.borderBoxSize?.[0]?.blockSize ?? head.offsetHeight)
     })
     observer.observe(head, { box: 'border-box' })
     return () => {
@@ -627,7 +628,13 @@ export function AppShell({
     const frame = appShell.current
     const views = frame?.querySelector<HTMLElement>(':scope > .titlebar > .titlebar-views')
     if (!frame || !views || phone) return undefined
-    const measured = (width: number) => frame.style.setProperty('--window-controls', `${Math.round(width)}px`)
+    let lastWidth = -1
+    const measured = (width: number) => {
+      const next = Math.round(width)
+      if (next === lastWidth) return
+      lastWidth = next
+      frame.style.setProperty('--window-controls', `${next}px`)
+    }
     // At once, then as it changes: an observer first answers after a layout, which would place the strip twice.
     measured(views.offsetWidth)
     const observer = new ResizeObserver(([entry]) => measured(entry.borderBoxSize?.[0]?.inlineSize ?? views.offsetWidth))
@@ -759,13 +766,11 @@ export function AppShell({
               data-embedded-stage={shell.layer ? '' : undefined}
               data-remote-stage={shell.remoteStageActive ? '' : undefined}
               data-folding={folding ? '' : undefined}
-              data-sidebar-toggled={shell.sidebarToggled ? '' : undefined}
               data-placed={columnPlaced ? '' : undefined}
               data-sidebar={sidebarColumn || layer ? (sidebarCollapsed ? 'collapsed' : 'open') : undefined}
               data-inspector={columnOpen && !stagePage ? (placement?.kind === 'sheet' ? 'sheet' : 'open') : undefined}
               data-home-inspector={shell.homeInspectorOpen && !stagePage ? '' : undefined}
               data-terminal-dock={(shell.terminalOpen && !stagePage) || (!offStage && sshDockBottom > 0) ? '' : undefined}
-              data-resizing={(sidebarDrag !== null && !sidebarSnapping) || inspectorDrag || shell.dockDrag ? '' : undefined}
               style={{
                 '--sidebar-width': sidebarColumn && !sidebarCollapsed ? `${shell.liveSidebarWidth}px` : `${shell.railWidth}px`,
                 '--sidebar-open-width': `${shell.liveSidebarWidth}px`,
@@ -1074,7 +1079,7 @@ export function AppShell({
                         else shell.closePanel()
                       }}>
                       {column.present && (
-                        <div className="inspector-column-inner">
+                        <div className="inspector-column-inner" data-profile={shell.profileColumn ? '' : undefined}>
                           {shell.homeInspector ? (
                             <DraftFilePanel shell={shell} inline />
                           ) : (
@@ -1462,7 +1467,6 @@ export function AppShell({
       data-rail={shell.workbenchRail ? '' : undefined}
       data-lights={lights ? '' : undefined}
       data-connection-strip={hasConnectionStrip ? '' : undefined}
-      data-resizing={sidebarDrag !== null && !sidebarSnapping ? '' : undefined}
       data-folding={folding ? '' : undefined}
       style={{
         '--stage-left': `${sidebarColumn && !sidebarCollapsed ? shell.liveSidebarWidth : viewport === 'tablet' ? TABLET_RAIL : shell.railWidth}px`,

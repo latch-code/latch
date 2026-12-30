@@ -1,18 +1,17 @@
 import { type RefObject, useEffect } from 'react'
+import { isWidthResizing, watchLayoutMoving, watchSecureArrival } from './layoutMotion.ts'
 
 /**
- * Keeps a scroller as wide as it is while a width handle is dragged (`:root[data-resizing]`, packages/ui). Its lines and
- * the tiles already drawn for it stay as they are, and the one reflow happens on release. The stylesheet places the held
- * box (`[data-hold-width]`, `--held-width`). Secure content is never held: the pane's edge must not cut it.
+ * Keeps a scroller as wide as it is while a width handle is dragged (`:root[data-resizing]`, packages/ui) or a pane
+ * slides open/shut (`beginPaneTransition`). Its lines and the tiles already drawn for it stay as they are, and the one
+ * reflow happens on release/settle. The stylesheet places the held box (`[data-hold-width]`, `--held-width`). Secure
+ * content is never held: the pane's edge must not cut it.
  */
 export function useHeldWidth(scroller: RefObject<HTMLElement | null>): void {
   useEffect(() => {
-    const root = document.documentElement
     let release: (() => void) | undefined
     const sync = () => {
-      // An empty value is a handle that changes a width; one that changes a height says so.
-      const dragging = root.dataset.resizing === ''
-      if (!dragging) {
+      if (!isWidthResizing()) {
         release?.()
         release = undefined
         return
@@ -23,16 +22,22 @@ export function useHeldWidth(scroller: RefObject<HTMLElement | null>): void {
       if (!width) return
       held.style.setProperty('--held-width', `${width}px`)
       held.dataset.holdWidth = ''
-      release = () => {
+      let released = false
+      const clear = () => {
+        if (released) return
+        released = true
+        unwatchSecure()
         delete held.dataset.holdWidth
         held.style.removeProperty('--held-width')
+        if (release === clear) release = undefined
       }
+      const unwatchSecure = watchSecureArrival(held, clear)
+      release = clear
     }
-    const observer = new MutationObserver(sync)
-    observer.observe(root, { attributes: true, attributeFilter: ['data-resizing'] })
+    const unwatch = watchLayoutMoving(sync)
     sync()
     return () => {
-      observer.disconnect()
+      unwatch()
       release?.()
     }
   }, [scroller])

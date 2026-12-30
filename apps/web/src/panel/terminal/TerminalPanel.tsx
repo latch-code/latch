@@ -19,7 +19,9 @@ import {
   ResizeHandle,
   Spinner,
   Tooltip,
+  isLayoutMoving,
   motionAllowed,
+  watchLayoutMoving,
   watchMotion,
   writeClipboard,
   type MenuItem,
@@ -337,6 +339,8 @@ export function TerminalPanel({
   useLayoutEffect(() => {
     const element = screens.current
     if (!element) return undefined
+    let deferred = false
+    let settleFrame = 0
     const measure = () => {
       const width = element.clientWidth
       const height = element.clientHeight
@@ -347,9 +351,30 @@ export function TerminalPanel({
       )
     }
     measure()
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver(() => {
+      if (isLayoutMoving()) {
+        deferred = true
+        return
+      }
+      measure()
+    })
+    const unwatch = watchLayoutMoving(() => {
+      if (!isLayoutMoving() && deferred) {
+        deferred = false
+        if (!settleFrame) {
+          settleFrame = requestAnimationFrame(() => {
+            settleFrame = 0
+            measure()
+          })
+        }
+      }
+    })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      if (settleFrame) cancelAnimationFrame(settleFrame)
+      unwatch()
+      observer.disconnect()
+    }
   }, [])
 
   // Panes whose terminal the Host no longer lists leave, once the list is read; the layout is kept per target and device.
@@ -1052,19 +1077,40 @@ export function TerminalScreen({
       )
       const selected = terminal.onSelectionChange(() => handlers.current.onSelection(terminal.getSelection()))
       element.addEventListener('keydown', keepKeys)
-      const observer = new ResizeObserver(() => layout())
+      let deferredLayout = false
+      let settleFrame = 0
+      const observer = new ResizeObserver(() => {
+        if (isLayoutMoving()) {
+          deferredLayout = true
+          return
+        }
+        layout()
+      })
+      const unwatchLayout = watchLayoutMoving(() => {
+        if (!isLayoutMoving() && deferredLayout) {
+          deferredLayout = false
+          if (!settleFrame) {
+            settleFrame = requestAnimationFrame(() => {
+              settleFrame = 0
+              layout()
+            })
+          }
+        }
+      })
       observer.observe(element)
       const unwatchTheme = watchTerminalTheme(element, terminal, layout)
       const unwatchMotion = watchMotion(() => {
         terminal.options.cursorBlink = cursorBlink()
       })
       cleanup.push(() => {
+        if (settleFrame) cancelAnimationFrame(settleFrame)
         handlers.current.onHandle?.(null)
         unwatchMotion()
         typed.dispose()
         binary.dispose()
         selected.dispose()
         element.removeEventListener('keydown', keepKeys)
+        unwatchLayout()
         observer.disconnect()
         unwatchTheme()
         link.close()

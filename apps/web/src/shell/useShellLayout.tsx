@@ -198,7 +198,7 @@ import {
   usePanelTabs,
   type PanelKey,
 } from '../panel/panelTabs.ts'
-import { EASING, MOTION, motionAllowed, watchMotion, usePresence, type ResizePhase, EnterGlyph } from '@latch-code/ui'
+import { beginPaneTransition, EASING, MOTION, motionAllowed, watchMotion, usePresence, type ResizePhase, EnterGlyph } from '@latch-code/ui'
 import { popWait } from './popWait.ts'
 import { settingsSections, type SettingsSection } from '../settings/sections.ts'
 import { useSessionController, type SessionSelectionIntent } from './useSessionController.ts'
@@ -761,12 +761,12 @@ export function useShellLayout({
   const frameEntry = remoteStageActive || boardOnStage ? 'sessions' : route.entry
   const windowWidth = useWindowWidth() - stageGutter
   const windowHeight = useWindowHeight()
-  /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
-  const [sidebarDrag, setSidebarDrag] = useState<{ collapsed: boolean } | null>(null)
+  /** A drag in progress; width/collapsed updates flow through refs to avoid full-shell renders on pointerdown/pointerup. */
+  const sidebarDragActiveRef = useRef(false)
+  const [sidebarPulledOpen, setSidebarPulledOpen] = useState(false)
   const sidebarDragWidthRef = useRef<number | null>(null)
   const sidebarDragCollapsedRef = useRef<boolean | null>(null)
   const sidebarSnappingRef = useRef(false)
-  const sidebarRafRef = useRef(0)
   /** Phones: the search row under the list's header. */
   const [phoneSearching, setPhoneSearching] = useState(false)
   /** Phones: the open session slides back to the list; it is let go once the slide ends. */
@@ -774,13 +774,20 @@ export function useShellLayout({
   /** Phones: the open session was pushed over the list while the person watched (not restored with the page). */
   const [pushed, setPushed] = useState(false)
   const popTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  /** The right panel's edge is being dragged; its width goes straight to the page. */
-  const [inspectorDrag, setInspectorDrag] = useState(false)
+  /** The right panel's or dock's edge is being dragged; live sizes stay in refs and write directly to CSS variables. */
+  const inspectorDragActiveRef = useRef(false)
   const inspectorDragWidthRef = useRef<number | null>(null)
-  const [dockDrag, setDockDrag] = useState(false)
+  const dockDragActiveRef = useRef(false)
   const dockDragHeightRef = useRef<number | null>(null)
-  const dockRafRef = useRef(0)
   const appShell = useRef<HTMLDivElement>(null)
+  const syncResizing = useCallback(() => {
+    const shell = appShell.current
+    if (!shell) return
+    const sidebarLive = sidebarDragActiveRef.current && !sidebarSnappingRef.current
+    const anyLive = sidebarLive || inspectorDragActiveRef.current || dockDragActiveRef.current
+    shell.toggleAttribute('data-resizing', anyLive)
+    shell.closest<HTMLElement>('.shell-stack')?.toggleAttribute('data-resizing', sidebarLive)
+  }, [])
   const titlebar = useRef<HTMLDivElement>(null)
   const terminalDock = useRef<HTMLElement>(null)
   /** The open terminal panel's pane keys (split, next and previous pane); set by the panel while it is mounted. */
@@ -802,30 +809,42 @@ export function useShellLayout({
     && access.scopes.has('view')
   const showCreatorDraft = !marketplace && !!summary?.pluginCreation && summary.status === 'idle' && canReviewDrafts
   /** Shut by the person (its button, a drag past the snap point, the keyboard), as opposed to shut for the column. */
-  const sidebarShut = sidebarColumn && (sidebarDrag !== null ? sidebarDrag.collapsed : preferences.sidebar.collapsed)
+  const sidebarShut = sidebarColumn && (sidebarPulledOpen ? false : preferences.sidebar.collapsed)
   /**
    * A drag that has just pulled the shut column open: for one track transition the column slides instead of following
    * the pointer. A drag never shuts it under the pointer; that waits for the release (`armSidebar`).
    */
   const [sidebarSnapping, setSidebarSnapping] = useState(false)
   const snapTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const snapTransitionEnd = useRef<(() => void) | undefined>(undefined)
   const snapSidebar = () => {
     sidebarSnappingRef.current = true
-    appShell.current?.removeAttribute('data-resizing')
+    appShell.current?.setAttribute('data-sidebar-toggled', '')
+    syncResizing()
     setSidebarSnapping(true)
+    snapTransitionEnd.current?.()
+    snapTransitionEnd.current = beginPaneTransition(SIDEBAR_SNAP_MS + 30)
     clearTimeout(snapTimer.current)
     snapTimer.current = setTimeout(() => {
       sidebarSnappingRef.current = false
       setSidebarSnapping(false)
-      if (sidebarDragCollapsedRef.current === false) appShell.current?.setAttribute('data-resizing', '')
+      syncResizing()
+      const live = sidebarDragWidthRef.current
+      if (live !== null && sidebarDragCollapsedRef.current === false && sidebarDragActiveRef.current) {
+        const shell = appShell.current
+        if (shell) {
+          const size = `${live}px`
+          shell.style.setProperty('--sidebar-width', size)
+          shell.style.setProperty('--sidebar-open-width', size)
+        }
+      }
     }, SIDEBAR_SNAP_MS)
   }
   useEffect(
     () => () => {
       clearTimeout(snapTimer.current)
       clearTimeout(popTimer.current)
-      cancelAnimationFrame(sidebarRafRef.current)
-      cancelAnimationFrame(dockRafRef.current)
+      snapTransitionEnd.current?.()
     },
     [],
   )
@@ -1265,8 +1284,12 @@ export function useShellLayout({
   const filesVisible = !!fileTabs.active || filesOpen
   const terminalOpen = dockWanted && !terminalInPanel
   useLayoutEffect(() => {
-    if (!terminalOpen || dockLimit < DOCK_MIN) setDockDrag(false)
-  }, [terminalOpen, dockLimit])
+    if (!terminalOpen || dockLimit < DOCK_MIN) {
+      dockDragActiveRef.current = false
+      dockDragHeightRef.current = null
+      syncResizing()
+    }
+  }, [terminalOpen, dockLimit, syncResizing])
   useEndedSessionTabs(browserShell, snapshot, snapshot.device.dataScope === 'all' && snapshot.device.scopes.includes('view'))
   /** A local service the terminal asked to open in the 浏览器 tab. */
   const [browserRequest, setBrowserRequest] = useState<{ url?: string; tabId?: string; command?: BrowserPageCommand; nonce: number }>()
@@ -1489,14 +1512,21 @@ export function useShellLayout({
     focusAfterToggle.current = null
     pending.target.current?.focus({ preventScroll: true })
   }, [sidebarCollapsed])
-  const saveSidebar = (patch: { width?: number | null; collapsed?: boolean }) => {
+  const saveSidebar = (patch: { width?: number | null; collapsed?: boolean }, options?: { deferNotify?: boolean }) => {
     const { width, ...rest } = preferences.sidebar
     const next = patch.width === null ? undefined : (patch.width ?? width)
-    setPreference('sidebar', {
-      ...rest,
-      ...(next !== undefined ? { width: next } : {}),
-      collapsed: patch.collapsed ?? preferences.sidebar.collapsed,
-    })
+    const collapsed = patch.collapsed ?? preferences.sidebar.collapsed
+    // Mark data-sidebar-toggled BEFORE React commits data-sidebar so no child useLayoutEffect can resolve style mid-commit without the transition.
+    if (collapsed !== preferences.sidebar.collapsed) appShell.current?.setAttribute('data-sidebar-toggled', '')
+    setPreference(
+      'sidebar',
+      {
+        ...rest,
+        ...(next !== undefined ? { width: next } : {}),
+        collapsed,
+      },
+      options,
+    )
   }
   const openFile = useStableCallback((target: ContextFileOpenTarget, options?: { focus: false }) => {
     if (snapshot.catalog?.features?.filePreview !== true) return
@@ -2657,7 +2687,7 @@ export function useShellLayout({
   const openApp = useStableCallback((target?: AppTarget) => {
     returnToLocalStage()
     drawer.setOpen(false)
-    if (workbenchRail && preferences.sidebar.collapsed) setPreference('sidebar', { ...preferences.sidebar, collapsed: false })
+    if (workbenchRail && preferences.sidebar.collapsed) saveSidebar({ collapsed: false })
     setRoute({ entry: 'apps', ...(target ? { app: target } : {}) })
   })
   const openCreator = (seed = '') => {
@@ -3321,7 +3351,7 @@ export function useShellLayout({
   // What this Mac's shell offers the workbench of another computer standing on its stage.
   const frameShut = sidebarColumn && sidebarCollapsed
   // Only the drag boundaries cross the frame. The divider still follows the pointer via CSS each frame.
-  const sidebarMoving = sidebarColumn && (sidebarDrag !== null || sidebarSnapping)
+  const sidebarMoving = sidebarColumn && (sidebarPulledOpen || sidebarSnapping)
   const frameResizing = remoteStageActive && sidebarMoving
   const holdTranscript = onStage && conversationVisible && !underSettings && (frame?.sidebarResizing ?? sidebarMoving)
   useLayoutEffect(() => (holdTranscript ? reading.holdWidth() : undefined), [holdTranscript, reading.holdWidth, selectedId])
@@ -3381,30 +3411,32 @@ export function useShellLayout({
       sidebarSnappingRef.current = false
       setSidebarSnapping(false)
     }
+    sidebarDragActiveRef.current = true
     sidebarDragCollapsedRef.current = sidebarCollapsed
     sidebarDragWidthRef.current = sidebarCollapsed ? null : Math.min(sidebarWidth, sidebarLimit)
     // Remove layout transitions synchronously on pointerdown before the first pointermove arrives.
-    appShell.current?.setAttribute('data-resizing', '')
-    setSidebarDrag({ collapsed: sidebarCollapsed })
+    syncResizing()
   }
   const resetSidebar = () => {
-    cancelAnimationFrame(sidebarRafRef.current)
-    sidebarRafRef.current = 0
     appShell.current?.removeAttribute('data-sidebar-arming')
+    sidebarDragActiveRef.current = false
     sidebarDragCollapsedRef.current = null
     sidebarDragWidthRef.current = null
-    setSidebarDrag(null)
+    if (sidebarPulledOpen) setSidebarPulledOpen(false)
+    syncResizing()
     saveSidebar({ width: null, collapsed: false })
   }
   const paintSidebar = (width: number, commit = false) => {
     const shell = appShell.current
+    if (!shell) return
     const size = `${width}px`
-    if (!shell || shell.style.getPropertyValue('--sidebar-width') === size) return
-    shell.style.setProperty('--sidebar-width', size)
-    shell.style.setProperty('--sidebar-open-width', size)
-    // Another computer's stage follows the same edge without a render.
-    shell.closest<HTMLElement>('.shell-stack')?.style.setProperty('--stage-left', size)
-    // A release can beat the pending frame. Resolve that last change before React restores the transitions.
+    if (shell.style.getPropertyValue('--sidebar-width') !== size) {
+      shell.style.setProperty('--sidebar-width', size)
+      shell.style.setProperty('--sidebar-open-width', size)
+      // Another computer's stage follows the same edge without a render; skip mutating the ancestor when no remote stage is mounted.
+      if (remoteStageActive || commit) shell.closest<HTMLElement>('.shell-stack')?.style.setProperty('--stage-left', size)
+    }
+    // A release can beat the pending frame. Resolve that last change before transitions are restored.
     if (commit) void shell.offsetWidth
   }
   /** A drag below the snap point shuts the column on release, not under the pointer: the stage never jumps mid-drag. */
@@ -3418,42 +3450,41 @@ export function useShellLayout({
       const shown = sidebarDragCollapsedRef.current ?? sidebarCollapsed
       // Pulled open from shut: the column appears once, then follows the pointer like any open column.
       if (shown && !next.collapsed) {
-        cancelAnimationFrame(sidebarRafRef.current)
-        sidebarRafRef.current = 0
+        sidebarDragActiveRef.current = true
         sidebarDragCollapsedRef.current = false
         sidebarDragWidthRef.current = next.width
         snapSidebar()
-        setSidebarDrag({ collapsed: false })
+        setSidebarPulledOpen(true)
         return
       }
       if (shown) return
       armSidebar(next.collapsed)
-      // Past the snap point the column waits at its minimum; widths above it follow the pointer at 1 layout per vsync.
+      // Past the snap point the column waits at its minimum; widths above it follow the pointer directly per pointermove.
       const width = next.collapsed ? clampSidebar(0, windowWidth, inspectorBeside, adjacent?.mainMin) : next.width
       if (width === sidebarDragWidthRef.current) return
       sidebarDragWidthRef.current = width
-      if (!sidebarRafRef.current) {
-        sidebarRafRef.current = requestAnimationFrame(() => {
-          sidebarRafRef.current = 0
-          const live = sidebarDragWidthRef.current
-          if (live !== null && sidebarDragCollapsedRef.current === false) paintSidebar(live)
-        })
-      }
+      if (sidebarDragCollapsedRef.current === false && !sidebarSnappingRef.current) paintSidebar(width)
       return
     }
-    cancelAnimationFrame(sidebarRafRef.current)
-    sidebarRafRef.current = 0
     armSidebar(false)
     const open = sidebarColumn && sidebarDragCollapsedRef.current === false && !sidebarSnappingRef.current
     // Returning to the saved width is a React no-op, even if a different width is still on screen.
     if (open && !next.collapsed) paintSidebar(next.width, true)
     // Shut on release: the next opening starts from the saved width, not from where this drag left the column.
-    if (open && next.collapsed) appShell.current?.style.setProperty('--sidebar-open-width', `${sidebarWidth}px`)
+    if (open && next.collapsed) {
+      void appShell.current?.offsetWidth
+      appShell.current?.style.setProperty('--sidebar-open-width', `${sidebarWidth}px`)
+    }
+    const wasDragging = sidebarDragActiveRef.current
+    sidebarDragActiveRef.current = false
     sidebarDragCollapsedRef.current = null
     sidebarDragWidthRef.current = null
-    setSidebarDrag(null)
+    if (sidebarPulledOpen) setSidebarPulledOpen(false)
+    syncResizing()
     if (!next.collapsed && !preferences.sidebar.collapsed && next.width === sidebarWidth) return
-    saveSidebar(next.collapsed ? { collapsed: true } : { width: next.width, collapsed: false })
+    saveSidebar(next.collapsed ? { collapsed: true } : { width: next.width, collapsed: false }, {
+      deferNotify: wasDragging && !next.collapsed && !preferences.sidebar.collapsed,
+    })
   }
   const setColumnOpen = (open: boolean) => {
     changePanel(memory => setPanelOpen(memory, open))
@@ -3696,30 +3727,31 @@ export function useShellLayout({
     }
   }
   const startDockDrag = () => {
+    dockDragActiveRef.current = true
     dockDragHeightRef.current = dockHeight
-    appShell.current?.setAttribute('data-resizing', '')
-    setDockDrag(true)
+    syncResizing()
   }
   const resizeTerminal = (raw: number, step: ResizePhase) => {
     const height = clampDockHeight(raw, windowHeight)
     if (step === 'drag') {
-      dockDragHeightRef.current = height
-      appShell.current?.setAttribute('data-resizing', '')
-      if (!dockDrag) setDockDrag(true)
-      if (!dockRafRef.current) {
-        dockRafRef.current = requestAnimationFrame(() => {
-          dockRafRef.current = 0
-          const live = dockDragHeightRef.current
-          if (live !== null) appShell.current?.style.setProperty('--dock-height', `${live}px`)
-        })
+      if (!dockDragActiveRef.current) {
+        dockDragActiveRef.current = true
+        syncResizing()
       }
+      if (height === dockDragHeightRef.current) return
+      dockDragHeightRef.current = height
+      appShell.current?.style.setProperty('--dock-height', `${height}px`)
       return
     }
-    cancelAnimationFrame(dockRafRef.current)
-    dockRafRef.current = 0
+    const wasDragging = dockDragActiveRef.current
+    if (dockDragHeightRef.current !== null) {
+      appShell.current?.style.setProperty('--dock-height', `${height}px`)
+      void appShell.current?.offsetWidth
+    }
+    dockDragActiveRef.current = false
     dockDragHeightRef.current = null
-    setDockDrag(false)
-    if (height >= DOCK_MIN) setPreference('dockHeight', height)
+    syncResizing()
+    if (height >= DOCK_MIN) setPreference('dockHeight', height, { deferNotify: wasDragging })
   }
   const resetTerminal = () => setPreference('dockHeight', undefined)
   // A Harness's login started from the visible session brings its dock forward once for each start.
@@ -4056,35 +4088,43 @@ export function useShellLayout({
   useEffect(() => {
     if (phone) setShortcutsOpen(false)
   }, [phone])
+  const inspectorLastCommitFromDrag = useRef(false)
   const inspectorResize = usePanelResize({
     width: inspectorWidth,
     min: inspectorMin,
     max: inspectorMax,
     begin() {
+      inspectorDragActiveRef.current = true
+      inspectorLastCommitFromDrag.current = false
       inspectorDragWidthRef.current = inspectorWidth
-      appShell.current?.setAttribute('data-resizing', '')
-      setInspectorDrag(true)
+      syncResizing()
     },
     paint(width, phase) {
-      if (phase === 'commit') {
-        inspectorDragWidthRef.current = null
-        setInspectorDrag(false)
-        return
-      }
-      inspectorDragWidthRef.current = width
       const style = appShell.current?.style
       // A sheet stands outside the grid, so its track stays shut.
       if (placed.kind === 'column') style?.setProperty('--inspector-width', width + 'px')
       style?.setProperty('--inspector-open-width', width + 'px')
+      if (phase === 'commit') {
+        const wasDragging = inspectorDragActiveRef.current
+        inspectorLastCommitFromDrag.current = wasDragging
+        if (wasDragging) void appShell.current?.offsetWidth
+        inspectorDragActiveRef.current = false
+        inspectorDragWidthRef.current = null
+        syncResizing()
+        return
+      }
+      inspectorDragWidthRef.current = width
     },
     save(width) {
-      if (profileColumn) return setPreference('agentProfileWidth', width)
+      const deferNotify = inspectorLastCommitFromDrag.current
+      inspectorLastCommitFromDrag.current = false
+      if (profileColumn) return setPreference('agentProfileWidth', width, { deferNotify })
       // A shortcut may already have closed the panel before its handle unmounted.
       if (appShell.current?.hasAttribute('data-inspector')) {
         setInfoPage(true)
         if (!hasStart) setColumnOpen(true)
       }
-      setPreference('rightPanel', { ...preferences.rightPanel, width })
+      setPreference('rightPanel', { ...preferences.rightPanel, width }, { deferNotify })
     },
   })
   const resetInspector = () => {
@@ -5101,9 +5141,10 @@ export function useShellLayout({
   // Which way the columns last moved: a fold takes the exit timing. Unchanged state keeps the last direction.
   // `placed`: the right column changed because another page or session was opened, not because it was toggled where the
   // person is. It then takes its place at once: sliding would wrap the conversation anew on every frame of the way.
-  const [sidebarAnimating, setSidebarAnimating] = useState(false)
+  const sidebarToggledTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const paneTransitionEnd = useRef<(() => void) | undefined>(undefined)
   const scene = `${route.entry}:${hasStart ? '' : (selectedId ?? '')}`
-  const columns = useRef({ right: columnOpen, left: sidebarCollapsed, folding: false, leftJustChanged: false, placed: false, scene })
+  const columns = useRef({ right: columnOpen, left: sidebarCollapsed, folding: false, leftJustChanged: false, placed: columnOpen, scene })
   const leftChangedNow = columns.current.left !== sidebarCollapsed
   if (columns.current.right !== columnOpen || leftChangedNow)
     columns.current = {
@@ -5118,16 +5159,35 @@ export function useShellLayout({
     columns.current.scene = scene
     columns.current.leftJustChanged = false
   }
-  if (leftChangedNow && !sidebarAnimating) setSidebarAnimating(true)
-  useEffect(() => {
-    if (!sidebarAnimating) return undefined
-    const timer = setTimeout(() => {
-      setSidebarAnimating(false)
-    }, MOTION.panel + 40)
-    return () => clearTimeout(timer)
-  }, [sidebarAnimating, sidebarCollapsed])
   const { folding, placed: columnPlaced } = columns.current
-  const sidebarToggled = leftChangedNow || sidebarAnimating
+  const lastCommittedColumns = useRef({ left: sidebarCollapsed, right: columnOpen, kind: placement?.kind })
+  useLayoutEffect(() => {
+    const prev = lastCommittedColumns.current
+    const leftChanged = prev.left !== sidebarCollapsed
+    const rightChanged = prev.right !== columnOpen
+    const rightSliding = rightChanged && !columnPlaced && (placement?.kind === 'column' || prev.kind === 'column')
+    lastCommittedColumns.current = { left: sidebarCollapsed, right: columnOpen, kind: placement?.kind }
+    if (!leftChanged && !rightSliding) return undefined
+    const transitionDuration = (folding ? Math.round(MOTION.panel * 0.7) : MOTION.panel) + 40
+    if (leftChanged) {
+      // Manage data-sidebar-toggled purely imperatively so React's attribute diff never skips re-applying it after timer cleanup.
+      appShell.current?.setAttribute('data-sidebar-toggled', '')
+      clearTimeout(sidebarToggledTimer.current)
+      sidebarToggledTimer.current = setTimeout(() => {
+        appShell.current?.removeAttribute('data-sidebar-toggled')
+      }, MOTION.panel + 40)
+    }
+    paneTransitionEnd.current?.()
+    paneTransitionEnd.current = beginPaneTransition(transitionDuration)
+    return undefined
+  }, [sidebarCollapsed, columnOpen, columnPlaced, placement?.kind, folding])
+  useEffect(
+    () => () => {
+      clearTimeout(sidebarToggledTimer.current)
+      paneTransitionEnd.current?.()
+    },
+    [],
+  )
   const page = usePresence(pageMode && infoPage, MOTION.pushExit)
   const closeInfoPage = () => {
     setSubagentView(null)
@@ -5196,7 +5256,6 @@ export function useShellLayout({
     switchStartComputer,
     external,
     folding,
-    sidebarToggled,
     columnPlaced,
     route,
     setRoute,
@@ -5265,8 +5324,6 @@ export function useShellLayout({
     windowWidth,
     projectOrder,
     reorderProjects,
-    sidebarDrag,
-    setSidebarDrag,
     infoPage,
     setInfoPage,
     showHome,
@@ -5277,7 +5334,6 @@ export function useShellLayout({
     pushed,
     setPushed,
     popTimer,
-    inspectorDrag,
     sidebarShut,
     sidebarSnapping,
     setSidebarSnapping,
@@ -5353,7 +5409,6 @@ export function useShellLayout({
     dockHeight,
     liveDockHeight: dockDragHeightRef.current ?? dockHeight,
     dockLimit,
-    dockDrag,
     startDockDrag,
     resizeTerminal,
     resetTerminal,

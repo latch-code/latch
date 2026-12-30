@@ -23,6 +23,8 @@ import {
   InfoGlyph,
   WarningGlyph,
   UndoGlyph,
+  isLayoutMoving,
+  watchLayoutMoving,
   writeClipboard,
 } from '@latch-code/ui'
 import { BranchName } from '../../components/MiddleEllipsis.tsx'
@@ -992,13 +994,33 @@ function ReadableChanges({
   useLayoutEffect(() => {
     const element = panel.current
     if (!element) return undefined
-    setWidth(element.clientWidth || 660)
+    const measure = () => setWidth(element.clientWidth || 660)
+    measure()
     if (typeof ResizeObserver !== 'function') return undefined
+    let deferred = false
+    let settleFrame = 0
     const observer = new ResizeObserver(() => {
-      setWidth(element.clientWidth || 660)
+      if (isLayoutMoving()) {
+        deferred = true
+        return
+      }
+      measure()
+    })
+    const unwatch = watchLayoutMoving(() => {
+      if (!isLayoutMoving() && deferred) {
+        deferred = false
+        if (!settleFrame) {
+          settleFrame = requestAnimationFrame(() => {
+            settleFrame = 0
+            measure()
+          })
+        }
+      }
     })
     observer.observe(element)
     return () => {
+      if (settleFrame) cancelAnimationFrame(settleFrame)
+      unwatch()
       observer.disconnect()
     }
   }, [])

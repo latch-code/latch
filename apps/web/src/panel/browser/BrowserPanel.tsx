@@ -28,6 +28,8 @@ import {
   Button,
   ConfirmDialog,
   Badge,
+  isLayoutMoving,
+  watchLayoutMoving,
   Icon,
   IconButton,
   InlineNotice,
@@ -506,9 +508,32 @@ export function BrowserPanel({
   useEffect(() => {
     const element = section.current
     if (!element) return
-    const observer = new ResizeObserver(() => setWidth(element.clientWidth))
+    let deferred = false
+    let settleFrame = 0
+    const observer = new ResizeObserver(() => {
+      if (isLayoutMoving()) {
+        deferred = true
+        return
+      }
+      setWidth(element.clientWidth)
+    })
+    const unwatch = watchLayoutMoving(() => {
+      if (!isLayoutMoving() && deferred) {
+        deferred = false
+        if (!settleFrame) {
+          settleFrame = requestAnimationFrame(() => {
+            settleFrame = 0
+            setWidth(element.clientWidth)
+          })
+        }
+      }
+    })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      if (settleFrame) cancelAnimationFrame(settleFrame)
+      unwatch()
+      observer.disconnect()
+    }
   }, [])
 
   // Each tab of this session goes where the panel says: the shown one over the canvas, the rest hidden.

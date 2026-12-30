@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef } from 'react'
-import { ResizeHandle } from '@latch-code/ui'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { beginPaneTransition, MOTION, ResizeHandle } from '@latch-code/ui'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { useAgentPanelWidth } from './useAgentPanelWidth.ts'
@@ -45,12 +45,21 @@ export function ProfileSlot({ owner, phone = false, leaving = false }: { owner: 
 export function AgentProfileAside({ shell, owner, leaving }: { shell: ShellState; owner: string; leaving: boolean }) {
   const { slotRef, style, handle, column } = useAgentPanelWidth(shell, 'profile', !leaving)
   const panelRef = useRef<HTMLElement>(null)
+  const primedRef = useRef(false)
+  const transitionEnd = useRef<(() => void) | undefined>(undefined)
   useLayoutEffect(() => {
-    if (leaving || !slotRef.current || !panelRef.current) return
+    transitionEnd.current?.()
+    if (column) transitionEnd.current = beginPaneTransition((leaving ? Math.round(MOTION.panel * 0.7) : MOTION.panel) + 40)
+    if (primedRef.current || leaving || !slotRef.current || !panelRef.current) return
+    primedRef.current = true
     primePanelEnter(slotRef.current, panelRef.current)
-    // Prime once on initial mount; mid-flight toggles smoothly reverse the live CSS transition.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [column, leaving])
+  useEffect(
+    () => () => {
+      transitionEnd.current?.()
+    },
+    [],
+  )
   return (
     <div ref={slotRef} className="agent-chat-profile-slot" data-open={!leaving ? '' : undefined} inert={leaving || undefined} style={style}>
       {column && !leaving && <ResizeHandle className="agent-chat-profile-resize" label={AGENT_SPACE_COPY.profileWidth} {...handle} />}

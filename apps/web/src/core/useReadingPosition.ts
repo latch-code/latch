@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, PointerEvent, TouchEvent, WheelEvent } from 'react'
+import { isWidthResizing, watchLayoutMoving, watchSecureArrival } from './layoutMotion.ts'
 import { usePageVisible } from './attend.ts'
 
 type Mode = 'follow' | 'read'
@@ -721,10 +722,31 @@ export function useReadingPosition({
     const content = contentRef.current
     if (!container || !content || typeof ResizeObserver === 'undefined') return
     let frame: number | null = null
+    let lastContainerHeight = -1
+    let lastContentHeight = -1
     const observed = { container, content, visible: false }
     const observer = new ResizeObserver(entries => {
       if (observedSize.current !== observed || containerRef.current !== container || contentRef.current !== content) return
-      for (const entry of entries) if (entry.target === container) observed.visible = entry.contentRect.height > 0
+      let containerHeight = lastContainerHeight
+      let contentHeight = lastContentHeight
+      for (const entry of entries) {
+        if (entry.target === container) {
+          containerHeight = entry.contentRect.height
+          observed.visible = containerHeight > 0
+        } else if (entry.target === content) {
+          contentHeight = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+        }
+      }
+      // While the transcript width is held during a width drag or pane transition, width-only resizes of the outer
+      // scroller do not change line breaks or vertical geometry; skip anchor layout reads until height changes or release.
+      const heightSteady =
+        lastContainerHeight >= 0
+        && lastContentHeight >= 0
+        && Math.abs(containerHeight - lastContainerHeight) < 0.5
+        && Math.abs(contentHeight - lastContentHeight) < 0.5
+      lastContainerHeight = containerHeight
+      lastContentHeight = contentHeight
+      if (heightSteady && content.hasAttribute('data-hold-width') && isWidthResizing()) return
       // Write scrollTop before this paint: scrollTop alone never resizes either box, which prevents 1-frame oscillation.
       observerState.current.active = true
       observerState.current.needsDraw = false
@@ -865,21 +887,83 @@ export function useReadingPosition({
     [controller, viewport],
   )
 
+  const holdRef = useRef<{
+    count: number
+    released: boolean
+    content: HTMLElement
+    container: HTMLElement | null
+    releaseAll: () => void
+  } | null>(null)
   const jumpToLatest = useCallback(() => controller.jumpToLatest(viewport), [controller, viewport])
-  // Keep the live DOM and its line breaks while the column moves. ResizeObserver aligns the final reflow before paint.
+  // Keep the live DOM and its line breaks while any column moves. ResizeObserver aligns the final reflow before paint.
   const holdWidth = useCallback(() => {
     const content = contentRef.current
     if (!content || content.querySelector('[data-secure]')) return undefined
+    const existing = holdRef.current
+    if (existing && !existing.released && existing.content === content) {
+      existing.count += 1
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        if (existing.released) return
+        existing.count -= 1
+        if (existing.count <= 0) existing.releaseAll()
+      }
+    }
     const width = content.getBoundingClientRect().width
     if (!width) return undefined
+    const container = containerRef.current
     controller.holdAnchor(viewport, 'resize')
     content.dataset.holdWidth = ''
     content.style.width = `${width}px`
+    container?.setAttribute('data-holding-width', '')
+    let unwatchSecure = () => {}
+    const entry = {
+      count: 1,
+      released: false,
+      content,
+      container,
+      releaseAll: () => {
+        if (entry.released) return
+        entry.released = true
+        unwatchSecure()
+        if (holdRef.current === entry) holdRef.current = null
+        delete entry.content.dataset.holdWidth
+        entry.content.style.removeProperty('width')
+        entry.container?.removeAttribute('data-holding-width')
+      },
+    }
+    unwatchSecure = watchSecureArrival(content, entry.releaseAll)
+    holdRef.current = entry
+    let active = true
     return () => {
-      delete content.dataset.holdWidth
-      content.style.removeProperty('width')
+      if (!active) return
+      active = false
+      if (entry.released) return
+      entry.count -= 1
+      if (entry.count <= 0) entry.releaseAll()
     }
   }, [controller, viewport])
+
+  // Automatically hold transcript width during any horizontal pane drag or open/close slide transition.
+  useEffect(() => {
+    let release: (() => void) | undefined
+    const sync = () => {
+      if (!isWidthResizing()) {
+        release?.()
+        release = undefined
+        return
+      }
+      if (!release) release = holdWidth()
+    }
+    const unwatch = watchLayoutMoving(sync)
+    sync()
+    return () => {
+      unwatch()
+      release?.()
+    }
+  }, [holdWidth, sessionId])
   const following = useCallback(() => controller.isFollowing, [controller])
   const holdAnchor = useCallback(
     (trimming: boolean) => {

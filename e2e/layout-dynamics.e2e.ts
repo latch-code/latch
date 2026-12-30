@@ -245,7 +245,7 @@ test('dragging both panes to their extremes and resizing the window never pushes
   }
 }, 240_000)
 
-test('a held sidebar edge never moves the page up or down, and past the snap point the column shuts on release in one frame', async () => {
+test('a held sidebar edge never moves the page up or down, and collapsing or expanding slides smoothly', async () => {
   const host = await startTestHost({ uiDir: resolve('dist/web') }),
     browser = await chromium.launch(browserLaunchOptions())
   try {
@@ -282,8 +282,11 @@ test('a held sidebar edge never moves the page up or down, and past the snap poi
     await expect.poll(() => shell.getAttribute('data-sidebar')).toBe('collapsed')
     await page.waitForTimeout(400)
     const shut = await stop()
-    // Either the frame before the release or the settled one: nothing in between.
-    expect(runs(shut.map(frame => `${frame.column} ${frame.parts}`)).length).toBeLessThanOrEqual(2)
+    const collapsedWidth = shut.at(-1)!.column
+    // Smooth fold: passes through intermediate widths monotonically from the dragged minimum down to the rail width.
+    const shutWidths = shut.map(frame => frame.column)
+    expect(shutWidths.some(width => width > collapsedWidth && width < 220)).toBe(true)
+    expect(shutWidths.every((width, index) => index === 0 || width <= shutWidths[index - 1]! + 1)).toBe(true)
     expect(shut.at(-1)).toMatchObject({ sidebar: 'collapsed', held: false, arming: false })
 
     stop = await recordFrames(page, session)
@@ -291,7 +294,9 @@ test('a held sidebar edge never moves the page up or down, and past the snap poi
     await expect.poll(() => shell.getAttribute('data-sidebar')).toBe('open')
     await page.waitForTimeout(400)
     const reopened = await stop()
-    expect(runs(reopened.map(frame => `${frame.column} ${frame.parts}`)).length).toBeLessThanOrEqual(2)
+    const reopenWidths = reopened.map(frame => frame.column)
+    expect(reopenWidths.some(width => width > collapsedWidth && width < open)).toBe(true)
+    expect(reopenWidths.every((width, index) => index === 0 || width >= reopenWidths[index - 1]! - 1)).toBe(true)
     // The width it had before the drag, not the minimum the drag passed through.
     expect(reopened.at(-1)).toMatchObject({ sidebar: 'open', column: open, parts: held[0]!.parts })
 

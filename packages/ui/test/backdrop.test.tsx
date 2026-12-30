@@ -4,6 +4,7 @@ import { page } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
 import {
   Backdrop,
+  beginPaneTransition,
   FRAME_INTERVAL,
   markStreaming,
   particleCount,
@@ -758,6 +759,47 @@ describe('the background layer', () => {
         target.addEventListener = originals[index]![0]
         target.removeEventListener = originals[index]![1]
       })
+    }
+  })
+
+  it('freezes canvas size and pauses rendering while a pane drag or transition is moving, then catches up on settle', async () => {
+    const stats = reader()
+    const screen = await render(<Stage kind="field" ambient stats={stats} />)
+    const canvas = screen.container.querySelector('canvas')!
+    const host = screen.getByTestId('host').element() as HTMLElement
+    await expect.poll(() => stats.read?.().frames ?? 0).toBeGreaterThan(1)
+    const initialBitmapWidth = canvas.width
+    const end = beginPaneTransition(5_000)
+    try {
+      await expect.poll(() => stats.read!().paused).toContain('layout')
+      const frozenFrames = stats.read!().frames
+      host.style.width = '560px'
+      await pause(120)
+      expect(canvas.width).toBe(initialBitmapWidth)
+      expect(stats.read!().frames).toBe(frozenFrames)
+    } finally {
+      end()
+    }
+    await expect.poll(() => stats.read!().paused).not.toContain('layout')
+    await expect.poll(() => canvas.clientWidth).toBe(560)
+    await expect.poll(() => canvas.width).toBeGreaterThan(initialBitmapWidth)
+  })
+
+  it('immediately unfreezes and cuts out a security surface that arrives mid-drag', async () => {
+    const stats = reader()
+    const screen = await render(<Stage kind="grid" stats={stats} />)
+    const canvas = screen.container.querySelector('canvas')!
+    const host = screen.getByTestId('host').element() as HTMLElement
+    await expect.poll(() => stats.read?.().frames ?? 0).toBeGreaterThan(0)
+    await expect.poll(() => drawn(canvas, CORNER)).toBeGreaterThan(0)
+    const end = beginPaneTransition(5_000)
+    try {
+      await expect.poll(() => stats.read!().paused).toContain('layout')
+      const shield = surface(host, CORNER, 'data-secure')
+      await expect.poll(() => drawn(canvas, CORNER)).toBe(0)
+      shield.remove()
+    } finally {
+      end()
     }
   })
 })

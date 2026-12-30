@@ -127,6 +127,30 @@ describe('对话 or 看板 on this device', () => {
     expect([...entries.keys()]).toEqual(['latch.preferences'])
   })
 
+  it('persists immediately while deferring subscriber notifications when deferNotify is set', async () => {
+    const entries = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => entries.set(key, value),
+    })
+    vi.useFakeTimers()
+    try {
+      vi.resetModules()
+      const preferences = await import('../src/preferences.ts')
+      preferences.setPreference('sidebar', { collapsed: false, width: 312 }, { deferNotify: true })
+      // Memory and localStorage update immediately even before the deferred listener task runs.
+      expect(preferences.readPreferences().sidebar.width).toBe(312)
+      expect(JSON.parse(entries.get('latch.preferences')!).sidebar.width).toBe(312)
+      // A subsequent synchronous write supersedes the pending timer cleanly.
+      preferences.setPreference('sidebar', { collapsed: false, width: 320 })
+      expect(preferences.readPreferences().sidebar.width).toBe(320)
+      vi.runAllTimers()
+      expect(preferences.readPreferences().sidebar.width).toBe(320)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reads 背景效果, 动效 and 密度 from this device, with their defaults for old or invalid values', () => {
     for (const raw of [null, '{}', '{"backdrop":"heavy","motion":"fast","density":3}']) {
       const parsed = parsePreferences(raw)

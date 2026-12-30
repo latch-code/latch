@@ -31,8 +31,10 @@ export function useAgentPanelWidth(shell: ShellState, kind: keyof typeof panels,
     return () => setInlinePanel(undefined)
   }, [shown, width, mainMin, setInlinePanel])
 
-  const save = (next: number | undefined) => {
-    if (kind === 'profile') setPreference('agentProfileWidth', next)
+  const draggingRef = useRef(false)
+  const lastCommitFromDrag = useRef(false)
+  const save = (next: number | undefined, deferNotify = false) => {
+    if (kind === 'profile') setPreference('agentProfileWidth', next, { deferNotify })
     else {
       setRoomWidth(next)
       storageSet(ROOM_WIDTH, next === undefined ? null : String(next))
@@ -42,12 +44,25 @@ export function useAgentPanelWidth(shell: ShellState, kind: keyof typeof panels,
     width,
     min: AGENT_PANEL_MIN,
     max,
-    begin: () => slotRef.current?.setAttribute('data-resizing', ''),
+    begin: () => {
+      draggingRef.current = true
+      lastCommitFromDrag.current = false
+      slotRef.current?.setAttribute('data-resizing', '')
+    },
     paint(next, phase) {
       slotRef.current?.style.setProperty(property, next + 'px')
-      if (phase === 'commit') slotRef.current?.removeAttribute('data-resizing')
+      if (phase === 'commit') {
+        lastCommitFromDrag.current = draggingRef.current
+        if (draggingRef.current) void slotRef.current?.offsetWidth
+        draggingRef.current = false
+        slotRef.current?.removeAttribute('data-resizing')
+      }
     },
-    save,
+    save: next => {
+      const deferNotify = lastCommitFromDrag.current
+      lastCommitFromDrag.current = false
+      save(next, deferNotify)
+    },
   })
   return {
     column,

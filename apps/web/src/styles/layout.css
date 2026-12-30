@@ -26,15 +26,25 @@ body {
   height: 100dvh;
   overflow: hidden;
   background: var(--canvas);
-  transition: grid-template-columns var(--m-panel) var(--e-panel);
+  transition:
+    grid-template-columns var(--m-panel) var(--e-panel),
+    padding-inline-end var(--m-panel) var(--e-panel);
 }
 /*
  * The shell's measures change on every frame of a drag and as a column opens or shuts. What the regions hold reads none
  * of them, so it does not inherit them either: such a frame restyles the window's frame, not each row and message in it.
  */
 .sidebar-body > *,
+.work-rail,
+.titlebar-lead > *,
+.titlebar-foot > *,
+.titlebar-views,
+.titlebar-page,
+.workbench-connection,
+.workspace > .workspace-view > .topbar,
 .workspace-body,
 .workbench-home,
+.agents-page,
 .agent-chat-body,
 .board-surface,
 .marketplace-workspace,
@@ -59,6 +69,11 @@ body {
 }
 /* The window controls' width is kept clear by the heads (the session's, an Agent's, the right panel's strip), not below them. */
 .sidebar-body > *,
+.work-rail,
+.titlebar-lead > *,
+.titlebar-foot > *,
+.titlebar-page,
+.workbench-connection,
 .workspace-body,
 .workbench-home,
 .agent-chat-body,
@@ -69,7 +84,7 @@ body {
 }
 /* A column folding away takes 70% of its opening, on the exit curve. */
 .app-shell[data-folding],
-.app-shell[data-folding] :is(.titlebar-lead, .sidebar-resize) {
+.app-shell[data-folding] :is(.titlebar-lead, .sidebar-resize, .inspector-resize) {
   transition-duration: calc(var(--m-panel) * 0.7);
   transition-timing-function: var(--e-exit);
 }
@@ -77,7 +92,8 @@ body {
   transition: none;
 }
 /* The right column opened or shut with the page or session that was opened: the destination is laid out once. */
-.app-shell[data-placed] {
+.app-shell[data-placed],
+.app-shell[data-placed] :is(.titlebar-lead, .sidebar-resize, .inspector-resize, .inspector-column-inner) {
   transition-property: none;
 }
 
@@ -338,7 +354,9 @@ body {
   top: 52px;
   bottom: 0;
   left: max(0px, calc(var(--sidebar-width) - 3px));
-  transition: left var(--m-panel) var(--e-panel);
+  transition:
+    left var(--m-panel) var(--e-panel),
+    top var(--m-panel) var(--e-panel);
 }
 /*
  * The window as a stack: this Mac's shell, and over its stage the workbench of another computer (a second `.app-shell`,
@@ -848,6 +866,7 @@ body {
 }
 /* The line breaks stay put during a drag. Align their start with the final column so release doesn't shift it sideways. */
 .transcript > .transcript-content[data-hold-width] {
+  contain: layout style;
   margin-inline-start: max(0px, (100% - var(--content-width)) / 2 - var(--gutter) + var(--ui-scrollbar-gutter));
 }
 /* The previous Host instance's transcript, kept until the new instance's arrives: in muted ink, not live. */
@@ -1194,6 +1213,12 @@ body {
 .workspace .transcript-shell[data-pr-notice] > .transcript:has(~ .jump-latest) {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 88px), transparent calc(100% - 52px));
   mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 88px), transparent calc(100% - 52px));
+}
+/* Drop full-scroller mask while width is held during drag or column slide so the entire transcript bitmap is not repainted per frame. */
+.transcript[data-holding-width],
+.app-shell .workspace .transcript-shell > .transcript[data-holding-width] {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 .transcript-shell[data-pr-notice] > .jump-latest {
   bottom: 36px;
@@ -1582,6 +1607,29 @@ body {
   overflow: hidden;
   border-inline-start: 1px solid var(--line);
 }
+.app-shell[data-inspector='open']:not([data-placed]) .inspector-column-inner:not([data-profile]) {
+  opacity: 1;
+  transform: none;
+  transition:
+    transform var(--m-panel) var(--e-panel),
+    opacity var(--m-panel) var(--e-panel);
+}
+@starting-style {
+  .app-shell[data-inspector='open']:not([data-placed]) .inspector-column-inner:not([data-profile]) {
+    opacity: 0;
+    transform: translateX(var(--sp-16));
+  }
+}
+.app-shell:not([data-inspector], [data-placed]) .inspector-column-inner:not([data-profile]) {
+  opacity: 0;
+  transform: translateX(var(--sp-16));
+  transition:
+    transform calc(var(--m-panel) * 0.7) var(--e-exit),
+    opacity calc(var(--m-panel) * 0.7) var(--e-exit);
+}
+.app-shell[data-resizing] .inspector-column-inner:not([data-profile]) {
+  transition: none;
+}
 /*
  * The conversation would go under its minimum: the panel floats over it as a docked layer of the popover kind
  * (DESIGN「浮层」), below the title row, without a scrim.
@@ -1601,26 +1649,47 @@ body {
   overflow: hidden;
   border-radius: var(--layer-radius);
   box-shadow: var(--sh-pop);
-  animation: fade-in var(--m-enter) var(--e-enter);
+  animation: inspector-sheet-in var(--m-enter) var(--e-panel);
 }
 .app-shell[data-inspector='sheet'] .inspector-column-inner,
 .inspector-column[data-leaving] .inspector-column-inner {
   width: 100%;
   border: 0;
+  opacity: 1;
+  transform: none;
+  transition: none;
 }
 .app-shell:not([data-inspector]) .inspector-column {
   visibility: hidden;
   transition: visibility 0s linear calc(var(--m-panel) * 0.7);
 }
-/* Closing, a floating panel fades out where it floated, as it came in. */
+/* Closing, a floating panel slides and fades out where it floated, reversing its entrance. */
 .app-shell .inspector-column[data-leaving] {
   pointer-events: none;
-  animation: ui-fade-out calc(var(--m-enter) * 0.7) var(--e-exit) both;
+  animation: inspector-sheet-out calc(var(--m-enter) * 0.7) var(--e-exit) both;
+}
+@keyframes inspector-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--sp-12));
+  }
+}
+@keyframes inspector-sheet-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--sp-12));
+  }
 }
 .inspector-resize {
   top: var(--panel-top, var(--title-row));
   bottom: 0;
   right: calc(var(--inspector-width) - 3px);
+  transition:
+    right var(--m-panel) var(--e-panel),
+    top var(--m-panel) var(--e-panel);
+}
+.app-shell[data-resizing] .inspector-resize {
+  transition: none;
 }
 /* Narrowed until it fits, a sheet takes its place beside the conversation. Its handle stops clear of its rounded corners. */
 .app-shell[data-inspector='sheet'] .inspector-resize {
@@ -1743,10 +1812,35 @@ body {
 
 /* Reduced motion: the columns and the resize handle move at once; pages and floating pieces only fade. */
 :where(:root[data-motion='reduce']) .app-shell,
+:where(:root[data-motion='reduce']) .shell-stack > .app-shell[data-embedded-stage],
 :where(:root[data-motion='reduce']) .titlebar-lead,
 :where(:root[data-motion='reduce']) .sidebar-resize,
+:where(:root[data-motion='reduce']) .inspector-resize,
 :where(:root[data-motion='reduce']) .workspace {
   transition: none;
+}
+:where(:root:is([data-motion='reduce'], [data-capture='still']))
+  .app-shell[data-inspector='open']:not([data-placed])
+  .inspector-column-inner:not([data-profile]),
+:where(:root:is([data-motion='reduce'], [data-capture='still']))
+  .app-shell:not([data-inspector], [data-placed])
+  .inspector-column-inner:not([data-profile]) {
+  transform: none;
+  transition: none;
+}
+@starting-style {
+  :where(:root:is([data-motion='reduce'], [data-capture='still']))
+    .app-shell[data-inspector='open']:not([data-placed])
+    .inspector-column-inner:not([data-profile]) {
+    opacity: 1;
+    transform: none;
+  }
+}
+:where(:root[data-motion='reduce']) .app-shell[data-inspector='sheet'] .inspector-column {
+  animation: fade-in var(--m-micro) var(--e-micro);
+}
+:where(:root[data-motion='reduce']) .app-shell .inspector-column[data-leaving] {
+  animation: ui-fade-out calc(var(--m-micro) * 0.7) var(--e-exit) both;
 }
 :where(:root[data-motion='reduce']) .jump-latest,
 :where(:root[data-motion='reduce']) .info-page,
@@ -1764,10 +1858,29 @@ body {
 }
 @media (prefers-reduced-motion: reduce) {
   .app-shell,
+  .shell-stack > .app-shell[data-embedded-stage],
   .titlebar-lead,
   .sidebar-resize,
+  .inspector-resize,
   .workspace {
     transition: none;
+  }
+  .app-shell[data-inspector='open']:not([data-placed]) .inspector-column-inner:not([data-profile]),
+  .app-shell:not([data-inspector], [data-placed]) .inspector-column-inner:not([data-profile]) {
+    transform: none;
+    transition: none;
+  }
+  @starting-style {
+    .app-shell[data-inspector='open']:not([data-placed]) .inspector-column-inner:not([data-profile]) {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  .app-shell[data-inspector='sheet'] .inspector-column {
+    animation: fade-in var(--m-micro) var(--e-micro);
+  }
+  .app-shell .inspector-column[data-leaving] {
+    animation: ui-fade-out calc(var(--m-micro) * 0.7) var(--e-exit) both;
   }
   .jump-latest,
   .info-page,

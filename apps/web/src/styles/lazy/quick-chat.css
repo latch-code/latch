@@ -34,17 +34,31 @@
   @media (prefers-reduced-motion: no-preference) {
     :where(:root:not([data-motion='reduce'], [data-capture='still'])) .qc-docked,
     :where(:root:not([data-motion='reduce'], [data-capture='still'])) .qc-sheet[open] {
-      animation: qc-enter var(--m-enter) var(--e-panel);
+      animation: qc-enter var(--m-panel) var(--e-panel);
+    }
+    :where(:root:not([data-motion='reduce'], [data-capture='still'])) .qc-docked[data-leaving] {
+      pointer-events: none;
+      animation: qc-exit calc(var(--m-panel) * 0.7) var(--e-exit) both;
     }
   }
   @keyframes qc-enter {
     from {
       opacity: 0;
-      transform: translateX(8px);
+      transform: translateX(var(--sp-12));
     }
     to {
       opacity: 1;
       transform: translateX(0);
+    }
+  }
+  @keyframes qc-exit {
+    from {
+      opacity: 1;
+      transform: translateX(0);
+    }
+    to {
+      opacity: 0;
+      transform: translateX(var(--sp-12));
     }
   }
   .qc-sheet.ui-modal,

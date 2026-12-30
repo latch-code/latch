@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { Tooltip } from '@latch-code/ui'
+import { Tooltip, isLayoutMoving, watchLayoutMoving } from '@latch-code/ui'
 import { escapeHiddenCharacters } from './VisibleText.tsx'
 
 /** Where a path or command is cut: before its last two parts when they are short, else before the last one. */
@@ -36,13 +36,34 @@ export function useCutText<T extends HTMLElement>(text: unknown): readonly [RefO
   useLayoutEffect(() => {
     const element = ref.current
     if (!element || typeof ResizeObserver !== 'function') return undefined
+    let deferred = false
+    let settleFrame = 0
     const measure = () => {
       setCut(clips(element) || [...element.children].some(clips))
     }
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver(() => {
+      if (isLayoutMoving()) {
+        deferred = true
+        return
+      }
+      measure()
+    })
+    const unwatch = watchLayoutMoving(() => {
+      if (!isLayoutMoving() && deferred) {
+        deferred = false
+        if (!settleFrame) {
+          settleFrame = requestAnimationFrame(() => {
+            settleFrame = 0
+            measure()
+          })
+        }
+      }
+    })
     observer.observe(element)
     for (const part of element.children) observer.observe(part)
     return () => {
+      if (settleFrame) cancelAnimationFrame(settleFrame)
+      unwatch()
       observer.disconnect()
     }
   }, [text])

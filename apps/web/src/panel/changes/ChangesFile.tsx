@@ -18,6 +18,8 @@ import {
   MessageGlyph,
   PlusGlyph,
   UndoGlyph,
+  isLayoutMoving,
+  watchLayoutMoving,
 } from '@latch-code/ui'
 import { CodeSideAnswers, CodeSideAsk, useCodeSideQuestions } from '../../conversation/CodeSideQuestions.tsx'
 import { selectedDiffRows, diffRangeExcerpt } from '../../conversation/codeSideSelection.ts'
@@ -196,10 +198,33 @@ function fitSoon(element: HTMLElement, text: string) {
 /** Every path on screen, refitted when its list changes width. One observer per list: rows come by the hundred. */
 const fitted = new Map<HTMLElement, string>()
 const watchedLists = new WeakSet<Element>()
+let deferredListFit = false
+let listFitFrame = 0
+let unwatchListFit: (() => void) | undefined
+function refitAllPaths() {
+  for (const [element, text] of fitted) fitSoon(element, text)
+}
 const listWidths =
   typeof ResizeObserver === 'function'
     ? new ResizeObserver(() => {
-        for (const [element, text] of fitted) fitSoon(element, text)
+        if (isLayoutMoving()) {
+          deferredListFit = true
+          unwatchListFit ??= watchLayoutMoving(() => {
+            if (!isLayoutMoving() && deferredListFit) {
+              deferredListFit = false
+              unwatchListFit?.()
+              unwatchListFit = undefined
+              if (!listFitFrame) {
+                listFitFrame = requestAnimationFrame(() => {
+                  listFitFrame = 0
+                  refitAllPaths()
+                })
+              }
+            }
+          })
+          return
+        }
+        refitAllPaths()
       })
     : undefined
 

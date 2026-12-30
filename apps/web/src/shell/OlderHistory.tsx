@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { holdsOlder, type TaskDetail } from '@latch-code/protocol'
-import { Skeleton, Spinner } from '@latch-code/ui'
+import { Skeleton, Spinner, isWidthResizing, watchLayoutMoving } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { joinHistoryRows } from '../core/projection.ts'
 import {
@@ -212,13 +212,27 @@ export function useOlderHistory(
 
     // Decided before paint, once the reading position is set in the same commit: before that, every reader is at the top.
     const cancel = readAfterCommit(check)
-    const resize = new ResizeObserver(schedule)
+    let deferredResize = false
+    const resize = new ResizeObserver(() => {
+      if (isWidthResizing()) {
+        deferredResize = true
+        return
+      }
+      schedule()
+    })
+    const unwatchLayout = watchLayoutMoving(() => {
+      if (!isWidthResizing() && deferredResize) {
+        deferredResize = false
+        schedule()
+      }
+    })
     resize.observe(element)
     if (element.firstElementChild) resize.observe(element.firstElementChild)
     element.addEventListener('scroll', schedule, { passive: true })
     for (const kind of ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const) element.addEventListener(kind, moved, { passive: true })
     return () => {
       cancel()
+      unwatchLayout()
       resize.disconnect()
       element.removeEventListener('scroll', schedule)
       for (const kind of ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const) element.removeEventListener(kind, moved)

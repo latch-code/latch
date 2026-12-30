@@ -2,7 +2,7 @@
   /* Only the title row and the project grid follow the divider. Stop at their content boundaries. */
   .pj-head,
   .pj-main,
-  .pj-panel {
+  .pj-panel > * {
     --project-panel-width: initial;
   }
   .app-shell[data-project-wide] .pj-main {
@@ -11,12 +11,17 @@
   }
   .app-shell[data-project-wide] > .titlebar .titlebar-views {
     margin-inline-end: var(--project-panel-width);
+    transition: margin-inline-end var(--m-panel) var(--e-panel);
+  }
+  .app-shell[data-project-wide] > .titlebar[data-resizing] .titlebar-views {
+    transition: none;
   }
   .app-shell[data-project-wide] .pj-panel-head {
     height: var(--title-row);
   }
   .pj-body,
   .pj-main,
+  .pj-panel-track,
   .pj-panel,
   .pj-detail,
   .pj-direct,
@@ -34,9 +39,79 @@
     grid-template-rows: minmax(0, 1fr);
     grid-template-columns: minmax(0, 1fr);
   }
+  .pj-body[data-column] {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) 0px;
+    transition: grid-template-columns var(--m-panel) var(--e-panel);
+  }
   .pj-body[data-dual] {
     position: relative;
     grid-template-columns: minmax(0, 1fr) var(--project-panel-width);
+  }
+  .pj-body[data-folding] {
+    transition-duration: calc(var(--m-panel) * 0.7);
+    transition-timing-function: var(--e-exit);
+  }
+  .pj-body:is([data-resizing], [data-placed]) {
+    transition: none;
+  }
+  .pj-panel-track {
+    height: 100%;
+    overflow: clip;
+  }
+  .pj-panel-track > .pj-panel {
+    width: var(--project-panel-width);
+    height: 100%;
+    border-left: 1px solid var(--line);
+    opacity: 1;
+    transform: none;
+    transition:
+      transform var(--m-panel) var(--e-panel),
+      opacity var(--m-panel) var(--e-panel);
+  }
+  @starting-style {
+    .pj-body:not([data-placed]) > .pj-panel-track > .pj-panel {
+      opacity: 0;
+      transform: translateX(var(--sp-16));
+    }
+  }
+  .pj-panel-track[data-leaving] > .pj-panel {
+    opacity: 0;
+    transform: translateX(var(--sp-16));
+    transition:
+      transform calc(var(--m-panel) * 0.7) var(--e-exit),
+      opacity calc(var(--m-panel) * 0.7) var(--e-exit);
+  }
+  .pj-body:is([data-resizing], [data-placed]) > .pj-panel-track > .pj-panel {
+    transition: none;
+  }
+  :where(:root:is([data-motion='reduce'], [data-capture='still'])) .app-shell[data-project-wide] > .titlebar .titlebar-views,
+  :where(:root:is([data-motion='reduce'], [data-capture='still'])) .pj-body[data-column],
+  :where(:root:is([data-motion='reduce'], [data-capture='still'])) .pj-panel-track > .pj-panel,
+  :where(:root:is([data-motion='reduce'], [data-capture='still'])) .pj-panel-track[data-leaving] > .pj-panel {
+    transform: none;
+    transition: none;
+  }
+  @starting-style {
+    :where(:root:is([data-motion='reduce'], [data-capture='still'])) .pj-body:not([data-placed]) > .pj-panel-track > .pj-panel {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .app-shell[data-project-wide] > .titlebar .titlebar-views,
+    .pj-body[data-column],
+    .pj-panel-track > .pj-panel,
+    .pj-panel-track[data-leaving] > .pj-panel {
+      transform: none;
+      transition: none;
+    }
+    @starting-style {
+      .pj-body:not([data-placed]) > .pj-panel-track > .pj-panel {
+        opacity: 1;
+        transform: none;
+      }
+    }
   }
   .pj-resize {
     inset: 0 calc(var(--project-panel-width) - 3px) 0 auto;
@@ -516,9 +591,6 @@
   .pj-sheet {
     container: pj-panel / inline-size;
     background: var(--canvas);
-  }
-  .pj-body[data-dual] > .pj-panel {
-    border-left: 1px solid var(--line);
   }
   .pj-panel-head {
     padding-inline: var(--sp-12);

@@ -4,6 +4,7 @@ import { CloseGlyph } from './glyphs/index.tsx'
 import { Icon, type IconComponent } from './icon.tsx'
 import { cx, nextIndex } from './internal.ts'
 import { Menu, type MenuItem } from './menu.tsx'
+import { isLayoutMoving, watchLayoutMoving } from './resize.tsx'
 import { fitTabs } from './tabFit.ts'
 
 export interface TabOption<T extends string> {
@@ -225,16 +226,31 @@ export function PanelTabs<T extends string>({
     const element = row.current
     if (!element || typeof ResizeObserver === 'undefined') return undefined
     let frame: number | undefined
-    const observer = new ResizeObserver(() => {
+    let deferred = false
+    const schedule = () => {
       if (frame !== undefined) return
       frame = requestAnimationFrame(() => {
         frame = undefined
         fit()
       })
+    }
+    const observer = new ResizeObserver(() => {
+      if (isLayoutMoving()) {
+        deferred = true
+        return
+      }
+      schedule()
+    })
+    const unwatch = watchLayoutMoving(() => {
+      if (!isLayoutMoving() && deferred) {
+        deferred = false
+        schedule()
+      }
     })
     observer.observe(element)
     return () => {
       if (frame !== undefined) cancelAnimationFrame(frame)
+      unwatch()
       observer.disconnect()
     }
   }, [fit])

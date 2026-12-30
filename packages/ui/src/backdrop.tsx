@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import { createBackdropEngine, type BackdropEngine, type BackdropKind, type BackdropStats, type Hole } from './backdrop-engine.ts'
 import { captureStill, motionAllowed, watchMotion } from './changes.ts'
 import { cx, PHONE_QUERY } from './internal.ts'
+import { isLayoutMoving, watchLayoutMoving } from './resize.tsx'
 import { streamingInView, watchStreaming } from './stream.ts'
 
 export type { BackdropKind, BackdropStats } from './backdrop-engine.ts'
@@ -164,10 +165,20 @@ export function Backdrop({
     const regions = new Set<Element>()
     let affectsHoles = new WeakMap<Element, boolean>()
     let frame = 0
+    let layoutFrozen = false
+    let pendingAfterLayout = false
+    let securityBypass = false
+
+    const holdsHardHole = (node: Node): boolean =>
+      node instanceof Element && (node.matches(HARD_HOLES) || (node.firstElementChild !== null && node.querySelector(HARD_HOLES) !== null))
 
     const isHidden = () => element.closest('[hidden]') !== null || (element.clientWidth === 0 && element.clientHeight === 0)
     const sizes = new ResizeObserver(entries => {
       if (inputs.current.paused && isHidden()) return
+      if (!securityBypass && (layoutFrozen || isLayoutMoving())) {
+        pendingAfterLayout = true
+        return
+      }
       for (const entry of entries) {
         if (entry.target !== element) continue
         created.resize(entry.contentRect.width, entry.contentRect.height, Math.min(window.devicePixelRatio || 1, 2))
@@ -182,6 +193,10 @@ export function Backdrop({
     const measure = () => {
       frame = 0
       if (element.closest('[hidden]') !== null) return
+      if (!securityBypass && (layoutFrozen || isLayoutMoving())) {
+        pendingAfterLayout = true
+        return
+      }
       const box = element.getBoundingClientRect()
       if (box.width <= 0 || box.height <= 0) return
       const width = element.clientWidth > 0 ? element.clientWidth : box.width
@@ -250,7 +265,20 @@ export function Backdrop({
     // A region that appears, leaves, or is marked later. With a measure already due there is nothing to look for; and
     // a region that leaves is one the last measure found, so what was removed is not searched.
     const marks = new MutationObserver(records => {
-      if (frame !== 0 || (inputs.current.paused && isHidden())) return
+      if (inputs.current.paused && isHidden()) return
+      // A security surface arriving mid-drag must cut through the backdrop at once, never wait for release.
+      if (!securityBypass && (layoutFrozen || isLayoutMoving())) {
+        for (const record of records) {
+          if ((record.type === 'attributes' && record.attributeName === 'data-secure') || [...record.addedNodes].some(holdsHardHole)) {
+            securityBypass = true
+            unfreezeLayout(true)
+            return
+          }
+        }
+        pendingAfterLayout = true
+        return
+      }
+      if (frame !== 0) return
       let removed = false
       for (const record of records) {
         if (record.type === 'attributes') {
@@ -324,6 +352,38 @@ export function Backdrop({
     let unwatchStream: (() => void) | undefined
     let unwatchMotion: (() => void) | undefined
     let unwatchPower: (() => void) | undefined
+    let unwatchLayout: (() => void) | undefined
+
+    const unfreezeLayout = (forceRemeasure = false) => {
+      if (!layoutFrozen) return
+      layoutFrozen = false
+      element.style.removeProperty('width')
+      element.style.removeProperty('height')
+      gate('layout', false)
+      if (pendingAfterLayout || forceRemeasure) {
+        pendingAfterLayout = false
+        schedule()
+      }
+    }
+    const syncLayoutMoving = () => {
+      const moving = isLayoutMoving()
+      if (moving) {
+        if (layoutFrozen || securityBypass) return
+        // Hold the bitmap's current CSS box so resizing the pane clips the backdrop instead of reallocating and
+        // redrawing a multi-megapixel Retina canvas on every drag or transition frame.
+        const w = element.clientWidth
+        const h = element.clientHeight
+        if (w > 0 && h > 0) {
+          element.style.width = `${w}px`
+          element.style.height = `${h}px`
+        }
+        layoutFrozen = true
+        gate('layout', true)
+      } else {
+        securityBypass = false
+        unfreezeLayout()
+      }
+    }
 
     const attachInteractive = () => {
       if (interactiveAttached) return
@@ -369,6 +429,8 @@ export function Backdrop({
       unwatchPower = watchLowPower(low => {
         gate('power', low)
       })
+      unwatchLayout = watchLayoutMoving(syncLayoutMoving)
+      syncLayoutMoving()
       schedule()
     }
     const detachObservers = () => {
@@ -378,6 +440,15 @@ export function Backdrop({
         cancelAnimationFrame(frame)
         frame = 0
       }
+      unwatchLayout?.()
+      unwatchLayout = undefined
+      if (layoutFrozen) {
+        layoutFrozen = false
+        element.style.removeProperty('width')
+        element.style.removeProperty('height')
+        gate('layout', false)
+      }
+      pendingAfterLayout = false
       sizes.disconnect()
       regions.clear()
       affectsHoles = new WeakMap()
