@@ -24,7 +24,7 @@ import type { HarnessInfo } from './harnesses.ts'
 import type { ProviderSummary, SessionDefaults, UnusableProvider, WorkspaceInfo, WorktreeCleanupPolicy } from './settings.ts'
 import type { TaskStreamStamp } from './task-delta.ts'
 import type { CustomizationState } from './customization.ts'
-import type { HostNotificationsView } from './notifications.ts'
+import type { HostNotificationsView } from './notifications-types.ts'
 import type { WorkItemSummary } from './work-items.ts'
 import type { WorkProposalSummary } from './work-proposals.ts'
 

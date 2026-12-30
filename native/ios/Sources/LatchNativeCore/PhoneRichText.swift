@@ -121,10 +121,11 @@ public enum PhoneRichText {
 
     public static func blocks(_ text: String, purpose: Purpose = .reply) -> [PhoneRichBlock]? {
         guard text.utf8.count <= limit else { return nil }
-        let repair = purpose == .reply && mayHaveBracketEmphasis(text)
-        if repair, let plain = simpleParagraphs(text) { return plain }
-        guard nesting(text) <= maxNesting else { return nil }
-        let source = mathFences(text)
+        let input = purpose == .reply && mayHaveCodexDirectives(text) ? normalizeCodexDirectives(text) : text
+        let repair = purpose == .reply && mayHaveBracketEmphasis(input)
+        if repair, let plain = simpleParagraphs(input) { return plain }
+        guard nesting(input) <= maxNesting else { return nil }
+        let source = mathFences(input)
         let diagramLines = source.range(of: "mermaid", options: .caseInsensitive) == nil ? [] :
             source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard var parsed = parse(source, diagramLines: diagramLines, repair: repair, cutLines: nil) else { return nil }
@@ -146,7 +147,7 @@ public enum PhoneRichText {
         let grown = previous.map { $0.clean > 0 && bytes.count >= $0.text.utf8.count && bytes.starts(with: $0.text.utf8) } ?? false
         // Only the new bytes, and one before them for a token across the boundary, still need the guard scan.
         var clean = grown ? previous?.clean ?? 0 : 0
-        guard tailSafe(bytes, from: max(0, clean - 1)) else { return PhoneRichStream(text: text, blocks: blocks(text)) }
+        guard !mayHaveCodexDirectives(text), tailSafe(bytes, from: max(0, clean - 1)) else { return PhoneRichStream(text: text, blocks: blocks(text)) }
         clean = bytes.count
         var start = 0, head: [PhoneRichBlock] = [], headNesting = 0, fence = FenceScan()
         if grown, let previous, previous.cut > 0 {
@@ -542,6 +543,329 @@ public enum PhoneRichText {
             if let open = mathOpen { lines[open] = "```math"; lines[index] = "```"; mathOpen = nil } else { mathOpen = index }
         }
         return lines.joined(separator: "\n")
+    }
+
+    private static let codexDirectiveHint = try! NSRegularExpression(
+        pattern: #"::(?:browser-complete|code-comment)\b|:(?:codex-file-citation|codex-followup)\b"#
+    )
+    private static let codexBlockPrefix = try! NSRegularExpression(
+        pattern: #"^ {0,3}::(browser-complete|code-comment)(?=$|[ \t\[{])"#
+    )
+
+    static func mayHaveCodexDirectives(_ text: String) -> Bool {
+        text.utf8.contains(58) && firstMatchRange(codexDirectiveHint, in: text) != nil
+    }
+
+    private static func escapeDirectiveMarkdown(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.count)
+        for ch in text {
+            if ch == "\n" || ch == "\r" {
+                out.append(" ")
+            } else if #"\*_`[]<>~#"#.contains(ch) {
+                out.append("\\")
+                out.append(ch)
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
+    private static func parseBracketLabel(_ text: String, from start: String.Index) -> (String, String.Index)? {
+        guard start < text.endIndex, text[start] == "[" else { return nil }
+        var i = text.index(after: start)
+        var out = ""
+        var count = 0
+        while i < text.endIndex && count < 512 {
+            let ch = text[i]
+            if ch == "\n" || ch == "\r" || ch == "[" { return nil }
+            if ch == "\\" {
+                let next = text.index(after: i)
+                guard next < text.endIndex, text[next] != "\n", text[next] != "\r" else { return nil }
+                out.append(text[next])
+                i = text.index(after: next)
+                count += 1
+                continue
+            }
+            if ch == "]" { return (out, text.index(after: i)) }
+            out.append(ch)
+            i = text.index(after: i)
+            count += 1
+        }
+        return nil
+    }
+
+    private static func parseAttributeBlock(_ text: String, from start: String.Index) -> ([String: String], String.Index)? {
+        guard start < text.endIndex, text[start] == "{" else { return nil }
+        var i = text.index(after: start)
+        var attrs: [String: String] = [:]
+        var scanned = 0
+        func isKeyChar(_ ch: Character, first: Bool) -> Bool {
+            guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
+            let v = scalar.value
+            if (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v) || v == 0x5F { return true }
+            return !first && ((0x30...0x39).contains(v) || v == 0x2D)
+        }
+        while i < text.endIndex && scanned < 4096 {
+            while i < text.endIndex && (text[i] == " " || text[i] == "\t" || text[i] == ",") {
+                i = text.index(after: i); scanned += 1
+            }
+            guard i < text.endIndex else { return nil }
+            if text[i] == "}" { return (attrs, text.index(after: i)) }
+            if text[i] == "\n" || text[i] == "\r" || attrs.count >= 16 { return nil }
+            guard isKeyChar(text[i], first: true) else { return nil }
+            let keyStart = i
+            i = text.index(after: i); scanned += 1
+            var keyLen = 1
+            while i < text.endIndex && keyLen < 32 && isKeyChar(text[i], first: false) {
+                i = text.index(after: i); scanned += 1; keyLen += 1
+            }
+            let key = String(text[keyStart..<i])
+            while i < text.endIndex && (text[i] == " " || text[i] == "\t") {
+                i = text.index(after: i); scanned += 1
+            }
+            guard i < text.endIndex else { return nil }
+            var value = ""
+            if text[i] == "=" {
+                i = text.index(after: i); scanned += 1
+                while i < text.endIndex && (text[i] == " " || text[i] == "\t") {
+                    i = text.index(after: i); scanned += 1
+                }
+                guard i < text.endIndex else { return nil }
+                if text[i] == "\"" || text[i] == "'" {
+                    let quote = text[i]
+                    i = text.index(after: i); scanned += 1
+                    var closed = false
+                    while i < text.endIndex && scanned < 4096 {
+                        let ch = text[i]
+                        if ch == "\n" || ch == "\r" { return nil }
+                        if ch == "\\" {
+                            let next = text.index(after: i)
+                            guard next < text.endIndex, text[next] != "\n", text[next] != "\r" else { return nil }
+                            let esc = text[next]
+                            if esc == "n" { value.append("\n") }
+                            else if esc == "t" { value.append("\t") }
+                            else if esc != "r" { value.append(esc) }
+                            i = text.index(after: next); scanned += 2
+                            continue
+                        }
+                        if ch == quote { i = text.index(after: i); scanned += 1; closed = true; break }
+                        value.append(ch); i = text.index(after: i); scanned += 1
+                    }
+                    guard closed else { return nil }
+                } else {
+                    let valStart = i
+                    while i < text.endIndex && scanned < 4096 {
+                        let ch = text[i]
+                        if ch == " " || ch == "\t" || ch == "," || ch == "}" { break }
+                        if ch == "\n" || ch == "\r" || ch == "\"" || ch == "'" || ch == "{" || ch == "<" || ch == ">" { return nil }
+                        i = text.index(after: i); scanned += 1
+                    }
+                    guard i > valStart else { return nil }
+                    value = String(text[valStart..<i])
+                }
+                if i < text.endIndex && text[i] != " " && text[i] != "\t" && text[i] != "," && text[i] != "}" { return nil }
+            } else if text[i] != " " && text[i] != "\t" && text[i] != "," && text[i] != "}" {
+                return nil
+            }
+            attrs[key] = value
+        }
+        return nil
+    }
+
+    private static func formatCodexFileTarget(_ path: String, start: Int?, end: Int?) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, let start else { return trimmed }
+        if firstMatchRange(bareStripRegex, in: trimmed) != nil { return trimmed }
+        if let end, end > start { return "\(trimmed)#L\(start)-L\(end)" }
+        return "\(trimmed)#L\(start)"
+    }
+
+    private static func parsePositiveInt(_ raw: String?) -> Int? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.count <= 8, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let value = Int(trimmed), value >= 1, value <= 10_000_000 else { return nil }
+        return value
+    }
+
+    private static func codexBlockReplacement(_ line: String) -> String? {
+        guard let match = codexBlockPrefix.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)),
+              let fullRange = Range(match.range, in: line),
+              let nameRange = Range(match.range(at: 1), in: line) else { return nil }
+        let name = String(line[nameRange])
+        var at = fullRange.upperBound
+        var label: String?
+        if at < line.endIndex && line[at] == "[" {
+            guard let parsed = parseBracketLabel(line, from: at) else { return nil }
+            let trimmed = parsed.0.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty { label = trimmed }
+            at = parsed.1
+        }
+        var attrs: [String: String]?
+        if at < line.endIndex && line[at] == "{" {
+            guard let parsed = parseAttributeBlock(line, from: at) else { return nil }
+            attrs = parsed.0
+            at = parsed.1
+        }
+        guard line[at...].allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
+        if name == "browser-complete" {
+            let title = attrs?["title"]?.trimmingCharacters(in: .whitespaces)
+            let shown = (title?.isEmpty == false ? title! : label) ?? "Browser step finished"
+            return "> \(escapeDirectiveMarkdown(shown))"
+        }
+        guard let attrs else { return nil }
+        let rawTitle = attrs["title"]?.trimmingCharacters(in: .whitespaces)
+        let title = rawTitle?.isEmpty == false ? rawTitle : label
+        let rawBody = attrs["body"]?.trimmingCharacters(in: .whitespaces)
+        let body = rawBody?.isEmpty == false ? rawBody : nil
+        guard title != nil || body != nil else { return nil }
+        var headParts: [String] = []
+        if let rawP = attrs["priority"]?.trimmingCharacters(in: .whitespaces).uppercased() {
+            let digit = rawP.hasPrefix("P") ? String(rawP.dropFirst()) : rawP
+            if ["0", "1", "2", "3"].contains(digit),
+               !(title?.range(of: #"^\[?P[0-3]\]?\b"#, options: [.regularExpression, .caseInsensitive]) != nil) {
+                headParts.append("[P\(digit)]")
+            }
+        }
+        if let title { headParts.append(title) }
+        let file = (attrs["file"] ?? attrs["path"])?.trimmingCharacters(in: .whitespaces)
+        let start = parsePositiveInt(attrs["start"] ?? attrs["line"])
+        let rawEnd = parsePositiveInt(attrs["end"])
+        let end = (start != nil && rawEnd != nil && rawEnd! >= start!) ? rawEnd : nil
+        let location = file?.isEmpty == false ? formatCodexFileTarget(file!, start: start, end: end) : nil
+        let head = headParts.joined(separator: " ")
+        let joined = [head, body].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " — ")
+        let summary = location != nil && !joined.isEmpty ? "\(joined) (\(location!))" : (!joined.isEmpty ? joined : (location ?? ""))
+        return "> \(escapeDirectiveMarkdown(summary))"
+    }
+
+    private static func replaceCodexInlineInChunk(_ chunk: String) -> String {
+        guard chunk.contains(":codex-") else { return chunk }
+        var out = ""
+        var cursor = chunk.startIndex
+        var searchFrom = chunk.startIndex
+        while let hit = chunk.range(of: ":codex-", range: searchFrom..<chunk.endIndex) {
+            var colonStart = hit.lowerBound
+            if colonStart > chunk.startIndex && chunk[chunk.index(before: colonStart)] == ":" {
+                colonStart = chunk.index(before: colonStart)
+            }
+            let validBefore: Bool = {
+                guard colonStart > chunk.startIndex else { return true }
+                let prev = chunk[chunk.index(before: colonStart)]
+                return !(prev.isASCII && (prev.isLetter || prev.isNumber || prev == "_" || prev == ":" || prev == "-"))
+            }()
+            var at = colonStart
+            var colons = 0
+            while at < chunk.endIndex && chunk[at] == ":" { colons += 1; at = chunk.index(after: at) }
+            guard validBefore, colons == 1 || colons == 2 else {
+                searchFrom = hit.upperBound
+                continue
+            }
+            let isCitation = chunk[at...].hasPrefix("codex-file-citation")
+            let isFollowup = !isCitation && chunk[at...].hasPrefix("codex-followup")
+            guard isCitation || isFollowup else {
+                searchFrom = hit.upperBound
+                continue
+            }
+            at = chunk.index(at, offsetBy: isCitation ? 19 : 14)
+            guard at < chunk.endIndex && (chunk[at] == "[" || chunk[at] == "{") else {
+                searchFrom = hit.upperBound
+                continue
+            }
+            var label: String?
+            if chunk[at] == "[" {
+                guard let parsed = parseBracketLabel(chunk, from: at) else { searchFrom = hit.upperBound; continue }
+                let trimmed = parsed.0.trimmingCharacters(in: .whitespaces)
+                if !trimmed.isEmpty { label = trimmed }
+                at = parsed.1
+            }
+            var attrs: [String: String]?
+            if at < chunk.endIndex && chunk[at] == "{" {
+                guard let parsed = parseAttributeBlock(chunk, from: at) else { searchFrom = hit.upperBound; continue }
+                attrs = parsed.0
+                at = parsed.1
+            }
+            let replacement: String
+            if isCitation {
+                let rawPath = (attrs?["path"] ?? attrs?["file"])?.trimmingCharacters(in: .whitespaces)
+                guard let rawPath, !rawPath.isEmpty else { searchFrom = hit.upperBound; continue }
+                let start = parsePositiveInt(attrs?["start"] ?? attrs?["line"])
+                let rawEnd = parsePositiveInt(attrs?["end"])
+                let end = (start != nil && rawEnd != nil && rawEnd! >= start!) ? rawEnd : nil
+                let target = formatCodexFileTarget(rawPath, start: start, end: end)
+                let shown = label ?? target
+                if let url = URL(string: target), localReference(url) != nil, !target.contains(")"), !target.contains(" ") {
+                    replacement = "[\(escapeDirectiveMarkdown(shown))](\(target))"
+                } else {
+                    replacement = escapeDirectiveMarkdown(shown)
+                }
+            } else {
+                let prompt = attrs?["prompt"]?.trimmingCharacters(in: .whitespaces)
+                let shown = label ?? (prompt?.isEmpty == false ? prompt : nil)
+                guard let shown else { searchFrom = hit.upperBound; continue }
+                replacement = escapeDirectiveMarkdown(shown)
+            }
+            out += chunk[cursor..<colonStart]
+            out += replacement
+            cursor = at
+            searchFrom = at
+        }
+        if cursor == chunk.startIndex { return chunk }
+        out += chunk[cursor...]
+        return out
+    }
+
+    private static func replaceCodexInlineOutsideCode(_ line: String) -> String {
+        guard line.contains(":codex-") else { return line }
+        var out = ""
+        var i = line.startIndex
+        while i < line.endIndex {
+            guard let tick = line[i...].firstIndex(of: "`") else {
+                out += replaceCodexInlineInChunk(String(line[i...]))
+                break
+            }
+            out += replaceCodexInlineInChunk(String(line[i..<tick]))
+            var runEnd = tick
+            while runEnd < line.endIndex && line[runEnd] == "`" { runEnd = line.index(after: runEnd) }
+            let ticks = String(line[tick..<runEnd])
+            let escaped = tick > line.startIndex && line[line.index(before: tick)] == "\\"
+            if !escaped, let close = line.range(of: ticks, range: runEnd..<line.endIndex) {
+                out += line[tick..<close.upperBound]
+                i = close.upperBound
+            } else {
+                out += line[tick..<runEnd]
+                i = runEnd
+            }
+        }
+        return out
+    }
+
+    /** Rewrites known Codex directives outside fenced and inline code into clean Markdown before Foundation parses. */
+    static func normalizeCodexDirectives(_ text: String) -> String {
+        var fence = FenceScan()
+        let lines = text.components(separatedBy: "\n")
+        var out: [String] = []
+        out.reserveCapacity(lines.count)
+        for index in lines.indices {
+            let raw = lines[index]
+            let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
+            let wasOpen = fence.open != nil
+            fence.feed(Substring(line))
+            if wasOpen || fence.open != nil {
+                out.append(raw)
+                continue
+            }
+            if let block = codexBlockReplacement(line) {
+                if let prev = out.last, !prev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append("") }
+                out.append(block)
+                if index + 1 < lines.count, !lines[index + 1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append("") }
+            } else {
+                out.append(replaceCodexInlineOutsideCode(raw))
+            }
+        }
+        return out.joined(separator: "\n")
     }
 
     private struct Builder {

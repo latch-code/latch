@@ -631,7 +631,7 @@ object RichMarkdownEngine {
 
   fun parseInline(text: String): List<InlineRun> {
     if (text.isEmpty()) return emptyList()
-    if (!text.contains('`') && !text.contains('*') && !text.contains('[')) {
+    if (!text.contains('`') && !text.contains('*') && !text.contains('[') && !text.contains(":codex-")) {
       return listOf(InlineRun.Plain(text))
     }
     val runs = ArrayList<InlineRun>()
@@ -687,6 +687,20 @@ object RichMarkdownEngine {
             i = closeParen + 1
             continue
           }
+        }
+      }
+      if (ch == ':' && text.contains(":codex-")) {
+        val directive = CodexDirectives.parseInlineAt(text, i)
+        if (directive != null) {
+          flushPlain()
+          val candidate = directive.fileTarget?.let(::codeFileCandidate)
+          if (candidate != null) {
+            runs.add(InlineRun.Code(directive.display, candidate))
+          } else {
+            runs.add(InlineRun.Plain(directive.display))
+          }
+          i = directive.end
+          continue
         }
       }
       plainBuf.append(ch)

@@ -1,3 +1,4 @@
+import { closeStreamingCodexDirective, parseCodexBlockDirective } from '@latch-code/protocol'
 import { isEmphasisPunctuation } from './quotedEmphasis.ts'
 
 const whitespace = (value: string | undefined) => value === undefined || /\s/u.test(value)
@@ -96,6 +97,26 @@ function inCode(source: string): boolean {
  */
 export function closeInline(source: string): string {
   if (FENCE.test(source)) return source
+  if (source.includes('::')) {
+    const headBreak = source.lastIndexOf('\n')
+    const lastLine = headBreak < 0 ? source : source.slice(headBreak + 1)
+    if (/^ {0,3}::(?:browser|code-comment)/u.test(lastLine) && !(headBreak >= 0 && inCode(source.slice(0, headBreak)))) {
+      let prefix = closeStreamingCodexDirective(source)
+      const trailingDirectives: string[] = []
+      while (true) {
+        const lastBreak = prefix.lastIndexOf('\n')
+        const tailLine = lastBreak < 0 ? prefix : prefix.slice(lastBreak + 1)
+        if (parseCodexBlockDirective(tailLine) === undefined) break
+        if (lastBreak >= 0 && inCode(prefix.slice(0, lastBreak))) break
+        trailingDirectives.push(tailLine)
+        if (lastBreak < 0) return trailingDirectives.reverse().join('\n')
+        prefix = prefix.slice(0, lastBreak)
+      }
+      if (trailingDirectives.length > 0) {
+        return `${closeInline(prefix)}\n${trailingDirectives.reverse().join('\n')}`
+      }
+    }
+  }
   let text = tableHeader(source)
   // An unfinished URL never becomes a live partial link. Images remain under the existing image policy.
   const destination = text.lastIndexOf('](')

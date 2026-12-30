@@ -220,6 +220,36 @@ describe('Markdown export', () => {
     expect(markdown).toContain('- 项目：``/w`d``')
   })
 
+  it('formats Codex markdown directives cleanly in exported Markdown while keeping code fences literal', () => {
+    const base = detail()
+    const markdown = transcriptMarkdown({
+      ...base,
+      messages: [
+        { id: 'u1', role: 'user', text: '检查 PR' },
+        {
+          id: 'a1',
+          role: 'assistant',
+          text: [
+            '详见 :codex-file-citation[App.tsx]{path="apps/web/src/App.tsx" line=12}。',
+            '',
+            '::browser-complete{title="Checked browser attachment access"}',
+            '',
+            '::browser-complete{}',
+            '',
+            '```markdown',
+            '::browser-complete{title="Literal in fence"}',
+            '```',
+          ].join('\n'),
+          state: 'completed',
+        },
+      ],
+    })
+    expect(markdown).toContain('详见 App.tsx。')
+    expect(markdown).toContain('\nChecked browser attachment access\n')
+    expect(markdown).toContain('\n浏览器操作已结束\n')
+    expect(markdown).toContain('```markdown\n::browser-complete{title="Literal in fence"}\n```')
+  })
+
   it('exports per-turn checklist steps and omits quiet checklist tool calls', () => {
     const base = detail()
     const markdown = transcriptMarkdown({

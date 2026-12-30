@@ -908,6 +908,12 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(cleaned).not.toContain('truncatedWithoutClosingFence')
     expect(cleaned).not.toContain('| --- |')
     expect(cleaned).not.toContain('<span>')
+    expect(cleanNotificationExcerpt('::browser-complete{title="Checked browser attachment access"}', 120)).toBe(
+      'Checked browser attachment access',
+    )
+    expect(cleanNotificationExcerpt('详见 :codex-file-citation[App.tsx]{path="apps/web/src/App.tsx" line=12}。', 120)).toBe(
+      '详见 App.tsx。',
+    )
 
     const hub = new HostNotificationHub(() => false)
     const running = makeTask({ id: 'sess-q', title: 'Latch Icon Repository Location', status: 'running', runId: 'run-q1' })
