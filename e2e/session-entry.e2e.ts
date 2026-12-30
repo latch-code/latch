@@ -619,7 +619,11 @@ describe('entering a session from the sidebar', () => {
    * Presses the session's row and returns every frame of the next `watchMs`, with what the browser fetched meanwhile.
    * `rest`: how long the pointer lies on the row first. `press`: how long the button stays down, about 90 ms for a hand.
    */
-  async function enter(name: keyof typeof ids, how: { rest?: number; press?: number } = {}, watchMs = WATCH) {
+  async function enter(
+    name: keyof typeof ids,
+    how: { rest?: number; press?: number; beforeRelease?: () => Promise<void> } = {},
+    watchMs = WATCH,
+  ) {
     const id = ids[name]
     const row = page.locator(`#session-navigation [data-task-id="${id}"]`).first()
     await row.scrollIntoViewIfNeeded()
@@ -684,6 +688,7 @@ describe('entering a session from the sidebar', () => {
       const pressed = answer()
       await page.mouse.down()
       await pressed(how.press ?? 0)
+      await how.beforeRelease?.()
       await page.mouse.up()
     }
     const clickedAt = await clicked
@@ -839,4 +844,34 @@ describe('entering a session from the sidebar', () => {
     // session is opened stands there, and only what comes in under the reader's eyes fades in.
     expect(entries.map(entry => [entry.kind, entry.session, entry.arrived])).toEqual(entries.map(entry => [entry.kind, entry.session, 0]))
   }, 240_000)
+
+  it.skipIf(bench)('keeps a first reply still when the pressed row has its detail before its file references', async () => {
+    // Start a fresh page away from the short conversation, even when the preceding test ended there.
+    await page.locator(`#session-navigation [data-task-id="${ids.history}"]`).first().click()
+    await page.reload()
+    await connected(page)
+    const id = ids.short
+    let ready = false
+    await page.route(
+      `**/tasks/${id}/files/resolve`,
+      async route => {
+        const response = await route.fetch()
+        ready = true
+        // The file answer is ready before the click. Deliver it only after one frame has selected the row.
+        await page.waitForFunction(target => window.entryFrames.at(-1)?.current === target, id)
+        await route.fulfill({ response })
+      },
+      { times: 1 },
+    )
+    const entry = await enter('short', {
+      rest: 0,
+      press: PRESS,
+      beforeRelease: async () => {
+        await expect.poll(() => ready).toBe(true)
+      },
+    })
+    expect(entry.firstFrameMs).toBeGreaterThanOrEqual(0)
+    expect(entry.maxMove).toBe(0)
+    expect(entry.firstFrame?.icons[0]).toBeGreaterThan(0)
+  })
 })

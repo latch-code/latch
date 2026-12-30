@@ -97,8 +97,7 @@ const openAgentHome = async (page: Page) => {
   await page.locator('.sidebar-quick').getByRole('button', { name: '总览', exact: true }).click()
 }
 /**
- * ⇧⌘1 and ⇧⌘2 move the page to the other place, not only the list. Two frames later the focus lands on that place's
- * first action (both places have one, so by name), and a test that moves the focus on must wait for it.
+ * ⇧⌘1 and ⇧⌘2 switch the page and the list. With no further input, the destination's primary action takes focus.
  */
 const goByKey = async (page: Page, name: 'Code' | '我的 Agent') => {
   await page.keyboard.press(name === 'Code' ? 'Meta+Shift+Digit1' : 'Meta+Shift+Digit2')

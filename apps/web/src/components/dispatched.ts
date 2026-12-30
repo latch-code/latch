@@ -4,7 +4,7 @@ import { readsAgents } from '../agents/model.ts'
 import { parseTime } from '../core/hostClock.ts'
 import { awaitsReview } from '../core/projectNavigation.ts'
 import type { NeedsYouItem } from '../core/needsYou.ts'
-import type { RowMark } from '../sessions.ts'
+import { rowMark, rowStatus, type ApprovalHint, type RowMark, type RowStatus } from '../sessions.ts'
 import { ProjectTreeContext, useProjectBranch } from './projectTree.ts'
 
 type Members = {
@@ -12,13 +12,21 @@ type Members = {
   agents: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>
   catalog: AppSnapshot['catalog']
   offline: boolean
+  approvals: ReadonlyMap<string, ApprovalHint>
+  stopping: ReadonlySet<string>
 }
 const members = createContext<Members | null>(null)
 export const DispatchProvider = members.Provider
 export const useDispatchIndex = () => useContext(members)
 
 /** Only the project's visible dispatched sessions can contribute a branch or a drag source. */
-export function useDispatchMembers(snapshot: AppSnapshot, rail: boolean, offline: boolean) {
+export function useDispatchMembers(
+  snapshot: AppSnapshot,
+  rail: boolean,
+  offline: boolean,
+  approvals: Members['approvals'],
+  stopping: Members['stopping'],
+) {
   const grouped = useContext(ProjectTreeContext)?.grouped
   const enabled = rail && !!grouped?.size
   const tasks = enabled ? snapshot.tasks : undefined
@@ -29,8 +37,15 @@ export function useDispatchMembers(snapshot: AppSnapshot, rail: boolean, offline
     if (!grouped || !tasks) return null
     const index = new Map<string, TaskSummary>()
     for (const task of tasks) if (grouped.has(task.id)) index.set(task.id, task)
-    return { tasks: index, catalog, agents: { ...(customAgents && { customAgents }), ...(generalAgent && { generalAgent }) }, offline }
-  }, [grouped, tasks, catalog, customAgents, generalAgent, offline])
+    return {
+      tasks: index,
+      approvals,
+      stopping,
+      catalog,
+      agents: { ...(customAgents && { customAgents }), ...(generalAgent && { generalAgent }) },
+      offline,
+    }
+  }, [grouped, tasks, catalog, customAgents, generalAgent, offline, approvals, stopping])
 }
 
 export interface DispatchRow {
@@ -59,11 +74,26 @@ export function dispatchRows(project: string, work: readonly WorkItemSummary[], 
   return { active, returned }
 }
 
-/** The mark at the end of a task's row. */
-export function itemMark(item: WorkItemSummary): RowMark | undefined {
+/** A single dispatch can receive an approval or a stop before its board card catches up.
+ * A multi-session task still speaks for the group, never just its representative session. */
+export function itemMark(item: WorkItemSummary, status?: RowStatus): RowMark | undefined {
+  if (status && item.sessionIds.length === 1 && (status.kind === 'stopping' || status.kind === 'waiting' || item.board.group === 'running'))
+    return rowMark(status)
   if (item.board.group === 'attention') return item.board.reason === 'failed' ? 'failed' : 'waiting'
   if (awaitsReview(item)) return 'waiting'
   return item.board.group === 'running' ? 'running' : undefined
+}
+
+export function useDispatchMark() {
+  const index = useDispatchIndex()
+  return (item: WorkItemSummary) => {
+    const id = item.sessionIds.length === 1 ? item.sessionIds[0] : undefined
+    const task = id && index?.tasks.get(id)
+    return itemMark(
+      item,
+      task && index ? rowStatus(task, { approval: index.approvals.has(task.id), stopping: index.stopping.has(task.id) }) : undefined,
+    )
+  }
 }
 
 /** A row to open for something of 「需要你」. */

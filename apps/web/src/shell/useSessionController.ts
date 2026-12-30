@@ -122,7 +122,7 @@ import {
 import { retryOfRefused, type RefusedInput } from '../core/refusedInput.ts'
 import { SHELL_COPY } from './copy.ts'
 import { mayReadAhead, privateSession } from './frontSession.ts'
-import { sessionMenuSections, type BoardMarkActions, type SessionPatch } from '../sessionMenu.ts'
+import { sessionMenuSections, type BoardMarkActions, type SessionActions, type SessionPatch } from '../sessionMenu.ts'
 import { askJoinItem, leaveItem } from '../board/ItemPageJoin.tsx'
 import { codeSession, itemOfSession } from '../board/items.ts'
 import { isUnread, markSeen, markUnread, projectOf, projectForCoordinator } from '../sessions.ts'
@@ -2708,74 +2708,62 @@ export function useSessionController({
       if (done) setArchivedLast(task.archived ? null : task)
     })
   })
-  const rowMenu = useStableCallback((task: TaskSummary, clearing?: boolean): MenuSection[] =>
-    sessionMenuSections(
-      task,
-      {
-        unread: () => {
-          setSeen(previous => markUnread(previous, task.id))
-          onMarkUnread(task.id)
-        },
-        copy: () => {
-          void copyTask(task)
-        },
-        rename: () => {
-          setRenaming(task)
-        },
-        marks: boardMarks(task),
-        item: itemActions(task),
-        pin: () => pinTask(task),
-        ...(!isPersonalChat(snapshot, task)
-          ? {
-              archive: () => {
-                archiveTask(task)
-              },
-            }
-          : {}),
-        export: () => {
-          void exportTask(task)
-        },
-        ...(!isPersonalChat(snapshot, task)
-          ? {
-              remove: () => {
-                setDeleting(task)
-              },
-            }
-          : {}),
-        ...(task.worktree
-        && !task.worktree.removed
-        && catalog?.features?.worktreeLifecycle
-        && access.scopes.has('run')
-        && access.device?.dataScope !== 'work'
-          ? {
-              removeWorktree: () => {
-                setRemovingWorktree(task)
-              },
-            }
-          : {}),
-        ...(clearing !== undefined
-          ? {
-              clear: () => {
-                armClear(!clearing)
-              },
-              clearing,
-            }
-          : {}),
-        ...(access.local
-        && access.admin
-        && shellFolders(api)?.saveSessionFolder
-        && task.sessionFolder
-        && catalog
-        && !projectOf(task, catalog.workspaces)
-          ? {
-              saveProject: () => {
-                void saveSessionProject(task)
-              },
-            }
-          : {}),
-      },
-      manageable,
-    ),
+  const rowActions = useStableCallback((task: TaskSummary, isClearing?: boolean): SessionActions => ({
+    unread: () => {
+      setSeen(previous => markUnread(previous, task.id))
+      onMarkUnread(task.id)
+    },
+    copy: () => {
+      void copyTask(task)
+    },
+    rename: () => {
+      setRenaming(task)
+    },
+    marks: boardMarks(task),
+    item: itemActions(task),
+    pin: () => pinTask(task),
+    export: () => {
+      void exportTask(task)
+    },
+    ...(!isPersonalChat(snapshot, task) ? { archive: () => archiveTask(task), remove: () => setDeleting(task) } : {}),
+    ...(task.worktree
+    && !task.worktree.removed
+    && catalog?.features?.worktreeLifecycle
+    && access.scopes.has('run')
+    && access.device?.dataScope !== 'work'
+      ? {
+          removeWorktree: () => {
+            setRemovingWorktree(task)
+          },
+        }
+      : {}),
+    ...(isClearing !== undefined
+      ? {
+          clear: () => {
+            armClear(!isClearing)
+          },
+          clearing: isClearing,
+        }
+      : {}),
+    ...(access.local
+    && access.admin
+    && shellFolders(api)?.saveSessionFolder
+    && task.sessionFolder
+    && catalog
+    && !projectOf(task, catalog.workspaces)
+      ? {
+          saveProject: () => {
+            void saveSessionProject(task)
+          },
+        }
+      : {}),
+  }))
+  // Hover shortcuts render with the new snapshot, before stable action callbacks commit.
+  // A read-only device still has a catalog and can copy or export its visible sessions.
+  const menuAccess = !manageable ? 'legacy' : access.scopes.has('run') ? 'run' : 'view'
+  const rowMenu = useCallback(
+    (task: TaskSummary, isClearing?: boolean): MenuSection[] => sessionMenuSections(task, rowActions(task, isClearing), menuAccess),
+    [rowActions, menuAccess],
   )
 
   const selectedClearing = clearable ? clearing : undefined

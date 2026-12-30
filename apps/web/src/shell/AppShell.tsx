@@ -1,4 +1,5 @@
 import { WorkRail, useRailPreview } from './WorkRail.tsx'
+import { RunningWorkProvider } from './RunningWork.tsx'
 import { WorkHistory } from './WorkHistory.tsx'
 import { QuickChatProvider, QuickChatPane } from './QuickChat.tsx'
 import { ProjectTransferProvider } from './ProjectTransfer.tsx'
@@ -429,9 +430,12 @@ export function AppShell({
   const openInbox = useStableCallback(() => shell.visitInbox())
   const openGlobalBoard = useStableCallback(() => shell.openBoard())
   const atInbox = !boardOnStage && !!(shell.remoteStageActive ? shell.position?.inbox : route.inbox)
+  // Below 248px the 50px rail leaves too little room for two computer names and both list tools.
+  const compactComputers = shell.workbenchRail && sidebarWidth < 248
   const workLinks = useMemo(
     () => ({
       rail: shell.workbenchRail,
+      compactComputers,
       count: shell.needsYou.length,
       inbox: atInbox,
       openInbox,
@@ -442,6 +446,7 @@ export function AppShell({
     }),
     [
       shell.workbenchRail,
+      compactComputers,
       shell.needsYou.length,
       atInbox,
       openInbox,
@@ -1430,7 +1435,9 @@ export function AppShell({
               <NeedsYouContext.Provider value={needsYou}>
                 <ProjectTransferProvider shell={shell}>
                   <WorkHistory shell={shell}>
-                    <QuickChatProvider shell={shell}>{workbench}</QuickChatProvider>
+                    <RunningWorkProvider shell={shell} listed={listed}>
+                      <QuickChatProvider shell={shell}>{workbench}</QuickChatProvider>
+                    </RunningWorkProvider>
                   </WorkHistory>
                 </ProjectTransferProvider>
               </NeedsYouContext.Provider>

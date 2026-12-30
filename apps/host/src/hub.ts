@@ -179,6 +179,8 @@ export interface HubOptions {
   lifecycle?: SessionLifecycle
   /** Called as soon as any session starts a new turn via `createTask` or `prompt` (including chat mode and fast failures). */
   onSessionActive?: (sessionId: string) => void
+  /** A committed pin or archive transition can move a row even if the next write puts it back. */
+  onSessionPlacementChanged?: (sessionId: string) => void
   /** Silence thresholds other than the defaults, for tests. */
   silenceThresholds?: typeof SILENCE_THRESHOLDS
   /** A saved model service as 设置 › 模型 has it, turned on or off; undefined once it is deleted. */
@@ -2383,6 +2385,7 @@ export class HarnessHub implements Bridge {
   async updateMeta(sessionId: string, patch: SessionMetaPatch): Promise<TaskSummary> {
     const member = await this.route(sessionId)
     let archived = false
+    let moved = false
     await this.meta.update(sessionId, current => {
       const next = { ...current }
       if (patch.title === null) delete next.title
@@ -2411,9 +2414,11 @@ export class HarnessHub implements Bridge {
       }
       // Updates run one at a time, so of two requests to archive the same session only one archives it.
       archived = next.archived === true && current.archived !== true
+      moved = next.pinned !== current.pinned || next.archived !== current.archived
       return next
     })
     if (archived) this.options.lifecycle?.sessionArchived(sessionId, await this.projectFor('sessionArchived', member, sessionId))
+    if (moved) this.options.onSessionPlacementChanged?.(sessionId)
     this.emit(sessionId)
     return this.requiredSummary(member, sessionId, 'detail')
   }

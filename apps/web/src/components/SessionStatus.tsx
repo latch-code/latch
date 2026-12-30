@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { escapeSecurityText, type AppSnapshot, type RunLive, type TaskSummary } from '@latch-code/protocol'
-import { Spinner, StatusSlot, type SlotStatus } from '@latch-code/ui'
+import { AlertGlyph, Icon, Spinner, StatusSlot, WaitingGlyph, type SlotStatus } from '@latch-code/ui'
 import { useHostNow, useMinuteValue, useTicker } from '../core/hostClock.ts'
 import { relativeTime } from '../format.ts'
 import { currentLocale, defineCopy, plural, useLocale } from '../core/i18n.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import { notificationDescription } from '../core/notificationCenter.ts'
 import { useSteady } from '../hooks/useSteady.ts'
-import { activityWords, runningWords, waitWords, type RowMark, type RowStatus } from '../sessions.ts'
+import { activityWords, runningWords, waitWords, type ApprovalHint, type RowMark, type RowStatus } from '../sessions.ts'
 import { runClock, runElapsed } from '../conversation.ts'
 import { SESSION_LIST_COPY } from './sessionList.copy.ts'
 import { personActivity, THOUGHT_WORDS } from '../agents/personWords.ts'
@@ -118,27 +118,24 @@ const SLOT: Record<RowStatus['kind'], SlotStatus> = {
 const statusKey = (status: RowStatus) => (status.kind === 'ended' ? `ended:${status.word}:${status.unknown}` : status.kind)
 
 /**
- * The one way the lists draw a state: a turning ring while work runs, else a dot, amber for what waits on the person, red
- * for a failure, ink for an answer not yet read. It is never the only sign: the row's accessible words say the same.
+ * Match the Agent list: an arc while work runs, an amber flag for attention, an alert for failures.
+ * Only an unread reply uses a plain dot. The row's accessible words say the same.
  */
 export function StateMark({ state }: { state: RowMark }) {
   return (
     <span className="state-mark" data-state={state} aria-hidden="true">
       {state === 'running' && <Spinner size={12} />}
+      {state === 'waiting' && <Icon icon={WaitingGlyph} size={14} />}
+      {state === 'failed' && <Icon icon={AlertGlyph} size={14} />}
     </span>
   )
 }
 
-/**
- * The end of a list row: a cell of one width at one place on every row, holding the row's mark, with the row's actions
- * laid over it on hover or focus. `lead` stands in flow before the cell (the fold of a session's members).
- */
-export function RowEnd({ mark, lead, children }: { mark: RowMark | undefined; lead?: ReactNode; children?: ReactNode }) {
+/** Reserve one quiet column for live status. A person doing a dispatched task can take the slot at rest. */
+export function SessionLead({ mark, children }: { mark: RowMark | undefined; children?: ReactNode }) {
   return (
-    <span className="session-tail">
-      {lead}
-      <span className="row-end">{mark && <StateMark state={mark} />}</span>
-      {children && <span className="session-actions">{children}</span>}
+    <span className="session-lead" aria-hidden="true">
+      {mark ? <StateMark state={mark} /> : children}
     </span>
   )
 }
@@ -146,12 +143,14 @@ export function RowEnd({ mark, lead, children }: { mark: RowMark | undefined; le
 /** A row's hover: the whole title, then one line of facts with the age where it belongs among them. */
 export function RowPeek({
   title,
+  icon,
   before,
   at,
   now,
   after,
 }: {
   title: ReactNode
+  icon?: ReactNode
   before: ReadonlyArray<string | false | null | undefined>
   at: string
   now?: number | undefined
@@ -159,7 +158,10 @@ export function RowPeek({
 }) {
   return (
     <span className="session-peek">
-      <span className="session-peek-title">{title}</span>
+      <span className="session-peek-title">
+        {icon}
+        <span>{title}</span>
+      </span>
       <span className="session-peek-facts">
         <SessionAge at={at} now={now}>
           {time => [...before, time, ...after].filter(Boolean).join(' · ')}
@@ -237,19 +239,13 @@ export function statusLabel(status: RowStatus, live: RunLive | undefined, person
   }
 }
 
-/** Use only the classification of an existing approval. Never expose arguments, tool input or plan text in the list. */
-export function approvalSummary(snapshot: Pick<AppSnapshot, 'approvals'>, task: TaskSummary): string | undefined {
-  if (task.status !== 'waiting-approval') return
-  const item = snapshot.approvals.find(entry => entry.sessionId === task.id)
-  if (!item) return
-  if (item.risk === 'R2' && !item.advisory) return notificationDescription({ kind: 'approval', risk: 'elevated' })
-  if (item.plan || item.tool?.plan) return notificationDescription({ kind: 'plan-approval' })
-  return undefined
-}
-
 /** Only summary facts. Hovering never requests the question body or approval arguments. */
-export function sessionReason(task: TaskSummary, status: RowStatus): string | undefined {
-  if (status.kind === 'waiting') return waitWords(task)
+export function sessionReason(task: TaskSummary, status: RowStatus, approval?: ApprovalHint): string | undefined {
+  if (status.kind === 'waiting') {
+    if (approval === 'elevated') return notificationDescription({ kind: 'approval', risk: 'elevated' })
+    if (approval === 'plan') return notificationDescription({ kind: 'plan-approval' })
+    return waitWords(task, !!approval)
+  }
   if (status.kind !== 'ended' && status.kind !== 'failed') return undefined
   const endReason = task.runEnd?.reason
   if (endReason && endReason !== 'forced-stop') return notificationDescription({ kind: 'failed', endReason })

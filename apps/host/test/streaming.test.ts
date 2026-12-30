@@ -1174,6 +1174,44 @@ describe('streamed task state', () => {
     expect(cancelled.messages.filter(message => message.role === 'tool').map(message => message.state)).toEqual(['cancelled', 'cancelled'])
   })
 
+  it.each(['archived', 'pinned'] as const)('invalidates a list that read an intermediate %s value within one batch', async field => {
+    const { t, device } = await testHost({ dataDir: await directory(), demo: true })
+    const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: '会话位置', mode: 'chat', requestId: randomUUID() },
+    })
+    const path = `tasks/${sessionId}`
+    await vi.waitFor(async () => expect((await device.json<TaskDetail>(path)).summary.status).toBe('idle'))
+    const reader = await t.enroll({ listener: 'loopback-tcp', scopes: ['view'] })
+    const list = await events(reader, '?activity=1')
+    const invalidations = () => list.filter(event => event.type === 'tasks-invalidated' && event.sessionId === sessionId)
+    await device.json(path, { method: 'PATCH', body: { title: '待整理的会话' } })
+    const initial = await reader.json<AppSnapshot>('snapshot')
+    await vi.waitFor(() => expect(invalidations().at(-1)?.revision).toBeGreaterThanOrEqual(initial.revision!))
+    list.length = 0
+
+    // Hold the broadcast timer across real metadata writes and a real snapshot. The final value equals the
+    // last broadcast, but the reader has already seen the change and needs the newer revision.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await device.json(path, { method: 'PATCH', body: { [field]: true } })
+      const middle = await reader.json<AppSnapshot>('snapshot')
+      expect(middle.tasks.find(task => task.id === sessionId)?.[field]).toBe(true)
+      await device.json(path, { method: 'PATCH', body: { [field]: false } })
+      expect(invalidations()).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(40)
+      await vi.waitFor(() => expect(invalidations()).toHaveLength(1))
+      expect(invalidations()[0]?.revision).toBeGreaterThan(middle.revision!)
+      expect(list.some(event => event.type === 'task-state')).toBe(false)
+      const final = await reader.json<AppSnapshot>('snapshot')
+      const row = final.tasks.find(task => task.id === sessionId)
+      expect(row).toBeDefined()
+      expect(row?.[field]).toBeFalsy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('uses the O(1) summary fast path for unwatched background sessions without invoking detail() or spamming other sessions', async () => {
     const dataDir = await directory()
     await mkdir(join(dataDir, 'identity'), { recursive: true, mode: 0o700 })

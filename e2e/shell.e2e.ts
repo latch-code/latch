@@ -1316,6 +1316,41 @@ describe('the shell', () => {
     await page.context().close()
   })
 
+  it('keeps focus in the composer entered on the first frame after a space shortcut', async () => {
+    const page = await open(1440, 900, '切换后直接输入')
+    try {
+      await allData(page)
+      await homeInput(page).waitFor()
+      await page.keyboard.press('Meta+Shift+Digit2')
+      await page.locator('.sidebar-body[data-space="agents"]').waitFor()
+      await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-space-primary'))).toBe(true)
+      // Move focus on the first frame of the destination, without depending on how quickly Playwright dispatches clicks.
+      await page.evaluate(() => {
+        window.addEventListener(
+          'keydown',
+          function focusEditor(event) {
+            if (event.code !== 'Digit1') return
+            window.removeEventListener('keydown', focusEditor, true)
+            requestAnimationFrame(() => {
+              const input = document.querySelector<HTMLElement>('.workbench-home [role="textbox"]')
+              input?.focus()
+              if (input && document.activeElement === input) input.setAttribute('data-entered-editor', '')
+            })
+          },
+          true,
+        )
+      })
+      await page.keyboard.press('Meta+Shift+Digit1')
+      await page.locator('[data-entered-editor]').waitFor()
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+      expect(await homeInput(page).evaluate(input => document.activeElement === input)).toBe(true)
+      await page.keyboard.type('work')
+      expect(await promptValue(homeInput(page))).toBe('work')
+    } finally {
+      await page.context().close()
+    }
+  })
+
   it('opens the implemented schedule page and keeps it out of settings sections', async () => {
     const page = await open(1440, 900, '壳层没有空页')
     await allData(page)

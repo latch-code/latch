@@ -238,6 +238,54 @@
 .sidebar-compact-action.is-primary.ui-icon-button:not([aria-pressed='true'])::before {
   background: var(--hover);
 }
+/* One way to all running work, below the two independently scrolling lists. At the minimum
+ * width the counts can wrap as units, keeping the label and the disclosure arrow intact. */
+.sidebar-running {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-6);
+  min-height: var(--row-height);
+  margin-block-start: var(--sp-4);
+  padding: var(--sp-4) var(--sp-6);
+  color: var(--ink-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-8);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .sidebar-running:hover {
+    background: var(--hover);
+  }
+}
+.sidebar-running:is(:active, [aria-expanded='true']) {
+  background: var(--press);
+}
+.sidebar-running:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sidebar-running > .ui-icon {
+  color: var(--muted);
+  flex: none;
+}
+.running-counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-2) var(--sp-10);
+  margin-inline-start: auto;
+  min-width: 0;
+}
+.running-counts b {
+  color: var(--ink);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
 .sidebar-spaces {
   display: contents;
 }
@@ -334,10 +382,11 @@
  * more. A row is as wide as the list at every level, so its fill and the cell at its end stand on the same lines.
  */
 .sidebar {
-  --row-height: 30px;
-  /* From the row's edge to its lead, and from the lead's 16px to the words. */
+  --row-height: 34px;
+  --row-action: 24px;
+  /* From the row's edge to its lead, and from the lead's 14px to the words. */
   --row-inset: 10px;
-  --row-gap: var(--sp-4);
+  --row-gap: var(--sp-6);
   --row-level: 0px;
   --row-member: 0px;
 }
@@ -552,7 +601,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  height: var(--row-height, 30px);
+  height: var(--row-height, 34px);
   padding-inline-end: var(--sp-6);
   pointer-events: none;
 }
@@ -565,7 +614,7 @@
   height: 16px;
   transition: opacity var(--m-micro) var(--e-micro);
 }
-/* The one set of marks: a ring runs, amber waits on you, red failed, ink is an answer not yet read. */
+/* Leave ordinary replies quiet. The other three states have distinct silhouettes even without colour. */
 .state-mark {
   display: grid;
   flex: none;
@@ -574,7 +623,7 @@
   height: 16px;
   color: var(--ink);
 }
-.state-mark::before {
+.state-mark[data-state='unread']::before {
   width: 6px;
   height: 6px;
   border-radius: var(--r-full);
@@ -584,14 +633,12 @@
 .state-mark[data-state='running'] {
   color: var(--ink-2);
 }
-.state-mark[data-state='running']::before {
-  content: none;
-}
-.state-mark .ui-spinner {
-  --spinner-size: 10px;
-}
 .state-mark[data-state='waiting'] {
   color: var(--amber-icon);
+}
+/* The rail's translucent selection darkens the surface behind the flag. Keep the same ink as the row changes state. */
+.session-lead .state-mark[data-state='waiting'] {
+  color: var(--amber);
 }
 .state-mark[data-state='failed'] {
   color: var(--red);
@@ -601,7 +648,7 @@
   display: grid;
   place-items: center;
   min-width: 26px;
-  height: var(--row-height, 30px);
+  height: var(--row-height, 34px);
   margin-inline: calc(-1 * var(--sp-4)) calc(-1 * var(--sp-6));
   padding: 0 var(--sp-6) 0 var(--sp-4);
   border: 0;
@@ -641,6 +688,9 @@
   padding: var(--sp-2);
 }
 .session-peek-title {
+  display: flex;
+  gap: var(--sp-6);
+  align-items: center;
   font-weight: 500;
 }
 .session-peek-facts {
@@ -686,8 +736,8 @@
   z-index: -1;
   inset: 0 0 0 calc(-1 * var(--sp-6));
   background: linear-gradient(var(--row-tint, transparent) 0 0), linear-gradient(var(--row-base, transparent) 0 0), var(--sidebar);
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--sp-6));
-  mask-image: linear-gradient(to right, transparent, #000 var(--sp-6));
+  -webkit-mask-image: linear-gradient(to right, transparent, var(--ink) var(--sp-6));
+  mask-image: linear-gradient(to right, transparent, var(--ink) var(--sp-6));
   content: '';
 }
 :is(.shelf-actions, .session-actions) .ui-icon-button {
@@ -719,30 +769,34 @@
 }
 .session-entry:not([data-leaving]) {
   content-visibility: auto;
-  contain-intrinsic-size: auto var(--row-height, 30px);
+  contain-intrinsic-size: auto var(--row-height, 34px);
 }
 .session-entry[data-leaving] {
   grid-template-rows: 0fr;
   opacity: 0;
 }
 
-/*
- * A session's row, and a dispatched task's: who runs it, the title, and the end cell. The button is the whole row, its
- * words in the first column and the end over the second, so its focus ring and its hover stand at the row's edges.
- */
+/* The title button fills the row. Its actions sit over the trailing edge on desktop. */
 .session-item {
   contain: layout style;
   position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  align-items: flex-start;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   border-radius: var(--r-8);
   transition: background-color var(--m-micro) var(--e-micro);
 }
-.session-item > .session-tail {
-  grid-area: 1 / 2 / 2 / 3;
+@media (hover: hover) and (pointer: fine) {
+  .session-item > .session-tail {
+    position: absolute;
+    inset-inline-end: 0;
+    top: 0;
+  }
+  .session-item > .session-item-main {
+    padding-inline-end: var(--sp-6);
+  }
 }
 @media (hover: hover) {
   .session-item:hover {
@@ -760,30 +814,35 @@
   transition-duration: var(--m-micro);
 }
 .session-item-main {
-  grid-area: 1 / 1 / 2 / 3;
-  display: grid;
-  grid-template-columns: subgrid;
-  align-content: center;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
   min-width: 0;
-  min-height: var(--row-height, 30px);
-  padding: 5px 0 5px calc(var(--row-inset, 10px) + var(--row-level, 0px) + var(--row-member, 0px));
+  min-height: var(--row-height, 34px);
+  row-gap: var(--sp-2);
+  padding: var(--sp-4) 0 var(--sp-4) calc(var(--row-inset, var(--sp-10)) + var(--row-level, 0px) + var(--row-member, 0px));
   border: 0;
   border-radius: var(--r-8);
   background: transparent;
-  color: var(--ink-2);
+  color: var(--muted);
   text-align: left;
-  font-size: var(--fs-ui);
-  line-height: var(--lh-ui);
-}
-.session-item-main > :is(.session-line, .session-meta) {
-  grid-column: 1;
+  font-size: var(--fs-work-ui);
+  line-height: var(--lh-work-ui);
 }
 .session-item-main:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.session-item.is-selected .session-item-main {
+.session-item:is(.is-selected, :focus-within) .session-item-main,
+.session-item-main:has(.state-mark[data-state='running']) {
   color: var(--ink);
+}
+@media (hover: hover) {
+  .session-item:hover .session-item-main {
+    color: var(--ink);
+  }
 }
 .session-item.is-strong .session-item-main {
   color: var(--ink);
@@ -796,10 +855,17 @@
   min-width: 0;
   height: 20px;
 }
-/* A face is drawn 18 where a Harness's mark is 16: the title starts on the same line after either. */
-.session-line > .agent-avatar {
+.session-lead {
   flex: none;
-  margin-inline-end: calc(-1 * var(--sp-2));
+  display: grid;
+  place-content: center;
+  width: var(--sp-14);
+}
+.session-lead .ui-spinner,
+.space-running .ui-spinner,
+.sidebar-running > .ui-spinner {
+  border-right-color: currentColor;
+  border-width: 2px;
 }
 .session-extra {
   flex: none;
@@ -816,16 +882,14 @@
 }
 /* A member of a session's team, one step in. */
 .sidebar .session-entry[data-team-member] {
-  --row-member: 22px;
+  --row-member: var(--sp-16);
 }
 .session-title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  /* Other-computer rows share this title style and keep their soft edge. */
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
-  mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+  text-overflow: ellipsis;
 }
 /*
  * 重命名 in place: the title becomes a field where it was, drawn as the item page's title field, its words where the
@@ -847,13 +911,11 @@
   outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
-.session-item[data-renaming] :is(.session-actions, .team-fold) {
+.session-item[data-renaming] .session-actions {
   display: none;
 }
-.session-item:has(.session-actions) .session-title {
-  text-overflow: ellipsis;
-  -webkit-mask-image: none;
-  mask-image: none;
+.session-item[data-renaming] .team-fold {
+  visibility: hidden;
 }
 /* Running work is the one thing that spins, in blue; its words stay ink. */
 .session-status .ui-spinner,
@@ -874,7 +936,7 @@
   gap: var(--sp-4);
   min-width: 0;
   height: 16px;
-  padding-inline-start: calc(16px + var(--row-gap, var(--sp-6)));
+  padding-inline-start: calc(var(--sp-14) + var(--row-gap, var(--sp-6)));
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
@@ -882,32 +944,15 @@
   white-space: nowrap;
   overflow: hidden;
 }
-/* The Harness's mark in its own colours, bare as the sidebar's rows and the board draw it; the state has words beside it. */
+/* Phone rows keep the Harness mark alongside the written state. */
 .session-mark {
   display: inline-flex;
   flex-shrink: 0;
   margin-right: var(--sp-2);
 }
-/*
- * On the sidebar's second line the mark is 12, the brand's file alone as the boards draw it: the 14 tile without its
- * plate and ring, scaled down whole so a coloured mark, a one-colour mask, a glyph and the app icon all land on 12.
- */
-.session-meta .session-mark {
-  zoom: calc(12 / 14);
-}
-/* A model ID is data: mono, and the part that gives way when the line is short. */
-.session-model {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-family: var(--mono);
-}
-.session-harness,
+/* A remote wait stays visible when its project name is truncated. */
 .session-wait {
   flex-shrink: 0;
-}
-/* What waits is the one amber on the line; the shelf above already says that it waits. */
-.session-wait {
   color: var(--amber);
 }
 .session-meta-rest {
@@ -920,27 +965,61 @@
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
 }
-/* The members' fold stands in flow just before the cell, clear of the actions over it. */
-.session-tail > .team-fold {
-  margin-inline-end: var(--sp-4);
-  pointer-events: auto;
+/* A team is a branch. Put its disclosure before the title, leaving all the actions clear
+ * of both the disclosure and the centre of the row, including at the minimum column width. */
+.session-item > .team-fold {
+  margin-inline-start: calc(var(--row-level) + var(--sp-4));
 }
-/* Hover, keyboard focus or an open menu shows ⋯ in place of the mark; a click leaves the mark in view. */
-.session-item:hover .session-actions,
+.session-item > .team-fold ~ .session-item-main {
+  padding-inline-start: var(--sp-2);
+}
+.session-item > .team-fold ~ .session-item-main .session-lead:empty {
+  display: none;
+}
+.session-actions {
+  gap: 0;
+}
+.session-actions .ui-icon-button {
+  --icon-button-size: var(--row-action);
+  height: 24px;
+}
+/* More can be pointed at directly. Only the additional shortcuts wait for a rest on the title. */
+.session-actions:hover,
+.session-item[data-actions]:hover .session-actions,
 .session-item:has(:focus-visible) .session-actions,
 .session-actions:has([aria-expanded='true']) {
   opacity: 1;
-}
-.session-item:is(:hover, :has(:focus-visible), :has(.session-actions [aria-expanded='true']))
-  .session-tail:has(> .session-actions)
-  > .row-end {
-  opacity: 0;
 }
 /*
  * Rows and shelf heads that slide under a still pointer while the list scrolls stay as they were (`useScrollHover`):
  * hover comes back with the pointer's own next move. Focus and open menus still show their actions.
  */
 @media (hover: hover) and (pointer: fine) {
+  /* Ellipsize at the first visible button, never halfway through a character. Padding keeps
+   * the title box, its starting point and every other row in place. */
+  .session-item[data-actions='2'] .session-title {
+    --session-buttons: 2;
+  }
+  .session-item[data-actions='3'] .session-title {
+    --session-buttons: 3;
+  }
+  /* The return label and the actions share the end of the line, including at the minimum width. */
+  .session-item:is([data-actions]:hover, :has(:focus-visible), :has(.session-item-more:is(:hover, [aria-expanded='true']))) {
+    & .session-title {
+      padding-inline-end: calc(var(--session-buttons, 1) * var(--row-action));
+    }
+    & .session-handoff {
+      display: none;
+    }
+  }
+  .session-list[data-scrolling] .session-item:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) {
+    & .session-title {
+      padding-inline-end: 0;
+    }
+    & .session-handoff {
+      display: inline;
+    }
+  }
   /* Native modality makes the backdrop inert. Skip only its invisible row actions, restoring
    * them before focus returns. Touch rows have persistent controls and stay as drawn. */
   .app-shell[data-settings-open] .session-actions {
@@ -948,7 +1027,7 @@
   }
   /* Leave the named buttons in the tab order. Skip the invisible vector paths until the actions are shown. */
   .shelf-head:not(:hover, :focus-within) .shelf-actions:not(:has([aria-expanded='true'])) .ui-icon,
-  .session-item:not(:hover, :focus-within) .session-actions:not(:has([aria-expanded='true'])) .ui-icon {
+  .session-item:not([data-actions]) .session-actions:not(:hover, :has([aria-expanded='true'])) .ui-icon {
     display: none;
   }
   .session-list[data-scrolling] .session-item:not(.is-selected, :has([aria-expanded='true'])):hover {
@@ -957,8 +1036,11 @@
   .session-list[data-scrolling] .session-item:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) .session-actions {
     opacity: 0;
   }
-  .session-list[data-scrolling] .session-item:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) .row-end {
-    opacity: 1;
+  .session-list[data-scrolling]
+    .session-item:hover:not(:has(:focus-visible), :has([aria-expanded='true']))
+    .session-actions
+    > .ui-icon-button {
+    pointer-events: none;
   }
   .session-list[data-scrolling] .shelf-head:hover:not(:focus-within, [data-folded]) .shelf-chevron {
     opacity: 0;
@@ -975,6 +1057,7 @@
   }
   .session-list[data-scrolling] .device-head:hover:not(:has(:focus-visible), :has(.device-actions [aria-expanded='true'])) .device-actions {
     opacity: 0;
+    pointer-events: none;
   }
   .session-list[data-scrolling]
     .device-head:hover:not(:has(:focus-visible), :has(.device-actions [aria-expanded='true']))
@@ -1000,12 +1083,12 @@
     content: none;
   }
   .session-item-more.ui-icon-button {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
   }
-  .session-item:is(:hover, :has(:focus-visible), :has(.session-actions [aria-expanded='true']))
-    .session-tail:has(> .session-actions)
-    > .row-end,
+  .session-actions :is(.session-item-pin, .session-item-archive) {
+    display: none;
+  }
   .shelf-head:is(:hover, :has(:focus-visible), :has(.shelf-actions [aria-expanded='true']))
     > .shelf-tail:not([data-pending]):has(> .shelf-actions)
     > .row-end {
@@ -1116,6 +1199,44 @@
   border-radius: var(--r-full);
   background: var(--amber);
 }
+/* The lower corner stays free of the unread count and the amber dot at the top. */
+.space-running {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  background: var(--sidebar);
+  border-radius: var(--r-full);
+  box-shadow: 0 0 0 1px var(--sidebar);
+  color: var(--ink);
+  pointer-events: none;
+}
+.space-running .ui-spinner {
+  --spinner-size: 10px;
+}
+.ui-icon-button-badge:has(> .space-running) {
+  inset: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+.ui-icon-button-badge > .space-running {
+  position: absolute;
+  top: calc(50% + var(--sp-2));
+  left: calc(50% + var(--sp-2));
+}
+.ui-icon-button-badge:has(> .space-running) > .space-unread {
+  position: absolute;
+  right: calc(50% - 16px);
+  bottom: calc(50% + var(--sp-2));
+  box-shadow: 0 0 0 1px var(--sidebar);
+}
+.ui-icon-button-badge:has(> .space-running) > .space-dot {
+  position: absolute;
+  right: calc(50% - 12px);
+  bottom: calc(50% + var(--sp-6));
+}
 /* The number of unread chats, in ink; amber while the place also waits. Its digits are the canvas in both themes. */
 .space-unread {
   display: grid;
@@ -1142,7 +1263,7 @@
 .ui-icon-button-badge:has(> .space-unread) {
   padding: 0;
 }
-.space-buttons .ui-icon-button-badge:has(> .space-unread) {
+.space-buttons .ui-icon-button-badge:has(> .space-unread):not(:has(> .space-running)) {
   top: calc(50% - var(--icon-button-size) / 2);
   right: calc(50% - var(--icon-button-size) / 2);
 }
@@ -1425,7 +1546,7 @@ button.update-check-item-main:focus-visible {
 .session-item[data-stale] .session-item-main {
   color: var(--muted);
 }
-.session-item[data-stale] .session-line > :is(.ui-tile, .brand-tile, .agent-avatar) {
+.session-item[data-stale] .session-lead > .agent-avatar {
   opacity: 0.45;
 }
 .other-computers-stale {
@@ -1446,34 +1567,6 @@ button.update-check-item-main:focus-visible {
  * Both this Mac and paired remote computers share `.device-section` / `.device-head` / `.device-body` so the three
  * tiers are unmistakable at a glance. Single-computer mode keeps the flat project list untouched.
  */
-.sidebar-devices-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 24px;
-  margin-top: var(--sp-4);
-  padding: 0 var(--sp-6) 0 10px;
-  color: var(--muted);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-}
-.session-group + .sidebar-devices-head {
-  margin-top: var(--sp-12);
-  padding-top: var(--sp-8);
-  border-top: 1px solid var(--line);
-}
-.sidebar-devices-title {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--sp-6);
-  font-weight: 500;
-}
-.sidebar-devices-online {
-  color: var(--faint);
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  font-weight: 400;
-}
 .device-section {
   margin-top: var(--sp-4);
 }
@@ -1487,23 +1580,10 @@ button.update-check-item-main:focus-visible {
   position: relative;
   display: flex;
   align-items: center;
-  height: 32px;
+  height: var(--row-height);
   padding: 0 var(--sp-4) 0 var(--sp-6);
   border-radius: var(--r-8);
   transition: background-color var(--m-micro) var(--e-micro);
-}
-.device-section[data-active] > .device-head {
-  background: var(--hover);
-}
-.device-section[data-active] > .device-head::before {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  border-radius: var(--r-full);
-  background: var(--ink);
 }
 @media (hover: hover) {
   .device-head:hover {
@@ -1524,6 +1604,12 @@ button.update-check-item-main:focus-visible {
   color: var(--muted);
   cursor: pointer;
 }
+@media (pointer: coarse), (hover: none), (max-width: 1023.98px) {
+  .device-fold {
+    width: 44px;
+    height: 44px;
+  }
+}
 .device-fold:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -1537,13 +1623,13 @@ button.update-check-item-main:focus-visible {
   transition: transform calc(var(--m-panel) * 0.7) var(--e-exit);
 }
 .device-select {
-  flex: 1;
+  flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-6);
+  gap: var(--sp-8);
   min-width: 0;
-  height: 28px;
-  padding: 0 var(--sp-4) 0 var(--sp-2);
+  height: var(--row-height);
+  padding: 0 var(--sp-2);
   border: 0;
   border-radius: var(--r-6);
   background: transparent;
@@ -1564,8 +1650,18 @@ button.update-check-item-main:focus-visible {
 .device-section[data-stale] > .device-head .device-select {
   color: var(--muted);
 }
+.device-indicator {
+  display: inline-flex;
+  flex: none;
+  position: relative;
+}
 .other-computer-dot {
-  flex-shrink: 0;
+  position: absolute;
+  right: -1px;
+  bottom: 0;
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 1px var(--sidebar);
   margin: 0;
 }
 .device-glyph,
@@ -1579,10 +1675,11 @@ button.update-check-item-main:focus-visible {
 /* The device name is the primary Level-1 anchor; long status text yields first. */
 .device-name,
 .other-computer-name {
-  flex-shrink: 0;
+  min-width: 0;
   max-width: 13em;
   overflow: hidden;
-  font-weight: 600;
+  font-size: var(--fs-work-ui);
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1607,14 +1704,14 @@ button.update-check-item-main:focus-visible {
   color: var(--ink-2);
 }
 .device-tail {
-  position: relative;
-  display: flex;
+  margin-left: auto;
+  display: grid;
   align-items: center;
-  justify-content: flex-end;
-  gap: var(--sp-4);
+  justify-items: end;
   flex-shrink: 0;
-  height: 24px;
-  padding-right: var(--sp-2);
+}
+.device-tail > * {
+  grid-area: 1 / 1;
 }
 .device-count {
   padding: 0 var(--sp-2);
@@ -1625,17 +1722,25 @@ button.update-check-item-main:focus-visible {
   font-variant-numeric: tabular-nums;
   transition: opacity var(--m-micro) var(--e-micro);
 }
+/* Size the tail to the wider of its summary and its controls so a long name cannot bury the fold. */
 .device-actions {
-  position: absolute;
-  right: 0;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  padding-left: var(--sp-6);
-  background: linear-gradient(var(--hover) 0 0), var(--sidebar);
-  border-radius: var(--r-6);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--m-micro) var(--e-micro);
+}
+/* At 220px repeated add actions would leave only two letters of the computer name. Both stay in its menu. */
+.sidebar-body[data-compact-computers] .device-actions:has([aria-haspopup]) > .ui-icon-button:not([aria-haspopup]) {
+  display: none;
+}
+.sidebar-body[data-compact-computers] .device-select {
+  gap: var(--sp-4);
+}
+.device-state {
+  flex-shrink: 0;
+  max-width: 40%;
 }
 .device-actions .ui-icon-button {
   min-width: 0;
@@ -1644,17 +1749,20 @@ button.update-check-item-main:focus-visible {
 .device-head:is(:hover, :has(:focus-visible)) .device-actions,
 .device-actions:has([aria-expanded='true']) {
   opacity: 1;
+  pointer-events: auto;
 }
 .device-head:is(:hover, :has(:focus-visible)) :is(.device-count, .row-end),
 .device-head:has(.device-actions [aria-expanded='true']) :is(.device-count, .row-end) {
   opacity: 0;
 }
 @media (hover: none), (pointer: coarse) {
+  .device-tail {
+    display: flex;
+    gap: var(--sp-4);
+  }
   .device-actions {
-    position: static;
     opacity: 1;
-    background: transparent;
-    padding-left: 0;
+    pointer-events: auto;
   }
   .device-head:is(:hover, :has(:focus-visible)) :is(.device-count, .row-end),
   .device-head:has(.device-actions [aria-expanded='true']) :is(.device-count, .row-end) {
@@ -1663,7 +1771,7 @@ button.update-check-item-main:focus-visible {
 }
 /* Everything of a computer stands one level in, on the same steps as its own rows. */
 .device-body {
-  --row-level: 20px;
+  --row-level: var(--sp-8);
   padding: var(--sp-2) 0;
 }
 .device-empty {
@@ -1744,8 +1852,7 @@ button.update-check-item-main:focus-visible {
   white-space: nowrap;
 }
 .other-project-collapse {
-  --row-inset: 30px;
-  --row-gap: var(--sp-6);
+  --row-inset: 10px;
 }
 .other-project-sessions {
   margin: 0;

@@ -558,6 +558,36 @@ describe('resizable sidebar', () => {
     }
   })
 
+  it('keeps keyboard focus in the list when unpinning an old session puts it behind Show more', async () => {
+    const host = await startTestHost()
+    const view = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const { sessionId } = await host.host.bridge.createTask({ prompt: '较早的会话', mode: 'chat', requestId: randomUUID() })
+      await expect.poll(async () => (await host.host.bridge.detail(sessionId)).summary.status).toBe('idle')
+      await owner.json('tasks/' + sessionId, { method: 'PATCH', body: { pinned: true } })
+      for (let i = 0; i < 6; i++) {
+        await host.host.bridge.createTask({ prompt: '最近的会话 ' + i, mode: 'chat', requestId: randomUUID() })
+      }
+      await enrollBrowser(view, host, { name: '会话移焦', scopes: ['admin'] })
+      const side = view.locator('#session-navigation')
+      const copies = side.locator('[data-task-id="' + sessionId + '"]')
+      await expect.poll(() => copies.count()).toBe(2)
+      const more = side.locator('.session-more')
+      expect(await more.getAttribute('aria-expanded')).toBe('false')
+      await copies.first().focus()
+      await view.keyboard.press('Tab')
+      expect(await side.locator('[data-shelf="pinned"] .session-item-pin:focus').count()).toBe(1)
+      await view.keyboard.press('Enter')
+      await expect.poll(() => copies.count()).toBe(0)
+      await expect.poll(() => side.locator('.session-list button:focus:visible').count()).toBe(1)
+      expect(await more.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      await view.close()
+      await host.close()
+    }
+  })
+
   it('opens the first pinned session with Alt+1 after resizing from a filtered phone list', async () => {
     const { sessionId: pinned } = await testHost.host.bridge.createTask({ prompt: '置顶会话', mode: 'chat', requestId: randomUUID() })
     const { sessionId: other } = await testHost.host.bridge.createTask({ prompt: '搜索目标', mode: 'chat', requestId: randomUUID() })
@@ -678,11 +708,11 @@ describe('resizable sidebar', () => {
     await expect.poll(shown).toBe(10)
     expect(await more.locator('span').first().textContent()).toBe('收起')
 
-    // Five rows of 30px fold away.
+    // Five rows of 34px fold away.
     const closing = await press()
     expect(await more.getAttribute('aria-expanded')).toBe('false')
     expect(await more.locator('span').first().textContent()).toBe('展开显示')
-    expect(closing[0]!.height).toBe(5 * 30)
+    expect(closing[0].height).toBe(5 * 34)
     expect(closing.at(-1)!.height).toBe(0)
     expect(closing.some(({ height }) => height > 0 && height < closing[0]!.height - 1)).toBe(true)
     // Newest first: the five kept are the five latest, and the next project follows the shelf all the way.
@@ -693,7 +723,7 @@ describe('resizable sidebar', () => {
     const opening = await press()
     expect(await more.getAttribute('aria-expanded')).toBe('true')
     expect(opening[0]!.height).toBe(0)
-    expect(opening.at(-1)!.height).toBe(5 * 30)
+    expect(opening.at(-1)!.height).toBe(5 * 34)
     expect(opening.some(({ height }) => height > 0 && height < opening.at(-1)!.height - 1)).toBe(true)
     expect(opening.filter(({ gap }) => Math.abs(gap - opening[0]!.gap) > 1)).toEqual([])
     await expect.poll(shown).toBe(10)
@@ -805,7 +835,7 @@ describe('session panel', () => {
 
   const row = (id: string) => page.locator(`.session-item:has([data-task-id="${id}"])`)
   const shelf = () => page.locator('.session-group[data-shelf="other"]')
-  const mark = (id: string) => row(id).locator('.row-end .state-mark')
+  const mark = (id: string) => row(id).locator('.session-lead .state-mark')
   const height = (id: string) => row(id).evaluate(element => Math.round(element.getBoundingClientRect().height))
 
   // The 总览 home's request list went in cae787a4 (看板 shows the Host's groups now, board.e2e); the rows keep what waits.
@@ -820,19 +850,20 @@ describe('session panel', () => {
     expect(await project.locator('.shelf-head').evaluate(head => getComputedStyle(head).borderBottomStyle)).toBe('none')
   })
 
-  it('keeps every row one height, with the Harness first, one mark at the end and the rest in its words', async () => {
+  it('keeps rows one height with a leading status and the Harness in the accessible name', async () => {
     await row('read').locator('.session-title').hover()
     const rowTip = page.getByRole('tooltip').filter({ hasText: /已读会话.*main/u })
     await rowTip.waitFor()
     for (const id of ['read', 'stopped', 'running', 'failed', 'waiting', 'silent', 'stopping', 'forced']) {
       // Only results nobody can vouch for take a second line.
-      expect(await height(id)).toBe(id === 'forced' ? 46 : 30)
+      expect(await height(id)).toBe(id === 'forced' ? 46 : 34)
       expect(await row(id).locator('.session-meta').count()).toBe(id === 'forced' ? 1 : 0)
-      // The leading icon is the session's Harness (the built-in one here); no model is named that none reported.
-      expect(await row(id).locator('.session-line .brand-tile').isVisible()).toBe(true)
+      // The Harness remains in the name but its brand no longer repeats on every line.
+      expect(await row(id).locator('.session-line .brand-tile').count()).toBe(0)
+      expect(await row(id).locator('.session-item-main').ariaSnapshot()).toContain('Latch 内置')
       expect(await row(id).locator('.session-item-main').ariaSnapshot()).not.toContain('默认模型')
     }
-    // State is one mark at the row's end, only where there is one; a row at rest or after a plain stop has none.
+    // State is one mark beside the title, only where there is one; a row at rest or after a plain stop has none.
     for (const id of ['read', 'stopped']) expect(await mark(id).count()).toBe(0)
     const states = {
       running: 'running',
@@ -885,18 +916,22 @@ describe('session panel', () => {
     await row('read').waitFor()
   })
 
-  it('lays ⋯ over the mark on hover', async () => {
+  it('reveals pin, archive and more over the end of the row on hover', async () => {
     const shown = (id: string, part: string) =>
       row(id)
         .locator(part)
         .evaluate(item => getComputedStyle(item).opacity)
     await row('running').hover()
     await expect.poll(() => shown('running', '.session-actions')).toBe('1')
-    await expect.poll(() => shown('running', '.row-end')).toBe('0')
-    expect(await row('running').locator('.session-actions button').count()).toBe(1)
+    await expect.poll(() => shown('running', '.session-lead')).toBe('1')
+    expect(
+      await row('running')
+        .locator('.session-actions button')
+        .evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))),
+    ).toEqual(['置顶：运行中的会话', '归档：运行中的会话', '更多操作：运行中的会话'])
     await row('running').getByRole('button', { name: '更多操作：运行中的会话', exact: true }).waitFor()
     await page.locator('.workbench-home').hover()
-    await expect.poll(() => shown('running', '.row-end')).toBe('1')
+    await expect.poll(() => shown('running', '.session-lead')).toBe('1')
   })
 
   it('moves through the shelf and its rows with the arrow keys, folds with ← and →, and opens a row with Enter', async () => {
@@ -1187,7 +1222,12 @@ describe('a notification ahead of the page', () => {
         body: { prompt: '请求批准', mode: 'agent', model: { providerId: 'asking-model', model: 'fixture' }, requestId: randomUUID() },
       })
       await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).approvals.length, { timeout: 10_000 }).toBe(1)
-      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        locale: 'zh-CN',
+        reducedMotion: 'reduce',
+        colorScheme: 'light',
+      })
       const page = await context.newPage()
       page.setDefaultTimeout(15_000)
       const name = '通知验收'
@@ -1223,6 +1263,29 @@ describe('a notification ahead of the page', () => {
       await page.evaluate(id => (Reflect.get(window, 'notificationClick') as (id: string) => void)(id), sessionId)
       await page.locator(`[data-task-id="${sessionId}"][aria-current="page"]`).waitFor()
       await page.locator('.transcript [data-approval-target]').waitFor()
+      // The selected fill is translucent. Sample the painted corner of the mark, outside its glyph.
+      const flag = page.locator(`[data-task-id="${sessionId}"][aria-current="page"] .state-mark[data-state="waiting"]`).first()
+      await mkdir(OUT, { recursive: true })
+      await page.locator('#session-navigation').screenshot({ path: join(OUT, 'selected-approval.png'), animations: 'disabled' })
+      const painted = await flag.screenshot({ animations: 'disabled', scale: 'css' })
+      const contrast = await flag.evaluate(async (node, png) => {
+        const image = await createImageBitmap(new Blob([Uint8Array.from(atob(png), c => c.charCodeAt(0))]))
+        const ctx = new OffscreenCanvas(1, 1).getContext('2d')!
+        const luminance = () => {
+          const [r, g, b] = Array.from(ctx.getImageData(0, 0, 1, 1).data, value => {
+            const v = value / 255
+            return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+          })
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        }
+        ctx.drawImage(image, 0, 0)
+        const background = luminance()
+        ctx.fillStyle = getComputedStyle(node).color
+        ctx.fillRect(0, 0, 1, 1)
+        const ink = luminance()
+        return Math.max(ink, background) / Math.min(ink, background)
+      }, painted.toString('base64'))
+      expect(contrast).toBeGreaterThanOrEqual(3)
     } finally {
       await browser.close()
       await host.close()

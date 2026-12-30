@@ -8,7 +8,7 @@ import { defineCopy } from '../core/i18n.ts'
 import type { Space } from '../sessions.ts'
 import { SHELL_COPY } from './copy.ts'
 import { BoardGlyph, ColleagueChatsGlyph, ProjectWorkspaceGlyph } from './railGlyphs.tsx'
-import { indicatorTip, shellPlaces, shellRailLit, spaceIndicator, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
+import { indicatorTip, shellPlaces, shellRailLit, useSpaceIndicators, SpaceMark, WORK_NAV } from './SpaceNav.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 
@@ -122,6 +122,8 @@ export function WorkRail({
 }) {
   useShortcutBindings()
   const { sidebarCollapsed, sidebarLens, waits } = shell
+  const current = preview.peek ?? sidebarLens
+  const indicators = useSpaceIndicators(waits, shell.chatUnread.count, current)
   const desktop = currentShell() !== null
   const keys = (id: 'new' | 'palette' | 'view') => {
     const caps = shortcutButtonKeys(id, desktop)
@@ -144,8 +146,8 @@ export function WorkRail({
   const places = shellPlaces(shell)
   const lit = shellRailLit(shell, places, preview.peek)
   const spaceButton = (space: Space) => {
-    const active = (preview.peek ?? sidebarLens) === space
-    const indicator = spaceIndicator(space, { waiting: waits[space], unread: shell.chatUnread.count, current: active })
+    const active = current === space
+    const indicator = indicators[space]
     const glyph = space === 'code' ? ProjectWorkspaceGlyph : ColleagueChatsGlyph
     return (
       <Tooltip
@@ -238,7 +240,7 @@ export function WorkRail({
       {preview.peek && (
         <div className="work-peek-title">
           {WORK_NAV[preview.peek]} · {C.preview}
-          <IconButton icon={PanelLeftOpen} size="sm" label={C.pin} onClick={() => pin(preview.peek ?? sidebarLens)} />
+          <IconButton icon={PanelLeftOpen} size="sm" label={C.pin} onClick={() => pin(current)} />
         </div>
       )}
     </>

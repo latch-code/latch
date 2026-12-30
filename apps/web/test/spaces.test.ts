@@ -376,6 +376,13 @@ describe('the move between the places', () => {
     shown.focused = false
     keepSwitchFocus(element(segment))?.()
     expect(shown.focused).toBe(false)
+    // A keyboard command restores the primary action only until the user enters another control.
+    const afterCommand = keepSwitchFocus(element(segment), 'code')
+    afterCommand?.()
+    expect(shown.focused).toBe(false)
+    document.activeElement = body
+    keepSwitchFocus(element(elsewhere), 'agents')?.()
+    expect(shown.focused).toBe(true)
   })
 })
 

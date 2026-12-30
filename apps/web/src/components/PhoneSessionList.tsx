@@ -18,6 +18,8 @@ import { projectName } from '../projects.tsx'
 import { TeamFold, useFoldedShelves } from './TeamFold.tsx'
 import {
   filterSessions,
+  pendingApprovals,
+  type ApprovalHint,
   foldMembers,
   groupSessions,
   shelvesKey,
@@ -36,7 +38,7 @@ import {
 import { MarkTile } from './BrandTile.tsx'
 import { BranchName } from './MiddleEllipsis.tsx'
 import { ActionSheet, type MenuSection } from './overlays.tsx'
-import { SessionAge, SessionStatus, approvalSummary, sessionReason, statusLabel, useLastConfirmed } from './SessionStatus.tsx'
+import { SessionAge, SessionStatus, sessionReason, statusLabel, useLastConfirmed } from './SessionStatus.tsx'
 import { taskHarness } from '../composerChoice.ts'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
 import { WORK_NAV } from '../shell/SpaceNav.tsx'
@@ -125,7 +127,7 @@ function useHold(onHold: () => void) {
 }
 
 const PhoneRow = memo(function PhoneRow({
-  approvalHint,
+  approval,
   task,
   harnessLabel,
   harnessMark,
@@ -158,7 +160,7 @@ const PhoneRow = memo(function PhoneRow({
   handoffWaits?: boolean
   /** The plugin page that started it: 「来自 <页面名>」. */
   from?: string | undefined
-  approvalHint?: string | undefined
+  approval: ApprovalHint | undefined
   task: TaskSummary
   harnessLabel: string
   harnessMark: string | undefined
@@ -177,11 +179,11 @@ const PhoneRow = memo(function PhoneRow({
 }) {
   useLocale()
   const title = task.title || COPY.untitled
-  const status = rowStatus(task, { unread, stopping, frozen: frozen !== null })
+  const status = rowStatus(task, { unread, stopping, frozen: frozen !== null, approval: !!approval })
   const word = rowMeta(task, status, inWaitingShelf ? (project ?? COPY.noProject) : undefined)
   // A branch keeps the end that tells worktrees apart: its middle gives way first.
   const branch = word !== undefined && word === sessionBranch(task) ? word : undefined
-  const reason = (status.kind === 'waiting' && approvalHint) || sessionReason(task, status)
+  const reason = sessionReason(task, status, approval)
   const meta = [reason, branch === undefined && word, from && COPY.fromPage(from)].filter(Boolean).join(' · ')
   // While the connection is down the row says less, not that what it last knew stopped mattering.
   const strong =
@@ -282,6 +284,7 @@ const PhoneRow = memo(function PhoneRow({
 
 function PhoneGroup({
   group,
+  approvalBySession,
   snapshot,
   context,
   awaiting,
@@ -307,6 +310,7 @@ function PhoneGroup({
   foldedSet: ReadonlySet<string>
   onFoldMembers: (leadId: string) => void
   group: SessionGroup
+  approvalBySession: ReturnType<typeof pendingApprovals>
   snapshot: AppSnapshot
   context: string
   awaiting: ReadonlySet<string>
@@ -357,13 +361,14 @@ function PhoneGroup({
           const project = waiting && workspaces ? projectOf(task, workspaces) : undefined
           const harness = taskHarness(snapshot, task)
           const review = reviews?.get(task.id)
+          const members = shown.byLead.get(task.id)
           return (
             <PhoneRow
               member={group.members?.has(task.id) === true}
               members={
-                shown.counts.has(task.id)
+                members
                   ? {
-                      count: shown.counts.get(task.id)!,
+                      count: members.length,
                       folded: foldedSet.has(teamFoldKey(task.id)),
                       onToggle: () => {
                         onFoldMembers(task.id)
@@ -375,7 +380,7 @@ function PhoneGroup({
               from={originTitle(task, snapshot)}
               key={task.id}
               task={task}
-              approvalHint={approvalSummary(snapshot, task)}
+              approval={approvalBySession.get(task.id)}
               harnessLabel={harness.label}
               harnessMark={harness.mark}
               project={project && projectName(project)}
@@ -483,6 +488,7 @@ export function PhoneSessionList({
   const [foldedSet, toggleFold] = useFoldedShelves(shelvesKey(api, snapshot.device.id))
   const { tasks, handoffs, teams } = snapshot
   const workspaces = snapshot.catalog?.workspaces
+  const approvalBySession = useMemo(() => pendingApprovals(snapshot.approvals), [snapshot.approvals])
   const sessions = useMemo(() => inSpace(tasks, space), [tasks, space])
   const empty = sessions.length === 0
   const closeSearch = () => {
@@ -607,6 +613,7 @@ export function PhoneSessionList({
                 key={group.id}
                 group={group}
                 snapshot={snapshot}
+                approvalBySession={approvalBySession}
                 context={context}
                 awaiting={awaiting}
                 settled={remeasure}

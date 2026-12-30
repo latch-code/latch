@@ -1073,7 +1073,7 @@ describe('visual capture of the real product', () => {
     'captures every surface at $name width and keeps its controls reachable',
     async viewport => {
       const target = page(viewport)
-      // The desktop shows unread as a dot at the row's end. Check it and the accessible state on the same row.
+      // The desktop shows unread as a dot before the title. Check it and the accessible state on the same row.
       let readMarks = 0
       for (const seen of Object.values(sessions).filter(id => id !== sessions.unread)) {
         const row = target.locator(`#session-navigation [data-task-id="${seen}"]`)
@@ -1355,7 +1355,7 @@ describe('visual capture of the real product', () => {
       await openSession(target, viewport, sessions.done)
       await shows(target, /建议再补一条/)
       if (sidebar) {
-        // The project tree draws one mark at a row's end instead of status words; its accessible name retains the state.
+        // The project tree draws one mark before a session title. Its accessible name retains the state.
         const row = (id: string) => sidebar.locator(`[data-task-id="${id}"]`)
         const mark = (id: string) => sidebar.locator(`.session-item:has([data-task-id="${id}"]) .state-mark`)
         await sidebar
@@ -1839,12 +1839,24 @@ describe('visual capture of the real product', () => {
       }
 
       if (sidebar) {
-        // A row under the pointer: the hover fill, and ⋯ in place of its status.
+        // A forced pseudo-class alone never sends the pointer event that mounts these actions.
+        const failedRow = sidebar.locator('.session-item', { has: target.locator(`[data-task-id="${sessions.failed}"]`) })
+        const pin = failedRow.getByRole('button', { name: /^置顶：/u })
+        await failedRow.hover()
+        await reachable(pin)
+        await reachable(failedRow.getByRole('button', { name: /^归档：/u }))
+        await reachable(failedRow.getByRole('button', { name: /^更多操作：/u }))
+        expect(await failedRow.locator('.session-lead .state-mark[data-state="failed"]').isVisible()).toBe(true)
+        // The recorder parks the pointer outside the list. Keep the shortcuts mounted by tabbing to the first one.
+        await failedRow.locator('.session-item-main').focus()
+        await target.keyboard.press('Tab')
+        await expect.poll(() => pin.evaluate(button => button === document.activeElement)).toBe(true)
         let release = await forceState(target, `#session-navigation .session-item:has([data-task-id="${sessions.failed}"])`, ['hover'])
-        await recorder.capture(target, viewport, 'sidebar-row-hover', 'a row under the pointer, ⋯ in place of its status', sidebar)
+        await recorder.capture(target, viewport, 'sidebar-row-hover', 'a hovered row with its status and the pin shortcut focused', sidebar)
         await release()
+        await pin.blur()
 
-        // A row's ⋯ menu, which takes the place of its status.
+        // The full menu remains available beside the shortcuts.
         const unreadRow = sidebar.locator('.session-item', { has: target.locator(`[data-task-id="${sessions.unread}"]`) })
         await unreadRow.hover()
         const more = unreadRow.getByRole('button', { name: /^更多操作：/ })

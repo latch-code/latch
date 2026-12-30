@@ -155,15 +155,18 @@ describe('archived session management', () => {
       await enrollBrowser(page, host, { name: '撤销归档验收', scopes: ['admin'] })
       const row = page.locator('.session-item:has([data-task-id="' + sessionId + '"])'),
         line = page.locator('.archive-undo')
-      const archive = async () => {
+      const archive = async (shortcut = false) => {
         await row.hover()
-        await row.getByRole('button', { name: '更多操作：撤销归档', exact: true }).click()
-        await page.getByRole('menuitem', { name: '归档', exact: true }).click()
+        if (shortcut) await row.getByRole('button', { name: '归档：撤销归档', exact: true }).click()
+        else {
+          await row.getByRole('button', { name: '更多操作：撤销归档', exact: true }).click()
+          await page.getByRole('menuitem', { name: '归档', exact: true }).click()
+        }
         await line.waitFor()
         await row.waitFor({ state: 'detached' })
         expect((await owner.json<TaskDetail>('tasks/' + sessionId)).summary.archived).toBe(true)
       }
-      await archive()
+      await archive(true)
       await page.locator('body').click({ position: { x: 900, y: 300 } })
       await page.keyboard.press('ControlOrMeta+z')
       await row.waitFor()
@@ -173,6 +176,22 @@ describe('archived session management', () => {
       await line.getByRole('button').click()
       await row.waitFor()
       expect((await owner.json<TaskDetail>('tasks/' + sessionId)).summary.archived).toBeFalsy()
+      // The archived copy offers Restore directly, with no pin action and without opening the conversation.
+      await archive(true)
+      const shelf = page.locator('.archive-shelf')
+      await shelf.locator('.archived-row').click()
+      await shelf.locator('.session-item').hover()
+      const restore = shelf.getByRole('button', { name: '取消归档：撤销归档', exact: true })
+      await restore.waitFor()
+      expect(await shelf.locator('.session-item-pin').count()).toBe(0)
+      await shelf.locator('.session-item-main').focus()
+      await page.keyboard.press('Tab')
+      expect(await restore.evaluate(node => node === document.activeElement)).toBe(true)
+      await page.keyboard.press('Enter')
+      await page.locator('nav.session-list [data-task-id="' + sessionId + '"]').waitFor()
+      expect((await owner.json<TaskDetail>('tasks/' + sessionId)).summary.archived).toBeFalsy()
+      await expect.poll(() => shelf.locator('.archived-back:focus').count()).toBe(1)
+      await shelf.locator('.archived-back').click()
       // Each archive gets its whole window, even when the line was already up for the one before.
       const other = await owner.json<{ sessionId: string }>('tasks', {
         method: 'POST',
@@ -201,6 +220,14 @@ describe('archived session management', () => {
       await page.getByRole('menuitem', { name: '归档', exact: true }).press('Enter')
       await otherRow.waitFor({ state: 'detached' })
       await expect.poll(() => row.locator('.session-item-main').evaluate(item => item === document.activeElement)).toBe(true)
+      await owner.json('tasks/' + other.sessionId, { method: 'PATCH', body: { archived: false } })
+      await otherRow.locator('.session-item-main').focus()
+      await page.keyboard.press('Tab')
+      await page.keyboard.press('Tab')
+      expect(await otherRow.locator('.session-item-archive').evaluate(button => button === document.activeElement)).toBe(true)
+      await page.keyboard.press('Enter')
+      await otherRow.waitFor({ state: 'detached' })
+      await expect.poll(() => row.locator('.session-item-main').evaluate(button => button === document.activeElement)).toBe(true)
     } finally {
       await context.close()
       await browser.close()

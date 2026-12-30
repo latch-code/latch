@@ -135,7 +135,7 @@
   background: linear-gradient(var(--selected) 0 0), var(--sidebar);
 }
 /* Computers are told apart by space, their own heading and an indent. */
-.v3-frame > .sidebar :is(.device-section + .device-section, .session-group + .sidebar-devices-head) {
+.v3-frame > .sidebar .device-section + .device-section {
   margin-top: var(--sp-16);
   padding-top: 0;
   border-top: 0;
@@ -320,6 +320,10 @@
 .rail-space .space-dot {
   position: absolute;
   inset: calc(50% - 12px) calc(50% - 12px) auto auto;
+}
+.rail-space .space-running {
+  position: absolute;
+  inset: calc(50% + var(--sp-4)) auto auto calc(50% + var(--sp-4));
 }
 /*
  * Inside the button at every size: past it a shut sidebar's stage frame covers the rail, and the command group clips.

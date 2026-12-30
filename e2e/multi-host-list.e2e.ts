@@ -649,8 +649,9 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await a.host.bridge.prompt(aSession.sessionId, FAILURE_PROMPT, randomUUID(), {
         model: { providerId: FAILURE_PROVIDER, model: 'fixture' },
       })
-      await page.locator(`.session-item:has([data-task-id="${aSession.sessionId}"]) .state-mark[data-state="failed"]`).waitFor()
-      expect(await page.locator(`[data-task-id="${aSession.sessionId}"] .sr-only`).textContent()).toContain('失败')
+      const failedRow = page.locator(`#session-navigation .session-item-main[data-task-id="${aSession.sessionId}"]`)
+      await failedRow.locator('.session-lead .state-mark[data-state="failed"]').waitFor()
+      expect(await failedRow.ariaSnapshot()).toContain('失败')
       const attentionGroup = async () => (await a.host.bridge.detail(aSession.sessionId)).summary.board?.group
       const attended = () => recorder.seen.some(entry => entry.text.startsWith(`POST /link/api/tasks/${aSession.sessionId}/attend\n`))
       expect(await attentionGroup()).toBe('attention')
@@ -713,6 +714,8 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await backOnMac()
 
       // Explicit separate-window pop-out (⌘+click) still opens B in its own BrowserWindow, without leaking A's list.
+      await focusLocalWorkbench()
+      await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
       const opened = app.waitForEvent('window')
       await bShelf.locator(`[data-other-task="${bSession.sessionId}"]`).click({ modifiers: ['Meta'] })
       const bPage: Page = await opened
@@ -1027,7 +1030,13 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await expect.poll(returnEnabled).toBe(false)
 
       // Filtering both lists leaves the stage alone. The global start action deliberately follows the filter.
+      // Returning from a Code session keeps the local Code list. Start the filter check in Agent.
       await inAgents.click()
+      await remoteAgent.waitFor()
+      await chatsSection
+        .locator('[data-agent-id="' + chief.id + '"]')
+        .first()
+        .waitFor()
       await focusRemote.click()
       expect(await onMac()).toBe(true)
       expect(await inAgents.getAttribute('aria-checked')).toBe('true')
@@ -1052,6 +1061,14 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await bRow.click({ button: 'right' })
       await page.getByRole('menuitem', { name: '置顶会话', exact: true }).click()
       const pinnedSession = page.locator('[data-pinned-host="' + b.host.hostId + '"]').filter({ hasText: bSession.title })
+      await pinnedSession.waitFor()
+      // A remote row reuses the local project shortcut, with no write to the remote session.
+      const pinSession = bRow.locator('..').locator('.session-item-pin')
+      await bRow.hover()
+      await pinSession.click()
+      await pinnedSession.waitFor({ state: 'detached' })
+      await bRow.hover()
+      await pinSession.click()
       await pinnedSession.waitFor()
       await shot('projects-focused--light--1440')
       await page.locator('#session-navigation').getByRole('button', { name: '新建会话', exact: true }).first().click()

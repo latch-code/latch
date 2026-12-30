@@ -182,7 +182,7 @@ function useOpeningUpdate({ current, summary, harness, connection, snapshot, ses
   return opening.before !== null
 }
 
-/** Whether the open session's detail was already here when it was opened: it is then drawn with the click, as it is. */
+/** A cached detail does not need to wait for older history to fill the viewport. */
 function useHeldAtOpening(sessionId: string | null, held: boolean): boolean {
   const [opened, setOpened] = useState({ sessionId, held })
   if (opened.sessionId !== sessionId) setOpened({ sessionId, held })
@@ -315,8 +315,9 @@ export function ConversationView({
   // Rows read earlier stay while they are read again across a Host restart: the scope, not the instance, bounds them.
   // Resolve file chips and measure the tail in parallel. Neither should delay the other or blank the composer.
   const heldAtOpening = useHeldAtOpening(selectedId, current !== null && current.summary.id === selectedId)
-  const awaitingPaths = useOpeningReferences(selectedId, current, catalog?.features?.filePreview === true)
-  const preparingPaths = awaitingPaths && !heldAtOpening
+  // A press can finish the detail read while its file references are still in flight. The hook
+  // releases answered paths immediately and bounds the first paint of unresolved ones.
+  const preparingPaths = useOpeningReferences(selectedId, current, catalog?.features?.filePreview === true)
   const updating = useOpeningUpdate(shell)
   const {
     preparing: preparingHistory,

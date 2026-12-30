@@ -1285,7 +1285,8 @@ describe('host-level session metadata', () => {
   it('keeps title, pin and archive overrides for every harness across restarts', async () => {
     const dataDir = await directory()
     const outside = external([summary('s-1'), summary('s-2')])
-    const first = await HarnessHub.open({ dataDir, defaultId: () => 'ext', log: vi.fn() })
+    const moved = vi.fn()
+    const first = await HarnessHub.open({ dataDir, defaultId: () => 'ext', log: vi.fn(), onSessionPlacementChanged: moved })
     await first.attach(driver('ext'), mount(outside.bridge))
     const notified = vi.fn()
     first.subscribe(notified)
@@ -1296,10 +1297,12 @@ describe('host-level session metadata', () => {
       harnessId: 'ext',
     })
     expect(notified).toHaveBeenCalledWith('s-1')
+    await first.updateMeta('s-1', { pinned: true, archived: false })
+    expect(moved.mock.calls).toEqual([['s-1']])
     expect((await stat(join(dataDir, 'sessions-meta.json'))).mode & 0o777).toBe(0o600)
     await first.close()
 
-    const second = await HarnessHub.open({ dataDir, defaultId: () => 'ext', log: vi.fn() })
+    const second = await HarnessHub.open({ dataDir, defaultId: () => 'ext', log: vi.fn(), onSessionPlacementChanged: moved })
     cleanups.push(() => second.close())
     await second.attach(driver('ext'), mount(outside.bridge))
     const listed = await second.listTasks()
@@ -1309,6 +1312,8 @@ describe('host-level session metadata', () => {
     expect(restored).toMatchObject({ title: 'Task s-1', archived: true })
     expect(restored).not.toHaveProperty('pinned')
     await expect(second.updateMeta('missing', { pinned: true })).rejects.toMatchObject({ status: 404 })
+    await second.updateMeta('s-1', { archived: true })
+    expect(moved.mock.calls).toEqual([['s-1'], ['s-1']])
   })
 
   it('names a moved conversation by its Host title from the first time it is listed, and lists its fork once that is written', async () => {

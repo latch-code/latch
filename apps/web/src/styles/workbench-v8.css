@@ -211,7 +211,7 @@
   > .ui-collapse
   > .ui-collapse-inner::after {
   display: block;
-  height: var(--sp-4);
+  height: var(--sp-8);
   content: '';
 }
 .sidebar .session-group:is([data-shelf='pinned'], [data-shelf='waiting']) {
@@ -303,16 +303,6 @@
   font-size: var(--fs-ui);
   color: var(--ink-2);
 }
-/* A shelf's rows are its children, one step in; a heading's, and a computer's own list, stand where top rows do. */
-.sidebar .session-group > .ui-collapse {
-  --row-inset: 30px;
-  --row-gap: var(--sp-6);
-}
-.sidebar .session-group:is([data-shelf='pinned'], [data-shelf='waiting']) > .ui-collapse,
-.sidebar .device-body .session-group-flat > .ui-collapse {
-  --row-inset: 10px;
-  --row-gap: var(--sp-4);
-}
 /*
  * Multi-computer sidebar: Level-1 device headers stick while scrolling, so the names of the shelves inside do not.
  */
@@ -324,7 +314,7 @@
 .sidebar .session-list[data-multi-computer][data-shelf-held] .device-head {
   background: var(--sidebar);
 }
-.sidebar .session-list[data-multi-computer][data-shelf-held] .device-section[data-active] > .device-head {
+.sidebar .session-list[data-multi-computer][data-shelf-held]:not([data-scrolling]) .device-head:hover {
   background: linear-gradient(var(--hover) 0 0), var(--sidebar);
 }
 .sidebar .device-body :is(.session-group, .other-computer-project) > .shelf-head {
@@ -332,7 +322,7 @@
 }
 .sidebar .device-body .session-item-main,
 .sidebar .other-session-main {
-  scroll-margin-top: 36px;
+  scroll-margin-top: calc(var(--row-height) + var(--sp-4));
 }
 /*
  * 展开显示 and 收起 under a list cut to its first rows: a quiet row whose words start where the titles do. The rows past
@@ -345,14 +335,14 @@
   gap: var(--sp-6);
   width: 100%;
   height: var(--row-height);
-  padding: 0 var(--sp-6) 0 calc(var(--row-inset) + var(--row-level) + 16px + var(--row-gap));
+  padding: 0 var(--sp-6) 0 calc(var(--row-inset) + var(--row-level) + var(--sp-14) + var(--row-gap));
   border: 0;
   border-radius: var(--r-8);
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: var(--fs-ui);
-  line-height: var(--lh-ui);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
   text-align: start;
   scroll-margin-top: var(--shelf-head-height, 0px);
   transition:
@@ -386,21 +376,23 @@
 .sidebar .session-status {
   display: none;
 }
-/* The tint and base of a row, which the ground of its actions repeats. */
+/* Only the action backdrop needs the tint. Keep it off the row's other descendants. */
 @media (hover: hover) {
-  .sidebar .session-item:hover {
+  .sidebar .session-item:hover .session-actions::before {
     --row-tint: var(--hover);
   }
-  /* A row that slides under a still pointer takes no tint (`useScrollHover`). The rule names the rows, so the list's
-   * state restyles them and not everything in the list. */
-  .sidebar .session-list[data-scrolling] .session-item:hover:not(.is-selected, :has(.session-item-more[aria-expanded='true'])) {
+  /* Rows sliding under a still pointer take no tint (`useScrollHover`). */
+  .sidebar
+    .session-list[data-scrolling]
+    .session-item:hover:not(.is-selected, :has(.session-item-more[aria-expanded='true']))
+    .session-actions::before {
     --row-tint: initial;
   }
 }
-.sidebar .session-item:not(.is-selected):has(.session-item-more[aria-expanded='true']) {
+.sidebar .session-item:not(.is-selected):has(.session-item-more[aria-expanded='true']) .session-actions::before {
   --row-tint: var(--hover);
 }
-.sidebar .session-item.is-selected {
+.sidebar .session-item.is-selected .session-actions::before {
   --row-base: var(--selected);
   --row-tint: transparent;
 }
