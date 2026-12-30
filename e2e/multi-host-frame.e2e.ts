@@ -345,7 +345,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       const otherHome = page.locator('.app-shell[data-embedded-stage] > .workbench-home')
       const switcher = page.locator('.workbench-connection .workbench-computer-button')
       await shelf.locator(`[data-other-task="${remote.sessionId}"]`).waitFor()
-      // A home with a project chosen has a row of its own in the list.
+      // Opening a new session in a project opens the composer without inserting a temporary draft row in the list.
       await page.locator(`[data-shelf="project:${local.workspaceId}"] .shelf-head`).hover()
       await list.getByRole('button', { name: `在 ${PROJECT} 中新建会话`, exact: true }).click()
       await macHome.filter({ visible: true }).waitFor()
@@ -419,10 +419,9 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await watch(`${label}, back`, there, () => go('mac', sidebar))
         const back = await read(`${label}--3-mac`, lights, sidebar)
         found.push(...differences(`${label}, back`, before, back))
-        // This Mac's draft keeps its row while the other computer is on stage, whose own place is the current one then.
+        // Starting a new session never inserts a temporary draft row, so switching computers moves nothing either.
         const drafts = [before, there, back].map(scene => scene.draft).join(', ')
-        const wanted = sidebar === 'open' ? 'current, ordinary, current' : ', , '
-        if (drafts !== wanted) found.push(`${label}: draft row ${drafts} instead of ${wanted}`)
+        if (drafts !== ', , ') found.push(`${label}: draft row ${drafts} instead of none`)
       }
       const places = async (
         kind: string,
@@ -472,12 +471,6 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       }
 
       await homes(true, 'open', { held: true })
-      // The draft's row under the other computer leads back to it, as this Mac's other rows do.
-      await go('other', 'open')
-      await list.locator('.project-draft').click()
-      await macHome.filter({ visible: true }).waitFor()
-      await list.locator('.project-draft[aria-current="page"]').waitFor()
-      expect(await page.locator('.app-shell[data-remote-stage]').count()).toBe(0)
       await setSidebar(false)
       await homes(true, 'collapsed')
       // The rail's 设置 opens the settings of the computer on stage, whose own row no longer offers them.

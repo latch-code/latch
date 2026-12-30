@@ -421,7 +421,7 @@ const SessionGroupView = memo(function SessionGroupView({
           {rail && linked && group.project && (
             <DispatchShelf id={group.project.id} selectedId={selectedId} menu={menu} clearing={clearing} now={now} />
           )}
-          {linked && group.project && <ProjectFacets id={group.project.id} onNewIn={onNewIn} />}
+          {linked && group.project && <ProjectFacets id={group.project.id} />}
           {!pins && <ul>{rows.map(item => row(item))}</ul>}
           {more && (
             <>
@@ -937,12 +937,7 @@ const CodeList = memo(function CodeList({
     if (!tree || !byProject || !project || project.id === 'default') return false
     if (rail) return true
     const branch = tree.children.get(project.id)
-    return (
-      active === project.id
-      || tree.drafting === project.id
-      || tree.parked?.has(project.id)
-      || !!(branch?.coordinator || branch?.rooms.length || branch?.work.length)
-    )
+    return active === project.id || tree.parked?.has(project.id) || !!(branch?.coordinator || branch?.rooms.length || branch?.work.length)
   }
   const direct = useDirectSessions(visible, byProject)
   const shelves = useMemo(

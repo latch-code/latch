@@ -305,8 +305,8 @@ it('starts what the sidebar starts on the computer in front, and on this Mac onc
   await press(button(mac().querySelector('.sidebar')!, '新建会话'))
   expect(onStage()).toBe('bravo')
   expect(start(layer()!)).not.toBeNull()
-  // The session under a start page stays its computer's current row, which leads back to it.
-  expect(open()).toEqual(['b1'])
+  // Starting a new session leaves no session row marked current, without inserting a temporary draft row.
+  expect(open()).toEqual([])
   await send(start(layer()!), '在乙机上开始')
   expect(sent.map(item => item.hostId)).toEqual([B])
   await goToMac()
@@ -314,7 +314,7 @@ it('starts what the sidebar starts on the computer in front, and on this Mac onc
   expect(open()).toEqual(['a1'])
   await press(button(mac().querySelector('.sidebar')!, '新建会话'))
   expect(onStage()).toBe('mac')
-  expect(open()).toEqual(['a1'])
+  expect(open()).toEqual([])
   await send(start(mac()), '在本机上开始')
   expect(sent.map(item => [item.hostId, item.body!.prompt])).toEqual([
     [B, '在乙机上开始'],
@@ -737,48 +737,35 @@ it('keeps the rows of this Mac’s drafts while another computer is in front, an
     await press(button(mac(), '在 mac的项目 中新建会话'))
     await act(async () => vi.dynamicImportSettled())
     await settle()
+    expect(drafts()).toEqual([])
     await write('主项目的草稿')
+    expect(drafts()).toEqual([])
     // Going to another project's page and starting there puts the first draft aside, with a row of its own.
     await press(button(mac(), '打开项目 另一个项目'))
     await act(async () => vi.dynamicImportSettled())
     await settle()
     await press(mac().querySelector('.pj-direct .pj-empty button'))
     await write('另一份草稿')
-    const here = [
-      ['project:work', null],
-      ['project:side', 'page'],
-    ]
-    expect(drafts()).toEqual(here)
+    const parkedWork = [['project:work', null]]
+    expect(drafts()).toEqual(parkedWork)
     await goToB()
     expect(onStage()).toBe('bravo')
-    expect(drafts()).toEqual([
-      ['project:work', null],
-      ['project:side', null],
-    ])
+    expect(drafts()).toEqual(parkedWork)
     expect(mac().querySelector('.sidebar [aria-current="page"]')?.getAttribute('data-other-task')).toBe('b1')
-    await press(row('side'))
-    expect([onStage(), start(mac()).state.doc.toString()]).toEqual(['mac', '另一份草稿'])
-    expect(drafts()).toEqual(here)
-    await goToB()
     await press(row('work'))
     expect([onStage(), start(mac()).state.doc.toString()]).toEqual(['mac', '主项目的草稿'])
-    // 看板 beside the rail moves no row and marks none. 插件市场 over the start page takes that one's row from the list,
-    // and 看板 opened from there leaves the list as it finds it. Going elsewhere and back changes none of this.
-    const aside = [['project:side', null]]
-    const kept = [['project:work', null], ...aside]
-    for (const [over, rows] of [
-      ['全局看板', kept],
-      ['插件市场', aside],
-      ['全局看板', aside],
-    ] as const) {
+    const parkedSide = [['project:side', null]]
+    expect(drafts()).toEqual(parkedSide)
+    // Parked drafts stay put under 看板 and 插件市场, and across computer switches.
+    for (const over of ['全局看板', '插件市场', '全局看板'] as const) {
       await press(button(mac().querySelector('.sidebar')!, over))
-      expect([over, drafts()]).toEqual([over, rows])
+      expect([over, drafts()]).toEqual([over, parkedSide])
       await act(async () => navigate(B))
       await settle()
-      expect([over, onStage(), drafts()]).toEqual([over, 'bravo', rows])
+      expect([over, onStage(), drafts()]).toEqual([over, 'bravo', parkedSide])
       await act(async () => navigate(MAC))
       await settle()
-      expect([over, onStage(), drafts()]).toEqual([over, 'mac', rows])
+      expect([over, onStage(), drafts()]).toEqual([over, 'mac', parkedSide])
     }
   } finally {
     hosts[MAC]!.snapshot = known

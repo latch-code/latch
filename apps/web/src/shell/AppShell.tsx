@@ -237,32 +237,6 @@ export function AppShell({
   const openRoomFromProject = useStableCallback((id: string) => shell.openAgentRoom(id))
   const projectIdentity = snapshotScope(snapshot)
   const projectBranches = useProjectBranches(listed, projectIdentity)
-  // Only a saved project on a Host with project shelves can own a persistent draft row.
-  // Otherwise keep the selected conversation as the way back from the start page.
-  // It stays while another computer is on stage over that start page, so no row below it moves. A page that gave way to
-  // that computer still counts as the one in front: the start page under it has no row then either. 看板 beside a rail
-  // moves no row at all: the row there was stays, and the start page 看板's 新建 asks for adds none.
-  const startDraft =
-    route.entry === 'sessions'
-    && filter === 'all'
-    && shell.preferences.sessionLayout === 'project'
-    && shell.canStart
-    && catalog?.projectFolders !== undefined
-    && choice.workspaceId !== 'default'
-    && catalog.workspaces.some(project => project.id === choice.workspaceId)
-    && route.start
-    && !route.projectId
-    && !route.inbox
-    && !shell.creator
-    && !submission.startingMessage
-      ? choice.workspaceId
-      : undefined
-  const { givenWay } = shell
-  const hadDraftRow = useRef<boolean | undefined>(undefined)
-  if (!(boardOnStage || givenWay?.board) || hadDraftRow.current === undefined) hadDraftRow.current = startDraft !== undefined
-  const startCovered =
-    shell.marketplace || shell.boardWindow || !!givenWay?.marketplace || !!givenWay?.app || (!!givenWay?.board && !shell.railed)
-  const drafting = hadDraftRow.current && !startCovered ? startDraft : undefined
   const parked = shell.canStart && shell.access.scopes.has('view') ? shell.sessionDrafts.current.parkedProjects().join(',') : ''
   const treeOffStage = shell.remoteStageActive || boardOnStage
   const governance = !treeOffStage && route.projectSettings === 'governance' ? route.projectId : undefined
@@ -272,7 +246,6 @@ export function AppShell({
       ...projectBranches,
       stageItem,
       offStage: treeOffStage,
-      drafting,
       parked: parked ? new Set(parked.split(',')) : undefined,
       resume: shell.openProjectDraft,
       governance,
@@ -285,7 +258,6 @@ export function AppShell({
     [
       projectBranches,
       stageItem,
-      drafting,
       parked,
       shell.openProjectDraft,
       governance,
@@ -889,7 +861,9 @@ export function AppShell({
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
                     selectedId={
-                      stagePage || offStage || route.projectId || route.inbox || drafting || route.entry !== 'sessions' ? null : selectedId
+                      stagePage || offStage || route.start || route.projectId || route.inbox || route.entry !== 'sessions'
+                        ? null
+                        : selectedId
                     }
                     isUnread={unread}
                     cancelling={stopping}

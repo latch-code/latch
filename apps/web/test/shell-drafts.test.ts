@@ -310,12 +310,13 @@ it('keeps the open session and each project’s direct draft separate when expli
   }
   await click('.project-open[aria-label$="Alpha"]')
   await write('First draft')
+  expect(container!.querySelector('.sidebar .project-draft')).toBeNull()
   await click('.project-open[aria-label$="Beta"]')
   expect(container!.querySelectorAll('.pj-direct .pj-empty button')).toHaveLength(2)
   await click('.pj-direct .pj-empty button')
   await write('Second draft')
-  expect(container!.querySelectorAll('.sidebar [aria-current="page"]')).toHaveLength(1)
-  expect(container!.querySelector('.sidebar .project-draft[aria-current="page"]')).not.toBeNull()
+  expect(container!.querySelectorAll('.sidebar [aria-current="page"]')).toHaveLength(0)
+  expect(container!.querySelectorAll('.sidebar .project-draft')).toHaveLength(1)
   const parked = '.project-draft:not([aria-current])'
   await click(parked)
   expect(home().state.doc.toString()).toBe('First draft')
@@ -325,6 +326,44 @@ it('keeps the open session and each project’s direct draft separate when expli
   expect(storedDrafts()['']).toMatchObject({ text: 'Second draft', workspaceId: 'beta' })
   await open('s1')
   expect(editor().state.doc.toString()).toBe('Open conversation')
+})
+
+it('switches empty new-session project targets without inserting a draft row or re-rendering the sidebar', async () => {
+  wideViewport()
+  const { host, resync } = await mountApp([summary('s1')], 's1')
+  const catalog = host.snapshot.catalog!
+  host.snapshot = {
+    ...host.snapshot,
+    revision: 2,
+    catalog: {
+      ...catalog,
+      projectFolders: { max: 8 },
+      workspaces: [...catalog.workspaces, { id: 'alpha', name: 'Alpha', path: '/alpha' }, { id: 'beta', name: 'Beta', path: '/beta' }],
+    },
+  }
+  await resync()
+  await type('Keep open draft')
+  const startIn = async (project: string) => {
+    const button = container!.querySelector<HTMLButtonElement>(`[data-shelf="project:${project}"] .shelf-actions button`)
+    expect(button, project).not.toBeNull()
+    await act(async () => button!.click())
+    await act(async () => vi.dynamicImportSettled())
+    await settle()
+  }
+  await startIn('alpha')
+  expect(container!.querySelector('.workbench-home')).not.toBeNull()
+  expect(container!.querySelector('.sidebar .project-draft')).toBeNull()
+  expect(container!.querySelectorAll('.sidebar [aria-current="page"]')).toHaveLength(0)
+
+  renders.counts.clear()
+  await startIn('beta')
+  expect(container!.querySelector('.sidebar .project-draft')).toBeNull()
+  expect(renders.counts.get('Sidebar') ?? 0).toBe(0)
+  expect(renders.counts.get('Transcript') ?? 0).toBe(0)
+
+  await open('s1')
+  expect(editor().state.doc.toString()).toBe('Keep open draft')
+  expect(container!.querySelector('.session-item-main[aria-current="page"]')?.getAttribute('data-task-id')).toBe('s1')
 })
 
 it("drops a private session's draft from storage once the device may no longer see private data", async () => {
