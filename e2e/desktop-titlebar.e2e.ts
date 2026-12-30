@@ -268,7 +268,7 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
 )
 
 it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 'darwin')(
-  'switches between the Agent chat and home while its first answer is streaming',
+  'reopens the profile before the first message and switches between the Agent chat and home while streaming',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'latch-electron-agent-titlebar-'))
     let startReply!: () => void
@@ -333,6 +333,22 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
         .getByRole('button', { name: /文档助手/u })
         .first()
         .click()
+      // The empty chat has its own header underneath the window controls until the first message.
+      const profile = page.getByRole('region', { name: '文档助手 的资料', exact: true })
+      const toggle = page.locator('.titlebar-views').getByRole('button', { name: '侧边面板', exact: true })
+      await page.locator('.topbar').getByRole('button', { name: '文档助手 的资料', exact: true }).click()
+      await profile.waitFor()
+      await toggle.click()
+      // The profile becomes inert before its column finishes sliding out from under the toggle.
+      const column = page.locator('.agent-chat-profile-slot')
+      await column.waitFor({ state: 'detached' })
+      const clickable = { inTitlebar: true, titlebar: 'drag', excluded: true, topmost: true }
+      expect(await dragExclusion(toggle)).toEqual(clickable)
+      await toggle.click()
+      await profile.waitFor()
+      await toggle.click()
+      await column.waitFor({ state: 'detached' })
+
       const input = page.getByRole('textbox', { name: '给文档助手发消息', exact: true })
       await input.fill('请整理来信。')
       await input.press('Meta+Enter')
@@ -343,26 +359,7 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
       expect(chat.lastMessage).toMatchObject({ role: 'user', preview: '请整理来信。' })
       const detail = () => owner.json<TaskDetail>(`tasks/${chat.sessionId}`)
       const home = views.getByRole('radio', { name: '主页', exact: true })
-      // CDP mouse input reaches the renderer even when macOS would consume the down as a window drag.
-      // Check the native drag geometry at the same point before exercising the renderer's mouse gesture.
-      const hit = await home.evaluate(button => {
-        const bar = document.querySelector('.app-shell > .titlebar')!
-        const area = bar.getBoundingClientRect()
-        const bounds = button.getBoundingClientRect()
-        const x = bounds.left + bounds.width / 2
-        const y = bounds.top + bounds.height / 2
-        const region = (element: Element) => getComputedStyle(element).getPropertyValue('-webkit-app-region')
-        let excluded = false
-        for (let node: Element | null = button; node; node = node.parentElement) {
-          if (region(node) === 'no-drag') excluded = true
-        }
-        return {
-          inTitlebar: x >= area.left && x < area.right && y >= area.top && y < area.bottom,
-          titlebar: region(bar),
-          excluded,
-        }
-      })
-      expect(hit).toEqual({ inTitlebar: true, titlebar: 'drag', excluded: true })
+      expect(await dragExclusion(home)).toEqual(clickable)
       await home.hover()
       await page.mouse.down()
       startReply()
@@ -373,6 +370,7 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
         .waitFor()
       await page.mouse.up()
       await page.locator('[data-agent-workbench]').waitFor()
+      expect(await dragExclusion(toggle)).toEqual(clickable)
       await views.getByRole('radio', { name: '对话', exact: true }).click()
       const transcript = page.getByLabel('会话记录', { exact: true }).filter({ visible: true })
       await transcript.getByText('先列出已确认的事项。', { exact: false }).waitFor()
@@ -398,6 +396,7 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
   },
 )
 
+/** CDP clicks bypass the window drag region. Check the control's centre before sending the click. */
 async function dragExclusion(control: ReturnType<Page['locator']>) {
   return control.evaluate(element => {
     const bar = document.querySelector('.app-shell > .titlebar')!
@@ -405,16 +404,21 @@ async function dragExclusion(control: ReturnType<Page['locator']>) {
     const bounds = element.getBoundingClientRect()
     const x = bounds.left + bounds.width / 2
     const y = bounds.top + bounds.height / 2
-    const hit = document.elementFromPoint(x, y)
+    const stack = document.elementsFromPoint(x, y)
+    const hit = stack[0]
     const region = (node: Element) => getComputedStyle(node).getPropertyValue('-webkit-app-region')
     let excluded = false
     for (let node: Element | null = element; node; node = node.parentElement) {
       if (region(node) === 'no-drag') excluded = true
     }
+    // A later drag rectangle can reclaim the point for macOS even when the button wins DOM hit testing.
+    const covered = stack.some(
+      node => Boolean(element.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) && region(node) === 'drag',
+    )
     return {
       inTitlebar: x >= area.left && x < area.right && y >= area.top && y < area.bottom,
       titlebar: region(bar),
-      excluded,
+      excluded: excluded && !covered,
       topmost: hit ? element === hit || element.contains(hit) : false,
     }
   })
