@@ -6,11 +6,12 @@ import { GitHubLinkScopeContext } from '../../core/githubLinkSummaries.ts'
 import { useApi } from '../../core/hostScope.tsx'
 import { GenerativeUiCard } from '../../generative-ui/GenerativeUiCard.tsx'
 import { useSeen } from '../../preview/viewportGate.ts'
+import { InlineColorCode } from '../../components/InlineColorCode.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { MessageLink } from '../../components/MessageLink.tsx'
 import { fencedParts } from '../../conversation/fencedParts.ts'
 import { usePacedText } from '../../hooks/usePacedText.ts'
-import { parseInlineColor, splitInlineColorHead } from '../../markdown/inlineColor.ts'
+import { parseInlineColor } from '../../markdown/inlineColor.ts'
 import { MessageContent, MessageInlineTextContext } from '../../MessageContent.tsx'
 import { webLinks } from '../../webLinks.ts'
 import { AgentAvatar } from '../AgentAvatar.tsx'
@@ -46,21 +47,14 @@ function renderLinkedText(text: string): ReactNode {
     const inner = match[1]!
     if (start > cursor) out.push(<Fragment key={`s:${cursor}`}>{renderPlainLinkedText(text.slice(cursor, start), `s:${cursor}`)}</Fragment>)
     const swatch = parseInlineColor(inner)
-    const [head, rest] = swatch ? splitInlineColorHead(inner) : [inner, '']
     out.push(
-      <code key={`c:${start}`} className={swatch ? 'user-inline-code message-color-code' : 'user-inline-code'}>
-        {swatch ? (
-          <>
-            <span className="message-color-head">
-              <span className="message-color-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />
-              <VisibleText text={head} />
-            </span>
-            {rest && <VisibleText text={rest} />}
-          </>
-        ) : (
+      swatch ? (
+        <InlineColorCode key={`c:${start}`} className="user-inline-code" text={inner} swatch={swatch} />
+      ) : (
+        <code key={`c:${start}`} className="user-inline-code">
           <VisibleText text={inner} />
-        )}
-      </code>,
+        </code>
+      ),
     )
     cursor = start + match[0].length
   }

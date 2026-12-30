@@ -12,11 +12,12 @@ import { QUOTE_COPY, ReplyQuoteSource } from '../conversation/ReplyQuoteControl.
 import { replyQuotes, type ReplyQuote } from '../conversation/replyQuote.ts'
 import { useLocale } from '../core/i18n.ts'
 import { mentionRange } from '../fileMentions.ts'
-import { parseInlineColor, splitInlineColorHead } from '../markdown/inlineColor.ts'
+import { parseInlineColor } from '../markdown/inlineColor.ts'
 import { webLinks } from '../webLinks.ts'
 import { promptChips, type PromptCatalogue } from '../composer/prompt-tokens.ts'
 import { PromptChipView } from '../composer/PromptChip.tsx'
 import { FileChip } from './FileChip.tsx'
+import { InlineColorCode } from './InlineColorCode.tsx'
 import { MessageLink } from './MessageLink.tsx'
 import { escapeHiddenCharacters, VisibleText } from './VisibleText.tsx'
 
@@ -287,21 +288,14 @@ function linkedText(text: string): ReactNode {
     const inner = match[1]!
     if (start > at) fragments.push(plainLinkedChunk(text.slice(at, start), `a:${at}`))
     const swatch = parseInlineColor(inner)
-    const [head, rest] = swatch ? splitInlineColorHead(inner) : [inner, '']
     fragments.push(
-      <code key={`c:${start}`} className={swatch ? 'user-inline-code message-color-code' : 'user-inline-code'}>
-        {swatch ? (
-          <>
-            <span className="message-color-head">
-              <span className="message-color-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />
-              <VisibleText text={head} />
-            </span>
-            {rest && <VisibleText text={rest} />}
-          </>
-        ) : (
+      swatch ? (
+        <InlineColorCode key={`c:${start}`} className="user-inline-code" text={inner} swatch={swatch} />
+      ) : (
+        <code key={`c:${start}`} className="user-inline-code">
           <VisibleText text={inner} />
-        )}
-      </code>,
+        </code>
+      ),
     )
     at = start + match[0].length
   }

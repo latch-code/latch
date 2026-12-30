@@ -475,10 +475,12 @@ describe('message markdown', () => {
     expect(html).toMatch(/<blockquote>\s*<p>普通引用保持原样。<\/p>\s*<\/blockquote>/u)
   })
 
-  it('renders safe inline CSS colour swatches and diff code row markers without accepting arbitrary declarations', () => {
+  it('renders safe inline CSS colour swatches and diff code row markers while keeping issue numbers and linked code plain', () => {
     const html = render(
       [
-        '主色 `#6b9bfa`、`rgb(36, 97, 224)`、`oklch(65% 0.15 250)`；拒绝 `var(--ink)`、`#fff;color:red`、`url(https://a.test)`。',
+        '主色 `#6b9bfa`、`rgb(36, 97, 224)`、`oklch(65% 0.15 250)`、`color(display-p3 0.92 0.35 0.1)`；',
+        '关联编号 `#149`、`#3597`、`#8070`、`#1049`、`#11777`、`#123456` 与链接 [`#6b9bfa`](https://github.com/latch-code/latch/issues/92)、[`#3597`](https://github.com/multica-ai/multica/issues/3597) 不画色块；',
+        '拒绝 `var(--ink)`、`#fff;color:red`、`url(https://a.test)`。',
         '',
         '```diff',
         '--- a/src/app.ts',
@@ -489,8 +491,15 @@ describe('message markdown', () => {
         '```',
       ].join('\n'),
     )
-    expect(html.match(/class="message-color-swatch"/gu)).toHaveLength(3)
+    expect(html.match(/class="message-color-swatch"/gu)).toHaveLength(4)
     expect(html).toContain('style="background-color:#6b9bfa"')
+    expect(html).toContain('style="background-color:color(display-p3 0.92 0.35 0.1)"')
+    expect(html).toContain('<code>#149</code>')
+    expect(html).toContain('<code>#3597</code>')
+    expect(html).toContain('<code>#8070</code>')
+    expect(html).toContain('<code>#1049</code>')
+    expect(html).toContain('<code>#123456</code>')
+    expect(html).not.toMatch(/<a\b[^>]*>[\s\S]*?message-color-swatch[\s\S]*?<\/a>/u)
     expect(html).toContain('<code>var(--ink)</code>')
     expect(html).toContain('<code>#fff;color:red</code>')
     expect(html).toContain('data-diff=""')
