@@ -656,6 +656,13 @@ object MarkdownParser {
         out.add(MarkdownBlock.Quote(quoteLines.joinToString("\n")))
         continue
       }
+      // Codex leaf directives (`::browser-complete{...}`, `::code-comment{...}`)
+      val codexDirective = CodexDirectives.parseBlock(line)
+      if (codexDirective != null) {
+        out.add(MarkdownBlock.Quote(codexDirective))
+        i++
+        continue
+      }
       // Bullet list
       if (BULLET_REGEX.matches(line)) {
         val items = ArrayList<MarkdownBlock.ListItem>()
@@ -698,6 +705,7 @@ object MarkdownParser {
           HEADING_REGEX.matches(curTrim) ||
           BULLET_REGEX.matches(cur) ||
           ORDERED_REGEX.matches(cur) ||
+          CodexDirectives.parseBlock(cur) != null ||
           (curTrim.contains("|") && i + 1 < lines.size && TABLE_SEP_REGEX.matches(lines[i + 1].trim()))
         ) {
           break
@@ -742,5 +750,213 @@ object MarkdownParser {
       nodes = nodes.map { (id, label) -> MermaidNode(id, label) },
       edges = edges,
     )
+  }
+}
+
+/** Bounded parser for Codex assistant Markdown directives (`::browser-complete`, `::code-comment`, `:codex-file-citation`, `:codex-followup`). */
+internal object CodexDirectives {
+  private val BLOCK_PREFIX = Regex("^ {0,3}::(browser-complete|code-comment)(?=$|[ \\t\\[{])")
+  private val POSITIVE_INT = Regex("^[1-9]\\d{0,7}$")
+  private val PRIORITY = Regex("^p?([0-3])$", RegexOption.IGNORE_CASE)
+  private val HAS_POSITION = Regex("(?:#L[1-9]\\d*|:[1-9]\\d*)$", RegexOption.IGNORE_CASE)
+  private val PRIORITY_PREFIX = Regex("^\\[?P[0-3]]?\\b", RegexOption.IGNORE_CASE)
+
+  data class InlineMatch(val end: Int, val display: String, val fileTarget: String? = null)
+
+  private fun isAttrKeyChar(ch: Char, first: Boolean): Boolean =
+    (ch in 'A'..'Z') || (ch in 'a'..'z') || ch == '_' || (!first && (ch in '0'..'9' || ch == '-'))
+
+  private fun parseBracketLabel(text: String, start: Int): Pair<String, Int>? {
+    if (start >= text.length || text[start] != '[') return null
+    val limit = minOf(text.length, start + 514)
+    val sb = StringBuilder()
+    var i = start + 1
+    while (i < limit) {
+      val ch = text[i]
+      if (ch == '\n' || ch == '\r' || ch == '[') return null
+      if (ch == '\\' && i + 1 < limit) {
+        val next = text[i + 1]
+        if (next == '\n' || next == '\r') return null
+        sb.append(next)
+        i += 2
+        continue
+      }
+      if (ch == ']') return sb.toString() to (i + 1)
+      sb.append(ch)
+      i++
+    }
+    return null
+  }
+
+  private fun parseAttributeBlock(text: String, start: Int): Pair<Map<String, String>, Int>? {
+    if (start >= text.length || text[start] != '{') return null
+    val limit = minOf(text.length, start + 4096)
+    val attrs = LinkedHashMap<String, String>()
+    var i = start + 1
+    while (i < limit) {
+      while (i < limit && (text[i] == ' ' || text[i] == '\t' || text[i] == ',')) i++
+      if (i >= limit) return null
+      val ch = text[i]
+      if (ch == '}') return attrs to (i + 1)
+      if (ch == '\n' || ch == '\r' || attrs.size >= 16) return null
+      if (!isAttrKeyChar(ch, first = true)) return null
+      val keyStart = i
+      i++
+      while (i < limit && i - keyStart < 32 && isAttrKeyChar(text[i], first = false)) i++
+      val key = text.substring(keyStart, i)
+      while (i < limit && (text[i] == ' ' || text[i] == '\t')) i++
+      if (i >= limit) return null
+      var value = ""
+      if (text[i] == '=') {
+        i++
+        while (i < limit && (text[i] == ' ' || text[i] == '\t')) i++
+        if (i >= limit) return null
+        val quote = text[i]
+        if (quote == '"' || quote == '\'') {
+          i++
+          val sb = StringBuilder()
+          var closed = false
+          while (i < limit) {
+            val c = text[i]
+            if (c == '\n' || c == '\r') return null
+            if (c == '\\' && i + 1 < limit) {
+              val esc = text[i + 1]
+              if (esc == '\n' || esc == '\r') return null
+              when (esc) {
+                'n' -> sb.append('\n')
+                't' -> sb.append('\t')
+                'r' -> {}
+                else -> sb.append(esc)
+              }
+              i += 2
+              continue
+            }
+            if (c == quote) {
+              i++
+              closed = true
+              break
+            }
+            sb.append(c)
+            i++
+          }
+          if (!closed) return null
+          value = sb.toString()
+        } else {
+          val valStart = i
+          while (i < limit) {
+            val c = text[i]
+            if (c == ' ' || c == '\t' || c == ',' || c == '}') break
+            if (c == '\n' || c == '\r' || c == '"' || c == '\'' || c == '{' || c == '<' || c == '>') return null
+            i++
+          }
+          if (i == valStart) return null
+          value = text.substring(valStart, i)
+        }
+        if (i < limit && text[i] != ' ' && text[i] != '\t' && text[i] != ',' && text[i] != '}') return null
+      } else if (text[i] != ' ' && text[i] != '\t' && text[i] != ',' && text[i] != '}') {
+        return null
+      }
+      attrs[key] = value
+    }
+    return null
+  }
+
+  private fun parseLineNum(raw: String?): Int? {
+    val trimmed = raw?.trim() ?: return null
+    if (!POSITIVE_INT.matches(trimmed)) return null
+    val num = trimmed.toIntOrNull() ?: return null
+    return if (num in 1..10_000_000) num else null
+  }
+
+  private fun formatTarget(path: String, start: Int?, end: Int?): String {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty() || start == null || HAS_POSITION.containsMatchIn(trimmed)) return trimmed
+    return if (end != null && end > start) "$trimmed#L$start-L$end" else "$trimmed#L$start"
+  }
+
+  fun parseBlock(line: String): String? {
+    if (!line.contains("::")) return null
+    val match = BLOCK_PREFIX.find(line) ?: return null
+    val name = match.groupValues[1]
+    var at = match.range.last + 1
+    var label: String? = null
+    if (at < line.length && line[at] == '[') {
+      val parsed = parseBracketLabel(line, at) ?: return null
+      label = parsed.first.trim().takeIf { it.isNotEmpty() }
+      at = parsed.second
+    }
+    var attrs: Map<String, String>? = null
+    if (at < line.length && line[at] == '{') {
+      val parsed = parseAttributeBlock(line, at) ?: return null
+      attrs = parsed.first
+      at = parsed.second
+    }
+    if (line.substring(at).any { it != ' ' && it != '\t' }) return null
+
+    if (name == "browser-complete") {
+      return attrs?.get("title")?.trim()?.takeIf { it.isNotEmpty() } ?: label ?: "Browser step finished"
+    }
+    if (attrs == null) return null
+    val title = attrs["title"]?.trim()?.takeIf { it.isNotEmpty() } ?: label
+    val body = attrs["body"]?.trim()?.takeIf { it.isNotEmpty() }
+    if (title == null && body == null) return null
+    val headParts = ArrayList<String>()
+    val priority = attrs["priority"]?.trim()?.let { PRIORITY.matchEntire(it)?.groupValues?.get(1) }
+    if (priority != null && (title == null || !PRIORITY_PREFIX.containsMatchIn(title))) {
+      headParts.add("[P$priority]")
+    }
+    if (title != null) headParts.add(title)
+    val file = (attrs["file"] ?: attrs["path"])?.trim()?.takeIf { it.isNotEmpty() }
+    val start = parseLineNum(attrs["start"] ?: attrs["line"])
+    val rawEnd = parseLineNum(attrs["end"])
+    val end = if (start != null && rawEnd != null && rawEnd >= start) rawEnd else null
+    val location = file?.let { formatTarget(it, start, end) }
+    val head = headParts.joinToString(" ")
+    val joined = listOfNotNull(head.takeIf { it.isNotEmpty() }, body).joinToString(" — ")
+    return when {
+      location != null && joined.isNotEmpty() -> "$joined ($location)"
+      joined.isNotEmpty() -> joined
+      else -> location
+    }
+  }
+
+  fun parseInlineAt(text: String, start: Int): InlineMatch? {
+    if (start >= text.length || text[start] != ':') return null
+    if (start > 0) {
+      val prev = text[start - 1]
+      if (prev in 'A'..'Z' || prev in 'a'..'z' || prev in '0'..'9' || prev == '_' || prev == ':' || prev == '-') return null
+    }
+    var at = start + 1
+    if (at < text.length && text[at] == ':') at++
+    if (at < text.length && text[at] == ':') return null
+    val isCitation = text.startsWith("codex-file-citation", at)
+    val isFollowup = !isCitation && text.startsWith("codex-followup", at)
+    if (!isCitation && !isFollowup) return null
+    at += if (isCitation) 19 else 14
+    if (at >= text.length || (text[at] != '[' && text[at] != '{')) return null
+    var label: String? = null
+    if (text[at] == '[') {
+      val parsed = parseBracketLabel(text, at) ?: return null
+      label = parsed.first.trim().takeIf { it.isNotEmpty() }
+      at = parsed.second
+    }
+    var attrs: Map<String, String>? = null
+    if (at < text.length && text[at] == '{') {
+      val parsed = parseAttributeBlock(text, at) ?: return null
+      attrs = parsed.first
+      at = parsed.second
+    }
+    if (isCitation) {
+      val map = attrs ?: return null
+      val path = (map["path"] ?: map["file"])?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+      val lineStart = parseLineNum(map["start"] ?: map["line"])
+      val rawEnd = parseLineNum(map["end"])
+      val lineEnd = if (lineStart != null && rawEnd != null && rawEnd >= lineStart) rawEnd else null
+      val target = formatTarget(path, lineStart, lineEnd)
+      return InlineMatch(end = at, display = label ?: target, fileTarget = target)
+    }
+    val prompt = attrs?.get("prompt")?.trim()?.takeIf { it.isNotEmpty() }
+    val display = label ?: prompt ?: return null
+    return InlineMatch(end = at, display = display)
   }
 }

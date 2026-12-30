@@ -535,4 +535,82 @@ describe('message markdown', () => {
     expect(html).toContain('>latch-code/latch#92</span>')
     expect(html).toContain('</a>，保留 foohttps://github.com/acme/pkg 原文。')
   })
+
+  it.each([false, true])('renders Codex assistant directives cleanly without leaking raw syntax (streaming=%s)', streaming => {
+    const sample = [
+      '以创建 PR，我会检查网页附件入口。',
+      '',
+      '::browser-complete{title="Checked browser attachment access"}',
+      '',
+      '::browser-complete{}',
+      '',
+      '::code-comment{title="Missing timeout" body="Set a deadline on `fetch`." file="apps/web/src/App.tsx" start=12 end=18 priority=2}',
+      '',
+      '详见 :codex-file-citation[App.tsx]{path="apps/web/src/App.tsx" line=12}，可继续 :codex-followup[验证截图]{prompt="Capture screenshots"}。',
+    ].join('\n')
+    const html = render(sample, streaming)
+    expect(html).not.toContain('::browser-complete')
+    expect(html).not.toContain('::code-comment')
+    expect(html).not.toContain(':codex-file-citation')
+    expect(html).not.toContain(':codex-followup')
+    expect(html).toContain('data-directive="browser-complete"')
+    expect(html).toContain('Checked browser attachment access')
+    expect(html).toContain('浏览器操作已结束')
+    expect(html).toContain('data-directive="code-comment"')
+    expect(html).toContain('class="message-directive-priority">P2</span>')
+    expect(html).toContain('Missing timeout')
+    expect(html).toContain('Set a deadline on `fetch`.')
+    expect(html).toContain('L12–18')
+    expect(html).toContain('App.tsx')
+    expect(html).toContain('验证截图')
+  })
+
+  it('splits standalone directives out of multi-line paragraphs and keeps URLs, emphasis, code, docs and non-directives safe', () => {
+    const mixed = [
+      '前文 **加粗**',
+      '::browser-complete{title="Checked https://github.com/latch-code/latch with *stars*"}',
+      '后文 `code`',
+    ].join('\n')
+    const mixedHtml = render(mixed)
+    expect(mixedHtml).toContain('<strong>加粗</strong>')
+    expect(mixedHtml).toContain('data-directive="browser-complete"')
+    expect(mixedHtml).toContain('Checked https://github.com/latch-code/latch with *stars*')
+    expect(mixedHtml).toContain('<code>code</code>')
+    expect(mixedHtml).not.toContain('::browser-complete')
+
+    // Code spans, code fences, document previews, delivered messages, CSS `::before`, and unsafe file paths stay safe.
+    const guarded = [
+      '伪元素 `::before`、CSS ::before、Rust std::vec::Vec、未知 ::custom{title="x"}。',
+      '行内代码 `::browser-complete{title="in code"}` 与 `:codex-file-citation{path="a.ts"}`。',
+      '不安全路径 :codex-file-citation[bad]{path="javascript:alert(1)"}。',
+      '',
+      '```markdown',
+      '::browser-complete{title="in fence"}',
+      '```',
+    ].join('\n')
+    const guardedHtml = render(guarded)
+    expect(guardedHtml).toContain('::before')
+    expect(guardedHtml).toContain('std::vec::Vec')
+    expect(guardedHtml).toContain('::custom{title=&quot;x&quot;}')
+    expect(guardedHtml).toContain('<code>::browser-complete{title=&quot;in code&quot;}</code>')
+    expect(guardedHtml).toContain('<code>:codex-file-citation{path=&quot;a.ts&quot;}</code>')
+    expect(guardedHtml).toContain('::browser-complete{title=&quot;in fence&quot;}')
+    expect(guardedHtml).not.toContain('javascript:')
+    expect(guardedHtml).not.toContain('data-directive="browser-complete"')
+
+    const raw = '::browser-complete{title="Checked browser attachment access"}'
+    expect(renderToStaticMarkup(createElement(MessageContent, { text: raw, path: 'README.md' }))).toContain(
+      '::browser-complete{title=&quot;Checked browser attachment access&quot;}',
+    )
+    expect(renderToStaticMarkup(createElement(DeliveredMarkdown, { text: raw }))).toContain(
+      '::browser-complete{title=&quot;Checked browser attachment access&quot;}',
+    )
+
+    // Cross-line emphasis straddling an extracted directive never drops surrounding text; hidden chars stay flagged.
+    const straddling = render('*开头\n::browser-complete{title="Checked \u202EPR"}\n结尾*')
+    expect(straddling).toContain('开头')
+    expect(straddling).toContain('结尾')
+    expect(straddling).toContain('data-directive="browser-complete"')
+    expect(straddling).toContain('\\u{202E}')
+  })
 })

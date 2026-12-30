@@ -7964,6 +7964,11 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(result.cacheHits).toBe(2)
     const document = await invoke({ operation: 'phoneRichText', document: true, runs: [example] })
     expect(document.runs).toEqual([[['plain', example]]])
+    const directive = '::browser-complete{title="Checked browser attachment access"}'
+    const directiveReply = await invoke({ operation: 'phoneRichText', runs: [directive] })
+    expect(directiveReply.runs).toEqual([[['plain', 'Checked browser attachment access']]])
+    const directiveDoc = await invoke({ operation: 'phoneRichText', document: true, runs: [directive] })
+    expect(directiveDoc.runs).toEqual([[['plain', directive]]])
   })
   it('parses a streaming reply’s tail after its last closed block to the same blocks as the whole reply', async () => {
     const cases = [
@@ -7981,6 +7986,7 @@ S4 -->|是\n继续| End["保留\\n"]`
       '见 [文档][ref]。\n\n段落\n\n[ref]: https://a.example/doc\n\n后文 [ref]',
       '公式：\n\n$$\nE=mc^2\n\n$$\n\n后文',
       '图：\n\n```mermaid\ngraph TD\nA-->B\n```\n\n正文\n\n```mermaid\ngraph LR\n',
+      '前文\n\n::browser-complete{title="Checked browser attachment access"}\n\n见 :codex-file-citation[App.tsx]{path="apps/web/src/App.tsx" line=12} 与 :codex-followup[核实状态]{prompt="Check status"}。',
       '1. 一\n\n2. 二\n\n10. 十\n\n* 星号\n\n+ 加号\n\n\t制表缩进\n\n中文段落，没有空格也能断开。第二句。\n\n最后',
     ]
     const { mismatches, ticks, reused } = await invoke(

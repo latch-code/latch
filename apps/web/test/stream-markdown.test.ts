@@ -946,4 +946,27 @@ describe('display-only inline completion', () => {
     expect(render('> $$\n> x^2\n> $$')).toContain('message-math is-display')
     expect(render('- item\n\n  $$\n  x^2\n  $$')).toContain('message-math is-display')
   })
+
+  it('closes streaming Codex directives without flashing raw markup and preserves unclosed text once settled', () => {
+    const full = '::browser-complete{title="Checked browser attachment access"}'
+    for (const prefix of ['::browser-', '::browser-complete{', '::browser-complete{title="Checked', full]) {
+      const rendered = renderToStaticMarkup(createElement(MessageContent, { text: prefix, streaming: true }))
+      expect(rendered, prefix).toContain('data-directive="browser-complete"')
+      expect(rendered, prefix).not.toContain('::browser')
+    }
+    // Asterisks inside a streaming directive title must not cause `closeInline` to append `*` after `}`.
+    const withStar = renderToStaticMarkup(createElement(MessageContent, { text: '::browser-complete{title="Check *PR', streaming: true }))
+    expect(withStar).toContain('data-directive="browser-complete"')
+    expect(withStar).toContain('Check *PR')
+    // Once settled, an incomplete directive stays literal so truncated output is never lost.
+    const truncated = renderToStaticMarkup(createElement(MessageContent, { text: '::browser-complete{title="Checked', streaming: false }))
+    expect(truncated).not.toContain('data-directive="browser-complete"')
+    expect(truncated).toContain('::browser-complete{title=&quot;Checked')
+    // An unclosed inline code span spanning onto the directive line stays code instead of becoming a directive.
+    const inCodeSpan = renderToStaticMarkup(
+      createElement(MessageContent, { text: '示例 `未闭合代码\n::browser-complete{title="Checked', streaming: true }),
+    )
+    expect(inCodeSpan).not.toContain('data-directive="browser-complete"')
+    expect(inCodeSpan).toContain('<code>')
+  })
 })

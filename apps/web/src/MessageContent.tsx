@@ -46,13 +46,14 @@ import { hasHiddenCharacters, VisibleText } from './components/VisibleText.tsx'
 import { codePathCandidate, linkTarget, namesPath, referenceName, referenceText, urlScheme } from './fileReference.ts'
 import { exceedsMarkdownNesting, MAX_TREE_DEPTH, treeDepth } from './markdownNesting.ts'
 import { createStreamingMarkdown, useStreamingMarkdown } from './markdown/renderBlocks.tsx'
+import { codexDirectives } from './markdown/codexDirectives.ts'
 import { plainBlock } from './markdown/plainBlocks.ts'
 import { quotedEmphasis } from './markdown/quotedEmphasis.ts'
 import { TerminalFillButton } from './components/TerminalFillButton.tsx'
 import { isShellLanguage } from './panel/terminal/fill.ts'
 import { FillPlace } from './panel/terminal/fills.ts'
-import { Lightbulb, MessageSquareWarning } from 'lucide-react'
-import { isGenerativeUiFenceLanguage } from '@latch-code/protocol'
+import { Globe, Lightbulb, MessageSquareWarning } from 'lucide-react'
+import { formatCodexFileTarget, hasCodexDirectiveSyntax, isGenerativeUiFenceLanguage } from '@latch-code/protocol'
 import {
   AlertGlyph,
   CheckGlyph,
@@ -99,6 +100,7 @@ const COPY = defineCopy(
     alertImportant: '重点',
     alertWarning: '注意',
     alertCaution: '警告',
+    browserComplete: '浏览器操作已结束',
   },
   {
     code: 'Code',
@@ -125,6 +127,7 @@ const COPY = defineCopy(
     alertImportant: 'Important',
     alertWarning: 'Warning',
     alertCaution: 'Caution',
+    browserComplete: 'Browser step finished',
   },
 )
 
@@ -378,7 +381,26 @@ const remarkPlugins = [gfm, remarkMath, ...markdownGuards, cjkAutolinks, gfmAler
 const reasoningPlugins = [quotedEmphasis, limitDepth, reasoningOnly]
 const REASONING_ELEMENTS = ['p', 'strong', 'em', 'code', 'pre', 'ul', 'ol', 'li', 'br']
 const replyPlugins = [...remarkPlugins, quotedEmphasis, literalHtml]
+const replyPluginsWithDirectives = [
+  gfm,
+  remarkMath,
+  ...markdownGuards,
+  codexDirectives,
+  cjkAutolinks,
+  gfmAlerts,
+  quotedEmphasis,
+  literalHtml,
+]
 const replyPluginsWithoutMath = [gfm, quotedEmphasis, ...markdownGuards, cjkAutolinks, gfmAlerts, literalHtml]
+const replyPluginsWithoutMathWithDirectives = [
+  gfm,
+  quotedEmphasis,
+  ...markdownGuards,
+  codexDirectives,
+  cjkAutolinks,
+  gfmAlerts,
+  literalHtml,
+]
 const MarkdownFileContext = createContext<MarkdownFiles>({})
 const relativeBase = 'https://markdown.invalid/'
 const relativeOrigin = new URL(relativeBase).origin
@@ -1202,6 +1224,33 @@ const components = {
   table: ReplyTable,
 } satisfies Components
 
+function directiveLine(value: unknown): number | undefined {
+  if (typeof value !== 'string' || !/^[1-9]\d{0,7}$/u.test(value)) return undefined
+  const num = Number(value)
+  return Number.isSafeInteger(num) ? num : undefined
+}
+
+function renderDirectiveFileChip(
+  rawPath: string,
+  label: string | undefined,
+  start: number | undefined,
+  end: number | undefined,
+  onOpenFile: ((reference: string) => void) | undefined,
+): ReactNode {
+  const formatted = formatCodexFileTarget(rawPath, start, end)
+  const safePath = referenceText(formatted)
+  if (!safePath) return <VisibleText text={label || formatted} />
+  if (onOpenFile) {
+    return (
+      <MarkdownFileLink reference={safePath} path={safePath} image={false}>
+        {label ?? safePath}
+      </MarkdownFileLink>
+    )
+  }
+  if (!label) return <FileChip path={safePath} />
+  return namesPath(label, safePath) ? <FileChip path={safePath} label={label} /> : <FileChip path={safePath} label={label} mono={false} />
+}
+
 /**
  * The reply's element overrides. Only web and mail addresses are links, and footnotes of this reply; a file reference is
  * a path chip that never navigates the page, and anything else is its text. `id` keeps footnote ids apart per message.
@@ -1209,6 +1258,105 @@ const components = {
 export function replyComponents(id: string, onOpenFile: ((reference: string) => void) | undefined): Components {
   return {
     ...components,
+    div({
+      node: _node,
+      children,
+      'data-codex-directive': directive,
+      'data-directive-title': rawTitle,
+      'data-directive-body': rawBody,
+      'data-directive-file': rawFile,
+      'data-directive-start': rawStart,
+      'data-directive-end': rawEnd,
+      'data-directive-priority': rawPriority,
+      ...props
+    }: ComponentProps<'div'> & {
+      node?: unknown
+      'data-codex-directive'?: unknown
+      'data-directive-title'?: unknown
+      'data-directive-body'?: unknown
+      'data-directive-file'?: unknown
+      'data-directive-start'?: unknown
+      'data-directive-end'?: unknown
+      'data-directive-priority'?: unknown
+    }) {
+      if (directive === 'browser-complete') {
+        const title = typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle.trim() : COPY.browserComplete
+        return (
+          <div className="message-directive message-directive-browser" role="note" data-directive="browser-complete">
+            <Icon icon={Globe} size={14} className="message-directive-icon" />
+            <span className="message-directive-title">
+              <VisibleText text={title} />
+            </span>
+          </div>
+        )
+      }
+      if (directive === 'code-comment') {
+        const title = typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle.trim() : undefined
+        const body = typeof rawBody === 'string' && rawBody.trim() ? rawBody.trim() : undefined
+        const file = typeof rawFile === 'string' && rawFile.trim() ? rawFile.trim() : undefined
+        const start = directiveLine(rawStart)
+        const end = directiveLine(rawEnd)
+        const priority =
+          typeof rawPriority === 'string' && /^[0-3]$/u.test(rawPriority) && !(title && /^\[?P[0-3]\]?\b/iu.test(title))
+            ? `P${rawPriority}`
+            : undefined
+        const fileChip = file ? renderDirectiveFileChip(file, undefined, start, end, onOpenFile) : undefined
+        return (
+          <div className="message-directive message-directive-comment" role="note" data-directive="code-comment">
+            {(priority || title || fileChip) && (
+              <div className="message-directive-head">
+                {priority && <span className="message-directive-priority">{priority}</span>}
+                {title && (
+                  <span className="message-directive-title">
+                    <VisibleText text={title} />
+                  </span>
+                )}
+                {fileChip && <span className="message-directive-file">{fileChip}</span>}
+              </div>
+            )}
+            {body && (
+              <p className="message-directive-body">
+                <VisibleText text={body} />
+              </p>
+            )}
+          </div>
+        )
+      }
+      return <div {...props}>{children}</div>
+    },
+    span({
+      node: _node,
+      children,
+      'data-codex-directive': directive,
+      'data-directive-path': rawPath,
+      'data-directive-label': rawLabel,
+      'data-directive-start': rawStart,
+      'data-directive-end': rawEnd,
+      'data-directive-prompt': rawPrompt,
+      ...props
+    }: ComponentProps<'span'> & {
+      node?: unknown
+      'data-codex-directive'?: unknown
+      'data-directive-path'?: unknown
+      'data-directive-label'?: unknown
+      'data-directive-start'?: unknown
+      'data-directive-end'?: unknown
+      'data-directive-prompt'?: unknown
+    }) {
+      if (directive === 'codex-file-citation' && typeof rawPath === 'string' && rawPath.trim()) {
+        const label = typeof rawLabel === 'string' && rawLabel.trim() ? rawLabel.trim() : undefined
+        return renderDirectiveFileChip(rawPath, label, directiveLine(rawStart), directiveLine(rawEnd), onOpenFile)
+      }
+      if (directive === 'codex-followup') {
+        const text = (typeof rawLabel === 'string' && rawLabel.trim()) || (typeof rawPrompt === 'string' && rawPrompt.trim()) || ''
+        return text ? (
+          <span className="message-directive-followup">
+            <VisibleText text={text} />
+          </span>
+        ) : null
+      }
+      return <span {...props}>{children}</span>
+    },
     a({ node, children, href, 'aria-describedby': describedBy, ...props }) {
       if (!href) return <span>{children}</span>
       const target = linkTarget(href, `${id}-`)
@@ -1306,8 +1454,18 @@ export function renderReplyMarkdown(
   source: string,
   options: { document: boolean; remarkRehypeOptions: Options['remarkRehypeOptions']; components: Components },
 ): ReactNode | null {
-  // Math constructs start on a dollar sign, including TeX delimiters already converted during normalization.
-  const plugins = options.document ? remarkPlugins : source.includes('$') ? replyPlugins : replyPluginsWithoutMath
+  // Math constructs start on a dollar sign; skip remarkMath and codexDirectives unless their markers appear.
+  const hasMath = source.includes('$')
+  const hasDirectives = !options.document && hasCodexDirectiveSyntax(source)
+  const plugins = options.document
+    ? remarkPlugins
+    : hasMath
+      ? hasDirectives
+        ? replyPluginsWithDirectives
+        : replyPlugins
+      : hasDirectives
+        ? replyPluginsWithoutMathWithDirectives
+        : replyPluginsWithoutMath
   return renderMarkdown({
     children: source,
     // A file's preview renders the document and has its source a press away; a reply has no other copy of its words.

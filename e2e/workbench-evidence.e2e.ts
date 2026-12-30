@@ -330,6 +330,9 @@ it('renders colored links, state-tinted GitHub summaries, file line ranges, sema
     `已合并关联修复：${mergedPrUrl}。配置入口位于 \`settings.ts:1-2\`（详见 [settings.ts](settings.ts#L2-L3)），主色令牌为 \`#1d52c4\` 与 \`oklch(0.68 0.14 255)\`。`,
     '> [!NOTE]\n> 默认单色外观下仅正文链接与语义块着色，应用壳层保持克制。',
     '> [!WARNING]\n> 悬停卡片仅通过本机只读 `gh` 查询标题与变更统计，不请求外部图片。',
+    '::browser-complete{title="Checked browser attachment access"}',
+    '::code-comment{title="Keep directive surface quiet" body="Use neutral monochrome tokens for structured assistant markers." file="settings.ts" start=1 end=3 priority=2}',
+    '相关入口见 :codex-file-citation[settings.ts]{path="settings.ts" line=1}，后续可 :codex-followup[核对视觉截图]{prompt="Check screenshots"}。',
     '```diff\n@@ -1,2 +1,2 @@\n-color: var(--accent-ink);\n+color: var(--content-link-ink);\n```',
   ].join('\n\n')
   const plugin: HarnessPlugin = {
@@ -515,14 +518,28 @@ it('renders colored links, state-tinted GitHub summaries, file line ranges, sema
         expect(await prLink.locator('.message-link-icon').getAttribute('data-tone')).toBe('merged')
         expect(await reply.locator('.message-alert[data-alert="note"]').count()).toBe(1)
         expect(await reply.locator('.message-alert[data-alert="warning"]').count()).toBe(1)
+        expect(await reply.locator('.message-directive[data-directive="browser-complete"]').count()).toBe(1)
+        expect(await reply.locator('.message-directive[data-directive="browser-complete"]').innerText()).toContain(
+          'Checked browser attachment access',
+        )
+        expect(await reply.locator('.message-directive[data-directive="code-comment"]').count()).toBe(1)
+        expect(await reply.locator('.message-directive-priority').innerText()).toBe('P2')
+        expect(await reply.innerText()).not.toContain('::browser-complete')
+        expect(await reply.innerText()).not.toContain('::code-comment')
+        expect(await reply.innerText()).not.toContain(':codex-file-citation')
+        expect(await reply.innerText()).not.toContain(':codex-followup')
         expect(await reply.locator('.message-color-swatch').count()).toBe(2)
         expect(await reply.locator('.message-diff-line[data-diff="add"]').count()).toBe(1)
         expect(await reply.locator('.message-diff-line[data-diff="del"]').count()).toBe(1)
 
         const fileChip = reply.locator('.file-chip').first()
         const hashRangeChip = reply.locator('.file-chip').nth(1)
+        const commentFileChip = reply.locator('.message-directive[data-directive="code-comment"] .file-chip')
+        const citationFileChip = reply.locator('.file-chip').last()
         await expect.poll(() => fileChip.locator('.file-chip-lines').innerText(), { timeout: 10_000 }).toBe('L1–2')
         await expect.poll(() => hashRangeChip.locator('.file-chip-lines').innerText(), { timeout: 10_000 }).toBe('L2–3')
+        await expect.poll(() => commentFileChip.locator('.file-chip-lines').innerText(), { timeout: 10_000 }).toBe('L1–3')
+        await expect.poll(() => citationFileChip.locator('.file-chip-lines').innerText(), { timeout: 10_000 }).toBe('L1')
 
         for (const theme of ['light', 'dark'] as const) {
           await page.emulateMedia({ colorScheme: theme })

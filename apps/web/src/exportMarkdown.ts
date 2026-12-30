@@ -1,4 +1,11 @@
-import { summarizeLatchUi, type FileDiff, type Message, type PlanEntry, type TaskDetail } from '@latch-code/protocol'
+import {
+  replaceCodexDirectivesForText,
+  summarizeLatchUi,
+  type FileDiff,
+  type Message,
+  type PlanEntry,
+  type TaskDetail,
+} from '@latch-code/protocol'
 import {
   appliedDiffs,
   blockedLine,
@@ -58,6 +65,7 @@ const COPY = defineCopy(
     planProgress: '（进行中）',
     planSkipped: '（已跳过）',
     planFailed: '（失败）',
+    browserComplete: '浏览器操作已结束',
   },
   {
     queued: 'Queued',
@@ -100,6 +108,7 @@ const COPY = defineCopy(
     planProgress: ' (in progress)',
     planSkipped: ' (skipped)',
     planFailed: ' (failed)',
+    browserComplete: 'Browser step finished',
   },
 )
 
@@ -191,11 +200,12 @@ function inertInline(text: string): string {
  * so it cannot swallow the turns that follow.
  */
 function inertMarkdown(text: string): string {
+  const cleaned = replaceCodexDirectivesForText(text, { browserCompleteFallback: COPY.browserComplete })
   let fence: string | null = null
   let previous = ''
   const turnName = currentLocale() === 'en' ? EN_TURN_NAME : TURN_NAME
   const turnHeading = currentLocale() === 'en' ? EN_ATX_TURN : ATX_TURN
-  const lines = text.split('\n').map(line => {
+  const lines = cleaned.split('\n').map(line => {
     if (fence !== null) {
       const marker = FENCE_CLOSE.exec(line)?.[1]
       if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null

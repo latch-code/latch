@@ -292,5 +292,24 @@ class OverhaulCoreTest {
         connectingVisible = false,
       ),
     )
+
+    val directiveBlocks = MarkdownParser.parseFull(
+      """
+      已核实网页附件入口。
+      ::browser-complete{title="Checked browser attachment access"}
+      ```markdown
+      ::browser-complete{title="Keep in fence"}
+      ```
+      详见 :codex-file-citation[App.tsx]{path="apps/web/src/App.tsx" line=12} 与 :codex-followup[验证截图]{prompt="Check"}。
+      """.trimIndent(),
+    )
+    assertTrue(directiveBlocks.any { it is MarkdownBlock.Quote && it.text == "Checked browser attachment access" })
+    assertTrue(directiveBlocks.any { it is MarkdownBlock.CodeFence && it.code.contains("::browser-complete{title=\"Keep in fence\"}") })
+    val inlineRuns = RichMarkdownEngine.parseInline(
+      "详见 :codex-file-citation[App.tsx]{path=\"apps/web/src/App.tsx\" line=12} 与 `:codex-followup[raw]{prompt=\"x\"}` 与 :codex-followup[验证截图]{prompt=\"Check\"}。",
+    )
+    assertTrue(inlineRuns.any { it is InlineRun.Code && it.text == "App.tsx" && it.fileCandidate == "apps/web/src/App.tsx" })
+    assertTrue(inlineRuns.any { it is InlineRun.Code && it.text == ":codex-followup[raw]{prompt=\"x\"}" })
+    assertTrue(inlineRuns.any { it is InlineRun.Plain && it.text.contains("验证截图") })
   }
 }
