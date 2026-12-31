@@ -745,7 +745,7 @@ function harnessBoard({
   const modelOption = config.find(option => option.category === 'model')
   const others = config.filter(isModelSetting)
   const name = harness ? harnessName(harness) : 'Harness'
-  const reportedOr = modelOption ? agentConfigLabel(modelOption) : reported
+  const reportedOr = modelOption ? agentConfigLabel(modelOption) || reported : reported
   const picked = service && 'picked' in service ? service.picked : undefined
   const session = service && 'session' in service ? { route: service.route } : undefined
   const pickedProvider = findProvider(catalog, picked?.providerId ?? session?.route?.providerId)
@@ -1525,6 +1525,10 @@ export type SessionBoardProps = AgentConfigState & {
   accounts?: readonly HarnessInfo[] | undefined
   /** A session may browse another account's list without changing the executing account. */
   accountReads?: AccountReads | undefined
+  /** Read or refresh the running Harness's model catalogue when an open session lacks a model selector. */
+  catalogueReads?:
+    | { access: Pick<DeviceAccess, 'scopes' | 'local' | 'admin'>; onRead?: (() => void | Promise<void>) | undefined }
+    | undefined
   /** Moves the session to another account of its preset with that account's model `value`. */
   onAccount?: ((account: string, configId: string, value: string) => void | Promise<unknown>) | undefined
   /** Why the session cannot change accounts now (a turn runs, an approval waits). */
@@ -1583,6 +1587,7 @@ function useSessionBoard({
   computer,
   accounts,
   accountReads,
+  catalogueReads,
   onAccount,
   accountBlocked,
 }: SessionBoardProps): Board {
@@ -1591,6 +1596,7 @@ function useSessionBoard({
   const harness = moving ?? running
   const given = moving ? (draftConfig(moving, modelSettings(config))?.config ?? []) : config
   const reading = useAccountReading(accounts)
+  const catalogueReading = useReading(harness)
   const preferences = useModelPreferences()
   const slow = useSlowWrite(
     busy !== null && (!!preview || given.some(option => (option.category === 'model' || followsModelOption(option)) && option.id === busy)),
@@ -1736,6 +1742,8 @@ function useSessionBoard({
   const name = harness ? harnessName(harness) : 'Harness'
   const state: AgentConfigState = { busy, ...(feedback ? { feedback } : {}) }
   const calm = calmWrite(state, ownPick, slow)
+  const missingOwnModel = route === undefined && modelId === undefined
+  const showCatalogueRows = Boolean(missingOwnModel && harness && catalogueReads && (harness.catalogueRead || harness.offer))
   const board = harnessBoard({
     catalog,
     harness,
@@ -1750,6 +1758,23 @@ function useSessionBoard({
     onConfig: (configId, value) => write(configId, value),
     manage,
     locked,
+    ...(showCatalogueRows
+      ? {
+          reading: catalogueReading,
+          rows: (
+            <CatalogueRows
+              key={harness!.id}
+              harness={harness!}
+              access={catalogueReads!.access}
+              disabled={locked !== undefined}
+              hasModels={false}
+              ownModels
+              onRead={catalogueReads!.onRead}
+              onTypeModel={() => {}}
+            />
+          ),
+        }
+      : {}),
     service: { session: true, route },
     computer,
     thinking: {

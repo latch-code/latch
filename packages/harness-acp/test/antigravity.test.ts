@@ -103,32 +103,89 @@ if (process.argv[2] === '-p' || process.argv[2] === 'conversations') {
 
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n')
 let mode = 'default'
+let model = 'gemini-4-argon'
+let thought = 'medium'
+let seq = 0
+const knownSessions = new Set()
 let active = null
 let pendingCancelRace = null
 let openPermId = null
 let nextServerId = 100
 const pendingServer = new Map()
 const logPath = process.env.FAKE_AGY_LOG
+const modelsFile = process.env.FAKE_AGY_MODELS_FILE
+const sessionsFile = process.env.FAKE_AGY_SESSIONS_FILE
+
+const hasKnownSession = sid => {
+  if (!sessionsFile) return true
+  if (!fs.existsSync(sessionsFile)) return false
+  return fs.readFileSync(sessionsFile, 'utf8').split('\\n').filter(Boolean).includes(sid)
+}
+const addKnownSession = sid => {
+  knownSessions.add(sid)
+  if (sessionsFile) fs.appendFileSync(sessionsFile, sid + '\\n')
+}
 
 const record = entry => {
   if (logPath) fs.appendFileSync(logPath, JSON.stringify(entry) + '\\n')
 }
 
-const configOptions = () => [
-  {
-    id: 'mode',
-    name: 'Mode',
-    category: 'mode',
-    type: 'select',
-    currentValue: mode,
-    options: [
-      { value: 'default', name: 'Default' },
-      { value: 'accept-edits', name: 'Accept edits' },
-      { value: 'auto', name: 'Auto' },
-      { value: 'plan', name: 'Plan' },
-    ],
-  },
-]
+const modelDefs = {
+  argon: { value: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+  carbon: { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+  neon: { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+}
+
+const readOfferedModels = () => {
+  if (!modelsFile || !fs.existsSync(modelsFile)) return null
+  const raw = fs.readFileSync(modelsFile, 'utf8').trim()
+  if (!raw || raw === 'none') return []
+  return raw.split(',').map(k => modelDefs[k.trim()] || { value: k.trim(), name: k.trim() })
+}
+
+const configOptions = () => {
+  const offered = readOfferedModels()
+  const base = [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: mode,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+      ],
+    },
+  ]
+  if (!offered || offered.length === 0) return base
+  if (!offered.some(item => item.value === model)) model = offered[0].value
+  return [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: model,
+      options: offered,
+    },
+    {
+      id: 'thought_level',
+      name: 'Thinking Level',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: thought,
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+    ...base,
+  ]
+}
 
 const finishActive = (stopReason, usage) => {
   if (!active) return
@@ -166,11 +223,20 @@ rl.on('line', line => {
     return
   }
   if (msg.method === 'session/resume') {
+    if (!hasKnownSession(msg.params.sessionId)) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32002, message: 'Session not found' } })
+      return
+    }
+    model = 'gemini-4-argon'
+    thought = 'medium'
     send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: configOptions() } })
     return
   }
   if (msg.method === 'session/new') {
-    const newSid = process.env.FAKE_AGY_SESSION_ID || 'agy-ses-1'
+    const newSid = process.env.FAKE_AGY_SESSION_ID || (sessionsFile ? 'agy-ses-' + process.pid + '-' + ++seq : 'agy-ses-1')
+    addKnownSession(newSid)
+    model = 'gemini-4-argon'
+    thought = 'medium'
     const delayMs = Number(process.env.FAKE_AGY_SESSION_NEW_MS || '0')
     const respond = () => {
       send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: newSid, configOptions: configOptions() } })
@@ -203,12 +269,19 @@ rl.on('line', line => {
     return
   }
   if (msg.method === 'session/set_config_option') {
-    mode = msg.params.value
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: mode } },
-    })
+    if (msg.params.configId === 'model') {
+      const offered = readOfferedModels()
+      if (offered && offered.some(item => item.value === msg.params.value)) model = msg.params.value
+    } else if (msg.params.configId === 'thought_level') {
+      thought = msg.params.value
+    } else {
+      mode = msg.params.value
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: mode } },
+      })
+    }
     send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: configOptions() } })
     return
   }
@@ -3270,3 +3343,199 @@ it('supports all Antigravity slash commands: inputHints, idleOnly, /usage withou
   expect(snap3?.status).toBe('done')
   expect(snap3?.result).toBe('Waiting on L0.')
 }, 20_000)
+
+it('recovers model switching and protects the draft catalogue when Antigravity omits models on session/new or session/resume', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-models-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const modelsFile = join(root, 'models.txt')
+  const sessionsFile = join(root, 'sessions.txt')
+  await writeFile(modelsFile, 'argon,carbon,neon')
+
+  const { bridge, workspace } = await openFakeAntigravity({
+    root,
+    env: { FAKE_AGY_MODELS_FILE: modelsFile, FAKE_AGY_SESSIONS_FILE: sessionsFile },
+  })
+  expect((await bridge.readCatalogue!({ auto: true })).ran).toBe(true)
+  expect(
+    bridge.catalogue!()
+      ?.options.find(option => option.category === 'model')
+      ?.options.map(item => item.value),
+  ).toEqual(['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-neon'])
+
+  // Simulate a transient model-fetch failure during session/new in `turbo` (不再询问) mode.
+  await writeFile(modelsFile, 'none')
+  const { launchHash } = await bridge.launchPreview!({
+    cwd: workspace,
+    config: [
+      { configId: 'model', value: 'gemini-4-carbon' },
+      { configId: 'thought_level', value: 'high' },
+      { configId: '~ladder_mode', value: 'turbo' },
+    ],
+  })
+  const first = await bridge.createTask({
+    prompt: 'finish-now turn one',
+    requestId: 'req-degraded-1',
+    cwd: workspace,
+    expectedLaunchHash: launchHash,
+    config: [
+      { configId: 'model', value: 'gemini-4-carbon' },
+      { configId: 'thought_level', value: 'high' },
+      { configId: '~ladder_mode', value: 'turbo' },
+    ],
+  })
+  const failed = await waitForDetail(bridge, first.sessionId, detail => detail.summary.status === 'failed')
+  expect(failed.messages.at(-1)?.text).toBe('Antigravity 现在没有模型「Gemini 4 Carbon」，这条消息没有发出。在模型里换一个后重试。')
+  // The cached draft catalogue is not clobbered by the degraded session/new response.
+  expect(
+    bridge.catalogue!()
+      ?.options.find(option => option.category === 'model')
+      ?.options.map(item => item.value),
+  ).toEqual(['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-neon'])
+  // The failed session still projects the full model list and retained choice so the user can switch or retry.
+  expect(failed.config?.find(option => option.category === 'model')).toMatchObject({
+    currentValue: 'gemini-4-carbon',
+    options: [
+      { value: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+      { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+    ],
+  })
+  expect(failed.config?.find(option => option.category === 'thought_level')?.currentValue).toBe('high')
+
+  // Once Antigravity reports models again, switching models in-place succeeds and continues the session.
+  await writeFile(modelsFile, 'argon,carbon,neon')
+  await bridge.setConfig!(first.sessionId, 'model', 'gemini-4-neon')
+  const afterSwitch = await bridge.detail(first.sessionId)
+  expect(afterSwitch.config?.find(option => option.category === 'model')?.currentValue).toBe('gemini-4-neon')
+  expect(afterSwitch.summary.model).toBe('Gemini 4 Neon')
+  await bridge.prompt(first.sessionId, 'finish-now after switch', 'req-degraded-2')
+  const completed = await waitForDetail(bridge, first.sessionId, detail => detail.summary.status === 'idle')
+  expect(completed.summary.model).toBe('Gemini 4 Neon')
+
+  // Now simulate a degraded session/resume on an established multi-turn session after its process restarts.
+  await bridge.close()
+  await writeFile(modelsFile, 'none')
+  const reopened = (
+    await openFakeAntigravity({
+      root,
+      env: { FAKE_AGY_MODELS_FILE: modelsFile, FAKE_AGY_SESSIONS_FILE: sessionsFile },
+    })
+  ).bridge
+  await expect(reopened.prompt(first.sessionId, 'finish-now on degraded resume', 'req-resume-degraded')).rejects.toMatchObject({
+    status: 409,
+    code: 'model-unavailable',
+    message: 'Antigravity 现在没有模型「Gemini 4 Neon」，这条消息没有发出。在模型里换一个后重试。',
+  })
+  const resumeFailed = await reopened.detail(first.sessionId)
+  expect(resumeFailed.config?.find(option => option.category === 'model')?.options.map(item => item.value)).toEqual([
+    'gemini-4-argon',
+    'gemini-4-carbon',
+    'gemini-4-neon',
+  ])
+
+  // Recovering models lets the user switch models on the resumed session without losing prior turns.
+  await writeFile(modelsFile, 'argon,carbon,neon')
+  await reopened.setConfig!(first.sessionId, 'model', 'gemini-4-carbon')
+  await reopened.prompt(first.sessionId, 'finish-now after resume switch', 'req-resume-ok')
+  const resumeDone = await waitForDetail(reopened, first.sessionId, detail => detail.summary.status === 'idle')
+  expect(resumeDone.config?.find(option => option.category === 'model')?.currentValue).toBe('gemini-4-carbon')
+  expect(resumeDone.messages.filter(item => item.role === 'assistant').length).toBeGreaterThanOrEqual(2)
+})
+
+it('recovers an already-persisted model-less unprompted session even when its stale native sessionId returns -32002', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-legacy-stuck-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const modelsFile = join(root, 'models.txt')
+  const sessionsFile = join(root, 'sessions.txt')
+  await writeFile(modelsFile, 'argon,carbon,neon')
+
+  // Seed store on disk matching a session saved before the fix: `config` has only `mode`, `startConfig` was already dropped,
+  // `acpSessionId` points to an unprompted native session the CLI never persisted, and 0 assistant/tool turns exist.
+  const firstBoot = await openFakeAntigravity({
+    root,
+    env: { FAKE_AGY_MODELS_FILE: modelsFile, FAKE_AGY_SESSIONS_FILE: sessionsFile },
+  })
+  expect((await firstBoot.bridge.readCatalogue!({ auto: true })).ran).toBe(true)
+  const { launchHash } = await firstBoot.bridge.launchPreview!({ cwd: firstBoot.workspace })
+  await firstBoot.bridge.close()
+
+  const store = createAcpStore(join(root, 'data'))
+  const state = await store.load()
+  const stuckId = 'stuck-session-1'
+  state.tasks[stuckId] = {
+    summary: {
+      id: stuckId,
+      title: 'Stuck session',
+      status: 'failed',
+      updatedAt: '2026-12-30T15:02:00.000Z',
+      createdAt: '2026-12-30T15:01:00.000Z',
+      cwd: firstBoot.workspace,
+      mode: 'agent',
+    },
+    messages: [
+      { id: 'u1', role: 'user', text: 'First prompt', createdAt: '2026-12-30T15:01:00.000Z' },
+      {
+        id: 's1',
+        role: 'system',
+        state: 'failed',
+        errorCode: 'model-unavailable',
+        text: 'Antigravity 现在没有模型「Gemini Carbon」，这条消息没有发出。在模型里换一个后重试。',
+        createdAt: '2026-12-30T15:02:00.000Z',
+      },
+    ],
+    config: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+    ],
+    revision: 2,
+    acp: {
+      cwd: firstBoot.workspace,
+      acpSessionId: 'unpersisted-unprompted-uuid',
+      turnSeq: 1,
+      launchHash,
+      definitionHash: launchHash,
+      profilePresetId: 'antigravity',
+      configSource: 'options',
+    },
+  }
+  await store.write(state, { sessions: 'all', header: true })
+  await store.close()
+
+  const { bridge } = await openFakeAntigravity({
+    root,
+    env: { FAKE_AGY_MODELS_FILE: modelsFile, FAKE_AGY_SESSIONS_FILE: sessionsFile },
+  })
+  const detailBefore = await bridge.detail(stuckId)
+  const projectedModel = detailBefore.config?.find(option => option.category === 'model')
+  // Unconfirmed session model projects `currentValue: ''` so every model (including default `gemini-4-argon`) is selectable.
+  expect(projectedModel?.currentValue).toBe('')
+  expect(projectedModel?.options.map(item => item.value)).toEqual(['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-neon'])
+
+  // Verify `detailStaticCache` hits stay O(1) with referential identity and sub-millisecond latency on projected sessions.
+  const t0 = performance.now()
+  for (let i = 0; i < 1_000; i++) {
+    const cached = await bridge.detail(stuckId)
+    if (i === 0 || i === 999) expect(cached.config).toBe(detailBefore.config)
+  }
+  expect(performance.now() - t0).toBeLessThan(200)
+
+  // Picking even the default model attaches, hits -32002 on the unprompted sessionId, reopens via session/new, and sets it.
+  await bridge.setConfig!(stuckId, 'model', 'gemini-4-argon')
+  const afterPick = await bridge.detail(stuckId)
+  expect(afterPick.config?.find(option => option.category === 'model')?.currentValue).toBe('gemini-4-argon')
+  expect(afterPick.summary.model).toBe('Gemini 4 Argon')
+
+  await bridge.prompt(stuckId, 'finish-now recovered prompt', 'req-recovered-prompt')
+  const settled = await waitForDetail(bridge, stuckId, detail => detail.summary.status === 'idle')
+  expect(settled.summary.status).toBe('idle')
+  expect(settled.messages.some(item => item.role === 'assistant' && item.text.includes('Working.'))).toBe(true)
+})

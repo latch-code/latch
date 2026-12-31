@@ -1965,6 +1965,7 @@ export function SessionComposer({
                     computer={computer}
                     accounts={composerAccounts}
                     accountReads={visible && shell.connection === 'connected' ? { access, onRead: refresh } : undefined}
+                    catalogueReads={visible && shell.connection === 'connected' ? { access, onRead: refresh } : undefined}
                     onAccount={(account, configId, value) => setConfig(configId, value, { account })}
                     accountBlocked={isActive(summary.status) ? COMPOSER_COPY.accountIdle : undefined}
                   />

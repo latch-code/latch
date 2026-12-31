@@ -786,6 +786,7 @@ function selectConfig(item: unknown, latchMarks: boolean): SessionConfigOption[]
     }
   }
   const values = menu(choices(), 500, entry => entry.value === option.currentValue)
+  if (!values.length) return []
   return [
     {
       id: option.id,
@@ -847,7 +848,7 @@ export function mergeSelectors(
 /** ACP agents may migrate one selector at a time. Keep the method that supplied each active selector. */
 export function foldConfig(state: SessionState, latchMarks = false, hidden: readonly string[] = []): FoldedConfig | undefined {
   const options: SessionConfigOption[] = []
-  if (state.models) {
+  if (state.models?.availableModels.length) {
     options.push({
       id: 'model',
       name: '模型',
@@ -860,7 +861,7 @@ export function foldConfig(state: SessionState, latchMarks = false, hidden: read
       })),
     })
   }
-  if (state.modes) {
+  if (state.modes?.availableModes.length) {
     options.push({
       id: 'mode',
       name: '模式',

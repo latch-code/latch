@@ -148,4 +148,30 @@ describe('checklist plan mapping', () => {
     expect(folded?.source).toBe('legacy')
     expect(folded?.options.map(option => option.id)).toEqual(['model'])
   })
+
+  it('drops empty select configOptions and empty legacy models/modes lists rather than producing unselectable options', () => {
+    expect(
+      foldConfig({
+        models: { currentModelId: '', availableModels: [] },
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] },
+        configOptions: [
+          { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: '', options: [] },
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            type: 'select',
+            currentValue: 'default',
+            options: [{ value: 'default', name: 'Default' }],
+          },
+        ],
+      })?.options.map(option => option.id),
+    ).toEqual(['mode'])
+    expect(
+      foldConfig({
+        models: { currentModelId: '', availableModels: [] },
+        modes: { currentModeId: '', availableModes: [] },
+      }),
+    ).toBeUndefined()
+  })
 })

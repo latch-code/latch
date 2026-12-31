@@ -437,10 +437,14 @@
 }
 .message-system > .process-slot,
 .turn-record > .process-slot {
-  height: var(--lh-ui-para);
+  height: 24px;
+}
+.message-system p,
+.turn-record > span:not(.process-slot) {
+  min-width: 0;
+  padding-block: calc((24px - var(--lh-ui-para)) / 2);
 }
 .message-system p {
-  min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
