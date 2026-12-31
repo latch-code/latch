@@ -354,6 +354,7 @@ export function createTeamRounds(env: RoundEnv) {
               'result',
               'resultCut',
               'refusal',
+              'failureReason',
               'startedAt',
               'endedAt',
               'stopAfterTurn',

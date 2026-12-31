@@ -546,6 +546,7 @@ data class LatchUiState(
   val projectRooms: List<ProjectRoom> = emptyList(),
   val sessionFollows: List<SessionFollow> = emptyList(),
   val projectRoomId: String? = null,
+  val projectRoomQuestions: List<QuestionCardItem> = emptyList(),
   val projectReviewId: String? = null,
   val roomDrafts: Map<ProjectRequests.DraftKey, String> = emptyMap(),
   val projectId: String? = null,
@@ -822,7 +823,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         privacyCurtainVisible = background || it.privacyCurtainVisible,
         contentWindowOpen = false,
         contentWindowExpiresAtMs = 0L,
-        projectAccess = null, projectPins = null, projectPinBusy = false, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectReviewId = null, workProposals = emptyList(), roomDrafts = emptyMap(), projectId = null, projectDetail = null,
+        projectAccess = null, projectPins = null, projectPinBusy = false, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectRoomQuestions = emptyList(), projectReviewId = null, workProposals = emptyList(), roomDrafts = emptyMap(), projectId = null, projectDetail = null,
         projectBusy = false, projectDrafts = emptyMap(), projectStartDrafts = emptyMap(), unavailableProjects = emptySet(), projectAgents = emptyList(),
         notifications = it.notifications.filter { row -> row.projectId == null && row.agentId == null },
         agentMemories = emptyList(), agentMemoryProposals = emptyList(), agentBatches = emptyList(),
@@ -1140,7 +1141,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     _uiState.update {
       it.copy(
         activeHostId = hostId,
-        projectId = null, projectAccess = null, projectPins = null, projectPinBusy = false, projectDetail = null, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectReviewId = null, workProposals = emptyList(), roomDrafts = emptyMap(), projectAgents = emptyList(),
+        projectId = null, projectAccess = null, projectPins = null, projectPinBusy = false, projectDetail = null, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectRoomQuestions = emptyList(), projectReviewId = null, workProposals = emptyList(), roomDrafts = emptyMap(), projectAgents = emptyList(),
         projectDrafts = emptyMap(), projectStartDrafts = emptyMap(), unavailableProjects = emptySet(), projectBusy = false, pendingWrite = null,
         availableProjects = emptyList(), sessions = emptyList(), workItems = emptyList(), notifications = emptyList(),
         selectedSessionId = null,
@@ -2235,10 +2236,15 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   private fun activeProjectQuestions(state: LatchUiState, sessionId: String): List<QuestionCardItem> {
     val id = state.projectId ?: return emptyList()
-    val detail = state.projectDetail ?: return emptyList()
     if (state.topTab != TopTab.CODE || state.selectedSessionId != null || !state.contentWindowOpen ||
-      state.projectAccess?.writable != true || detail.lead.sessionId != sessionId ||
-      !detail.matches(id, state.projectLeads[id])) return emptyList()
+      state.privacyCurtainVisible || state.projectAccess?.writable != true) return emptyList()
+    val roomId = state.projectRoomId
+    if (roomId != null && state.projectAccess.full && state.projectRooms.any { it.id == roomId && it.projectId == id }) {
+      val roomCards = state.projectRoomQuestions.filter { it.sessionId == sessionId }
+      if (roomCards.isNotEmpty()) return roomCards
+    }
+    val detail = state.projectDetail ?: return emptyList()
+    if (detail.lead.sessionId != sessionId || !detail.matches(id, state.projectLeads[id])) return emptyList()
     return detail.questions
   }
 
@@ -3514,12 +3520,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       val kept = if (same) prev.projectDrafts.filterKeys { id ->
         id in projectMap && leads[id]?.milestone == prev.projectLeads[id]?.milestone
       } else emptyMap()
+      val nextProjectRoomId = prev.projectRoomId?.takeIf { key -> same && rooms.any { it.projectId == projectId && it.id == key } }
       prev.copy(
         projectAccess = access, projectId = projectId, projectDetail = projectDetail, projectLeads = leads,
         projectPins = prev.projectPins.takeIf { same }, projectPinBusy = same && prev.projectPinBusy,
         projectAgents = roles, projectDrafts = kept, projectBusy = same && prev.projectBusy,
         projectRooms = rooms, sessionFollows = follows,
-        projectRoomId = prev.projectRoomId?.takeIf { key -> same && rooms.any { it.projectId == projectId && it.id == key } },
+        projectRoomId = nextProjectRoomId,
+        projectRoomQuestions = if (nextProjectRoomId != null && nextProjectRoomId == prev.projectRoomId) prev.projectRoomQuestions else emptyList(),
         roomDrafts = if (!same || rooms.isEmpty()) emptyMap() else prev.roomDrafts.filterKeys { key ->
           val current = rooms.find { it.id == key.room }
           val prior = prev.projectRooms.find { it.id == key.room }

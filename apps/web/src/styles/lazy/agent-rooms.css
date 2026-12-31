@@ -667,6 +667,100 @@
     justify-content: center;
     gap: var(--sp-2);
   }
+  .agent-room-sys-continue {
+    flex-shrink: 0;
+  }
+
+  /* Single-line collapsible summary for intermediate multi-Agent turns within a round */
+  .agent-room-process-fold-wrap {
+    display: grid;
+    gap: var(--sp-10);
+  }
+  .agent-room-process-fold {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-8);
+    width: 100%;
+    min-height: 36px;
+    padding: var(--sp-6) var(--sp-10);
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--m-micro) var(--e-micro);
+  }
+  @media (hover: hover) {
+    .agent-room-process-fold:hover {
+      background: var(--hover);
+    }
+  }
+  @media (pointer: coarse), (max-width: 767.98px) {
+    .agent-room-process-fold,
+    .agent-room-sys-continue {
+      min-height: 44px;
+    }
+  }
+  .agent-room-process-fold-avatars {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .agent-room-process-fold-avatar {
+    display: inline-flex;
+    margin-inline-end: calc(-1 * var(--sp-4));
+  }
+  .agent-room-process-fold-avatar:last-child {
+    margin-inline-end: 0;
+  }
+  .agent-room-process-fold-summary {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .agent-room-process-fold-attention {
+    flex-shrink: 0;
+    color: var(--amber);
+    font-weight: 500;
+  }
+  .agent-room-process-fold-attention[data-tone='failed'] {
+    color: var(--red);
+  }
+  .agent-room-process-fold-files {
+    flex-shrink: 0;
+    padding: 0 var(--sp-6);
+    border-radius: var(--r-4);
+    background: var(--sunken);
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+  }
+  .agent-room-process-fold-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-4);
+    flex-shrink: 0;
+    color: var(--muted);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+  }
+  .agent-room-process-fold-toggle > .ui-icon {
+    transition: transform var(--m-micro) var(--e-micro);
+  }
+  .agent-room-process-fold[aria-expanded='true'] .agent-room-process-fold-toggle > .ui-icon {
+    transform: rotate(90deg);
+  }
+  .agent-room-folded-steps {
+    display: grid;
+    gap: var(--sp-12);
+  }
 
   /* Quiet IM time divider between clusters separated by >= 15 min or a calendar day boundary */
   .agent-room-time-divider {

@@ -18,7 +18,7 @@ export type RosterState = 'waiting' | 'running' | 'failed' | 'idle'
 /** One room has one state, even while several members are replying. */
 export function roomState(room: AgentRoomSummary): RosterState {
   if (room.attention) return room.attention.kind === 'failed' ? 'failed' : 'waiting'
-  if (room.decision || room.pausedReason === 'relay-limit') return 'waiting'
+  if (room.pausedReason === 'relay-limit') return 'waiting'
   return room.activeSpeaker || room.activeSpeakers?.length ? 'running' : 'idle'
 }
 

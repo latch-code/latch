@@ -46,6 +46,7 @@ it(
             },
           },
           { text: '小满并行汇报：前端流式渲染与增量同步已就绪。', until: releaseCoder },
+          '小满汇总结论：前端流式渲染与后端边界单测均已收敛，可按此上线。',
           '单聊收到！我会优先检查流式渲染和气泡自适应布局。',
           '### 单聊优化摘要\n\n已完成自适应软气泡与流式零跳变改造：\n\n```ts\nexport const surface = "rich"\n```\n\n代码会话仍保持无边框文档流。',
         ]),
@@ -166,13 +167,33 @@ it(
       await expect.poll(() => preview.textContent()).toBe('由 小满 回应')
       await page.getByRole('button', { name: '发送' }).click({ timeout: 5_000 })
 
-      // Wait for automatic `@mention` collaboration: 小满 speaks -> 老周 replies -> 小满 follows up!
-      await expect.poll(() => page.locator('.agent-room-msg-agent').count(), { timeout: 10_000 }).toBeGreaterThanOrEqual(2)
+      // Wait for automatic `@mention` collaboration (`call` -> `return`): 小满 speaks -> 老周 replies -> 小满 follows up with GenUI summary!
       await expect
-        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 15_000 })
+        .toContain('收到，已补全空值边界检查')
+      // The tool-only turn has a plain summary in the room and a separate, lazily read document.
+      const ui = page.locator('.agent-room-msg-agent .genui-card').filter({ hasText: '边界测试结果' })
+      await ui.getByText('18 / 18', { exact: true }).waitFor({ state: 'visible' })
+
+      // Intermediate steps of the 3-step round fold automatically into a 1-line summary while keeping the final conclusion prominent!
+      const round1Fold = page.locator('.agent-room-process-fold').first()
+      await round1Fold.waitFor({ state: 'visible', timeout: 5_000 })
+      expect(await round1Fold.getAttribute('aria-expanded')).toBe('false')
+      expect(await round1Fold.textContent()).toContain('经过 2 步协作 · 小满、老周')
+
+      // Capture calm pure-chat view (folded process + prominent conclusion, drawer closed) in light theme!
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(OUT, 'desktop-light-chat.png') })
+
+      // Expand the folded intermediate steps to verify inline @mention chips and compact vs rich adaptive bubble widths!
+      await round1Fold.click()
+      await expect.poll(() => round1Fold.getAttribute('aria-expanded')).toBe('true')
+      await expect.poll(() => page.locator('.agent-room-msg-agent').count(), { timeout: 5_000 }).toBeGreaterThanOrEqual(3)
+      await expect
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 5_000 })
         .toContain('架构方案已整理好')
       await expect
-        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 5_000 })
         .toContain('已审查完成')
       // Verify inline @mention highlight chips render with per-agent hues in both user bubble AND Agent replies!
       await expect
@@ -198,18 +219,6 @@ it(
       expect(bubbleMetrics).not.toBeNull()
       expect(bubbleMetrics!.compactWidth).toBeLessThan(bubbleMetrics!.streamWidth * 0.88)
       expect(bubbleMetrics!.richWidth).toBeGreaterThanOrEqual(bubbleMetrics!.streamWidth - 4)
-
-      // Capture calm pure-chat view (primary everyday state, drawer closed) in light theme!
-      await noHorizontalOverflow(page)
-      await page.screenshot({ path: join(OUT, 'desktop-light-chat.png') })
-
-      // Wait for turn 3 (小满) to settle before running parallel multi-agent dispatch.
-      await expect
-        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
-        .toContain('收到，已补全空值边界检查')
-      // The tool-only turn has a plain summary in the room and a separate, lazily read document.
-      const ui = page.locator('.agent-room-msg-agent .genui-card').filter({ hasText: '边界测试结果' })
-      await ui.getByText('18 / 18', { exact: true }).waitFor({ state: 'visible' })
       await noHorizontalOverflow(page)
 
       // A later request to summarize must not serialize the two people addressed at the start.
@@ -242,13 +251,23 @@ it(
       } finally {
         await writeFile(releaseCoder, '')
       }
+      // Rule 1 automatically gathers both parallel replies into 小满's unified conclusion and folds the 2 intermediate parallel turns!
       await expect
-        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 15_000 })
+        .toContain('小满汇总结论')
+      const round2Fold = page.locator('.agent-room-process-fold').nth(1)
+      await round2Fold.waitFor({ state: 'visible', timeout: 5_000 })
+      expect(await round2Fold.getAttribute('aria-expanded')).toBe('false')
+      expect(await round2Fold.textContent()).toContain('经过 2 步协作 ·')
+      await round2Fold.click()
+      await expect.poll(() => round2Fold.getAttribute('aria-expanded')).toBe('true')
+      await expect
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 5_000 })
         .toContain('小满并行汇报')
-      // Verify the structured multi-agent dispatch orchestration card renders with both rows.
+      // Verify the structured multi-agent dispatch orchestration card renders with both rows and no manual synthesize button.
       await dispatchCard.waitFor({ state: 'visible', timeout: 5_000 })
       await expect.poll(() => dispatchCard.locator('.agent-room-dispatch-row').count(), { timeout: 5_000 }).toBe(2)
-      await dispatchCard.getByRole('button', { name: '汇总结果' }).waitFor({ state: 'visible', timeout: 5_000 })
+      expect(await dispatchCard.getByRole('button', { name: '汇总结果' }).count()).toBe(0)
 
       // Open contextual activity timeline via quiet `查看过程` link on 老周's parallel turn, toggle Steps/Logs, and send private follow-up!
       await page

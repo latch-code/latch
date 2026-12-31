@@ -14,11 +14,9 @@ import {
   type WheelEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { CornerUpLeft, FolderGit2, Laptop, Pause, Play, RefreshCw, Route, RotateCcw, Square } from 'lucide-react'
+import { CornerUpLeft, FolderGit2, Laptop, NotebookPen, Pause, Play, RefreshCw, Route, RotateCcw, Square } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
-  roomQuestions,
-  looksSecret,
   needsOwnWindow,
   type AgentRoomDetail,
   type AgentRoomMessage,
@@ -62,11 +60,10 @@ import {
 import { RoomExchange, EXCHANGE_COPY, type ExchangeOrigin } from '../collaboration/RoomExchange.tsx'
 import { roomAddress } from '../collaboration/roomAddress.ts'
 import { RecordRoomAnswer } from '../collaboration/RecordRoomAnswer.tsx'
-import { QUESTION_COPY, type ReplyMode, type QuestionReply } from './QuestionReply.tsx'
+import { QUESTION_COPY } from './QuestionReply.tsx'
 import { RoomAnswerProgress, roomAnswerProgress, sameAnswerProgress, type AnswerProgress } from './RoomAnswerProgress.tsx'
 import { RoomWork } from '../collaboration/RoomWork.tsx'
-import { RoomRound, DecisionBar, RemainingQuestions } from '../collaboration/RoomRound.tsx'
-import { IgnoredQuestionMenu, useQuestionReminders } from '../collaboration/QuestionReminders.tsx'
+import { RoomRound } from '../collaboration/RoomRound.tsx'
 import { useResponseDrafts } from '../collaboration/roomResponseDrafts.ts'
 import { projectGitFolderCount } from '../../composerChoice.ts'
 import { errorMessage, hostApi, MessageError, storageScope } from '../../core/api.ts'
@@ -121,12 +118,16 @@ import {
   directRemoteRoomAgentsOf,
   ensureWorkComputerAgent,
   extractReferencedSessionIds,
+  foldRoomTimelineRounds,
   formatDurationCompact,
   formatRoomTimeDivider,
   groupRoomTimeline,
   handoffAgentRoomMember,
+  indexRoomBatchAgents,
   isGroupedRoomContinuation,
+  isResumableRoomSystemHold,
   isRoomCodeReference,
+  isRoomGatherReply,
   isUnsettledLocalRoomStatus,
   mergeOptimisticRoomMessages,
   hasRoomReceipt,
@@ -146,6 +147,9 @@ import {
   roomMemberLabel,
   roomMemberPermissionOptions,
   roomMessageKey,
+  type RoomDisplayBlock,
+  type RoomProcessFoldBlock,
+  type RoomTimelineBlock,
   roomSummaryDraft,
   roomWaitingLines,
   shouldShowRoomTimeDivider,
@@ -677,7 +681,7 @@ interface MessageRowProps {
   message: AgentRoomMessage
   authorName: string
   /** The member whose @ woke this turn, and that member's message: why this member is answering. */
-  relayedFrom?: { name: string; messageId: string } | undefined
+  relayedFrom?: { name: string; messageId: string; gathered?: boolean } | undefined
   avatar: CustomAgentSummary['avatar'] | 'unknown'
   agents: readonly CustomAgentSummary[]
   replyPreview: QuotedPreview | undefined
@@ -710,9 +714,11 @@ interface MessageRowProps {
   onJumpToMessage: (messageId: string) => void
   onMentionClick: (agentName: string) => void
   onReply: (message: AgentRoomMessage) => void
-  restoreQuestion?: ((id: string) => void) | undefined
+  onDecide?: ((message: AgentRoomMessage) => void) | undefined
   onRetry: (message: AgentRoomMessage) => void
   onStopMember: (agentId: string) => void
+  canResumeHold?: boolean
+  onResumeHold?: ((message: AgentRoomMessage) => void) | undefined
 }
 
 function sameQuotedPreview(a: QuotedPreview | undefined, b: QuotedPreview | undefined): boolean {
@@ -868,6 +874,7 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && a.authorName === b.authorName
     && a.relayedFrom?.name === b.relayedFrom?.name
     && a.relayedFrom?.messageId === b.relayedFrom?.messageId
+    && a.relayedFrom?.gathered === b.relayedFrom?.gathered
     && sameAvatar(a.avatar, b.avatar)
     && a.agents === b.agents
     && sameQuotedPreview(a.replyPreview, b.replyPreview)
@@ -900,9 +907,11 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && a.onJumpToMessage === b.onJumpToMessage
     && a.onMentionClick === b.onMentionClick
     && a.onReply === b.onReply
-    && a.restoreQuestion === b.restoreQuestion
+    && a.onDecide === b.onDecide
     && a.onRetry === b.onRetry
     && a.onStopMember === b.onStopMember
+    && a.canResumeHold === b.canResumeHold
+    && a.onResumeHold === b.onResumeHold
   )
 }
 
@@ -1258,9 +1267,11 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   onJumpToMessage,
   onMentionClick,
   onReply,
-  restoreQuestion,
+  onDecide,
   onRetry,
   onStopMember,
+  canResumeHold,
+  onResumeHold,
 }: MessageRowProps) {
   const remote = message.remote
   const remoteActive = Boolean(remote && (remote.status === 'prepared' || remote.status === 'running'))
@@ -1299,9 +1310,19 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   )
   if (message.author.kind === 'system') {
     return (
-      <div className="agent-room-sys">
+      <div className="agent-room-sys" data-room-message-id={message.id}>
         <span className="agent-room-sys-rule" aria-hidden="true" />
         <RoomSystemText text={message.text} agents={agents} onMentionClick={canWrite ? onMentionClick : undefined} />
+        {canResumeHold && onResumeHold && (
+          <Button
+            size="xs"
+            variant="outline"
+            className="agent-room-sys-continue"
+            disabled={!canWrite}
+            onClick={() => onResumeHold(message)}>
+            {ROOM_COPY.continueHold}
+          </Button>
+        )}
         <span className="agent-room-sys-rule" aria-hidden="true" />
       </div>
     )
@@ -1386,7 +1407,6 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
     && !remoteCanCancel
     && !remoteCanRefresh
     && !remoteWaitingApproval
-    && !restoreQuestion
     && !hasSteps
     && !canInspectRemote
     && !isLatestAgent
@@ -1456,7 +1476,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
                 event.stopPropagation()
                 onJumpToMessage(relayedFrom.messageId)
               }}>
-              <VisibleText text={ROOM_COPY.relayedFrom(relayedFrom.name)} />
+              <VisibleText text={relayedFrom.gathered ? ROOM_COPY.gatheredRound : ROOM_COPY.relayedFrom(relayedFrom.name)} />
             </button>
           )}
           {remoteBadge && <RoomRemoteBadge badge={remoteBadge} />}
@@ -1577,7 +1597,6 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
             )}
 
             {settledDuration && <span className="agent-room-duration-pill">{settledDuration}</span>}
-            {restoreQuestion && <IgnoredQuestionMenu restore={() => restoreQuestion(message.id)} />}
 
             {running && !remote && canWrite && (
               <button type="button" className="agent-room-subtle-link" onClick={() => onStopMember(author.agentId)}>
@@ -1619,6 +1638,12 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
             )}
 
             <span className="agent-room-trace-extras">
+              {message.text && !running && canWrite && onDecide && (!message.status || message.status === 'completed') && (
+                <button type="button" className="agent-room-subtle-link" onClick={() => onDecide(message)}>
+                  <Icon icon={NotebookPen} size={12} />
+                  <span>{EXCHANGE_COPY.answer}</span>
+                </button>
+              )}
               {message.text && !running && canWrite && (!message.status || message.status === 'completed') && (
                 <TransferAction message={message} roomId={roomId} />
               )}
@@ -1715,25 +1740,7 @@ export function AgentRoomView({
     }),
     [roomId, shell.catalog?.features?.githubLinkSummaries, shell.catalog?.features?.githubAvatars],
   )
-  const { reminders, feedback, selectedQuestion, chooseQuestion, compact } = useQuestionReminders(
-    shell,
-    detail,
-    active && canWrite && collaborationOn && !!snapshotRoom && !snapshotRoom.archived,
-    setDetail,
-  )
-  const ignoredQuestions = useMemo(() => detail?.ignoredQuestionIds && new Set(detail.ignoredQuestionIds), [detail?.ignoredQuestionIds])
   const roundRef = useRef<HTMLDivElement>(null)
-  const stripRef = useRef<HTMLDivElement>(null)
-  const fromRemaining = useRef(false)
-  useLayoutEffect(() => {
-    if (!fromRemaining.current) return
-    if (drawerTab === 'round') {
-      roundRef.current?.querySelector<HTMLElement>('.collab-cue > button')?.focus({ preventScroll: true })
-    } else {
-      fromRemaining.current = false
-      stripRef.current?.querySelector('button')?.focus({ preventScroll: true })
-    }
-  }, [drawerTab])
   const openRound = () => {
     setDrawerTarget(undefined)
     setDrawerTab('round')
@@ -1744,6 +1751,7 @@ export function AgentRoomView({
     detail,
   )
   const openExchange = useStableCallback((origin: ExchangeOrigin) => setExchange(origin))
+  const handleDecide = useStableCallback((msg: AgentRoomMessage) => openExchange({ kind: 'decision', question: msg }))
   const [drawerMountedRoomId, setDrawerMountedRoomId] = useState<string | null>(null)
   const lastDrawerTabRef = useRef<RoomDrawerMode>('files')
   const lastDrawerTargetRef = useRef<RoomInspectTarget | undefined>(undefined)
@@ -1766,19 +1774,9 @@ export function AgentRoomView({
   const [store] = useState(() => roomDraftFor(storageScope(api), snapshot.device.id, roomId, snapshotAuthority(snapshot)))
   const quoteTarget = useSyncExternalStore(store.subscribe, store.readQuote, store.readQuote)
   const setReplyTarget = store.setQuote
-  const [responding, selectResponse] = useState<{
-    question: AgentRoomMessage
-    mode: ReplyMode
-    authority: string
-    scope: string
-    audience: string[]
-    workspaceId: string | null
-  }>()
-  const replyTarget = responding?.question ?? quoteTarget
+  const replyTarget = quoteTarget
   const quickReplies =
     collaborationOn && shell.catalog?.features?.roomQuestionReplies === true && shell.catalog.features.collaborationReceipts === true
-  if (responding && (!active || !shell.access.scopes.has('run') || responding.authority !== snapshotAuthority(snapshot)))
-    selectResponse(undefined)
   if (recordSource && (!active || !shell.access.scopes.has('run'))) setRecordSource(undefined)
   const pending = useSyncExternalStore(store.subscribe, store.readPending, store.readPending)
   const optimisticMsg = useMemo(() => {
@@ -1861,8 +1859,9 @@ export function AgentRoomView({
         replyMode && { mode: replyMode, ...(replyAgentId ? { agentId: replyAgentId } : {}) },
         roomMembers ?? [],
         allRoomAgents,
+        quoteTarget,
       ),
-    [replyMode, replyAgentId, roomMembers, allRoomAgents],
+    [replyMode, replyAgentId, roomMembers, allRoomAgents, quoteTarget],
   )
   const fileSearchHarnessId = useMemo(
     () =>
@@ -1979,12 +1978,32 @@ export function AgentRoomView({
     [writeRoomScrollTop],
   )
 
+  const [expandedRounds, setExpandedRounds] = useState<ReadonlySet<string>>(() => new Set())
+  const expandedRoundsRef = useRef(expandedRounds)
+  expandedRoundsRef.current = expandedRounds
+  const foldedRoundByMsgIdRef = useRef<ReadonlyMap<string, string>>(new Map())
+
+  const toggleFoldRound = useStableCallback((roundId: string) => {
+    setExpandedRounds(prev => {
+      const next = new Set(prev)
+      if (next.has(roundId)) next.delete(roundId)
+      else next.add(roundId)
+      return next
+    })
+  })
+
   const ensureMessageBlockMountedRef = useRef<(messageId: string) => boolean>(() => false)
 
   const handleJumpToMessage = useStableCallback((targetId: string) => {
     if (!targetId) return
     pendingAnchorRef.current = null
     ensureMessageBlockMountedRef.current(targetId)
+    const foldedRoundId = foldedRoundByMsgIdRef.current.get(targetId)
+    if (foldedRoundId && !expandedRoundsRef.current.has(foldedRoundId)) {
+      pendingAnchorRef.current = targetId
+      setExpandedRounds(prev => new Set(prev).add(foldedRoundId))
+      return
+    }
     if (scrollAndHighlightMessage(targetId)) return
     if (detail?.hasOlder) {
       // A file or quote may be older than several normal pages. Fetch the remaining bounded gap in one request.
@@ -1998,7 +2017,7 @@ export function AgentRoomView({
   useEffect(() => {
     const pending = pendingAnchorRef.current
     if (!pending || !detail || detail.room.id !== roomId || loadingOlder) return
-    // Mount a newly paged-in block outside React's commit, before measuring and focusing its message.
+    // Mount a newly paged-in block or newly expanded round outside React's commit, before measuring and focusing its message.
     const frame = requestAnimationFrame(() => {
       if (pendingAnchorRef.current !== pending) return
       pendingAnchorRef.current = null
@@ -2006,7 +2025,7 @@ export function AgentRoomView({
       if (!scrollAndHighlightMessage(pending)) shell.setToast({ text: ROOM_COPY.quotedUnavailable, tone: 'ok' })
     })
     return () => cancelAnimationFrame(frame)
-  }, [detail, roomId, loadingOlder, scrollAndHighlightMessage, shell.setToast])
+  }, [detail, roomId, loadingOlder, expandedRounds, scrollAndHighlightMessage, shell.setToast])
 
   const handleLocateFile = useStableCallback((messageId: string) => {
     if (phone || shell.drawerMode) {
@@ -2018,6 +2037,7 @@ export function AgentRoomView({
   useEffect(() => {
     pendingAnchorRef.current = null
     setAnchoredMessage(null)
+    setExpandedRounds(new Set())
     return () => {
       if (anchorTimerRef.current) {
         clearTimeout(anchorTimerRef.current)
@@ -2026,40 +2046,9 @@ export function AgentRoomView({
     }
   }, [roomId])
 
-  const beginReply = useStableCallback((question: AgentRoomMessage, mode: ReplyMode, automatic = false) => {
-    const current = composerRef.current?.replyState()
-    if (
-      !quickReplies
-      || !detail
-      || !canWrite
-      || !current
-      || current.locked
-      || (automatic && (current.text.trim() || current.hasReferences || quoteTarget || responding))
-    )
-      return
-    if (!pendingDecisions.some(m => m.id === question.id && m.text === question.text)) return
-    if (responding && (responding.scope !== roomAddress(detail.room) || !snapshotRoom || responding.scope !== roomAddress(snapshotRoom))) {
-      shell.setToast({ text: QUESTION_COPY.unavailable, tone: 'error' })
-      closeDrawer()
-      return
-    }
-    if (responding && (responding.question.id !== question.id || responding.mode !== mode)) parkResponse(current.text)
-    selectResponse({
-      question,
-      mode,
-      authority: snapshotAuthority(snapshot),
-      scope: roomAddress(detail.room),
-      audience: detail.room.memberIds,
-      workspaceId: detail.room.workspaceId ?? null,
-    })
-    closeDrawer()
-    requestAnimationFrame(() => composerRef.current?.focus())
-  })
-
   const hasDetail = detail !== undefined
   const detailMatchesRoom = detail?.room.id === roomId
   const roomFocus = shell.route.entry === 'agents' && shell.route.roomId === roomId ? shell.route.roomFocus : undefined
-  const focusedDecision = detail?.room.decision
   const handledFocusSeqRef = useRef(0)
   const focusTargetReady = Boolean(
     roomFocus
@@ -2073,16 +2062,10 @@ export function AgentRoomView({
     const messageId = roomFocus.messageId
     const frame = requestAnimationFrame(() => {
       handledFocusSeqRef.current = seq
-      // Returning via the inbox must also retarget the action buttons in a room kept mounted offstage.
-      if (focusedDecision?.id === messageId || focusedDecision?.earlier?.some(m => m.id === messageId)) {
-        chooseQuestion(messageId)
-        const question = detail?.messages.find(m => m.id === messageId)
-        if (question) beginReply(question, 'answer', true)
-      }
       handleJumpToMessage(messageId)
     })
     return () => cancelAnimationFrame(frame)
-  }, [active, roomFocus, focusTargetReady, handleJumpToMessage, focusedDecision, chooseQuestion, beginReply, detail?.messages])
+  }, [active, roomFocus, focusTargetReady, handleJumpToMessage])
 
   // Activity may hide the page before cleanup. Capture the last visible anchor at scroll end as well.
   const rememberReading = useStableCallback(() => {
@@ -2326,15 +2309,33 @@ export function AgentRoomView({
     [history, detail?.room.waiting, agentById],
   )
   const hasOlder = detail?.hasOlder
-  const hasDecisions = collaborationOn && !!detail?.room.decision
-  const pendingDecisions = useMemo(
-    () => (hasDecisions && history ? roomQuestions(history, detail?.ignoredQuestionIds) : []),
-    [hasDecisions, history, detail?.ignoredQuestionIds],
-  )
+  const decidedReplyIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const m of history ?? []) {
+      if (m.author.kind === 'person' && m.replyToId && (m.plan?.mode === 'decision' || m.plan?.mode === 'answer')) {
+        ids.add(m.replyToId)
+      }
+    }
+    return ids
+  }, [history])
+  const approvalSessionIds = useMemo(() => new Set(snapshot.approvals.map(a => a.sessionId)), [snapshot.approvals])
+  const stuckAgentIds = useMemo(() => {
+    const set = new Set<string>()
+    for (const s of activeSpeakersOf(detail?.room)) {
+      if (s.stuck) set.add(s.agentId)
+    }
+    return set
+  }, [detail?.room])
   // Reminder-only updates have no effect on the transcript or its window of visible rows.
   const timelineDerived = useMemo(() => {
     const messages = history ? mergeOptimisticRoomMessages(history, optimisticMsg) : []
-    const timelineBlocks = groupRoomTimeline(messages)
+    const rawBlocks = groupRoomTimeline(messages)
+    const displayBlocks = foldRoomTimelineRounds(rawBlocks, {
+      taskById,
+      approvalSessionIds,
+      stuckAgentIds,
+      ...(anchoredMessage?.id ? { anchoredMessageId: anchoredMessage.id } : {}),
+    })
     const messageById = new Map(messages.map(m => [m.id, m]))
     let latestAgentIdx = -1
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -2359,15 +2360,28 @@ export function AgentRoomView({
       return undefined
     }
     const replyPreviewByMsgId = new Map<string, QuotedPreview>()
-    const relayedFromByMsgId = new Map<string, { name: string; messageId: string }>()
+    const relayedFromByMsgId = new Map<string, { name: string; messageId: string; gathered?: boolean }>()
     const remoteBadgeByMsgId = new Map<string, RoomComputerBadge>()
     const referencedSessionsByMsgId = new Map<string, Array<{ task: TaskSummary; projectName?: string }>>()
     const surfaceKindByMsgId = new Map<string, RoomAgentSurfaceKind>()
     const groupedByMsgId = new Map<string, boolean>()
     const timeDividerByMsgId = new Map<string, string>()
+    const resumableHoldIds = new Set<string>()
+    const foldedRoundByMsgId = new Map<string, string>()
+
+    for (const block of displayBlocks) {
+      if (block.kind !== 'fold') continue
+      for (const inner of [...block.beforeBlocks, ...block.afterBlocks]) {
+        if (inner.kind === 'dispatch') {
+          for (const entry of inner.messages) foldedRoundByMsgId.set(entry.message.id, block.roundId)
+        } else {
+          foldedRoundByMsgId.set(inner.message.id, block.roundId)
+        }
+      }
+    }
 
     let prevBlockMsg: AgentRoomMessage | undefined
-    for (const block of timelineBlocks) {
+    for (const block of rawBlocks) {
       if (block.kind === 'dispatch') {
         prevBlockMsg = undefined
         continue
@@ -2384,7 +2398,21 @@ export function AgentRoomView({
       prevBlockMsg = msg.author.kind === 'system' ? undefined : msg
     }
 
-    for (const msg of messages) {
+    const batchAgentsByTrigger = indexRoomBatchAgents(messages)
+    let lastNonDecisionPersonIdx = -1
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!
+      if (m.author.kind === 'person' && m.plan?.mode !== 'decision') {
+        lastNonDecisionPersonIdx = i
+        break
+      }
+    }
+
+    for (let i = 0; i < messages.length; i += 1) {
+      const msg = messages[i]!
+      if (i > lastNonDecisionPersonIdx && msg.author.kind === 'system' && isResumableRoomSystemHold(messages, i)) {
+        resumableHoldIds.add(msg.id)
+      }
       if (msg.replyToId) {
         const q = previewOf(messageById.get(msg.replyToId))
         if (q) {
@@ -2400,11 +2428,19 @@ export function AgentRoomView({
       if (msg.author.kind === 'agent') {
         surfaceKindByMsgId.set(msg.id, cachedRoomSurfaceKind(msg))
         const info = agentById.get(msg.author.agentId) ?? findAgent(agentSlice, msg.author.agentId)
-        // A turn another member's @ started says so: the person sees why this member is answering.
-        const source = (msg.relayDepth ?? 0) > 0 && msg.triggerMessageId ? messageById.get(msg.triggerMessageId) : undefined
-        if (source?.author.kind === 'agent' && source.author.agentId !== msg.author.agentId) {
-          const sourceInfo = agentById.get(source.author.agentId) ?? findAgent(agentSlice, source.author.agentId)
-          relayedFromByMsgId.set(msg.id, { name: sourceInfo?.name ?? source.author.agentName ?? 'Agent', messageId: source.id })
+        // A turn another member's @ or hand-back started says so: the person sees why this member is answering.
+        const source = msg.triggerMessageId ? messageById.get(msg.triggerMessageId) : undefined
+        if (source?.author.kind === 'agent') {
+          if (isRoomGatherReply(messages, msg, messageById, batchAgentsByTrigger)) {
+            relayedFromByMsgId.set(msg.id, {
+              name: info?.name ?? msg.author.agentName ?? 'Agent',
+              messageId: source.id,
+              gathered: true,
+            })
+          } else {
+            const sourceInfo = agentById.get(source.author.agentId) ?? findAgent(agentSlice, source.author.agentId)
+            relayedFromByMsgId.set(msg.id, { name: sourceInfo?.name ?? source.author.agentName ?? 'Agent', messageId: source.id })
+          }
         }
         const hostId = msg.remote?.hostId ?? info?.workComputer?.hostId
         if (hostId) {
@@ -2426,7 +2462,7 @@ export function AgentRoomView({
     }
     return {
       messages,
-      timelineBlocks,
+      timelineBlocks: displayBlocks,
       latestAgentIdx,
       replyPreviewByMsgId,
       relayedFromByMsgId,
@@ -2435,6 +2471,8 @@ export function AgentRoomView({
       surfaceKindByMsgId,
       groupedByMsgId,
       timeDividerByMsgId,
+      resumableHoldIds,
+      foldedRoundByMsgId,
     }
   }, [
     history,
@@ -2445,9 +2483,13 @@ export function AgentRoomView({
     snapshot.generalAgent,
     computersView?.computers,
     taskById,
+    approvalSessionIds,
+    stuckAgentIds,
+    anchoredMessage?.id,
     workspaceNameById,
     locale,
   ])
+  foldedRoundByMsgIdRef.current = timelineDerived.foldedRoundByMsgId
 
   const replyBanner = useMemo<QuotedPreview | undefined>(() => {
     if (!replyTarget) return undefined
@@ -2467,15 +2509,31 @@ export function AgentRoomView({
 
   const roomBlockKeys = useMemo(
     () =>
-      timelineDerived.timelineBlocks.map(block =>
-        block.kind === 'dispatch' ? `dispatch:${block.groupId}` : roomMessageKey(block.message),
+      timelineDerived.timelineBlocks.map((block: RoomDisplayBlock) =>
+        block.kind === 'fold'
+          ? `fold:${block.roundId}`
+          : block.kind === 'dispatch'
+            ? `dispatch:${block.groupId}`
+            : roomMessageKey(block.message),
       ),
     [timelineDerived.timelineBlocks],
   )
   const blockKeyByMsgId = useMemo(() => {
     const map = new Map<string, string>()
+    const recordInner = (inner: RoomTimelineBlock, key: string) => {
+      if (inner.kind === 'dispatch') {
+        for (const entry of inner.messages) map.set(entry.message.id, key)
+      } else {
+        map.set(inner.message.id, key)
+      }
+    }
     for (const block of timelineDerived.timelineBlocks) {
-      if (block.kind === 'dispatch') {
+      if (block.kind === 'fold') {
+        const key = `fold:${block.roundId}`
+        for (const inner of block.beforeBlocks) recordInner(inner, key)
+        for (const inner of block.featuredBlocks) recordInner(inner, key)
+        for (const inner of block.afterBlocks) recordInner(inner, key)
+      } else if (block.kind === 'dispatch') {
         const key = `dispatch:${block.groupId}`
         for (const entry of block.messages) map.set(entry.message.id, key)
       } else {
@@ -2493,9 +2551,22 @@ export function AgentRoomView({
       const anchoredKey = blockKeyByMsgId.get(anchoredMessage.id)
       if (anchoredKey) keep.push(anchoredKey)
     }
+    const blockHasUnsettled = (b: RoomTimelineBlock): boolean =>
+      b.kind === 'dispatch'
+        ? b.messages.some(entry => isUnsettledLocalRoomStatus(entry.message.status))
+        : isUnsettledLocalRoomStatus(b.message.status)
     for (const block of timelineDerived.timelineBlocks) {
-      if (block.kind === 'dispatch') {
-        if (block.messages.some(entry => isUnsettledLocalRoomStatus(entry.message.status))) keep.push(`dispatch:${block.groupId}`)
+      if (block.kind === 'fold') {
+        if (
+          block.autoExpand
+          || block.beforeBlocks.some(blockHasUnsettled)
+          || block.featuredBlocks.some(blockHasUnsettled)
+          || block.afterBlocks.some(blockHasUnsettled)
+        ) {
+          keep.push(`fold:${block.roundId}`)
+        }
+      } else if (block.kind === 'dispatch') {
+        if (blockHasUnsettled(block)) keep.push(`dispatch:${block.groupId}`)
       } else if (isUnsettledLocalRoomStatus(block.message.status)) {
         keep.push(roomMessageKey(block.message))
       }
@@ -2854,21 +2925,9 @@ export function AgentRoomView({
     if (isRoomCodeReference(taskById.get(sessionId))) shell.leaving.choose(sessionId)
   })
 
-  const parkResponse = useStableCallback((text: string) => {
-    if (!responding || !detail || roomAddress(detail.room) !== responding.scope) return
-    const secret = looksSecret(text)
-    responseDrafts.save(responding.question.id, responding.mode, secret ? '' : text, true)
-    if (secret) shell.setToast({ text: EXCHANGE_COPY.dropped, tone: 'error' })
-  })
   const handleReply = useStableCallback((message: AgentRoomMessage) => {
     const current = composerRef.current?.replyState()
     if (current?.locked) return
-    if (quickReplies && pendingDecisions.some(m => m.id === message.id)) {
-      beginReply(message, 'answer')
-      return
-    }
-    if (responding) parkResponse(current?.text ?? '')
-    selectResponse(undefined)
     setReplyTarget(message)
     composerRef.current?.focus()
   })
@@ -2893,6 +2952,10 @@ export function AgentRoomView({
 
   const handleStopMember = useStableCallback((agentId: string) => {
     void runControl('stop', { agentId })
+  })
+
+  const handleResumeHold = useStableCallback((message: AgentRoomMessage) => {
+    void runControl('resume', { messageId: message.id })
   })
 
   const handleRefreshRoom = useStableCallback(() => {
@@ -3078,6 +3141,7 @@ export function AgentRoomView({
     surfaceKindByMsgId,
     groupedByMsgId,
     timeDividerByMsgId,
+    resumableHoldIds,
   } = timelineDerived
   const settledCutoff = Math.max(0, messages.length - 4)
   const activeSpeakers = activeSpeakersOf(currentRoom)
@@ -3092,58 +3156,15 @@ export function AgentRoomView({
   const drawerOpen = active && drawerWanted
   const inlineDrawer = !phone && !shell.drawerMode
   if (drawerOpen && inlineDrawer && drawerMountedRoomId !== roomId) setDrawerMountedRoomId(roomId)
-  const waitingQuestion =
-    pendingDecisions.find(m => m.id === selectedQuestion) ?? pendingDecisions.find(m => m.id === currentRoom.decision?.id)
-  const waitingAuthor = waitingQuestion?.author
-  const inlineReply: QuestionReply | undefined = responding && {
-    ...responding,
-    valid:
-      quickReplies
-      && !!snapshotRoom
-      && !snapshotRoom.archived
-      && !currentRoom.archived
-      && roomAddress(currentRoom) === responding.scope
-      && roomAddress(snapshotRoom) === responding.scope
-      && pendingDecisions.some(m => m.id === responding.question.id && m.text === responding.question.text),
-    draft: responseDrafts.get(responding.question.id, responding.mode) ?? '',
-    ledger: shell.collaborationPending,
-    recordDraft: !!responseDrafts.get(responding.question.id, 'decision'),
-    hasOrdinaryQuote: !!quoteTarget,
-    change(text, next) {
-      parkResponse(text)
-      const { question } = responding
-      if (next === 'answer' || next === 'clarify') {
-        selectResponse({ ...responding, mode: next })
-      } else if (next === 'record') {
-        openExchange({ kind: 'decision', question, ...(responding.mode === 'answer' && !looksSecret(text) ? { draft: text } : {}) })
-      } else {
-        selectResponse(undefined)
-        if (next === 'quote') setReplyTarget(question)
-        requestAnimationFrame(() => composerRef.current?.focus())
-      }
-    },
-    sent() {
-      responseDrafts.save(responding.question.id, responding.mode, '')
-      selectResponse(undefined)
-      jumpToLatest()
-      requestAnimationFrame(() => composerRef.current?.focus())
-    },
-  }
   const collaboration =
     drawerTab === 'round' && collaborationOn ? (
       <RoomRound
         ref={roundRef}
-        drafts={responseDrafts}
         detail={detail}
         shell={shell}
         canWrite={canWrite}
         act={openExchange}
-        reply={quickReplies ? beginReply : undefined}
-        waiting={pendingDecisions}
-        question={waitingQuestion}
-        chooseQuestion={chooseQuestion}
-        reminders={reminders}
-        feedback={feedback}
+        decidedReplyIds={decidedReplyIds}
         files={() => setDrawerTab('files')}
         locate={handleLocateFile}
         onProfile={owner => {
@@ -3491,168 +3512,283 @@ export function AgentRoomView({
                         </div>
                       ) : (
                         <GitHubLinkScopeContext.Provider value={roomGitHubLinkScope}>
-                          {timelineBlocks.map((block, blockIdx) => {
-                            const blockKey = roomBlockKeys[blockIdx]!
-                            const grouped = block.kind !== 'dispatch' && groupedByMsgId.get(block.message.id) === true
-                            const compact = grouped && block.message.author.kind === 'agent'
-                            if (blockWindow.active && !blockWindow.mounted(blockIdx)) {
-                              return (
-                                <RoomBlockSlot
-                                  key={blockKey}
-                                  blockKey={blockKey}
-                                  height={blockWindow.heightOf(blockKey)}
-                                  compact={compact}
-                                  slotRef={blockWindow.slotRef}
-                                />
-                              )
-                            }
-                            if (block.kind === 'dispatch') {
-                              const dispatchCard = (
-                                <RoomDispatchCard
-                                  key={`dispatch:${block.groupId}`}
+                          {(() => {
+                            const renderLeafBlock = (leaf: RoomTimelineBlock, options?: { ungrouped?: boolean }) => {
+                              if (leaf.kind === 'dispatch') {
+                                return (
+                                  <RoomDispatchCard
+                                    key={`dispatch:${leaf.groupId}`}
+                                    roomId={currentRoom.id}
+                                    messages={leaf.messages}
+                                    agents={allRoomAgents}
+                                    computers={computersView?.computers}
+                                    taskById={taskById}
+                                    bridge={computersBridge}
+                                    canWrite={canWrite}
+                                    onInspectSide={handleInspectSide}
+                                    onOpenDiff={handleOpenDiff}
+                                    onFocusRemoteDecision={canProxyRemote ? handleFocusRemoteDecision : undefined}
+                                    onStopAll={handleStopAll}
+                                    onStopMember={handleStopMember}
+                                    onCancelRemoteTurn={computersBridge?.cancelRoomTurn ? handleCancelRemoteTurn : undefined}
+                                    onRefreshRoom={handleRefreshRoom}
+                                  />
+                                )
+                              }
+                              const { message: msg, index: idx } = leaf
+                              const grouped = !options?.ungrouped && groupedByMsgId.get(msg.id) === true
+                              const agentInfo =
+                                msg.author.kind === 'agent'
+                                  ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId))
+                                  : undefined
+                              const authorName = msg.author.kind === 'agent' ? (agentInfo?.name ?? msg.author.agentName ?? 'Agent') : ''
+                              const rowMayRetry =
+                                msg.status === 'failed'
+                                || msg.status === 'cancelled'
+                                || msg.status === 'unknown'
+                                || Boolean(msg.remote && msg.remote.status !== 'completed')
+                              const isLiveRetryableMember =
+                                rowMayRetry
+                                && msg.author.kind === 'agent'
+                                && Boolean(agentInfo && memberIds.has(msg.author.agentId) && (!agentInfo.workComputer || canProxyRemote))
+                                && !speakingIds.has(msg.author.agentId)
+                                && !retryingRoomAgents.has(`${currentRoom.id}:${msg.author.agentId}`)
+                              const overridden =
+                                msg.author.kind === 'agent'
+                                && agentInfo
+                                && !agentInfo.workComputer
+                                && msg.author.harnessId !== agentInfo.harnessId
+                                  ? roomHarnessLabel(catalog, msg.author.harnessId)
+                                  : undefined
+                              const remoteBadge = remoteBadgeByMsgId.get(msg.id)
+                              const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
+                              const quoted = replyPreviewByMsgId.get(msg.id)
+                              const referencedSessions = referencedSessionsByMsgId.get(msg.id)
+                              const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
+                              const timeDivider = !options?.ungrouped ? timeDividerByMsgId.get(msg.id) : undefined
+                              const isAnchored = anchoredMessage?.id === msg.id
+                              const isSettledRow = idx < settledCutoff && !isUnsettledLocalRoomStatus(msg.status) && !isAnchored
+                              const msgKey = roomMessageKey(msg)
+                              const answer =
+                                msg.author.kind === 'person'
+                                && (!msg.status || msg.status === 'completed')
+                                && msg.replyToId
+                                && (msg.plan?.mode === 'answer' || msg.plan?.mode === 'decision')
+                              const canResumeHold = msg.author.kind === 'system' && resumableHoldIds.has(msg.id)
+                              const rowNode = (
+                                <AgentRoomMessageRow
+                                  key={msgKey}
                                   roomId={currentRoom.id}
-                                  messages={block.messages}
+                                  active={active}
+                                  message={msg}
+                                  authorName={authorName}
+                                  relayedFrom={relayedFromByMsgId.get(msg.id)}
+                                  avatar={agentInfo?.avatar ?? 'unknown'}
                                   agents={allRoomAgents}
-                                  computers={computersView?.computers}
-                                  taskById={taskById}
-                                  bridge={computersBridge}
+                                  replyPreview={quoted}
+                                  answerProgress={answerProgress.get(msg.id)}
+                                  onTakeBack={answer && catalog?.features?.workItems ? setWorkSource : undefined}
+                                  onRecord={
+                                    answer
+                                    && quickReplies
+                                    && catalog?.features?.projectLedger
+                                    && currentRoom.workspaceId
+                                    && currentRoom.workspaceId !== 'default'
+                                    && msg.plan?.workspaceId === currentRoom.workspaceId
+                                      ? setRecordSource
+                                      : undefined
+                                  }
+                                  anchored={isAnchored}
+                                  {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
+                                  grouped={grouped}
+                                  surfaceKind={surfaceKind}
+                                  settled={isSettledRow}
+                                  engineOverriddenLabel={overridden}
+                                  canRetry={isLiveRetryableMember}
+                                  remoteBadge={remoteBadge}
+                                  sideTask={sideTask}
+                                  referencedSessions={referencedSessions}
+                                  isLatestAgent={idx === latestAgentIdx}
+                                  coarse={shell.coarse}
                                   canWrite={canWrite}
+                                  canProxyRemote={canProxyRemote}
                                   onInspectSide={handleInspectSide}
                                   onOpenDiff={handleOpenDiff}
                                   onFocusRemoteDecision={canProxyRemote ? handleFocusRemoteDecision : undefined}
-                                  onStopAll={handleStopAll}
+                                  onRetryRemoteTurn={computersBridge?.retryRoomTurn ? handleRetryRemoteTurn : undefined}
+                                  onRefreshRemoteTurn={computersBridge?.refreshRoomTurn ? handleRefreshRemoteTurn : undefined}
+                                  onCancelRemoteTurn={computersBridge?.cancelRoomTurn || canWrite ? handleCancelRemoteTurn : undefined}
+                                  remoteStopping={stoppingRemoteIds.has(msg.id)}
+                                  onOpenSession={handleOpenSession}
+                                  onOpenAttachment={handleOpenAttachment}
+                                  onJumpToMessage={handleJumpToMessage}
+                                  onMentionClick={insertStarterMention}
+                                  onReply={handleReply}
+                                  onDecide={
+                                    collaborationOn
+                                    && canWrite
+                                    && msg.author.kind === 'agent'
+                                    && (!msg.status || msg.status === 'completed')
+                                    && Boolean(msg.text.trim())
+                                    && !decidedReplyIds.has(msg.id)
+                                      ? handleDecide
+                                      : undefined
+                                  }
+                                  onRetry={handleRetry}
                                   onStopMember={handleStopMember}
-                                  onCancelRemoteTurn={computersBridge?.cancelRoomTurn ? handleCancelRemoteTurn : undefined}
-                                  onSynthesize={handleSynthesize}
-                                  onRefreshRoom={handleRefreshRoom}
+                                  canResumeHold={canResumeHold}
+                                  onResumeHold={canResumeHold ? handleResumeHold : undefined}
                                 />
                               )
-                              if (!blockWindow.active) return dispatchCard
-                              return (
-                                <RoomBlockBox key={blockKey} blockKey={blockKey} slotRef={blockWindow.slotRef}>
-                                  {dispatchCard}
-                                </RoomBlockBox>
-                              )
+                              return { rowNode, timeDivider, isSettledRow, msgKey }
                             }
-                            const { message: msg, index: idx } = block
-                            const agentInfo =
-                              msg.author.kind === 'agent'
-                                ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId))
-                                : undefined
-                            const authorName = msg.author.kind === 'agent' ? (agentInfo?.name ?? msg.author.agentName ?? 'Agent') : ''
-                            const rowMayRetry =
-                              msg.status === 'failed'
-                              || msg.status === 'cancelled'
-                              || msg.status === 'unknown'
-                              || Boolean(msg.remote && msg.remote.status !== 'completed')
-                            const isLiveRetryableMember =
-                              rowMayRetry
-                              && msg.author.kind === 'agent'
-                              && Boolean(agentInfo && memberIds.has(msg.author.agentId) && (!agentInfo.workComputer || canProxyRemote))
-                              && !speakingIds.has(msg.author.agentId)
-                              && !retryingRoomAgents.has(`${currentRoom.id}:${msg.author.agentId}`)
-                            const overridden =
-                              msg.author.kind === 'agent'
-                              && agentInfo
-                              && !agentInfo.workComputer
-                              && msg.author.harnessId !== agentInfo.harnessId
-                                ? roomHarnessLabel(catalog, msg.author.harnessId)
-                                : undefined
-                            const remoteBadge = remoteBadgeByMsgId.get(msg.id)
-                            const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
-                            const quoted = replyPreviewByMsgId.get(msg.id)
-                            const referencedSessions = referencedSessionsByMsgId.get(msg.id)
-                            const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
-                            const timeDivider = timeDividerByMsgId.get(msg.id)
-                            const isAnchored = anchoredMessage?.id === msg.id
-                            const isSettledRow = idx < settledCutoff && !isUnsettledLocalRoomStatus(msg.status) && !isAnchored
-                            const msgKey = roomMessageKey(msg)
-                            const answer =
-                              msg.author.kind === 'person'
-                              && (!msg.status || msg.status === 'completed')
-                              && msg.replyToId
-                              && (msg.plan?.mode === 'answer' || msg.plan?.mode === 'decision')
-                            const rowNode = (
-                              <AgentRoomMessageRow
-                                key={msgKey}
-                                roomId={currentRoom.id}
-                                active={active}
-                                message={msg}
-                                authorName={authorName}
-                                relayedFrom={relayedFromByMsgId.get(msg.id)}
-                                avatar={agentInfo?.avatar ?? 'unknown'}
-                                agents={allRoomAgents}
-                                replyPreview={quoted}
-                                answerProgress={answerProgress.get(msg.id)}
-                                onTakeBack={answer && catalog?.features?.workItems ? setWorkSource : undefined}
-                                onRecord={
-                                  answer
-                                  && quickReplies
-                                  && catalog?.features?.projectLedger
-                                  && currentRoom.workspaceId
-                                  && currentRoom.workspaceId !== 'default'
-                                  && msg.plan?.workspaceId === currentRoom.workspaceId
-                                    ? setRecordSource
-                                    : undefined
+
+                            const renderFoldBlock = (fold: RoomProcessFoldBlock) => {
+                              const isExpanded = fold.autoExpand || expandedRounds.has(fold.roundId)
+                              const participantNames = fold.participantIds.map(id => nameOf(id)).filter((n): n is string => Boolean(n))
+                              const summaryLabel = participantNames.length
+                                ? ROOM_COPY.processFoldSummary(fold.stepCount, participantNames.join('、'))
+                                : ROOM_COPY.processFoldSummaryPlain(fold.stepCount)
+                              const attentionLabel =
+                                fold.attentionKind === 'approval'
+                                  ? ROOM_COPY.processFoldApproval
+                                  : fold.attentionKind === 'question'
+                                    ? ROOM_COPY.processFoldQuestion
+                                    : fold.attentionKind === 'failed'
+                                      ? ROOM_COPY.processFoldFailed
+                                      : fold.attentionKind === 'stuck'
+                                        ? ROOM_COPY.processFoldStuck
+                                        : undefined
+                              const renderItem = (inner: RoomTimelineBlock, ungrouped?: boolean) => {
+                                if (inner.kind === 'dispatch') return renderLeafBlock(inner) as ReactNode
+                                const out = renderLeafBlock(inner, ungrouped ? { ungrouped: true } : undefined) as {
+                                  rowNode: ReactNode
+                                  timeDivider?: string
+                                  msgKey: string
                                 }
-                                anchored={isAnchored}
-                                {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
-                                grouped={grouped}
-                                surfaceKind={surfaceKind}
-                                settled={isSettledRow}
-                                engineOverriddenLabel={overridden}
-                                canRetry={isLiveRetryableMember}
-                                remoteBadge={remoteBadge}
-                                sideTask={sideTask}
-                                referencedSessions={referencedSessions}
-                                isLatestAgent={idx === latestAgentIdx}
-                                coarse={shell.coarse}
-                                canWrite={canWrite}
-                                canProxyRemote={canProxyRemote}
-                                onInspectSide={handleInspectSide}
-                                onOpenDiff={handleOpenDiff}
-                                onFocusRemoteDecision={canProxyRemote ? handleFocusRemoteDecision : undefined}
-                                onRetryRemoteTurn={computersBridge?.retryRoomTurn ? handleRetryRemoteTurn : undefined}
-                                onRefreshRemoteTurn={computersBridge?.refreshRoomTurn ? handleRefreshRemoteTurn : undefined}
-                                onCancelRemoteTurn={computersBridge?.cancelRoomTurn || canWrite ? handleCancelRemoteTurn : undefined}
-                                remoteStopping={stoppingRemoteIds.has(msg.id)}
-                                onOpenSession={handleOpenSession}
-                                onOpenAttachment={handleOpenAttachment}
-                                onJumpToMessage={handleJumpToMessage}
-                                onMentionClick={insertStarterMention}
-                                onReply={handleReply}
-                                restoreQuestion={ignoredQuestions?.has(msg.id) ? reminders?.restore : undefined}
-                                onRetry={handleRetry}
-                                onStopMember={handleStopMember}
-                              />
-                            )
-                            if (blockWindow.active) {
-                              return (
-                                <RoomBlockBox
-                                  key={blockKey}
-                                  blockKey={blockKey}
-                                  compact={compact}
-                                  settled={isSettledRow}
-                                  slotRef={blockWindow.slotRef}>
-                                  {timeDivider && (
-                                    <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
-                                      <span>{timeDivider}</span>
+                                if (!out.timeDivider) return out.rowNode
+                                return (
+                                  <Fragment key={out.msgKey}>
+                                    <div className="agent-room-time-divider" role="separator" aria-label={out.timeDivider}>
+                                      <span>{out.timeDivider}</span>
                                     </div>
+                                    {out.rowNode}
+                                  </Fragment>
+                                )
+                              }
+                              return (
+                                <div key={`fold:${fold.roundId}`} className="agent-room-process-fold-wrap" data-round-id={fold.roundId}>
+                                  <button
+                                    type="button"
+                                    className="agent-room-process-fold"
+                                    aria-expanded={isExpanded}
+                                    onClick={() => toggleFoldRound(fold.roundId)}>
+                                    <span className="agent-room-process-fold-avatars" aria-hidden="true">
+                                      {fold.participantIds.slice(0, 4).map(id => {
+                                        const info = agentById.get(id) ?? findAgent(snapshot, id)
+                                        return (
+                                          <span key={id} className="agent-room-process-fold-avatar">
+                                            <AgentAvatar avatar={info?.avatar ?? 'unknown'} size={18} state="idle" />
+                                          </span>
+                                        )
+                                      })}
+                                    </span>
+                                    <span className="agent-room-process-fold-summary">
+                                      <VisibleText text={summaryLabel} />
+                                    </span>
+                                    {attentionLabel && (
+                                      <span
+                                        className="agent-room-process-fold-attention"
+                                        data-tone={fold.attentionKind === 'failed' ? 'failed' : 'warn'}>
+                                        {attentionLabel}
+                                      </span>
+                                    )}
+                                    {fold.changedFiles > 0 && (
+                                      <span className="agent-room-process-fold-files">{ROOM_COPY.deliveryChanges(fold.changedFiles)}</span>
+                                    )}
+                                    <span className="agent-room-process-fold-toggle">
+                                      <span>{isExpanded ? ROOM_COPY.collapseProcess : ROOM_COPY.expandProcess}</span>
+                                      <Icon icon={ChevronRightGlyph} size={12} />
+                                    </span>
+                                  </button>
+                                  {isExpanded && fold.beforeBlocks.length > 0 && (
+                                    <div className="agent-room-folded-steps">{fold.beforeBlocks.map(inner => renderItem(inner))}</div>
                                   )}
-                                  {rowNode}
-                                </RoomBlockBox>
+                                  {fold.featuredBlocks.map((inner, fIdx) => renderItem(inner, !isExpanded && fIdx === 0))}
+                                  {isExpanded && fold.afterBlocks.length > 0 && (
+                                    <div className="agent-room-folded-steps">{fold.afterBlocks.map(inner => renderItem(inner))}</div>
+                                  )}
+                                </div>
                               )
                             }
-                            if (!timeDivider) return rowNode
-                            return (
-                              <Fragment key={msgKey}>
-                                <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
-                                  <span>{timeDivider}</span>
-                                </div>
-                                {rowNode}
-                              </Fragment>
-                            )
-                          })}
+
+                            return timelineBlocks.map((block, blockIdx) => {
+                              const blockKey = roomBlockKeys[blockIdx]!
+                              const grouped = block.kind === 'message' && groupedByMsgId.get(block.message.id) === true
+                              const compact = grouped && block.kind === 'message' && block.message.author.kind === 'agent'
+                              if (blockWindow.active && !blockWindow.mounted(blockIdx)) {
+                                return (
+                                  <RoomBlockSlot
+                                    key={blockKey}
+                                    blockKey={blockKey}
+                                    height={blockWindow.heightOf(blockKey)}
+                                    compact={compact}
+                                    slotRef={blockWindow.slotRef}
+                                  />
+                                )
+                              }
+                              if (block.kind === 'fold') {
+                                const foldNode = renderFoldBlock(block)
+                                if (!blockWindow.active) return foldNode
+                                return (
+                                  <RoomBlockBox key={blockKey} blockKey={blockKey} slotRef={blockWindow.slotRef}>
+                                    {foldNode}
+                                  </RoomBlockBox>
+                                )
+                              }
+                              if (block.kind === 'dispatch') {
+                                const dispatchCard = renderLeafBlock(block) as ReactNode
+                                if (!blockWindow.active) return dispatchCard
+                                return (
+                                  <RoomBlockBox key={blockKey} blockKey={blockKey} slotRef={blockWindow.slotRef}>
+                                    {dispatchCard}
+                                  </RoomBlockBox>
+                                )
+                              }
+                              const { rowNode, timeDivider, isSettledRow, msgKey } = renderLeafBlock(block) as {
+                                rowNode: ReactNode
+                                timeDivider?: string
+                                isSettledRow: boolean
+                                msgKey: string
+                              }
+                              if (blockWindow.active) {
+                                return (
+                                  <RoomBlockBox
+                                    key={blockKey}
+                                    blockKey={blockKey}
+                                    compact={compact}
+                                    settled={isSettledRow}
+                                    slotRef={blockWindow.slotRef}>
+                                    {timeDivider && (
+                                      <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
+                                        <span>{timeDivider}</span>
+                                      </div>
+                                    )}
+                                    {rowNode}
+                                  </RoomBlockBox>
+                                )
+                              }
+                              if (!timeDivider) return rowNode
+                              return (
+                                <Fragment key={msgKey}>
+                                  <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
+                                    <span>{timeDivider}</span>
+                                  </div>
+                                  {rowNode}
+                                </Fragment>
+                              )
+                            })
+                          })()}
                         </GitHubLinkScopeContext.Provider>
                       )}
 
@@ -3697,7 +3833,6 @@ export function AgentRoomView({
                     </div>
                   </div>
                 </ReplyViewport.Provider>
-                {drawerTab !== 'round' && feedback}
                 <JumpLatest
                   key={`room-latest:${currentRoom.id}`}
                   show={away && messages.length > 0}
@@ -3709,33 +3844,6 @@ export function AgentRoomView({
                 />
               </div>
 
-              {canWrite && !responding && drawerTab !== 'round' && collaborationOn && currentRoom.decision && (
-                <div className="collab-decision-strip" ref={stripRef}>
-                  {compact || !waitingQuestion ? (
-                    <RemainingQuestions
-                      count={currentRoom.decision.count}
-                      open={() => {
-                        fromRemaining.current = true
-                        openRound()
-                      }}
-                    />
-                  ) : (
-                    <DecisionBar
-                      reminders={reminders}
-                      drafts={responseDrafts}
-                      question={waitingQuestion}
-                      act={openExchange}
-                      reply={quickReplies ? beginReply : undefined}
-                      locate={handleLocateFile}
-                      from={
-                        waitingAuthor?.kind === 'agent'
-                          ? (findAgent(snapshot, waitingAuthor.agentId)?.name ?? waitingAuthor.agentName)
-                          : undefined
-                      }
-                    />
-                  )}
-                </div>
-              )}
               <AgentRoomComposer
                 plan={collaborationOn ? openExchange : undefined}
                 composerRef={composerRef}
@@ -3770,7 +3878,6 @@ export function AgentRoomView({
                 store={store}
                 audience={roomAddress(currentRoom)}
                 replyTarget={replyTarget}
-                questionReply={inlineReply}
                 replyBanner={replyBanner}
                 onClearReply={handleClearReply}
                 onDetailUpdated={setDetail}
@@ -3807,11 +3914,18 @@ export function AgentRoomView({
               origin={exchange}
               drafts={responseDrafts}
               pending={
-                !('question' in exchange) || pendingDecisions.some(m => m.id === exchange.question.id && m.text === exchange.question.text)
+                !('question' in exchange)
+                || (detail.messages.some(
+                  m =>
+                    m.id === exchange.question.id
+                    && m.author.kind === 'agent'
+                    && (!m.status || m.status === 'completed')
+                    && m.text === exchange.question.text,
+                )
+                  && !decidedReplyIds.has(exchange.question.id))
               }
               close={() => setExchange(undefined)}
               onPosted={(msg, openingDraft) => {
-                if (exchange.kind === 'decision' && responding?.question.id === exchange.question.id) selectResponse(undefined)
                 if (exchange.kind === 'discuss' && exchange.draft) composerRef.current?.clearIfUnchanged(exchange.draft)
                 reload()
                 if (inlineDrawer) setDrawerTab('round')

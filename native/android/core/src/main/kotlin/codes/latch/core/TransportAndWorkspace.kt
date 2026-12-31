@@ -1284,6 +1284,7 @@ class LatchWorkspaceClient(
     requireOk(response)
     val value = response.json as? JsonObject ?: throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
     val roomId = ProjectRequests.roomOf(record)
+    val controlRoomId = ProjectRequests.roomControlOf(record)
     if (roomId != null) {
       val room = (value["room"] as? JsonObject)?.get("room") as? JsonObject
       val message = value["message"] as? JsonObject
@@ -1291,6 +1292,10 @@ class LatchWorkspaceClient(
         message?.get("id")?.strOrNull().isNullOrEmpty() || message["text"] != body["text"] ||
         ("plan" in body && (message["requestId"] != body["requestId"] || message["plan"] != body["plan"] || message["replyToId"] != body["replyToId"])) ||
         (message["author"] as? JsonObject)?.get("kind")?.strOrNull() != "person") throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    } else if (controlRoomId != null) {
+      val room = value["room"] as? JsonObject
+      if (room?.get("id")?.strOrNull() != controlRoomId || room["workspaceId"]?.strOrNull() != record.workspaceId)
+        throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
     } else if (record.path == SessionFollows.path) {
       if (!SessionFollows.confirms(body, value)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
     } else if (ProjectRequests.planOf(record) != null) {

@@ -5,6 +5,7 @@ import { canPropose } from '@latch-code/protocol'
 import { errorText } from '../http-util.ts'
 import {
   authorizeTeamFileEdits,
+  blockedPredecessorReason,
   membersAtWork,
   projectMemberRoom,
   nameOf,
@@ -84,9 +85,16 @@ export function createTeamQueue(env: TeamQueueEnv) {
     return lead ?? own ?? item
   }
 
+  const autoSettlesBlocked = (row: TeamRecord): boolean =>
+    row.automatic === true
+    || row.agentDispatched === true
+    || (row.dispatch !== undefined && deps.dispatchRefusal(row.dispatch.deviceId) === undefined)
+
   /**
    * Under the team's turn (`exclusive`), after its members' states are read: holds every queued member that cannot
-   * start now, and claims (`starting`) the ones that can, up to `maxRunning`; their starts then run outside the turn.
+   * start now (or settles blocked predecessors directly to `unstarted` on automatic / self-dispatching teams so the
+   * team can return to the lead instead of hanging), and claims (`starting`) the ones that can, up to `maxRunning`;
+   * their starts then run outside the turn.
    */
   async function step(team: TeamRecord): Promise<TeamRecord | undefined> {
     if (team.state !== 'running') return team
@@ -104,6 +112,7 @@ export function createTeamQueue(env: TeamQueueEnv) {
       }
       return left
     }
+    const blocked = new Set<string>()
     const holds = new Map<string, string | undefined>()
     /** Ready, but the device that queued it cannot act now (a phone past its verification window): said, and kept queued. */
     const later = new Set<string>()
@@ -111,9 +120,9 @@ export function createTeamQueue(env: TeamQueueEnv) {
     for (const member of queued) {
       const where = waitState(member, team.members)
       if (where === 'waiting') continue
-      // One it waits for ended without doing its part: the person decides, so nothing names a reason the card shows.
       if (where === 'blocked') {
-        holds.set(member.itemId, undefined)
+        blocked.add(member.itemId)
+        holds.set(member.itemId, blockedPredecessorReason(member, team.members))
         continue
       }
       if (teamRoom <= 0) continue
@@ -136,8 +145,9 @@ export function createTeamQueue(env: TeamQueueEnv) {
     }
     if (!holds.size && !wakes.length && !later.size) return team
     const claimed = new Set<string>()
-    const updated = await store.update(team.id, row => {
+    const updated = await store.update(team.id, (row, at) => {
       if (row.state !== 'running') return false
+      const settleBlocked = autoSettlesBlocked(row)
       // Another team's reservation may have won the journal turn after the optimistic read above.
       let capacity = (row.maxRunning ?? Infinity) - membersAtWork(row)
       const currentRooms = new Map<string, number>()
@@ -145,10 +155,17 @@ export function createTeamQueue(env: TeamQueueEnv) {
       for (const member of row.members) {
         if (member.state !== 'queued' || member.held) continue
         if (holds.has(member.itemId)) {
-          member.held = true
-          const refusal = holds.get(member.itemId)
-          if (refusal) member.refusal = refusal
-          else delete member.refusal
+          const refusal = holds.get(member.itemId) ?? blockedPredecessorReason(member, row.members)
+          if (settleBlocked && blocked.has(member.itemId)) {
+            member.state = 'unstarted'
+            member.endedAt = at
+            member.refusal = refusal.slice(0, 1000)
+            for (const key of ['held', 'queuedBy', 'start'] as const) delete member[key]
+          } else {
+            member.held = true
+            if (refusal) member.refusal = refusal.slice(0, 1000)
+            else delete member.refusal
+          }
         } else if (later.has(member.itemId)) member.refusal = WAKE_WAIT
         else {
           const wake = wakes.find(wake => wake.itemId === member.itemId)
@@ -167,6 +184,26 @@ export function createTeamQueue(env: TeamQueueEnv) {
               automatic: true,
             }
           claimed.add(member.itemId)
+        }
+      }
+      // Cascade newly settled or newly held predecessors to downstream queued dependents in one transaction.
+      let cascaded = true
+      while (cascaded) {
+        cascaded = false
+        for (const member of row.members) {
+          if (member.state !== 'queued' || member.held || waking.has(member.itemId)) continue
+          if (waitState(member, row.members) !== 'blocked') continue
+          const refusal = blockedPredecessorReason(member, row.members).slice(0, 1000)
+          if (settleBlocked) {
+            member.state = 'unstarted'
+            member.endedAt = at
+            member.refusal = refusal
+            for (const key of ['held', 'queuedBy', 'start'] as const) delete member[key]
+          } else {
+            member.held = true
+            member.refusal = refusal
+          }
+          cascaded = true
         }
       }
     })
@@ -216,11 +253,12 @@ export function createTeamQueue(env: TeamQueueEnv) {
 
   /**
    * A member that did not start: back in the queue, held with why, for the person, its choices and who queued it kept
-   * for a start later; or, once its team is stopping, ended unstarted, so the team can be kept.
+   * for a start later; or, once its team is stopping (or automatic / self-dispatching on a dependency block), ended
+   * unstarted, so the team can settle without deadlocking.
    */
-  function park(row: TeamRecord, member: TeamMemberRecord, refusal: string, at: string): void {
+  function park(row: TeamRecord, member: TeamMemberRecord, refusal: string, at: string, settleUnstarted = false): void {
     member.refusal = refusal.slice(0, 1000)
-    if (row.state === 'running') {
+    if (row.state === 'running' && !settleUnstarted) {
       member.state = 'queued'
       member.held = true
       return
@@ -230,11 +268,11 @@ export function createTeamQueue(env: TeamQueueEnv) {
     for (const key of ['held', 'queuedBy', 'start'] as const) delete member[key]
   }
 
-  async function holdBack(teamId: string, itemId: string, refusal: string): Promise<void> {
+  async function holdBack(teamId: string, itemId: string, refusal: string, fromDependency = false): Promise<void> {
     const updated = await store.update(teamId, (row, at) => {
       const member = row.members.find(one => one.itemId === itemId)
       if (!member || member.sessionId) return false
-      park(row, member, refusal, at)
+      park(row, member, refusal, at, fromDependency && autoSettlesBlocked(row))
     })
     published(updated)
   }
@@ -282,8 +320,8 @@ export function createTeamQueue(env: TeamQueueEnv) {
     const team = store.get(teamId)
     const member = team?.members.find(one => one.itemId === itemId)
     if (!team || !member || member.state !== 'starting' || member.sessionId) return
-    const refuse = async (refusal: string, error?: unknown) => {
-      await holdBack(teamId, itemId, refusal)
+    const refuse = async (refusal: string, error?: unknown, settleOnAutoBlock = false) => {
+      await holdBack(teamId, itemId, refusal, how.by === 'dependency' && settleOnAutoBlock)
       if (how.by === 'person') throw error ?? new AppError(409, 'team-member-unstarted', refusal)
     }
     if (how.by === 'dependency')
@@ -321,6 +359,8 @@ export function createTeamQueue(env: TeamQueueEnv) {
       if (how.by === 'dependency' && dirty)
         return await refuse(
           `「${dirty.name}」的工作树里还有 ${dirty.uncommitted} 个未提交的文件，不在它的分支上，所以没有替你开始：让它提交后再选「现在开始」，或直接开始。`,
+          undefined,
+          true,
         )
       const branch = handed.length === 1 && ownTree ? handed[0]!.branch : undefined
       const index = team.members.findIndex(one => one.itemId === itemId)

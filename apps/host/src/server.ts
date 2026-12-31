@@ -6949,6 +6949,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ...(paths.length ? { paths } : {}),
           }
         },
+        async reviewDiff(sessionId, scope, turnId) {
+          const settleDeadline = Date.now() + 1_500
+          while (changeRoutes.recording(sessionId) && Date.now() < settleDeadline) {
+            await delay(15)
+          }
+          return changeRoutes.reviewDiff(sessionId, scope, turnId)
+        },
         questionCount: id => questions.count(id, 'blocking'),
         notifyChanged: () => {
           refreshPrivate()
@@ -13895,7 +13902,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || record.specHash !== app.specHash
         || !mcpConfirmed(record)
         || !mcpUsedIn(record.scope, where)
-        || (summary.agent && summary.pluginIds && !summary.pluginIds.includes('mcp:' + serverId))
+        || (summary.pluginIds && !summary.pluginIds.includes('mcp:' + serverId))
         || !isMcpToolOn(record, app.toolName)
         || !safeViewUri(app.resourceUri)
       ) {
@@ -15986,7 +15993,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const chosen = mcpStore
         .usedIn(where)
         .filter((record): record is McpHttpRecord => record.transport === 'http' && mcpConfirmed(record))
-        .filter(record => !summary.agent || !summary.pluginIds || summary.pluginIds.includes(`mcp:${record.id}`))
+        .filter(record => !summary.pluginIds || summary.pluginIds.includes(`mcp:${record.id}`))
       const taken = new Set<string>()
       const lists = await Promise.all(
         chosen.map(async record => {
@@ -22504,20 +22511,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           && customAgents.isFirstChat(customAgentId)
         // A session that names no Agent carries no Agent's instructions or memories at all.
         const roomAgentContext: AgentExecutionContext | undefined = roomMemberStart
-          ? (() => {
-              if (roomTurnInput.getStore()?.excerptOnly) return agentPlans.roomReviewContext(roomMemberStart.agentId, harnessId)
-              if (roomMemberStart.agentId === GENERAL_AGENT_ID) {
-                const generalCtx = agentPlans.generalChatContext(harnessId, startScope)
-                if (!generalCtx) {
-                  return { instructions: '', revision: sha256Hex(canonicalJson(['room', roomMemberStart.roomId, roomMemberStart.agentId])) }
-                }
-                const { agent: _a, proposals: _p, generalChat: _g, ...rest } = generalCtx
-                return rest
-              }
-              const ctx = agentPlans.agentContext(roomMemberStart.agentId, harnessId, startScope)
-              const { agent: _a, ...rest } = ctx
-              return rest
-            })()
+          ? buildRoomMemberExecutionContext(roomMemberStart, harnessId, startScope, Boolean(roomTurnInput.getStore()?.excerptOnly))
           : undefined
         const reviewAgentContext: AgentExecutionContext | undefined = reviewStart?.agentReviewerId
           ? (() => {
@@ -22581,10 +22575,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         const agentContext =
           baseContext && carriedContext ? withChatHistory(baseContext, harness?.agentContext, carriedContext) : baseContext
-        const syncOwner = agentContext?.agent?.customAgentId ?? (generalChat && agentContext ? GENERAL_AGENT_ID : undefined)
+        const roomSyncOwner =
+          roomMemberStart
+          && !roomTurnInput.getStore()?.excerptOnly
+          && (roomMemberStart.agentId !== GENERAL_AGENT_ID || Boolean(customAgents.general()))
+            ? roomMemberStart.agentId
+            : undefined
+        const syncOwner =
+          agentContext?.agent?.customAgentId ?? (generalChat && agentContext ? GENERAL_AGENT_ID : undefined) ?? roomSyncOwner
         const seedSync =
           syncOwner && harness?.agentContext === 'first-turn'
-            ? agentPlans.prepareSessionLiveSync(syncOwner, harnessId, startScope, personalMemory)
+            ? agentPlans.prepareSessionLiveSync(syncOwner, harnessId, startScope, personalMemory && !roomMemberStart)
             : undefined
         if (!harness || !hub!.has(harnessId)) throw new AppError(409, 'harness-unavailable', `Harness ${harnessId} 未启用`)
         if (harness.status !== 'ready') {
@@ -23927,6 +23928,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!runOutcome || runOutcome === 'completed' || hub!.info(harnessId)?.agentContext !== 'private') return false
       return firstReplyPending((await hub!.detailRows(sessionId, { recentDirectTurns: FIRST_REPLY_TRIES })).messages)
     }
+    function buildRoomMemberExecutionContext(
+      member: { roomId: string; agentId: string },
+      harnessId: string,
+      scope: DataScope | undefined,
+      excerptOnly = false,
+    ): AgentExecutionContext | undefined {
+      if (excerptOnly) return agentPlans.roomReviewContext(member.agentId, harnessId)
+      if (member.agentId === GENERAL_AGENT_ID) {
+        if (customAgents.needsGeneralMigration())
+          throw new AppError(503, 'agent-migration-pending', '「通用」的记录仍在整理，请稍后再继续这条对话。')
+        const generalCtx = agentPlans.generalChatContext(harnessId, scope, false)
+        if (!generalCtx) {
+          return { instructions: '', revision: sha256Hex(canonicalJson(['room', member.roomId, member.agentId])) }
+        }
+        const { agent: _a, proposals: _p, generalChat: _g, ...rest } = generalCtx
+        return rest
+      }
+      const ctx = agentPlans.agentContext(member.agentId, harnessId, scope, { direct: false })
+      const { agent: _a, ...rest } = ctx
+      return rest
+    }
+
     /** What this turn of a session sends: an engine that got the first-turn block keeps it in its own history. */
     function turnContext(
       sessionId: string,
@@ -23939,14 +23962,55 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     ): AgentExecutionContext | undefined {
       const contextKind = hub!.info(harnessId)?.agentContext
       const roomTurn = roomTurnInput.getStore()
-      if (roomTurn?.excerptOnly && contextKind === 'private') {
-        const member = agentRooms.membershipOf(sessionId)
+      if (roomTurn?.excerptOnly) {
+        const member = agentRooms.membershipOf(sessionId) ?? hub!.roomOf(sessionId)
         if (!member || member.roomId !== roomTurn.roomId || member.agentId !== roomTurn.agentId)
           throw new AppError(409, 'room-responder-changed', '回应人已变化，请重新核对。')
-        return agentPlans.roomReviewContext(member.agentId, harnessId)
+        return contextKind === 'private' ? agentPlans.roomReviewContext(member.agentId, harnessId) : undefined
       }
       const isGeneral = hub!.generalChatOf(sessionId)
       const owner = hub!.agentOf(sessionId) ?? (isGeneral ? { customAgentId: GENERAL_AGENT_ID } : undefined)
+      if (!owner) {
+        const roomMember = agentRooms.membershipOf(sessionId) ?? hub!.roomOf(sessionId) ?? roomMembershipForTurn(sessionId)
+        if (!roomMember) return undefined
+        if (roomTurn && (roomMember.roomId !== roomTurn.roomId || roomMember.agentId !== roomTurn.agentId))
+          throw new AppError(409, 'room-responder-changed', '回应人已变化，请重新核对。')
+        if (excerptReview(sessionId)) {
+          return contextKind === 'private' ? agentPlans.roomReviewContext(roomMember.agentId, harnessId) : undefined
+        }
+        const roomNoteOnly = contextKind === 'first-turn' && !freshContext && dataScope === 'all'
+        const roomFreshFirstTurn = contextKind === 'first-turn' && freshContext && dataScope === 'all'
+        if (contextKind !== 'private' && !roomNoteOnly && !roomFreshFirstTurn) return undefined
+        const hasMemberAgent =
+          roomMember.agentId === GENERAL_AGENT_ID ? Boolean(customAgents.general()) : Boolean(customAgents.find(roomMember.agentId))
+        if (roomNoteOnly && !hasMemberAgent) return undefined
+        try {
+          const context = buildRoomMemberExecutionContext(roomMember, harnessId, dataScope, false)
+          if (!context) return undefined
+          if (roomFreshFirstTurn && hasMemberAgent) {
+            const apply = agentPlans.prepareSessionLiveSync(roomMember.agentId, harnessId, dataScope, false)
+            const seed = () => apply(sessionId)
+            if (liveSync) liveSync.commit = seed
+            else seed()
+          }
+          if (roomNoteOnly) {
+            const evaluated = agentPlans.peekSessionLiveSyncNote(sessionId, roomMember.agentId, harnessId, dataScope, false)
+            if (liveSync) liveSync.commit = evaluated.commit
+            const serverSkills = hub!.info(harnessId)?.skills === 'server'
+            if (!evaluated.note && !serverSkills) return undefined
+            return {
+              instructions: '',
+              revision: context.revision,
+              ...(evaluated.note ? { note: evaluated.note } : {}),
+              ...(serverSkills ? { skillBodies: context.skillBodies ?? [] } : {}),
+            }
+          }
+          return context
+        } catch (error) {
+          if (codeOf(error) === 'agent-not-found') throw new AppError(409, 'agent-deleted', '这个 Agent 已删除，请在新会话中继续。')
+          throw error
+        }
+      }
       // An external engine keeps the original brief. Later turns carry deltas and the current skill snapshot.
       const noteOnly = contextKind === 'first-turn' && !freshContext && owner !== undefined && dataScope === 'all'
       if (
@@ -28378,7 +28442,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           privateAccess(caller, summary)
           if (
             (summary.personal && !summary.pluginIds?.includes(lease.info.pluginId))
-            || (summary.agent && summary.pluginIds && !summary.pluginIds.includes(lease.info.pluginId))
+            || (summary.pluginIds && !summary.pluginIds.includes(lease.info.pluginId))
           )
             throw new AppError(404, 'ui-panel-unavailable', '这个 Agent 没有选择此插件。')
           if (lease.info.harnessIds !== undefined && !lease.info.harnessIds.includes(summary.harnessId)) {

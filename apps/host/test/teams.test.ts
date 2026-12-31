@@ -9,6 +9,7 @@ import {
   TEAM_LIMITS,
   TEAM_RETURN_ASK,
   TEAM_RETURN_HEADING,
+  teamSplitGuide,
   type AppSnapshot,
   type CustomAgent,
   type TaskDetail,
@@ -21,12 +22,14 @@ import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { AppError, type HarnessPlugin, type ModelProvider } from '@latch-code/sdk'
 import {
   distinctNames,
+  failureReasonOf,
   modePickOf,
   nameOf,
   outOfBoundsPaths,
   TEAM_CUT_MARK,
   teamMemberBrief,
   teamReturnText,
+  teamSummary,
   type TeamRecord,
 } from '../src/teams.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -1922,13 +1925,60 @@ describe('what each member is told it owns, and what it touched outside that', (
     expect(distinctNames(['x'.repeat(TEAM_LIMITS.nameChars)], ['x'.repeat(TEAM_LIMITS.nameChars)])[0]).toHaveLength(TEAM_LIMITS.nameChars)
   })
 
-  it('flags only files inside another member’s scope and not its own', () => {
-    const members = [record('A', '前端', { owns: ['web', 'shared/ui'] }), record('B', '后端', { owns: ['host'] }), record('C', '杂项')]
+  it('flags only files inside another member’s scope and not its own, while allowing transitive scopes on 2+ predecessor integration members', () => {
+    const members = [
+      record('A', '前端', { owns: ['web', 'shared/ui'] }),
+      record('B', '后端', { owns: ['host'] }),
+      record('C', '杂项'),
+      record('D', '文档', { owns: ['docs'] }),
+      record('E', '调用层', { owns: ['sdk'], after: [ITEM('B')] }),
+      record('F', '集成验证', { after: [ITEM('A'), ITEM('E')] }),
+    ]
     expect(outOfBoundsPaths(members[0]!, members, ['web/a.ts', 'host/b.ts', 'hostile.ts', 'host', 'shared/ui/x.ts', 'README.md'])).toEqual([
       { path: 'host/b.ts', owner: ITEM('B') },
       { path: 'host', owner: ITEM('B') },
     ])
     expect(outOfBoundsPaths(members[2]!, members, ['web/a.ts'])).toEqual([{ path: 'web/a.ts', owner: ITEM('A') }])
+    // A single-predecessor member still respects other members' scopes unless included in its own `owns`.
+    expect(outOfBoundsPaths(members[4]!, members, ['sdk/index.ts', 'host/b.ts'])).toEqual([{ path: 'host/b.ts', owner: ITEM('B') }])
+    // An integration member waiting on 2+ predecessors (`after: [A, E]`, where E waits on B) treats A, E and B's `owns`
+    // as in-bounds merge scope, while still flagging unrelated D (`docs`).
+    expect(outOfBoundsPaths(members[5]!, members, ['web/a.ts', 'sdk/index.ts', 'host/b.ts', 'docs/guide.md'])).toEqual([
+      { path: 'docs/guide.md', owner: ITEM('D') },
+    ])
+  })
+
+  it('sanitizes failure reasons, includes them in teamReturnText, hides private failure reasons, and instructs 2+ coder splits to add an integration member', () => {
+    const fakeSk = `sk-${'1'.repeat(24)}`
+    const fakeLmg = `lmg1.${'a'.repeat(43)}`
+    const rawError = `调用失败：Bearer ${fakeSk} 与 ${fakeLmg}\n${'详细报错'.repeat(120)}`
+    const sanitized = failureReasonOf(rawError)
+    expect(sanitized).toBeDefined()
+    expect(sanitized!.length).toBeLessThanOrEqual(400)
+    expect(sanitized).not.toContain(fakeSk)
+    expect(sanitized).not.toContain(fakeLmg)
+
+    const failedMember = record('A', '接口', { state: 'failed', sessionId: 'ses_priv', failureReason: sanitized })
+    const returnText = teamReturnText({ members: [failedMember] }, id => id)
+    expect(returnText).toContain('这个成员没有正常结束，没有可用的结果。\n失败原因：')
+    expect(returnText).not.toContain(fakeSk)
+
+    const fakeTeam = {
+      id: `tem_${'T'.repeat(22)}`,
+      leadSessionId: 'ses_lead',
+      actor: { deviceId: 'dev', listener: 'unix' as const },
+      request: { requestId: 'req_12345678', hash: 'a'.repeat(64) },
+      state: 'returned' as const,
+      members: [failedMember],
+      returnRequestId: '00000000-0000-8000-8000-000000000000',
+      createdAt: '2026-12-30T10:00:00.000Z',
+      updatedAt: '2026-12-30T10:05:00.000Z',
+    } satisfies TeamRecord
+    expect(teamSummary(fakeTeam, () => true).members[0]!.failureReason).toBe(sanitized)
+    expect(teamSummary(fakeTeam, () => false).members[0]!.failureReason).toBeUndefined()
+
+    expect(teamSplitGuide()).toContain('集成验证成员')
+    expect(teamSplitGuide(undefined, true)).toContain('集成验证成员')
   })
 
   it('briefs a member on the team, deterministically and within bounds', () => {

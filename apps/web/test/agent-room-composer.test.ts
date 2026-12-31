@@ -770,3 +770,35 @@ it('holds the composer while an addition to a running turn is on its way, so it 
     view.unmount()
   }
 })
+
+it('routes an unaddressed quote of a local room member to that member and falls back to the room rule otherwise', () => {
+  const away = {
+    ...laozhou,
+    id: 'agt_44444444-4444-4444-4444-444444444444',
+    name: '远端',
+    workComputer: { hostId: 'h'.repeat(52), agentId: 'agt_r1' },
+  } as CustomAgentSummary
+  const members = [{ agentId: xiaoman.id }, { agentId: laozhou.id }, { agentId: away.id }]
+  const agents = [xiaoman, laozhou, away]
+  expect(
+    roomDefaultReply({ mode: 'one', agentId: laozhou.id }, members, agents, {
+      author: { kind: 'agent', agentId: xiaoman.id, harnessId: 'standard', sessionId: 's' },
+    }),
+  ).toEqual({ ids: [xiaoman.id], names: ['小满'], line: '由 小满 回应' })
+  expect(
+    roomDefaultReply({ mode: 'mentions' }, members, agents, {
+      author: { kind: 'agent', agentId: xiaoman.id, harnessId: 'standard', sessionId: 's' },
+    }),
+  ).toEqual({ ids: [xiaoman.id], names: ['小满'], line: '由 小满 回应' })
+  // Quoting a person message or a remote member keeps the room's default rule.
+  expect(
+    roomDefaultReply({ mode: 'one', agentId: laozhou.id }, members, agents, {
+      author: { kind: 'person', deviceId: 'desktop' },
+    }),
+  ).toEqual({ ids: [laozhou.id], names: ['老周'], line: '由 老周 回应' })
+  expect(
+    roomDefaultReply({ mode: 'mentions' }, members, agents, {
+      author: { kind: 'agent', agentId: away.id, harnessId: 'standard', sessionId: 's' },
+    }),
+  ).toEqual({ ids: [], names: [], line: '仅发到聊天室，没有成员会回应。@ 一位成员请它回应' })
+})

@@ -23,12 +23,14 @@ import {
   type TeamRound,
   type TeamSummary,
 } from '@latch-code/protocol'
-import { canonicalJson, redactSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
+import { canonicalJson, redactKnownSecrets, redactSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { HARNESS_ID, modelRefSchema, ownsSchema, type WorkItemStore } from './work-items.ts'
 
 const TEAMS_FILE = join('work', 'teams.json')
 /** A member's `said`: the first line of its last reply, at most this long. */
 const TEAM_SAID_CHARS = 200
+/** Sanitized failure summary kept on an abnormally ended member and quoted in `teamReturnText`. */
+export const TEAM_FAILURE_CHARS = 400
 /** What one prompt takes (`promptSchema`): the return stays under it whatever the members wrote. */
 const PROMPT_CHARS = 16_000
 /** Said in place of the part of a longer reply that was left out; the end is what is kept. */
@@ -122,6 +124,7 @@ const memberSchema = z.strictObject({
   prompt: z.string().min(1).max(WORK_ITEM_LIMITS.promptChars).optional(),
   diff: memberDiffSchema.optional(),
   refusal: z.string().min(1).max(1000).optional(),
+  failureReason: z.string().min(1).max(TEAM_FAILURE_CHARS).optional(),
   said: z.string().min(1).max(TEAM_SAID_CHARS).optional(),
   /** The end of its last reply, at most `TEAM_LIMITS.resultChars`; `resultCut`: the reply was longer. Never sent to a device. */
   result: z.string().max(TEAM_LIMITS.resultChars).optional(),
@@ -406,6 +409,33 @@ export function saidOf(reply: string): string | undefined {
   return points.length > TEAM_SAID_CHARS ? `${points.slice(0, TEAM_SAID_CHARS - 1).join('')}…` : line
 }
 
+/** Sanitized single-line failure summary bounded to `TEAM_FAILURE_CHARS` code points. */
+export function failureReasonOf(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  // eslint-disable-next-line no-control-regex
+  const cleaned = redactSecrets(redactKnownSecrets(raw))
+    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ')
+    .trim()
+  if (!cleaned) return undefined
+  return clipped(cleaned, TEAM_FAILURE_CHARS)
+}
+
+/** Explains why a queued member cannot start when one or more of its `after` predecessors did not finish `done`. */
+export function blockedPredecessorReason(
+  member: Pick<TeamMemberRecord, 'after'>,
+  members: readonly Pick<TeamMemberRecord, 'itemId' | 'name' | 'title' | 'state' | 'held'>[],
+): string {
+  const failed = (member.after ?? []).flatMap(itemId => {
+    const one = members.find(other => other.itemId === itemId)
+    if (!one) return ['前置成员']
+    if (memberEnded(one) && one.state !== 'done' && !one.held) {
+      return [`「${oneLine(one.name ?? nameOf(one.title))}」`]
+    }
+    return []
+  })
+  return `没有开始：它等待的${failed.length ? failed.join('、') : '前置成员'}未正常完成。`
+}
+
 /** The end of a reply, at most `limit` characters; `cut` when the reply was longer. */
 export function resultOf(reply: string, limit: number = TEAM_LIMITS.resultChars): { result: string; cut: boolean } {
   const text = reply.trim()
@@ -570,7 +600,10 @@ export function teamReturnText(
         : member.diff && member.diff.files > 0
           ? `它${diffWords}。\n`
           : ''
-      if (member.state !== 'done') return `${head}\n${where}${outside}这个成员没有正常结束，没有可用的结果。`
+      if (member.state !== 'done') {
+        const why = member.failureReason ? `\n失败原因：${clipped(oneLine(member.failureReason), Math.min(TEAM_FAILURE_CHARS, limit))}` : ''
+        return `${head}\n${where}${outside}这个成员没有正常结束，没有可用的结果。${why}`
+      }
       if (!member.result) return `${head}\n${where}${outside}它没有留下回复。`
       const { result, cut } = resultOf(member.result, limit)
       return `${head}\n${where}${outside}${cut || member.resultCut ? `${TEAM_CUT_MARK}\n` : ''}${result}`
@@ -613,18 +646,31 @@ const inScope = (path: string, scope: string): boolean => path === scope || path
 
 /**
  * A member's changed files that fall inside another member's `owns` and not inside its own: each with the first such
- * member (its `itemId`), at most `TEAM_LIMITS.ownsPaths`. A fact for the person and the lead; nothing is refused by it.
+ * member (its `itemId`), at most `TEAM_LIMITS.ownsPaths`. When a member waits on 2 or more predecessors (`after`),
+ * scopes declared by its transitive predecessor chain are treated as valid integration merge scope.
+ * A fact for the person and the lead; nothing is refused by it.
  */
 export function outOfBoundsPaths(
-  member: Pick<TeamMemberRecord, 'itemId' | 'owns'>,
-  members: readonly Pick<TeamMemberRecord, 'itemId' | 'owns'>[],
+  member: Pick<TeamMemberRecord, 'itemId' | 'owns' | 'after'>,
+  members: readonly Pick<TeamMemberRecord, 'itemId' | 'owns' | 'after'>[],
   paths: readonly string[],
 ): Array<{ path: string; owner: string }> {
-  const own = member.owns ?? []
+  const inheritedFrom = new Set<string>()
+  if ((member.after?.length ?? 0) >= 2) {
+    const stack = [...(member.after ?? [])]
+    while (stack.length) {
+      const id = stack.pop()!
+      if (id === member.itemId || inheritedFrom.has(id)) continue
+      inheritedFrom.add(id)
+      const pred = members.find(one => one.itemId === id)
+      if (pred?.after?.length) stack.push(...pred.after)
+    }
+  }
+  const allowed = [...(member.owns ?? []), ...[...inheritedFrom].flatMap(id => members.find(one => one.itemId === id)?.owns ?? [])]
   const found: Array<{ path: string; owner: string }> = []
   for (const path of paths) {
     if (found.length >= TEAM_LIMITS.ownsPaths) break
-    if (!path || path.length > OUT_PATH_CHARS || own.some(scope => inScope(path, scope))) continue
+    if (!path || path.length > OUT_PATH_CHARS || allowed.some(scope => inScope(path, scope))) continue
     const owner = members.find(other => other.itemId !== member.itemId && other.owns?.some(scope => inScope(path, scope)))
     if (owner && !found.some(entry => entry.path === path)) found.push({ path, owner: owner.itemId })
   }
@@ -1045,6 +1091,7 @@ function memberView(
     ...(unchecked && readable && files ? { unchecked } : {}),
     ...(member.stuck && readable ? { stuck: member.stuck } : {}),
     ...(member.refusal ? { refusal: member.refusal } : {}),
+    ...(member.failureReason && readable ? { failureReason: member.failureReason } : {}),
     ...(member.said && readable ? { said: member.said } : {}),
     ...(member.startedAt ? { startedAt: member.startedAt } : {}),
     ...(member.endedAt ? { endedAt: member.endedAt } : {}),

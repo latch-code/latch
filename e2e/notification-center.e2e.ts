@@ -317,7 +317,7 @@ describe('Notification Center and floating session reminders', () => {
     await context.close()
   })
 
-  it('notifies immediate @用户 room mentions mid-collaboration, highlights [有人@你], jumps to the exact message, and pops 1:1 Agent & room-ready toasts', async () => {
+  it('suppresses mid-chain @用户 noise while parallel members collaborate, fires a single room-ready notification once gathered, jumps to the settled conclusion, and pops 1:1 Agent toasts', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
     const page = await context.newPage()
     page.setDefaultTimeout(20_000)
@@ -386,16 +386,17 @@ describe('Notification Center and floating session reminders', () => {
         },
       })
 
-      // 1. Mid-collaboration `@用户` alert arrives immediately even while 前端助手 is still running!
-      const mentionToast = page.locator('.toast .attention-toast-content[data-attention-kind="room-mention"]')
-      await mentionToast.waitFor({ state: 'visible', timeout: 10_000 })
-      expect(await mentionToast.textContent()).toContain('架构师 @ 了你')
-      expect(await mentionToast.textContent()).toContain('支付模块协同')
+      // 1. Mid-collaboration text `@用户` stays quiet while 前端助手 is still running and gathering has not finished!
+      await page.waitForTimeout(600)
+      expect(await page.locator('.toast .attention-toast-content[data-attention-kind="room-mention"]').count()).toBe(0)
+      expect(await page.locator('.toast .attention-toast-content[data-attention-kind="room-ready"]').count()).toBe(0)
 
-      // Unified IM sidebar displays `[有人@你]` amber tag and amber unread dot on the room row!
-      const roomNavRow = page.locator('.agent-room-nav-row', { hasText: '支付模块协同' })
-      await roomNavRow.locator('.unified-im-mention-tag').waitFor({ state: 'visible' })
-      expect(await roomNavRow.locator('.unified-im-mention-tag').textContent()).toBe('[有人@你]')
+      // Release 前端助手: once both parallel members finish and 架构师 gathers the conclusion, ONE `room-ready` toast fires!
+      secondGate.resolve()
+      const readyToast = page.locator('.toast .attention-toast-content[data-attention-kind="room-ready"]')
+      await readyToast.waitFor({ state: 'visible', timeout: 12_000 })
+      expect(await readyToast.textContent()).toContain('聊天室本轮已完成')
+      expect(await readyToast.textContent()).toContain('支付模块协同')
       await motionEnded(page)
       await page.screenshot({ path: `${OUTPUT}/desktop-light-room-mention-toast.png` })
       await page.evaluate(() => {
@@ -406,17 +407,18 @@ describe('Notification Center and floating session reminders', () => {
       await page.evaluate(() => {
         document.documentElement.dataset.theme = 'light'
       })
+      await page.getByRole('button', { name: '关闭提醒', exact: true }).click()
 
-      // 2. Open Notification Center -> verify `@提及` pill, `聊天室` tag, and 2-line excerpt in light & dark themes.
+      // 2. Open Notification Center -> verify single `room-ready` row with `聊天室` tag across light & dark themes.
       const bell = page.getByTestId('notification-center-trigger').first()
       await bell.click()
       const center = page.getByTestId('notification-center')
       await center.waitFor({ state: 'visible' })
-      const mentionRow = center.locator('.notif-row[data-kind="room-mention"]')
-      await mentionRow.waitFor({ state: 'visible' })
-      expect(await mentionRow.locator('.notif-row-mention-pill').textContent()).toBe('@提及')
-      expect(await mentionRow.locator('.notif-row-room-tag').textContent()).toBe('聊天室')
-      expect(await mentionRow.textContent()).toContain('超时阈值采用 3s 还是 5s')
+      expect(await center.locator('.notif-row[data-kind="room-mention"]').count()).toBe(0)
+      const roomReadyRow = center.locator('.notif-row[data-kind="room-ready"]')
+      await roomReadyRow.waitFor({ state: 'visible' })
+      expect(await roomReadyRow.locator('.notif-row-room-tag').textContent()).toBe('聊天室')
+      expect(await roomReadyRow.textContent()).toContain('任务已完成')
       await noHorizontalOverflow(page)
       await motionEnded(page)
       await page.screenshot({ path: `${OUTPUT}/desktop-light-room-center.png` })
@@ -430,15 +432,16 @@ describe('Notification Center and floating session reminders', () => {
         document.documentElement.dataset.theme = 'light'
       })
 
-      // 3. Click the `@提及` row -> jumps straight into `支付模块协同`, anchors the `@用户` message, and clears `[有人@你]`.
-      await mentionRow.locator('button.notif-row-main').click()
+      // 3. Click the `聊天室` ready row -> jumps straight into `支付模块协同` and anchors the settled conclusion message!
+      const roomNavRow = page.locator('.agent-room-nav-row', { hasText: '支付模块协同' })
+      await roomReadyRow.locator('button.notif-row-main').click()
       await page.locator('.agent-room-shell [data-room-message-id][data-anchored]').waitFor({ state: 'visible', timeout: 8_000 })
-      expect(await roomNavRow.locator('.unified-im-mention-tag').count()).toBe(0)
 
-      // Verify per-room notification settings popover (`消息提醒`: `全部完成` / `仅 @我` / `免打扰`).
+      // Verify per-room notification settings popover (`消息提醒`: `全部完成` / `仅需处理` / `免打扰`).
       await page.getByRole('button', { name: '聊天室设置', exact: true }).click()
       const notifyGroup = page.getByRole('radiogroup', { name: '消息提醒', exact: true })
       await notifyGroup.waitFor({ state: 'visible' })
+      await notifyGroup.getByRole('radio', { name: '仅需处理', exact: true }).waitFor({ state: 'visible' })
       await notifyGroup.getByRole('radio', { name: '免打扰', exact: true }).click()
       await roomNavRow.locator('.unified-im-muted').waitFor({ state: 'visible' })
       await motionEnded(page)
@@ -447,15 +450,8 @@ describe('Notification Center and floating session reminders', () => {
       await expect.poll(() => roomNavRow.locator('.unified-im-muted').count()).toBe(0)
       await page.keyboard.press('Escape')
 
-      // 4. Return to `总览`, release `前端助手` so the room round finishes -> `聊天室本轮已完成` toast pops on `总览`!
+      // 4. Return to `总览` and trigger a 1:1 Personal Agent chat reply -> pops `架构师 已回复` toast!
       await page.getByRole('button', { name: '总览' }).first().click()
-      secondGate.resolve()
-      const readyToast = page.locator('.toast .attention-toast-content[data-attention-kind="room-ready"]')
-      await readyToast.waitFor({ state: 'visible', timeout: 10_000 })
-      expect(await readyToast.textContent()).toContain('聊天室本轮已完成')
-      await page.getByRole('button', { name: '关闭提醒', exact: true }).click()
-
-      // 5. Trigger a 1:1 Personal Agent chat reply while still on `总览` -> pops `架构师 已回复` toast!
       await enrolled.json('tasks', {
         method: 'POST',
         body: {

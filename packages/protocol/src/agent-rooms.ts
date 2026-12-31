@@ -66,6 +66,9 @@ export const ROOM_ENTER_WORKTREE_TOOL_NAME = 'enter_worktree'
  */
 export const ROOM_NO_REPLY_MARKER = '[[LATCH_NO_REPLY]]'
 
+/** Neutral stored reply line substituted by the Host when a room member answers with only `[[LATCH_NO_REPLY]]`. */
+export const ROOM_NO_REPLY_TEXT = '（没有要补充的）'
+
 export type AgentRoomMessageStatus = 'sending' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 
 export type AgentRoomRemoteStatus =
@@ -266,6 +269,8 @@ export interface AgentRoomActiveSpeaker {
   remoteHostId?: string
   /** True while awaiting human approval (local or remote). */
   waitingApproval?: true
+  /** Ephemeral stuck hint projected when a turn repeats the same failing tool call or goes quiet past threshold. */
+  stuck?: 'quiet' | 'failing'
 }
 
 /** A member that is still answering and takes this up next. The Host keeps it in memory until then. */

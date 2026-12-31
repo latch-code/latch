@@ -1056,7 +1056,8 @@ describe('what the rows draw', () => {
         room('fail', { attention: { kind: 'failed', count: 1 } }),
         room('held', { pausedReason: 'relay-limit' }),
         // In the one 「需要你」 list too, so its row has to say it.
-        room('asks', { decision: { id: 'p1', at: at(1), count: 2 } }),
+        room('asks', { attention: { kind: 'question', count: 2 } }),
+        room('legacy', { decision: { id: 'p1', at: at(1), count: 2 } }),
         room('rest', {}),
       ],
     } as AppSnapshot
@@ -1071,6 +1072,7 @@ describe('what the rows draw', () => {
     expect(row('室 held')).toContain('连续回应已暂停')
     expect(row('室 asks')).toContain('2 个问题需要你回答')
     expect(row('室 asks')).toContain('data-tone="waiting"')
+    expect(row('室 legacy')).not.toContain('data-tone="waiting"')
     expect(row('室 rest')).toContain('写好了')
     expect(row('室 rest')).toMatch(/class="sr-only">聊天室</u)
     // The mark and the dot keep their places while empty.

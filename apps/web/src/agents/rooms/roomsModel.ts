@@ -4,6 +4,7 @@ import {
   BUILTIN_MODES,
   BUILTIN_MODE_TIERS,
   LADDER_MODE,
+  ROOM_NO_REPLY_TEXT,
   isValidUserTokenBoundary,
   resolveMentionDispatchTargets,
   roomDefaultResponders,
@@ -82,7 +83,7 @@ export const ROOM_COPY = defineCopy(
     waitingBelow: (count: number) => (count > 1 ? `${count} 位成员需要你` : '有成员需要你'),
     notificationsLabel: '消息提醒',
     notifyAll: '全部完成',
-    notifyMentions: '仅 @我',
+    notifyMentions: '仅需处理',
     notifyMute: '免打扰',
     repliesLabel: '默认谁回应',
     repliesOne: '一位成员',
@@ -273,6 +274,16 @@ export const ROOM_COPY = defineCopy(
     dispatchDoneSummary: '全部完成',
     dispatchSynthesize: '汇总结果',
     dispatchSynthesizeDraft: (who: string, names: string) => `@${who} 请基于上方 ${names} 的并行结果汇总结论、冲突点与下一步行动。`,
+    processFoldSummary: (steps: number, names: string) => `经过 ${steps} 步协作 · ${names}`,
+    processFoldSummaryPlain: (steps: number) => `经过 ${steps} 步协作`,
+    processFoldApproval: '需要你审批',
+    processFoldQuestion: '需要你回答',
+    processFoldFailed: '有步骤未完成',
+    processFoldStuck: '可能卡住',
+    expandProcess: '查看过程',
+    collapseProcess: '收起过程',
+    continueHold: '继续',
+    gatheredRound: '收拢同批结论',
     deliveryChanges: (files: number) => `修改了 ${files} 个文件`,
     viewDiff: '查看改动',
     copy: '复制',
@@ -330,7 +341,7 @@ export const ROOM_COPY = defineCopy(
     waitingBelow: (count: number) => (count > 1 ? `${count} members need you` : 'A member needs you'),
     notificationsLabel: 'Notifications',
     notifyAll: 'All rounds',
-    notifyMentions: 'Mentions',
+    notifyMentions: 'Needs me',
     notifyMute: 'Muted',
     repliesLabel: 'Who answers by default',
     repliesOne: 'One member',
@@ -525,6 +536,16 @@ export const ROOM_COPY = defineCopy(
     dispatchSynthesize: 'Summarize results',
     dispatchSynthesizeDraft: (who: string, names: string) =>
       `@${who} Summarize the parallel results from ${names} above: conclusions, conflicts and next steps.`,
+    processFoldSummary: (steps: number, names: string) => `${steps} collaboration ${steps === 1 ? 'step' : 'steps'} · ${names}`,
+    processFoldSummaryPlain: (steps: number) => `${steps} collaboration ${steps === 1 ? 'step' : 'steps'}`,
+    processFoldApproval: 'Needs approval',
+    processFoldQuestion: 'Needs your answer',
+    processFoldFailed: 'Step incomplete',
+    processFoldStuck: 'May be stuck',
+    expandProcess: 'Show steps',
+    collapseProcess: 'Hide steps',
+    continueHold: 'Continue',
+    gatheredRound: 'Round summary',
     deliveryChanges: (files: number) => `Changed ${files} file${files > 1 ? 's' : ''}`,
     viewDiff: 'View diff',
     copy: 'Copy',
@@ -683,13 +704,22 @@ export function roomDefaultReply(
   replies: AgentRoomReplies | undefined,
   members: readonly Pick<AgentRoomMember, 'agentId'>[],
   agents: readonly CustomAgentSummary[],
+  replyTarget?: Pick<AgentRoomMessage, 'author'> | null,
 ): RoomDefaultReply {
   const byId = new Map(agents.map(agent => [agent.id, agent]))
-  const ids = roomDefaultResponders(
-    replies,
-    members.map(member => member.agentId),
-    id => byId.get(id)?.workComputer === undefined && byId.has(id),
-  )
+  const isLocal = (id: string) => byId.get(id)?.workComputer === undefined && byId.has(id)
+  const quotedCandidate = replyTarget?.author.kind === 'agent' ? replyTarget.author.agentId : undefined
+  const quotedId =
+    quotedCandidate !== undefined && members.some(member => member.agentId === quotedCandidate) && isLocal(quotedCandidate)
+      ? quotedCandidate
+      : undefined
+  const ids = quotedId
+    ? [quotedId]
+    : roomDefaultResponders(
+        replies,
+        members.map(member => member.agentId),
+        isLocal,
+      )
   const names = ids.map(id => {
     const agent = byId.get(id)
     return agent ? roomMemberLabel(agent, agents) : id
@@ -756,13 +786,11 @@ export function roomHeldByHost(room: Pick<AgentRoomSummary, 'autoRelay' | 'pause
 }
 
 /** What a room waits for or what failed in it, in words; nothing while it asks for nobody. */
-export function roomAttentionLabel(room: Pick<AgentRoomSummary, 'attention' | 'decision' | 'pausedReason'>): string | undefined {
-  const { attention, decision } = room
+export function roomAttentionLabel(room: Pick<AgentRoomSummary, 'attention' | 'pausedReason'>): string | undefined {
+  const { attention } = room
   if (attention?.kind === 'approval') return ROOM_COPY.inboxApproval(attention.count)
   if (attention?.kind === 'question') return ROOM_COPY.inboxQuestion(attention.count)
   if (attention?.kind === 'failed') return ROOM_COPY.inboxFailed
-  // Questions its members ask the person, while no turn of theirs waits for more.
-  if (!attention && decision) return ROOM_COPY.inboxQuestion(decision.count)
   return attention || room.pausedReason === 'relay-limit' ? ROOM_COPY.inboxLimit : undefined
 }
 
@@ -774,13 +802,13 @@ export function roomInboxItems(snapshot: Pick<AppSnapshot, 'agentRooms'>): RoomI
     if (room.archived) continue
     const label = roomAttentionLabel(room)
     if (!label) continue
-    const { attention, decision } = room
+    const { attention } = room
     items.push({
       roomId: room.id,
       roomTitle: room.title,
-      kind: attention?.kind ?? (decision ? 'question' : 'limit'),
+      kind: attention?.kind ?? 'limit',
       label,
-      count: (attention ?? decision)?.count ?? 1,
+      count: attention?.count ?? 1,
       ...(attention?.sessionId ? { sessionId: attention.sessionId } : {}),
       updatedAt: room.updatedAt,
     })
@@ -1858,6 +1886,297 @@ export async function ensureWorkComputerAgent(
 export type RoomTimelineBlock =
   | { kind: 'message'; message: AgentRoomMessage; index: number }
   | { kind: 'dispatch'; groupId: string; messages: Array<{ message: AgentRoomMessage; index: number }> }
+
+type RoomFoldAttentionKind = 'approval' | 'question' | 'failed' | 'stuck'
+
+export interface RoomProcessFoldBlock {
+  kind: 'fold'
+  roundId: string
+  stepCount: number
+  participantIds: string[]
+  changedFiles: number
+  autoExpand: boolean
+  attentionKind?: RoomFoldAttentionKind
+  beforeBlocks: RoomTimelineBlock[]
+  featuredBlocks: RoomTimelineBlock[]
+  afterBlocks: RoomTimelineBlock[]
+}
+
+export type RoomDisplayBlock = RoomTimelineBlock | RoomProcessFoldBlock
+
+export function isSubstantiveRoomReply(message: AgentRoomMessage): boolean {
+  if (message.author.kind !== 'agent' || message.status === 'cancelled') return false
+  const trimmed = message.text.trim()
+  if (trimmed.length > 0 && trimmed !== ROOM_NO_REPLY_TEXT) return true
+  if (message.hasUi) return true
+  if (message.delivery && message.delivery.files > 0) return true
+  return false
+}
+
+export function isUnsettledRoomTurnMessage(message: AgentRoomMessage): boolean {
+  if (message.remote) {
+    return (
+      message.remote.status === 'prepared'
+      || message.remote.status === 'offline'
+      || message.remote.status === 'unknown'
+      || message.remote.status === 'running'
+      || message.remote.status === 'waiting-approval'
+    )
+  }
+  return isUnsettledLocalRoomStatus(message.status)
+}
+
+/**
+ * True when a `person-spoke` system hold line (`author.kind === 'system'` with `triggerMessageId`) is still
+ * actionable (`POST /control` `action: 'resume'` + `messageId`) and has not been resumed or superseded by a later human round.
+ */
+export function isResumableRoomSystemHold(messages: readonly AgentRoomMessage[], index: number): boolean {
+  const msg = messages[index]
+  if (!msg || msg.author.kind !== 'system' || !msg.triggerMessageId) return false
+  const triggerId = msg.triggerMessageId
+  for (let i = index + 1; i < messages.length; i += 1) {
+    const later = messages[i]!
+    if (later.author.kind === 'person' && later.plan?.mode !== 'decision') return false
+    if (later.author.kind === 'agent' && later.triggerMessageId === triggerId && later.status !== 'cancelled') {
+      return false
+    }
+  }
+  return true
+}
+
+/** Pre-indexes non-cancelled Agent IDs by `triggerMessageId` in O(N) so `isRoomGatherReply` stays O(1) per row. */
+export function indexRoomBatchAgents(messages: readonly AgentRoomMessage[]): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>()
+  for (const m of messages) {
+    if (m.author.kind === 'agent' && m.triggerMessageId && m.status !== 'cancelled') {
+      let set = map.get(m.triggerMessageId)
+      if (!set) {
+        set = new Set<string>()
+        map.set(m.triggerMessageId, set)
+      }
+      set.add(m.author.agentId)
+    }
+  }
+  return map
+}
+
+/**
+ * True when an Agent reply is a Rule-1 `gather` turn summarizing a >= 2-member parallel batch, whether the 1st
+ * responder or a later peer finished last in that batch.
+ */
+export function isRoomGatherReply(
+  messages: readonly AgentRoomMessage[],
+  msg: Pick<AgentRoomMessage, 'author' | 'triggerMessageId' | 'relayDepth'>,
+  byId?: ReadonlyMap<string, AgentRoomMessage>,
+  batchAgentsByTrigger?: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  if (msg.author.kind !== 'agent' || !msg.triggerMessageId) return false
+  const source = byId ? byId.get(msg.triggerMessageId) : messages.find(m => m.id === msg.triggerMessageId)
+  if (!source || source.author.kind !== 'agent') return false
+  if (source.author.agentId === msg.author.agentId) return true
+  if ((msg.relayDepth ?? 0) !== (source.relayDepth ?? 0) || !source.triggerMessageId) return false
+  if (batchAgentsByTrigger) {
+    const peers = batchAgentsByTrigger.get(source.triggerMessageId)
+    return (peers?.size ?? 0) >= 2 && peers!.has(msg.author.agentId)
+  }
+  let peerCount = 0
+  let authorInBatch = false
+  for (const m of messages) {
+    if (m.author.kind === 'agent' && m.triggerMessageId === source.triggerMessageId && m.status !== 'cancelled') {
+      peerCount += 1
+      if (m.author.agentId === msg.author.agentId) authorInBatch = true
+    }
+  }
+  return peerCount >= 2 && authorInBatch
+}
+
+export interface FoldRoomTimelineOptions {
+  taskById?: ReadonlyMap<string, TaskSummary>
+  approvalSessionIds?: ReadonlySet<string>
+  stuckAgentIds?: ReadonlySet<string>
+  anchoredMessageId?: string
+}
+
+/**
+ * Collapses intermediate collaboration steps in multi-turn rounds (>= 2 Agent turns under one human prompt) into a
+ * single expandable summary line while keeping the final substantive reply (or active streaming follow-up) prominent.
+ * Automatically expands whenever any member in the round awaits approval/question, failed, may be stuck, or is anchored.
+ */
+export function foldRoomTimelineRounds(blocks: readonly RoomTimelineBlock[], options: FoldRoomTimelineOptions = {}): RoomDisplayBlock[] {
+  if (blocks.length < 2) return [...blocks]
+  const { taskById, approvalSessionIds, stuckAgentIds, anchoredMessageId } = options
+  const out: RoomDisplayBlock[] = []
+
+  const flushRound = (roundId: string, promptId: string | undefined, roundBlocks: RoomTimelineBlock[]) => {
+    if (roundBlocks.length === 0) return
+    const agentMsgById = new Map<string, AgentRoomMessage>()
+    for (const block of roundBlocks) {
+      if (block.kind === 'dispatch') {
+        for (const entry of block.messages) {
+          if (entry.message.author.kind === 'agent' && entry.message.status !== 'cancelled') {
+            agentMsgById.set(entry.message.id, entry.message)
+          }
+        }
+      } else if (block.message.author.kind === 'agent' && block.message.status !== 'cancelled') {
+        agentMsgById.set(block.message.id, block.message)
+      }
+    }
+    const agentMsgs = [...agentMsgById.values()]
+    if (agentMsgs.length < 2) {
+      out.push(...roundBlocks)
+      return
+    }
+
+    const hasFollowUp = agentMsgs.some(
+      m => (m.relayDepth ?? 0) > 0 || (promptId !== undefined && m.triggerMessageId !== undefined && m.triggerMessageId !== promptId),
+    )
+    const unsettledMsgs = agentMsgs.filter(m => isUnsettledRoomTurnMessage(m))
+    // Keep the initial parallel fan-out live and unfolded until it settles or spawns a follow-up step.
+    if (unsettledMsgs.length > 0 && !hasFollowUp) {
+      out.push(...roundBlocks)
+      return
+    }
+
+    const featuredIds = new Set<string>()
+    if (unsettledMsgs.length > 0) {
+      const lastUnsettled = unsettledMsgs.at(-1)!
+      if (lastUnsettled.dispatchGroupId) {
+        for (const m of unsettledMsgs) {
+          if (m.dispatchGroupId === lastUnsettled.dispatchGroupId) featuredIds.add(m.id)
+        }
+      } else {
+        featuredIds.add(lastUnsettled.id)
+      }
+    } else {
+      const featured = agentMsgs.findLast(m => isSubstantiveRoomReply(m)) ?? agentMsgs.at(-1)!
+      featuredIds.add(featured.id)
+    }
+
+    const foldedAgentMsgs = agentMsgs.filter(m => !featuredIds.has(m.id))
+    if (foldedAgentMsgs.length === 0) {
+      out.push(...roundBlocks)
+      return
+    }
+
+    let attentionKind: RoomFoldAttentionKind | undefined
+    for (const m of agentMsgs) {
+      const sideTask = m.sideSessionId ? taskById?.get(m.sideSessionId) : undefined
+      const needsApproval =
+        m.status === 'waiting-approval'
+        || m.remote?.status === 'waiting-approval'
+        || sideTask?.status === 'waiting-approval'
+        || Boolean(m.sideSessionId && approvalSessionIds?.has(m.sideSessionId))
+      if (needsApproval) {
+        attentionKind = 'approval'
+        break
+      }
+      if (sideTask && (sideTask.pendingQuestions ?? 0) > 0) {
+        attentionKind = 'question'
+        break
+      }
+      const hasFailed =
+        m.status === 'failed'
+        || m.status === 'unknown'
+        || m.remote?.status === 'failed'
+        || m.remote?.status === 'interrupted'
+        || m.remote?.status === 'offline'
+        || m.remote?.status === 'unknown'
+      if (hasFailed && !attentionKind) {
+        attentionKind = 'failed'
+      } else if (m.author.kind === 'agent' && stuckAgentIds?.has(m.author.agentId) && !attentionKind) {
+        attentionKind = 'stuck'
+      }
+    }
+
+    const anchorInFold = anchoredMessageId !== undefined && foldedAgentMsgs.some(m => m.id === anchoredMessageId)
+    const autoExpand = attentionKind !== undefined || anchorInFold
+
+    const isFoldableBlock = (block: RoomTimelineBlock): boolean => {
+      if (block.kind === 'dispatch') {
+        return !block.messages.some(entry => featuredIds.has(entry.message.id) && isUnsettledRoomTurnMessage(entry.message))
+      }
+      return block.message.author.kind === 'agent' && !featuredIds.has(block.message.id)
+    }
+
+    let firstFeaturedBlockIdx = -1
+    let lastFeaturedBlockIdx = -1
+    for (let i = 0; i < roundBlocks.length; i += 1) {
+      if (!isFoldableBlock(roundBlocks[i]!)) {
+        const b = roundBlocks[i]!
+        const isFeaturedAgent =
+          (b.kind === 'message' && b.message.author.kind === 'agent' && featuredIds.has(b.message.id))
+          || (b.kind === 'dispatch' && b.messages.some(entry => featuredIds.has(entry.message.id)))
+        if (isFeaturedAgent) {
+          if (firstFeaturedBlockIdx < 0) firstFeaturedBlockIdx = i
+          lastFeaturedBlockIdx = i
+        }
+      }
+    }
+    if (firstFeaturedBlockIdx < 0) {
+      out.push(...roundBlocks)
+      return
+    }
+
+    const beforeBlocks: RoomTimelineBlock[] = []
+    const featuredBlocks: RoomTimelineBlock[] = []
+    const afterBlocks: RoomTimelineBlock[] = []
+    for (let i = 0; i < roundBlocks.length; i += 1) {
+      const b = roundBlocks[i]!
+      if (isFoldableBlock(b)) {
+        if (i < firstFeaturedBlockIdx) beforeBlocks.push(b)
+        else if (i > lastFeaturedBlockIdx) afterBlocks.push(b)
+        else beforeBlocks.push(b)
+      } else {
+        featuredBlocks.push(b)
+      }
+    }
+
+    if (beforeBlocks.length === 0 && afterBlocks.length === 0) {
+      out.push(...roundBlocks)
+      return
+    }
+
+    const participantIds: string[] = []
+    let changedFiles = 0
+    for (const m of foldedAgentMsgs) {
+      if (m.author.kind === 'agent' && !participantIds.includes(m.author.agentId)) {
+        participantIds.push(m.author.agentId)
+      }
+      if (m.delivery?.files) changedFiles += m.delivery.files
+    }
+
+    out.push({
+      kind: 'fold',
+      roundId,
+      stepCount: foldedAgentMsgs.length,
+      participantIds,
+      changedFiles,
+      autoExpand,
+      ...(attentionKind ? { attentionKind } : {}),
+      beforeBlocks,
+      featuredBlocks,
+      afterBlocks,
+    })
+  }
+
+  let currentRoundId = 'head'
+  let currentPromptId: string | undefined
+  let currentRound: RoomTimelineBlock[] = []
+
+  for (const block of blocks) {
+    if (block.kind === 'message' && block.message.author.kind === 'person' && block.message.plan?.mode !== 'decision') {
+      flushRound(currentRoundId, currentPromptId, currentRound)
+      currentRound = []
+      currentRoundId = block.message.id
+      currentPromptId = block.message.id
+      out.push(block)
+      continue
+    }
+    currentRound.push(block)
+  }
+  flushRound(currentRoundId, currentPromptId, currentRound)
+  return out
+}
 
 /**
  * Groups parallel multi-Agent turns (2+ targets sharing `dispatchGroupId`) into a single orchestration matrix card

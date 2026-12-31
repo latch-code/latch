@@ -30,11 +30,15 @@ import {
   filterMentionDirectRemotes,
   filterMentionSessions,
   filterMentionUnavailableRemotes,
+  foldRoomTimelineRounds,
   roomRecipients,
   formatRoomTimeDivider,
   groupRoomTimeline,
+  indexRoomBatchAgents,
   insertMentionToken,
   isGroupedRoomContinuation,
+  isResumableRoomSystemHold,
+  isRoomGatherReply,
   lastSettledMessageId,
   mergeOptimisticRoomMessages,
   mergeRoomDelta,
@@ -1765,5 +1769,133 @@ describe('reviewed room messages', () => {
     expect(matchesRoomPost({ ...post, plan: { ...input.plan, audience: ['joe', 'jen'] } }, input)).toBe(false)
     expect(matchesRoomPost({ ...post, plan: { ...input.plan, excerptOnly: true } }, input)).toBe(false)
     expect(matchesRoomPost({ ...post, plan: undefined }, input)).toBe(false)
+  })
+
+  it('folds intermediate multi-agent round turns while keeping the last substantive reply prominent and auto-expanding on attention', () => {
+    const p1: AgentRoomMessage = {
+      id: 'p1',
+      at: '2026-12-30T10:00:00.000Z',
+      author: { kind: 'person', deviceId: 'd1' },
+      text: '@Reviewer @Architect 讨论并交给推荐官',
+    }
+    const m1: AgentRoomMessage = {
+      id: 'm1',
+      at: '2026-12-30T10:00:01.000Z',
+      author: { kind: 'agent', agentId: 'rev', harnessId: 'std', sessionId: 's-rev' },
+      sideSessionId: 's-rev',
+      triggerMessageId: 'p1',
+      dispatchGroupId: 'g1',
+      text: '保留工业美学',
+      status: 'completed',
+    }
+    const m2: AgentRoomMessage = {
+      id: 'm2',
+      at: '2026-12-30T10:00:02.000Z',
+      author: { kind: 'agent', agentId: 'arch', harnessId: 'std', sessionId: 's-arch' },
+      sideSessionId: 's-arch',
+      triggerMessageId: 'p1',
+      dispatchGroupId: 'g1',
+      text: '采用两次追问',
+      status: 'completed',
+    }
+    const m3: AgentRoomMessage = {
+      id: 'm3',
+      at: '2026-12-30T10:00:03.000Z',
+      author: { kind: 'agent', agentId: 'rev', harnessId: 'std', sessionId: 's-rev' },
+      sideSessionId: 's-rev',
+      triggerMessageId: 'm2',
+      text: '结论收敛，@Recommender 请改首屏',
+      status: 'completed',
+    }
+    const m4: AgentRoomMessage = {
+      id: 'm4',
+      at: '2026-12-30T10:00:04.000Z',
+      author: { kind: 'agent', agentId: 'rec', harnessId: 'std', sessionId: 's-rec' },
+      sideSessionId: 's-rec',
+      triggerMessageId: 'm3',
+      relayDepth: 1,
+      text: '已完成首屏与《登录修好了吗？》分镜更新',
+      delivery: { branch: 'latch/rec', files: 2, add: 20, del: 5, paths: ['index.html'] },
+      status: 'completed',
+    }
+    const m5Silent: AgentRoomMessage = {
+      id: 'm5',
+      at: '2026-12-30T10:00:05.000Z',
+      author: { kind: 'agent', agentId: 'rev', harnessId: 'std', sessionId: 's-rev' },
+      sideSessionId: 's-rev',
+      triggerMessageId: 'm4',
+      text: '（没有要补充的）',
+      status: 'completed',
+    }
+
+    // 1. Trailing silent `（没有要补充的）` does NOT become featured; `m4` (the substantive delivery) stays featured!
+    const folded = foldRoomTimelineRounds(groupRoomTimeline([p1, m1, m2, m3, m4, m5Silent]))
+    expect(folded).toHaveLength(2)
+    expect(folded[0]).toMatchObject({ kind: 'message', message: p1 })
+    const foldBlock = folded[1]!
+    expect(foldBlock.kind).toBe('fold')
+    if (foldBlock.kind === 'fold') {
+      expect(foldBlock.stepCount).toBe(4)
+      expect(foldBlock.participantIds).toEqual(['rev', 'arch'])
+      expect(foldBlock.autoExpand).toBe(false)
+      expect(foldBlock.featuredBlocks).toEqual([{ kind: 'message', message: m4, index: 4 }])
+      expect(foldBlock.afterBlocks).toEqual([{ kind: 'message', message: m5Silent, index: 5 }])
+    }
+
+    // 2. Auto-expands when any member in the round has pendingQuestions, waiting-approval, failed, stuck, or anchor.
+    const autoQ = foldRoomTimelineRounds(groupRoomTimeline([p1, m1, m2, m3]), {
+      taskById: new Map([
+        ['s-arch', { id: 's-arch', title: 'arch', status: 'running', harnessId: 'std', updatedAt: '', pendingQuestions: 1 }],
+      ]),
+    })
+    expect(autoQ[1]).toMatchObject({ kind: 'fold', autoExpand: true, attentionKind: 'question' })
+    const autoStuck = foldRoomTimelineRounds(groupRoomTimeline([p1, m1, m2, m3]), {
+      stuckAgentIds: new Set(['rev']),
+    })
+    expect(autoStuck[1]).toMatchObject({ kind: 'fold', autoExpand: true, attentionKind: 'stuck' })
+
+    // 3. Resumable `person-spoke` system hold detection.
+    const sysHold: AgentRoomMessage = {
+      id: 'sys1',
+      at: '2026-12-30T10:00:06.000Z',
+      author: { kind: 'system' },
+      triggerMessageId: 'm3',
+      text: '专业 Reviewer 想交给 Latch 推荐官，你刚发了新消息，还没有开始。',
+    }
+    expect(isResumableRoomSystemHold([p1, m3, sysHold], 2)).toBe(true)
+    expect(isResumableRoomSystemHold([p1, m3, sysHold, m4], 2)).toBe(false)
+    expect(isResumableRoomSystemHold([p1, m3, sysHold, { ...p1, id: 'p2' }], 2)).toBe(false)
+
+    // 4. Detects Rule-1 `gather` replies accurately even when the 2nd responder (`m2`) finished last, and scales O(N) on 500 messages (< 25ms).
+    const smallMessages = [p1, m1, m2, m3, m4, m5Silent]
+    const smallById = new Map(smallMessages.map(m => [m.id, m]))
+    const smallBatches = indexRoomBatchAgents(smallMessages)
+    expect(isRoomGatherReply(smallMessages, m3, smallById, smallBatches)).toBe(true)
+    expect(isRoomGatherReply(smallMessages, m4, smallById, smallBatches)).toBe(false)
+    expect(isRoomGatherReply(smallMessages, m5Silent, smallById, smallBatches)).toBe(false)
+
+    const largeTimeline: AgentRoomMessage[] = []
+    for (let r = 0; r < 100; r += 1) {
+      const rp = `p_${r}`
+      const rm1 = `m_${r}_1`
+      const rm2 = `m_${r}_2`
+      const rg = `g_${r}`
+      const rc = `c_${r}`
+      largeTimeline.push({ ...p1, id: rp })
+      largeTimeline.push({ ...m1, id: rm1, triggerMessageId: rp })
+      largeTimeline.push({ ...m2, id: rm2, triggerMessageId: rp })
+      largeTimeline.push({ ...m3, id: rg, triggerMessageId: rm2 })
+      largeTimeline.push({ ...m4, id: rc, triggerMessageId: rg })
+    }
+    expect(largeTimeline).toHaveLength(500)
+    const t0 = performance.now()
+    const largeById = new Map(largeTimeline.map(m => [m.id, m]))
+    const largeBatches = indexRoomBatchAgents(largeTimeline)
+    const foldedLarge = foldRoomTimelineRounds(groupRoomTimeline(largeTimeline))
+    const gatherChecks = largeTimeline.filter(m => isRoomGatherReply(largeTimeline, m, largeById, largeBatches)).length
+    const elapsedMs = performance.now() - t0
+    expect(foldedLarge).toHaveLength(200)
+    expect(gatherChecks).toBe(100)
+    expect(elapsedMs).toBeLessThan(25)
   })
 })

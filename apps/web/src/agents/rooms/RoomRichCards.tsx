@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { FileDiff, GitBranch, Laptop, RefreshCw, RotateCcw, Send, Sparkles, Square, Terminal } from 'lucide-react'
+import { FileDiff, GitBranch, Laptop, RefreshCw, RotateCcw, Send, Square, Terminal } from 'lucide-react'
 import type { AgentRoomDeliverySummary, AgentRoomMessage, ComputerSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
 import { Button, ChevronRightGlyph, Icon, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
@@ -118,7 +118,7 @@ interface RoomDispatchCardProps {
   onStopAll: () => void
   onStopMember: (agentId: string) => void
   onCancelRemoteTurn?: (message: AgentRoomMessage) => void
-  onSynthesize: (participants: { id: string; name: string }[]) => void
+  onSynthesize?: (participants: { id: string; name: string }[]) => void
   onRefreshRoom: () => void
 }
 
@@ -179,7 +179,6 @@ export const RoomDispatchCard = memo(
     onStopAll,
     onStopMember,
     onCancelRemoteTurn,
-    onSynthesize,
     onRefreshRoom,
   }: RoomDispatchCardProps) {
     const [busyId, setBusyId] = useState<string | null>(null)
@@ -298,11 +297,6 @@ export const RoomDispatchCard = memo(
             {hasAnyRunning && canWrite && (
               <Button size="xs" variant="ghost" icon={Square} onClick={onStopAll}>
                 {ROOM_COPY.stopAll}
-              </Button>
-            )}
-            {doneCount >= 2 && runningCount === 0 && canWrite && (
-              <Button size="xs" variant="outline" icon={Sparkles} onClick={() => onSynthesize(completed)}>
-                {ROOM_COPY.dispatchSynthesize}
               </Button>
             )}
           </div>
@@ -520,7 +514,6 @@ export const RoomDispatchCard = memo(
     && a.onStopAll === b.onStopAll
     && a.onStopMember === b.onStopMember
     && a.onCancelRemoteTurn === b.onCancelRemoteTurn
-    && a.onSynthesize === b.onSynthesize
     && a.onRefreshRoom === b.onRefreshRoom
     && sameDispatchMessages(a.messages, b.messages, a.taskById, b.taskById),
 )

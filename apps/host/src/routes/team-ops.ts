@@ -510,7 +510,18 @@ export function createTeamOps(env: TeamOpsEnv) {
           if (!target) throw unknownMember()
           if (row.state === 'returning') row.state = 'running'
           if (row.round && !row.round.itemIds.includes(itemId)) row.round.itemIds.push(itemId)
-          for (const key of ['said', 'result', 'resultCut', 'refusal', 'endedAt', 'held', 'stopAfterTurn', 'outOfBounds', 'stuck'] as const)
+          for (const key of [
+            'said',
+            'result',
+            'resultCut',
+            'refusal',
+            'failureReason',
+            'endedAt',
+            'held',
+            'stopAfterTurn',
+            'outOfBounds',
+            'stuck',
+          ] as const)
             delete target[key]
           target.state = 'starting'
           target.sendRequestId = sendRequestId
@@ -857,6 +868,7 @@ export function createTeamOps(env: TeamOpsEnv) {
               'result',
               'resultCut',
               'refusal',
+              'failureReason',
               'endedAt',
               'held',
               'stopAfterTurn',

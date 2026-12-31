@@ -33,6 +33,7 @@ import {
   authorizeTeamFileEdits,
   checkedAfter,
   derivedUuid,
+  failureReasonOf,
   keptChoices,
   memberEnded,
   modePickOf,
@@ -600,6 +601,18 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     const reply = since.findLast(message => message.role === 'assistant' && message.text.trim())?.text ?? ''
     const said = saidOf(reply)
     const { result, cut } = resultOf(reply)
+    const failureNote =
+      state === 'failed' || state === 'unknown'
+        ? (since.findLast(message => message.role === 'system' && (message.state === 'failed' || Boolean(message.errorCode)))?.text
+          ?? (summary.runEnd?.reason === 'login-required'
+            ? '需要登录认证后才能继续运行。'
+            : summary.runEnd?.reason === 'process-exited'
+              ? 'Agent 进程异常退出。'
+              : summary.runEnd?.reason === 'turn-ended'
+                ? '回合结束时仍有未完成的工具调用。'
+                : undefined))
+        : undefined
+    const failureReason = failureReasonOf(failureNote)
     const diff = await parts.changes?.sessionTotals(sessionId)
     // After the totals, which wait for the run's changes to settle: the same record names the files.
     const outside = members.some(other => other.itemId !== member.itemId && other.owns)
@@ -615,6 +628,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       ...(said ? { said } : {}),
       ...(result ? { result } : {}),
       ...(cut ? { resultCut: true as const } : {}),
+      ...(failureReason ? { failureReason } : {}),
       ...(summary.worktree && !summary.worktree.removed ? { branch: summary.worktree.branch.slice(0, 256) } : {}),
       ...(diff ? { diff } : {}),
       ...(outside.length ? { outOfBounds: outside } : {}),
@@ -691,6 +705,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
             Object.assign(member, change)
             if (!change.stuck) delete member.stuck
             if (!memberEnded(member)) continue
+            if (!change.failureReason) delete member.failureReason
             if (!change.outOfBounds) delete member.outOfBounds
             // 「这一轮做完再停」: it ended its turn, so it is held and the round waits for the person.
             if (member.stopAfterTurn) {

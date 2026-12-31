@@ -1940,9 +1940,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.notify(id)
   }
 
-  private async syncTurnSkills(task: AcpTask, owner: string, context: AgentExecutionContext): Promise<void> {
+  private async syncTurnSkills(task: AcpTask, owner: string | undefined, context: AgentExecutionContext): Promise<void> {
     if (!(task.acp.skills || task.acp.proposals) || !this.takesMcpServers()) return
-    const prefix = `agent/${owner}/`
+    const prefix = owner ? `agent/${owner}/` : 'agent/'
     const personal = (context.skillBodies ?? []).filter(skill => skill.id.startsWith(prefix))
     const key = digest(personal)
     if (this.publishedSkills.get(task) === key) return
@@ -2060,9 +2060,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
             : !owner && task.summary.agentPrivate && task.acp.proposals && supplied?.generalChat
               ? GENERAL_AGENT_ID
               : undefined
+        const acceptsContext = Boolean(matchingOwner || (!owner && task.summary.agentPrivate && supplied && !supplied.agent))
         // The turn already holds the exclusive run slot. A replay, steer or rejected concurrent prompt
         // cannot change a server being used by a different turn.
-        if (matchingOwner && supplied && (supplied.skillBodies !== undefined || fresh) && !options.consultation)
+        if (acceptsContext && supplied && (supplied.skillBodies !== undefined || fresh) && !options.consultation)
           await this.syncTurnSkills(task, matchingOwner, supplied)
         if (fresh) {
           // A bind already under way (a setting changed a moment ago) would put the old session back once it finished.
@@ -2071,7 +2072,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           const current = this.task(sessionId)
           this.clearContext(current)
           // Replace a pending brief too, even if the previous command never consumed it or reattaching fails.
-          if (matchingOwner || (!owner && current.summary.agentPrivate && supplied?.generalChat)) {
+          if (acceptsContext) {
             if (supplied?.brief) current.acp.brief = supplied.brief
             else delete current.acp.brief
             delete current.acp.note
@@ -2083,7 +2084,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
         if (options.generativeUi && !options.consultation) await this.enableGenerativeUi(sessionId)
         // The digest as it stands now; a turn sends it only when it differs from the last one this context carried.
-        if (matchingOwner && supplied?.note) this.task(sessionId).acp.note = supplied.note
+        if (acceptsContext && supplied?.note) this.task(sessionId).acp.note = supplied.note
         // Reattach and confirm the mode before recording, so a refused turn leaves no side effects. A stop meanwhile is no
         // refusal: the prompt is recorded as sent and stopped before it reached the agent, as a new session's is.
         let binding = await this.attach(sessionId).catch((error: unknown) => {

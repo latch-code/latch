@@ -84,6 +84,7 @@ async function queueHost(options: { directories?: { dataDir: string; workspaceRo
               gate(gated).promise,
               new Promise<void>((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
             ])
+          if (user.includes('fail_secret')) throw new Error(`boom Bearer sk-${'1'.repeat(24)}`)
           if (user.includes('fail')) throw new Error('boom')
           const write = /write:([\w.]+)/u.exec(user)?.[1]
           if (write && tools.some(tool => tool.name === 'write_file')) {
@@ -320,7 +321,11 @@ describe('a member that waits for another', () => {
         ['queued', true],
       ])
     }, WAIT)
-    expect((await teamOf(owner, team.id)).members[1]!.refusal).toBeUndefined()
+    expect((await teamOf(owner, team.id)).members[1]!.refusal).toContain('「前」')
+    await vi.waitFor(async () => {
+      const notices = (await snapshotOf(owner)).notifications?.items ?? []
+      expect(notices.some(item => item.active && item.teamId === team.id && item.kind === 'stuck')).toBe(true)
+    }, WAIT)
     expect(await errorOf(await act(owner, team.id, a, { op: 'steer', prompt: 'hi' }))).toEqual({ status: 409, error: 'team-member-queued' })
     const now = await act(owner, team.id, a, { op: 'start-now' })
     expect(now.status).toBe(200)
@@ -560,6 +565,38 @@ describe('a member that waits for another', () => {
     const team = await started(owner, lead, { proposal: { id: proposal!.id, baseRevision: proposal!.revision } })
     expect(team.members[1]).toMatchObject({ state: 'queued', after: [team.members[0]!.itemId] })
     await teamIn(owner, team.id, 'returned')
+  })
+
+  it('settles blocked downstream members unstarted and returns sanitized failure reasons on a self-dispatching team', SLOW, async () => {
+    const { owner, open } = await queueHost()
+    const lead = await leadSession(owner)
+    const team = await started(owner, lead, {
+      tasks: [
+        member('接口', 'gate:fail_api fail_secret'),
+        member('好的', 'parallel ok'),
+        member('调用', 'use api', { after: [0] }),
+        member('集成验证', 'merge and check', { after: [1, 2] }),
+      ],
+    })
+    expect((await owner.request(`teams/${team.id}`, { method: 'PATCH', body: { agentDispatch: true } })).status).toBe(200)
+    open('fail_api')
+    const done = await teamIn(owner, team.id, 'returned')
+    expect(done.members.map(one => [one.state, one.held])).toEqual([
+      ['failed', undefined],
+      ['done', undefined],
+      ['unstarted', undefined],
+      ['unstarted', undefined],
+    ])
+    expect(done.members[0]!.failureReason).toContain('boom')
+    expect(done.members[0]!.failureReason).not.toContain('1'.repeat(24))
+    expect(done.members[2]!.refusal).toContain('「接口」未正常完成')
+    expect(done.members[3]!.refusal).toContain('「调用」未正常完成')
+    const detail = await detailOf(owner, lead)
+    const returnedMsg = detail.messages.find(message => message.role === 'user' && message.text.includes('【集成验证】'))
+    expect(returnedMsg?.text).toContain('失败原因：')
+    expect(returnedMsg?.text).toContain('「接口」未正常完成')
+    expect(returnedMsg?.text).toContain('「调用」未正常完成')
+    expect(returnedMsg?.text).not.toContain('1'.repeat(24))
   })
 })
 

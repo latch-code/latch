@@ -1,6 +1,7 @@
 package codes.latch.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +59,12 @@ import codes.latch.android.model.LatchAppViewModel
 import codes.latch.android.model.LatchUiState
 import codes.latch.android.model.ProjectRoom
 import codes.latch.android.model.ProjectRoomPage
+import codes.latch.android.model.RoomDisplayEntry
+import codes.latch.android.model.RoomPost
+import codes.latch.android.model.foldProjectRoomTimeline
+import codes.latch.android.model.indexProjectRoomBatchAgents
+import codes.latch.android.model.isProjectRoomGatherPost
+import codes.latch.android.model.isResumableProjectRoomHold
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.core.SecurityText
 import codes.latch.core.ProjectRequests
@@ -162,7 +169,23 @@ internal fun ProjectRoomSheet(
     }
   }
   val posts = page?.messages.orEmpty()
+  val roomQuestions = if (before == null) page?.questions.orEmpty() else emptyList()
+  val questionSessionIds = remember(roomQuestions, room.attentionKind, room.attentionSessionId) {
+    buildSet {
+      roomQuestions.forEach { add(it.sessionId) }
+      if (room.attentionKind == "question" && room.attentionSessionId != null) add(room.attentionSessionId)
+    }
+  }
+  val displayEntries = remember(posts, questionSessionIds, room.stuckAgentIds) {
+    foldProjectRoomTimeline(
+      posts = posts,
+      questionSessionIds = questionSessionIds,
+      stuckAgentIds = room.stuckAgentIds,
+    )
+  }
+  var expandedRounds by remember(key, access) { mutableStateOf(emptySet<String>()) }
   val sources = remember(posts) { posts.associateBy { it.id } }
+  val batchAgentsByTrigger = remember(posts) { indexProjectRoomBatchAgents(posts) }
   if (interrupt) {
     val name = recipients.firstOrNull { it.id == target }?.name.orEmpty()
     AlertDialog(
@@ -179,9 +202,9 @@ internal fun ProjectRoomSheet(
       dismissButton = { TextButton(onClick = { interrupt = false }) { Text(if (zh) "继续等待" else "Keep waiting") } },
     )
   }
-  LaunchedEffect(posts.lastOrNull()?.id, before) {
-    if (posts.isNotEmpty() && (list.firstVisibleItemIndex == 0 || posts.last().mine || !list.canScrollForward))
-      list.scrollToItem(posts.lastIndex, 100_000)
+      LaunchedEffect(displayEntries.lastOrNull()?.key, before) {
+    if (displayEntries.isNotEmpty() && (list.firstVisibleItemIndex == 0 || posts.lastOrNull()?.mine == true || !list.canScrollForward))
+      list.scrollToItem(displayEntries.lastIndex, 100_000)
   }
   ModalBottomSheet(onDismissRequest = close, containerColor = colors.raised, dragHandle = null,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -219,26 +242,206 @@ internal fun ProjectRoomSheet(
         Text(if (zh) "暂时读不到讨论，点按重试" else "Discussion unavailable. Retry")
       }
       LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (posts.isEmpty() && !error) item {
+        if (displayEntries.isEmpty() && !error) item {
           Text(if (page == null) (if (zh) "正在读取…" else "Loading…") else if (zh) "还没有消息" else "No messages yet", color = colors.muted)
         }
-        items(posts, key = { it.id }) { post ->
-          Box(Modifier.fillMaxWidth(), contentAlignment = if (post.mine) Alignment.CenterEnd else Alignment.CenterStart) {
-            Column(if (post.mine) Modifier.padding(start = 44.dp).clip(RoundedCornerShape(16.dp)).background(colors.sunken).padding(12.dp) else Modifier) {
-              if (!post.mine) {
-                val source = sources[post.trigger]?.takeUnless { it.mine }?.by
-                val person = post.by ?: (if (zh) "讨论室" else "Discussion")
-                Text(if (source == null) person else if (zh) "$person · 接 $source 的发言" else "$person · After $source",
-                  color = colors.ink, style = MaterialTheme.typography.labelLarge)
-              } else if (post.mode == "decision" || post.mode == "clarify") {
-                Text(if (post.mode == "decision") (if (zh) "已记录决定" else "Decision recorded") else (if (zh) "追问" else "Follow-up"),
-                  color = colors.muted, style = MaterialTheme.typography.labelMedium)
+        items(displayEntries, key = { it.key }) { entry ->
+          @Composable
+          fun RenderPost(post: RoomPost, resumableHold: Boolean) {
+            if (post.kind == "system") {
+              Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  post.text,
+                  modifier = Modifier.weight(1f, fill = false),
+                  color = colors.muted,
+                  style = MaterialTheme.typography.bodySmall,
+                )
+                if (resumableHold && access.writable) {
+                  TextButton(
+                    enabled = pending == null && !state.projectBusy,
+                    onClick = { model.projects.controlRoom(room, "resume", post.id) },
+                  ) {
+                    Text(if (zh) "继续" else "Continue", color = colors.accentInk)
+                  }
+                }
               }
-              if (post.text.isNotEmpty()) Text(post.text, color = colors.ink)
-              if (post.attachments > 0) Text(if (zh) "${post.attachments} 个附件" else "${post.attachments} attachments", color = colors.muted)
-              if (post.status == "failed") Text(if (zh) "回复失败" else "Reply failed", color = colors.red)
+              return
+            }
+            Box(Modifier.fillMaxWidth(), contentAlignment = if (post.mine) Alignment.CenterEnd else Alignment.CenterStart) {
+              Column(if (post.mine) Modifier.padding(start = 44.dp).clip(RoundedCornerShape(16.dp)).background(colors.sunken).padding(12.dp) else Modifier) {
+                if (!post.mine) {
+                  val triggerPost = sources[post.trigger]?.takeUnless { it.mine || it.kind == "system" }
+                  val person = post.by ?: (if (zh) "聊天室" else "Chat room")
+                  val headerText = when {
+                    triggerPost == null -> person
+                    isProjectRoomGatherPost(post, sources, batchAgentsByTrigger) ->
+                      if (zh) "$person · 收拢同批结论" else "$person · Round summary"
+                    triggerPost.by != null ->
+                      if (zh) "$person · 接 ${triggerPost.by} 的发言" else "$person · After ${triggerPost.by}"
+                    else -> person
+                  }
+                  Text(headerText, color = colors.ink, style = MaterialTheme.typography.labelLarge)
+                } else if (post.mode == "decision" || post.mode == "clarify") {
+                  Text(if (post.mode == "decision") (if (zh) "已记录决定" else "Decision recorded") else (if (zh) "追问" else "Follow-up"),
+                    color = colors.muted, style = MaterialTheme.typography.labelMedium)
+                }
+                if (post.text.isNotEmpty()) Text(post.text, color = colors.ink)
+                if (post.changedFiles > 0) {
+                  Text(
+                    if (zh) "修改了 ${post.changedFiles} 个文件" else "Changed ${post.changedFiles} files",
+                    color = colors.muted,
+                    style = MaterialTheme.typography.bodySmall,
+                  )
+                }
+                if (post.attachments > 0) Text(if (zh) "${post.attachments} 个附件" else "${post.attachments} attachments", color = colors.muted)
+                if (post.status == "failed") Text(if (zh) "回复失败" else "Reply failed", color = colors.red)
+              }
             }
           }
+
+          when (entry) {
+            is RoomDisplayEntry.Post -> RenderPost(entry.post, entry.resumableHold)
+            is RoomDisplayEntry.Fold -> {
+              val isExpanded = entry.autoExpand || entry.roundId in expandedRounds
+              val names = entry.participantNames.ifEmpty {
+                entry.participantIds.mapNotNull { id -> recipients.firstOrNull { it.id == id }?.name }
+              }
+              val summary = if (names.isNotEmpty()) {
+                if (zh) "经过 ${entry.stepCount} 步协作 · ${names.joinToString("、")}"
+                else "${entry.stepCount} collaboration steps · ${names.joinToString(", ")}"
+              } else {
+                if (zh) "经过 ${entry.stepCount} 步协作" else "${entry.stepCount} collaboration steps"
+              }
+              val attentionText = when (entry.attentionKind) {
+                "approval" -> if (zh) "需要你审批" else "Needs approval"
+                "question" -> if (zh) "需要你回答" else "Needs your answer"
+                "failed" -> if (zh) "有步骤未完成" else "Step incomplete"
+                "stuck" -> if (zh) "可能卡住" else "May be stuck"
+                else -> null
+              }
+              Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                  Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.sunken)
+                    .border(1.dp, colors.line, RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button) {
+                      expandedRounds = if (entry.roundId in expandedRounds) expandedRounds - entry.roundId else expandedRounds + entry.roundId
+                    }
+                    .heightIn(min = 44.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    summary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = colors.ink2,
+                    style = MaterialTheme.typography.labelLarge,
+                  )
+                  if (attentionText != null) {
+                    Text(
+                      attentionText,
+                      color = if (entry.attentionKind == "failed") colors.red else colors.amber,
+                      style = MaterialTheme.typography.labelMedium,
+                    )
+                  }
+                  if (entry.changedFiles > 0) {
+                    Text(
+                      if (zh) "${entry.changedFiles} 个文件" else "${entry.changedFiles}f",
+                      color = colors.muted,
+                      style = MaterialTheme.typography.labelSmall,
+                    )
+                  }
+                  Text(
+                    if (isExpanded) (if (zh) "收起过程" else "Hide steps") else if (zh) "查看过程" else "Show steps",
+                    color = colors.muted,
+                    style = MaterialTheme.typography.labelMedium,
+                  )
+                }
+                if (isExpanded && entry.beforePosts.isNotEmpty()) {
+                  Column(
+                    Modifier.fillMaxWidth().padding(start = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                  ) {
+                    entry.beforePosts.forEach { inner ->
+                      val idx = posts.indexOfFirst { it.id == inner.id }
+                      RenderPost(inner, idx >= 0 && isResumableProjectRoomHold(posts, idx))
+                    }
+                  }
+                }
+                entry.featuredPosts.forEach { inner ->
+                  val idx = posts.indexOfFirst { it.id == inner.id }
+                  RenderPost(inner, idx >= 0 && isResumableProjectRoomHold(posts, idx))
+                }
+                if (isExpanded && entry.afterPosts.isNotEmpty()) {
+                  Column(
+                    Modifier.fillMaxWidth().padding(start = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                  ) {
+                    entry.afterPosts.forEach { inner ->
+                      val idx = posts.indexOfFirst { it.id == inner.id }
+                      RenderPost(inner, idx >= 0 && isResumableProjectRoomHold(posts, idx))
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!composing && before == null && room.pausedReason == "relay-limit") {
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.amberSoft)
+            .border(1.dp, colors.amber, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(Modifier.weight(1f)) {
+            Text(
+              if (zh) "Agent 已连续回应 ${room.relayLimit} 轮" else "Agents replied ${room.relayLimit} turns in a row",
+              color = colors.ink,
+              style = MaterialTheme.typography.labelLarge,
+            )
+            Text(
+              if (zh) "已暂停自动回应，发消息或点右侧继续。" else "Paused to prevent loops. Send a message or continue.",
+              color = colors.ink2,
+              style = MaterialTheme.typography.bodySmall,
+            )
+          }
+          if (access.writable) {
+            Button(
+              enabled = pending == null && !state.projectBusy,
+              onClick = { model.projects.controlRoom(room, "continue-limit") },
+            ) {
+              Text(if (zh) "继续" else "Continue")
+            }
+          }
+        }
+      }
+      if (!composing && before == null && roomQuestions.isNotEmpty()) {
+        for (q in roomQuestions) {
+          val asyncDraft = rememberAsyncQuestionDraft(state, q.sessionId, roomQuestions.filter { it.sessionId == q.sessionId })
+          QuestionSecurityDrawer(
+            question = q,
+            isZh = zh,
+            enabled = access.writable && pending == null && !state.projectBusy && state.sendingAnswerId == null,
+            asyncDraft = asyncDraft,
+            onSubmit = { selections, notes, decline ->
+              model.submitQuestionAnswers(q.sessionId, q, selections, notes, decline)
+            },
+          )
         }
       }
       if (pending != null) {
