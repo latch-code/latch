@@ -133,6 +133,15 @@ describe('harness-acp Generative UI MCP server, mapping, and permissions', () =>
       { name: 'latch-skills_render_ui', title: 'latch-skills_render_ui', rawInput: docInput },
       { name: 'latch-skills: render_ui', title: 'Render UI', rawInput: JSON.stringify(docInput) },
       { name: 'mcp__latch-skills__render_ui', title: 'mcp__latch-skills__render_ui', rawInput: { arguments: docInput } },
+      {
+        name: 'call_mcp_tool',
+        title: 'Run call_mcp_tool',
+        rawInput: { ServerName: 'latch-skills', ToolName: 'render_ui', Arguments: docInput },
+      },
+      {
+        title: 'Run call_mcp_tool',
+        rawInput: JSON.stringify({ ServerName: 'latch-skills', ToolName: 'render_ui', Arguments: JSON.stringify(docInput) }),
+      },
     ]
     for (const item of cases) {
       const detail = toolDetail(completedTool(item))
@@ -144,11 +153,46 @@ describe('harness-acp Generative UI MCP server, mapping, and permissions', () =>
       toolDetail(completedTool({ name: 'other-server_render_ui', title: 'latch-skills.render_ui', rawInput: docInput })).ui,
     ).toBeUndefined()
     expect(toolDetail(completedTool({ title: 'latch-skills.other_render_ui', rawInput: docInput })).ui).toBeUndefined()
+    expect(
+      toolDetail(
+        completedTool({
+          name: 'call_mcp_tool',
+          rawInput: { ServerName: 'other-server', ToolName: 'render_ui', Arguments: docInput },
+        }),
+      ).ui,
+    ).toBeUndefined()
 
-    // OpenCode single-underscore naming is recognized as Latch's own skills server tool.
+    // OpenCode single-underscore naming and Antigravity lazy `call_mcp_tool` wrapper are recognized as Latch's own skills server tools.
     expect(ownTool({ toolName: 'latch-skills_render_ui', tool: { kind: 'other' } })).toBe(true)
     expect(ownTool({ toolName: 'latch-skills_read_skill', tool: { kind: 'other' } })).toBe(true)
     expect(ownTool({ toolName: 'other-server_render_ui', tool: { kind: 'other' } })).toBe(false)
+    expect(
+      ownTool({
+        toolName: 'call_mcp_tool',
+        tool: {
+          kind: 'other',
+          input: JSON.stringify({ ServerName: 'latch-skills', ToolName: 'propose_memory', Arguments: { content: 'note' } }),
+        },
+      }),
+    ).toBe(true)
+    expect(
+      ownTool({
+        toolName: 'call_mcp_tool',
+        tool: {
+          kind: 'other',
+          input: JSON.stringify({ ServerName: 'latch-browser', ToolName: 'use_personal_skill', Arguments: {} }),
+        },
+      }),
+    ).toBe(true)
+    expect(
+      ownTool({
+        toolName: 'call_mcp_tool',
+        tool: {
+          kind: 'other',
+          input: JSON.stringify({ ServerName: 'cua', ToolName: 'propose_memory', Arguments: {} }),
+        },
+      }),
+    ).toBe(false)
   })
 
   it('appends GENERATIVE_UI_PROMPT_HINT to ClaudeWire systemPrompt only when latch-skills has ui mode', async () => {

@@ -672,7 +672,10 @@ export class CatalogueReads {
   }
 
   private readTimeout(): number {
-    return Math.min(this.context.limits.requestTimeoutMs, READ_TIMEOUT_MS)
+    const configured = this.context.selection.profile?.catalogueRead
+    const profileMs = configured && 'when' in configured ? configured.timeoutMs : undefined
+    const target = profileMs ? Math.min(profileMs, this.context.limits.sessionSetupTimeoutMs) : READ_TIMEOUT_MS
+    return Math.min(this.context.limits.requestTimeoutMs, target)
   }
 
   customModels(): string[] {

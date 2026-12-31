@@ -127,7 +127,7 @@ const OTHER_AUTH = ['GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDEN
 
 export const antigravityProfile: HarnessProfile = {
   presetId: 'antigravity',
-  version: 6,
+  version: 7,
   processMode: {
     only: 'turbo',
     prepare: (_directory, mode) => Promise.resolve({ args: mode === 'turbo' ? [SKIP] : [], env: {} }),
@@ -144,9 +144,24 @@ export const antigravityProfile: HarnessProfile = {
   },
   // Its own `/usage`, run in headless mode beside a session: it starts no turn (checked on 1.5.8–1.5.20) and nothing waits for it.
   quota: { command: antigravityQuotaCommand },
-  // Opening a session can load the person's hooks and plugins, even in the read's empty folder; a draft still
-  // prefetches once per definition, with no prompt and no MCP servers of Latch's.
-  catalogueRead: { when: 'select' },
+  // Opening a session can load the person's hooks, plugins and own MCP servers even in the read's empty folder (which can
+  // exceed 20s when heavy local stdio MCP servers start); a draft still prefetches once per definition up to session setup.
+  catalogueRead: { when: 'select', timeoutMs: 60_000 },
+  commandsWithoutContext: ['compact', 'usage'],
+  idleCommands: ['compact', 'usage'],
+  silentCompactCommand: 'compact',
+  commandInputHints: {
+    goal: '目标',
+    schedule: '时间与任务',
+    browser: '网页任务',
+    plan: '要规划的任务',
+    'grill-me': '[主题或方案]',
+    teamwork: '项目任务',
+    learn: '[经验或纠正]',
+    boost: '任务',
+    swarm: '并行任务',
+  },
+  keepLeadingSlashCommand: true,
   permission: {
     approvals: 'prompts',
     defaultEnv: {},

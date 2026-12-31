@@ -468,12 +468,35 @@ function unwrapRenderUiInput(raw: unknown): unknown {
   return value
 }
 
+function unwrapLazyRenderUiCall(raw: unknown): unknown {
+  let wrapper = raw
+  if (typeof wrapper === 'string' && wrapper.length <= 256 * 1024) {
+    try {
+      wrapper = JSON.parse(wrapper)
+    } catch {
+      return undefined
+    }
+  }
+  if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper)) return undefined
+  const record = wrapper as Record<string, unknown>
+  const server = typeof record.ServerName === 'string' ? record.ServerName.trim() : undefined
+  const tool = typeof record.ToolName === 'string' ? record.ToolName.trim() : undefined
+  if ((server !== 'latch-skills' && server !== 'latch_skills') || tool !== RENDER_UI_TOOL_NAME) return undefined
+  return unwrapRenderUiInput(record.Arguments)
+}
+
 function extractToolUi(state: ToolState): LatchUiDocument | undefined {
   if (state.status !== 'completed' || state.final?.state === 'failed' || state.final?.state === 'cancelled') return undefined
   // A localized display title cannot override a different, explicit tool name.
-  const label = state.name?.trim() || state.title?.trim()?.replace(/^调用\s+/u, '')
-  if (!label || !RENDER_UI_PATTERN.test(label)) return undefined
-  const candidate = unwrapRenderUiInput(state.rawInput)
+  const rawLabel = state.name?.trim() || state.title?.trim()?.replace(/^(?:调用|Run)\s+/u, '')
+  if (!rawLabel) return undefined
+  const candidate =
+    rawLabel === 'call_mcp_tool'
+      ? unwrapLazyRenderUiCall(state.rawInput)
+      : RENDER_UI_PATTERN.test(rawLabel)
+        ? unwrapRenderUiInput(state.rawInput)
+        : undefined
+  if (candidate === undefined) return undefined
   const checked = validateLatchUiDocument(candidate)
   return checked.ok ? checked.document : undefined
 }

@@ -7,9 +7,12 @@ import type { StoredRow } from '../rows.ts'
 /** One of the skills server's board tools, by the same exact-name rule as `ownTool`. */
 /** A tool that waits for the Host's answer: a board proposal, a round sent to the team (`send_to_members`), or a note (`team_note`). */
 export function boardTool(message: Pick<StoredRow, 'toolName' | 'tool'>): boolean {
-  if (!ownTool(message)) return false
-  const own = (message.toolName ?? message.tool?.title)?.trim().replace(SERVER_PREFIX, '')
-  return own === 'propose_todo' || own === 'propose_todos' || own === 'propose_card' || own === 'send_to_members' || own === 'team_note'
+  const resolved = resolveOwnTool(message)
+  if (resolved?.server !== 'latch-skills') return false
+  const { tool } = resolved
+  return (
+    tool === 'propose_todo' || tool === 'propose_todos' || tool === 'propose_card' || tool === 'send_to_members' || tool === 'team_note'
+  )
 }
 
 const OWN_TOOLS: ReadonlySet<string> = new Set([
@@ -43,20 +46,54 @@ export const TEAM_STARTING = '团队正在开始，Latch 还没有记下你是�
 /** Kinds that name what they touch in `locations`; any other kind (fetch, search, execute, think, other) may read anything. */
 const LOCAL_KINDS: ReadonlySet<string> = new Set(['read', 'edit', 'delete', 'move'])
 
+function resolveLazyMcpOwnTool(input: string | undefined): { server: 'latch-skills' | 'latch-browser'; tool: string } | undefined {
+  if (!input || input.length > 256 * 1024) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(input)
+  } catch {
+    return undefined
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+  const record = parsed as Record<string, unknown>
+  const server = typeof record.ServerName === 'string' ? record.ServerName.trim() : undefined
+  const tool = typeof record.ToolName === 'string' ? record.ToolName.trim() : undefined
+  if (!server || !tool) return undefined
+  if ((server === 'latch-skills' || server === 'latch_skills') && OWN_TOOLS.has(tool)) {
+    return { server: 'latch-skills', tool }
+  }
+  if ((server === 'latch-browser' || server === 'latch_browser') && tool === 'use_personal_skill') {
+    return { server: 'latch-browser', tool }
+  }
+  return undefined
+}
+
+function resolveOwnTool(
+  message: Pick<StoredRow, 'toolName' | 'tool'>,
+): { server: 'latch-skills' | 'latch-browser'; tool: string } | undefined {
+  const kind = message.tool?.kind
+  if (kind !== undefined && kind !== 'other') return undefined
+  const named = (message.toolName ?? message.tool?.title)?.trim()
+  if (named === undefined) return undefined
+  if (kind === 'other' && PERSONAL_SKILL_NAMES.has(named)) return { server: 'latch-browser', tool: 'use_personal_skill' }
+  if (named === 'call_mcp_tool' || named === 'Run call_mcp_tool') {
+    return resolveLazyMcpOwnTool(message.tool?.input)
+  }
+  const own = named.replace(SERVER_PREFIX, '')
+  // A tool that proposes is Latch's only with the Latch server's prefix: another server's tool of that name is not.
+  if (OWN_TOOLS.has(own) && (own !== named || !own.startsWith('propose_'))) {
+    return { server: 'latch-skills', tool: own }
+  }
+  return undefined
+}
+
 /**
  * Whether a tool row is one of the skills server's own tools. Only a row of no particular kind can be (an MCP tool is
  * `other`), and only by its name field (`toolName`, which falls back to the title when an agent sends none), compared
  * exactly after the server's prefix. A title that merely mentions the name, or a fetch titled like it, is not.
  */
 export function ownTool(message: Pick<StoredRow, 'toolName' | 'tool'>): boolean {
-  const kind = message.tool?.kind
-  if (kind !== undefined && kind !== 'other') return false
-  const named = (message.toolName ?? message.tool?.title)?.trim()
-  if (named === undefined) return false
-  if (kind === 'other' && PERSONAL_SKILL_NAMES.has(named)) return true
-  const own = named.replace(SERVER_PREFIX, '')
-  // A tool that proposes is Latch's only with the Latch server's prefix: another server's tool of that name is not.
-  return OWN_TOOLS.has(own) && (own !== named || !own.startsWith('propose_'))
+  return resolveOwnTool(message) !== undefined
 }
 
 /** A path as the file system resolves it: `..` collapsed, and symlinks followed as far as the path exists. */

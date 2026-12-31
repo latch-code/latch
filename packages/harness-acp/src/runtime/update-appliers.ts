@@ -32,7 +32,7 @@ import {
   type ToolState,
 } from '../mapping.ts'
 import type { RetryReport, SubagentCallAction, ToolDenial } from '../profiles/index.ts'
-import { isAntigravityBackgroundToolCall } from '../profiles/subagent-calls.ts'
+import { antigravityStandingTaskChange, isAntigravityBackgroundToolCall } from '../profiles/subagent-calls.ts'
 import {
   contentBlock,
   harnessQueueStatus,
@@ -617,6 +617,21 @@ export class UpdateAppliers {
       if (run && !run.reactivePhase) this.host.subagentWaits.noteParentPromptOutput(run, 'tool')
       row = toolMessage(state)
       replaced = this.placeToolRow(task, run, row)
+    }
+    if (this.context.selection.profile?.reactiveSubagentWakeup && live && !state.blocked && !subCall && state.status === 'completed') {
+      const standing = antigravityStandingTaskChange(mergedFields)
+      if (standing?.kind === 'start') {
+        const set = (live.standingBackgroundTasks ??= new Set())
+        set.delete(standing.taskId)
+        set.add(standing.taskId)
+        while (set.size > 64) set.delete(set.values().next().value!)
+      } else if (standing?.kind === 'stop' && live.standingBackgroundTasks) {
+        if (!live.standingBackgroundTasks.delete(standing.taskId)) {
+          // If the initial `schedule` output omitted the native task ID, clear the oldest synthetic `call:` placeholder.
+          const placeholder = [...live.standingBackgroundTasks].find(id => id.startsWith('call:'))
+          if (placeholder) live.standingBackgroundTasks.delete(placeholder)
+        }
+      }
     }
     if (
       this.context.selection.profile?.reactiveSubagentWakeup

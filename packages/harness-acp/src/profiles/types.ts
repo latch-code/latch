@@ -569,7 +569,7 @@ export interface HarnessProfile {
    * thread, so a draft reads it by itself.
    */
   readonly catalogueRead:
-    | { readonly when: 'select' | 'request' }
+    | { readonly when: 'select' | 'request'; readonly timeoutMs?: number }
     | { readonly codexModels: readonly string[] }
     | {
         /**
@@ -580,6 +580,31 @@ export interface HarnessProfile {
           meta: unknown,
         ) => { options: SessionConfigOption[]; perModel: Array<{ model: string; options: SessionConfigOption[] }> } | undefined
       }
+  /**
+   * Native slash commands (without leading `/`) that run without agent context (`agentBrief`, `note`, `turnGuide`),
+   * leaving pending context queued for the next ordinary prompt (e.g. `compact` and `usage` on an ACP wire).
+   */
+  readonly commandsWithoutContext?: readonly string[]
+  /**
+   * Native slash commands (without leading `/`) that can only run between turns (`SessionCommand.idleOnly`), never as a
+   * mid-turn steer addition.
+   */
+  readonly idleCommands?: readonly string[]
+  /**
+   * Fallback `SessionCommand.inputHint` values by command name when the ACP server's `available_commands_update` omits
+   * `input.hint` (unbracketed = required argument so Enter completes `/<name> `; bracketed `[...]` = optional).
+   */
+  readonly commandInputHints?: Readonly<Record<string, string>>
+  /**
+   * Native compaction command name (without leading `/`) for ACP servers that complete compaction silently (`end_turn`
+   * with no reply text and no `compaction_update`), so Latch records and shows the completed compaction row.
+   */
+  readonly silentCompactCommand?: string
+  /**
+   * Keep the user's prompt block ahead of prepended `agentBrief`/`note` blocks when the prompt starts with `/<command>`,
+   * so ACP agents that only expand leading slash commands at index 0 (e.g. Antigravity `/boost`) still trigger them.
+   */
+  readonly keepLeadingSlashCommand?: true
   /**
    * Rewrites one `session/update` into what ACP says before Latch reads it, where this harness says the same thing its own
    * way. Returns the update to read; it never adds what the harness did not send.
