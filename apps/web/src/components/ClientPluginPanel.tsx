@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Component, useEffect, useInsertionEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, useEffect, useInsertionEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BarChart,
   Button,
@@ -109,12 +109,25 @@ function ContextPluginView({
   onRevealFile: ((target: FileOpenTarget) => void) | undefined
 }) {
   const locale = useLocale()
-  const bridge = useSessionContext(detail, onRevealTurn, onRevealTool, {
+  const { context, revealTurn, revealTool, revealFile } = useSessionContext(detail, onRevealTurn, onRevealTool, {
     ...(official !== undefined ? { official } : {}),
     ...(canReadFiles !== undefined ? { canReadFiles } : {}),
     onRevealFile,
   })
-  return <View {...bridge} react={React} ui={contextUi} locale={locale} />
+  return useMemo(
+    () => (
+      <View
+        context={context}
+        revealTurn={revealTurn}
+        revealTool={revealTool}
+        revealFile={revealFile}
+        react={React}
+        ui={contextUi}
+        locale={locale}
+      />
+    ),
+    [View, context, revealTurn, revealTool, revealFile, locale],
+  )
 }
 
 /** Trusted ESM modules use the page's React instance and the existing conversation controls. */

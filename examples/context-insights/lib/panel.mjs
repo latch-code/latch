@@ -256,10 +256,9 @@ function vitalsSection(env, vitals) {
     )
   );
 }
-function stepTimelineSection(env, steps, revealTurn) {
-  const { h, react, ui, t, fmt, counted } = env;
-  const [mode, setMode] = react.useState("total");
-  const [pinnedSeq, setPinnedSeq] = react.useState();
+function stepTimelineSection(env, steps, revealTurn, state) {
+  const { h, ui, t, fmt, counted } = env;
+  const { mode, setMode, pinnedSeq, setPinnedSeq } = state;
   if (!steps || steps.length < 2) return null;
   const hasDeltas = steps.some((step) => step.delta !== void 0 && step.delta !== 0);
   const activeMode = mode === "delta" && !hasDeltas ? "total" : mode;
@@ -483,10 +482,9 @@ function toolActivitySection(env, tools, toolDetails, revealTool) {
     )
   );
 }
-function commandsSection(env, commands, revealTool) {
-  const { h, react, t, fmt, counted } = env;
-  const [statusFilter, setStatusFilter] = react.useState("all");
-  const [programFilter, setProgramFilter] = react.useState();
+function commandsSection(env, commands, revealTool, state) {
+  const { h, t, fmt, counted } = env;
+  const { statusFilter, setStatusFilter, programFilter, setProgramFilter } = state;
   if (!commands || commands.runs === 0) return null;
   const activeStatus = statusFilter === "failed" && commands.failed === 0 || statusFilter === "slow" && commands.slow === 0 ? "all" : statusFilter;
   const activeProgram = commands.programs.some((p) => p.name === programFilter) ? programFilter : void 0;
@@ -621,10 +619,9 @@ function commandsSection(env, commands, revealTool) {
     )
   );
 }
-function filesSection(env, files, revealFile, revealTool) {
-  const { h, react, t, fmt, counted } = env;
-  const [opFilter, setOpFilter] = react.useState("all");
-  const [query, setQuery] = react.useState("");
+function filesSection(env, files, revealFile, revealTool, state) {
+  const { h, t, fmt, counted } = env;
+  const { opFilter, setOpFilter, query, setQuery } = state;
   if (!files || files.entries.length === 0) return null;
   const detailedPaths = files.entries.some((entry) => entry.fileRef !== void 0 || entry.path.includes("/"));
   const opKindsCount = [files.writes > 0, files.reads > 0, files.searches > 0].filter(Boolean).length;
@@ -2213,7 +2210,7 @@ function compactionHistory(env, events, revealTurn) {
     )
   );
 }
-function windowHistory(env, context, revealTurn, pinned, setPinned) {
+function windowHistory(env, context, revealTurn, pinned, setPinned, stepState) {
   const { window: latest, windows, windowSteps, events = [] } = context;
   const { h, ui, t, fmt, fragment, counted } = env;
   const reports = windows.filter((row) => row.window);
@@ -2265,7 +2262,7 @@ function windowHistory(env, context, revealTurn, pinned, setPinned) {
       )
     ),
     vitalsSection(env, context.vitals),
-    stepTimelineSection(env, windowSteps, revealTurn),
+    stepTimelineSection(env, windowSteps, revealTurn, stepState),
     showHistory && h(
       "section",
       { className: "context-window-history" },
@@ -2508,6 +2505,20 @@ function ContextInsights({
   const { createElement: h, Fragment: fragment } = react;
   const [pinned, setPinned] = react.useState();
   const [pinnedWindow, setPinnedWindow] = react.useState();
+  const [stepMode, setStepMode] = react.useState("total");
+  const [pinnedStepSeq, setPinnedStepSeq] = react.useState();
+  const [cmdStatusFilter, setCmdStatusFilter] = react.useState("all");
+  const [cmdProgramFilter, setCmdProgramFilter] = react.useState();
+  const [fileOpFilter, setFileOpFilter] = react.useState("all");
+  const [fileQuery, setFileQuery] = react.useState("");
+  const stepState = { mode: stepMode, setMode: setStepMode, pinnedSeq: pinnedStepSeq, setPinnedSeq: setPinnedStepSeq };
+  const cmdState = {
+    statusFilter: cmdStatusFilter,
+    setStatusFilter: setCmdStatusFilter,
+    programFilter: cmdProgramFilter,
+    setProgramFilter: setCmdProgramFilter
+  };
+  const fileState = { opFilter: fileOpFilter, setOpFilter: setFileOpFilter, query: fileQuery, setQuery: setFileQuery };
   const t = copy[locale] ?? copy["zh-CN"];
   const fmt = formatters(locale);
   const env = { h, react, ui, t, fmt, fragment, counted: (key, n) => t[key](fmt.number(n), n) };
@@ -2525,13 +2536,13 @@ function ContextInsights({
         fragment,
         null,
         context.loadingOlder && h("p", { className: "context-loading-note context-span-full" }, t.loadingOlder),
-        showWindows && windowHistory(env, context, revealTurn, pinnedWindow, setPinnedWindow),
+        showWindows && windowHistory(env, context, revealTurn, pinnedWindow, setPinnedWindow, stepState),
         context.steps.length > 0 ? requestHistory(env, context.steps, revealTurn, revealTool, pinned, setPinned) : context.request && latestRequest(env, context.request),
         !showWindows && vitalsSection(env, context.vitals),
         fresh && h("section", null, h("h3", null, t.record), reportTime(env, t.fresh, fresh)),
         toolActivitySection(env, context.tools, context.toolDetails, revealTool),
-        commandsSection(env, context.commands, revealTool),
-        filesSection(env, context.files, revealFile, revealTool),
+        commandsSection(env, context.commands, revealTool, cmdState),
+        filesSection(env, context.files, revealFile, revealTool, fileState),
         subagentsSection(env, context.subagents, revealTool)
       ) : h("p", null, t.unavailable)
     )

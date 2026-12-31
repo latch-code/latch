@@ -812,4 +812,84 @@ describe('a new context in a session', () => {
       await context.close()
     }
   })
+
+  it('opens Context from VitalsStrip and skips panel DOM mutations while assistant prose streams', async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+    })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), harnessId: 'fake-agent', prompt: 'window-report 10000 100000' },
+    })
+    await idle(sessionId)
+    await owner.json(`tasks/${sessionId}/prompt`, {
+      body: { requestId: randomUUID(), prompt: 'window-report 20000 100000' },
+    })
+    await idle(sessionId)
+    try {
+      const page = await context.newPage()
+      page.setDefaultTimeout(15_000)
+      await enrollBrowser(page, host)
+      await openSession(page, sessionId)
+
+      // Click VitalsStrip context metric button (20%) to open the Context panel directly
+      const vitalsContextButton = page.locator('.vitals-strip button.vitals-item[data-item="context"]:visible').first()
+      await vitalsContextButton.waitFor()
+      expect((await vitalsContextButton.textContent())?.trim()).toBe('20%')
+      await vitalsContextButton.click()
+      const panel = page.locator('.session-context:not(.context-insights)')
+      await panel.waitFor()
+      const turnsValue = panel.locator('.context-kpi-card').filter({ hasText: '对话轮次' }).locator('dd')
+      expect(await turnsValue.textContent()).toBe('2')
+
+      // Attach a mid-stream DOM mutation observer once turn 3's assistant reply begins streaming prose deltas
+      await page.evaluate(() => {
+        const w = window as unknown as {
+          __ctxStreamProbe?: { midStreamMutations: number; observing: boolean; disconnect?: () => void }
+        }
+        w.__ctxStreamProbe = { midStreamMutations: 0, observing: false }
+      })
+
+      await send(page, 'count 80')
+      const stepsValue = panel.locator('.context-kpi-card').filter({ hasText: '请求步数' }).locator('dd')
+      const liveReply = page.locator('.transcript .message-content').last()
+      // Wait until turn 3's user + assistant row have both registered (`对话轮次` === '3' and `请求步数` === '3')
+      await expect.poll(() => turnsValue.textContent()).toBe('3')
+      await expect.poll(() => stepsValue.textContent()).toBe('3')
+      await liveReply.filter({ hasText: '7 8 ' }).waitFor()
+      await page.evaluate(() => {
+        const el = document.querySelector('.session-context')!
+        const w = window as unknown as {
+          __ctxStreamProbe: { midStreamMutations: number; observing: boolean; disconnect?: () => void }
+        }
+        const obs = new MutationObserver(() => {
+          if (w.__ctxStreamProbe.observing) w.__ctxStreamProbe.midStreamMutations++
+        })
+        obs.observe(el, { subtree: true, childList: true, characterData: true, attributes: true })
+        w.__ctxStreamProbe.observing = true
+        w.__ctxStreamProbe.disconnect = () => {
+          w.__ctxStreamProbe.observing = false
+          obs.disconnect()
+        }
+      })
+      // Let dozens of additional `task-delta` prose chunks stream through before stopping observation prior to settlement
+      await liveReply.filter({ hasText: '54 55 ' }).waitFor()
+      const midStreamMutations = await page.evaluate(() => {
+        const w = window as unknown as {
+          __ctxStreamProbe: { midStreamMutations: number; disconnect?: () => void }
+        }
+        w.__ctxStreamProbe.disconnect?.()
+        return w.__ctxStreamProbe.midStreamMutations
+      })
+      expect(midStreamMutations).toBe(0)
+
+      await liveReply.filter({ hasText: '78 79' }).waitFor()
+      await idle(sessionId)
+      expect(await turnsValue.textContent()).toBe('3')
+      await noHorizontalOverflow(page, panel)
+    } finally {
+      await context.close()
+    }
+  })
 })

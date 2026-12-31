@@ -248,7 +248,7 @@ export class UpdateAppliers {
     const status = compactionStatus.safeParse(report.status).data ?? 'unknown'
     const wire = this.context.selection.profile?.wire
     const nativeClaude = wire === 'claude' ? report.latchClaudeCompaction : undefined
-    const nativeAcp = wire === 'pi' || wire === 'opencode' || wire === 'cursor' ? report.latchCompaction : undefined
+    const nativeAcp = wire === 'pi' || wire === 'opencode' ? report.latchCompaction : undefined
     const { turnId: nativeTurn, ...claudeMetrics } = nativeClaude ?? {}
     const metrics = nativeClaude ? claudeMetrics : (nativeAcp ?? {})
     const events = (task.contextEvents ??= [])

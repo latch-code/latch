@@ -28,9 +28,10 @@ import {
   type TokenUsage,
   type ToolKind,
 } from '@latch-code/protocol'
-import { appliedDiffs, shownToolState, toolDuration } from '../conversation.ts'
+import { appliedDiffs } from '../conversation.ts'
 import { parseDuration } from '../core/hostClock.ts'
 import { inferHomePrefix, isSecretUncoveredPath, normalizeUncoveredPath } from './changes/uncoveredPaths.ts'
+import { cachedToolTiming } from './contextToolStats.ts'
 
 const ALLOWED_CURRENCIES = new Set(['USD', 'CNY', 'EUR', 'GBP', 'JPY'])
 const SLOW_COMMAND_MS = 5_000
@@ -426,21 +427,34 @@ interface NormalizedFolder {
   path: string
 }
 
-function normalizedFolders(summary: Pick<TaskSummary, 'folders' | 'cwd'> | undefined): {
+interface NormalizedFolderEnv {
   folders: NormalizedFolder[]
   sorted: NormalizedFolder[]
   homePrefix: string | undefined
-} {
-  const raw = summary?.folders?.length ? summary.folders : summary?.cwd ? [{ id: 'default', path: summary.cwd }] : []
+  envKey: string
+}
+
+let cachedFolderInput: { folders: TaskSummary['folders']; cwd: TaskSummary['cwd']; env: NormalizedFolderEnv } | undefined
+
+function normalizedFolders(summary: Pick<TaskSummary, 'folders' | 'cwd'> | undefined): NormalizedFolderEnv {
+  const rawFolders = summary?.folders
+  const rawCwd = summary?.cwd
+  if (cachedFolderInput && cachedFolderInput.folders === rawFolders && cachedFolderInput.cwd === rawCwd) {
+    return cachedFolderInput.env
+  }
+  const raw = rawFolders?.length ? rawFolders : rawCwd ? [{ id: 'default', path: rawCwd }] : []
   const folders = raw.flatMap(folder => {
     const path = normalizeUncoveredPath(folder.path)
     return path ? [{ id: folder.id, path: path === '/' ? '/' : path.replace(/\/+$/u, '') }] : []
   })
-  return {
+  const env: NormalizedFolderEnv = {
     folders,
     sorted: folders.toSorted((a, b) => b.path.length - a.path.length),
     homePrefix: inferHomePrefix(folders),
+    envKey: folders.map(folder => `${folder.id}\t${folder.path}`).join('\n'),
   }
+  cachedFolderInput = { folders: rawFolders, cwd: rawCwd, env }
+  return env
 }
 
 function resolveProjectFile(
@@ -476,6 +490,17 @@ function resolveProjectFile(
   return { rootId: root.id, relative, ...(ext ? { ext } : {}) }
 }
 
+interface ResolvedDiffEntry {
+  added: number
+  removed: number
+  resolved: { rootId: string; relative: string; ext?: string } | undefined
+}
+
+interface ResolvedCandidateEntry {
+  op: 'read' | 'write' | 'search'
+  resolved: { rootId: string; relative: string; ext?: string } | undefined
+}
+
 interface ParsedToolRow {
   input: string | undefined
   title: string | undefined
@@ -486,6 +511,10 @@ interface ParsedToolRow {
   programs: readonly string[]
   preferredFolderId: string | undefined
   candidates: ReadonlyArray<{ path: string; op: 'read' | 'write' | 'search' }>
+  resolvedEnvKey?: string
+  resolvedDiffsRef?: readonly FileDiff[]
+  resolvedDiffs?: readonly ResolvedDiffEntry[]
+  resolvedCandidates?: readonly ResolvedCandidateEntry[]
 }
 
 const parsedToolRowCache = new WeakMap<Message, ParsedToolRow>()
@@ -858,18 +887,9 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       showDetailedNames && !standard && rawToolName && KNOWN_HARNESS_TOOLS.has(rawToolName.toLowerCase())
         ? rawToolName
         : baseToolGroup(message)
-    const state = shownToolState(message)
-    const failed = state === 'failed'
-    let measuredMs: number | undefined
-    if ((state === 'completed' || state === 'failed') && message.startedAt && message.completedAt) {
-      const timing = toolDuration(message, 0)
-      if (timing && !timing.live && timing.ms >= 0) {
-        measuredMs = Math.round(timing.ms)
-        const s = Date.parse(message.startedAt)
-        const e = Date.parse(message.completedAt)
-        if (Number.isFinite(s) && Number.isFinite(e) && e >= s) toolIntervals.push([s, e])
-      }
-    }
+    const timing = cachedToolTiming(message)
+    const { state, failed, roundedMs: measuredMs, interval } = timing
+    if (interval) toolIntervals.push(interval)
 
     const group = detailGroups.get(detailName) ?? {
       name: detailName,
@@ -929,19 +949,43 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       })
     }
 
-    // File operations tracking
-    const preferred = parsedRow.preferredFolderId
-      ? (folderEnv.folders.find(folder => folder.id === parsedRow.preferredFolderId) ?? folderEnv.folders[0])
-      : folderEnv.folders[0]
-    const candidates = parsedRow.candidates
+    // File operations tracking (resolved paths and diff line counts are cached per tool message & workspace folder set)
     const diffs = appliedDiffs(message)
-    if (diffs.length > 0) {
-      for (const diff of diffs) {
-        const counts = diffLineCounts(diff)
+    if (parsedRow.resolvedEnvKey !== folderEnv.envKey || parsedRow.resolvedDiffsRef !== diffs) {
+      const preferred = parsedRow.preferredFolderId
+        ? (folderEnv.folders.find(folder => folder.id === parsedRow.preferredFolderId) ?? folderEnv.folders[0])
+        : folderEnv.folders[0]
+      if (diffs.length > 0) {
+        parsedRow.resolvedDiffs = diffs.map(diff => {
+          const counts = diffLineCounts(diff)
+          return { added: counts.added, removed: counts.removed, resolved: resolveProjectFile(diff.path, folderEnv, preferred) }
+        })
+        parsedRow.resolvedCandidates = undefined
+      } else if (parsedRow.candidates.length > 0) {
+        const seenInTool = new Set<string>()
+        const deduped: ResolvedCandidateEntry[] = []
+        for (const item of parsedRow.candidates) {
+          const resolved = resolveProjectFile(item.path, folderEnv, preferred)
+          const dedupKey = resolved ? `${item.op}:${resolved.rootId}:${resolved.relative}` : `${item.op}:${item.path}`
+          if (seenInTool.has(dedupKey)) continue
+          seenInTool.add(dedupKey)
+          deduped.push({ op: item.op, resolved })
+        }
+        parsedRow.resolvedCandidates = deduped
+        parsedRow.resolvedDiffs = undefined
+      } else {
+        parsedRow.resolvedDiffs = undefined
+        parsedRow.resolvedCandidates = undefined
+      }
+      parsedRow.resolvedEnvKey = folderEnv.envKey
+      parsedRow.resolvedDiffsRef = diffs
+    }
+
+    if (parsedRow.resolvedDiffs?.length) {
+      for (const { added, removed, resolved } of parsedRow.resolvedDiffs) {
         totalWriteOps++
-        totalAddedLines += counts.added
-        totalRemovedLines += counts.removed
-        const resolved = resolveProjectFile(diff.path, folderEnv, preferred)
+        totalAddedLines += added
+        totalRemovedLines += removed
         if (showDetailedNames && resolved) {
           const key = `${resolved.rootId}\n${resolved.relative}`
           const acc = fileMap.get(key) ?? {
@@ -959,8 +1003,8 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
           }
           acc.hasDiff = true
           acc.writes++
-          acc.addedLines += counts.added
-          acc.removedLines += counts.removed
+          acc.addedLines += added
+          acc.removedLines += removed
           acc.latestTurnId = currentTurnId
           acc.latestRowId = message.id
           fileMap.set(key, acc)
@@ -978,21 +1022,17 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
             removedLines: 0,
           }
           acc.writes++
-          acc.addedLines += counts.added
-          acc.removedLines += counts.removed
+          acc.addedLines += added
+          acc.removedLines += removed
           acc.latestTurnId = currentTurnId
           acc.latestRowId = message.id
           fileMap.set(extKey, acc)
         }
       }
-    } else if (candidates.length > 0) {
-      const seenInTool = new Set<string>()
-      for (const item of candidates) {
-        const resolved = resolveProjectFile(item.path, folderEnv, preferred)
+    } else if (parsedRow.resolvedCandidates?.length) {
+      for (const item of parsedRow.resolvedCandidates) {
+        const { resolved } = item
         if (!resolved && showDetailedNames) continue
-        const dedupKey = resolved ? `${item.op}:${resolved.rootId}:${resolved.relative}` : `${item.op}:${item.path}`
-        if (seenInTool.has(dedupKey)) continue
-        seenInTool.add(dedupKey)
         if (item.op === 'read') totalReadOps++
         else if (item.op === 'write') totalWriteOps++
         else totalSearchOps++

@@ -6428,13 +6428,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (update.sessionUpdate === CONTEXT_STEP_UPDATE) {
       const wire = this.selection.profile?.wire
       const nativeStep =
-        wire === 'codex' || wire === 'claude' || wire === 'pi' || wire === 'opencode' || wire === 'cursor'
-          ? contextStepUpdate.safeParse(update)
-          : undefined
+        wire === 'codex' || wire === 'claude' || wire === 'pi' || wire === 'opencode' ? contextStepUpdate.safeParse(update) : undefined
       if (!nativeStep?.success) return
       const current = this.runs.get(taskId)
       const active = current?.sent && current.live === live ? current : undefined
-      const { stepKey, turnId, used: rawUsed, size: rawSize, durationMs: rawDuration, usage: rawUsage } = nativeStep.data
+      const {
+        stepKey,
+        turnId,
+        used: rawUsed,
+        size: rawSize,
+        durationMs: rawDuration,
+        toolCalls: rawToolCalls,
+        usage: rawUsage,
+      } = nativeStep.data
       if (turnId && active?.userMessageId && turnId !== active.userMessageId) return
       const activeUserMessageId = active?.userMessageId ?? turnId
       if (!activeUserMessageId) return
@@ -6454,6 +6460,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const source = wire === 'claude' ? 'claude-sdk' : 'acp'
       const epoch = task.acp.contextEpoch ?? 0
       const durationMs = rawDuration !== undefined ? Math.round(rawDuration) : undefined
+      const reportedToolCalls = rawToolCalls !== undefined && rawToolCalls > 0 ? rawToolCalls : undefined
       const steps = (task.windowSteps ??= [])
       const existingSeq = stepKey && active ? active.stepSequences?.get(stepKey) : undefined
       const existing = existingSeq !== undefined ? steps.find(item => item.sequence === existingSeq) : undefined
@@ -6466,6 +6473,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
         if (stepUsage) existing.usage = stepUsage
         if (durationMs !== undefined) existing.durationMs = durationMs
+        if (reportedToolCalls !== undefined) existing.toolCalls = reportedToolCalls
         existing.epoch = epoch
         existing.at = this.now()
       } else {
@@ -6488,6 +6496,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           ...(window !== undefined && reportedSize === undefined ? { configuredSize: true as const } : {}),
           ...(stepUsage ? { usage: stepUsage } : {}),
           ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(reportedToolCalls !== undefined ? { toolCalls: reportedToolCalls } : {}),
           ...(freshContext ? { freshContext: true as const } : {}),
         }
         steps.push(entry)
@@ -6611,7 +6620,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (reported && this.updateAppliers.lateToolReport(task, reported, update.sessionUpdate === 'tool_call')) return
         const meta = isObject(update._meta) ? (update._meta as Record<string, unknown>) : undefined
         const claudeMeta = meta && isObject(meta.claudeCode) ? (meta.claudeCode as Record<string, unknown>) : undefined
-        if (update.sessionUpdate === 'tool_call' && run?.userMessageId && !claudeMeta?.parentToolUseId) {
+        const wire = this.selection.profile?.wire
+        if (
+          update.sessionUpdate === 'tool_call'
+          && (wire === 'claude' || wire === 'pi')
+          && run?.userMessageId
+          && !claudeMeta?.parentToolUseId
+        ) {
           const latestStep = task.windowSteps?.at(-1)
           if (latestStep && latestStep.turnId === run.userMessageId) {
             latestStep.toolCalls = (latestStep.toolCalls ?? 0) + 1

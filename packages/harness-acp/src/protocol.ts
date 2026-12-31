@@ -401,6 +401,7 @@ export const contextStepUpdate = z.object({
   used: z.number().nonnegative().finite().optional().catch(undefined),
   size: z.number().positive().finite().optional().catch(undefined),
   durationMs: z.number().nonnegative().finite().optional().catch(undefined),
+  toolCalls: z.number().int().nonnegative().finite().optional().catch(undefined),
   usage: turnTokens.optional().catch(undefined),
 })
 

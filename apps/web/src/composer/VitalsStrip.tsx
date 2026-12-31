@@ -107,28 +107,39 @@ function VitalsStrip({
 }) {
   const api = useApi()
   const { turns, speed, tokens, context } = vitals
+  const workBody = (
+    <>
+      <Gauge size={12} strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+      {turns && (
+        <span>
+          {COPY.turns(turns.turns)}
+          {turns.steps > 0 ? COPY.steps(turns.steps) : ''}
+        </span>
+      )}
+      {speed !== undefined && (
+        <>
+          {turns && (
+            <span className="vitals-dot" aria-hidden="true">
+              ·
+            </span>
+          )}
+          <span>{formatNumber(speed)} tok/s</span>
+        </>
+      )}
+    </>
+  )
   const work = (turns || speed !== undefined) && (
     <Tooltip
       content={<TipLines lines={[turns && COPY.work(turns.turns, turns.steps), speed !== undefined && COPY.speedReported(speed, by)]} />}>
-      <span className="vitals-item" tabIndex={0} data-item="work">
-        <Gauge size={12} strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-        {turns && (
-          <span>
-            {COPY.turns(turns.turns)}
-            {turns.steps > 0 ? COPY.steps(turns.steps) : ''}
-          </span>
-        )}
-        {speed !== undefined && (
-          <>
-            {turns && (
-              <span className="vitals-dot" aria-hidden="true">
-                ·
-              </span>
-            )}
-            <span>{formatNumber(speed)} tok/s</span>
-          </>
-        )}
-      </span>
+      {!phone && onOpenContext ? (
+        <button type="button" className="vitals-item" data-item="work" onClick={onOpenContext}>
+          {workBody}
+        </button>
+      ) : (
+        <span className="vitals-item" tabIndex={0} data-item="work">
+          {workBody}
+        </span>
+      )}
     </Tooltip>
   )
   const tokenItem = tokens && (

@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import type { SessionContext } from '@latch-code/protocol'
 import { Loading } from '@latch-code/ui'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
@@ -100,7 +101,7 @@ function LatestRequest({ request }: { request: NonNullable<SessionContext['reque
   )
 }
 
-export function SessionContextPanel({
+export const SessionContextPanel = memo(function SessionContextPanel({
   context,
   revealTurn,
   revealTool,
@@ -172,4 +173,4 @@ export function SessionContextPanel({
       <ContextSubagentsSection subagents={subagents} revealTool={revealTool} />
     </div>
   )
-}
+})

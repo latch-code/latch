@@ -446,6 +446,58 @@ export interface UseSessionContextOptions {
   onRevealFile?: ((target: FileOpenTarget) => void) | undefined
 }
 
+function sameContextSummary(a: TaskDetail['summary'] | undefined, b: TaskDetail['summary'] | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.id === b.id
+    && a.harnessId === b.harnessId
+    && a.status === b.status
+    && a.cwd === b.cwd
+    && a.folders === b.folders
+    && a.skills === b.skills
+    && a.usage === b.usage
+  )
+}
+
+function sameContextMessages(prev: readonly Message[], next: readonly Message[]): boolean {
+  if (prev === next) return true
+  const len = next.length
+  if (prev.length !== len) return false
+  if (len === 0) return true
+  for (let i = 0; i < len - 1; i++) {
+    if (prev[i] !== next[i]) return false
+  }
+  const prevLast = prev[len - 1]!
+  const nextLast = next[len - 1]!
+  if (prevLast === nextLast) return true
+  // Assistant prose/thinking text deltas do not affect any SessionContext statistic.
+  return (
+    prevLast.role === 'assistant'
+    && nextLast.role === 'assistant'
+    && prevLast.id === nextLast.id
+    && prevLast.reasoningMs === nextLast.reasoningMs
+    && prevLast.attachments === nextLast.attachments
+  )
+}
+
+function canReuseContextProjection(prev: ContextProjectionInput, next: ContextProjectionInput): boolean {
+  return (
+    prev.harnessId === next.harnessId
+    && prev.official === next.official
+    && prev.canReadFiles === next.canReadFiles
+    && prev.history === next.history
+    && prev.skills === next.skills
+    && prev.requestContext === next.requestContext
+    && prev.contextSteps === next.contextSteps
+    && prev.windowSteps === next.windowSteps
+    && prev.usageReport === next.usageReport
+    && prev.contextEvents === next.contextEvents
+    && sameContextSummary(prev.summary, next.summary)
+    && sameContextMessages(prev.messages, next.messages)
+  )
+}
+
 /** One mounted panel keeps its own committed references across live updates and reconnects. */
 export function useSessionContext(
   detail: TaskDetail,
@@ -459,28 +511,9 @@ export function useSessionContext(
   const canReadFiles = options?.canReadFiles ?? false
   const onRevealFile = options?.onRevealFile
   const [committed] = useState(() => new Map<string, ContextProjection>())
-  const projection = useMemo(
-    () =>
-      projectSessionContext(
-        {
-          harnessId,
-          messages,
-          summary,
-          history,
-          skills,
-          requestContext,
-          contextSteps,
-          windowSteps,
-          usageReport,
-          contextEvents,
-          official,
-          canReadFiles,
-        },
-        committed.get(id),
-      ),
-    [
-      committed,
-      id,
+  const lastProjectionRef = useRef<{ id: string; input: ContextProjectionInput; projection: ContextProjection } | null>(null)
+  const projection = useMemo(() => {
+    const nextInput: ContextProjectionInput = {
       harnessId,
       messages,
       summary,
@@ -493,8 +526,31 @@ export function useSessionContext(
       contextEvents,
       official,
       canReadFiles,
-    ],
-  )
+    }
+    const previousRun = lastProjectionRef.current
+    if (previousRun && previousRun.id === id && canReuseContextProjection(previousRun.input, nextInput)) {
+      previousRun.input = nextInput
+      return previousRun.projection
+    }
+    const computed = projectSessionContext(nextInput, committed.get(id))
+    lastProjectionRef.current = { id, input: nextInput, projection: computed }
+    return computed
+  }, [
+    committed,
+    id,
+    harnessId,
+    messages,
+    summary,
+    history,
+    skills,
+    requestContext,
+    contextSteps,
+    windowSteps,
+    usageReport,
+    contextEvents,
+    official,
+    canReadFiles,
+  ])
   const reveal = useRef<ContextRefCalls | null>(null)
   useLayoutEffect(() => {
     committed.clear()

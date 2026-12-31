@@ -2,10 +2,10 @@
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import type { ContextWindowBreakdown, SessionContext } from '@latch-code/protocol'
+import type { ContextWindowBreakdown, SessionContext, TaskDetail } from '@latch-code/protocol'
 import * as ui from '@latch-code/ui'
 import { SessionContextPanel } from '../src/panel/SessionContextPanel.tsx'
-import { projectSessionContext } from '../src/panel/sessionContext.ts'
+import { projectSessionContext, useSessionContext } from '../src/panel/sessionContext.ts'
 
 const at = '2026-11-24T00:00:00.000Z'
 const privateTool = { kind: 'used', id: 'system_tools', tokens: 7800, name: 'PRIVATE_TOOL_NAME' } as const
@@ -511,4 +511,82 @@ describe.each(entries)('$name rich activity sections', ({ panel }) => {
       expect(revealTool).toHaveBeenCalledWith('subagent-ref')
     })
   })
+})
+
+it('short-circuits live assistant prose deltas in useSessionContext and keeps ESM panel hooks stable across transitions', async () => {
+  const snapshots: SessionContext[] = []
+  const summary: TaskDetail['summary'] = {
+    id: 'session-stream-1',
+    title: 'Stream check',
+    mode: 'agent',
+    harnessId: 'pi',
+    status: 'running',
+    createdAt: at,
+    updatedAt: at,
+    cwd: '/Users/dev/project',
+    folders: [{ id: 'default', path: '/Users/dev/project' }],
+  }
+  const baseDetail: TaskDetail = {
+    summary,
+    approvals: [],
+    liveText: '',
+    cursor: 1,
+    messages: [
+      { id: 'U_1', role: 'user', text: 'hi', createdAt: at, turn: { endedAt: at, activeMs: 1_000 } },
+      { id: 'TOOL_1', role: 'tool', toolName: 'Bash', text: '', state: 'completed', tool: { kind: 'execute', input: 'git status' } },
+      { id: 'A_1', role: 'assistant', text: 'Hel', reasoning: 'think 1' },
+    ],
+  }
+  function Probe({ detail }: { detail: TaskDetail }) {
+    const bridge = useSessionContext(detail, undefined, undefined, { official: true, canReadFiles: true })
+    snapshots.push(bridge.context)
+    return React.createElement(SessionContextPanel, bridge)
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    await React.act(() => root.render(React.createElement(Probe, { detail: baseDetail })))
+    expect(snapshots).toHaveLength(1)
+    const initialContext = snapshots[0]!
+
+    // Prose + thinking delta + summary.updatedAt tick reuses the exact SessionContext object reference
+    await React.act(() =>
+      root.render(
+        React.createElement(Probe, {
+          detail: {
+            ...baseDetail,
+            summary: { ...summary, updatedAt: '2026-11-24T00:00:09.000Z' },
+            messages: [
+              baseDetail.messages[0]!,
+              baseDetail.messages[1]!,
+              { id: 'A_1', role: 'assistant', text: 'Hello world', reasoning: 'think 1+2' },
+            ],
+          },
+        }),
+      ),
+    )
+    expect(snapshots[1]).toBe(initialContext)
+
+    // Settled reasoningMs updates the projection immediately
+    await React.act(() =>
+      root.render(
+        React.createElement(Probe, {
+          detail: {
+            ...baseDetail,
+            messages: [
+              baseDetail.messages[0]!,
+              baseDetail.messages[1]!,
+              { id: 'A_1', role: 'assistant', text: 'Hello world', reasoningMs: 1_500 },
+            ],
+          },
+        }),
+      ),
+    )
+    expect(snapshots[2]).not.toBe(initialContext)
+    expect(snapshots[2]?.vitals?.timing?.reasoningMs).toBe(1_500)
+  } finally {
+    await React.act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
 })
