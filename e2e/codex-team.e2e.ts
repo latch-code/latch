@@ -139,6 +139,40 @@ it('delegates from the same Codex chat, opens the actual member approval and res
       animations: 'disabled',
       caret: 'hide',
     })
+    // Narrow the inspector to 360px alongside a 200px 6-control titlebar in this touch-enabled context:
+    // the 44px touch pager stays single-line and stacks cleanly below the title row clear of the window controls.
+    const edge = (await page.locator('.inspector-resize').boundingBox())!
+    await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(edge.x + 900, edge.y + edge.height / 2, { steps: 4 })
+    await page.mouse.up()
+    await expect.poll(async () => Math.round((await page.locator('.inspector-column').boundingBox())!.width)).toBe(360)
+    await page.locator('.titlebar-views').evaluate(node => {
+      ;(node as HTMLElement).style.minWidth = '200px'
+    })
+    await expect.poll(() => child.locator('.subagent-inspector-nav').getAttribute('data-stacked')).toBe('')
+    await noHorizontalOverflow(page, child)
+    const narrowControls = (await page.locator('.titlebar-views').boundingBox())!
+    const narrowBack = (await child.getByRole('button', { name: '返回', exact: true }).boundingBox())!
+    const narrowPager = (await child.locator('.subagent-inspector-pager').boundingBox())!
+    const countLines = await child.locator('.subagent-inspector-count').evaluate(node => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size
+    })
+    expect(countLines).toBe(1)
+    expect(narrowBack.x + narrowBack.width).toBeLessThanOrEqual(narrowControls.x)
+    expect(narrowPager.y).toBeGreaterThanOrEqual(narrowControls.y + narrowControls.height)
+    await page.screenshot({
+      path: 'test-results/subagent-conversation/narrow-360--desktop--light.png',
+      animations: 'disabled',
+      caret: 'hide',
+    })
+    await page.locator('.titlebar-views').evaluate(node => {
+      ;(node as HTMLElement).style.minWidth = ''
+    })
+    await page.locator('.inspector-resize').dblclick()
+    await expect.poll(() => child.locator('.subagent-inspector-nav').getAttribute('data-stacked')).toBeNull()
     await child.getByRole('button', { name: '下一个子 Agent', exact: true }).click()
     await child.getByRole('heading', { name: 'Maple', exact: true }).waitFor()
     await child.getByText('核对回执', { exact: true }).waitFor()

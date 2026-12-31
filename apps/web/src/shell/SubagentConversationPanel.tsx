@@ -41,6 +41,8 @@ export function SubagentConversationPanel({ shell, id }: { shell: ShellState; id
   useEffect(() => {
     if (panel.current) {
       panel.current.scrollTop = 0
+      const body = panel.current.querySelector<HTMLElement>('.subagent-inspector-body')
+      if (body) body.scrollTop = 0
       panel.current.querySelector('button')?.focus({ preventScroll: true })
     }
   }, [id, hasRow])
@@ -48,33 +50,33 @@ export function SubagentConversationPanel({ shell, id }: { shell: ShellState; id
   const connected = shell.connection === 'connected'
   return (
     <div className="subagent-reader" ref={panel}>
-      <div className="session-overview">
-        {row && detail ? (
-          <SubagentInspector
-            key={id}
-            row={row}
-            approvals={detail.approvals}
-            connected={connected}
-            onBack={back}
-            onInspect={shell.inspectSubagent}
-            onReveal={() => {
-              if (shell.revealContextRow(detail.summary.id, 'subagent', row.rootId)) shell.leaveSubagentForChat()
-            }}
-            onReview={approvalId => {
-              shell.leaveSubagentForChat()
-              shell.selectApproval(approvalId)
-            }}
-            {...(shell.gate.kind === 'open' && shell.sessionBlock === undefined && !shell.submission.pending
-              ? {
-                  onFollowUp: () => {
-                    shell.leaveSubagentForChat()
-                    requestAnimationFrame(() => shell.composerRef.current?.focus())
-                  },
-                }
-              : {})}
-            {...(connected && !detail.summary.personal && shell.access.scopes.has('view') ? { onStop: shell.stopSubagent } : {})}
-          />
-        ) : (
+      {row && detail ? (
+        <SubagentInspector
+          key={id}
+          row={row}
+          approvals={detail.approvals}
+          connected={connected}
+          onBack={back}
+          onInspect={shell.inspectSubagent}
+          onReveal={() => {
+            if (shell.revealContextRow(detail.summary.id, 'subagent', row.rootId)) shell.leaveSubagentForChat()
+          }}
+          onReview={approvalId => {
+            shell.leaveSubagentForChat()
+            shell.selectApproval(approvalId)
+          }}
+          {...(shell.gate.kind === 'open' && shell.sessionBlock === undefined && !shell.submission.pending
+            ? {
+                onFollowUp: () => {
+                  shell.leaveSubagentForChat()
+                  requestAnimationFrame(() => shell.composerRef.current?.focus())
+                },
+              }
+            : {})}
+          {...(connected && !detail.summary.personal && shell.access.scopes.has('view') ? { onStop: shell.stopSubagent } : {})}
+        />
+      ) : (
+        <div className="session-overview">
           <section>
             <Button size="xs" variant="ghost" onClick={back}>
               {COPY.back}
@@ -86,8 +88,8 @@ export function SubagentConversationPanel({ shell, id }: { shell: ShellState; id
               </Button>
             )}
           </section>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }

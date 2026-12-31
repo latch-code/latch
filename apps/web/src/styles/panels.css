@@ -460,28 +460,15 @@
   min-height: 0;
 }
 .subagent-reader {
-  overflow: auto;
-  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
-
-/* Keep the shared title row clear while reading or focusing steps deep in the history. */
-@media (min-width: 1280px) {
-  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-reader {
-    scroll-padding-block-start: var(--title-row);
-  }
-  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    height: var(--title-row);
-    margin-block-start: calc(-1 * var(--sp-16));
-    padding-inline-end: var(--window-controls);
-    background: var(--canvas);
-    border-bottom: 1px solid var(--line);
-  }
-  .inspector-column .subagent-inspector-nav button {
-    -webkit-app-region: no-drag;
-  }
+.subagent-reader > .session-overview {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 @media (max-width: 767.98px) {

@@ -578,6 +578,41 @@ describe('tool rows and command blocks', () => {
         expect(await rows.first().locator('.process-verb').isVisible()).toBe(false)
         await noHorizontalOverflow(page)
         await page.screenshot({ path: `${OUTPUT}/b1-subagent-group--${width}--${theme}.png`, animations: 'disabled' })
+        if (width === 1440 && theme === 'dark') {
+          // A 360px fine-pointer inspector with a 200px 6-control titlebar keeps a compact 1 / 3 pager on one line in the title row.
+          await rows.first().locator('.subagent-toggle').click()
+          const child = page.getByRole('region', { name: '子 Agent 对话', exact: true })
+          await child.locator('.subagent-inspector-count').waitFor()
+          const resize = (await page.locator('.inspector-resize').boundingBox())!
+          await page.mouse.move(resize.x + resize.width / 2, resize.y + resize.height / 2)
+          await page.mouse.down()
+          await page.mouse.move(resize.x + 900, resize.y + resize.height / 2, { steps: 4 })
+          await page.mouse.up()
+          await expect.poll(async () => Math.round((await page.locator('.inspector-column').boundingBox())!.width)).toBe(360)
+          await page.locator('.titlebar-views').evaluate(node => {
+            ;(node as HTMLElement).style.minWidth = '200px'
+          })
+          await noHorizontalOverflow(page, child)
+          const controls = (await page.locator('.titlebar-views').boundingBox())!
+          const nav = (await child.locator('.subagent-inspector-nav').boundingBox())!
+          const pager = (await child.locator('.subagent-inspector-pager').boundingBox())!
+          const countLines = await child.locator('.subagent-inspector-count').evaluate(node => {
+            const range = document.createRange()
+            range.selectNodeContents(node)
+            return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size
+          })
+          expect(countLines).toBe(1)
+          expect(await child.locator('.subagent-inspector-nav').getAttribute('data-stacked')).toBeNull()
+          expect(nav.y).toBe(controls.y)
+          expect(pager.x + pager.width).toBeLessThanOrEqual(controls.x)
+          await page.screenshot({ path: `${OUTPUT}/b1-narrow-360--${width}--${theme}.png`, animations: 'disabled' })
+          await page.locator('.titlebar-views').evaluate(node => {
+            ;(node as HTMLElement).style.minWidth = ''
+          })
+          await page.locator('.inspector-resize').dblclick()
+          await child.getByRole('button', { name: '返回', exact: true }).click()
+          await child.waitFor({ state: 'hidden' })
+        }
         await group.locator('.subagent-group-head').click()
         await expect.poll(() => rows.first().isVisible()).toBe(false)
       } catch (error) {
@@ -642,13 +677,68 @@ describe('tool rows and command blocks', () => {
           const controls = (await page.locator('.titlebar-views').boundingBox())!
           const nav = (await child.locator('.subagent-inspector-nav').boundingBox())!
           const pager = (await child.locator('.subagent-inspector-pager').boundingBox())!
+          const count = child.locator('.subagent-inspector-count')
+          const countLines = () =>
+            count.evaluate(node => {
+              const range = document.createRange()
+              range.selectNodeContents(node)
+              return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size
+            })
           const target = (await step.boundingBox())!
           expect(target.y).toBeGreaterThanOrEqual(controls.y + controls.height)
           expect(target.y + target.height).toBeLessThanOrEqual(height)
           expect(nav.y).toBe(controls.y)
           expect(pager.x + pager.width).toBeLessThanOrEqual(controls.x)
+          expect(await countLines()).toBe(1)
           await reachable(child.getByRole('button', { name: '返回', exact: true }))
           await reachable(page.locator('.titlebar-views [data-notification-bell]'))
+
+          // Narrow the inspector to its 360px minimum and widen the titlebar controls to match a full 6-control bar:
+          // the sibling count stays single-line, and the pager stacks cleanly below the title row when it cannot fit beside them.
+          const resize = (await page.locator('.inspector-resize').boundingBox())!
+          await page.mouse.move(resize.x + resize.width / 2, resize.y + resize.height / 2)
+          await page.mouse.down()
+          await page.mouse.move(resize.x + 900, resize.y + resize.height / 2, { steps: 4 })
+          await page.mouse.up()
+          await expect.poll(async () => Math.round((await page.locator('.inspector-column').boundingBox())!.width)).toBe(360)
+          await page.locator('.titlebar-views').evaluate(node => {
+            ;(node as HTMLElement).style.minWidth = '200px'
+          })
+          await expect.poll(() => child.locator('.subagent-inspector-nav').getAttribute('data-stacked')).toBe('')
+          expect(await countLines()).toBe(1)
+          const narrowControls = (await page.locator('.titlebar-views').boundingBox())!
+          const narrowNav = (await child.locator('.subagent-inspector-nav').boundingBox())!
+          const narrowBack = (await child.getByRole('button', { name: '返回', exact: true }).boundingBox())!
+          const narrowPager = (await child.locator('.subagent-inspector-pager').boundingBox())!
+          expect(narrowNav.y).toBe(narrowControls.y)
+          expect(narrowBack.x + narrowBack.width).toBeLessThanOrEqual(narrowControls.x)
+          expect(narrowPager.y).toBeGreaterThanOrEqual(narrowControls.y + narrowControls.height)
+          expect(narrowPager.x + narrowPager.width).toBeLessThanOrEqual(narrowNav.x + narrowNav.width + 1)
+          await step.evaluate(card => card.scrollIntoView({ block: 'start' }))
+          const stackedTarget = (await step.boundingBox())!
+          expect(stackedTarget.y).toBeGreaterThanOrEqual(narrowNav.y + narrowNav.height)
+          const bodyScroll = () => child.locator('.subagent-inspector-body').evaluate(node => node.scrollTop)
+          const scrollBeforeHeaderCheck = await bodyScroll()
+          await noHorizontalOverflow(page, child)
+          await page.screenshot({ path: `${OUTPUT}/b2-narrow-subagent--${width}--${theme}.png`, animations: 'disabled' })
+          await reachable(child.getByRole('button', { name: '返回', exact: true }))
+          const prevButton = child.getByRole('button', { name: '上一个子 Agent', exact: true })
+          await reachable(prevButton)
+          await reachable(page.locator('.titlebar-views [data-notification-bell]'))
+          // The nav bar sits outside the body scroller, so focusing/checking header buttons never jumps scrollTop.
+          expect(await bodyScroll()).toBe(scrollBeforeHeaderCheck)
+          // Crossing the inline <-> stacked threshold toggles a CSS layout attribute without remounting or losing focus.
+          await prevButton.focus()
+          await prevButton.evaluate(node => node.setAttribute('data-owned-pager-btn', 'yes'))
+          await page.locator('.titlebar-views').evaluate(node => {
+            ;(node as HTMLElement).style.minWidth = ''
+          })
+          await page.locator('.inspector-resize').dblclick()
+          await expect.poll(() => child.locator('.subagent-inspector-nav').getAttribute('data-stacked')).toBeNull()
+          expect(await prevButton.getAttribute('data-owned-pager-btn')).toBe('yes')
+          expect(await prevButton.evaluate(node => node === document.activeElement)).toBe(true)
+          expect(await countLines()).toBe(1)
+
           await tools.getByRole('button', { name: '收起更早的记录', exact: true }).click()
           await expect.poll(() => cards.count()).toBe(8)
         }
