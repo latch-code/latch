@@ -75,9 +75,9 @@ const COPY = defineCopy(
     portsCount: (count: number) => `端口 · ${formatNumber(count)}`,
     port: '远端端口，如 5173',
     forward: '转发',
-    forwardQuick: (port: number) => `转发 :${formatNumber(port)}`,
+    forwardQuick: (port: number) => `转发 :${port}`,
     open: '在浏览器中打开',
-    openForwarded: (remotePort: number, localPort: number) => `远端 :${formatNumber(remotePort)} → 127.0.0.1:${formatNumber(localPort)}`,
+    openForwarded: (remotePort: number, localPort: number) => `远端 :${remotePort} → 127.0.0.1:${localPort}`,
     copy: '复制本机地址',
     copySsh: '复制 SSH 命令',
     remove: '停止转发',
@@ -134,9 +134,9 @@ const COPY = defineCopy(
     portsCount: (count: number) => `Ports · ${formatNumber(count)}`,
     port: 'Remote port, e.g. 5173',
     forward: 'Forward',
-    forwardQuick: (port: number) => `Forward :${formatNumber(port)}`,
+    forwardQuick: (port: number) => `Forward :${port}`,
     open: 'Open in browser',
-    openForwarded: (remotePort: number, localPort: number) => `Remote :${formatNumber(remotePort)} → 127.0.0.1:${formatNumber(localPort)}`,
+    openForwarded: (remotePort: number, localPort: number) => `Remote :${remotePort} → 127.0.0.1:${localPort}`,
     copy: 'Copy local URL',
     copySsh: 'Copy SSH command',
     remove: 'Stop forwarding',
@@ -276,23 +276,37 @@ function SshTerminalTabPane({
   const online = computer.state === 'online' && computer.sshAllowed
   const missing = Boolean(workspace && !computer.projects?.some(item => item.id === workspace))
 
-  const setWorkspace = useCallback(
-    (next: string) => {
-      workspaceRef.current = next
-      setWorkspaceState(next)
-      onWorkspaceChange(next)
-    },
-    [onWorkspaceChange],
-  )
+  const callbacksRef = useRef({
+    api,
+    onDetectedPort,
+    onStatusChange,
+    onWorkspaceChange,
+    onSelectionChange,
+    onProblem,
+  })
+  callbacksRef.current = {
+    api,
+    onDetectedPort,
+    onStatusChange,
+    onWorkspaceChange,
+    onSelectionChange,
+    onProblem,
+  }
+
+  const setWorkspace = useCallback((next: string) => {
+    workspaceRef.current = next
+    setWorkspaceState(next)
+    callbacksRef.current.onWorkspaceChange(next)
+  }, [])
 
   useEffect(() => {
-    onWorkspaceChange(workspace)
+    callbacksRef.current.onWorkspaceChange(workspace)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Report initial workspace once on mount.
   }, [])
 
   useEffect(() => {
-    onStatusChange(status)
-  }, [status, onStatusChange])
+    callbacksRef.current.onStatusChange(status)
+  }, [status])
 
   // Sync updated project selection when reopened from a different remote project while idle.
   useEffect(() => {
@@ -304,37 +318,44 @@ function SshTerminalTabPane({
   const ioRef = useRef<ReturnType<typeof createSshIoController> | null>(null)
   if (!ioRef.current) {
     ioRef.current = createSshIoController({
-      transport: api,
-      onInputFailed: () => onProblem(COPY.interrupted),
-      onDetectedPort,
+      transport: {
+        input: (id, bytes) => callbacksRef.current.api.input(id, bytes),
+        ack: (id, seq) => callbacksRef.current.api.ack(id, seq),
+      },
+      onInputFailed: () => callbacksRef.current.onProblem(COPY.interrupted),
+      onDetectedPort: port => callbacksRef.current.onDetectedPort(port),
     })
   }
 
-  const syncRemoteSize = useCallback(
-    (immediate = false) => {
-      const screen = terminal.current
-      const host = element.current
-      if (!screen || !host || !visibleRef.current || host.clientWidth === 0 || host.clientHeight === 0) return
-      fitAddon.current?.fit()
-      const id = instance.current
-      if (!id || statusRef.current !== 'running') return
-      const push = () => {
-        if (instance.current !== id) return
-        const prev = lastSentSize.current
-        if (prev && prev.id === id && prev.cols === screen.cols && prev.rows === screen.rows) return
-        lastSentSize.current = { id, cols: screen.cols, rows: screen.rows }
-        void api.size(id, screen.cols, screen.rows)
-      }
-      clearTimeout(resizeTimer.current)
-      if (immediate) push()
-      else resizeTimer.current = setTimeout(push, RESIZE_SETTLE_MS)
-    },
-    [api],
-  )
+  const syncRemoteSize = useCallback((immediate = false) => {
+    const screen = terminal.current
+    const host = element.current
+    if (!screen || !host || !visibleRef.current || host.clientWidth === 0 || host.clientHeight === 0) return
+    // If xterm opened while an ancestor was hidden (`display: none`), `.xterm-screen` measured 0x0 and `fit()` alone
+    // is a no-op when pre-computed (cols, rows) already match; nudge once so xterm re-measures character cells.
+    const xtermScreen = host.querySelector<HTMLElement>('.xterm-screen')
+    if (xtermScreen && xtermScreen.clientWidth === 0) {
+      screen.resize(screen.cols > 20 ? screen.cols - 1 : screen.cols + 1, screen.rows)
+    }
+    fitAddon.current?.fit()
+    screen.refresh(0, Math.max(0, screen.rows - 1))
+    const id = instance.current
+    if (!id || statusRef.current !== 'running') return
+    const push = () => {
+      if (instance.current !== id) return
+      const prev = lastSentSize.current
+      if (prev && prev.id === id && prev.cols === screen.cols && prev.rows === screen.rows) return
+      lastSentSize.current = { id, cols: screen.cols, rows: screen.rows }
+      void callbacksRef.current.api.size(id, screen.cols, screen.rows)
+    }
+    clearTimeout(resizeTimer.current)
+    if (immediate) push()
+    else resizeTimer.current = setTimeout(push, RESIZE_SETTLE_MS)
+  }, [])
 
   useEffect(() => {
     const io = ioRef.current!
-    const stop = api.subscribe(event => {
+    const stop = callbacksRef.current.api.subscribe(event => {
       if (event.hostId !== hostId || event.type === 'show' || event.id !== instance.current) return
       if (event.type === 'output') {
         io.handleOutput(event.id, event.bytes, event.sequence)
@@ -346,7 +367,7 @@ function SshTerminalTabPane({
         if (terminal.current) terminal.current.options.disableStdin = true
         setStatus('ended')
         setConfirm(null)
-        if (event.code !== 0) onProblem(COPY.lost)
+        if (event.code !== 0) callbacksRef.current.onProblem(COPY.lost)
       }
     })
     return () => {
@@ -355,9 +376,9 @@ function SshTerminalTabPane({
       const id = instance.current
       instance.current = null
       io.dispose()
-      if (id) void api.close(id)
+      if (id) void callbacksRef.current.api.close(id)
     }
-  }, [api, hostId, onProblem])
+  }, [hostId])
 
   useEffect(() => {
     let disposed = false
@@ -379,6 +400,7 @@ function SshTerminalTabPane({
           lineHeight: TERMINAL_LINE_HEIGHT,
           minimumContrastRatio: 4.5,
           cursorBlink: motionAllowed() && statusRef.current === 'running',
+          cursorInactiveStyle: statusRef.current === 'running' ? 'outline' : 'none',
           rightClickSelectsWord: true,
           allowProposedApi: false,
           disableStdin: statusRef.current !== 'running',
@@ -395,7 +417,7 @@ function SshTerminalTabPane({
         const selected = screen.onSelectionChange(() => {
           const text = screen.getSelection()
           setSelection(text)
-          onSelectionChange(text)
+          callbacksRef.current.onSelectionChange(text)
         })
         let deferredLayout = false
         let settleFrame = 0
@@ -444,13 +466,13 @@ function SshTerminalTabPane({
         setReady(true)
       })
       .catch(() => {
-        if (!disposed) onProblem(COPY.failed)
+        if (!disposed) callbacksRef.current.onProblem(COPY.failed)
       })
     return () => {
       disposed = true
       for (const dispose of cleanup) dispose()
     }
-  }, [api, onProblem, onSelectionChange, syncRemoteSize])
+  }, [hostId, syncRemoteSize])
 
   const start = useCallback(
     async (overrideWorkspace?: string, autoInitiated = false) => {
@@ -526,6 +548,7 @@ function SshTerminalTabPane({
     const screen = terminal.current
     if (!screen) return
     screen.options.cursorBlink = open && visible && status === 'running' && motionAllowed()
+    screen.options.cursorInactiveStyle = status === 'running' ? 'outline' : 'none'
     if (open && visible) {
       requestAnimationFrame(() => {
         syncRemoteSize()
@@ -589,7 +612,7 @@ function SshTerminalTabPane({
 
   return (
     <div id={paneId} ref={containerRef} className="terminal-pane ssh-dock-pane" hidden={!visible} data-status={status}>
-      <div className="terminal-screen" ref={element} hidden={status === 'idle' || status === 'starting'} data-status={status} />
+      <div className="terminal-screen" ref={element} data-status={status} />
       {status === 'starting' && (
         <div className="terminal-empty">
           <Loading label={COPY.connecting} />

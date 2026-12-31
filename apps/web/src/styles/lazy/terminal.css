@@ -283,6 +283,9 @@
   .terminal-screen[hidden] {
     display: none;
   }
+  .terminal-screen:is([data-status='idle'], [data-status='starting']) {
+    pointer-events: none;
+  }
   .terminal-screen .xterm {
     height: 100%;
   }
@@ -311,9 +314,11 @@
     outline: none;
   }
   .terminal-empty {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
     display: grid;
     place-items: center;
-    height: 100%;
     padding: var(--sp-16);
   }
   .terminal-foot {
