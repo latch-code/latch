@@ -5138,6 +5138,10 @@ export function useShellLayout({
   /** Phones: a session's changes pushed over the list from its row's 「复核 N 处改动」. */
   const phoneReview = usePhoneReview({ phone: phone && selectedId === null, snapshot, isUnread: session.unread, setSeen: session.setSeen })
   const column = usePresence(columnOpen, MOTION.panelExit)
+  const lastOpenInspectorWidthRef = useRef(inspectorWidth)
+  if (columnOpen) lastOpenInspectorWidthRef.current = inspectorWidth
+  const displayedInspectorWidth =
+    inspectorDragWidthRef.current ?? (!columnOpen && column.leaving ? lastOpenInspectorWidthRef.current : inspectorWidth)
   // Which way the columns last moved: a fold takes the exit timing. Unchanged state keeps the last direction.
   // `placed`: the right column changed because another page or session was opened, not because it was toggled where the
   // person is. It then takes its place at once: sliding would wrap the conversation anew on every frame of the way.
@@ -5621,7 +5625,8 @@ export function useShellLayout({
     sidebarLimit,
     sidebarWidth,
     liveSidebarWidth: sidebarDragWidthRef.current ?? sidebarWidth,
-    liveInspectorWidth: inspectorDragWidthRef.current ?? inspectorWidth,
+    liveInspectorWidth: displayedInspectorWidth,
+    inspectorLeaving: column.leaving && !columnPlaced && placement?.kind === 'column',
     setSidebarShut,
     toggleSidebar,
     startSidebarDrag,

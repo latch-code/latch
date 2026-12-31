@@ -7,11 +7,13 @@ import {
   Icon,
   IconButton,
   InboxGlyph,
+  MOTION,
   NewSessionGlyph,
   SearchGlyph,
   Tooltip,
   ariaKeyShortcuts,
   isLayoutMoving,
+  usePresence,
   watchLayoutMoving,
   type IconComponent,
 } from '@latch-code/ui'
@@ -38,10 +40,15 @@ const C = defineCopy(
 export function useRailPreview(shell: ShellState) {
   const enabled = shell.workbenchRail && !shell.inboxRail && shell.sidebarCollapsed && !shell.underSettings && !shell.marketplace
   const [peek, set] = useState<Space>()
+  const lastPeekRef = useRef<Space | undefined>(undefined)
+  if (enabled && peek) lastPeekRef.current = peek
+  if (!enabled) lastPeekRef.current = undefined
+  const presence = usePresence(Boolean(enabled && peek), MOTION.enterExit)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const cancel = useStableCallback(() => clearTimeout(timer.current))
   const close = useStableCallback(() => {
     cancel()
+    lastPeekRef.current = undefined
     set(undefined)
   })
   const hover = useStableCallback((event: PointerEvent, space: Space) => {
@@ -89,7 +96,8 @@ export function useRailPreview(shell: ShellState) {
     window.addEventListener('keydown', dismiss, true)
     return () => window.removeEventListener('keydown', dismiss, true)
   }, [peek, close, shell.navigation])
-  return { peek: enabled ? peek : undefined, hover, close, leave, cancel }
+  const shown = enabled ? (peek ?? (presence.leaving ? lastPeekRef.current : undefined)) : undefined
+  return { peek: shown, leaving: Boolean(enabled && !peek && presence.leaving && shown), hover, close, leave, cancel }
 }
 
 /** A page's button in the rail's middle group. */
@@ -138,7 +146,7 @@ export function WorkRail({
   children: ReactNode
   shell: ShellState
   agents: boolean
-  preview: ReturnType<typeof useRailPreview>
+  preview: Omit<ReturnType<typeof useRailPreview>, 'leaving'> & { leaving?: boolean }
 }) {
   useShortcutBindings()
   const { sidebarCollapsed, sidebarLens, waits } = shell
@@ -164,7 +172,7 @@ export function WorkRail({
     shell.setSidebarShut(false)
   }
   const places = shellPlaces(shell)
-  const lit = shellRailLit(shell, places, preview.peek)
+  const lit = shellRailLit(shell, places, preview.leaving ? undefined : preview.peek)
   const spaceButton = (space: Space) => {
     const active = current === space
     const indicator = indicators[space]
@@ -257,7 +265,7 @@ export function WorkRail({
         {children}
       </div>
       {preview.peek && (
-        <div className="work-peek-title">
+        <div className="work-peek-title" data-leaving={preview.leaving ? '' : undefined}>
           {WORK_NAV[preview.peek]} · {C.preview}
           <IconButton icon={PanelLeftOpen} size="sm" label={C.pin} onClick={() => pin(current)} />
         </div>

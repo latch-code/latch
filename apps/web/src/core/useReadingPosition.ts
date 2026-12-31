@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, PointerEvent, TouchEvent, WheelEvent } from 'react'
-import { isWidthResizing, watchLayoutMoving, watchSecureArrival } from './layoutMotion.ts'
+import { isLayoutMoving, isWidthDragging, isWidthResizing, watchLayoutMoving, watchSecureArrival } from './layoutMotion.ts'
 import { usePageVisible } from './attend.ts'
 
 type Mode = 'follow' | 'read'
@@ -946,11 +946,19 @@ export function useReadingPosition({
     }
   }, [controller, viewport])
 
-  // Automatically hold transcript width during any horizontal pane drag or open/close slide transition.
+  // Hold transcript DOM width during active pointer drags, while locking the paragraph reading anchor and pausing
+  // full-scroller alpha masks across both drags and animated column open/close transitions.
   useEffect(() => {
     let release: (() => void) | undefined
+    let widthMoving = false
     const sync = () => {
-      if (!isWidthResizing()) {
+      containerRef.current?.toggleAttribute('data-pane-moving', isLayoutMoving())
+      const nextWidthMoving = isWidthResizing()
+      if (nextWidthMoving && !widthMoving && !isWidthDragging() && containerRef.current && contentRef.current) {
+        controller.holdAnchor(viewport, 'resize')
+      }
+      widthMoving = nextWidthMoving
+      if (!isWidthDragging()) {
         release?.()
         release = undefined
         return
@@ -962,8 +970,9 @@ export function useReadingPosition({
     return () => {
       unwatch()
       release?.()
+      containerRef.current?.removeAttribute('data-pane-moving')
     }
-  }, [holdWidth, sessionId])
+  }, [controller, holdWidth, sessionId, viewport])
   const following = useCallback(() => controller.isFollowing, [controller])
   const holdAnchor = useCallback(
     (trimming: boolean) => {

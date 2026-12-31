@@ -1,22 +1,22 @@
 import { type RefObject, useEffect } from 'react'
-import { isWidthResizing, watchLayoutMoving, watchSecureArrival } from './layoutMotion.ts'
+import { isLayoutMoving, isWidthDragging, watchLayoutMoving, watchSecureArrival } from './layoutMotion.ts'
 
 /**
- * Keeps a scroller as wide as it is while a width handle is dragged (`:root[data-resizing]`, packages/ui) or a pane
- * slides open/shut (`beginPaneTransition`). Its lines and the tiles already drawn for it stay as they are, and the one
- * reflow happens on release/settle. The stylesheet places the held box (`[data-hold-width]`, `--held-width`). Secure
- * content is never held: the pane's edge must not cut it.
+ * Keeps a scroller as wide as it is while a width handle is actively dragged (`:root[data-resizing='']`, packages/ui),
+ * and marks `data-pane-moving` during any pane drag or slide transition so full-scroller alpha masks pause without
+ * freezing the column out of alignment with its header and composer. Secure content is never held.
  */
 export function useHeldWidth(scroller: RefObject<HTMLElement | null>): void {
   useEffect(() => {
     let release: (() => void) | undefined
     const sync = () => {
-      if (!isWidthResizing()) {
+      const held = scroller.current
+      if (held) held.toggleAttribute('data-pane-moving', isLayoutMoving())
+      if (!isWidthDragging()) {
         release?.()
         release = undefined
         return
       }
-      const held = scroller.current
       if (release || !held || held.querySelector('[data-secure]')) return
       const width = held.getBoundingClientRect().width
       if (!width) return
@@ -39,6 +39,7 @@ export function useHeldWidth(scroller: RefObject<HTMLElement | null>): void {
     return () => {
       unwatch()
       release?.()
+      scroller.current?.removeAttribute('data-pane-moving')
     }
   }, [scroller])
 }

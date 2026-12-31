@@ -83,7 +83,7 @@ body {
   --window-controls: initial;
 }
 /* A column folding away takes 70% of its opening, on the exit curve. */
-.app-shell[data-folding],
+.app-shell:is([data-folding], [data-quick-chat-folding]),
 .app-shell[data-folding] :is(.titlebar-lead, .sidebar-resize, .inspector-resize) {
   transition-duration: calc(var(--m-panel) * 0.7);
   transition-timing-function: var(--e-exit);
@@ -1214,9 +1214,9 @@ body {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 88px), transparent calc(100% - 52px));
   mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 88px), transparent calc(100% - 52px));
 }
-/* Drop full-scroller mask while width is held during drag or column slide so the entire transcript bitmap is not repainted per frame. */
-.transcript[data-holding-width],
-.app-shell .workspace .transcript-shell > .transcript[data-holding-width] {
+/* Drop full-scroller mask while width is held during drag or while a pane slides so the entire transcript bitmap is not repainted per frame. */
+.transcript:is([data-holding-width], [data-pane-moving]),
+.app-shell .workspace .transcript-shell > .transcript:is([data-holding-width], [data-pane-moving]) {
   -webkit-mask-image: none;
   mask-image: none;
 }

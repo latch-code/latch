@@ -803,7 +803,12 @@ export function ConversationHeader({
   const panelShown = (columnOpen && !shell.profileColumn) || (pageMode && infoPage)
   // A conversation narrowed by the open panel (whose strip has 改动) keeps its head to two lines: 改动 goes into ⋯,
   // its key unchanged.
-  const foldChanges = canViewChanges && !phone && columnOpen && !shell.profileColumn && shell.conversationWidth < HEAD_FOLD_WIDTH
+  const foldChanges =
+    canViewChanges
+    && !phone
+    && (columnOpen || shell.inspectorLeaving)
+    && !shell.profileColumn
+    && shell.conversationWidth - (shell.inspectorLeaving ? shell.liveInspectorWidth : 0) < HEAD_FOLD_WIDTH
   const importedFrom = summary?.imported && snapshot.catalog?.harnesses.find(harness => harness.id === summary.imported!.from)
   const imported = summary && importedMark(summary, importedFrom ? harnessName(importedFrom) : undefined)
   const source = summary ? sessionSource(snapshot, summary) : undefined

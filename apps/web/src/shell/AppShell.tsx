@@ -721,6 +721,7 @@ export function AppShell({
               className={`app-shell viewport-${viewport}${shell.workbenchRail ? ' v3-frame' : ''}`}
               data-lights={lights && !shell.layer ? '' : undefined}
               data-preview-space={preview.peek}
+              data-preview-leaving={preview.leaving ? '' : undefined}
               data-viewport={viewport}
               data-connection={connection}
               // Beside a rail 看板 is a page of its own, whatever page is kept under it.
@@ -741,6 +742,7 @@ export function AppShell({
               data-placed={columnPlaced ? '' : undefined}
               data-sidebar={sidebarColumn || layer ? (sidebarCollapsed ? 'collapsed' : 'open') : undefined}
               data-inspector={columnOpen && !stagePage ? (placement?.kind === 'sheet' ? 'sheet' : 'open') : undefined}
+              data-inspector-leaving={shell.inspectorLeaving && !stagePage ? '' : undefined}
               data-home-inspector={shell.homeInspectorOpen && !stagePage ? '' : undefined}
               data-terminal-dock={(shell.terminalOpen && !stagePage) || (!offStage && sshDockBottom > 0) ? '' : undefined}
               style={{
@@ -1053,7 +1055,11 @@ export function AppShell({
                         else shell.closePanel()
                       }}>
                       {column.present && (
-                        <div className="inspector-column-inner" data-profile={shell.profileColumn ? '' : undefined}>
+                        <div
+                          className="inspector-column-inner"
+                          data-profile={
+                            shell.profileColumn || Boolean(shell.profileRetained && !shell.workspacePanelOpen) ? '' : undefined
+                          }>
                           {shell.homeInspector ? (
                             <DraftFilePanel shell={shell} inline />
                           ) : (

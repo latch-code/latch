@@ -461,10 +461,10 @@
 
 /* Keep the shared title row clear while reading or focusing steps deep in the history. */
 @media (min-width: 1280px) {
-  .app-shell[data-inspector='open'] .subagent-reader {
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-reader {
     scroll-padding-block-start: var(--title-row);
   }
-  .app-shell[data-inspector='open'] .subagent-inspector-nav {
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav {
     position: sticky;
     top: 0;
     z-index: 1;
