@@ -769,8 +769,9 @@ describe('permission states in a browser', () => {
         await view.evaluate(() => (window as unknown as { __openSshTools: () => void }).__openSshTools())
         const sshPanel = view.locator('.ssh-tools[data-secure]')
         await sshPanel.waitFor()
-        await sshPanel.getByRole('button', { name: '打开终端', exact: true }).click()
-        const endTrigger = sshPanel.getByRole('button', { name: '结束终端', exact: true })
+        await sshPanel.locator('[data-ssh-tools-panel][data-status="running"]').waitFor()
+        if (!vp.touch) await sshPanel.getByRole('tab', { name: '终端 1', exact: true }).hover()
+        const endTrigger = sshPanel.getByRole('button', { name: '关闭 终端 1', exact: true })
         await endTrigger.waitFor()
         await endTrigger.click()
 

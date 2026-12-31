@@ -743,8 +743,13 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
             onClick={() => (canPark ? shell.openProjectDraft(id) : blockedDraft ? shell.showHome() : shell.startIn?.(id))}
           />
         )}
-        {!phone && shell.canTerminal && !shell.openSshTools && (
-          <IconButton label={COPY.terminal} icon={Terminal} aria-pressed={shell.terminalOpen} onClick={shell.toggleTerminal} />
+        {!phone && (shell.canTerminal || shell.toggleSshTools) && (
+          <IconButton
+            label={COPY.terminal}
+            icon={Terminal}
+            aria-pressed={shell.canTerminal ? shell.terminalOpen || shell.anySshDockOpen : shell.sshDockOpen}
+            onClick={shell.canTerminal ? shell.toggleTerminal : shell.toggleSshTools}
+          />
         )}
         {!phone && (
           <IconButton

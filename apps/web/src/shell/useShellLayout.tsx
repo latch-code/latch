@@ -175,6 +175,7 @@ import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
 import { isAutoPanelKey, PanelAutoOpenGuard, type AutoPanelKey } from '../panel/panelAutoOpen.ts'
 import { useSimulatorEvents } from '../panel/device/useSimulatorEvents.ts'
 import { useRevealedLogin } from '../panel/terminal/loginRuns.ts'
+import { useSshDockSnapshot } from './sshDockState.ts'
 import { terminalPath } from '../panel/terminal/model.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
@@ -2990,6 +2991,11 @@ export function useShellLayout({
     requestAnimationFrame(() => (route.start ? homeComposerRef : composerRef).current?.focus())
   }
   const folders = shellFolders(api)
+  const sshDockSnapshot = useSshDockSnapshot()
+  const sshDockOpen = Boolean(
+    sshDockSnapshot.openHostId && sshDockSnapshot.openHostId === snapshot.host?.hostId && sshDockSnapshot.closeActive,
+  )
+  const anySshDockOpen = Boolean(sshDockSnapshot.openHostId && sshDockSnapshot.closeActive)
   const openSshTools =
     !pageUnderMarket.inbox && remoteControl?.showTools && access.scopes.has('run') && snapshot.device.dataScope === 'all'
       ? () => {
@@ -3008,6 +3014,16 @@ export function useShellLayout({
             })
         }
       : undefined
+  const toggleSshTools = openSshTools
+    ? () => {
+        if (sshDockOpen) {
+          sshDockSnapshot.closeActive?.()
+          returnFocus(() => terminalToggle.current)
+        } else {
+          openSshTools()
+        }
+      }
+    : undefined
   const headless = isHeadlessHost(snapshot)
   const [remoteFolderDialog, setRemoteFolderDialog] = useState<{ start: boolean } | null>(null)
   const [remoteRestarting, setRemoteRestarting] = useState(false)
@@ -3681,6 +3697,12 @@ export function useShellLayout({
     } else if (!terminalOpen) setPreference('dockOpen', true)
   }
   const toggleTerminal = () => {
+    if (!terminalInPanel && anySshDockOpen) {
+      sshDockSnapshot.closeActive?.()
+      if (terminalOpen) closeTerminal()
+      else returnFocus(() => terminalToggle.current)
+      return
+    }
     if (terminalInPanel ? showingTab('terminal') : terminalOpen) {
       if (terminalInPanel) closePanel()
       else closeTerminal()
@@ -3741,11 +3763,17 @@ export function useShellLayout({
       if (height === dockDragHeightRef.current) return
       dockDragHeightRef.current = height
       appShell.current?.style.setProperty('--dock-height', `${height}px`)
+      if (anySshDockOpen && appShell.current?.parentElement?.classList.contains('shell-stack')) {
+        appShell.current.parentElement.style.setProperty('--stage-dock', `${height}px`)
+      }
       return
     }
     const wasDragging = dockDragActiveRef.current
     if (dockDragHeightRef.current !== null) {
       appShell.current?.style.setProperty('--dock-height', `${height}px`)
+      if (appShell.current?.parentElement?.classList.contains('shell-stack')) {
+        appShell.current.parentElement.style.setProperty('--stage-dock', anySshDockOpen ? `${height}px` : '0px')
+      }
       void appShell.current?.offsetWidth
     }
     dockDragActiveRef.current = false
@@ -4048,7 +4076,7 @@ export function useShellLayout({
     }
     if (action === 'terminal') {
       if (canTerminal) toggleTerminal()
-      else openSshTools?.()
+      else toggleSshTools?.()
       return
     }
     if (action === 'browser') {
@@ -5605,6 +5633,9 @@ export function useShellLayout({
     remoteControl,
     sshPlugins,
     openSshTools,
+    toggleSshTools,
+    sshDockOpen,
+    anySshDockOpen,
     headless,
     remoteFolderDialog,
     closeRemoteFolderDialog,

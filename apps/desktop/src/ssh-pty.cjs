@@ -225,7 +225,7 @@ async function openSshPty({ target, path, hostId, projectId, cols, rows, onData,
     acknowledge(sequence) {
       if (sequence > acknowledged && sequence <= coalescer.sent() && Number.isSafeInteger(sequence)) {
         acknowledged = sequence
-        if (coalescer.sent() - acknowledged < MAX_PENDING / 2) stdout.resume()
+        if (coalescer.sent() + coalescer.bufferedBytes() - acknowledged < MAX_PENDING / 2) stdout.resume()
       }
     },
     input(data) {

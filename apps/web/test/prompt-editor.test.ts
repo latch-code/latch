@@ -188,6 +188,30 @@ describe('the prompt editor', () => {
     expect(input().value).toBe(before)
   })
 
+  it('renders SSH and named-computer terminal excerpts as terminal cards with prompt/URL tokens and literal @/$ text', () => {
+    const draft = [
+      'SSH · devbox-gpu · 终端 2',
+      '```text',
+      'zengwenjie.paq@n37-028-098:~/Workspaces/ml-trainer$ npm run dev $lark-apps',
+      '  VITE v6.2.0  ready in 148 ms',
+      '  ➜  Local:   http://localhost:5173/',
+      '  Authorization: Bearer [已隐藏]',
+      '```',
+    ].join('\n')
+    const { view, input, chips } = mount(draft)
+    expect(view.contentDOM.querySelector('.terminal-excerpt-heading')?.textContent).toBe('SSH · devbox-gpu · 终端 2')
+    expect(view.contentDOM.querySelector('.terminal-excerpt-user')?.textContent).toBe('zengwenjie.paq@n37-028-098')
+    expect(view.contentDOM.querySelector('.terminal-excerpt-cwd')?.textContent).toBe('~/Workspaces/ml-trainer')
+    expect(view.contentDOM.querySelector('.terminal-excerpt-addr')?.textContent).toBe('http://localhost:5173/')
+    expect(view.contentDOM.querySelector('.terminal-excerpt-redacted')?.textContent).toBe('[已隐藏]')
+    // Indented non-stack CLI output must stay normal ink rather than dimming as a stack detail line.
+    expect(view.contentDOM.querySelector('.terminal-excerpt-detail')).toBeNull()
+    // Neither `zengwenjie.paq@n37-028-098` nor `$lark-apps` inside the SSH terminal output turns into a prompt chip.
+    expect(chips()).toEqual([])
+    expect(view.contentDOM.textContent).not.toContain('```')
+    expect(input().value).toBe(draft)
+  })
+
   it('holds the draft as its document and draws every kind of token as a chip, in Chinese and over lines', () => {
     const text = '/compact 看看 @src 和 @default:src/vitest.browser.config.ts\n请 @输出-1 @输出-4 用 $lark-apps 检查\n\n结尾 $lark-apps。'
     const { view, input, chips } = mount(text)

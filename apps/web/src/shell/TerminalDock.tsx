@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react'
 import { ResizeHandle } from '@latch-code/ui'
 import { LazyTerminalPanel, preloadTerminal } from '../panel/terminal/LazyTerminal.tsx'
+import type { PeerTerminalTab, SshTerminalTargetOption } from '../panel/terminal/TerminalPanel.tsx'
 import { useFillAsk } from '../panel/terminal/fills.ts'
 import { paneStorageKey } from '../panel/terminal/panes.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -27,7 +28,25 @@ const MountedTerminal = memo(LazyTerminalPanel)
  * The target's terminals, in the dock or in a tab of the right panel: one component in one place at a time, so the
  * streams, the pane keys and the commands to fill in have a single home.
  */
-export function SessionTerminal({ shell, shown, place }: { shell: ShellState; shown: boolean; place: 'dock' | 'panel' }) {
+export function SessionTerminal({
+  shell,
+  shown,
+  place,
+  peerTabs,
+  sshTargets,
+  onTabsChange,
+  activateTab,
+  closeTab,
+}: {
+  shell: ShellState
+  shown: boolean
+  place: 'dock' | 'panel'
+  peerTabs?: readonly PeerTerminalTab[] | undefined
+  sshTargets?: readonly SshTerminalTargetOption[] | undefined
+  onTabsChange?: ((tabs: ReadonlyArray<{ id: string; label: string; busy: boolean }>, activeKey: string | undefined) => void) | undefined
+  activateTab?: { key: string; nonce: number } | undefined
+  closeTab?: { key: string; nonce: number } | undefined
+}) {
   const {
     terminalTarget,
     terminalKey,
@@ -75,34 +94,83 @@ export function SessionTerminal({ shell, shown, place }: { shell: ShellState; sh
       paneKeys={shell.terminalKeys}
       move={shell.panelTerminal ? moveAction : undefined}
       {...(place === 'panel' ? { request: shell.terminalRequest } : {})}
+      {...(place === 'dock' && peerTabs?.length ? { peerTabs } : {})}
+      {...(place === 'dock' && sshTargets?.length ? { sshTargets } : {})}
+      {...(place === 'dock' && onTabsChange ? { onTabsChange } : {})}
+      {...(place === 'dock' && activateTab ? { activateTab } : {})}
+      {...(place === 'dock' && closeTab ? { closeTab } : {})}
     />
   )
 }
 
 /** The first explicit show or fill mounts a screen. Folding keeps it until this target leaves the dock. */
-function DockContents({ shell }: { shell: ShellState }) {
-  const shown = shell.terminalOpen && !shell.board
+function DockContents({
+  shell,
+  suppressed = false,
+  peerTabs,
+  sshTargets,
+  onTabsChange,
+  activateTab,
+  closeTab,
+}: {
+  shell: ShellState
+  suppressed?: boolean
+  peerTabs?: readonly PeerTerminalTab[] | undefined
+  sshTargets?: readonly SshTerminalTargetOption[] | undefined
+  onTabsChange?: ((tabs: ReadonlyArray<{ id: string; label: string; busy: boolean }>, activeKey: string | undefined) => void) | undefined
+  activateTab?: { key: string; nonce: number } | undefined
+  closeTab?: { key: string; nonce: number } | undefined
+}) {
+  const shown = shell.terminalOpen && !suppressed && !shell.board
   const ask = useFillAsk(shell.terminalTarget?.sessionId)
   const [opened, setOpened] = useState(false)
   if (!opened) {
     if (!shown && !ask) return null
     setOpened(true)
   }
-  return <SessionTerminal shell={shell} shown={shown} place="dock" />
+  return (
+    <SessionTerminal
+      shell={shell}
+      shown={shown}
+      place="dock"
+      peerTabs={peerTabs}
+      sshTargets={sshTargets}
+      onTabsChange={onTabsChange}
+      activateTab={activateTab}
+      closeTab={closeTab}
+    />
+  )
 }
 
-export function TerminalDock({ shell }: { shell: ShellState }) {
+export function TerminalDock({
+  shell,
+  suppressed = false,
+  peerTabs,
+  sshTargets,
+  onTabsChange,
+  activateTab,
+  closeTab,
+}: {
+  shell: ShellState
+  suppressed?: boolean
+  peerTabs?: readonly PeerTerminalTab[] | undefined
+  sshTargets?: readonly SshTerminalTargetOption[] | undefined
+  onTabsChange?: ((tabs: ReadonlyArray<{ id: string; label: string; busy: boolean }>, activeKey: string | undefined) => void) | undefined
+  activateTab?: { key: string; nonce: number } | undefined
+  closeTab?: { key: string; nonce: number } | undefined
+}) {
   const { terminalTarget, terminalOpen, terminalDock, startDockDrag, resizeTerminal, resetTerminal, dockHeight, dockLimit } = shell
   if (!terminalTarget || shell.terminalInPanel) return null
+  const isHidden = suppressed || !terminalOpen || Boolean(shell.board) || shell.marketplace
   return (
     <aside
       ref={terminalDock}
       id="terminal-dock"
       className="terminal-dock"
       aria-label={COPY.terminal}
-      hidden={!terminalOpen || shell.board || shell.marketplace}
-      inert={shell.board || shell.marketplace || undefined}>
-      {terminalOpen && dockLimit >= DOCK_MIN && (
+      hidden={isHidden}
+      inert={suppressed || shell.board || shell.marketplace || undefined}>
+      {terminalOpen && !suppressed && dockLimit >= DOCK_MIN && (
         <ResizeHandle
           className="terminal-resize"
           label={COPY.height}
@@ -116,7 +184,16 @@ export function TerminalDock({ shell }: { shell: ShellState }) {
           onReset={resetTerminal}
         />
       )}
-      <DockContents key={shell.terminalKey} shell={shell} />
+      <DockContents
+        key={shell.terminalKey}
+        shell={shell}
+        suppressed={suppressed}
+        peerTabs={peerTabs}
+        sshTargets={sshTargets}
+        onTabsChange={onTabsChange}
+        activateTab={activateTab}
+        closeTab={closeTab}
+      />
     </aside>
   )
 }

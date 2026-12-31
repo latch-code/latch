@@ -85,7 +85,7 @@ sources:
 ### Linux 无界面安装、SSH 终端与端口转发
 
 - **Linux 无界面部署与 `systemd --user` 常驻（`linux-host.cjs`）。** `pnpm build:linux-cli` 默认构建 `headless` 包，包含 Host、管理 CLI、插件 SDK 入口、Linux x64/arm64 原生 TLS 组件、[离线页面编译工具](../APP-PAGES.md)与许可证。只有显式传 `--with-web` 才附带 `dist/web`。远端缺兼容 Node 时由 Mac 主进程隔离下载会话按固定 SHA-256 取官方 Linux Node 分阶段上传至远端 `~/.local/share/latch/ssh/.runtime-cache` 复用，在私有暂存目录校验解包并记录 `.latch-node-bin`（不跑 npm 生命周期脚本、不覆盖非 Latch 命令，升级保留 `previous` 回退链接）。仅当服务文件不存在或带 `# Managed-By: latch-ssh` 标记时写入 `Type=simple` 的 `systemd --user` 单元并尝试开 `linger`（如实回报 `enabled`、`enabled-no-linger`、`skipped-external`、`unavailable`、`failed`）；更新切换 `current` 后核验同一 Host 身份与忙闲再重启，遇忙或失败自动回退 `current` 链接。
-- **SSH 多标签终端与回环端口转发（`ssh-pty.cjs`、`ssh-tools.cjs`）。** 由 Mac 主窗口统一持有（每机 ≤ 4、全局 ≤ 8 个终端，64 KiB 帧流控，宽屏底部停靠 / 窄屏同树覆盖层不卸载运行中 PTY；新建前复核本机与远端 `run` + `all`、`sshBinding`、Host 身份与手势，经 `latch project path` 取远端路径）。端口转发仅在本机 `127.0.0.1` 随机端口监听并经 `-O forward -L` 指向远端非 Host 回环端口（上限 8 个，超限报 `ssh-port-limit`），停止、重载或撤权时等待 `-O cancel` 确认后才销账（回收失败解除页面归属并保留孤儿记录退避重试）。
+- **SSH 多标签终端与回环端口转发（`ssh-pty.cjs`、`ssh-tools.cjs`）。** 由 Mac 主窗口统一持有并并入同一底部终端停靠区与标签栏（每机 ≤ 4、全局 ≤ 8 个终端，64 KiB 帧流控与后台定时器确认，桌面与平板底部停靠 / 手机同树弹窗不卸载运行中 PTY；新建前复核本机与远端 `run` + `all`、`sshBinding`、Host 身份与手势，经 `latch project path` 取远端路径）。端口转发在非遮挡行内栏及标签动作栏管理，仅在本机 `127.0.0.1` 随机端口监听并经 `-O forward -L` 指向远端非 Host 回环端口（上限 8 个，超限报 `ssh-port-limit`），停止、重载或撤权时等待 `-O cancel` 确认后才销账（回收失败解除页面归属并保留孤儿记录退避重试）。
 
 ### 单页多机切换、聚合视图、跨电脑交接与跨机派活
 
