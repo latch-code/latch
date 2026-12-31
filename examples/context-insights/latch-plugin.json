@@ -2,8 +2,8 @@
   "formatVersion": 1,
   "id": "context-insights",
   "name": "上下文",
-  "version": "1.3.0",
-  "description": "查看会话上下文窗口、逐步与逐轮演变、Token 缓存效率、工具与命令执行及文件改动，一键定位到原对话或文件预览。",
+  "version": "1.4.0",
+  "description": "在右侧栏剖析会话上下文：诊断 Agent 信息获取与执行自愈质量，通过环形图、时序执行带与 2D 面积图透视载荷构成并一键定位对话或文件。",
   "panels": [
     {
       "id": "insights",

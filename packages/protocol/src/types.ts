@@ -5,13 +5,22 @@ export type { FileMention } from './file-refs.ts'
 export type { AttachmentRef } from './attachments.ts'
 
 export type {
+  ContextPanelAnatomy,
+  ContextPanelAnatomyCategory,
+  ContextPanelAnatomyCategoryId,
+  ContextPanelAnatomyItem,
   ContextPanelCommandProgram,
   ContextPanelCommandRun,
   ContextPanelCommands,
+  ContextPanelDiagnostics,
   ContextPanelEvent,
   ContextPanelFileEntry,
   ContextPanelFiles,
+  ContextPanelPhaseSlice,
+  ContextPanelRepeatedFile,
   ContextPanelStep,
+  ContextPanelStepAction,
+  ContextPanelStepMilestone,
   ContextPanelSubagent,
   ContextPanelToolContribution,
   ContextPanelToolCount,

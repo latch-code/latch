@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Button, chartColour, LineChart, type LinePoint } from '@latch-code/ui'
 import type {
+  ContextPanelAnatomy,
   ContextPanelEvent,
   ContextWindowBreakdown,
   ContextWindowCategory,
@@ -191,7 +192,24 @@ function Counts({ rows }: { rows: Array<[string, string]> }) {
   )
 }
 
-function WindowUsage({ window }: { window: Window }) {
+const ANATOMY_SERIES: Record<ContextPanelAnatomy['categories'][number]['id'], number> = {
+  toolOutputs: 0,
+  toolSchemas: 1,
+  reasoning: 1,
+  assistant: 3,
+  userAndRefs: 2,
+  instructionsAndSkills: -1,
+}
+
+function WindowUsage({
+  window,
+  breakdown,
+  anatomy,
+}: {
+  window: Window
+  breakdown?: ContextWindowBreakdown | undefined
+  anatomy?: ContextPanelAnatomy | undefined
+}) {
   const { used, size } = window
   if (used === undefined || size === undefined || size <= 0) {
     return (
@@ -204,6 +222,7 @@ function WindowUsage({ window }: { window: Window }) {
     )
   }
   const share = used / size
+  const clampedShare = Math.min(share, 1)
   const distanceFromFull = Math.abs(share - 1) * 100
   const percent = formatNumber(
     share,
@@ -212,6 +231,31 @@ function WindowUsage({ window }: { window: Window }) {
       : { style: 'percent', maximumSignificantDigits: 4 },
   )
   const value = windowReading(used, size)
+  const bufferTokens = breakdown?.categories
+    .filter(cat => cat.kind === 'buffer' && cat.tokens > 0)
+    .reduce((acc, cat) => acc + cat.tokens, 0)
+  const reserveShare = bufferTokens && bufferTokens > 0 && used + bufferTokens <= size ? Math.min(1 - clampedShare, bufferTokens / size) : 0
+  const breakdownUsedParts = breakdown ? categoryParts(breakdown.categories.filter(cat => cat.kind === 'used' && cat.tokens > 0)) : []
+  const breakdownUsedSum = sumParts(breakdownUsedParts)
+  const subSegments =
+    breakdownUsedParts.length > 0 && used > 0 && breakdownUsedSum <= used
+      ? [
+          ...breakdownUsedParts.map(part => ({
+            key: part.label,
+            widthPct: (part.tokens / used) * clampedShare * 100,
+            color: partColor(part),
+          })),
+          ...(breakdownUsedSum < used
+            ? [{ key: '__unclassified__', widthPct: ((used - breakdownUsedSum) / used) * clampedShare * 100, color: 'var(--faint)' }]
+            : []),
+        ]
+      : anatomy && anatomy.totalBytes > 0 && anatomy.categories.length > 1
+        ? anatomy.categories.map(cat => ({
+            key: cat.id,
+            widthPct: (cat.bytes / anatomy.totalBytes) * clampedShare * 100,
+            color: chartColour(ANATOMY_SERIES[cat.id]),
+          }))
+        : undefined
   return (
     <div className="context-window-figure">
       <div className="context-window-figures">
@@ -226,7 +270,14 @@ function WindowUsage({ window }: { window: Window }) {
         aria-valuemax={size}
         aria-valuenow={Math.min(used, size)}
         aria-valuetext={`${value} · ${percent}`}>
-        <span style={{ width: `${Math.min(share, 1) * 100}%` }} />
+        {subSegments ? (
+          subSegments.map(seg => (
+            <i key={seg.key} className="context-window-meter-seg" style={{ width: `${seg.widthPct}%`, background: seg.color }} />
+          ))
+        ) : (
+          <span style={{ width: `${clampedShare * 100}%` }} />
+        )}
+        {reserveShare > 0 && <i className="context-window-meter-reserve" title={COPY.buffer} style={{ width: `${reserveShare * 100}%` }} />}
       </span>
     </div>
   )
@@ -474,12 +525,14 @@ function CompactionHistory({ events, revealTurn }: { events: Compaction[]; revea
 export function ContextWindowHistory({
   latest,
   windows,
+  anatomy,
   stepTimeline,
   events = [],
   revealTurn,
 }: {
   latest?: Window | undefined
   windows: SessionContext['windows']
+  anatomy?: ContextPanelAnatomy | undefined
   stepTimeline?: ReactNode
   events?: SessionContext['events']
   revealTurn?: ((ref: string) => void) | undefined
@@ -527,7 +580,7 @@ export function ContextWindowHistory({
         </header>
         {report ? (
           <>
-            <WindowUsage window={report} />
+            <WindowUsage window={report} breakdown={breakdown} anatomy={!pinnedSample ? anatomy : undefined} />
             <p className="session-context-at">
               {sourceLabel(report.source)} · <time dateTime={report.at}>{dateTime(report.at)}</time>
               {report.configuredSize && ` · ${COPY.configured}`}

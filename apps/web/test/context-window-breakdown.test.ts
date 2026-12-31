@@ -431,6 +431,74 @@ describe.each(entries)('$name rich activity sections', ({ panel }) => {
           toolRef: 'subagent-ref',
         },
       ],
+      diagnostics: {
+        acquisition: {
+          filesRead: 2,
+          filesModified: 1,
+          readCalls: 5,
+          writeCalls: 1,
+          searchCalls: 0,
+          redundantReads: 3,
+          repeatedFiles: [{ path: 'README.md', reads: 4, redundantReads: 3, fileRef: 'file-readme-ref' }],
+          failedLookups: 0,
+        },
+        execution: {
+          settledCalls: 40,
+          succeededCalls: 39,
+          failedCalls: 1,
+          maxFailureStreak: 1,
+          recoveredStreaks: 1,
+          streakRef: 'cmd-fail-ref',
+          slowCalls: 2,
+          longestCallMs: 89_000,
+          slowestRef: 'tool-slow-ref',
+        },
+        hygiene: {
+          activeBytes: 48_000,
+          noiseBytes: 6_400,
+          largestToolBytes: 28_400,
+          largestToolLines: 412,
+          largestToolRef: 'cmd-ok-ref',
+          cacheHitRatio: 0.8,
+          reasoningOutputRatio: 4_000 / 18_000,
+          largestSpikeSeq: 2,
+          largestSpikeTokens: 97_010,
+          largestSpikeTurn: { ref: 'turn-2', number: 2 },
+        },
+      },
+      anatomy: {
+        totalBytes: 48_000,
+        noiseBytes: 6_400,
+        categories: [
+          {
+            id: 'toolOutputs',
+            bytes: 36_000,
+            items: 38,
+            noiseBytes: 6_400,
+            entries: [
+              { id: 'tr-1', label: 'Bash · pi list', bytes: 28_400, lines: 412, status: 'ok', toolRef: 'cmd-ok-ref' },
+              { id: 'tr-2', label: 'Read · README.md', bytes: 6_400, lines: 120, status: 'redundant', fileRef: 'file-readme-ref' },
+            ],
+          },
+          {
+            id: 'reasoning',
+            bytes: 8_000,
+            items: 4,
+            entries: [{ id: 'th-1', label: '#2 · #4', bytes: 8_000, lines: 45, turn: { ref: 'turn-2', number: 2 } }],
+          },
+          {
+            id: 'userAndRefs',
+            bytes: 4_000,
+            items: 2,
+            entries: [{ id: 'u-1', label: '#2 · @1', bytes: 4_000, lines: 4, turn: { ref: 'turn-2', number: 2 } }],
+          },
+        ],
+      },
+      timelineRibbon: [
+        { kind: 'reasoning', durationMs: 15_000, share: 0.12 },
+        { kind: 'failed', durationMs: 89_000, share: 0.72, label: 'Bash', toolRef: 'cmd-fail-ref' },
+        { kind: 'tool', durationMs: 20_000, share: 0.16, label: 'Edit', toolRef: 'tool-edit-ref' },
+      ],
       vitals: {
         turns: 2,
         steps: 72,
@@ -462,12 +530,40 @@ describe.each(entries)('$name rich activity sections', ({ panel }) => {
 
     const element = await panel(rich, { revealTurn, revealTool, revealFile })
     await withPanel(element, async host => {
-      // Vitals & cache efficiency
+      // Vitals & cache efficiency (SVG Donut rings + chronological phase ribbon)
       const vitals = host.querySelector('.context-vitals-section')!
       expect(vitals).not.toBeNull()
       expect(vitals.textContent).toContain('72')
       expect(vitals.textContent).toContain('缓存命中 80%')
       expect(vitals.textContent).toContain('64.5 tok/s')
+      expect(vitals.querySelectorAll('.context-donut-box svg')).toHaveLength(2)
+      expect(vitals.querySelector('.context-phase-ribbon')).not.toBeNull()
+
+      // Diagnostics: redundant reads & failure recovery jumps
+      const diag = host.querySelector('.context-diagnostics')!
+      expect(diag).not.toBeNull()
+      expect(diag.textContent).toContain('重复读取 3 次')
+      expect(diag.textContent).toContain('1 次失败已自愈')
+      const repBtn = [...diag.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('README.md'))!
+      repBtn.click()
+      expect(revealFile).toHaveBeenCalledWith('file-readme-ref')
+
+      // Active Context Anatomy: 2D Treemap <-> Category Tree toggle & jump
+      const anatomy = host.querySelector('.context-anatomy')!
+      expect(anatomy).not.toBeNull()
+      expect(anatomy.querySelectorAll('.context-treemap-cell').length).toBeGreaterThanOrEqual(3)
+      const treeToggle = [...anatomy.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '分类树')!
+      await React.act(() => treeToggle.click())
+      expect(anatomy.querySelector('.context-anatomy-tree')).not.toBeNull()
+      expect(anatomy.querySelectorAll('.context-anatomy-entries')).toHaveLength(1)
+      const firstCatBtn = anatomy.querySelector<HTMLButtonElement>('.context-anatomy-cat-btn')!
+      expect(firstCatBtn.getAttribute('aria-expanded')).toBe('true')
+      await React.act(() => firstCatBtn.click())
+      expect(firstCatBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(anatomy.querySelectorAll('.context-anatomy-entries')).toHaveLength(0)
+      await React.act(() => firstCatBtn.click())
+      expect(firstCatBtn.getAttribute('aria-expanded')).toBe('true')
+      expect(anatomy.querySelectorAll('.context-anatomy-entries')).toHaveLength(1)
 
       // Step timeline total <-> delta toggle & locate turn
       const stepTimeline = host.querySelector('.context-step-timeline')!
@@ -568,6 +664,30 @@ it('short-circuits live assistant prose deltas in useSessionContext and keeps ES
     )
     expect(snapshots[1]).toBe(initialContext)
 
+    // Settled completedAt updates anatomy payload bytes immediately even before reasoningMs changes
+    await React.act(() =>
+      root.render(
+        React.createElement(Probe, {
+          detail: {
+            ...baseDetail,
+            messages: [
+              baseDetail.messages[0]!,
+              baseDetail.messages[1]!,
+              {
+                id: 'A_1',
+                role: 'assistant',
+                text: 'Hello world settled',
+                reasoning: 'think 1+2',
+                completedAt: '2026-11-24T00:00:10.000Z',
+              },
+            ],
+          },
+        }),
+      ),
+    )
+    expect(snapshots[2]).not.toBe(initialContext)
+    expect(snapshots[2]?.anatomy?.categories.map(c => c.id)).toContain('assistant')
+
     // Settled reasoningMs updates the projection immediately
     await React.act(() =>
       root.render(
@@ -577,14 +697,20 @@ it('short-circuits live assistant prose deltas in useSessionContext and keeps ES
             messages: [
               baseDetail.messages[0]!,
               baseDetail.messages[1]!,
-              { id: 'A_1', role: 'assistant', text: 'Hello world', reasoningMs: 1_500 },
+              {
+                id: 'A_1',
+                role: 'assistant',
+                text: 'Hello world settled',
+                reasoningMs: 1_500,
+                completedAt: '2026-11-24T00:00:10.000Z',
+              },
             ],
           },
         }),
       ),
     )
-    expect(snapshots[2]).not.toBe(initialContext)
-    expect(snapshots[2]?.vitals?.timing?.reasoningMs).toBe(1_500)
+    expect(snapshots[3]).not.toBe(snapshots[2])
+    expect(snapshots[3]?.vitals?.timing?.reasoningMs).toBe(1_500)
   } finally {
     await React.act(() => root.unmount())
     vi.unstubAllGlobals()

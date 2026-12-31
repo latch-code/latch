@@ -589,14 +589,15 @@ it('projects step timeline, token cache efficiency, commands, files and subagent
     official: true,
     canReadFiles: true,
   })
+  let finalMessages = largeMessages
   const t0 = performance.now()
   for (let frame = 0; frame < 60; frame++) {
-    const nextMessages = [...largeMessages.slice(0, -1), { ...largeMessages.at(-1)!, text: `streaming ${frame}` }]
+    finalMessages = [...largeMessages.slice(0, -1), { ...largeMessages.at(-1)!, text: `streaming ${frame}` }]
     prevProj = projectSessionContext(
       {
         harnessId: 'pi',
         summary,
-        messages: nextMessages,
+        messages: finalMessages,
         official: true,
         canReadFiles: true,
       },
@@ -605,4 +606,329 @@ it('projects step timeline, token cache efficiency, commands, files and subagent
   }
   const elapsedMs = performance.now() - t0
   expect(elapsedMs).toBeLessThan(250)
+  // Verify fast-path tail update matches a full projection bit-for-bit
+  const fullFinal = projectSessionContext(
+    {
+      harnessId: 'pi',
+      summary,
+      messages: finalMessages,
+      official: true,
+      canReadFiles: true,
+    },
+    {
+      refByMessage: prevProj.refByMessage,
+      toolRefByResult: prevProj.toolRefByResult,
+      toolRefByRow: prevProj.toolRefByRow,
+      fileRefByKey: prevProj.fileRefByKey,
+    },
+  )
+  expect(prevProj.context).toEqual(fullFinal.context)
+})
+
+it('diagnoses redundant unmodified re-reads vs paginated or post-edit reads, failure recovery streaks, and active-epoch payload hygiene', () => {
+  const summary = {
+    id: 'session-diag-1',
+    title: 'PRIVATE_DIAG_TITLE',
+    status: 'idle' as const,
+    mode: 'agent' as const,
+    harnessId: 'pi',
+    cwd: '/Users/dev/project',
+    createdAt: at,
+    updatedAt: at,
+  }
+  const messages: Message[] = [
+    // Turn 1 (before freshContext reset — its payload bytes must NOT pollute active anatomy!)
+    user('T_OLD', { text: 'OLD_EPOCH_PROMPT'.repeat(80) }),
+    tool('OLD_READ', 'Read', {
+      state: 'completed',
+      text: 'OLD_EPOCH_OUTPUT'.repeat(120),
+      tool: { kind: 'read', locations: ['/Users/dev/project/src/legacy.ts'] },
+    }),
+    // Turn 2 starts fresh active context
+    user('T_ACTIVE', { freshContext: true, createdAt: '2026-11-24T00:01:00.000Z', text: 'ACTIVE_PROMPT' }),
+    // 1. Paginated chunk reads of big.ts (lines 1..100 then 101..200) -> NOT redundant!
+    tool('READ_BIG_1', 'Read', {
+      state: 'completed',
+      text: 'chunk-1\n'.repeat(20),
+      tool: {
+        kind: 'read',
+        input: JSON.stringify({ path: 'src/big.ts', startLine: 1, endLine: 100 }),
+        locations: ['/Users/dev/project/src/big.ts'],
+      },
+    }),
+    tool('READ_BIG_2', 'Read', {
+      state: 'completed',
+      text: 'chunk-2\n'.repeat(20),
+      tool: {
+        kind: 'read',
+        input: JSON.stringify({ path: 'src/big.ts', startLine: 101, endLine: 200 }),
+        locations: ['/Users/dev/project/src/big.ts'],
+      },
+    }),
+    // 2. Redundant full re-reads of config.ts without intervening edit -> redundantReads = 2!
+    tool('READ_CFG_1', 'Read', {
+      state: 'completed',
+      text: 'cfg-body\n'.repeat(15),
+      tool: { kind: 'read', locations: ['/Users/dev/project/src/config.ts'] },
+    }),
+    tool('READ_CFG_2', 'Read', {
+      state: 'completed',
+      text: 'cfg-body\n'.repeat(15),
+      tool: { kind: 'read', locations: ['/Users/dev/project/src/config.ts'] },
+    }),
+    tool('READ_CFG_3', 'Read', {
+      state: 'completed',
+      text: 'cfg-body\n'.repeat(15),
+      tool: { kind: 'read', locations: ['/Users/dev/project/src/config.ts'] },
+    }),
+    // 3. Edit config.ts, then re-read config.ts once to verify -> post-edit verification read is NOT redundant!
+    tool('EDIT_CFG', 'Edit', {
+      state: 'completed',
+      tool: {
+        kind: 'edit',
+        locations: ['/Users/dev/project/src/config.ts'],
+        diffs: [{ path: '/Users/dev/project/src/config.ts', oldText: 'a\n', newText: 'b\n' }],
+      },
+    }),
+    tool('READ_CFG_VERIFY', 'Read', {
+      state: 'completed',
+      text: 'cfg-updated\n'.repeat(15),
+      tool: { kind: 'read', locations: ['/Users/dev/project/src/config.ts'] },
+    }),
+    // 4. Two consecutive failures (1 blind lookup + 1 failed command) followed by recovery!
+    tool('BLIND_READ', 'Read', {
+      state: 'failed',
+      text: 'ENOENT: missing.ts',
+      tool: { kind: 'read', locations: ['/Users/dev/project/src/missing.ts'] },
+    }),
+    tool('FAIL_CMD', 'Bash', {
+      state: 'failed',
+      startedAt: '2026-11-24T00:01:10.000Z',
+      completedAt: '2026-11-24T00:01:17.000Z',
+      text: 'error output\n'.repeat(30),
+      tool: { kind: 'execute', title: 'pnpm test', exitCode: 1 },
+    }),
+    tool('RECOVER_CMD', 'Bash', {
+      state: 'completed',
+      startedAt: '2026-11-24T00:01:18.000Z',
+      completedAt: '2026-11-24T00:01:20.000Z',
+      text: 'all tests green\n',
+      tool: { kind: 'execute', title: 'pnpm test --fix', exitCode: 0 },
+    }),
+    {
+      id: 'ASST_FINAL',
+      role: 'assistant',
+      text: 'Verified and fixed.',
+      reasoning: 'Checked chunks and fixed failing test.',
+      reasoningMs: 1_200,
+      completedAt: '2026-11-24T00:01:22.000Z',
+    },
+  ]
+
+  const thirdParty = projectSessionContext({
+    harnessId: 'pi',
+    summary,
+    messages,
+    official: false,
+    canReadFiles: false,
+  })
+  expect(JSON.stringify(thirdParty.context)).not.toContain('PRIVATE_')
+  expect(JSON.stringify(thirdParty.context)).not.toContain('config.ts')
+  expect(JSON.stringify(thirdParty.context)).not.toContain('OLD_EPOCH')
+  expect(thirdParty.context.diagnostics?.acquisition.redundantReads).toBe(2)
+  expect(thirdParty.context.diagnostics?.acquisition.failedLookups).toBe(1)
+  expect(thirdParty.context.diagnostics?.execution).toMatchObject({
+    maxFailureStreak: 2,
+    recoveredStreaks: 1,
+    slowCalls: 1,
+  })
+  expect(thirdParty.context.diagnostics?.execution.unresolvedFailure).toBeUndefined()
+
+  const official = projectSessionContext({
+    harnessId: 'pi',
+    summary,
+    messages,
+    official: true,
+    canReadFiles: true,
+  })
+  expect(official.context.diagnostics?.acquisition.repeatedFiles).toEqual([
+    expect.objectContaining({ path: 'src/config.ts', reads: 4, redundantReads: 2 }),
+  ])
+  expect(official.context.anatomy?.activeFromTurn).toBe(2)
+  // Active epoch excludes Turn 1's 1,920+ bytes of OLD_EPOCH_OUTPUT
+  expect(official.context.anatomy?.totalBytes).toBeLessThan(2_500)
+  expect(official.context.anatomy?.noiseBytes).toBeGreaterThan(0)
+  expect(official.context.anatomy?.categories.map(c => c.id)).toContain('toolOutputs')
+  expect(official.context.anatomy?.categories.map(c => c.id)).toContain('reasoning')
+  expect(official.context.timelineRibbon?.length).toBeGreaterThanOrEqual(2)
+})
+
+it('exempts snake_case and view_range paginated reads, merges non-detailed repeated extensions, and redacts credentials in command previews', () => {
+  const summary = {
+    id: 'session-redact-1',
+    title: 'Redact check',
+    status: 'idle' as const,
+    mode: 'agent' as const,
+    harnessId: 'pi',
+    cwd: '/Users/dev/project',
+    createdAt: at,
+    updatedAt: at,
+  }
+  const secretAnthropic = `sk-ant-${'a1B2c3D4e5F6'.repeat(3)}`
+  const secretGithub = `ghp_${'X9y8Z7w6V5u4'.repeat(4)}`
+  const secretGateway = `lmg1.${'Q1w2E3r4T5y6'.repeat(3)}abcdefg`
+  const messages: Message[] = [
+    user('U_1'),
+    tool('R_SNAKE_1', 'Read', {
+      state: 'completed',
+      text: 'part-1',
+      tool: {
+        kind: 'read',
+        input: JSON.stringify({ file_path: 'src/a.ts', start_line: 1, end_line: 120 }),
+        locations: ['/Users/dev/project/src/a.ts'],
+      },
+    }),
+    tool('R_SNAKE_2', 'Read', {
+      state: 'completed',
+      text: 'part-2',
+      tool: {
+        kind: 'read',
+        input: JSON.stringify({ file_path: 'src/a.ts', start_line: 121, end_line: 240 }),
+        locations: ['/Users/dev/project/src/a.ts'],
+      },
+    }),
+    tool('R_RANGE_1', 'Read', {
+      state: 'completed',
+      text: 'range-1',
+      tool: {
+        kind: 'read',
+        input: JSON.stringify({ path: 'src/b.ts', view_range: [1, 50] }),
+        locations: ['/Users/dev/project/src/b.ts'],
+      },
+    }),
+    tool('R_RANGE_2', 'Read', {
+      state: 'completed',
+      text: 'range-2',
+      tool: {
+        kind: 'read',
+        input: JSON.stringify({ path: 'src/b.ts', view_range: [51, 100] }),
+        locations: ['/Users/dev/project/src/b.ts'],
+      },
+    }),
+    tool('CMD_SECRET', 'Bash', {
+      state: 'completed',
+      text: 'ok',
+      tool: {
+        kind: 'execute',
+        input: JSON.stringify({
+          command: `ANTHROPIC_API_KEY=${secretAnthropic} CUSTOM_SECRET=topsecretvalue curl https://admin:hunter2@internal.example/api --token ${secretGithub} ${secretGateway}`,
+        }),
+        exitCode: 0,
+      },
+    }),
+  ]
+  const proj = projectSessionContext({
+    harnessId: 'pi',
+    summary,
+    messages,
+    official: true,
+    canReadFiles: true,
+  })
+  expect(proj.context.diagnostics?.acquisition.redundantReads).toBe(0)
+  const serialized = JSON.stringify(proj.context)
+  expect(serialized).not.toContain(secretAnthropic)
+  expect(serialized).not.toContain(secretGithub)
+  expect(serialized).not.toContain(secretGateway)
+  expect(serialized).not.toContain('topsecretvalue')
+  expect(serialized).not.toContain('hunter2')
+
+  // Two distinct .ts files re-read under non-detailed mode collapse into a single '.ts' repeatedFiles entry
+  const nonDetailed = projectSessionContext({
+    harnessId: 'pi',
+    summary,
+    messages: [
+      user('U_2'),
+      tool('D1', 'Read', { state: 'completed', text: 'x', tool: { kind: 'read', locations: ['/Users/dev/project/src/one.ts'] } }),
+      tool('D2', 'Read', { state: 'completed', text: 'x', tool: { kind: 'read', locations: ['/Users/dev/project/src/one.ts'] } }),
+      tool('D3', 'Read', { state: 'completed', text: 'y', tool: { kind: 'read', locations: ['/Users/dev/project/src/two.ts'] } }),
+      tool('D4', 'Read', { state: 'completed', text: 'y', tool: { kind: 'read', locations: ['/Users/dev/project/src/two.ts'] } }),
+    ],
+    official: false,
+    canReadFiles: false,
+  })
+  expect(nonDetailed.context.diagnostics?.acquisition.repeatedFiles).toEqual([
+    expect.objectContaining({ path: '.ts', reads: 4, redundantReads: 2 }),
+  ])
+})
+
+it('projects a 300-turn 1500-message session quickly on both cold and incremental updates', () => {
+  const summary = {
+    id: 'session-bench-300',
+    title: 'Bench 300',
+    status: 'running' as const,
+    mode: 'agent' as const,
+    harnessId: 'pi',
+    cwd: '/Users/dev/project',
+    createdAt: at,
+    updatedAt: at,
+  }
+  const history300: Message[] = []
+  for (let t = 0; t < 300; t++) {
+    history300.push(user(`B_U_${t}`, { text: `question ${t}` }))
+    history300.push(
+      tool(`B_R_${t}`, 'Read', {
+        state: 'completed',
+        text: 'line of code\n'.repeat(25),
+        tool: { kind: 'read', locations: [`/Users/dev/project/src/file-${t % 40}.ts`] },
+      }),
+      tool(`B_E_${t}`, 'Edit', {
+        state: 'completed',
+        tool: {
+          kind: 'edit',
+          diffs: [{ path: `/Users/dev/project/src/file-${t % 40}.ts`, oldText: 'const a = 1\n', newText: 'const a = 2\n' }],
+        },
+      }),
+      tool(`B_C_${t}`, 'Bash', {
+        state: 'completed',
+        startedAt: '2026-11-24T00:00:01.000Z',
+        completedAt: '2026-11-24T00:00:02.000Z',
+        text: 'PASS\n',
+        tool: { kind: 'execute', title: 'vitest run', exitCode: 0 },
+      }),
+      { id: `B_A_${t}`, role: 'assistant', text: 'Updated and verified.\n'.repeat(8), reasoningMs: 400 },
+    )
+  }
+  const tCold0 = performance.now()
+  const cold = projectSessionContext({
+    harnessId: 'pi',
+    summary,
+    messages: history300,
+    official: true,
+    canReadFiles: true,
+  })
+  const coldMs = performance.now() - tCold0
+  expect(coldMs).toBeLessThan(200)
+
+  const appended = [
+    ...history300,
+    tool('B_NEXT_TOOL', 'Read', {
+      state: 'completed',
+      text: 'next file\n'.repeat(20),
+      tool: { kind: 'read', locations: ['/Users/dev/project/src/new-mod.ts'] },
+    }),
+  ]
+  const tInc0 = performance.now()
+  const warm = projectSessionContext(
+    {
+      harnessId: 'pi',
+      summary,
+      messages: appended,
+      official: true,
+      canReadFiles: true,
+    },
+    cold,
+  )
+  const warmMs = performance.now() - tInc0
+  expect(warmMs).toBeLessThan(50)
+  expect(warm.context.vitals?.turns).toBe(300)
 })
