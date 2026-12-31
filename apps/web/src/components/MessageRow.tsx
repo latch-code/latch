@@ -405,7 +405,7 @@ function UserMessage({
         coarse
           ? event => {
               // A tap on the bubble shows its time and copy, a second tap hides them.
-              if (!(event.target instanceof Element && event.target.closest('button, a, time'))) setShown(!shown)
+              if (!(event.target instanceof Element && event.target.closest('button, a, time, .prompt-chip'))) setShown(!shown)
             }
           : undefined
       }>

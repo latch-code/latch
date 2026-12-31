@@ -65,6 +65,7 @@ import { seedWaiting } from '../history/model.ts'
 import { basename, isActive } from '../format.ts'
 import { scopedTemplates } from '../hooks/usePromptTemplates.ts'
 import { useDraftSelect } from '../hooks/draftStore.ts'
+import { snapshotAuthority } from '../core/useHarness.ts'
 import { useHarnessCommandsState } from '../hooks/useHarnessCommands.ts'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { Composer } from '../composer/Composer.tsx'
@@ -444,6 +445,7 @@ function useDraftHarnessCommands(shell: ShellState, enabled: boolean) {
         : '',
     [queryEnabled, shell.snapshot, chosenHarness, submission.worktree, project, provider, model?.model, choice.workspaceId],
   )
+  const authority = snapshotAuthority(shell.snapshot)
   return useHarnessCommandsState(
     queryEnabled
       ? {
@@ -456,6 +458,7 @@ function useDraftHarnessCommands(shell: ShellState, enabled: boolean) {
         }
       : undefined,
     scope,
+    authority,
   )
 }
 
@@ -1499,6 +1502,8 @@ export function SessionComposer({
                 position={editedIndex + 1}
                 stale={!!editedItem && (editedItem.contentRevision ?? 0) !== editing.content.contentRevision}
                 original={editing.content}
+                commands={commands}
+                skills={skills}
                 selection={{ harnessId: summary?.harnessId ?? '', ...(editing.content.model ? { model: editing.content.model } : {}) }}
                 allowAttachments={catalog?.features?.queueAttachments === true}
                 writable={sessionBlock === undefined && !!editedItem && editedItem.state !== 'dropped' && !editedItem.delivery}

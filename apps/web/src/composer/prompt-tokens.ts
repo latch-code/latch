@@ -21,6 +21,7 @@ export interface PromptMark {
   kind: 'skill' | 'command' | 'member' | 'conversation' | 'inspection' | 'quote' | 'image' | 'element'
   name: string
   description?: string
+  inputHint?: string
   figureIssue?: FigureWarning['kind']
   /** A member's mark: its Harness's mark, drawn where the `@` is. */
   media?: ReactNode
@@ -29,10 +30,10 @@ export interface PromptMark {
 export interface PromptCatalogue {
   browserAnchors?: readonly { text: string; label: string; hasNote?: boolean }[] | undefined
   figureIssues?: Readonly<Record<string, FigureWarning>> | undefined
-  commands?: readonly Pick<SessionCommand, 'name' | 'description'>[] | undefined
+  commands?: readonly Pick<SessionCommand, 'name' | 'description' | 'inputHint'>[] | undefined
   skills?: readonly SessionSkill[] | undefined
   /** Latch's own slash actions, run by the page and never sent. */
-  actions?: readonly { name: string; description?: string }[] | undefined
+  actions?: readonly { name: string; description?: string; inputHint?: string }[] | undefined
   /** Members of the team this session leads: `@token` standing on its own is a member's chip. */
   members?: readonly { token: string; name: string; title: string; media?: ReactNode }[] | undefined
 }
@@ -62,8 +63,17 @@ export function promptMarks(text: string, catalogue: PromptCatalogue): PromptMar
   if (head && !head.startsWith('$')) {
     const name = head.slice(1)
     const command = head.startsWith('/') ? catalogue.commands?.find(item => item.name === name) : undefined
-    const mark = skill(0, head) ?? (command && { start: 0, end: head.length, kind: 'command' as const, name: command.name })
-    if (mark) marks.push(command?.description && mark.kind === 'command' ? { ...mark, description: command.description } : mark)
+    const mark =
+      skill(0, head)
+      ?? (command && {
+        start: 0,
+        end: head.length,
+        kind: 'command' as const,
+        name: command.name,
+        ...(command.description ? { description: command.description } : {}),
+        ...(command.inputHint ? { inputHint: command.inputHint } : {}),
+      })
+    if (mark) marks.push(mark)
   }
   if (!marks.length) {
     const action = /^(\s*)[/／]([^\s/／]+)(?=\s|$)/u.exec(text)
@@ -76,6 +86,7 @@ export function promptMarks(text: string, catalogue: PromptCatalogue): PromptMar
         kind: 'command',
         name: found.name,
         ...(found.description ? { description: found.description } : {}),
+        ...(found.inputHint ? { inputHint: found.inputHint } : {}),
       })
     }
   }

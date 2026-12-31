@@ -201,6 +201,46 @@ describe('keyGlyphs and the tooltip words', () => {
     await expect.element(tip).not.toBeInTheDocument()
   })
 
+  it('attaches a portaled preview to an external editor chip and dismisses on typing without polluting editable text', async () => {
+    const chip = document.createElement('span')
+    chip.textContent = '/plan'
+    // Mount Tooltip before `chip` enters `[contenteditable="true"]` to mirror CodeMirror `WidgetType.toDOM()`.
+    const screen = await render(<Tooltip variant="preview" side="top" anchor={chip} content={<strong>切换到规划模式</strong>} />)
+    const editor = document.createElement('div')
+    editor.setAttribute('contenteditable', 'true')
+    editor.append(chip, ' 设计方案')
+    screen.container.prepend(editor)
+    expect(editor.textContent).toBe('/plan 设计方案')
+    expect(document.querySelector('.ui-tooltip')).toBeNull()
+    await page.elementLocator(chip).hover()
+    const tip = page.getByRole('tooltip')
+    await expect.element(tip).toBeVisible()
+    expect(tip.element().textContent).toBe('切换到规划模式')
+    expect(editor.textContent).toBe('/plan 设计方案')
+    expect(chip.getAttribute('aria-describedby')).toBeTruthy()
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+    await expect.element(tip).not.toBeInTheDocument()
+
+    // A touch hold opened inside an editable area resets `held` on typing so the next tap is not swallowed.
+    vi.useFakeTimers()
+    try {
+      chip.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', clientX: 10, clientY: 10, bubbles: true }))
+      vi.advanceTimersByTime(600)
+      chip.dispatchEvent(new PointerEvent('pointerup', { pointerType: 'touch', clientX: 10, clientY: 10, bubbles: true }))
+    } finally {
+      vi.useRealTimers()
+    }
+    await expect.element(tip).toBeVisible()
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true }))
+    await expect.element(tip).not.toBeInTheDocument()
+    let clicked = 0
+    chip.addEventListener('click', () => {
+      clicked++
+    })
+    chip.click()
+    expect(clicked).toBe(1)
+  })
+
   it('waits for the pointer itself to move when a trigger slides under it, and goes when its list scrolls', async () => {
     function List() {
       const ref = useRef<HTMLDivElement>(null)

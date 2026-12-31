@@ -77,6 +77,7 @@ export function SendingMessage({
             role: 'user',
             text: view.submission.prompt,
             ...(shownAttachments.length ? { attachments: shownAttachments } : {}),
+            ...(view.submission.fileRefs?.length ? { fileRefs: view.submission.fileRefs } : {}),
           }}
           arrived={view.state === 'sending'}
         />
