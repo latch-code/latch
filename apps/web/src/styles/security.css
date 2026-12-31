@@ -117,6 +117,9 @@
   text-transform: none !important;
 }
 /* Words inside a pinned line take its colour and size. */
+[data-secure] .ui-panel-tab[data-overflow] {
+  visibility: hidden !important;
+}
 [data-secure]
   :is(
     time,
@@ -327,14 +330,13 @@
 }
 .terminal-panel[data-secure],
 .ssh-tools-dock[data-secure],
+.ssh-tools-overlay[data-secure] > .ssh-tools-surface,
+.ssh-tools[data-secure] .terminal-panel,
 .ssh-tools[data-secure] .terminal-screens {
   background-color: var(--canvas) !important;
 }
 .ssh-tools-overlay[data-secure] {
   background-color: var(--scrim) !important;
-}
-.ssh-tools-overlay[data-secure] > .ssh-tools-surface {
-  background-color: var(--pop) !important;
 }
 [data-secure] .ui-panel-tab-face:hover {
   background-color: var(--hover) !important;
