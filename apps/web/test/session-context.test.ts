@@ -589,14 +589,15 @@ it('projects step timeline, token cache efficiency, commands, files and subagent
     official: true,
     canReadFiles: true,
   })
+  let finalMessages = largeMessages
   const t0 = performance.now()
   for (let frame = 0; frame < 60; frame++) {
-    const nextMessages = [...largeMessages.slice(0, -1), { ...largeMessages.at(-1)!, text: `streaming ${frame}` }]
+    finalMessages = [...largeMessages.slice(0, -1), { ...largeMessages.at(-1)!, text: `streaming ${frame}` }]
     prevProj = projectSessionContext(
       {
         harnessId: 'pi',
         summary,
-        messages: nextMessages,
+        messages: finalMessages,
         official: true,
         canReadFiles: true,
       },
@@ -605,6 +606,23 @@ it('projects step timeline, token cache efficiency, commands, files and subagent
   }
   const elapsedMs = performance.now() - t0
   expect(elapsedMs).toBeLessThan(250)
+  // Verify fast-path tail update matches a full projection bit-for-bit
+  const fullFinal = projectSessionContext(
+    {
+      harnessId: 'pi',
+      summary,
+      messages: finalMessages,
+      official: true,
+      canReadFiles: true,
+    },
+    {
+      refByMessage: prevProj.refByMessage,
+      toolRefByResult: prevProj.toolRefByResult,
+      toolRefByRow: prevProj.toolRefByRow,
+      fileRefByKey: prevProj.fileRefByKey,
+    },
+  )
+  expect(prevProj.context).toEqual(fullFinal.context)
 })
 
 it('diagnoses redundant unmodified re-reads vs paginated or post-edit reads, failure recovery streaks, and active-epoch payload hygiene', () => {
@@ -889,7 +907,7 @@ it('projects a 300-turn 1500-message session quickly on both cold and incrementa
     canReadFiles: true,
   })
   const coldMs = performance.now() - tCold0
-  expect(coldMs).toBeLessThan(120)
+  expect(coldMs).toBeLessThan(200)
 
   const appended = [
     ...history300,

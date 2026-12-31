@@ -362,19 +362,26 @@ function extractPrograms(commandText: string | undefined): string[] {
 }
 
 const COMMAND_REDACT_PATTERNS: readonly RegExp[] = [...LATCH_CREDENTIALS, ...CREDENTIAL_CARRIERS, ...CREDENTIAL_KEYS]
+const previewCommandCache = new Map<string, string | null>()
 
 function previewCommandLine(commandText: string | undefined): string | undefined {
   if (!commandText) return undefined
+  const cached = previewCommandCache.get(commandText)
+  if (cached !== undefined) return cached ?? undefined
   let redacted = commandText
     .replace(/(--(?:token|api[-_]?key|secret|password|auth)(?:=|\s+))\S+/giu, '$1•••')
     .replace(/\b(Bearer\s+)\S+/giu, '$1•••')
     .replace(/\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|AUTH)=)[^\s'"]+/giu, '$1•••')
-  for (const pattern of COMMAND_REDACT_PATTERNS) {
-    redacted = redacted.replace(pattern, '•••')
+  if (redacted.length >= 16 && /[=:@?#./_-]/u.test(redacted)) {
+    for (const pattern of COMMAND_REDACT_PATTERNS) {
+      redacted = redacted.replace(pattern, '•••')
+    }
   }
   const collapsed = escapeSecurityText(redacted.replace(/\s+/gu, ' ').trim())
-  if (!collapsed) return undefined
-  return collapsed.length > 140 ? `${collapsed.slice(0, 139)}…` : collapsed
+  const result = !collapsed ? null : collapsed.length > 140 ? `${collapsed.slice(0, 139)}…` : collapsed
+  if (previewCommandCache.size >= 512) previewCommandCache.clear()
+  previewCommandCache.set(commandText, result)
+  return result ?? undefined
 }
 
 const diffCountCache = new WeakMap<FileDiff, { oldText: string | undefined; newText: string; added: number; removed: number }>()
@@ -595,6 +602,8 @@ function diffLineCounts(diff: FileDiff): { added: number; removed: number } {
     const newMid = next.slice(prefix, nextEnd + 1)
     if (!oldMid.length || !newMid.length) {
       result = { added: newMid.length, removed: oldMid.length }
+    } else if (oldMid.length === 1 && newMid.length === 1) {
+      result = { added: 1, removed: 1 }
     } else {
       // Multiset overlap within the changed middle span bounds line additions/removals in O(N) time.
       const counts = new Map<string, number>()
@@ -624,6 +633,7 @@ interface NormalizedFolderEnv {
   sorted: NormalizedFolder[]
   homePrefix: string | undefined
   envKey: string
+  resolvedPathCache: Map<string, ResolvedProjectFile | null>
 }
 
 let cachedFolderInput: { folders: TaskSummary['folders']; cwd: TaskSummary['cwd']; env: NormalizedFolderEnv } | undefined
@@ -644,6 +654,7 @@ function normalizedFolders(summary: Pick<TaskSummary, 'folders' | 'cwd'> | undef
     sorted: folders.toSorted((a, b) => b.path.length - a.path.length),
     homePrefix: inferHomePrefix(folders),
     envKey: folders.map(folder => `${folder.id}\t${folder.path}`).join('\n'),
+    resolvedPathCache: new Map(),
   }
   cachedFolderInput = { folders: rawFolders, cwd: rawCwd, env }
   return env
@@ -661,9 +672,17 @@ function resolveProjectFile(
   env: ReturnType<typeof normalizedFolders>,
   preferredFolder?: NormalizedFolder,
 ): ResolvedProjectFile | undefined {
-  if (typeof candidate !== 'string') return undefined
+  if (typeof candidate !== 'string' || !env.folders.length) return undefined
+  const cacheKey = preferredFolder ? `${preferredFolder.id}\t${candidate}` : candidate
+  const cached = env.resolvedPathCache.get(cacheKey)
+  if (cached !== undefined) return cached ?? undefined
+  const remember = (val: ResolvedProjectFile | undefined) => {
+    if (env.resolvedPathCache.size >= 2048) env.resolvedPathCache.clear()
+    env.resolvedPathCache.set(cacheKey, val ?? null)
+    return val
+  }
   const trimmed = candidate.trim()
-  if (!trimmed || !env.folders.length) return undefined
+  if (!trimmed) return remember(undefined)
   const absolute =
     trimmed.startsWith('/')
     || /^[A-Za-z]:[\\/]/u.test(trimmed)
@@ -675,18 +694,18 @@ function resolveProjectFile(
     absolute ? trimmed : base ? (base.path === '/' ? `/${trimmed}` : `${base.path}/${trimmed}`) : '',
     env.homePrefix,
   )
-  if (!full || isSecretUncoveredPath(full)) return undefined
+  if (!full || isSecretUncoveredPath(full)) return remember(undefined)
   const root = env.sorted.find(folder =>
     folder.path === '/' ? full.startsWith('/') && full.length > 1 : full.startsWith(`${folder.path}/`),
   )
-  if (!root) return undefined
+  if (!root) return remember(undefined)
   const relative = root.path === '/' ? full.slice(1) : full.slice(root.path.length + 1)
-  if (!isFileMention({ root: root.id, path: relative }) || isSecretUncoveredPath(relative)) return undefined
+  if (!isFileMention({ root: root.id, path: relative }) || isSecretUncoveredPath(relative)) return remember(undefined)
   const fileName = relative.split('/').at(-1) ?? relative
   const dot = fileName.lastIndexOf('.')
   const rawExt = dot > 0 ? fileName.slice(dot + 1).toLowerCase() : undefined
   const ext = rawExt && SAFE_EXTENSIONS.has(rawExt) ? rawExt : undefined
-  return { rootId: root.id, relative, trueKey: `${root.id}\n${relative}`, ...(ext ? { ext } : {}) }
+  return remember({ rootId: root.id, relative, trueKey: `${root.id}\n${relative}`, ...(ext ? { ext } : {}) })
 }
 
 interface ResolvedDiffEntry {
@@ -866,6 +885,111 @@ interface SessionContextRequestLike {
   skills: number
 }
 
+export interface AssistantTailFastState {
+  stepNo: number
+  turnNo: number | undefined
+  turn: ContextPanelTurn | undefined
+  activeFromTurn: number | undefined
+  activeNoiseBytes: number
+  hasStepsOrMessages: boolean
+  nonTailCategories: readonly ContextPanelAnatomyCategory[]
+  nonTailBytes: number
+  prefixAssistantBytes: number
+  prefixAssistantItems: number
+  prefixAssistantEntries: readonly ContextPanelAnatomyItem[]
+  prefixReasoningBytes: number
+  prefixReasoningItems: number
+  prefixReasoningEntries: readonly ContextPanelAnatomyItem[]
+}
+
+export function applyAssistantTailFastUpdate(
+  baseContext: SessionContext,
+  fast: AssistantTailFastState,
+  tailMessage: Message,
+): SessionContext {
+  const payload = getCachedMessagePayload(tailMessage)
+  const newAsstBytes = fast.prefixAssistantBytes + payload.textBytes
+  const newAsstItems = fast.prefixAssistantItems + (payload.textBytes > 0 ? 1 : 0)
+  const newReasonBytes = fast.prefixReasoningBytes + payload.reasoningBytes
+  const newReasonItems = fast.prefixReasoningItems + (payload.reasoningBytes > 0 ? 1 : 0)
+  const entryLabel = fast.turnNo !== undefined ? `#${fast.turnNo} · #${fast.stepNo}` : `#${fast.stepNo}`
+
+  const categories: ContextPanelAnatomyCategory[] = [...fast.nonTailCategories]
+  if (newReasonBytes > 0) {
+    const entries =
+      payload.reasoningBytes > 0
+        ? [
+            ...fast.prefixReasoningEntries,
+            {
+              id: `reason-${fast.stepNo}`,
+              label: entryLabel,
+              bytes: payload.reasoningBytes,
+              ...(payload.reasoningLines > 0 ? { lines: payload.reasoningLines } : {}),
+              ...(fast.turn ? { turn: fast.turn } : {}),
+            },
+          ]
+            .sort((a, b) => b.bytes - a.bytes)
+            .slice(0, ANATOMY_ITEM_LIMIT)
+        : fast.prefixReasoningEntries
+    categories.push({
+      id: 'reasoning',
+      bytes: newReasonBytes,
+      items: newReasonItems,
+      entries,
+    })
+  }
+  if (newAsstBytes > 0) {
+    const entries =
+      payload.textBytes > 0
+        ? [
+            ...fast.prefixAssistantEntries,
+            {
+              id: `asst-${fast.stepNo}`,
+              label: entryLabel,
+              bytes: payload.textBytes,
+              ...(payload.textLines > 0 ? { lines: payload.textLines } : {}),
+              ...(fast.turn ? { turn: fast.turn } : {}),
+            },
+          ]
+            .sort((a, b) => b.bytes - a.bytes)
+            .slice(0, ANATOMY_ITEM_LIMIT)
+        : fast.prefixAssistantEntries
+    categories.push({
+      id: 'assistant',
+      bytes: newAsstBytes,
+      items: newAsstItems,
+      entries,
+    })
+  }
+
+  const totalActiveBytes = fast.nonTailBytes + newAsstBytes + newReasonBytes
+  const nextAnatomy: ContextPanelAnatomy | undefined =
+    totalActiveBytes > 0 && fast.hasStepsOrMessages
+      ? {
+          ...(fast.activeFromTurn !== undefined ? { activeFromTurn: fast.activeFromTurn } : {}),
+          totalBytes: totalActiveBytes,
+          noiseBytes: fast.activeNoiseBytes,
+          categories: categories.sort((a, b) => b.bytes - a.bytes),
+        }
+      : undefined
+  const nextDiagnostics: ContextPanelDiagnostics | undefined = baseContext.diagnostics
+    ? {
+        ...baseContext.diagnostics,
+        hygiene: {
+          ...baseContext.diagnostics.hygiene,
+          activeBytes: totalActiveBytes,
+        },
+      }
+    : undefined
+
+  const { anatomy: _prevAnatomy, diagnostics: _prevDiag, ...rest } = baseContext
+  return {
+    ...rest,
+    ...(nextDiagnostics ? { diagnostics: nextDiagnostics } : {}),
+    ...(nextAnatomy ? { anatomy: nextAnatomy } : {}),
+  }
+}
+
 export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
   windowSteps?: ContextPanelWindowStep[]
   toolDetails?: ContextPanelToolDetail[]
@@ -877,6 +1001,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
   anatomy?: ContextPanelAnatomy
   timelineRibbon?: ContextPanelPhaseSlice[]
   loadingOlder?: true
+  tailFastState?: AssistantTailFastState
 } {
   const {
     standard,
@@ -1107,6 +1232,11 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
 
   const hasProjectedSteps = Boolean(projectedWindowSteps && projectedWindowSteps.length > 0)
   const earlierTurnsOffset = history?.earlier.turns ?? 0
+  const lastMsgIdx = messages.length - 1
+  const hasUnsettledAssistantTail =
+    lastMsgIdx >= 0 && messages[lastMsgIdx]!.role === 'assistant' && messages[lastMsgIdx]!.completedAt === undefined
+  let tailPayloadForFast: CachedMessagePayload | undefined
+  let tailTurnIdForFast: string | undefined
 
   // Step-level tool attribution & chronological phase ribbon accumulators
   const turnToolEvents = new Map<
@@ -1267,33 +1397,47 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
         }
       }
       if (inActiveEpoch && payload) {
-        const turnNo = userTurnCount > 0 ? userTurnCount + earlierTurnsOffset : undefined
-        if (payload.reasoningBytes > 0) {
-          activeReasoningBytes += payload.reasoningBytes
-          activeReasoningItems++
-          if (acceptsTopK(activeReasoningTop, payload.reasoningBytes)) {
-            pushTopK(activeReasoningTop, {
-              id: `reason-${assistantStepCount}`,
-              label: turnNo !== undefined ? `#${turnNo} · #${assistantStepCount}` : `#${assistantStepCount}`,
-              bytes: payload.reasoningBytes,
-              ...(payload.reasoningLines > 0 ? { lines: payload.reasoningLines } : {}),
-              sortBytes: payload.reasoningBytes,
-              ...(currentTurnId ? { turnId: currentTurnId } : {}),
-            })
+        const isTail = hasUnsettledAssistantTail && msgIdx === lastMsgIdx
+        if (isTail) {
+          tailPayloadForFast = payload
+          tailTurnIdForFast = currentTurnId
+          if (payload.reasoningBytes > 0) {
+            activeReasoningBytes += payload.reasoningBytes
+            activeReasoningItems++
           }
-        }
-        if (payload.textBytes > 0) {
-          activeAssistantBytes += payload.textBytes
-          activeAssistantItems++
-          if (acceptsTopK(activeAssistantTop, payload.textBytes)) {
-            pushTopK(activeAssistantTop, {
-              id: `asst-${assistantStepCount}`,
-              label: turnNo !== undefined ? `#${turnNo} · #${assistantStepCount}` : `#${assistantStepCount}`,
-              bytes: payload.textBytes,
-              ...(payload.textLines > 0 ? { lines: payload.textLines } : {}),
-              sortBytes: payload.textBytes,
-              ...(currentTurnId ? { turnId: currentTurnId } : {}),
-            })
+          if (payload.textBytes > 0) {
+            activeAssistantBytes += payload.textBytes
+            activeAssistantItems++
+          }
+        } else {
+          const turnNo = userTurnCount > 0 ? userTurnCount + earlierTurnsOffset : undefined
+          if (payload.reasoningBytes > 0) {
+            activeReasoningBytes += payload.reasoningBytes
+            activeReasoningItems++
+            if (acceptsTopK(activeReasoningTop, payload.reasoningBytes)) {
+              pushTopK(activeReasoningTop, {
+                id: `reason-${assistantStepCount}`,
+                label: turnNo !== undefined ? `#${turnNo} · #${assistantStepCount}` : `#${assistantStepCount}`,
+                bytes: payload.reasoningBytes,
+                ...(payload.reasoningLines > 0 ? { lines: payload.reasoningLines } : {}),
+                sortBytes: payload.reasoningBytes,
+                ...(currentTurnId ? { turnId: currentTurnId } : {}),
+              })
+            }
+          }
+          if (payload.textBytes > 0) {
+            activeAssistantBytes += payload.textBytes
+            activeAssistantItems++
+            if (acceptsTopK(activeAssistantTop, payload.textBytes)) {
+              pushTopK(activeAssistantTop, {
+                id: `asst-${assistantStepCount}`,
+                label: turnNo !== undefined ? `#${turnNo} · #${assistantStepCount}` : `#${assistantStepCount}`,
+                bytes: payload.textBytes,
+                ...(payload.textLines > 0 ? { lines: payload.textLines } : {}),
+                sortBytes: payload.textBytes,
+                ...(currentTurnId ? { turnId: currentTurnId } : {}),
+              })
+            }
           }
         }
       }
@@ -2118,9 +2262,15 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
         }
       })
 
-  const rawCategories: ContextPanelAnatomyCategory[] = []
+  const prefixReasoningEntries = activeReasoningBytes > 0 || hasUnsettledAssistantTail ? finalizeTopEntries(activeReasoningTop) : []
+  const prefixAssistantEntries = activeAssistantBytes > 0 || hasUnsettledAssistantTail ? finalizeTopEntries(activeAssistantTop) : []
+  const tailTurnNo = userTurnCount > 0 ? userTurnCount + earlierTurnsOffset : undefined
+  const tailTurnRef = hasUnsettledAssistantTail && tailTurnIdForFast ? turnOf(tailTurnIdForFast) : undefined
+  const tailEntryLabel = tailTurnNo !== undefined ? `#${tailTurnNo} · #${assistantStepCount}` : `#${assistantStepCount}`
+
+  const nonTailCategories: ContextPanelAnatomyCategory[] = []
   if (activeToolOutBytes > 0) {
-    rawCategories.push({
+    nonTailCategories.push({
       id: 'toolOutputs',
       bytes: activeToolOutBytes,
       items: activeToolOutItems,
@@ -2129,7 +2279,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     })
   }
   if (schemaBytes > 0) {
-    rawCategories.push({
+    nonTailCategories.push({
       id: 'toolSchemas',
       bytes: schemaBytes,
       items: Math.max(1, schemaCount),
@@ -2142,24 +2292,8 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       ],
     })
   }
-  if (activeReasoningBytes > 0) {
-    rawCategories.push({
-      id: 'reasoning',
-      bytes: activeReasoningBytes,
-      items: activeReasoningItems,
-      entries: finalizeTopEntries(activeReasoningTop),
-    })
-  }
-  if (activeAssistantBytes > 0) {
-    rawCategories.push({
-      id: 'assistant',
-      bytes: activeAssistantBytes,
-      items: activeAssistantItems,
-      entries: finalizeTopEntries(activeAssistantTop),
-    })
-  }
   if (activeUserBytes > 0) {
-    rawCategories.push({
+    nonTailCategories.push({
       id: 'userAndRefs',
       bytes: activeUserBytes,
       items: activeUserItems,
@@ -2167,13 +2301,82 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     })
   }
   if (activeInstrBytes > 0) {
-    rawCategories.push({
+    nonTailCategories.push({
       id: 'instructionsAndSkills',
       bytes: activeInstrBytes,
       items: activeUserItems >= 0 ? Math.max(1, activeInstrItems) : 1,
       entries: finalizeTopEntries(activeInstrTop),
     })
   }
+  const nonTailBytes = nonTailCategories.reduce((acc, cat) => acc + cat.bytes, 0)
+
+  const rawCategories: ContextPanelAnatomyCategory[] = [...nonTailCategories]
+  if (activeReasoningBytes > 0) {
+    const entries =
+      tailPayloadForFast && tailPayloadForFast.reasoningBytes > 0
+        ? [
+            ...prefixReasoningEntries,
+            {
+              id: `reason-${assistantStepCount}`,
+              label: tailEntryLabel,
+              bytes: tailPayloadForFast.reasoningBytes,
+              ...(tailPayloadForFast.reasoningLines > 0 ? { lines: tailPayloadForFast.reasoningLines } : {}),
+              ...(tailTurnRef ? { turn: tailTurnRef } : {}),
+            },
+          ]
+            .sort((a, b) => b.bytes - a.bytes)
+            .slice(0, ANATOMY_ITEM_LIMIT)
+        : prefixReasoningEntries
+    rawCategories.push({
+      id: 'reasoning',
+      bytes: activeReasoningBytes,
+      items: activeReasoningItems,
+      entries,
+    })
+  }
+  if (activeAssistantBytes > 0) {
+    const entries =
+      tailPayloadForFast && tailPayloadForFast.textBytes > 0
+        ? [
+            ...prefixAssistantEntries,
+            {
+              id: `asst-${assistantStepCount}`,
+              label: tailEntryLabel,
+              bytes: tailPayloadForFast.textBytes,
+              ...(tailPayloadForFast.textLines > 0 ? { lines: tailPayloadForFast.textLines } : {}),
+              ...(tailTurnRef ? { turn: tailTurnRef } : {}),
+            },
+          ]
+            .sort((a, b) => b.bytes - a.bytes)
+            .slice(0, ANATOMY_ITEM_LIMIT)
+        : prefixAssistantEntries
+    rawCategories.push({
+      id: 'assistant',
+      bytes: activeAssistantBytes,
+      items: activeAssistantItems,
+      entries,
+    })
+  }
+
+  const tailFastState: AssistantTailFastState | undefined =
+    hasUnsettledAssistantTail && tailPayloadForFast
+      ? {
+          stepNo: assistantStepCount,
+          turnNo: tailTurnNo,
+          turn: tailTurnRef,
+          activeFromTurn,
+          activeNoiseBytes,
+          hasStepsOrMessages: messages.length > 0 || steps.length > 0,
+          nonTailCategories,
+          nonTailBytes,
+          prefixAssistantBytes: activeAssistantBytes - tailPayloadForFast.textBytes,
+          prefixAssistantItems: activeAssistantItems - (tailPayloadForFast.textBytes > 0 ? 1 : 0),
+          prefixAssistantEntries,
+          prefixReasoningBytes: activeReasoningBytes - tailPayloadForFast.reasoningBytes,
+          prefixReasoningItems: activeReasoningItems - (tailPayloadForFast.reasoningBytes > 0 ? 1 : 0),
+          prefixReasoningEntries,
+        }
+      : undefined
 
   const totalActiveBytes = rawCategories.reduce((acc, cat) => acc + cat.bytes, 0)
   if (totalActiveBytes > 0 && (messages.length > 0 || steps.length > 0)) {
@@ -2334,5 +2537,6 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     ...(anatomy ? { anatomy } : {}),
     ...(timelineRibbon?.length ? { timelineRibbon } : {}),
     ...(holdsOlder({ history }) ? { loadingOlder: true as const } : {}),
+    ...(tailFastState ? { tailFastState } : {}),
   }
 }

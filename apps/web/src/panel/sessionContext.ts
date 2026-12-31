@@ -14,7 +14,7 @@ import {
   type SessionContext,
   type TaskDetail,
 } from '@latch-code/protocol'
-import { projectRichSessionActivity } from './contextActivity.ts'
+import { applyAssistantTailFastUpdate, projectRichSessionActivity, type AssistantTailFastState } from './contextActivity.ts'
 import { countContextTools } from './contextToolStats.ts'
 
 // Provider, MCP, plugin and ACP names can contain private data even when they look like identifiers.
@@ -270,11 +270,38 @@ interface ContextProjection {
   toolRefByRow: ReadonlyMap<string, string>
   fileTargetByRef: ReadonlyMap<string, FileOpenTarget>
   fileRefByKey: ReadonlyMap<string, string>
+  tailState?: { input: ContextProjectionInput; fast: AssistantTailFastState }
 }
 
 /** The reference maps belong to the workbench and are kept out of the snapshot sent to the module. */
 export function projectSessionContext(
-  {
+  input: ContextProjectionInput,
+  previous?: Pick<ContextProjection, 'refByMessage' | 'toolRefByResult' | 'toolRefByRow' | 'fileRefByKey'>
+    & Partial<Pick<ContextProjection, 'context' | 'messageByRef' | 'toolMessageByRef' | 'fileTargetByRef' | 'tailState'>>,
+): ContextProjection {
+  if (
+    previous?.tailState
+    && previous.context
+    && previous.messageByRef
+    && previous.toolMessageByRef
+    && previous.fileTargetByRef
+    && canReuseContextProjection(previous.tailState.input, input)
+  ) {
+    const prevLast = previous.tailState.input.messages.at(-1)
+    const nextLast = input.messages.at(-1)
+    if (prevLast && nextLast && nextLast.role === 'assistant' && nextLast.completedAt === undefined) {
+      if (prevLast === nextLast || (prevLast.text === nextLast.text && prevLast.reasoning === nextLast.reasoning)) {
+        return previous as ContextProjection
+      }
+      const nextContext = applyAssistantTailFastUpdate(previous.context, previous.tailState.fast, nextLast)
+      return {
+        ...(previous as ContextProjection),
+        context: nextContext,
+        tailState: { input, fast: previous.tailState.fast },
+      }
+    }
+  }
+  const {
     harnessId,
     messages,
     summary,
@@ -287,9 +314,7 @@ export function projectSessionContext(
     contextEvents: compactions,
     official,
     canReadFiles,
-  }: ContextProjectionInput,
-  previous?: Pick<ContextProjection, 'refByMessage' | 'toolRefByResult' | 'toolRefByRow' | 'fileRefByKey'>,
-): ContextProjection {
+  } = input
   const standard = harnessId === 'standard'
   const turns = messages.filter(message => message.role === 'user' && !message.steered)
   const byId = new Map(turns.map((message, index) => [message.id, index]))
@@ -409,7 +434,7 @@ export function projectSessionContext(
   const window = latestWindow(usageReport)
   const freshAt = reportTime(turns.findLast(message => message.freshContext)?.createdAt)
   const tools = countContextTools(messages, message => toolGroup(message, standard))
-  const rich = projectRichSessionActivity({
+  const { tailFastState, ...rich } = projectRichSessionActivity({
     standard,
     ...(official !== undefined ? { official } : {}),
     ...(canReadFiles !== undefined ? { canReadFiles } : {}),
@@ -447,6 +472,7 @@ export function projectSessionContext(
     toolRefByRow,
     fileTargetByRef,
     fileRefByKey,
+    ...(tailFastState ? { tailState: { input, fast: tailFastState } } : {}),
   }
 }
 
