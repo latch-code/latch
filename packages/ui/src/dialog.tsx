@@ -159,7 +159,7 @@ const NO_PICTURE = '[data-secure], input[type="password"], iframe, object, embed
 /** A still picture of a modal about to go, placed where it stands and out of everyone's way; null when it should not have one. */
 function modalPicture(dialog: HTMLDialogElement): HTMLElement | null {
   const surface = dialog.querySelector<HTMLElement>(':scope > :is(.ui-modal-surface, .ui-sheet-surface)')
-  if (!surface || !dialog.open || dialog.matches(NO_PICTURE) || dialog.querySelector(NO_PICTURE)) return null
+  if (!surface || !dialog.open || dialog.closest('[data-secure]') || dialog.querySelector(NO_PICTURE)) return null
   const picture = document.createElement('div')
   if (typeof picture.showPopover !== 'function') return null
   const box = dialog.getBoundingClientRect()

@@ -1409,12 +1409,40 @@ it('traps Tab/Shift+Tab focus, ignores Escape from xterm input, and restores ope
     expect(onClose).not.toHaveBeenCalled()
     xtermInput.remove()
 
-    // Escape from a dialog control closes the dialog.
+    // A nested open <dialog> inside SshToolsDialog (such as ConfirmDialog) owns Escape and Tab without closing SshToolsDialog.
+    const nestedDialog = document.createElement('dialog')
+    nestedDialog.setAttribute('open', '')
+    const nestedButton = document.createElement('button')
+    nestedDialog.appendChild(nestedButton)
+    surface.appendChild(nestedDialog)
     act(() => {
-      first.focus()
-      first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      nestedButton.focus()
+      nestedButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      nestedButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
-    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(nestedButton)
+    expect(onClose).not.toHaveBeenCalled()
+    nestedDialog.remove()
+
+    // An unrelated non-modal <dialog open> outside SshToolsDialog does NOT disable SshToolsDialog's Tab trap or Escape dismissal.
+    const nonModalExternal = document.body.appendChild(document.createElement('dialog'))
+    nonModalExternal.setAttribute('open', '')
+    try {
+      act(() => {
+        last.focus()
+        last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      })
+      expect(document.activeElement).toBe(first)
+
+      // Escape from a dialog control closes the dialog.
+      act(() => {
+        first.focus()
+        first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    } finally {
+      nonModalExternal.remove()
+    }
 
     // Closing the dialog restores focus back to the previous opener button.
     act(() => {

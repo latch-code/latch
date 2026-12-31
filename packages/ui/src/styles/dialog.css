@@ -417,7 +417,9 @@
 
 /* A security surface goes at once: nothing of it lingers to fade out. */
 :is(.ui-dialog, .ui-sheet)[data-secure]:not([open]),
-:is(.ui-dialog, .ui-sheet)[data-secure]:not([open])::backdrop {
+[data-secure] :is(.ui-dialog, .ui-sheet):not([open]),
+:is(.ui-dialog, .ui-sheet)[data-secure]:not([open])::backdrop,
+[data-secure] :is(.ui-dialog, .ui-sheet):not([open])::backdrop {
   transition: none;
 }
 

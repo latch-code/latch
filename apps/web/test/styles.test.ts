@@ -670,6 +670,21 @@ describe('page stylesheets', () => {
     })
     expect(wrong.map(where)).toEqual([])
   })
+
+  it('pins every dialog and modal surface inside [data-secure] to --pop so nested confirmations never turn transparent', () => {
+    const security = declarations().filter(item => item.file === 'security.css')
+    const expand = (selector: string) => list(selector).flatMap(choices)
+    const pinnedSurfaces = security.flatMap(item =>
+      item.property === 'background-color' && item.value === 'var(--pop)' ? expand(item.selector) : [],
+    )
+    expect(pinnedSurfaces).toContain('[data-secure] .ui-dialog-surface')
+    expect(pinnedSurfaces).toContain('[data-secure] .ui-modal-surface')
+    const pinnedOpenOpacity = security.flatMap(item => (item.property === 'opacity' && item.value === '1' ? expand(item.selector) : []))
+    expect(pinnedOpenOpacity).toContain('.ui-modal[data-secure][open]')
+    expect(pinnedOpenOpacity).toContain('[data-secure] .ui-modal[open]')
+    const pendingWords = security.flatMap(item => (item.property === 'opacity' && item.value === '0' ? expand(item.selector) : []))
+    expect(pendingWords).toContain('[data-secure] .ui-button[data-pending] > .ui-button-words')
+  })
 })
 
 /**
