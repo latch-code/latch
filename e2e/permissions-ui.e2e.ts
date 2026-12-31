@@ -10,7 +10,18 @@ import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { expectUnmovedByInjectedStyles } from './helpers/security.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { closeSettings, openSection, openSession, openSettings, permissionControl, permissionWords } from './helpers/layout.ts'
+import {
+  closeSettings,
+  motionEnded,
+  noHorizontalOverflow,
+  openSection,
+  openSession,
+  openSettings,
+  permissionControl,
+  permissionWords,
+  reachable,
+  settleShell,
+} from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
 const OUTPUT = 'test-results/permissions'
@@ -659,6 +670,192 @@ describe('permission states in a browser', () => {
       await rm(configPath, { force: true })
       await page.setViewportSize({ width: 1440, height: 1000 })
       await page.emulateMedia({ colorScheme: 'light' })
+    }
+  })
+
+  it('keeps a confirmation modal opened inside a security surface opaque and pinned across breakpoints and themes', async () => {
+    const viewports = [
+      { label: 'desktop-1440', width: 1440, height: 900, touch: false },
+      { label: 'tablet-768', width: 768, height: 1024, touch: true },
+      { label: 'phone-390', width: 390, height: 844, touch: true },
+      { label: 'phone-320', width: 320, height: 740, touch: true },
+    ] as const
+    const localHostId = testHost.host.hostId
+    const remoteHostId = 'host_remote_linux'
+
+    for (const vp of viewports) {
+      const context = await browser.newContext({
+        viewport: { width: vp.width, height: vp.height },
+        hasTouch: vp.touch,
+        isMobile: vp.touch,
+        deviceScaleFactor: 2,
+        colorScheme: 'light',
+        locale: 'zh-CN',
+      })
+      try {
+        const view = await context.newPage()
+        await enrollBrowser(view, testHost, { name: `SSH确认弹窗 ${vp.label}`, scopes: ['view', 'run', 'approve:standard', 'admin'] })
+        await context.addInitScript(
+          ({ localId, remoteId }) => {
+            const sshListeners = new Set<(event: unknown) => void>()
+            const hostView = {
+              computers: [
+                { hostId: localId, name: 'MacBook Pro', local: true, state: 'online' },
+                {
+                  hostId: remoteId,
+                  name: 'linux-dev',
+                  local: false,
+                  state: 'online',
+                  sshTarget: 'dev@linux-dev',
+                  sshAllowed: true,
+                  canRun: true,
+                },
+              ],
+            }
+            ;(window as unknown as { __openSshTools: () => void }).__openSshTools = () => {
+              for (const listener of sshListeners) listener({ type: 'show', hostId: remoteId })
+            }
+            ;(window as unknown as { latchShell: unknown }).latchShell = {
+              kind: 'electron',
+              platform: 'darwin',
+              devMode: false,
+              computers: {
+                list: async () => hostView,
+                subscribe: () => () => {},
+                open: async () => ({ ok: true }),
+                sshTools: {
+                  subscribe: (callback: (event: unknown) => void) => {
+                    sshListeners.add(callback)
+                    return () => sshListeners.delete(callback)
+                  },
+                  show: async (hostId: string) => {
+                    for (const listener of sshListeners) listener({ type: 'show', hostId })
+                    return { ok: true }
+                  },
+                  start: async (id: string, hostId: string) => {
+                    setTimeout(() => {
+                      for (const listener of sshListeners) {
+                        listener({
+                          type: 'output',
+                          hostId,
+                          id,
+                          sequence: 1,
+                          bytes: new TextEncoder().encode('dev@linux-dev:~$ tail -f server.log\r\nlistening on :8080\r\n'),
+                        })
+                      }
+                    }, 10)
+                    return { ok: true }
+                  },
+                  input: async () => ({ ok: true }),
+                  size: async () => ({ ok: true }),
+                  ack: async () => ({ ok: true }),
+                  close: async (id: string) => {
+                    for (const listener of sshListeners) listener({ type: 'exit', hostId: remoteId, id, code: 0 })
+                    return { ok: true }
+                  },
+                  ports: async () => ({ ok: true, ports: [{ remotePort: 8080, localPort: 58080 }] }),
+                },
+              },
+            }
+          },
+          { localId: localHostId, remoteId: remoteHostId },
+        )
+        await view.reload()
+        await connected(view)
+        if (vp.width < 768) {
+          await view.locator('.phone-list-head').getByRole('button', { name: '新建会话', exact: true }).click()
+        }
+        await view.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true }).fill('补充或插入一条排查命令')
+        await view.evaluate(() => (window as unknown as { __openSshTools: () => void }).__openSshTools())
+        const sshPanel = view.locator('.ssh-tools[data-secure]')
+        await sshPanel.waitFor()
+        await sshPanel.getByRole('button', { name: '打开终端', exact: true }).click()
+        const endTrigger = sshPanel.getByRole('button', { name: '结束终端', exact: true })
+        await endTrigger.waitFor()
+        await endTrigger.click()
+
+        const confirm = view.getByRole('dialog', { name: '结束 SSH 终端？', exact: true })
+        await confirm.getByText('关闭终端会中断正在执行的前台命令。已开启的端口转发会保留。', { exact: true }).waitFor()
+        const surfaceSelector =
+          vp.width < 768 ? 'dialog.confirm-dialog[open] > .ui-sheet-surface' : 'dialog.confirm-dialog[open] > .ui-modal-surface'
+        const pinnedSelectors =
+          vp.width < 768
+            ? [
+                'dialog.confirm-dialog[open]',
+                surfaceSelector,
+                'dialog.confirm-dialog[open] .ui-sheet-top',
+                'dialog.confirm-dialog[open] .ui-sheet-grabber',
+                'dialog.confirm-dialog[open] .ui-sheet-header',
+                'dialog.confirm-dialog[open] .ui-sheet-title',
+                'dialog.confirm-dialog[open] .ui-modal-body',
+                'dialog.confirm-dialog[open] .ui-confirm-message',
+                'dialog.confirm-dialog[open] .ui-modal-footer',
+                'dialog.confirm-dialog[open] .ui-button',
+              ]
+            : [
+                'dialog.confirm-dialog[open]',
+                surfaceSelector,
+                'dialog.confirm-dialog[open] .ui-modal-header',
+                'dialog.confirm-dialog[open] .ui-modal-header h2',
+                'dialog.confirm-dialog[open] .ui-modal-body',
+                'dialog.confirm-dialog[open] .ui-confirm-message',
+                'dialog.confirm-dialog[open] .ui-modal-footer',
+                'dialog.confirm-dialog[open] .ui-button',
+              ]
+
+        for (const [theme, expectedDialogSurface] of [
+          ['light', 'rgb(255, 255, 255)'],
+          ['dark', 'rgb(39, 39, 44)'],
+        ] as const) {
+          await view.emulateMedia({ colorScheme: theme })
+          await settleShell(view)
+          await motionEnded(view)
+          await noHorizontalOverflow(view, confirm)
+          const cancelBtn = confirm.getByRole('button', { name: '取消', exact: true })
+          const destroyBtn = confirm.getByRole('button', { name: '结束终端', exact: true })
+          await reachable(cancelBtn)
+          await reachable(destroyBtn)
+          if (vp.width < 768) {
+            expect((await destroyBtn.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+          }
+          const background = await view.locator(surfaceSelector).evaluate(el => getComputedStyle(el).backgroundColor)
+          expect(background).not.toBe('rgba(0, 0, 0, 0)')
+          if (vp.width >= 768) expect(background).toBe(expectedDialogSurface)
+          await expectUnmovedByInjectedStyles(view, pinnedSelectors)
+          await view.screenshot({ path: `${OUTPUT}/ssh-confirm--${vp.label}--${theme}.png`, animations: 'disabled' })
+        }
+
+        // In narrow overlay mode, Tab wraps strictly inside ConfirmDialog rather than jumping out to SshToolsDialog.
+        if (vp.width === 768) {
+          const destroyBtn = confirm.getByRole('button', { name: '结束终端', exact: true })
+          await destroyBtn.focus()
+          await view.keyboard.press('Tab')
+          expect(await confirm.evaluate(el => el.contains(document.activeElement))).toBe(true)
+        }
+
+        await view.keyboard.press('Escape')
+        await confirm.waitFor({ state: 'detached' })
+        expect(await sshPanel.isVisible()).toBe(true)
+        expect(await view.evaluate(() => document.querySelector('[data-modal-picture]'))).toBeNull()
+        await expect.poll(() => endTrigger.evaluate(el => el === document.activeElement)).toBe(true)
+
+        // Reduced-motion + repeated open/close cycles leave zero exit-snapshot or detached dialog leaks.
+        if (vp.width === 1440) {
+          await view.emulateMedia({ reducedMotion: 'reduce' })
+          const baselineNodes = await view.evaluate(() => document.querySelectorAll('*').length)
+          for (let cycle = 0; cycle < 10; cycle++) {
+            await endTrigger.click()
+            await confirm.waitFor({ state: 'visible' })
+            await view.keyboard.press('Escape')
+            await confirm.waitFor({ state: 'detached' })
+          }
+          expect(await view.evaluate(() => document.querySelector('[data-modal-picture]'))).toBeNull()
+          expect(await view.evaluate(() => document.querySelectorAll('dialog.confirm-dialog').length)).toBe(0)
+          expect(await view.evaluate(() => document.querySelectorAll('*').length)).toBeLessThanOrEqual(baselineNodes + 2)
+        }
+      } finally {
+        await context.close()
+      }
     }
   })
 })

@@ -428,6 +428,20 @@ function visibleFocusables(root: HTMLElement): HTMLElement[] {
   })
 }
 
+function isNativeModalOpen(dialog: Element): boolean {
+  try {
+    return dialog.matches(':modal')
+  } catch {
+    return false
+  }
+}
+
+function hasActiveModalLayer(root: HTMLElement | null, target?: EventTarget | null): boolean {
+  if (target instanceof Element && target.closest('dialog[open]')) return true
+  if (root?.querySelector('dialog[open]')) return true
+  return Array.from(document.querySelectorAll('dialog[open]')).some(isNativeModalOpen)
+}
+
 export function SshToolsDialog({
   computer,
   project,
@@ -464,6 +478,7 @@ export function SshToolsDialog({
 
   useEffect(() => {
     if (isModalDialog) {
+      if (hasActiveModalLayer(dialogRef.current)) return
       if (!wasModalOpenRef.current) {
         const active = document.activeElement
         if (active instanceof HTMLElement && !dialogRef.current?.contains(active)) {
@@ -592,6 +607,7 @@ export function SshToolsDialog({
       if (event.defaultPrevented || event.key !== 'Escape') return
       const target = event.target
       if (target instanceof HTMLElement && target.classList.contains('xterm-helper-textarea')) return
+      if (hasActiveModalLayer(dialogRef.current, target)) return
       event.preventDefault()
       exit()
     }
@@ -713,16 +729,16 @@ export function SshToolsDialog({
       hidden={!open}
       style={dock ? { left: dock.left, right: dock.right ?? 0, bottom: dock.bottom, height: dock.height } : undefined}
       onKeyDown={event => {
-        if (!isModalDialog) return
+        if (!isModalDialog || event.defaultPrevented || (event.key !== 'Escape' && event.key !== 'Tab')) return
+        const target = event.target
+        if (hasActiveModalLayer(dialogRef.current, target)) return
         if (event.key === 'Escape') {
-          const target = event.target
           if (target instanceof HTMLElement && target.classList.contains('xterm-helper-textarea')) return
           event.preventDefault()
           event.stopPropagation()
           exit()
           return
         }
-        if (event.key !== 'Tab') return
         const root = dialogRef.current
         if (!root) return
         const items = visibleFocusables(root)

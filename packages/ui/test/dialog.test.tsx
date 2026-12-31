@@ -497,4 +497,24 @@ describe('a modal that only an answer may end', () => {
     await expect.poll(() => delivered.mock.calls.length).toBeGreaterThanOrEqual(2)
     await expect.poll(() => onClose.mock.calls.length).toBe(1)
   })
+
+  it('leaves no exit snapshot behind when a modal unmounts inside a security surface', async () => {
+    function Hosted({ secure }: { secure: boolean }) {
+      const [open, setOpen] = useState(true)
+      return (
+        <section data-secure={secure ? '' : undefined}>
+          {open && (
+            <Modal label="结束 SSH 终端？" onClose={() => setOpen(false)}>
+              <Button onClick={() => setOpen(false)}>取消</Button>
+            </Modal>
+          )}
+        </section>
+      )
+    }
+    const screen = await render(<Hosted secure />)
+    await expect.element(screen.getByRole('dialog', { name: '结束 SSH 终端？' })).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '取消' }))
+    await expect.element(screen.getByRole('dialog', { name: '结束 SSH 终端？' })).not.toBeInTheDocument()
+    expect(document.querySelector('[data-modal-picture]')).toBeNull()
+  })
 })
