@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useMounted } from '../hooks/useMounted.ts'
-import type { AttachmentSelection, QueuedPromptContent } from '@latch-code/protocol'
+import type { AttachmentSelection, QueuedPromptContent, SessionCommand, SessionSkill } from '@latch-code/protocol'
 import { Button, InlineNotice } from '@latch-code/ui'
 import { inlineError, isUncertain } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
@@ -46,6 +46,8 @@ export function QueueEditForm({
   position,
   stale,
   original,
+  commands,
+  skills,
   selection,
   allowAttachments,
   writable,
@@ -60,6 +62,8 @@ export function QueueEditForm({
   position: number
   stale: boolean
   original: QueuedPromptContent
+  commands?: readonly SessionCommand[] | undefined
+  skills?: readonly SessionSkill[] | undefined
   selection: AttachmentSelection
   allowAttachments: boolean
   writable: boolean
@@ -185,7 +189,7 @@ export function QueueEditForm({
           inputRef={input}
           value={text}
           onChange={value => setText(value)}
-          catalogue={{ figureIssues: figureIssue?.warnings }}
+          catalogue={{ commands, skills, figureIssues: figureIssue?.warnings }}
           attributes={{ label: COPY.message }}
           placeholder={COPY.message}
           disabled={locked}

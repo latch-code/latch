@@ -59,6 +59,7 @@ export function Tooltip({
   variant,
   side = variant === 'preview' ? 'bottom' : 'top',
   describe = true,
+  anchor: externalAnchor,
   children,
 }: {
   /** Nothing to show: the trigger renders alone, in the same place, so adding a tooltip later never remounts it. */
@@ -68,8 +69,10 @@ export function Tooltip({
   variant?: 'preview'
   side?: 'top' | 'bottom' | 'right'
   describe?: boolean
+  /** An existing DOM trigger managed outside React (such as an atomic editor widget). */
+  anchor?: HTMLElement | null
   /** One element; the tooltip listens to it and places itself next to it. */
-  children: ReactElement
+  children?: ReactElement
 }) {
   const active = content !== undefined
   const id = useId()
@@ -77,8 +80,9 @@ export function Tooltip({
   if (!active && open) setOpen(false)
   const layer = useRef<HTMLSpanElement>(null)
   const preview = variant === 'preview'
+  const portaled = preview || externalAnchor !== undefined
   const trigger = useRef<HTMLElement>(null)
-  const child = preview && isValidElement<{ ref?: Ref<HTMLElement> }>(children) ? children : undefined
+  const child = preview && externalAnchor === undefined && isValidElement<{ ref?: Ref<HTMLElement> }>(children) ? children : undefined
   const childRef = child?.props.ref
   const attach = useCallback((node: HTMLElement | null) => mergeRefs(trigger, childRef)(node), [childRef])
   const dismissPreview = useRef<() => void>(undefined)
@@ -89,7 +93,7 @@ export function Tooltip({
   // Shown before it is placed: a hidden popover has no size to measure.
   useLayoutEffect(() => {
     const element = layer.current
-    const anchor = preview ? trigger.current : element?.previousElementSibling
+    const anchor = externalAnchor ?? (preview ? trigger.current : element?.previousElementSibling)
     const shown = open && active && anchor?.getAttribute('aria-expanded') !== 'true'
     setPopover(element, shown)
     if (!shown || !element || !anchor) return undefined
@@ -115,12 +119,12 @@ export function Tooltip({
       unpin()
       delete element.dataset.glide
     }
-  }, [open, active, side, content, shortcut, preview])
+  }, [open, active, side, content, shortcut, preview, externalAnchor])
 
   // A preview only exists while open. Keep any descriptions the trigger already had.
-  const described = active && describe && (!preview || open)
+  const described = active && describe && (!portaled || open)
   useLayoutEffect(() => {
-    const anchor = preview ? trigger.current : layer.current?.previousElementSibling
+    const anchor = externalAnchor ?? (preview ? trigger.current : layer.current?.previousElementSibling)
     if (!described || !anchor) return undefined
     anchor.setAttribute('aria-describedby', [anchor.getAttribute('aria-describedby'), id].filter(Boolean).join(' '))
     return () => {
@@ -132,17 +136,19 @@ export function Tooltip({
       if (others.length > 0) anchor.setAttribute('aria-describedby', others.join(' '))
       else anchor.removeAttribute('aria-describedby')
     }
-  }, [described, id, preview])
+  }, [described, id, preview, externalAnchor])
 
   useLayoutEffect(() => {
-    if (!open || !preview || !trigger.current || !layer.current || !dismissPreview.current) return undefined
-    return watchPreview(trigger.current, layer.current, dismissPreview.current)
-  }, [open, preview])
+    const anchor = externalAnchor ?? trigger.current
+    if (!open || !preview || !anchor || !layer.current || !dismissPreview.current) return undefined
+    return watchPreview(anchor, layer.current, dismissPreview.current)
+  }, [open, preview, externalAnchor])
 
   useEffect(() => {
     const element = layer.current
-    const anchor = preview ? trigger.current : element?.previousElementSibling
+    const anchor = externalAnchor ?? (preview ? trigger.current : element?.previousElementSibling)
     if (!active || !(anchor instanceof HTMLElement)) return undefined
+    const editable = anchor.closest<HTMLElement>('[contenteditable="true"]')
     watchPointer()
     let timer: ReturnType<typeof setTimeout> | undefined
     let holdTimer: ReturnType<typeof setTimeout> | undefined
@@ -165,6 +171,13 @@ export function Tooltip({
       stopWaiting?.()
       stopWaiting = undefined
     }
+    const onEditableInput = () => {
+      hide(false)
+    }
+    const onEditableKey = (event: KeyboardEvent) => {
+      if (event.key === 'Shift' || event.key === 'Meta' || event.key === 'Control' || event.key === 'Alt') return
+      hide(false)
+    }
     const engage = () => {
       if (engaged) return
       engaged = true
@@ -180,6 +193,8 @@ export function Tooltip({
       anchor.addEventListener('contextmenu', contextmenu)
       anchor.addEventListener('blur', blur)
       anchor.addEventListener('keydown', key)
+      editable?.addEventListener('input', onEditableInput, true)
+      editable?.addEventListener('keydown', onEditableKey, true)
     }
     const disengage = () => {
       if (!engaged || held || start !== null) return
@@ -194,21 +209,29 @@ export function Tooltip({
       anchor.removeEventListener('contextmenu', contextmenu)
       anchor.removeEventListener('blur', blur)
       anchor.removeEventListener('keydown', key)
+      editable?.removeEventListener('input', onEditableInput, true)
+      editable?.removeEventListener('keydown', onEditableKey, true)
     }
     const show = (immediate: boolean) => {
       clearTimeout(timer)
       if (anchor.getAttribute('aria-expanded') === 'true' || (preview && layer.current)) return
+      if (editable && anchor.ownerDocument.querySelector('.ui-suggest:popover-open')) return
       glide.current = !preview && !immediate && isWarm()
       if (immediate || glide.current) setOpen(true)
       else
         timer = setTimeout(() => {
-          if (anchor.getAttribute('aria-expanded') !== 'true') setOpen(true)
+          if (
+            anchor.getAttribute('aria-expanded') !== 'true'
+            && !(editable && anchor.ownerDocument.querySelector('.ui-suggest:popover-open'))
+          )
+            setOpen(true)
         }, HOVER_DELAY)
     }
     /** `glideNext`: a neighbour hovered right after takes over from here; not when a scroll moved the trigger away. */
     const hide = (glideNext = true) => {
       clearTimeout(timer)
-      if (glideNext && element?.matches(':popover-open')) markWarm(element)
+      const current = layer.current ?? element
+      if (glideNext && current?.matches(':popover-open')) markWarm(current)
       setOpen(false)
       stopDismissing()
     }
@@ -321,9 +344,9 @@ export function Tooltip({
       anchor.removeEventListener('pointerdown', down)
       anchor.removeEventListener('focus', focus)
     }
-  }, [active, preview])
+  }, [active, preview, externalAnchor])
 
-  const surface = active && (!preview || open) && (
+  const surface = active && (!portaled || open) && (
     <span ref={layer} id={id} popover="manual" role="tooltip" className="ui-tooltip" data-variant={variant}>
       {preview ? (
         <LayerClose.Provider value={closePreview}>
@@ -337,7 +360,7 @@ export function Tooltip({
   return (
     <>
       {child ? cloneElement(child, { ref: attach }) : children}
-      {preview && surface ? createPortal(surface, document.body) : surface}
+      {portaled && surface ? createPortal(surface, document.body) : surface}
     </>
   )
 }

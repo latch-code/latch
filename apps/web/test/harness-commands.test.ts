@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { HarnessCommandCatalogue } from '@latch-code/protocol'
 import { pageApi } from '../src/core/api.ts'
-import { useHarnessCommandsState } from '../src/hooks/useHarnessCommands.ts'
+import { hasCatalogueTokens, peekHarnessCommands, useHarnessCommandsState } from '../src/hooks/useHarnessCommands.ts'
 
 vi.mock('../src/core/api.ts', async original => ({
   ...(await original<typeof import('../src/core/api.ts')>()),
@@ -62,6 +62,56 @@ it('shares a pending lookup within the same authority and ignores a stale catalo
     expect(visible()).toEqual(['own', 'other'])
   } finally {
     act(() => root.unmount())
+    hidden.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('synchronously peeks the resolved catalogue under the same authority, skips polling when poll is false, and clears on authority change', async () => {
+  expect(hasCatalogueTokens('/plan 设计方案')).toBe(true)
+  expect(hasCatalogueTokens('  ／model')).toBe(true)
+  expect(hasCatalogueTokens('请用 $lark-apps 检查')).toBe(true)
+  expect(hasCatalogueTokens('普通文本 /Users/alex/notes.md')).toBe(false)
+  expect(hasCatalogueTokens('https://example.com/plan')).toBe(false)
+
+  api.mockResolvedValue({
+    catalogue: {
+      commands: [{ name: 'plan', description: 'Switch to plan mode', inputHint: '[open|<description>]' }],
+      skills: [{ name: 'lark-apps', invocation: '$lark-apps', description: '飞书应用' }],
+      source: 'harness',
+      reportedAt: 'now',
+    },
+  })
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const setIntervalSpy = vi.spyOn(window, 'setInterval')
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  function OneShot({ authority }: { authority: string }) {
+    const { catalogue, loading } = useHarnessCommandsState(
+      { harnessId: 'codex', workspaceId: 'ws_1', mode: 'agent' },
+      `scope:${authority}`,
+      { authority, poll: false },
+    )
+    return createElement('output', null, loading ? 'loading' : (catalogue?.commands[0]?.name ?? 'none'))
+  }
+  try {
+    setIntervalSpy.mockClear()
+    await act(async () => {
+      root.render(createElement(OneShot, { authority: 'auth-1' }))
+    })
+    expect(host.textContent).toBe('plan')
+    expect(setIntervalSpy).not.toHaveBeenCalled()
+    expect(peekHarnessCommands(api.scope, 'auth-1', 'codex', 'ws_1')?.commands[0]?.name).toBe('plan')
+    // A different authority never sees the previous authority's cached catalogue, and switching wipes it immediately.
+    expect(peekHarnessCommands(api.scope, 'auth-2', 'codex', 'ws_1')).toBeUndefined()
+    await act(async () => {
+      root.render(createElement(OneShot, { authority: 'auth-2' }))
+    })
+    expect(peekHarnessCommands(api.scope, 'auth-1', 'codex', 'ws_1')).toBeUndefined()
+  } finally {
+    act(() => root.unmount())
+    setIntervalSpy.mockRestore()
     hidden.mockRestore()
     vi.unstubAllGlobals()
   }

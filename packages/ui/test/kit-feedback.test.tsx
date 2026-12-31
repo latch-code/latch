@@ -201,6 +201,26 @@ describe('keyGlyphs and the tooltip words', () => {
     await expect.element(tip).not.toBeInTheDocument()
   })
 
+  it('attaches a portaled preview to an external editor chip and dismisses on typing without polluting editable text', async () => {
+    const editor = document.createElement('div')
+    editor.setAttribute('contenteditable', 'true')
+    const chip = document.createElement('span')
+    chip.textContent = '/plan'
+    editor.append(chip, ' 设计方案')
+    const screen = await render(<Tooltip variant="preview" side="top" anchor={chip} content={<strong>切换到规划模式</strong>} />)
+    screen.container.prepend(editor)
+    expect(editor.textContent).toBe('/plan 设计方案')
+    expect(document.querySelector('.ui-tooltip')).toBeNull()
+    await page.elementLocator(chip).hover()
+    const tip = page.getByRole('tooltip')
+    await expect.element(tip).toBeVisible()
+    expect(tip.element().textContent).toBe('切换到规划模式')
+    expect(editor.textContent).toBe('/plan 设计方案')
+    expect(chip.getAttribute('aria-describedby')).toBeTruthy()
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+    await expect.element(tip).not.toBeInTheDocument()
+  })
+
   it('waits for the pointer itself to move when a trigger slides under it, and goes when its list scrolls', async () => {
     function List() {
       const ref = useRef<HTMLDivElement>(null)

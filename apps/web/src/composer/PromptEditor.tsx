@@ -18,7 +18,7 @@ import { escapeSecurityText } from '@latch-code/protocol'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { fencedParts } from '../conversation/fencedParts.ts'
 import { webLinks } from '../webLinks.ts'
-import { chipIcon, chipLabel, chipSpokenText, chipTip } from './PromptChip.tsx'
+import { chipIcon, chipLabel, chipSpokenText, chipTip, PromptChipTooltip } from './PromptChip.tsx'
 import { promptChips, type PromptCatalogue, type PromptChip } from './prompt-tokens.ts'
 import { pendingReferences } from './referenceCompletion.ts'
 import { terminalExcerptField } from './terminalExcerptDecorations.tsx'
@@ -67,7 +67,11 @@ function chipSource(
   { catalogue, refs, hint, openReference }: Pick<PromptEditorProps, 'catalogue' | 'refs' | 'hint' | 'openReference'>,
   invokeOpenReference: (token: string) => void,
 ): ChipSource {
-  const actions = catalogue.actions?.map(({ name, description }) => (description ? { name, description } : { name }))
+  const actions = catalogue.actions?.map(({ name, description, inputHint }) => ({
+    name,
+    ...(description ? { description } : {}),
+    ...(inputHint ? { inputHint } : {}),
+  }))
   return {
     catalogue: { ...catalogue, actions },
     refs: refs ?? [],
@@ -101,17 +105,36 @@ class ChipWidget extends WidgetType {
   ) {
     super()
   }
-  override eq(other: ChipWidget): boolean {
+  private sameContent(other: ChipWidget): boolean {
     return (
-      other.openReference === this.openReference
+      Boolean(other.openReference) === Boolean(this.openReference)
       && other.token === this.token
-      && other.selected === this.selected
       && other.chip.kind === this.chip.kind
       && (other.chip.kind === 'image' ? other.chip.figureIssue : undefined)
         === (this.chip.kind === 'image' ? this.chip.figureIssue : undefined)
+      && (other.chip.kind === 'command' ? other.chip.inputHint : undefined)
+        === (this.chip.kind === 'command' ? this.chip.inputHint : undefined)
       && chipLabel(other.chip) === chipLabel(this.chip)
       && chipTip(other.chip) === chipTip(this.chip)
     )
+  }
+  override eq(other: ChipWidget): boolean {
+    return other.openReference === this.openReference && other.selected === this.selected && this.sameContent(other)
+  }
+  override updateDOM(dom: HTMLElement): boolean {
+    if (dom instanceof HTMLButtonElement !== Boolean(this.openReference)) return false
+    if (dom.dataset.kind !== this.chip.kind) return false
+    const label = dom.querySelector('.prompt-chip-label')
+    const spoken = dom.querySelector('.prompt-chip-token')
+    if (label?.textContent !== chipLabel(this.chip) || spoken?.textContent !== chipSpokenText(this.chip, this.token)) return false
+    const issue = this.chip.kind === 'image' ? this.chip.figureIssue : undefined
+    if ((dom.dataset.figureIssue ?? undefined) !== issue) return false
+    const hint = this.chip.kind === 'command' ? (this.chip.inputHint ?? '') : ''
+    if ((dom.dataset.hint ?? '') !== hint) return false
+    if (dom instanceof HTMLButtonElement) dom.onclick = () => this.openReference?.(this.token)
+    if (this.selected) dom.dataset.selected = ''
+    else delete dom.dataset.selected
+    return true
   }
   toDOM(): HTMLElement {
     const chip = document.createElement(this.openReference ? 'button' : 'span')
@@ -121,12 +144,12 @@ class ChipWidget extends WidgetType {
     }
     chip.className = 'prompt-chip'
     chip.dataset.kind = this.chip.kind
+    if (this.chip.kind === 'command' && this.chip.inputHint) chip.dataset.hint = this.chip.inputHint
     if (this.selected) chip.dataset.selected = ''
-    chip.title = chipTip(this.chip)
     if (this.chip.kind === 'image' && this.chip.figureIssue) {
       chip.dataset.figureIssue = this.chip.figureIssue
       chip.setAttribute('role', 'img')
-      chip.setAttribute('aria-label', chip.title)
+      chip.setAttribute('aria-label', chipTip(this.chip))
     }
     const icon = document.createElement('span')
     icon.className = 'prompt-chip-icon'
@@ -139,9 +162,15 @@ class ChipWidget extends WidgetType {
     spoken.className = 'prompt-chip-token'
     spoken.textContent = chipSpokenText(this.chip, this.token)
     chip.append(icon, label, spoken)
-    // The glyph box keeps its 14px from the start, so the line does not move when React draws into it.
+    // The glyph box keeps its size from the start, so the line does not move when React draws into it;
+    // the hover tooltip portals to document.body only while open, adding no DOM inside the editor.
     const root = createRoot(icon)
-    root.render(chipIcon(this.chip))
+    root.render(
+      <>
+        {chipIcon(this.chip)}
+        <PromptChipTooltip anchor={chip} chip={this.chip} token={this.token} />
+      </>,
+    )
     glyphs.set(chip, root)
     return chip
   }
@@ -848,9 +877,9 @@ function sameSource(a: SourceSnapshot, b: SourceSnapshot): boolean {
   return (
     a.hint === b.hint
     && a.hasOpenReference === b.hasOpenReference
-    && sameList(a.commands, b.commands, (x, y) => x.name === y.name && x.description === y.description)
+    && sameList(a.commands, b.commands, (x, y) => x.name === y.name && x.description === y.description && x.inputHint === y.inputHint)
     && sameList(a.skills, b.skills, (x, y) => x.invocation === y.invocation && x.name === y.name && x.description === y.description)
-    && sameList(a.actions, b.actions, (x, y) => x.name === y.name && x.description === y.description)
+    && sameList(a.actions, b.actions, (x, y) => x.name === y.name && x.description === y.description && x.inputHint === y.inputHint)
     && sameList(a.members, b.members, (x, y) => x.token === y.token && x.name === y.name && x.title === y.title)
     && sameFigureIssues(a.figureIssues, b.figureIssues)
     && sameList(a.browserAnchors, b.browserAnchors, (x, y) => x.text === y.text && x.label === y.label && x.hasNote === y.hasNote)

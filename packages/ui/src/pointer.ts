@@ -5,6 +5,7 @@ import { useEffect, type RefObject } from 'react'
  * the elements arriving there pointer enter events at that same spot: hover follows only the pointer's own movement.
  */
 const last = { x: Number.NaN, y: Number.NaN }
+let moving = false
 const moves = new Set<() => void>()
 let watching = false
 
@@ -18,15 +19,29 @@ export function watchPointer(): void {
       if (event.pointerType === 'touch' || (event.clientX === last.x && event.clientY === last.y)) return
       last.x = event.clientX
       last.y = event.clientY
+      moving = true
+      queueMicrotask(() => {
+        moving = false
+      })
       for (const moved of [...moves]) moved()
+    },
+    { capture: true, passive: true },
+  )
+  window.addEventListener(
+    'scroll',
+    () => {
+      moving = false
     },
     { capture: true, passive: true },
   )
 }
 
-/** The event happened where the pointer last moved to: content moved under it, the pointer did not. */
+/**
+ * The event happened where the pointer last rested: content moved under it, the pointer did not. WebKit dispatches
+ * `pointermove` on `window` synchronously before `pointerenter` at that new spot, while `moving` is still true.
+ */
 export function pointerStill(event: { clientX: number; clientY: number }): boolean {
-  return Math.abs(event.clientX - last.x) < 1 && Math.abs(event.clientY - last.y) < 1
+  return !moving && Math.abs(event.clientX - last.x) < 1 && Math.abs(event.clientY - last.y) < 1
 }
 
 /** Calls `moved` on each movement of the pointer itself, before the page's own listeners; the result stops it. */
