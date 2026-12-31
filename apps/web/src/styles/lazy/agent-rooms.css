@@ -358,6 +358,10 @@
     -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
     mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
   }
+  .agent-room-timeline-shell[data-has-backdrop] > .agent-room-timeline:is([data-hold-width], [data-pane-moving]) {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
 
   /* ---- Single quiet 52px top bar (unified with Single Personal Agent .topbar-frame) ---- */
   .agent-room-header {

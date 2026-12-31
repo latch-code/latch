@@ -75,40 +75,39 @@ describe('a scroller that keeps its width during a drag', () => {
     expect(timeline.dataset.holdWidth).toBeUndefined()
   })
 
-  it('holds width during width-changing pane transitions and ignores height-only ones', async () => {
+  it('marks data-pane-moving during pane transitions without freezing width out of sync with the column', async () => {
     const timeline = await draw()
     let endHeight = () => {}
     await act(async () => {
       endHeight = beginPaneTransition(500, { width: false })
     })
     expect(timeline.dataset.holdWidth).toBeUndefined()
+    expect(timeline.hasAttribute('data-pane-moving')).toBe(true)
     await act(async () => {
       endHeight()
     })
+    expect(timeline.hasAttribute('data-pane-moving')).toBe(false)
 
     let endWidth = () => {}
     await act(async () => {
       endWidth = beginPaneTransition(500)
     })
-    expect(timeline.dataset.holdWidth).toBe('')
-    expect(timeline.style.getPropertyValue('--held-width')).toBe('912.5px')
+    expect(timeline.dataset.holdWidth).toBeUndefined()
+    expect(timeline.style.getPropertyValue('--held-width')).toBe('')
+    expect(timeline.hasAttribute('data-pane-moving')).toBe(true)
     await act(async () => {
       endWidth()
     })
-    expect(timeline.dataset.holdWidth).toBeUndefined()
-    expect(timeline.style.getPropertyValue('--held-width')).toBe('')
+    expect(timeline.hasAttribute('data-pane-moving')).toBe(false)
   })
 
-  it('immediately releases a held width if a [data-secure] surface arrives mid-drag or mid-transition', async () => {
+  it('immediately releases a held width if a [data-secure] surface arrives mid-drag', async () => {
     const timeline = await draw()
-    let end = () => {}
-    await act(async () => {
-      end = beginPaneTransition(500)
-    })
+    await drag('')
     expect(timeline.dataset.holdWidth).toBe('')
     expect(timeline.style.getPropertyValue('--held-width')).toBe('912.5px')
 
-    // A confirmation or approval surface arriving mid-motion must unhold immediately so the moving edge never clips it.
+    // A confirmation or approval surface arriving mid-drag must unhold immediately so the moving edge never clips it.
     const secure = document.createElement('div')
     secure.setAttribute('data-secure', '')
     timeline.appendChild(secure)
@@ -117,8 +116,6 @@ describe('a scroller that keeps its width during a drag', () => {
     })
     expect(timeline.dataset.holdWidth).toBeUndefined()
     expect(timeline.style.getPropertyValue('--held-width')).toBe('')
-    await act(async () => {
-      end()
-    })
+    await drag(undefined)
   })
 })

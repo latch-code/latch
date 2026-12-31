@@ -367,7 +367,9 @@ export function TitleBar({
             </div>
           )}
           <div className="titlebar-views">
-            {!route.projectId && !route.inbox && <QuickChatButton compact={shell.conversationWidth < 850} />}
+            {!route.projectId && !route.inbox && (
+              <QuickChatButton compact={shell.conversationWidth - (shell.inspectorLeaving ? shell.liveInspectorWidth : 0) < 850} />
+            )}
             {showCloudHandoff && (
               <IconButton
                 label={COPY.cloudHandoff}

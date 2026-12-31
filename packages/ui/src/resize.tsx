@@ -69,6 +69,12 @@ export function isLayoutMoving(): boolean {
   return readResizing().moving
 }
 
+/** True while a horizontal width resize handle is actively dragged by the pointer. */
+export function isWidthDragging(): boolean {
+  const value = typeof document !== 'undefined' ? document.documentElement.dataset.resizing : undefined
+  return activeDrag === 'width' || value === ''
+}
+
 /** True while a horizontal width drag or width-changing pane transition is active (excludes height-only drags). */
 export function isWidthResizing(): boolean {
   return readResizing().widthMoving

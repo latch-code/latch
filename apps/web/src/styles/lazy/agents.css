@@ -33,7 +33,7 @@
     .app-shell[data-sidebar-toggled] > .agents-page[data-view='chat'] {
       transition: margin-top var(--m-panel) var(--e-panel);
     }
-    .app-shell[data-sidebar-toggled][data-folding] > .agents-page[data-view='chat'] {
+    .app-shell[data-sidebar-toggled]:where([data-folding]) > .agents-page[data-view='chat'] {
       z-index: 2;
       transition-duration: calc(var(--m-panel) * 0.7);
       transition-timing-function: var(--e-exit);
@@ -59,6 +59,20 @@
   @media (min-width: 1280px) {
     .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] .agent-chat-profile {
       padding-top: 0;
+    }
+    .app-shell:not([data-sidebar='collapsed'], [data-remote-stage])
+      > .titlebar:not([data-board], [data-frame-only]):has(> .titlebar-views:not(:empty))
+      ~ .agents-page[data-view='chat']
+      .agent-chat-profile-slot::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      inset-inline-end: 0;
+      z-index: 2;
+      width: min(100%, calc(var(--window-controls) + var(--sp-8)));
+      height: calc(var(--title-row) - 1px);
+      background: var(--canvas);
+      pointer-events: none;
     }
     .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] .agent-chat-profile .agent-profile-head {
       position: relative;

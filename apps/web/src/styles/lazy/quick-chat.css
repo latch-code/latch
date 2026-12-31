@@ -18,6 +18,7 @@
   }
   .qc-docked {
     position: absolute;
+    z-index: 4;
     top: var(--sp-8);
     right: var(--sp-8);
     bottom: calc(var(--workbench-connection-height, 0px) + var(--sp-8));

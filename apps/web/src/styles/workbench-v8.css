@@ -1400,8 +1400,25 @@ button.overview-agent-line:hover {
 }
 /* The window's controls stand over the end of the title's line alone: this one goes on under them, to their own end. */
 @media (min-width: 768px) {
+  .workspace .topbar-title > .topbar-actions {
+    margin-inline-end: 0px;
+    transition: margin-inline-end var(--m-panel) var(--e-panel);
+  }
+  :where(.app-shell[data-folding]) .workspace .topbar-title > .topbar-actions {
+    transition-duration: calc(var(--m-panel) * 0.7);
+    transition-timing-function: var(--e-exit);
+  }
+  .app-shell:is([data-resizing], [data-placed], [data-layout-changing]) .workspace .topbar-title > .topbar-actions,
+  :where(:root:is([data-motion='reduce'], [data-capture='still'])) .workspace .topbar-title > .topbar-actions {
+    transition: none;
+  }
   .app-shell:not([data-inspector='open']) .workspace .topbar-title > .topbar-actions {
     margin-inline-end: calc(var(--sp-12) - max(var(--gutter), calc(var(--window-controls) + var(--sp-12))));
+  }
+}
+@media (min-width: 768px) and (prefers-reduced-motion: reduce) {
+  .workspace .topbar-title > .topbar-actions {
+    transition: none;
   }
 }
 .workspace.is-new .topbar:has(.topbar-title:empty):not(:has(.ui-status-word, .connection-pill)) {

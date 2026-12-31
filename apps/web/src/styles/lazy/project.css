@@ -13,6 +13,13 @@
     margin-inline-end: var(--project-panel-width);
     transition: margin-inline-end var(--m-panel) var(--e-panel);
   }
+  .app-shell[data-project-wide]:where([data-project-folding]) > .titlebar .titlebar-views {
+    transition-duration: calc(var(--m-panel) * 0.7);
+    transition-timing-function: var(--e-exit);
+  }
+  .app-shell[data-project-wide]:is([data-resizing], [data-placed], [data-project-placed], [data-layout-changing])
+    > .titlebar
+    .titlebar-views,
   .app-shell[data-project-wide] > .titlebar[data-resizing] .titlebar-views {
     transition: none;
   }

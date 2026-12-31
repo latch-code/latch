@@ -2,7 +2,15 @@ import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
-import { beginPaneTransition, isLayoutMoving, isWidthResizing, ResizeHandle, watchLayoutMoving, type ResizePhase } from '../src/index.ts'
+import {
+  beginPaneTransition,
+  isLayoutMoving,
+  isWidthDragging,
+  isWidthResizing,
+  ResizeHandle,
+  watchLayoutMoving,
+  type ResizePhase,
+} from '../src/index.ts'
 
 /** A column on the left with its handle on its end edge; widths are clamped by the owner, as the page does. */
 function Column({ onChange, onDragStart }: { onChange?: (width: number, phase: ResizePhase) => void; onDragStart?: () => void }) {
@@ -257,6 +265,7 @@ describe('resize handle', () => {
       expect([isLayoutMoving(), isWidthResizing()]).toEqual([false, false])
       const endWidth = beginPaneTransition(200)
       expect([isLayoutMoving(), isWidthResizing()]).toEqual([true, true])
+      expect(isWidthDragging()).toBe(false)
       expect(document.documentElement.dataset.resizing).toBeUndefined()
       endWidth()
       expect([isLayoutMoving(), isWidthResizing()]).toEqual([false, false])
@@ -296,9 +305,11 @@ describe('resize handle', () => {
       expect(handle.hasAttribute('data-dragging')).toBe(true)
       expect(isLayoutMoving()).toBe(true)
       expect(isWidthResizing()).toBe(true)
+      expect(isWidthDragging()).toBe(true)
       handle.dispatchEvent(pointer('pointerup', 280))
       expect(handle.hasAttribute('data-dragging')).toBe(false)
       expect(isLayoutMoving()).toBe(false)
+      expect(isWidthDragging()).toBe(false)
       expect(seen).toEqual([true, false])
     } finally {
       stop()
