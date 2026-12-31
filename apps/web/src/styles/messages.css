@@ -290,7 +290,7 @@
 .turn-reply > :where(:not(:first-child)) {
   margin-top: var(--sp-12);
 }
-.turn-reply > .ui-collapse {
+.turn-reply > :is(.ui-collapse, .turn-cards-probe) {
   margin-top: 0;
 }
 /* The author line, on every turn: the Agent's mark and name, then the engine and the model, quieter. */
@@ -1656,6 +1656,12 @@ button.summary-file:hover {
   min-height: 24px;
   min-width: 0;
 }
+@media (pointer: coarse) {
+  .turn[data-has-insert] > .turn-reply > .turn-footer > .turn-footer-row,
+  .turn[data-has-insert] > .message-user:last-child > .message-meta {
+    min-height: 44px;
+  }
+}
 .turn-facts {
   display: inline-flex;
   flex-wrap: nowrap;
@@ -2309,8 +2315,15 @@ button.summary-file:hover {
   left: 0;
   margin-top: var(--sp-4);
 }
+.turn[data-has-insert] > .turn-reply > .thinking-line {
+  position: relative;
+  top: auto;
+}
 .turn-reply > .thinking-line ~ .turn-footer {
   visibility: hidden;
+}
+.turn[data-has-insert] > .turn-reply > .thinking-line ~ .turn-footer {
+  display: none;
 }
 .thinking-clock {
   font-variant-numeric: tabular-nums;

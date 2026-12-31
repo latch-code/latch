@@ -546,10 +546,11 @@
   .memory-proposals {
     display: grid;
     gap: var(--sp-8);
-    margin: var(--sp-16) 0 var(--sp-24);
+    margin: var(--sp-8) 0 var(--sp-24);
   }
   .memory-proposals .memory-receipt {
     justify-self: start;
+    margin-inline-start: calc(-1 * var(--sp-6));
     color: var(--muted);
     font-size: var(--fs-caption);
   }

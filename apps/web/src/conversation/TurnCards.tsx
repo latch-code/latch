@@ -73,31 +73,32 @@ const COPY = defineCopy(
  */
 function useTurnList(sessionId: string, record: TurnChanges | undefined, revision: string) {
   const api = useApi()
-  const [seen, setSeen] = useState(false)
+  const [seenKey, setSeenKey] = useState<string>()
   // A settled turn that changed nothing has nothing to list.
   const turnId = record?.files === 0 ? undefined : record?.turnId
   const search = turnId !== undefined ? turnListSearch(turnId) : undefined
   const cacheKey = search !== undefined ? `${sessionId}\0${search}` : undefined
+  const seen = cacheKey !== undefined && seenKey === cacheKey
   const [fetched, setFetched] = useState<{ key: string; list: ChangeList }>()
   const [failed, setFailed] = useState<string>()
   // A run that just ended is read as running until the Host has recorded it, and refreshing does not move the session.
   const recorded = `${record?.state}:${record?.files}:${record?.undone}`
   const cardRef = useCallback(
     (element: HTMLElement | null) => {
-      if (!element || seen) return undefined
+      if (!element || seen || cacheKey === undefined) return undefined
       if (typeof IntersectionObserver !== 'function') {
-        setSeen(true)
+        setSeenKey(cacheKey)
         return undefined
       }
       const observer = new IntersectionObserver(entries => {
-        if (entries.some(entry => entry.isIntersecting)) setSeen(true)
+        if (entries.some(entry => entry.isIntersecting)) setSeenKey(cacheKey)
       })
       observer.observe(element)
       return () => {
         observer.disconnect()
       }
     },
-    [seen],
+    [seen, cacheKey],
   )
   useEffect(() => {
     if (search === undefined || cacheKey === undefined) {
@@ -119,6 +120,7 @@ function useTurnList(sessionId: string, record: TurnChanges | undefined, revisio
     }
   }, [seen, sessionId, search, cacheKey, recorded, revision, api])
   const list = cacheKey === undefined ? undefined : fetched?.key === cacheKey ? fetched.list : changeListCache.get(cacheKey)
+  const needsObserve = cacheKey !== undefined && !seen
   // The Host recorded files for a settled turn and their list is still to come: the card will stand here.
   const awaited =
     list === undefined
@@ -127,7 +129,7 @@ function useTurnList(sessionId: string, record: TurnChanges | undefined, revisio
     && record?.state === 'settled'
     && (record.files ?? 0) > 0
     && !record.undone
-  return { list, cardRef, awaited }
+  return { list, cardRef, awaited, needsObserve }
 }
 
 function Stat({ add, del }: { add: number | undefined; del: number | undefined }) {
@@ -284,7 +286,7 @@ export function TurnCards({
   const usable = records ? record : undefined
   const active = !!usable && !!records?.active
   const revision = usable ? (records?.revision ?? '') : ''
-  const { list, cardRef, awaited } = useTurnList(sessionId, usable, revision)
+  const { list, cardRef, awaited, needsObserve } = useTurnList(sessionId, usable, revision)
   const [open, setOpen] = useState(false)
   const [phase, setPhase] = useState<UndoPhase>('idle')
   // The record it arrived against: the Host's record takes over once it has moved on.
@@ -415,9 +417,11 @@ export function TurnCards({
       </section>
     )
   }
+  const hasRedoSkipped = Boolean(receipt?.action === 'redo' && receipt.skipped > 0)
+  const hasNotes = Boolean(list?.partial || hasRedoSkipped || outputs?.outputsTruncated || outputs?.outputsUnavailable)
   const notes = (
     <>
-      {receipt?.action === 'redo' && receipt.skipped > 0 && (
+      {hasRedoSkipped && receipt && (
         <div className="undo-record-missing">
           <NotRestored receipt={receipt} />
         </div>
@@ -427,14 +431,19 @@ export function TurnCards({
   )
   const hasRow = summary.files.length > 0
   // A record with files is still a reason to read its list, though the turn's own rows say nothing about them.
-  if (!hasRow && produced.length === 0)
+  if (!hasRow && produced.length === 0) {
+    if (!awaited && !hasNotes && !needsObserve) return null
     return (
       // While its list is read the card's place is kept, so the card is drawn into it instead of pushing the conversation.
-      <div ref={cardRef} className={awaited ? 'turn-cards' : undefined} data-awaited={awaited ? '' : undefined}>
+      <div
+        ref={cardRef}
+        className={awaited ? 'turn-cards' : hasNotes ? undefined : 'turn-cards-probe'}
+        data-awaited={awaited ? '' : undefined}>
         <PartialNote list={list} />
         {notes}
       </div>
     )
+  }
   const canUndo = decision.kind === 'undo'
   const count = summary.files.length
   // The lines changed go before the rest of the row: it stands empty until they are read, or cannot be.
