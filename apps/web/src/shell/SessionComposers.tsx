@@ -9,6 +9,7 @@ import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conver
 import { Eraser, GitFork } from 'lucide-react'
 import {
   AUTO_CONTINUE_CONFIG_ID,
+  LADDER_MODE,
   NOT_ACCEPTED_5XX,
   type ModelRef,
   type QueuedPromptContent,
@@ -796,6 +797,28 @@ export function SessionComposer({
             access,
             ...(gate.kind === 'open' ? {} : { locked: gate.kind === 'read-only' ? gate.text : SHELL_COPY.noInput }),
           })
+  const pendingModeChoice =
+    startChoices?.some(
+      choice =>
+        choice.category === 'mode'
+        || choice.configId === LADDER_MODE
+        || (current?.config?.some(option => option.category === 'mode' && option.id === choice.configId) ?? false),
+    ) === true
+  const pendingModelChoice =
+    startChoices?.some(
+      choice =>
+        choice.category !== 'mode'
+        && choice.configId !== LADDER_MODE
+        && !(current?.config?.some(option => option.category === 'mode' && option.id === choice.configId) ?? false),
+    ) === true
+  const shownPermissionSubmitted =
+    startingChoice || delegationStart
+      ? draftMode
+        ? { view: draftMode, hint: shownStartHint }
+        : undefined
+      : pendingStart && pendingModeChoice && permission
+        ? { view: permission, hint: shownStartHint }
+        : undefined
   const chooseOption = (option: SessionConfigOption, value: string) => {
     // A draft keeps the pick for its start; a session takes it now.
     if (selectedId === null) {
@@ -1931,7 +1954,7 @@ export function SessionComposer({
                   permission={composerPermission}
                   externalAgent={personalAgentChat && (shownStart ? draftHarness : harnessInfo)?.level === 'L3' ? speaker.name : undefined}
                   awaited={awaitingDetail}
-                  submitted={shownStart && draftMode ? { view: draftMode, hint: shownStartHint } : undefined}
+                  submitted={shownPermissionSubmitted}
                 />
               </ComposerControl>
               <ComposerControl name="model">
@@ -1959,9 +1982,11 @@ export function SessionComposer({
                     withLevel
                     // A service's model is the route's, which the start's picks do not name.
                     submitted={
-                      shownStart && (startingChoice || delegationStart || !summary.modelRoute)
-                        ? { ...shownStart, hint: shownStartHint }
-                        : undefined
+                      startingChoice || delegationStart
+                        ? { ...(startingChoice ?? delegationStart)!, hint: shownStartHint }
+                        : pendingStart && pendingModelChoice && !summary.modelRoute
+                          ? { ...pendingStart, hint: shownStartHint }
+                          : undefined
                     }
                     catalog={catalog}
                     harness={runningInfo}

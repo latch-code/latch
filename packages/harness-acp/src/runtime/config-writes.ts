@@ -102,19 +102,42 @@ export class ConfigWrites {
     return !only || value === only || task.acp.launchMode === only || this.host.lives.get(task.summary.id)?.launchMode === only
   }
 
-  /** The process setting is changed only while idle. A flag the agent cannot attest is shown as a launch setting. */
+  /**
+   * Switches a process-level permission mode. While idle, restarts the process now and confirms the mode; while a turn,
+   * approval or child is active, records the choice in `startConfig` so the next turn restarts cleanly without blocking.
+   */
   async writeProcessMode(task: AcpTask, value: string, options: SetConfigOptions, reach: { sent: boolean }): Promise<void> {
     const id = task.summary.id
     const live = this.host.lives.get(id)
+    if (live?.initialized && !live.capabilities.resume && !live.capabilities.load)
+      throw new AppError(409, 'harness-session-lost', '这个 Harness 不能恢复会话，请在新会话中选择权限。')
     if (
       this.host.busy(id, true)
       || task.summary.status === 'running'
       || task.summary.status === 'waiting-approval'
       || hasUnsettledChildren(live, id)
-    )
-      throw new AppError(409, 'task-running', '会话空闲后才能切换这个权限档位。')
-    if (live?.initialized && !live.capabilities.resume && !live.capabilities.load)
-      throw new AppError(409, 'harness-session-lost', '这个 Harness 不能恢复会话，请在新会话中选择权限。')
+    ) {
+      options.authorize?.()
+      reach.sent = true
+      const option = modeOption(task)
+      const configId = option?.id ?? LADDER_MODE
+      const currentLive = option?.currentValue
+      const label = option?.options.find(item => item.value === value)?.name ?? value
+      const others = (task.acp.startConfig ?? []).filter(
+        choice => choice.category !== 'mode' && choice.configId !== configId && choice.configId !== LADDER_MODE,
+      )
+      if (currentLive !== undefined && value === currentLive) {
+        if (others.length) task.acp.startConfig = others
+        else delete task.acp.startConfig
+      } else {
+        task.acp.startConfig = [...others, { configId, value, category: 'mode', label }]
+      }
+      this.host.touch(task)
+      this.host.mark(id)
+      this.host.notify(id)
+      await this.host.flush(id)
+      return
+    }
     const beforeConfig = structuredClone(task.config)
     this.host.processModeChanges.set(id, { value, ...(options.authorize ? { authorize: options.authorize } : {}) })
     this.host.enter(this.host.holds, id)
@@ -175,18 +198,33 @@ export class ConfigWrites {
   ): Promise<void> {
     const id = task.summary.id
     const live = this.host.lives.get(id)
-    if (
-      this.host.busy(id)
-      || task.summary.status === 'running'
-      || task.summary.status === 'waiting-approval'
-      || hasUnsettledChildren(live, id)
-    )
-      throw new AppError(409, 'task-running', '会话空闲后才能修改这个启动设置。')
     if (live?.initialized && !live.capabilities.resume && !live.capabilities.load)
       throw new AppError(409, 'harness-session-lost', '这个 Harness 不能恢复会话，请在新会话中选择思考。')
     const model = task.config?.find(item => item.category === 'model')?.currentValue
     if (!model || !this.context.selection.profile?.launchThinking?.(model)?.options.some(item => item.value === value))
       throw new AppError(400, 'config-value-invalid', '这个模型不支持所选思考设置。')
+    if (
+      this.host.busy(id)
+      || task.summary.status === 'running'
+      || task.summary.status === 'waiting-approval'
+      || hasUnsettledChildren(live, id)
+    ) {
+      options.authorize?.()
+      reach.sent = true
+      const label = option.options.find(item => item.value === value)?.name ?? value
+      const others = (task.acp.startConfig ?? []).filter(choice => choice.configId !== option.id)
+      if (option.currentValue === value) {
+        if (others.length) task.acp.startConfig = others
+        else delete task.acp.startConfig
+      } else {
+        task.acp.startConfig = [...others, { configId: option.id, value, category: 'thought_level', label }]
+      }
+      this.host.touch(task)
+      this.host.mark(id)
+      this.host.notify(id)
+      await this.host.flush(id)
+      return
+    }
     const selected = { model, value }
     this.host.launchThinkingChanges.set(id, { selected, ...(options.authorize ? { authorize: options.authorize } : {}) })
     this.host.enter(this.host.holds, id)
@@ -226,6 +264,63 @@ export class ConfigWrites {
       return lease?.models.find(model => modelIdKey(model) === key)
     }
     return value
+  }
+
+  /**
+   * Commits deferred process-level mode or launch-thinking choices saved in `startConfig` right before the next turn
+   * binds, so `ensureProcess` restarts any idle process with the new flags. Returns a rollback callback in case process
+   * startup fails before binding completes.
+   */
+  async prepareDeferredProcessSettings(task: AcpTask): Promise<(() => Promise<void>) | undefined> {
+    const chosen = task.acp.startConfig
+    if (!chosen?.length) return undefined
+    const modeOpt = modeOption(task)
+    const pendingMode = chosen.find(
+      choice => choice.category === 'mode' || choice.configId === LADDER_MODE || (modeOpt !== undefined && choice.configId === modeOpt.id),
+    )
+    const needsMode = pendingMode !== undefined && this.changesProcessMode(task, pendingMode.value)
+    const launchThinkingFn = this.context.selection.profile?.launchThinking
+    const model =
+      chosen.find(choice => choice.category === 'model')?.value ?? task.config?.find(option => option.category === 'model')?.currentValue
+    const thinkingOption = launchThinkingFn?.(model)
+    const pendingThinking =
+      thinkingOption && chosen.find(choice => choice.configId === thinkingOption.id || choice.category === 'thought_level')
+    const needsThinking =
+      model !== undefined
+      && pendingThinking !== undefined
+      && thinkingOption?.options.some(item => item.value === pendingThinking.value) === true
+      && (task.acp.launchThinking?.model !== model || task.acp.launchThinking?.value !== pendingThinking.value)
+    if (!needsMode && !needsThinking) return undefined
+    const before = {
+      expectedMode: task.acp.expectedMode,
+      launchMode: task.acp.launchMode,
+      launchHash: task.acp.launchHash,
+      accountBase: task.acp.accountBase,
+      launchThinking: task.acp.launchThinking ? { ...task.acp.launchThinking } : undefined,
+    }
+    if (needsMode) await this.rememberProcessMode(task, pendingMode.value, {})
+    if (needsThinking) {
+      task.acp.launchThinking = { model, value: pendingThinking.value }
+      this.host.touch(task)
+      this.host.mark(task.summary.id)
+      await this.host.flush(task.summary.id)
+    }
+    return async () => {
+      if (before.expectedMode !== undefined) task.acp.expectedMode = before.expectedMode
+      else delete task.acp.expectedMode
+      if (before.launchMode !== undefined) task.acp.launchMode = before.launchMode
+      else delete task.acp.launchMode
+      if (before.launchHash !== undefined) task.acp.launchHash = before.launchHash
+      else delete task.acp.launchHash
+      if (before.accountBase !== undefined) task.acp.accountBase = before.accountBase
+      else delete task.acp.accountBase
+      if (before.launchThinking !== undefined) task.acp.launchThinking = before.launchThinking
+      else delete task.acp.launchThinking
+      this.host.touch(task)
+      this.host.mark(task.summary.id)
+      this.host.notify(task.summary.id)
+      await this.host.flush(task.summary.id)
+    }
   }
 
   async rememberProcessMode(task: AcpTask, mode: string, write?: SetConfigOptions): Promise<void> {
@@ -321,6 +416,13 @@ export class ConfigReads {
     const choice = parseModelChoice(value)
     const chosen = choice && task.config?.find(option => option.id === configId && option.category === 'model')
     if (choice && chosen) return this.host.routeMoves.readRoute(task, chosen, choice)
+    // A deferred next-turn choice saved in `startConfig` is already persisted on the Host.
+    const deferred = task.acp.startConfig?.find(
+      item =>
+        item.configId === configId
+        || (item.category === 'mode' && task.config?.some(option => option.id === configId && isModeOption(task, option))),
+    )
+    if (deferred) return { kind: 'read', currentValue: deferred.value, asked: deferred.value === value }
     // The private file records what Latch configured. It cannot prove the effective value of the agent's own overrides.
     if (task.config?.find(option => option.id === configId)?.source === 'launch') return { kind: 'unread' }
     // Opened again, the session would report the agent's defaults: neither the value asked for nor the one before it.

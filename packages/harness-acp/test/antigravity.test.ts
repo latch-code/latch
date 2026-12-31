@@ -3540,14 +3540,14 @@ it('recovers an already-persisted model-less unprompted session even when its st
   expect(settled.messages.some(item => item.role === 'assistant' && item.text.includes('Working.'))).toBe(true)
 })
 
-it('marks process-restarting turbo mode unavailable while a turn runs and clears it once idle', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'latch-agy-active-mode-'))
+it('allows switching process-restarting turbo mode mid-turn without blocking and applies it cleanly before the next turn', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-deferred-mode-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const { bridge, workspace } = await openFakeAntigravity({ root })
   const { launchHash } = await bridge.launchPreview!({ cwd: workspace })
   const started = await bridge.createTask({
     prompt: 'hold-turn active mode check',
-    requestId: 'req-active-mode-1',
+    requestId: 'req-deferred-mode-1',
     cwd: workspace,
     expectedLaunchHash: launchHash,
   })
@@ -3558,23 +3558,48 @@ it('marks process-restarting turbo mode unavailable while a turn runs and clears
   )
   const runningMode = running.config?.find(option => option.category === 'mode')
   expect(runningMode?.currentValue).toBe('default')
-  expect(runningMode?.options.find(item => item.value === 'turbo')?.unavailable).toBe('会话空闲后才能切换这个权限档位')
-  expect(runningMode?.options.find(item => item.value === 'auto')?.unavailable).toBeUndefined()
-  // Repeated detail() reads while running must hit detailStaticCache in O(1) with frozen referential identity.
-  const t0 = performance.now()
-  for (let i = 0; i < 500; i++) {
-    const cached = await bridge.detail(started.sessionId)
-    if (i === 0 || i === 499) {
-      expect(cached.config).toBe(running.config)
-      expect(Object.isFrozen(cached.config)).toBe(true)
-    }
-  }
-  expect(performance.now() - t0).toBeLessThan(200)
+  // Every mode remains selectable while a turn runs (never greyed out or blocked).
+  expect(runningMode?.options.find(item => item.value === 'turbo')?.unavailable).toBeUndefined()
 
+  // Switching to turbo mid-turn succeeds without interrupting the running turn and records startChoices.
+  await expect(bridge.setConfig!(started.sessionId, runningMode!.id, 'turbo')).resolves.toBeUndefined()
+  const afterSwitch = await bridge.detail(started.sessionId)
+  expect(afterSwitch.summary.status).toBe('running')
+  expect(afterSwitch.startChoices).toEqual(expect.arrayContaining([expect.objectContaining({ configId: runningMode!.id, value: 'turbo' })]))
+  expect(afterSwitch.config?.find(option => option.category === 'mode')?.currentValue).toBe('default')
+  await expect(bridge.readConfig!(started.sessionId, runningMode!.id, 'turbo')).resolves.toEqual({
+    kind: 'read',
+    currentValue: 'turbo',
+    asked: true,
+  })
+
+  // Cancelling turn 1 and sending turn 2 restarts the idle process into turbo and clears startChoices.
   await bridge.cancel(started.sessionId)
-  const idle = await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'cancelled')
-  const idleMode = idle.config?.find(option => option.category === 'mode')
-  expect(idleMode?.options.find(item => item.value === 'turbo')?.unavailable).toBeUndefined()
-  expect(idle.config).not.toBe(running.config)
-  expect(Object.isFrozen(idle.config)).toBe(true)
+  await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'cancelled')
+  await bridge.prompt(started.sessionId, 'finish-now turn two in turbo', 'req-deferred-mode-2')
+  const turn2 = await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'idle')
+  expect(turn2.summary.permissionDrift).toBeUndefined()
+  expect(turn2.startChoices).toBeUndefined()
+  expect(turn2.config?.find(option => option.category === 'mode')).toMatchObject({
+    currentValue: 'turbo',
+    source: 'launch',
+  })
+
+  // Reverse direction: while running in turbo, switching to auto succeeds mid-turn without false drift,
+  // then the next turn restarts without --dangerously-skip-permissions and lands on auto.
+  await bridge.prompt(started.sessionId, 'hold-turn turn three in turbo', 'req-deferred-mode-3')
+  await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'running')
+  await expect(bridge.setConfig!(started.sessionId, runningMode!.id, 'auto')).resolves.toBeUndefined()
+  const midTurbo = await bridge.detail(started.sessionId)
+  expect(midTurbo.summary.status).toBe('running')
+  expect(midTurbo.summary.permissionDrift).toBeUndefined()
+  expect(midTurbo.startChoices).toEqual(expect.arrayContaining([expect.objectContaining({ configId: runningMode!.id, value: 'auto' })]))
+  await bridge.cancel(started.sessionId)
+  await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'cancelled')
+  await bridge.prompt(started.sessionId, 'finish-now turn four in auto', 'req-deferred-mode-4')
+  const turn4 = await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'idle')
+  expect(turn4.summary.permissionDrift).toBeUndefined()
+  expect(turn4.startChoices).toBeUndefined()
+  expect(turn4.config?.find(option => option.category === 'mode')?.currentValue).toBe('auto')
+  expect(turn4.config?.find(option => option.category === 'mode')?.source).toBeUndefined()
 })

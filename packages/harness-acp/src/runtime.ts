@@ -504,10 +504,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly markedRows = new WeakMap<StoredRow, { stopsKey: string; row: StoredRow }>()
   /** Successful publication only. A restored task rechecks the on-disk copy on its first turn. */
   private readonly publishedSkills = new WeakMap<AcpTask, string>()
-  readonly detailStaticCache = new Map<
-    string,
-    { staticRevision: number; catalogueStamp: string; processLocked: boolean; fields: DetailStaticFields }
-  >()
+  readonly detailStaticCache = new Map<string, { staticRevision: number; catalogueStamp: string; fields: DetailStaticFields }>()
 
   readonly resetQuota?: Bridge['resetQuota']
 
@@ -910,12 +907,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
   async taskHead(sessionId: string): Promise<DriverTaskHead> {
     await this.ready()
     const task = this.task(sessionId)
-    const processLocked = this.turnActiveForProcessChange(task)
     const known = this.detailStaticCache.get(sessionId)
     const fields =
-      known?.staticRevision === (this.staticRevisions.get(sessionId) ?? 0) && known.processLocked === processLocked
+      known?.staticRevision === (this.staticRevisions.get(sessionId) ?? 0)
         ? known.fields
-        : this.staticFields(task, this.readRows(task) as readonly Message[], processLocked)
+        : this.staticFields(task, this.readRows(task) as readonly Message[])
     return { ...this.head(task), ...fields }
   }
 
@@ -950,10 +946,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const messages = this.shownRows(task)
     const staticRevision = this.staticRevisions.get(sessionId) ?? 0
     const catalogueStamp = this.catalogueStamp(task)
-    const processLocked = this.turnActiveForProcessChange(task)
     let cached = this.detailStaticCache.get(sessionId)
-    if (cached?.staticRevision !== staticRevision || cached.catalogueStamp !== catalogueStamp || cached.processLocked !== processLocked)
-      cached = { staticRevision, catalogueStamp, processLocked, fields: this.staticFields(task, messages, processLocked) }
+    if (cached?.staticRevision !== staticRevision || cached.catalogueStamp !== catalogueStamp)
+      cached = { staticRevision, catalogueStamp, fields: this.staticFields(task, messages) }
     this.detailStaticCache.delete(sessionId)
     this.detailStaticCache.set(sessionId, cached)
     while (this.detailStaticCache.size > 128) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
@@ -962,55 +957,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return detail
   }
 
-  /** True while a turn, approval or child keeps a process-restarting setting change from running. */
-  private turnActiveForProcessChange(task: AcpTask): boolean {
-    const id = task.summary.id
-    const live = this.lives.get(id)
-    if (
-      this.runs.has(id)
-      || task.summary.status === 'running'
-      || task.summary.status === 'waiting-approval'
-      || hasUnsettledChildren(live, id)
-      || live?.wire.hasActiveCodexMember?.()
-    )
-      return true
-    for (const permission of this.requests.permissions.values()) if (permission.taskId === id) return true
-    return false
-  }
-
-  /**
-   * Annotates process-restarting choices (such as Antigravity's `--dangerously-skip-permissions` mode or launch-level
-   * thinking) as `unavailable` while a turn runs, so menus explain the wait instead of sending a doomed request.
-   */
-  private activeConfig(task: AcpTask, options: SessionConfigOption[], processLocked: boolean): SessionConfigOption[] {
-    if (!processLocked) return options
-    let changed = false
-    const next = options.map(option => {
-      const mode = isModeOption(task, option)
-      const launchThinking = !mode && option.category === 'thought_level' && option.source === 'launch'
-      if (!mode && !launchThinking) return option
-      let optionChanged = false
-      const choices = option.options.map(item => {
-        if (item.value === option.currentValue || item.unavailable !== undefined) return item
-        if (mode && !this.configWrites.changesProcessMode(task, item.value)) return item
-        optionChanged = true
-        return {
-          ...item,
-          unavailable: mode ? '会话空闲后才能切换这个权限档位' : '会话空闲后才能修改这个启动设置',
-        }
-      })
-      if (!optionChanged) return option
-      changed = true
-      return { ...option, options: choices }
-    })
-    return changed ? next : options
-  }
-
   /** The fields of `detail` that change rarely, frozen. */
-  private staticFields(task: AcpTask, rows: readonly Message[], processLocked: boolean): DetailStaticFields {
+  private staticFields(task: AcpTask, rows: readonly Message[]): DetailStaticFields {
     const plan = currentTurnPlan(rows, task.plan)
-    const projected = this.projectedConfig(task)
-    const config = projected ? this.activeConfig(task, projected, processLocked) : undefined
+    const config = this.projectedConfig(task)
     return deepFreeze(
       structuredClone({
         ...(task.usageReport ? { usageReport: task.usageReport } : {}),
@@ -2732,7 +2682,21 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return
     }
     const run = this.runs.get(sessionId)
-    if (run && !run.sent) throw new AppError(409, 'task-running', '会话正在启动，请稍后再修改设置')
+    if (run && !run.sent) {
+      // While a turn is still attaching/starting, record the choice in `startConfig` instead of blocking with 409.
+      options.authorize?.()
+      reach.sent = true
+      const label = option.options.find(item => item.value === value)?.name ?? value
+      const others = (task.acp.startConfig ?? []).filter(
+        choice => choice.configId !== configId && (!mode || (choice.category !== 'mode' && choice.configId !== LADDER_MODE)),
+      )
+      task.acp.startConfig = [...others, { configId, value, ...(option.category ? { category: option.category } : {}), label }]
+      this.touch(task)
+      this.mark(sessionId)
+      this.notify(sessionId)
+      await this.flush(sessionId)
+      return
+    }
     await this.assertWorkspace(task)
     // Preparation can yield to a config check; reserve the write only while its process is still free.
     this.assertNotChecking(sessionId, mode)
@@ -4942,7 +4906,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
           && (live.configHash !== this.configHashNow(true, confirmed.account) || (task !== undefined && this.liveMissingModels(task, live)))
           && this.canReloadConfig(live)
         const toolsStale = this.toolsStaleOn(live) && this.canReloadConfig(live)
-        if (live.consultationRun === consultationId && !configStale && !toolsStale) return live
+        const processSettingsStale = this.processSettingsStaleOn(task, live) && this.canReloadConfig(live)
+        if (live.consultationRun === consultationId && !configStale && !toolsStale && !processSettingsStale) return live
         await live.wire.stop('stop', this.limits.stopGraceMs)
       }
       // A process being stopped would drop new requests; start its successor only once it is gone.
@@ -4956,6 +4921,22 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.spawning.set(key, spawn)
       return spawn
     }
+  }
+
+  /** Whether a process was launched with a different process mode or launch-level thinking than `nextMode`/stored choices require. */
+  private processSettingsStaleOn(task: AcpTask | undefined, live: Live, nextMode?: string): boolean {
+    if (!task) return false
+    const processMode = this.selection.profile?.processMode
+    if (processMode) {
+      const target = nextMode ?? this.processModeChanges.get(task.summary.id)?.value ?? task.acp.launchMode ?? this.profile?.expectedMode
+      const wanted = processMode.only ? (target === processMode.only ? processMode.only : this.profile?.expectedMode) : target
+      if (live.launchMode !== wanted) return true
+    }
+    if (nextMode === undefined && this.selection.profile?.launchThinking) {
+      const wantedThinking = this.launchThinkingChanges.get(task.summary.id)?.selected ?? task.acp.launchThinking
+      if (live.launchThinking?.model !== wantedThinking?.model || live.launchThinking?.value !== wantedThinking?.value) return true
+    }
+    return false
   }
 
   /** Reclaim only a restorable, idle process. Active turns can outgrow the warm pool. */
@@ -5038,12 +5019,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
       confirmed.route && savedModel && this.selection.profile?.gateway?.via === 'launch'
         ? { ...confirmed.route, model: savedModel }
         : confirmed.route
+    const launchThinking = this.launchThinkingChanges.get(key)?.selected ?? this.state.tasks[key]?.acp.launchThinking
     const materializedEnv = await this.selection.profile?.materialize?.({
       dataDir: this.options.dataDir,
       ...(route ? { route: { route, directory: sessionTmpDir } } : {}),
       session: {
         directory: sessionTmpDir,
-        thinking: this.launchThinkingChanges.get(key)?.selected ?? this.state.tasks[key]?.acp.launchThinking,
+        thinking: launchThinking,
       },
     })
     const processMode = this.selection.profile?.processMode
@@ -5203,6 +5185,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ? { consultationRun, consultationExecution, consultationSessions: new Set<string>() }
         : {}),
       ...(mode ? { launchMode: mode } : {}),
+      ...(launchThinking ? { launchThinking: { ...launchThinking } } : {}),
       ...(!route
         ? (() => {
             const configHash = this.configHashNow(true, confirmed.account)
@@ -5480,10 +5463,20 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (running) this.holdIdle(running)
     let live: Live | undefined
     let quiet = false
+    let rollbackDeferred: (() => Promise<void>) | undefined
     try {
       // A session's folders are checked before every start, resume or load of its agent: they change what it receives.
       if (task.summary.folders !== undefined) await this.assertWorkspace(task)
+      if (
+        !this.checking.has(taskId)
+        && !this.processModeChanges.has(taskId)
+        && !this.launchThinkingChanges.has(taskId)
+        && !this.runs.get(taskId)?.recordConsultationGuard
+      ) {
+        rollbackDeferred = await this.configWrites.prepareDeferredProcessSettings(task)
+      }
       live = await abortable(this.ensureProcess(taskId, cwd, confirmedOf(task.acp)), signal)
+      rollbackDeferred = undefined
       this.holdIdle(live)
       const current = this.task(taskId).acp.acpSessionId
       // Mode reports while a session is set up and first checked are its starting point, not drift. A bound session
@@ -5522,6 +5515,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       return binding
     } catch (error) {
+      if (rollbackDeferred) await rollbackDeferred().catch(() => {})
       if (signal.aborted) throw signal.reason
       throw this.publicError(error, live)
     } finally {
@@ -6287,7 +6281,16 @@ export class AgentRuntime implements Bridge, SizedBridge {
         continue
       }
       if (kind === 'mode') {
+        // A deferred process-mode choice added after `ensureProcess` already bound the live process stays for the next turn.
+        if (this.configWrites.changesProcessMode(task, choice.value) && this.processSettingsStaleOn(task, binding.live, choice.value)) {
+          retained.push(choice)
+          continue
+        }
         task.acp.expectedMode = choice.value
+        continue
+      }
+      if (option.source === 'launch' && option.currentValue !== choice.value) {
+        retained.push(choice)
         continue
       }
       if (option.currentValue !== choice.value) {
@@ -6323,7 +6326,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
       )
     }
     const current = this.task(taskId)
-    if (retained.length) current.acp.startConfig = retained
+    // Preserve any newer deferred choice written concurrently while `applyStart` was awaiting RPCs.
+    const added = (current.acp.startConfig ?? []).filter(
+      item => !chosen.some(applied => applied.configId === item.configId && applied.value === item.value),
+    )
+    const nextStart = [...retained, ...added.filter(item => !retained.some(kept => kept.configId === item.configId))]
+    if (nextStart.length) current.acp.startConfig = nextStart
     else delete current.acp.startConfig
     this.touch(current)
     this.mark(taskId)

@@ -25154,6 +25154,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               const landed = isAutoContinue
                 ? (actual.autoContinue === true ? 'true' : 'false') === input.value
                 : actual.config?.some(row => row.id === input.configId && row.currentValue === input.value) === true
+                  || actual.startChoices?.some(choice => choice.configId === input.configId && choice.value === input.value) === true
               if (!landed) throw new AppError(503, 'config-outcome-unknown', 'Agent 尚未确认采用所选配置，请查询原请求。')
             }
           }
