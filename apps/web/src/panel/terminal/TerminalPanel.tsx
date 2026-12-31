@@ -61,7 +61,8 @@ import { TerminalLink } from './link.ts'
 import { TerminalFind } from './TerminalFind.tsx'
 import { findTerminalLine } from './find.ts'
 import { loginRuns, useRevealedLogin } from './loginRuns.ts'
-import { terminalFont, terminalTheme, watchTerminalTheme } from './theme.ts'
+import { RESIZE_SETTLE_MS, TERMINAL_LINE_HEIGHT, TERMINAL_PAD, loadXterm, measuredTerminalSize, terminalCellOf } from './runtime.ts'
+import { terminalTheme, watchTerminalTheme } from './theme.ts'
 import { useTerminals } from './useTerminals.ts'
 import { useTerminalFill, type ScreenHandle } from './useTerminalFill.ts'
 import { defineCopy, formatNumber, useLocale } from '../../core/i18n.ts'
@@ -151,19 +152,24 @@ const COPY = defineCopy(
 )
 
 /** The terminal's one fine print, on the foot's label: what the shell is, and that Latch's checks do not apply in it. */
-/** The line height of the terminal role (--lh-term over --fs-term), as xterm's multiple of the font's own height. */
-const LINE_HEIGHT = 1.2
-/** The padding around the screen (terminal.css): 8 above and below, 12 on each side. */
-const PAD = { x: 24, y: 16 }
-/**
- * The width the fit addon keeps for xterm's scrollbar (its default, with scrollback on). A shell started wider than the
- * screen fits pads zsh's end-of-line mark past the right edge, and the mark is left standing on a line of its own.
- */
-const SCROLLBAR = 14
 /** Between split panes: the 1px line, and the name row that moves a split pane's screen down (terminal.css). */
 const SPLIT_LINE = 1
 const PANE_HEAD = 24
-const RESIZE_SETTLE_MS = 120
+
+export interface PeerTerminalTab {
+  id: string
+  label: string
+  busy?: boolean
+  closeLabel?: string
+  onSelect(): void
+  onClose?(): void
+}
+
+export interface SshTerminalTargetOption {
+  hostId: string
+  name: string
+  onOpen(): void
+}
 
 export interface TerminalPanelProps {
   target: TerminalTarget
@@ -196,35 +202,16 @@ export interface TerminalPanelProps {
   move?: { to: 'panel' | 'dock'; onSelect(): void } | undefined
   /** Counts the requests for another terminal from outside (the right panel's 「+」); each new count opens one. */
   request?: number | undefined
-}
-
-let cellCanvas: CanvasRenderingContext2D | null | undefined
-let measuredCell: { font: string; width: number; height: number } | undefined
-
-/** The secure terminal uses a system font. Dragging the dock changes its box but keeps the same cell. */
-function cellOf(element: HTMLElement): { width: number; height: number } {
-  const { fontFamily, fontSize } = terminalFont(getComputedStyle(element))
-  const font = `${fontSize}px ${fontFamily}`
-  if (font === measuredCell?.font) return measuredCell
-  if (cellCanvas === undefined) cellCanvas = document.createElement('canvas').getContext('2d')
-  let width = fontSize * 0.6
-  if (cellCanvas) {
-    cellCanvas.font = font
-    width = cellCanvas.measureText('W').width || width
-  }
-  measuredCell = { font, width, height: Math.round(fontSize * LINE_HEIGHT * 1.2) }
-  return measuredCell
-}
-
-/** The size a new terminal opens at: what fits the box (the screen area, or the half of a pane it splits). */
-function measuredSize(element: HTMLElement | null, box?: { width: number; height: number }): TerminalSize {
-  if (!element || element.clientWidth === 0) return { cols: 80, rows: 24 }
-  const { width, height } = box ?? { width: element.clientWidth, height: element.clientHeight }
-  const cell = cellOf(element)
-  return {
-    cols: Math.max(20, Math.min(1000, Math.floor((width - PAD.x - SCROLLBAR) / cell.width))),
-    rows: Math.max(5, Math.min(1000, Math.floor((height - PAD.y) / cell.height))),
-  }
+  /** Active SSH terminal tabs sharing the unified bottom dock strip. */
+  peerTabs?: readonly PeerTerminalTab[] | undefined
+  /** Paired online SSH computers that can be opened directly as tabs in this terminal dock. */
+  sshTargets?: readonly SshTerminalTargetOption[] | undefined
+  /** Reports live local tab summaries so sibling SSH views can render the unified tab bar seamlessly. */
+  onTabsChange?: ((tabs: ReadonlyArray<{ id: string; label: string; busy: boolean }>, activeKey: string | undefined) => void) | undefined
+  /** Selects a specific local tab when clicked from an SSH tab view. */
+  activateTab?: { key: string; nonce: number } | undefined
+  /** Closes a specific local tab when its × is clicked from an SSH tab view. */
+  closeTab?: { key: string; nonce: number } | undefined
 }
 
 /** The terminal glyph, or the running mark while a program runs in it; an ended terminal says so in its foot. */
@@ -288,6 +275,11 @@ export function TerminalPanel({
   paneKeys,
   move,
   request = 0,
+  peerTabs,
+  sshTargets,
+  onTabsChange,
+  activateTab,
+  closeTab,
 }: TerminalPanelProps) {
   useLocale()
   const id = useId()
@@ -302,13 +294,13 @@ export function TerminalPanel({
   const [layout, setLayout] = useState<PaneLayout>(() => readLayout(layoutKey))
   /** Terminals 重新打开 is replacing: their pane keeps its place until the new one takes it. */
   const [replacing, setReplacing] = useState<ReadonlySet<string>>(new Set())
-  const [area, setArea] = useState<PaneArea>({ width: 0, height: 0, cell: { width: 7.5, height: 18 }, pad: PAD })
+  const [area, setArea] = useState<PaneArea>({ width: 0, height: 0, cell: { width: 7.5, height: 18 }, pad: TERMINAL_PAD })
   const entries = useRef<PaneTab[]>([])
   const terminals = useTerminals({
     target,
     shown,
     autoOpen: (requested || openWhenShown) && !unavailable,
-    size: () => measuredSize(screens.current),
+    size: () => measuredTerminalSize(screens.current),
     successor: closing => siblingPane(entries.current, closing),
   })
   const { tabs, active, read, opening, failure, list, setActive } = terminals
@@ -347,7 +339,7 @@ export function TerminalPanel({
       setArea(previous =>
         previous.width === width && previous.height === height
           ? previous
-          : { width, height, cell: width > 0 ? cellOf(element) : previous.cell, pad: PAD },
+          : { width, height, cell: width > 0 ? terminalCellOf(element) : previous.cell, pad: TERMINAL_PAD },
       )
     }
     measure()
@@ -514,7 +506,7 @@ export function TerminalPanel({
     const box = pane && pane.clientWidth > 0 ? pane : screens.current
     // The new pane is half the box less the line between them, and a split pane's screen sits under its name row.
     const size = box
-      ? measuredSize(box, {
+      ? measuredTerminalSize(box, {
           width: direction === 'row' ? box.clientWidth / 2 - SPLIT_LINE : box.clientWidth,
           height: (direction === 'column' ? box.clientHeight / 2 - SPLIT_LINE : box.clientHeight) - PANE_HEAD,
         })
@@ -569,30 +561,83 @@ export function TerminalPanel({
       }
     })
 
-  const panelTabs: Array<PanelTab<string>> = paneTabsNow.map(tab => {
-    const name = paneTabName(tab)
-    const focused = tab.panes.includes(active ?? '') ? active : (remembered.current.get(tab.key) ?? tab.key)
+  const localTabSummaries = paneTabsNow.map(tab => {
+    const first = tabs.find(item => item.id === tab.key)
+    const name = first ? tabName(first) : COPY.terminal
+    const label = tab.panes.length > 1 ? `${name} · ${tab.panes.length}` : name
+    const summaries = tab.panes.flatMap(item => tabs.find(entry => entry.id === item)?.summary ?? [])
     return {
-      value: tab.key,
-      label: name,
-      icon: tabIcon(tab.panes.flatMap(item => tabs.find(entry => entry.id === item)?.summary ?? [])),
-      controls: id,
-      closeLabel: COPY.closeName(name),
-      menu: [
-        ...splitItems(focused),
-        ...(move
-          ? [
-              {
-                id: 'move',
-                label: move.to === 'panel' ? COPY.toPanel : COPY.toBottom,
-                icon: move.to === 'panel' ? PanelRight : PanelBottom,
-                onSelect: move.onSelect,
-              },
-            ]
-          : []),
-      ],
+      id: tab.key,
+      label,
+      busy: summaries.some(summary => summary.status === 'running' && summary.busy),
+      summaries,
+      panes: tab.panes,
     }
   })
+
+  const onTabsChangeRef = useRef(onTabsChange)
+  onTabsChangeRef.current = onTabsChange
+  const localTabsSignature = localTabSummaries.map(item => `${item.id}:${item.label}:${item.busy ? '1' : '0'}`).join('|')
+  useEffect(() => {
+    onTabsChangeRef.current?.(
+      localTabSummaries.map(({ id: tabId, label, busy }) => ({ id: tabId, label, busy })),
+      currentTab?.key,
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Sync only when tab list signature or active key changes.
+  }, [localTabsSignature, currentTab?.key])
+
+  const lastActivated = useRef(0)
+  useEffect(() => {
+    if (!activateTab || activateTab.nonce === lastActivated.current) return
+    lastActivated.current = activateTab.nonce
+    const tab = paneTabsNow.find(item => item.key === activateTab.key)
+    if (!tab) return
+    const pane = remembered.current.get(tab.key)
+    setFocusScreen(true)
+    terminals.setActive(pane && tab.panes.includes(pane) ? pane : tab.key)
+  }, [activateTab, paneTabsNow, terminals])
+
+  const lastClosed = useRef(0)
+  useEffect(() => {
+    if (!closeTab || closeTab.nonce === lastClosed.current) return
+    lastClosed.current = closeTab.nonce
+    const tab = paneTabsNow.find(item => item.key === closeTab.key)
+    if (tab) void close(tab.panes, paneTabName(tab))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Process each external close nonce at most once.
+  }, [closeTab, paneTabsNow])
+
+  const peerTabMap = new Map((peerTabs ?? []).map(peer => [`peer:${peer.id}`, peer]))
+  const panelTabs: Array<PanelTab<string>> = [
+    ...localTabSummaries.map(tab => {
+      const focused = tab.panes.includes(active ?? '') ? active : (remembered.current.get(tab.id) ?? tab.id)
+      return {
+        value: tab.id,
+        label: tab.label,
+        icon: tabIcon(tab.summaries),
+        controls: id,
+        closeLabel: COPY.closeName(tab.label),
+        menu: [
+          ...splitItems(focused),
+          ...(move
+            ? [
+                {
+                  id: 'move',
+                  label: move.to === 'panel' ? COPY.toPanel : COPY.toBottom,
+                  icon: move.to === 'panel' ? PanelRight : PanelBottom,
+                  onSelect: move.onSelect,
+                },
+              ]
+            : []),
+        ],
+      }
+    }),
+    ...(peerTabs ?? []).map(peer => ({
+      value: `peer:${peer.id}`,
+      label: peer.label,
+      icon: peer.busy ? SquareActivity : TerminalGlyph,
+      ...(peer.onClose && peer.closeLabel ? { closeLabel: peer.closeLabel } : {}),
+    })),
+  ]
   const splitShown = (currentTab?.panes.length ?? 0) > 1
   // In a split, how a shell ended is said in its own pane; the foot keeps the focused pane's shell and folder.
   const ended = current && !splitShown ? endedText(current.summary) : undefined
@@ -618,6 +663,11 @@ export function TerminalPanel({
         value={currentTab?.key ?? ''}
         tabs={panelTabs}
         onValueChange={value => {
+          const peer = peerTabMap.get(value)
+          if (peer) {
+            peer.onSelect()
+            return
+          }
           const tab = paneTabsNow.find(item => item.key === value)
           if (!tab) return
           const pane = remembered.current.get(tab.key)
@@ -625,6 +675,11 @@ export function TerminalPanel({
           terminals.setActive(pane && tab.panes.includes(pane) ? pane : tab.key)
         }}
         onClose={value => {
+          const peer = peerTabMap.get(value)
+          if (peer) {
+            peer.onClose?.()
+            return
+          }
           const tab = paneTabsNow.find(item => item.key === value)
           if (tab) void close(tab.panes, paneTabName(tab))
         }}
@@ -666,13 +721,13 @@ export function TerminalPanel({
                 {COPY.attach}
               </Button>
             )}
-            {current && (
-              // Quoting the latest error and the two splits are set once in a while; the row keeps what is used each time.
+            {(current || (sshTargets && sshTargets.length > 0)) && (
+              // Quoting the latest error, splits, and opening remote SSH tabs in the unified dock live in one quiet menu.
               <Menu
                 label={COPY.more}
                 align="end"
                 sections={() => [
-                  ...(onCompose && !current.summary.login
+                  ...(onCompose && current && !current.summary.login
                     ? [
                         {
                           id: 'quote',
@@ -689,7 +744,20 @@ export function TerminalPanel({
                         },
                       ]
                     : []),
-                  { id: 'split', items: splitItems(active) },
+                  ...(current ? [{ id: 'split', items: splitItems(active) }] : []),
+                  ...(sshTargets && sshTargets.length > 0
+                    ? [
+                        {
+                          id: 'ssh',
+                          items: sshTargets.map(sshTarget => ({
+                            id: `ssh-${sshTarget.hostId}`,
+                            label: `SSH · ${sshTarget.name}`,
+                            icon: TerminalGlyph,
+                            onSelect: sshTarget.onOpen,
+                          })),
+                        },
+                      ]
+                    : []),
                 ]}
                 trigger={props => <IconButton {...props} size="xs" icon={MoreGlyph} label={COPY.more} />}
               />
@@ -965,13 +1033,6 @@ function keepKeys(event: KeyboardEvent) {
   if (!keyLeavesTerminal(event)) event.stopPropagation()
 }
 
-/** Loads xterm and its stylesheet once, when the first terminal shows. */
-let xtermModules: Promise<[typeof import('@xterm/xterm'), typeof import('@xterm/addon-fit')]> | undefined
-const loadXterm = () =>
-  (xtermModules ??= Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit'), import('@xterm/xterm/css/xterm.css')]).then(
-    ([xterm, fit]) => [xterm, fit] as [typeof import('@xterm/xterm'), typeof import('@xterm/addon-fit')],
-  ))
-
 /**
  * One terminal's screen. It keeps its stream while hidden, so switching tabs shows the output at once. The device that
  * opened the terminal sizes it to the area; any other shows it at the Host's size.
@@ -1045,7 +1106,7 @@ export function TerminalScreen({
       const terminal = new Terminal({
         fontFamily,
         fontSize,
-        lineHeight: LINE_HEIGHT,
+        lineHeight: TERMINAL_LINE_HEIGHT,
         cursorBlink: cursorBlink(),
         minimumContrastRatio: 4.5,
         scrollback: 5000,

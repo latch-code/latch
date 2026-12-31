@@ -1586,16 +1586,20 @@
    * because the lock pins each of them too.
    */
   @supports (color: light-dark(white, black)) {
-    :root[data-palette='mono'] :is(.terminal-panel[data-secure], .terminal-panel[data-secure] *) {
+    :root[data-palette='mono']
+      :is(.terminal-panel[data-secure], .terminal-panel[data-secure] *, .ssh-tools-dock[data-secure], .ssh-tools-dock[data-secure] *) {
       --canvas: light-dark(#fcfcfc, #161616) !important;
     }
-    :root[data-palette='graphite'] :is(.terminal-panel[data-secure], .terminal-panel[data-secure] *) {
+    :root[data-palette='graphite']
+      :is(.terminal-panel[data-secure], .terminal-panel[data-secure] *, .ssh-tools-dock[data-secure], .ssh-tools-dock[data-secure] *) {
       --canvas: light-dark(#f3f4f6, #1c1e23) !important;
     }
-    :root[data-palette='cool'] :is(.terminal-panel[data-secure], .terminal-panel[data-secure] *) {
+    :root[data-palette='cool']
+      :is(.terminal-panel[data-secure], .terminal-panel[data-secure] *, .ssh-tools-dock[data-secure], .ssh-tools-dock[data-secure] *) {
       --canvas: light-dark(#eff4f9, #1c2430) !important;
     }
-    :root[data-palette='warm'] :is(.terminal-panel[data-secure], .terminal-panel[data-secure] *) {
+    :root[data-palette='warm']
+      :is(.terminal-panel[data-secure], .terminal-panel[data-secure] *, .ssh-tools-dock[data-secure], .ssh-tools-dock[data-secure] *) {
       --canvas: light-dark(#f7f3ed, #26211e) !important;
     }
   }

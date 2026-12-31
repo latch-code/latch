@@ -475,11 +475,11 @@ export function AppShell({
   const agentsActive = route.entry === 'agents' && !shell.marketplace
   // Retain a visited desktop overview, room or schedule only on the way back to Code.
   const retainAgents = !phone && shell.space === 'code' && !shell.marketplace && !settings
-  // Where another computer's workbench stands: beside the open sidebar, between the title row's lead and the status bar.
+  // Where another computer's workbench or the unified SSH terminal dock stands: beside the sidebar or rail, between the title row and the status bar.
   const stageDocked =
     !layer
-    && sidebarColumn
-    && !sidebarCollapsed
+    && !phone
+    && (sidebarColumn || viewport === 'tablet')
     && (route.entry === 'sessions' || route.entry === 'agents')
     && !board
     && !shell.marketplace
@@ -490,14 +490,98 @@ export function AppShell({
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-cloud-handoff]')?.focus())
   }, [])
   const offStage = !shell.onStage
+  const [localDockTabs, setLocalDockTabs] = useState<ReadonlyArray<{ id: string; label: string; busy: boolean }>>([])
+  const [activateLocalTab, setActivateLocalTab] = useState<{ key: string; nonce: number } | undefined>()
+  const [closeLocalTab, setCloseLocalTab] = useState<{ key: string; nonce: number } | undefined>()
+  const handleLocalTabsChange = useCallback((tabs: ReadonlyArray<{ id: string; label: string; busy: boolean }>) => {
+    setLocalDockTabs(previous =>
+      previous.length === tabs.length
+      && previous.every((item, idx) => item.id === tabs[idx]?.id && item.label === tabs[idx]?.label && item.busy === tabs[idx]?.busy)
+        ? previous
+        : tabs,
+    )
+  }, [])
+  const selectLocalTabFromSsh = useCallback(
+    (tabKey: string) => {
+      shell.openTerminal()
+      setActivateLocalTab(previous => ({ key: tabKey, nonce: (previous?.nonce ?? 0) + 1 }))
+    },
+    [shell],
+  )
+  const closeLocalTabFromSsh = useCallback(
+    (tabKey: string, busy: boolean) => {
+      if (busy) shell.openTerminal()
+      setCloseLocalTab(previous => ({ key: tabKey, nonce: (previous?.nonce ?? 0) + 1 }))
+    },
+    [shell],
+  )
+  const openLocalTerminalFromSsh = useCallback(() => {
+    shell.openTerminal()
+  }, [shell])
+  const canComposeToLocalSession =
+    !offStage
+    && shell.terminalTarget?.sessionId !== undefined
+    && !settings
+    && gate.kind === 'open'
+    && !submission.pending
+    && !submission.sending
+    && !shell.sessionBlock
+  const composeFromSsh = useStableCallback((text: string) => {
+    submission.setDraft(previous => (previous.trim() ? `${previous}\n\n${text}` : text))
+    if (shell.pageMode) shell.setInfoPage(false)
+    shell.composerRef.current?.focus()
+  })
+  const openServiceFromSsh = useStableCallback(shell.openInBrowser)
+  const localDockBridge = useMemo(
+    () => ({
+      onLocalStage: !offStage && !shell.terminalInPanel && !stagePage,
+      localDockOpen: !offStage && shell.terminalOpen && !shell.terminalInPanel && !stagePage,
+      tabs: localDockTabs,
+      onSelectLocalTab: selectLocalTabFromSsh,
+      onCloseLocalTab: closeLocalTabFromSsh,
+      onOpenLocalTerminal: shell.canTerminal ? openLocalTerminalFromSsh : undefined,
+      onCompose: canComposeToLocalSession ? composeFromSsh : undefined,
+      onOpenService:
+        !offStage && shell.terminalTarget?.sessionId !== undefined && shell.canBrowser && shell.browserShell
+          ? openServiceFromSsh
+          : undefined,
+      dockHeight: shell.liveDockHeight,
+      dockLimit: shell.dockLimit,
+      onDragStart: shell.startDockDrag,
+      onResizeHeight: shell.resizeTerminal,
+      onResetHeight: shell.resetTerminal,
+    }),
+    [
+      canComposeToLocalSession,
+      closeLocalTabFromSsh,
+      composeFromSsh,
+      localDockTabs,
+      offStage,
+      openLocalTerminalFromSsh,
+      openServiceFromSsh,
+      selectLocalTabFromSsh,
+      shell.browserShell,
+      shell.canBrowser,
+      shell.canTerminal,
+      shell.dockLimit,
+      shell.liveDockHeight,
+      shell.resetTerminal,
+      shell.resizeTerminal,
+      shell.startDockDrag,
+      shell.terminalInPanel,
+      shell.terminalOpen,
+      shell.terminalTarget?.sessionId,
+      stagePage,
+    ],
+  )
   const sshDockRight =
     shell.stageGutter + (!offStage && columnOpen && placement?.kind === 'column' && !stagePage ? Math.round(shell.liveInspectorWidth) : 0)
   const sshAnchor = useMemo(
     () => (stageDocked && baseStageAnchor ? { ...baseStageAnchor, right: sshDockRight } : null),
     [stageDocked, baseStageAnchor, sshDockRight],
   )
-  // SSH tools are the window's: one set, kept by this Mac's shell.
-  const ssh = useSshPanels(layer ? undefined : shell.desktopComputers, sshAnchor)
+  // SSH tools are the window's: one set, kept by this Mac's shell, unified with the bottom terminal dock.
+  const ssh = useSshPanels(layer ? undefined : shell.desktopComputers, sshAnchor, layer ? undefined : localDockBridge)
   const sshDockBottom = ssh.dockReservedBottom
   const sshDocks = ssh.docks
   useLayoutEffect(() => {
@@ -509,10 +593,15 @@ export function AppShell({
     const read = () => {
       const aside = navigation.current
       const strip = appShell.current?.querySelector<HTMLElement>(':scope > .workbench-connection')
-      const left = Math.round(aside ? aside.getBoundingClientRect().right : sidebarWidth)
+      const left =
+        sidebarColumn && !sidebarCollapsed
+          ? Math.round(aside ? aside.getBoundingClientRect().right : sidebarWidth)
+          : viewport === 'tablet'
+            ? TABLET_RAIL
+            : shell.railWidth
       const bottom = shell.stageGutter + (hasConnectionStrip ? Math.round(strip ? strip.offsetHeight : 26) : 0)
-      const next = left > 0 ? { left, bottom } : null
-      setBaseStageAnchor(previous => (previous?.left === next?.left && previous?.bottom === next?.bottom ? previous : next))
+      const next = { left, bottom }
+      setBaseStageAnchor(previous => (previous?.left === next.left && previous?.bottom === next.bottom ? previous : next))
     }
     const scheduleRead = () => {
       if (frame) return
@@ -529,7 +618,19 @@ export function AppShell({
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [stageDocked, sshDocks, sidebarWidth, hasConnectionStrip, shell.stageGutter, navigation, appShell])
+  }, [
+    stageDocked,
+    sshDocks,
+    sidebarColumn,
+    sidebarCollapsed,
+    sidebarWidth,
+    viewport,
+    shell.railWidth,
+    hasConnectionStrip,
+    shell.stageGutter,
+    navigation,
+    appShell,
+  ])
   // The frame's lead (window lights, 对话 | 看板, the sidebar's toggle) stays this Mac's when the sidebar is shut: the
   // workbench of another computer starts its own title row after it.
   const [frameLead, setFrameLead] = useState(0)
@@ -751,11 +852,7 @@ export function AppShell({
                 '--inspector-width': columnOpen && placement?.kind === 'column' && !stagePage ? `${shell.liveInspectorWidth}px` : '0px',
                 '--inspector-open-width': `${shell.liveInspectorWidth}px`,
                 '--dock-height':
-                  shell.terminalOpen && !stagePage
-                    ? `${Math.max(shell.liveDockHeight, offStage ? 0 : sshDockBottom)}px`
-                    : !offStage && sshDockBottom > 0
-                      ? `${sshDockBottom}px`
-                      : '0px',
+                  sshDockBottom > 0 ? `${sshDockBottom}px` : shell.terminalOpen && !stagePage ? `${shell.liveDockHeight}px` : '0px',
                 '--workbench-pane-count': Number(panes.terminal) + Number(panes.right),
               }}>
               {!phone && <TitleBar shell={shell} draftSummary={draftSummary} onOpenCloudHandoff={() => setCloudHandoffOpen(true)} />}
@@ -1079,7 +1176,15 @@ export function AppShell({
                     />
                   )}
                 </LiveScope>
-                <TerminalDock shell={shell} />
+                <TerminalDock
+                  shell={shell}
+                  suppressed={ssh.coversLocalDock}
+                  peerTabs={ssh.sshPeerTabsForLocal}
+                  sshTargets={ssh.sshTargets}
+                  onTabsChange={handleLocalTabsChange}
+                  activateTab={activateLocalTab}
+                  closeTab={closeLocalTab}
+                />
                 {workspace && (
                   <section
                     className="workbench-home project-workspace"

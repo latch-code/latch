@@ -17,7 +17,6 @@ import {
   NewSessionGlyph,
   FolderGlyph,
   SettingsGlyph,
-  TerminalGlyph,
 } from '@latch-code/ui'
 import { currentShell, lightsStyle, useTrafficLights } from '../core/shell.ts'
 import { useHostRegistry } from '../core/hostRegistry.tsx'
@@ -47,7 +46,6 @@ const COPY = defineCopy(
     waiting: (count: number) => `${count} 项需要你`,
     devProfile: 'Latch 独立开发环境',
     remoteSettings: (name: string) => `设置 ${name}`,
-    sshTools: 'SSH 终端与端口',
     cloudHandoff: '交给其他电脑继续',
     cloudHandoffHint: '交给其他电脑继续（这台 Mac 合盖后，那边仍可运行）',
     cloudHandedOff: (name: string, progress: string) => `已交给 ${name}${progress ? '，' + progress : ''}。点按查看或再次交接`,
@@ -58,7 +56,6 @@ const COPY = defineCopy(
     waiting: (count: number) => plural(count, { one: '{n} item needs you', other: '{n} items need you' }),
     devProfile: 'Latch development environment',
     remoteSettings: (name: string) => `Settings for ${name}`,
-    sshTools: 'SSH terminal and ports',
     cloudHandoff: 'Hand off to another computer',
     cloudHandoffHint: 'Hand off to another computer to continue after closing your Mac',
     cloudHandedOff: (name: string, progress: string) =>
@@ -392,15 +389,6 @@ export function TitleBar({
                 data-cloud-handoff={handedOff ? 'handed-off' : ''}
                 {...(handedOff ? { 'data-cloud-handoff-progress': handedOffProgress } : {})}
                 onClick={onOpenCloudHandoff}
-              />
-            )}
-            {shell.openSshTools && (
-              <IconButton
-                label={COPY.sshTools}
-                tooltip={COPY.sshTools}
-                icon={TerminalGlyph}
-                shortcut={shortcutKeys('terminal', true) ?? undefined}
-                onClick={shell.openSshTools}
               />
             )}
             {/* Every computer's row has these two, so they stand after what only one computer's row holds. */}

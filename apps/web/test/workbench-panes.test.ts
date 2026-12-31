@@ -41,6 +41,13 @@ it('keeps the same places beside the bell in a session, on the start page and in
   expect(agentHome).toEqual({ terminal: false, terminalPlace: true, right: true, rightPlace: false })
   // So does a computer without a terminal, or the bell would move between two computers. 看板 over the window and a phone have neither.
   expect(taken({ canTerminal: false, terminalTarget: undefined })).toEqual(session)
+  // An SSH-managed computer fills that exact terminal slot instead of adding a second icon before the bell.
+  expect(workbenchPanes(shell({ canTerminal: false, terminalTarget: undefined, toggleSshTools: () => {} }))).toEqual({
+    terminal: true,
+    terminalPlace: false,
+    right: true,
+    rightPlace: false,
+  })
   expect(taken({ board: true, boardWindow: true, canTerminal: false })).toEqual([false, false])
   // Beside a rail 看板 is a page like any other: the bell stands where it stood, and neither toggle is offered.
   expect(workbenchPanes(shell({ board: true, boardOnStage: true }))).toEqual({
