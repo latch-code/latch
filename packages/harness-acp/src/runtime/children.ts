@@ -36,6 +36,7 @@ import {
   childCall,
   childMessage,
   childText,
+  collectRecordedSubagentUserSteps,
   findStep,
   MAX_DEPTH,
   patchSubagent,
@@ -261,38 +262,63 @@ export class SubagentRows {
     }
 
     if (action.kind === 'message') {
-      const target = childrenOfParent().find(
+      const directTarget = childrenOfParent().find(
         item => item.nativeSessionId === action.targetId || item.acpSessionId.toLowerCase() === action.targetId,
       )
+      const nestedMatch = !directTarget && !parent ? live.nestedAntigravityChildren?.get(action.targetId) : undefined
+      const target = directTarget ?? (nestedMatch && nestedMatch.parent.taskId === task.summary.id ? nestedMatch.parent : undefined)
       if (!target || !childRow(task, target)?.subagent) return false
       const row = editableChildRow(task, target)!
+      const callKey = `${task.acp.turnSeq}:${fields.toolCallId}`
+      const text = clip(this.context.redact(action.prompt), 8_000)
       target.textStep = undefined
-      upsertStep(row, {
-        id: `followup:${task.acp.turnSeq}:${fields.toolCallId}`,
-        role: 'user',
-        text: clip(this.context.redact(action.prompt), 8_000),
-        ...(action.failed ? { state: 'failed' as const } : {}),
-        createdAt: this.host.now(),
-      })
-      if (!action.failed) {
-        target.async = true
-        target.spawnWave = wave
-        delete target.ended
-        const subagent = editableSubagent(row)
-        delete subagent.result
-        delete subagent.error
-        patchSubagent(
-          row,
-          { sessionId: target.acpSessionId, async: true, state: { state: 'running' } },
-          this.context.redact,
-          this.host.now(),
-        )
-        target.status = 'running'
-        if (run && !run.reactivePhase) {
-          run.subagentLastParentAt = this.context.clock()
-          if (run.awaitingSubagents !== undefined) run.awaitingSubagents = activeAsyncChildren(task, live).length || undefined
-          this.host.subagentWaits.startInPromptSubagentPoll(run, live)
-        }
+      if (action.failed) {
+        target.pendingFollowUps?.delete(callKey)
+        upsertStep(row, {
+          id: `followup:${callKey}`,
+          role: 'user',
+          text,
+          state: 'failed',
+          createdAt: this.host.now(),
+        })
+        return true
+      }
+      const pending = (target.pendingFollowUps ??= new Map())
+      const isNested = !directTarget
+      if (!pending.has(callKey)) {
+        const knownIds = new Set(collectRecordedSubagentUserSteps(row.subagent!.steps).map(step => step.id))
+        pending.set(callKey, {
+          text,
+          knownIds,
+          sentAtMs: this.context.clock(),
+          ...(isNested ? { nested: true as const } : {}),
+        })
+        while (pending.size > 64) pending.delete(pending.keys().next().value!)
+      }
+      if (!isNested) {
+        upsertStep(row, {
+          id: `followup:${callKey}`,
+          role: 'user',
+          text,
+          createdAt: this.host.now(),
+        })
+      }
+      target.async = true
+      target.spawnWave = wave
+      delete target.ended
+      const subagent = editableSubagent(row)
+      delete subagent.result
+      delete subagent.error
+      if (subagent.stats?.completedAt) {
+        const { completedAt: _cleared, ...restStats } = subagent.stats
+        subagent.stats = restStats
+      }
+      patchSubagent(row, { sessionId: target.acpSessionId, async: true, state: { state: 'running' } }, this.context.redact, this.host.now())
+      target.status = 'running'
+      if (run && !run.reactivePhase) {
+        run.subagentLastParentAt = this.context.clock()
+        if (run.awaitingSubagents !== undefined) run.awaitingSubagents = activeAsyncChildren(task, live).length || undefined
+        this.host.subagentWaits.startInPromptSubagentPoll(run, live)
       }
       return true
     }

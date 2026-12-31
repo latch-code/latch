@@ -223,6 +223,18 @@ export function simulatorInputTool(
     const agrees = name === undefined || named === declared || name === input.tool || name === `调用 ${qualified}`
     return agrees ? shaped(declared, recordedObject(input.arguments)) : undefined
   }
+  if (typeof input?.ServerName === 'string' && typeof input.ToolName === 'string') {
+    const qualified = `${input.ServerName}.${input.ToolName}`
+    const declared = qualifiedSimulatorInput(qualified)
+    const agrees =
+      name === undefined
+      || named === declared
+      || name === input.ToolName
+      || name === 'call_mcp_tool'
+      || name === `调用 ${qualified}`
+      || (name === undefined && (title === 'call_mcp_tool' || title === 'Run call_mcp_tool'))
+    return agrees ? shaped(declared, recordedObject(input.Arguments)) : undefined
+  }
   if (named) return shaped(named, input)
   const titled = qualifiedSimulatorInput(title)
   if (!titled || (kind !== undefined && kind !== 'other') || (name !== undefined && name !== titled)) return undefined
@@ -239,7 +251,7 @@ export function simulatorInputDetail(
   if (tool === 'device_tap' || tool === 'device_swipe') input = tool === 'device_tap' ? '1 个触点' : '2 个触点'
   if (tool === 'device_type_text') {
     const parsed = recordedObject(rawInput)
-    const text = parsed?.text ?? recordedObject(parsed?.arguments)?.text
+    const text = parsed?.text ?? recordedObject(parsed?.arguments)?.text ?? recordedObject(parsed?.Arguments)?.text
     input = typeof text === 'string' ? `${text.length} 个字符` : '输入文字'
     // Device projection sees counts already produced when a tool row was saved.
     if (typeof rawInput === 'string' && /^\d{1,8} 个字符$/u.test(rawInput)) input = rawInput

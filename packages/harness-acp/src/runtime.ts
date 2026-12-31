@@ -981,6 +981,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       && (!this.state.tasks[key]?.acp.acpSessionId || live.capabilities.resume || live.capabilities.load)
       && !live.wire.hasRunningExecution
       && !live.wire.hasActiveCodexMember?.()
+      && !live.standingBackgroundTasks?.size
       && !hasUnsettledChildren(live, key)
       && !this.requests.openApprovals(key).length
     )
@@ -1199,6 +1200,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (brief && !task.acp.brief) task.acp.brief = brief
       if (live?.sessions.get(prior) === task.summary.id) {
         live.sessions.delete(prior)
+        live.nestedAntigravityChildren?.clear()
+        live.standingBackgroundTasks?.clear()
         if (live.capabilities.close && !live.wire.stopping)
           void live.wire.request('session/close', { sessionId: prior }, this.limits.requestTimeoutMs).catch(() => {})
       }
@@ -3998,7 +4001,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const content = await this.turnSteering.inputBlocks(run, binding.live, run.prompt, run.attachments ?? [])
       // Native commands with no separate context input keep their prefix. Keep the brief pending for the next ordinary prompt.
       const named = /^\/(\S+)/u.exec(run.prompt)?.[1]
-      const nativeCommand = named !== undefined && (binding.live.wire.commandsWithoutContext ?? binding.live.wire.idleCommands)?.has(named)
+      const nativeCommand =
+        named !== undefined
+        && ((binding.live.wire.commandsWithoutContext ?? binding.live.wire.idleCommands)?.has(named)
+          || this.selection.profile?.commandsWithoutContext?.includes(named) === true)
       const brief = nativeCommand ? undefined : this.state.tasks[run.taskId]?.acp.brief
       const pendingNote = nativeCommand ? undefined : this.state.tasks[run.taskId]?.acp.note
       const note = pendingNote && pendingNote.key !== this.state.tasks[run.taskId]?.acp.noteSent ? pendingNote : undefined
@@ -4015,7 +4021,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       if (task.acp.pluginCreation && !nativeCommand) lead.push({ type: 'text', text: PLUGIN_CREATION_GUIDE })
       const tail = run.turnGuide && !nativeCommand ? [{ type: 'text' as const, text: `\n\n${run.turnGuide}` }] : []
-      const blocks = lead.length || tail.length ? [...lead, ...content, ...tail] : content
+      const keepSlashFirst = named !== undefined && !nativeCommand && this.selection.profile?.keepLeadingSlashCommand === true
+      const blocks =
+        lead.length || tail.length ? (keepSlashFirst ? [...content, ...lead, ...tail] : [...lead, ...content, ...tail]) : content
       if (run.cancelRequested) {
         status = 'cancelled'
         return
@@ -4130,6 +4138,25 @@ export class AgentRuntime implements Bridge, SizedBridge {
       stopInPromptSubagentPoll(run)
       status = this.outcome(run, result, notes)
       const currentTask = this.state.tasks[run.taskId]
+      if (
+        status === 'idle'
+        && !run.cancelRequested
+        && currentTask
+        && named !== undefined
+        && this.selection.profile?.silentCompactCommand === named
+        && !run.segment?.text
+      ) {
+        const from = run.userMessageId ? currentTask.messages.findIndex(item => item.id === run.userMessageId) : -1
+        const afterPrompt = from >= 0 ? currentTask.messages.slice(from + 1) : []
+        const hasTurnOutput = afterPrompt.some(
+          item => item.role === 'assistant' || item.role === 'tool' || item.id.startsWith('compaction:'),
+        )
+        if (from >= 0 && !hasTurnOutput) {
+          const compaction = { compactionId: run.id, status: 'completed' as const }
+          this.updateAppliers.recordCompaction(currentTask, run, binding.acpSessionId, compaction)
+          this.updateAppliers.applyCompaction(currentTask, run, this.runAccountName(run), compaction)
+        }
+      }
       const place = currentTask && ensureSubagentPlace(this.context, currentTask, run)
       if (status === 'idle' && run.reactivePhase) status = await this.subagentWaits.awaitReactiveSubagents(run, notes, place)
       else if (currentTask && run.live) {
@@ -4724,6 +4751,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         || (!live.capabilities.resume && !live.capabilities.load)
         || this.busy(live.key)
         || live.wire.hasRunningExecution
+        || Boolean(live.standingBackgroundTasks?.size)
         || hasUnsettledChildren(live, live.key)
       )
         continue
@@ -5168,6 +5196,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.quotaReads.quotaFacts.gone(live)
     clearTimeout(live.idleTimer)
     live.sessions.clear()
+    live.nestedAntigravityChildren?.clear()
+    live.standingBackgroundTasks?.clear()
     for (const permission of [...this.requests.permissions.values()]) {
       if (permission.live === live) this.requests.closePermission(permission, CANCELLED_OUTCOME, this.unanswered(), true)
     }
@@ -5430,14 +5460,22 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
     }
     const names = new Set([`mcp__latch-browser__${tool}`, `latch-browser.${tool}`, `latch-browser: ${tool}`])
+    const matchesBrowserCall = (state: ToolState): boolean => {
+      if ([state.name, state.title].some(value => typeof value === 'string' && names.has(value.trim()))) {
+        return sameInput(state.rawInput)
+      }
+      const lazyWrapper = [state.name, state.title].some(value => {
+        const trimmed = typeof value === 'string' ? value.trim() : ''
+        return trimmed === 'call_mcp_tool' || trimmed === 'Run call_mcp_tool'
+      })
+      if (!lazyWrapper || !isRecord(state.rawInput)) return false
+      const server = typeof state.rawInput.ServerName === 'string' ? state.rawInput.ServerName.trim() : ''
+      const wrappedTool = typeof state.rawInput.ToolName === 'string' ? state.rawInput.ToolName.trim() : ''
+      return (server === 'latch-browser' || server === 'latch_browser') && wrappedTool === tool && sameInput(state.rawInput.Arguments ?? {})
+    }
     const matches = [...calls.values()].filter(
       state =>
-        !state.gatewayMatched
-        && !state.final
-        && state.status !== 'completed'
-        && state.status !== 'failed'
-        && [state.name, state.title].some(value => typeof value === 'string' && names.has(value.trim()))
-        && sameInput(state.rawInput),
+        !state.gatewayMatched && !state.final && state.status !== 'completed' && state.status !== 'failed' && matchesBrowserCall(state),
     )
     const [oldest] = matches
     if (!oldest) return context
@@ -5452,13 +5490,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // Opening a session is bounded more tightly than other requests: an agent that never answers is stopped and the
     // start refused, so the session fails with a reason instead of running until the general timeout.
     const setupMs = Math.min(this.limits.sessionSetupTimeoutMs, this.limits.requestTimeoutMs)
-    const setup = (method: string, params: unknown): Promise<unknown> => {
+    const setup = (method: string, params: unknown, extraMeta?: Record<string, unknown>): Promise<unknown> => {
       if (live.consultationRun) this.authorizeConsultation(taskId, live.consultationRun)
       else this.runs.get(taskId)?.authorizeConsultation?.()
       this.processModeChanges.get(taskId)?.authorize?.()
       this.launchThinkingChanges.get(taskId)?.authorize?.()
       this.routeChanges.get(taskId)?.authorize?.()
-      const request = live.gatewayMeta && params && typeof params === 'object' ? { ...params, _meta: live.gatewayMeta } : params
+      const mergedMeta = live.gatewayMeta || extraMeta ? { ...(live.gatewayMeta ?? {}), ...(extraMeta ?? {}) } : undefined
+      const request = mergedMeta && params && typeof params === 'object' ? { ...params, _meta: mergedMeta } : params
       live.openingCommands = {
         sessionId: method === 'session/resume' || method === 'session/load' ? current : undefined,
         reports: new Map(),
@@ -5555,13 +5594,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
       void live.wire.stop('stop', this.limits.stopGraceMs)
       throw foldersUnsupported(this.context, false)
     }
+    const eagerSkillsMeta =
+      skilled && this.selection.profile?.presetId === 'antigravity' ? { antigravity: { eagerMcpServers: ['latch-skills'] } } : undefined
     let acpSessionId: string
     let result: unknown
     let carried: string | undefined
     if (!current) {
       result =
         (await this.ownFork(taskId, live, setup, mcpServers, directories))
-        ?? (await setup('session/new', { cwd, mcpServers, ...directories }))
+        ?? (await setup('session/new', { cwd, mcpServers, ...directories }, eagerSkillsMeta))
       const id = sessionState.safeParse(result)
       if (!id.success || !id.data.sessionId) throw new AppError(502, 'agent-protocol', `${this.agent.name} 未返回有效的会话标识`)
       acpSessionId = id.data.sessionId
@@ -5580,19 +5621,23 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // Codex does not persist the client's collaboration choice on the thread. Restore it independently of permissions.
       const collaboration =
         this.selection.profile?.wire === 'codex' ? task.config?.find(item => item.id === CODEX_COLLABORATION_ID)?.currentValue : undefined
-      result = await setup('session/resume', {
-        sessionId: current,
-        cwd,
-        mcpServers,
-        ...directories,
-        ...own,
-        ...(collaboration ? { collaboration } : {}),
-      })
+      result = await setup(
+        'session/resume',
+        {
+          sessionId: current,
+          cwd,
+          mcpServers,
+          ...directories,
+          ...own,
+          ...(collaboration ? { collaboration } : {}),
+        },
+        eagerSkillsMeta,
+      )
       acpSessionId = current
     } else if (live.capabilities.load) {
       await assertLoadSafe(this.context, current)
       // The replay arrives before the response while the session is still unbound, so it is discarded.
-      result = await setup('session/load', { sessionId: current, cwd, mcpServers, ...directories })
+      result = await setup('session/load', { sessionId: current, cwd, mcpServers, ...directories }, eagerSkillsMeta)
       acpSessionId = current
     } else {
       throw new AppError(409, 'harness-session-lost', '该 Harness 不支持恢复会话，请新建会话')
@@ -6087,7 +6132,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (!live?.initialized || live.wire.stopping || this.closed) return
     this.holdIdle(live)
     if (!live.capabilities.resume && !live.capabilities.load) return
-    if (this.busy(key)) return
+    if (this.busy(key) || live.standingBackgroundTasks?.size) return
     if (
       this.lives.size > PROCESS_POOL_TARGET
       && this.limits.maxProcesses === undefined
@@ -6102,7 +6147,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       () => {
         live.idleTimer = undefined
         // stop() marks the wire as stopping at once, so ensureProcess hands no new work to it.
-        if (this.lives.get(key) !== live || this.busy(key)) return
+        if (this.lives.get(key) !== live || this.busy(key) || live.standingBackgroundTasks?.size) return
         // OpenCode can keep executing a child after the prompt has returned.
         if (live.wire.hasRunningExecution) {
           this.scheduleIdle(key)
@@ -6125,7 +6170,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return
     }
     const live = this.lives.get(sessionId)
-    if (!live || this.busy(sessionId) || live.wire.hasRunningExecution || hasUnsettledChildren(live, sessionId)) return
+    if (
+      !live
+      || this.busy(sessionId)
+      || live.wire.hasRunningExecution
+      || Boolean(live.standingBackgroundTasks?.size)
+      || hasUnsettledChildren(live, sessionId)
+    )
+      return
     this.holdIdle(live)
     await live.wire.stop('stop', this.limits.stopGraceMs)
   }

@@ -175,6 +175,10 @@ export interface Live {
   capture?: Capture
   /** Subagent sessions the agent announced on a bound session, by their ACP session. */
   children: Map<string, Child>
+  /** Nested Antigravity subagent UUIDs observed in child transcripts, mapped to their top-level parent `Child` and title. */
+  nestedAntigravityChildren?: Map<string, { parent: Child; title: string }>
+  /** Active standing background tasks (e.g. Antigravity `/schedule` cron jobs or daemons) that keep `live` from passive eviction. */
+  standingBackgroundTasks?: Set<string>
   /** The MCP servers of Latch's each session was given, by ACP session, for a profile that removes them (`mcpRemoval`). */
   latchMcp?: Map<string, string[]>
   idleTimer?: NodeJS.Timeout

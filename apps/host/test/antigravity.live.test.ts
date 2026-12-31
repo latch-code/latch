@@ -1,15 +1,19 @@
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { expect, it } from 'vitest'
 import type { AgentPreset, AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { detectPresetCommands } from '../src/server.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const binary = process.env.LATCH_AGY_BINARY
+const liveSlash = process.env.LATCH_AGY_LIVE_SLASH === '1'
 const evidenceDir = process.env.LATCH_AGY_EVIDENCE_DIR
+const execFileAsync = promisify(execFile)
 
 type Json = Record<string, unknown>
 interface Frame {
@@ -553,6 +557,405 @@ it.skipIf(!binary)(
       await rm(root, { recursive: true, force: true })
     }
     expect(steps.filter(entry => !entry.ok)).toEqual([])
+  },
+  900_000,
+)
+
+function collectSubagentIds(detail: TaskDetail): Set<string> {
+  const ids = new Set<string>()
+  const walk = (messages: TaskDetail['messages']) => {
+    for (const msg of messages) {
+      const sub = msg.subagent
+      if (!sub) continue
+      const match = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/iu.exec(msg.id)
+      if (match?.[1]) ids.add(match[1].toLowerCase())
+      walk(sub.steps)
+    }
+  }
+  walk(detail.messages)
+  return ids
+}
+
+it.skipIf(!binary || !liveSlash)(
+  'verifies real Antigravity slash commands and multi-tier /boost + /teamwork subagents end-to-end through the Host',
+  async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-agy-slash-')))
+    const log = join(root, 'frames.ndjson')
+    const tee = join(root, 'tee')
+    const project = join(root, 'project')
+    await mkdir(tee, { recursive: true })
+    await mkdir(join(project, 'src'), { recursive: true })
+    await teeCommand(tee, binary!, log)
+    await writeFile(join(project, 'alpha.txt'), 'cobalt\n')
+    await writeFile(join(project, 'beta.txt'), 'amber\n')
+    await writeFile(join(project, 'src', 'layout.ts'), 'export interface SidebarState { collapsed: boolean; expandedWidth: number }\n')
+    await writeFile(
+      join(project, 'src', 'sidebar.ts'),
+      [
+        "import type { SidebarState } from './layout.ts'",
+        'export function computeSidebarWidth(state: SidebarState): number {',
+        '  // BUG: ignores state.collapsed during collapse transition and still returns expandedWidth',
+        '  return state.expandedWidth',
+        '}',
+        '',
+      ].join('\n'),
+    )
+
+    const frames = async (): Promise<Frame[]> =>
+      (await readFile(log, 'utf8').catch(() => ''))
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line) as Frame)
+
+    const data = { dataDir: join(root, 'host'), workspaceRoot: join(root, 'workspace') }
+    await mkdir(data.workspaceRoot, { recursive: true })
+    const host = await startTestHost({
+      demo: false,
+      ...data,
+      cliStore: { home: homedir() },
+      commandDirectories: () => [tee],
+      loginPrograms: (name: string) => (name === 'agy' ? join(tee, 'agy') : undefined),
+      detectPreset: (preset: AgentPreset) => (preset.id === 'antigravity' ? detectPresetCommands(preset) : { found: false }),
+    })
+    const spawnedChildConversationIds = new Set<string>()
+    const createdSessionIds = new Set<string>()
+    let owner: Awaited<ReturnType<typeof host.enroll>> | undefined
+
+    try {
+      owner = await host.enroll({ listener: 'unix' })
+      const client = owner
+      const preset = (await client.json<{ presets: AgentPreset[] }>('agents')).presets.find(item => item.id === 'antigravity')!
+      const added = await client.confirmed('agents', {
+        method: 'POST',
+        body: { id: 'antigravity', name: 'Antigravity', presetId: 'antigravity', command: preset.command, args: preset.args, env: {} },
+      })
+      expect(added.status).toBe(201)
+
+      // 1. Catalogue read succeeds within 60s timeout even with real MCP servers configured (>40s startup),
+      // and populates draft `/` menu commands (`source: 'harness'`) before any session starts!
+      console.error('[agy-live-slash] 1/8 catalogue & draft commands')
+      const { workspace } = (await (await client.addFolders({ paths: [project], name: 'agy-slash-proj' })).json()) as {
+        workspace: { id: string }
+      }
+      const catRes = await client.request('agents/antigravity/catalogue', { method: 'POST', body: { auto: false } })
+      expect(catRes.status).toBe(200)
+      const catBody = (await catRes.json()) as { ran?: boolean }
+      expect(catBody.ran).toBe(true)
+      const harness = (await client.json<AppSnapshot>('snapshot')).catalog!.harnesses.find(item => item.id === 'antigravity')!
+      expect(harness.catalogue?.options.some(opt => opt.category === 'model')).toBe(true)
+      const draftCmds = await client.json<{
+        catalogue: { source: string; commands: Array<{ name: string; inputHint?: string; idleOnly?: boolean }> } | null
+      }>('agents/antigravity/commands', { method: 'POST', body: { workspaceId: workspace.id } })
+      expect(draftCmds.catalogue?.source).toBe('harness')
+      expect(draftCmds.catalogue?.commands.some(c => c.name === 'boost' && Boolean(c.inputHint))).toBe(true)
+      expect(draftCmds.catalogue?.commands.some(c => c.name === 'compact' && c.idleOnly === true)).toBe(true)
+      const detail = async (id: string) => {
+        const now = await client.json<TaskDetail>(`tasks/${id}`)
+        for (const subId of collectSubagentIds(now)) spawnedChildConversationIds.add(subId)
+        return now
+      }
+      const prompt = async (id: string, text: string) => {
+        const res = await client.request(`tasks/${id}/prompt`, {
+          method: 'POST',
+          body: { prompt: text, requestId: randomUUID() },
+        })
+        if (!res.ok) throw new Error(`prompt(${text.slice(0, 40)}) -> ${res.status}: ${await res.text()}`)
+      }
+      const waitSettled = async (
+        id: string,
+        options: {
+          timeoutMs?: number
+          onTick?: (now: TaskDetail) => void | Promise<void>
+          answerQuestion?: (
+            card: NonNullable<TaskDetail['questions']>[number],
+          ) => Array<{ questionId: string; optionIds: string[]; other?: string }> | undefined
+        } = {},
+      ): Promise<TaskDetail> => {
+        const end = Date.now() + (options.timeoutMs ?? 240_000)
+        for (;;) {
+          const now = await detail(id)
+          await options.onTick?.(now)
+          if (now.summary.status === 'waiting-approval') {
+            for (const card of now.questions ?? []) {
+              const answers = options.answerQuestion?.(card)
+              if (answers) {
+                const res = await client.json<{ answered?: boolean }>(`tasks/${id}/questions/${card.id}/answer`, {
+                  method: 'POST',
+                  body: { requestId: randomUUID(), answers },
+                })
+                expect(res.answered).toBe(true)
+              }
+            }
+            for (const approval of now.approvals) {
+              await client.confirmed(`approvals/${approval.id}`, {
+                method: 'POST',
+                body: { decision: 'allow', requestId: randomUUID() },
+              })
+            }
+          }
+          if (!['running', 'waiting-approval'].includes(now.summary.status)) return now
+          if (Date.now() > end) throw new Error(`timed out waiting for ${id}; status=${now.summary.status}`)
+          await sleep(250)
+        }
+      }
+
+      // 2. Start session in `auto` mode with `/usage` and verify all built-in slash command hints & idleOnly flags.
+      console.error('[agy-live-slash] 2/8 /usage & slash command registry')
+      const started = await client.confirmed('tasks', {
+        method: 'POST',
+        body: {
+          harnessId: 'antigravity',
+          workspaceId: workspace.id,
+          prompt: '/usage',
+          requestId: randomUUID(),
+          config: [{ configId: 'mode', value: 'auto' }],
+        },
+      })
+      expect(started.status).toBe(201)
+      const sessionId = ((await started.json()) as { sessionId: string }).sessionId
+      createdSessionIds.add(sessionId)
+      const afterUsage = await waitSettled(sessionId, { timeoutMs: 120_000 })
+      expect(afterUsage.summary.status).toBe('idle')
+      const usageReply = afterUsage.messages
+        .filter(m => m.role === 'assistant')
+        .map(m => m.text)
+        .join('\n')
+      expect(usageReply).toMatch(/Session|Context|Quota/iu)
+
+      const cmdsByName = new Map((afterUsage.commands ?? []).map(cmd => [cmd.name, cmd]))
+      for (const expected of ['goal', 'compact', 'schedule', 'browser', 'plan', 'grill-me', 'teamwork', 'learn', 'boost', 'usage']) {
+        expect(cmdsByName.has(expected), `missing slash command /${expected}`).toBe(true)
+      }
+      expect(cmdsByName.get('compact')).toMatchObject({ idleOnly: true })
+      expect(cmdsByName.get('compact')?.inputHint).toBeUndefined()
+      expect(cmdsByName.get('usage')).toMatchObject({ idleOnly: true })
+      expect(cmdsByName.get('usage')?.inputHint).toBeUndefined()
+      for (const needsArg of ['goal', 'schedule', 'browser', 'plan', 'teamwork', 'boost']) {
+        expect(Boolean(cmdsByName.get(needsArg)?.inputHint), `/${needsArg} must expose inputHint`).toBe(true)
+      }
+
+      // 3. `/plan` + `/compact` (verifies silent compaction synthesis on real `agy`).
+      console.error('[agy-live-slash] 3/8 /plan & /compact')
+      await prompt(
+        sessionId,
+        '/plan Read alpha.txt and beta.txt and write a concise 2-bullet plan mentioning both words without editing any files.',
+      )
+      const afterPlan = await waitSettled(sessionId, { timeoutMs: 180_000 })
+      expect(afterPlan.summary.status).toBe('idle')
+      const planReply = afterPlan.messages.findLast(m => m.role === 'assistant')?.text ?? ''
+      expect(planReply.toLowerCase()).toContain('cobalt')
+      expect(planReply.toLowerCase()).toContain('amber')
+
+      const compactionCountBefore = (afterPlan.contextEvents ?? []).length
+      await prompt(sessionId, '/compact')
+      const afterCompact = await waitSettled(sessionId, { timeoutMs: 180_000 })
+      expect(afterCompact.summary.status).toBe('idle')
+      expect((afterCompact.contextEvents ?? []).length).toBeGreaterThan(compactionCountBefore)
+      expect(afterCompact.messages.some(m => m.id.startsWith('compaction:'))).toBe(true)
+
+      // 4. `/grill-me` (`ask_question` -> `elicitation/create` round-trip).
+      console.error('[agy-live-slash] 4/8 /grill-me')
+      let answeredGrill = false
+      await prompt(
+        sessionId,
+        '/grill-me Immediately call ask_question once with a single question "Pick color?" and options ["Cobalt", "Amber"], then after I answer stop interviewing and reply with GRILL_PICKED followed by my answer.',
+      )
+      const afterGrill = await waitSettled(sessionId, {
+        timeoutMs: 180_000,
+        answerQuestion: card => {
+          const answers = card.questions.flatMap(q => {
+            const firstOpt = q.options[0]
+            return firstOpt ? [{ questionId: q.id, optionIds: [firstOpt.id] }] : [{ questionId: q.id, optionIds: [], other: 'Cobalt' }]
+          })
+          if (!answers.length) return undefined
+          answeredGrill = true
+          return answers
+        },
+      })
+      expect(afterGrill.summary.status).toBe('idle')
+      expect(answeredGrill).toBe(true)
+      expect(afterGrill.messages.findLast(m => m.role === 'assistant')?.text ?? '').toMatch(/Cobalt|Amber|GRILL_PICKED/iu)
+
+      // 5. `/schedule` (2s one-shot timer wakeup) & `/goal` (`<!-- GOAL_COMPLETE -->`).
+      console.error('[agy-live-slash] 5/8 /schedule & /goal')
+      await prompt(
+        sessionId,
+        '/schedule Set a one-shot 2-second timer using the schedule tool (DurationSeconds: 2, Prompt: "Reply SCHEDULE_FIRED_OK"). Wait for the timer notification, and when it fires reply SCHEDULE_FIRED_OK.',
+      )
+      const afterSchedule = await waitSettled(sessionId, { timeoutMs: 180_000 })
+      expect(afterSchedule.summary.status).toBe('idle')
+      const allScheduleAssistantText = afterSchedule.messages
+        .filter(m => m.role === 'assistant')
+        .slice(-3)
+        .map(m => m.text)
+        .join('\n')
+      expect(allScheduleAssistantText).toContain('SCHEDULE_FIRED_OK')
+
+      await prompt(
+        sessionId,
+        '/goal Create goal-out.txt in the current workspace with exact text GOAL_DONE_42, verify it with read_file, and complete the goal.',
+      )
+      const afterGoal = await waitSettled(sessionId, { timeoutMs: 180_000 })
+      expect(afterGoal.summary.status).toBe('idle')
+      expect((await readFile(join(project, 'goal-out.txt'), 'utf8')).trim()).toBe('GOAL_DONE_42')
+
+      // 6. `/learn` scoped strictly to the temporary workspace (never writing global `~/.gemini`).
+      console.error('[agy-live-slash] 6/8 /learn')
+      await prompt(
+        sessionId,
+        '/learn Do NOT touch ~/.gemini; write a 2-line project note only to ./PROJECT_LEARNED.md recording that alpha.txt=cobalt and beta.txt=amber, then reply LEARN_DONE.',
+      )
+      const afterLearn = await waitSettled(sessionId, { timeoutMs: 180_000 })
+      expect(afterLearn.summary.status).toBe('idle')
+      expect(existsSync(join(project, 'PROJECT_LEARNED.md'))).toBe(true)
+
+      // 7. `/teamwork` with nested `Task Interviewer` (`depth = 2`) question + parent `send_message` targeting `depth = 2` + clean cancel.
+      console.error('[agy-live-slash] 7/8 /teamwork nested interview & cancel')
+      let answeredTeamworkInterview = false
+      let answeredAtMs = 0
+      let sawSendMessageLeak = false
+      let sawTeamworkCoordinatorRunningAfterRelay = false
+      await prompt(sessionId, '/teamwork Read alpha.txt and beta.txt and create team-summary.txt combining both words on one line.')
+      const twDeadline = Date.now() + 180_000
+      for (;;) {
+        const now = await detail(sessionId)
+        if (now.messages.some(m => m.role === 'tool' && !m.subagent && m.tool?.title?.includes('send_message'))) {
+          sawSendMessageLeak = true
+        }
+        if (now.summary.status === 'waiting-approval') {
+          for (const card of now.questions ?? []) {
+            if (!card.questions.length) continue
+            const answers = card.questions.map(q => {
+              const skipOpt = q.options.find(o => /skip/iu.test(o.label)) ?? q.options[0]
+              return skipOpt ? { questionId: q.id, optionIds: [skipOpt.id] } : { questionId: q.id, optionIds: [], other: 'skip' }
+            })
+            const res = await client.json<{ answered?: boolean }>(`tasks/${sessionId}/questions/${card.id}/answer`, {
+              method: 'POST',
+              body: { requestId: randomUUID(), answers },
+            })
+            expect(res.answered).toBe(true)
+            answeredTeamworkInterview = true
+            answeredAtMs = Date.now()
+          }
+          for (const approval of now.approvals) {
+            await client.confirmed(`approvals/${approval.id}`, {
+              method: 'POST',
+              body: { decision: 'allow', requestId: randomUUID() },
+            })
+          }
+        }
+        const twSub = now.messages.findLast(m => m.subagent)?.subagent
+        if (answeredTeamworkInterview && Date.now() - answeredAtMs >= 5_000) {
+          if (twSub?.status === 'running' && now.summary.status === 'running') {
+            sawTeamworkCoordinatorRunningAfterRelay = true
+          }
+          break
+        }
+        if (!['running', 'waiting-approval'].includes(now.summary.status)) break
+        if (Date.now() > twDeadline) throw new Error(`timed out waiting for /teamwork interview; status=${now.summary.status}`)
+        await sleep(250)
+      }
+      expect(answeredTeamworkInterview).toBe(true)
+      expect(sawSendMessageLeak).toBe(false)
+      expect(sawTeamworkCoordinatorRunningAfterRelay).toBe(true)
+      const runningTw = await detail(sessionId)
+      const cancelTwRes = await client.request(`tasks/${sessionId}/cancel`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), ...(runningTw.summary.runId ? { runId: runningTw.summary.runId } : {}) },
+      })
+      expect(cancelTwRes.status).toBe(200)
+      const settledTw = await waitSettled(sessionId, { timeoutMs: 60_000 })
+      expect(['idle', 'cancelled']).toContain(settledTw.summary.status)
+
+      // 8. `/boost` multi-tier subagent delegation (`DeepCoder` / `DeepInvestigator` -> `Layer 0` worker) on a clean session:
+      // Verify the exact user-reported bug NEVER happens: while any nested child subagent is running/waiting,
+      // the parent coordinator subagent MUST NEVER report `status === 'done'` and the session MUST NEVER drop to `'idle'`.
+      console.error('[agy-live-slash] 8/8 /boost multi-tier delegation')
+      const prematureCoordinatorDoneViolations: string[] = []
+      let sawNestedBoostWorker = false
+
+      const boostStarted = await client.confirmed('tasks', {
+        method: 'POST',
+        body: {
+          harnessId: 'antigravity',
+          workspaceId: workspace.id,
+          prompt:
+            '/boost Use the Delegation Routine (do NOT handle directly): invoke DeepCoder so it delegates to its Layer 0 Coding Worker to inspect src/layout.ts and src/sidebar.ts, fix computeSidebarWidth in src/sidebar.ts so state.collapsed ? 0 : state.expandedWidth is returned, verify with `node -e`, and summarize.',
+          requestId: randomUUID(),
+          config: [{ configId: 'mode', value: 'auto' }],
+        },
+      })
+      expect(boostStarted.status).toBe(201)
+      const boostSessionId = ((await boostStarted.json()) as { sessionId: string }).sessionId
+      createdSessionIds.add(boostSessionId)
+
+      const afterBoost = await waitSettled(boostSessionId, {
+        timeoutMs: 420_000,
+        onTick: now => {
+          for (const msg of now.messages) {
+            const coordinator = msg.subagent
+            if (!coordinator) continue
+            const nestedSubs = coordinator.steps.filter(step => step.subagent).map(step => step.subagent!)
+            if (nestedSubs.length > 0) sawNestedBoostWorker = true
+            const activeNested = nestedSubs.filter(sub => sub.status === 'running' || sub.status === 'waiting')
+            if (activeNested.length > 0) {
+              if (coordinator.status === 'done') {
+                prematureCoordinatorDoneViolations.push(
+                  `coordinator ${coordinator.title} reported done while nested [${activeNested.map(s => `${s.title}:${s.status}`).join(', ')}] was active`,
+                )
+              }
+              if (now.summary.status === 'idle') {
+                prematureCoordinatorDoneViolations.push(
+                  `session dropped to idle while nested [${activeNested.map(s => `${s.title}:${s.status}`).join(', ')}] was active`,
+                )
+              }
+            }
+          }
+        },
+      })
+
+      expect(prematureCoordinatorDoneViolations).toEqual([])
+      expect(afterBoost.summary.status).toBe('idle')
+      const boostSubs = afterBoost.messages.filter(m => m.subagent).map(m => m.subagent!)
+      expect(boostSubs.length).toBeGreaterThan(0)
+      expect(sawNestedBoostWorker).toBe(true)
+      for (const sub of boostSubs) {
+        expect(sub.observability).toBe('streamed')
+        expect(sub.status).toBe('done')
+        expect(Boolean(sub.result?.trim())).toBe(true)
+        expect(Boolean(sub.stats?.completedAt)).toBe(true)
+        for (const nested of sub.steps.filter(s => s.subagent).map(s => s.subagent!)) {
+          expect(['done', 'cancelled']).toContain(nested.status)
+        }
+      }
+      const fixedSidebar = await readFile(join(project, 'src', 'sidebar.ts'), 'utf8')
+      expect(fixedSidebar).toMatch(/collapsed/)
+      expect(fixedSidebar).toMatch(/\b0\b/)
+
+      // Delete sessions cleanly through Host (`agy conversations clean --yes <acpSessionId>`).
+      for (const id of [...createdSessionIds]) {
+        const deleted = await client.confirmed(`tasks/${id}`, { method: 'DELETE' })
+        expect(deleted.status).toBe(200)
+        createdSessionIds.delete(id)
+      }
+    } finally {
+      if (owner) {
+        for (const id of [...createdSessionIds]) {
+          await owner.confirmed(`tasks/${id}`, { method: 'DELETE' }).catch(() => {})
+        }
+      }
+      await host.close().catch(() => {})
+      await sleep(500)
+      const spawned = (await frames()).filter(frame => frame.dir === 'spawn')
+      for (const entry of spawned) {
+        if (entry.pid && alive(entry.pid)) process.kill(entry.pid, 'SIGKILL')
+      }
+      // Also clean any spawned subagent conversations via Antigravity's official CLI command.
+      for (const subId of spawnedChildConversationIds) {
+        await execFileAsync(binary!, ['conversations', 'clean', '--yes', subId]).catch(() => {})
+      }
+      await rm(root, { recursive: true, force: true })
+    }
   },
   900_000,
 )

@@ -31,12 +31,29 @@ export interface AntigravityStorePlace {
   uid: number
   args: readonly string[]
   redact: (text: string) => string
-  /** Only for one run or reactive wait. A nested transcript can advance without a write to its parent. */
-  leaves?: Map<string, { revision: string; snapshot: AntigravitySubagentSnapshot }>
+  /**
+   * Per-conversation stat-revision cache within one run or reactive wait. Leaf snapshots cache `{ revision, snapshot }`;
+   * coordinator snapshots also record their direct child snapshots so unchanged multi-tier trees return in O(1) while
+   * any advancing descendant invalidates its ancestors.
+   */
+  leaves?: Map<
+    string,
+    {
+      revision: string
+      snapshot: AntigravitySubagentSnapshot
+      entries?: Record<string, unknown>[]
+      children?: ReadonlyArray<{ id: string; snapshot: AntigravitySubagentSnapshot | undefined }>
+    }
+  >
   /** Stat-revision cache for parent transcript progress polling within one run or wait. */
   parentProgress?: Map<string, { revision: string; progress: AntigravityParentTurnProgress }>
   /** Stat-revision cache for parent `invoke_subagent` recovery within one run or wait. */
   parentSubagents?: Map<string, { revision: string; refs: AntigravitySpawnedRef[] }>
+}
+
+interface AntigravityNestedRef {
+  conversationId: string
+  title: string
 }
 
 export interface AntigravitySubagentSnapshot {
@@ -44,8 +61,9 @@ export interface AntigravitySubagentSnapshot {
   model?: string
   result?: string
   error?: string
-  status: 'running' | 'done' | 'failed'
+  status: 'running' | 'done' | 'failed' | 'cancelled'
   stats: SubagentStats
+  nested?: AntigravityNestedRef[]
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -382,6 +400,17 @@ function antigravityToolDisplay(
     }
   }
 
+  if (name === 'call_mcp_tool') {
+    const server = typeof args.ServerName === 'string' ? args.ServerName.trim() : ''
+    const tool = typeof args.ToolName === 'string' ? args.ToolName.trim() : ''
+    const label = server && tool ? `${server}.${tool}` : tool || name
+    return {
+      kind,
+      title: clip(redact(label), 500),
+      rawInput: redactedArgs(),
+    }
+  }
+
   return {
     kind,
     title: clip(redact(name), 500),
@@ -517,6 +546,16 @@ export interface AntigravityParentTurnProgress extends AntigravityParentTurnStat
 }
 
 const PARENT_MID_TURN_TYPES = new Set(['USER_INPUT', 'GENERIC', 'SYSTEM_MESSAGE', 'NOTIFICATION', 'TOOL_RESULT'])
+const RETRY_ERROR_RE = /\bAPI error \(attempt \d+\)|\bplease try again\b/iu
+const SUBAGENT_BG_OUTPUT_RE =
+  /\b(?:running (?:in (?:the )?background|as a background task)|continu(?:e|ing) running in (?:the )?background|background(?:ed)?(?:\s+(?:at once|as a? ?task|command|workflow|process)))\b/iu
+const SUBAGENT_CMD_EXITED_RE = /^Command exited with code \d+/mu
+
+function extractBgTaskId(body: string, selfId: string): string | undefined {
+  const match = /\btask id:?\s*"?([^\s"]+)"?/iu.exec(body)
+  const candidate = match?.[1]?.trim().toLowerCase()
+  return candidate && candidate.startsWith(`${selfId}/`) ? candidate : undefined
+}
 
 function summarizeParentEntries(entries: readonly Record<string, unknown>[]): {
   midTurn: boolean
@@ -538,9 +577,18 @@ function summarizeParentEntries(entries: readonly Record<string, unknown>[]): {
       tailKey = `${type}:${status}:${stepIndex}:0:${contentLen}`
       continue
     }
+    if (type === 'ERROR_MESSAGE') {
+      const errText = typeof entry.error === 'string' ? entry.error : typeof entry.content === 'string' ? entry.content : ''
+      if (RETRY_ERROR_RE.test(errText)) midTurn = true
+      tailKey = `${type}:${status}:${stepIndex}:0:${errText.length}`
+      continue
+    }
     if (type === 'PLANNER_RESPONSE') {
       const hasCalls = Array.isArray(entry.tool_calls) && entry.tool_calls.some(isRecord)
-      midTurn = hasCalls || (status !== 'DONE' && status !== 'ERROR' && status !== 'FAILED')
+      const hasThinking = typeof entry.thinking === 'string' && entry.thinking.trim().length > 0
+      const emptyDoneAwaitingRetry = status === 'DONE' && !hasCalls && contentLen === 0 && hasThinking
+      midTurn =
+        hasCalls || emptyDoneAwaitingRetry || (status !== 'DONE' && status !== 'ERROR' && status !== 'FAILED' && status !== 'CANCELED')
       tailKey = `${type}:${status}:${stepIndex}:${hasCalls ? 1 : 0}:${contentLen}`
     }
   }
@@ -609,7 +657,7 @@ function extractUserFollowUp(content: string): string | undefined {
   return raw || undefined
 }
 
-type SubagentSystemMessage = { kind: 'agent-message'; text: string } | { kind: 'background-wakeup' } | { kind: 'other' }
+type SubagentSystemMessage = { kind: 'agent-message'; text: string } | { kind: 'background-wakeup'; sender: string } | { kind: 'other' }
 
 function classifySubagentSystemMessage(content: string, selfId: string): SubagentSystemMessage {
   const inner = /<SYSTEM_MESSAGE>\s*([\s\S]*?)\s*<\/SYSTEM_MESSAGE>/u.exec(content)?.[1] ?? content
@@ -618,7 +666,7 @@ function classifySubagentSystemMessage(content: string, selfId: string): Subagen
   const sender = match[1]!.trim().toLowerCase()
   const body = match[2]!.trim()
   if (sender === 'system') return { kind: 'other' }
-  if (sender.startsWith(`${selfId}/`)) return { kind: 'background-wakeup' }
+  if (sender.startsWith(`${selfId}/`)) return { kind: 'background-wakeup', sender }
   if (AGY_CONVERSATION_UUID.test(sender) && sender !== selfId && body) return { kind: 'agent-message', text: body }
   return { kind: 'other' }
 }
@@ -652,15 +700,32 @@ export async function readAntigravitySubagent(
   if (!opened) return undefined
   const size = opened.info.size
   const revision = statRevision(opened.info)
-  const leaves = depth === 1 ? place.leaves : undefined
+  const leaves = place.leaves
+  const previous = leaves?.get(normalizedId)
   let entries: Record<string, unknown>[] | undefined
+  let preloadedChildren: Map<string, AntigravitySubagentSnapshot | undefined> | undefined
   try {
-    const previous = leaves?.get(normalizedId)
-    if (previous?.revision === revision) return previous.snapshot
-    leaves?.delete(normalizedId)
-    entries = await readJsonLines(opened.handle, size)
+    if (previous?.revision === revision) {
+      if (!previous.children?.length) return previous.snapshot
+      entries = previous.entries
+    } else {
+      leaves?.delete(normalizedId)
+      entries = await readJsonLines(opened.handle, size)
+    }
   } finally {
     await opened.handle.close().catch(() => {})
+  }
+  if (previous?.revision === revision && previous.children?.length && entries?.length) {
+    const nextVisited = new Set([...visited, normalizedId])
+    preloadedChildren = new Map()
+    let allChildrenUnchanged = true
+    for (const child of previous.children) {
+      if (!preloadedChildren.has(child.id)) {
+        preloadedChildren.set(child.id, await readAntigravitySubagent(place, child.id, depth + 1, nextVisited))
+      }
+      if (preloadedChildren.get(child.id) !== child.snapshot) allChildrenUnchanged = false
+    }
+    if (allChildrenUnchanged) return previous.snapshot
   }
   if (!entries?.length) return undefined
 
@@ -677,11 +742,38 @@ export async function readAntigravitySubagent(
   let sawUsage = false
   let lastReply: string | undefined
   let errorText: string | undefined
-  let settledStatus: 'running' | 'done' | 'failed' = 'running'
+  let settledStatus: 'running' | 'done' | 'failed' | 'cancelled' = 'running'
+  const pendingBgTaskIds = new Set<string>()
+  let pendingUnnamedBgCount = 0
+  interface TrackedNestedEntry {
+    stepId: string
+    conversationId?: string
+    subagent: Subagent
+    createdAt?: string
+    recordedFollowUps: number
+    sentFollowUps: number
+    descendants?: AntigravityNestedRef[]
+  }
+  const nestedEntries: TrackedNestedEntry[] = []
+  const observedChildren: Array<{ id: string; snapshot: AntigravitySubagentSnapshot | undefined }> = []
 
   const pushStep = (step: Message): void => upsertSubagentStep(steps, step)
+  const subRowState = (status: Subagent['status']): Message['state'] =>
+    status === 'done' ? 'completed' : status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : 'running'
+  const syncNestedEntry = (record: TrackedNestedEntry): void => {
+    pushStep({
+      id: record.stepId,
+      role: 'tool',
+      text: '',
+      toolName: 'subagent',
+      state: subRowState(record.subagent.status),
+      ...(record.createdAt ? { createdAt: record.createdAt } : {}),
+      subagent: { ...record.subagent, steps: [...record.subagent.steps] },
+    })
+  }
 
   let seenPromptInputs = 0
+  let sawPlannerResponse = false
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!
     const at = safeIso(entry.created_at)
@@ -695,7 +787,7 @@ export async function readAntigravitySubagent(
       seenPromptInputs++
       // The first prompt is already shown in the Subagent's Task Brief (`prompt`).
       // Subsequent USER_INPUT entries come from follow-ups: show them in the rail and reopen running status.
-      if (seenPromptInputs > 1 && typeof entry.content === 'string') {
+      if ((seenPromptInputs > 1 || sawPlannerResponse) && typeof entry.content === 'string') {
         const followUp = extractUserFollowUp(entry.content)
         if (followUp) {
           settledStatus = 'running'
@@ -716,7 +808,7 @@ export async function readAntigravitySubagent(
       const classified = classifySubagentSystemMessage(entry.content, normalizedId)
       if (classified.kind === 'agent-message') {
         seenPromptInputs++
-        if (seenPromptInputs > 1) {
+        if (seenPromptInputs > 1 || sawPlannerResponse) {
           settledStatus = 'running'
           lastReply = undefined
           errorText = undefined
@@ -729,11 +821,25 @@ export async function readAntigravitySubagent(
         }
       } else if (classified.kind === 'background-wakeup') {
         settledStatus = 'running'
+        lastReply = undefined
+        errorText = undefined
+        if (!pendingBgTaskIds.delete(classified.sender) && pendingUnnamedBgCount > 0) {
+          pendingUnnamedBgCount--
+        }
+      }
+      continue
+    }
+
+    if (type === 'ERROR_MESSAGE') {
+      const errText = typeof entry.error === 'string' ? entry.error : typeof entry.content === 'string' ? entry.content : ''
+      if (RETRY_ERROR_RE.test(errText)) {
+        settledStatus = 'running'
       }
       continue
     }
 
     if (type !== 'PLANNER_RESPONSE') continue
+    sawPlannerResponse = true
 
     if (typeof entry.model === 'string' && entry.model.trim()) {
       model = clip(redact(entry.model.trim()), 200)
@@ -785,38 +891,45 @@ export async function readAntigravitySubagent(
         // `update_steps` is Antigravity's internal UI checklist, not an execution step of the subagent.
         if (toolName === 'update_steps') continue
 
-        toolCount++
         const rawGenericContent = generic && typeof generic.content === 'string' ? generic.content : undefined
         const parsedGeneric = rawGenericContent !== undefined ? stripGenericHeader(rawGenericContent) : undefined
         const completedAt = parsedGeneric?.completedAt ?? (generic ? safeIso(generic.created_at) : undefined)
         if (completedAt) latestAt = completedAt
+        const genericFailed = Boolean(generic && typeof generic.status === 'string' && generic.status !== 'DONE')
+        const genericCanceled = generic?.status === 'CANCELED'
 
         if (toolName === 'invoke_subagent') {
+          toolCount++
+          const singleSub =
+            Array.isArray(decodedArgs.Subagents) && decodedArgs.Subagents.length === 1 && isRecord(decodedArgs.Subagents[0])
+              ? decodeToolArgs(decodedArgs.Subagents[0])
+              : decodedArgs
           const childTitle =
-            typeof decodedArgs.Role === 'string' && decodedArgs.Role.trim()
-              ? clip(redact(decodedArgs.Role.trim()), 120)
-              : typeof decodedArgs.TypeName === 'string' && decodedArgs.TypeName.trim()
-                ? clip(redact(decodedArgs.TypeName.trim()), 120)
+            typeof singleSub.Role === 'string' && singleSub.Role.trim()
+              ? clip(redact(singleSub.Role.trim()), 120)
+              : typeof singleSub.TypeName === 'string' && singleSub.TypeName.trim()
+                ? clip(redact(singleSub.TypeName.trim()), 120)
                 : '子 Agent'
           const childRole =
-            typeof decodedArgs.TypeName === 'string' && decodedArgs.TypeName.trim()
-              ? clip(redact(decodedArgs.TypeName.trim()), 80)
-              : undefined
+            typeof singleSub.TypeName === 'string' && singleSub.TypeName.trim() ? clip(redact(singleSub.TypeName.trim()), 80) : undefined
           const childPrompt =
-            typeof decodedArgs.Prompt === 'string' && decodedArgs.Prompt.trim()
-              ? clip(redact(decodedArgs.Prompt.trim()), 16_000)
-              : undefined
+            typeof singleSub.Prompt === 'string' && singleSub.Prompt.trim() ? clip(redact(singleSub.Prompt.trim()), 16_000) : undefined
           const childModel =
-            typeof decodedArgs.Model === 'string' && decodedArgs.Model.trim() && decodedArgs.Model !== 'inherit'
-              ? clip(redact(decodedArgs.Model.trim()), 120)
+            typeof singleSub.Model === 'string' && singleSub.Model.trim() && singleSub.Model !== 'inherit'
+              ? clip(redact(singleSub.Model.trim()), 120)
               : undefined
-          const workspaceMode = workspaceModeOf(decodedArgs.Workspace)
-          const nestedId = parsedGeneric ? extractAntigravityConversationId(parsedGeneric.body, normalizedId) : undefined
-          const nestedSnap =
-            nestedId && depth + 1 <= MAX_DEPTH
-              ? await readAntigravitySubagent(place, nestedId, depth + 1, new Set([...visited, normalizedId]))
-              : undefined
-          const subStatus: Subagent['status'] = nestedSnap?.status ?? 'running'
+          const workspaceMode = workspaceModeOf(singleSub.Workspace)
+          const nestedId = !genericFailed && parsedGeneric ? extractAntigravityConversationId(parsedGeneric.body, normalizedId) : undefined
+          let nestedSnap: AntigravitySubagentSnapshot | undefined
+          if (nestedId && depth + 1 <= MAX_DEPTH) {
+            nestedSnap = preloadedChildren?.has(nestedId)
+              ? preloadedChildren.get(nestedId)
+              : await readAntigravitySubagent(place, nestedId, depth + 1, new Set([...visited, normalizedId]))
+            observedChildren.push({ id: nestedId, snapshot: nestedSnap })
+          }
+          const subStatus: Subagent['status'] = genericCanceled ? 'cancelled' : genericFailed ? 'failed' : (nestedSnap?.status ?? 'running')
+          const launchErr =
+            genericFailed && !genericCanceled && parsedGeneric?.body.trim() ? clip(redact(parsedGeneric.body.trim()), 2_000) : undefined
           const nestedSubagent: Subagent = {
             title: childTitle,
             ...(childRole ? { role: childRole } : {}),
@@ -828,21 +941,97 @@ export async function readAntigravitySubagent(
             status: subStatus,
             steps: nestedSnap?.steps ?? [],
             ...(nestedSnap?.result ? { result: nestedSnap.result } : {}),
-            ...(nestedSnap?.error ? { error: nestedSnap.error } : {}),
+            ...((nestedSnap?.error ?? launchErr) ? { error: nestedSnap?.error ?? launchErr } : {}),
             ...(nestedSnap?.stats ? { stats: nestedSnap.stats } : {}),
           }
-          pushStep({
-            id: `subagent:${sha256Hex(JSON.stringify([normalizedId, entry.step_index ?? i, callIdx]))}`,
-            role: 'tool',
-            text: '',
-            toolName: 'subagent',
-            state: subStatus === 'done' ? 'completed' : subStatus === 'failed' ? 'failed' : 'running',
-            ...(at ? { createdAt: at } : {}),
+          const stepId = `subagent:${sha256Hex(JSON.stringify([normalizedId, entry.step_index ?? i, callIdx]))}`
+          const recordedFollowUps = (nestedSnap?.steps ?? []).filter(step => step.role === 'user').length
+          const record: TrackedNestedEntry = {
+            stepId,
+            ...(nestedId ? { conversationId: nestedId } : {}),
             subagent: nestedSubagent,
-          })
+            ...(at ? { createdAt: at } : {}),
+            recordedFollowUps,
+            sentFollowUps: 0,
+            ...(nestedSnap?.nested ? { descendants: nestedSnap.nested } : {}),
+          }
+          nestedEntries.push(record)
+          syncNestedEntry(record)
           continue
         }
 
+        if (toolName === 'send_message') {
+          const recipient = typeof decodedArgs.Recipient === 'string' ? decodedArgs.Recipient.trim().toLowerCase() : undefined
+          const msgText = typeof decodedArgs.Message === 'string' ? decodedArgs.Message.trim() : undefined
+          const target = recipient && msgText ? nestedEntries.findLast(item => item.conversationId === recipient) : undefined
+          if (target && msgText) {
+            if (genericFailed) {
+              target.subagent.steps = [
+                ...target.subagent.steps,
+                {
+                  id: `agy:${sha256Hex(JSON.stringify([normalizedId, 'nested-followup', entry.step_index ?? i, callIdx]))}`,
+                  role: 'user',
+                  text: clip(redact(msgText), 8_000),
+                  state: 'failed',
+                  ...(at ? { createdAt: at } : {}),
+                },
+              ]
+            } else {
+              target.sentFollowUps++
+              if (target.sentFollowUps > target.recordedFollowUps) {
+                target.subagent.steps = [
+                  ...target.subagent.steps,
+                  {
+                    id: `agy:${sha256Hex(JSON.stringify([normalizedId, 'nested-followup', entry.step_index ?? i, callIdx]))}`,
+                    role: 'user',
+                    text: clip(redact(msgText), 8_000),
+                    ...(at ? { createdAt: at } : {}),
+                  },
+                ]
+                target.subagent.status = 'running'
+                delete target.subagent.result
+                delete target.subagent.error
+                if (target.subagent.stats?.completedAt) {
+                  const { completedAt: _cleared, ...restStats } = target.subagent.stats
+                  target.subagent.stats = restStats
+                }
+              }
+            }
+            syncNestedEntry(target)
+            continue
+          }
+        }
+
+        if (toolName === 'manage_subagents') {
+          const action = typeof decodedArgs.Action === 'string' ? decodedArgs.Action.trim() : undefined
+          if ((action === 'kill' || action === 'kill_all') && !genericFailed) {
+            const targetIds =
+              action === 'kill' && Array.isArray(decodedArgs.ConversationIds)
+                ? new Set(
+                    decodedArgs.ConversationIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).map(id =>
+                      id.trim().toLowerCase(),
+                    ),
+                  )
+                : undefined
+            const matched =
+              action === 'kill_all'
+                ? nestedEntries
+                : nestedEntries.filter(item => item.conversationId !== undefined && targetIds?.has(item.conversationId))
+            if (matched.length > 0) {
+              if (generic) {
+                for (const item of matched) {
+                  if (item.subagent.status === 'running' || item.subagent.status === 'waiting') {
+                    item.subagent.status = 'cancelled'
+                    syncNestedEntry(item)
+                  }
+                }
+              }
+              continue
+            }
+          }
+        }
+
+        toolCount++
         const display = antigravityToolDisplay(toolName, decodedArgs, redact)
         const state: ToolState = {
           id: `tool:${sha256Hex(JSON.stringify([normalizedId, entry.step_index ?? i, callIdx]))}`,
@@ -851,9 +1040,41 @@ export async function readAntigravitySubagent(
           awaiting: 0,
         }
         const outputBody = parsedGeneric ? redact(parsedGeneric.body.trimEnd()) : undefined
+        const rawBody = parsedGeneric?.body.trimEnd()
         const failed =
-          (generic && typeof generic.status === 'string' && generic.status !== 'DONE')
+          genericFailed
           || (toolName === 'run_command' && outputBody !== undefined && /^Command exited with code [1-9]\d*\./mu.test(outputBody))
+        if (!failed && generic) {
+          if (
+            toolName === 'run_command'
+            && decodedArgs.IsDaemon !== true
+            && rawBody
+            && !SUBAGENT_CMD_EXITED_RE.test(rawBody)
+            && SUBAGENT_BG_OUTPUT_RE.test(rawBody)
+          ) {
+            const taskId = extractBgTaskId(rawBody, normalizedId)
+            if (taskId) pendingBgTaskIds.add(taskId)
+            else pendingUnnamedBgCount++
+          } else if (toolName === 'run_workflow' && rawBody && SUBAGENT_BG_OUTPUT_RE.test(rawBody)) {
+            const taskId = extractBgTaskId(rawBody, normalizedId)
+            if (taskId) pendingBgTaskIds.add(taskId)
+            else pendingUnnamedBgCount++
+          } else if (toolName === 'schedule' && decodedArgs.IsDaemon !== true && typeof decodedArgs.DurationSeconds === 'number') {
+            const taskId = rawBody ? extractBgTaskId(rawBody, normalizedId) : undefined
+            if (taskId) pendingBgTaskIds.add(taskId)
+            else pendingUnnamedBgCount++
+          } else if (toolName === 'swarm' && typeof decodedArgs.action === 'string' && decodedArgs.action.trim().toLowerCase() === 'add') {
+            pendingUnnamedBgCount++
+          } else if (
+            toolName === 'manage_task'
+            && typeof decodedArgs.Action === 'string'
+            && decodedArgs.Action.trim() === 'kill'
+            && typeof decodedArgs.TaskId === 'string'
+          ) {
+            const killedId = decodedArgs.TaskId.trim().toLowerCase()
+            if (!pendingBgTaskIds.delete(killedId) && pendingUnnamedBgCount > 0) pendingUnnamedBgCount--
+          }
+        }
         const contentItems: unknown[] = []
         if (display.diff) {
           contentItems.push({
@@ -873,7 +1094,7 @@ export async function readAntigravitySubagent(
             name: toolName,
             title: display.title,
             kind: display.kind,
-            status: generic ? (failed ? 'failed' : 'completed') : 'in_progress',
+            status: generic && generic.status !== 'RUNNING' ? (failed ? 'failed' : 'completed') : 'in_progress',
             rawInput: display.rawInput,
             ...(contentItems.length ? { content: contentItems } : {}),
             ...(display.locations ? { locations: display.locations } : {}),
@@ -888,7 +1109,12 @@ export async function readAntigravitySubagent(
       continue
     }
 
-    // A PLANNER_RESPONSE with no tool calls is either the model still streaming or the turn's terminal reply.
+    // A PLANNER_RESPONSE with no tool calls is either the model still streaming, an empty thinking-only step awaiting retry,
+    // a cancellation/error, or the turn's terminal reply.
+    if (entryStatus === 'CANCELED') {
+      settledStatus = 'cancelled'
+      continue
+    }
     if (entryStatus === 'ERROR' || entryStatus === 'FAILED' || contentText === TERMINATED_REPLY) {
       settledStatus = 'failed'
       errorText = contentText && contentText !== TERMINATED_REPLY ? clip(contentText, 2_000) : '子 Agent 执行异常终止'
@@ -904,11 +1130,22 @@ export async function readAntigravitySubagent(
         ...(at ? { createdAt: at } : {}),
       })
     }
-    if (entryStatus === 'DONE') {
+    const hasThinking = typeof entry.thinking === 'string' && entry.thinking.trim().length > 0
+    if (entryStatus === 'DONE' && (contentText !== undefined || !hasThinking)) {
       settledStatus = 'done'
     } else {
       settledStatus = 'running'
     }
+  }
+
+  // In Antigravity (`agy` `/boost`, `DeepCoder`, `DeepInvestigator`, `run_workflow`, background tasks), a coordinator
+  // subagent ends its delegation turn with a `DONE` PLANNER_RESPONSE while its spawned workers or background tasks are
+  // still running and will wake it via SYSTEM_MESSAGE once they finish. Never mark the subagent `done` while any child
+  // subagent or non-daemon background task it owns is still active.
+  const hasActiveNested = nestedEntries.some(item => item.subagent.status === 'running' || item.subagent.status === 'waiting')
+  const hasPendingBg = pendingBgTaskIds.size > 0 || pendingUnnamedBgCount > 0
+  if (settledStatus === 'done' && (hasActiveNested || hasPendingBg)) {
+    settledStatus = 'running'
   }
 
   const usage: TokenUsage | undefined = sawUsage
@@ -926,14 +1163,29 @@ export async function readAntigravitySubagent(
     ...(usage ? { usage } : {}),
   }
 
-  const snapshot = {
+  const nestedRefs: AntigravityNestedRef[] = []
+  for (const item of nestedEntries) {
+    if (item.conversationId) nestedRefs.push({ conversationId: item.conversationId, title: item.subagent.title })
+    if (item.descendants) nestedRefs.push(...item.descendants)
+  }
+
+  const snapshot: AntigravitySubagentSnapshot = {
     steps,
     ...(model ? { model } : {}),
-    ...(lastReply ? { result: lastReply } : {}),
+    ...(settledStatus === 'done' && lastReply ? { result: lastReply } : {}),
     ...(errorText ? { error: errorText } : {}),
     status: settledStatus,
     stats,
+    ...(nestedRefs.length ? { nested: nestedRefs } : {}),
   }
-  if (leaves && !steps.some(step => step.subagent)) leaves.set(normalizedId, { revision, snapshot })
+  if (leaves) {
+    leaves.delete(normalizedId)
+    leaves.set(normalizedId, {
+      revision,
+      snapshot,
+      ...(observedChildren.length ? { entries, children: observedChildren } : {}),
+    })
+    while (leaves.size > 128) leaves.delete(leaves.keys().next().value!)
+  }
   return snapshot
 }
