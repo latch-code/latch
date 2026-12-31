@@ -33,6 +33,7 @@ import {
   type FileDiff,
   type FileOpenTarget,
   type Message,
+  type SessionContext,
   type SessionSkill,
   type TaskDetail,
   type TaskHistory,
