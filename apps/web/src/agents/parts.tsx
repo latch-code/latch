@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Button,
   ButtonLink,
@@ -150,6 +150,13 @@ export function LockedAgents() {
  * 「不先问你」 or 「权限没确认」 beside a helper's name, amber, or a mode Latch has no word for, neutral; the reason behind
  * ⓘ (agents/personWords.ts). Only a no-ask warning can be redundant with the composer.
  */
+export interface PermissionNotePanel {
+  view: PermissionView
+  onChoose: (value: string) => void
+  feedback?: ReactNode
+  onClose?: () => void
+}
+
 export function PermissionNote({
   words,
   detail,
@@ -157,7 +164,7 @@ export function PermissionNote({
   noAsk,
   panel,
 }: PermissionNoteValue & {
-  panel?: { view: PermissionView; onChoose: (value: string) => void } | undefined
+  panel?: PermissionNotePanel | undefined
 }) {
   const [open, setOpen] = useState(false)
   return (
@@ -165,7 +172,10 @@ export function PermissionNote({
       label={COPY.detailOf(words)}
       title={words}
       size="sm"
-      onOpenChange={setOpen}
+      onOpenChange={next => {
+        setOpen(next)
+        if (!next) panel?.onClose?.()
+      }}
       trigger={props => (
         <Button
           {...props}
@@ -182,7 +192,7 @@ export function PermissionNote({
           {tone === 'warn' && <span>{words}</span>}
         </Button>
       )}>
-      {open && panel && <PermissionPanel view={panel.view} onChoose={panel.onChoose} />}
+      {open && panel && <PermissionPanel view={panel.view} onChoose={panel.onChoose} keepOpen feedback={panel.feedback} />}
       <p className="agent-boundary-detail">{detail}</p>
     </Popover>
   )
@@ -217,13 +227,7 @@ export function WakeSource({ chip, phone = false }: { chip: WakeChip; phone?: bo
 }
 
 /** The boundary stays reachable even when the chosen mode asks first and has no warning to show. */
-export function IsolationNote({
-  name,
-  panel,
-}: {
-  name: string
-  panel?: { view: PermissionView; onChoose: (value: string) => void } | undefined
-}) {
+export function IsolationNote({ name, panel }: { name: string; panel?: PermissionNotePanel | undefined }) {
   const brief = MODE_COPY.firstStart(name)
   return <PermissionNote words={brief.label} detail={brief.detail ?? brief.label} tone="neutral" panel={panel} />
 }

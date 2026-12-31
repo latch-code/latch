@@ -277,7 +277,14 @@ const draftKeyToTarget = (key: string | null): SubmissionTargetKey =>
 type Harness = ReturnType<typeof useHarness>
 type ToastMessage = { text: string; tone: 'ok' | 'error'; untilAgentsReturn?: true }
 /** Results of session actions belong to the session they were made in, not whichever is open when they settle. */
-type ActionError = { sessionId: string; text: string }
+type ActionError = {
+  sessionId: string
+  text: string
+  /** Present when the failure only applies while this run state holds (e.g. stop failure, or `task-running`). */
+  runKey?: string
+  /** Present when the failure belongs to a specific open approval decision. */
+  approvalId?: string
+}
 type TrackedApprovalStatus = ApprovalStatus & { sessionId: string }
 
 /** An explicit input action consumes only the draft it was offered for, after every leave guard passes. */
@@ -679,7 +686,10 @@ export function useSessionController({
     refresh,
     waitSync,
     onSent: (sessionId, sent, { foreground, consumedDraft, startDisplay, memoryRefused }) => {
-      if (sent.sessionId !== undefined) clearHomeRefused(sent.sessionId)
+      if (sent.sessionId !== undefined) {
+        clearHomeRefused(sent.sessionId)
+        clearAction(sent.sessionId)
+      }
       if (consumedDraft) {
         sessionDrafts.current.remove(sent.sessionId ?? (sent.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT))
         clearSubmissionInputs(sent)
@@ -1061,6 +1071,8 @@ export function useSessionController({
   }, [snapshot.tasks])
   const setSubmissionDraft = (text: string) => {
     restoringDraft.current = undefined
+    if (inputId !== null) clearAction(inputId)
+    if (!text.trim() && attachmentDraft.items.length === 0) submission.setError('', currentTarget)
     // A reference whose marker left the text is kept until the draft is sent or let go: undo can bring the marker, and
     // so its chip, back. Only those still in the text count (`mentionChoice.refs`).
     submission.setDraft(text)
@@ -1151,9 +1163,10 @@ export function useSessionController({
       return
     }
     if (sendInputId !== null && sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
-      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget)
+      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget, 'task-running')
       return
     }
+    if (sendInputId !== null) clearAction(sendInputId)
     const configSettledSync =
       !sendInputId || (!configFlights.current.has(sendInputId) && !configRequests.current.get(sendInputId)?.blocksSend)
     const syncIds = configSettledSync ? sendAttachmentDraft.readyIds() : 'wait'
@@ -1200,9 +1213,10 @@ export function useSessionController({
     if (preparingTargetsRef.current.has(sendTarget) || submission.sendingFor(sendTarget)) return false
     if (catalog?.features?.attachments && draftFigures(sendDraftText, sendAttachmentDraft).issue) return false
     if (sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
-      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget)
+      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget, 'task-running')
       return false
     }
+    clearAction(sendInputId)
     setPreparingTarget(sendTarget, true)
     let ids: string[] | undefined
     try {
@@ -1522,6 +1536,48 @@ export function useSessionController({
     })
   }, [snapshot])
 
+  // Auto-clear session action errors once their originating run or approval has settled, or the session is gone.
+  useEffect(() => {
+    if (!actionError) return
+    if (!snapshot.tasks.some(task => task.id === actionError.sessionId) && current?.summary.id !== actionError.sessionId) {
+      setActionError(null)
+      return
+    }
+    if (actionError.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === actionError.approvalId)) {
+      setActionError(null)
+      return
+    }
+    if (actionError.runKey !== undefined) {
+      const task =
+        current?.summary.id === actionError.sessionId ? current.summary : snapshot.tasks.find(item => item.id === actionError.sessionId)
+      const liveKey = task && isActive(task.status) ? (task.runId ?? 'active') : undefined
+      if (liveKey !== actionError.runKey) setActionError(null)
+    }
+  }, [actionError, snapshot.tasks, snapshot.approvals, current?.summary])
+
+  // Auto-clear turn-scoped send refusals (`task-running`, held attachments/file refs) once the turn ends or the held item is removed.
+  const openSessionError = sessionTarget ? submission.errorFor(sessionTarget) : ''
+  const openSessionErrorCode = sessionTarget ? submission.errorCodeFor(sessionTarget) : undefined
+  useEffect(() => {
+    if (!sessionTarget || (!openSessionError && !openSessionErrorCode)) return
+    const staleAttachmentWait =
+      openSessionError === COPY.attachmentsAfterTurn && (!active || attachmentFollowUp || sessionAttachments.items.length === 0)
+    const staleFileRefWait = openSessionError === COPY.fileRefsAfterTurn && (!active || !heldFileRefs)
+    const staleTurnWait = openSessionErrorCode === 'task-running' && !active
+    if (staleAttachmentWait || staleFileRefWait || staleTurnWait) {
+      submission.setError('', sessionTarget)
+    }
+  }, [
+    sessionTarget,
+    openSessionError,
+    openSessionErrorCode,
+    active,
+    attachmentFollowUp,
+    sessionAttachments.items.length,
+    heldFileRefs,
+    submission.setError,
+  ])
+
   const [queuedRetry, setQueuedRetry] = useState<{
     id: string
     runId?: string
@@ -1660,8 +1716,17 @@ export function useSessionController({
     if (id !== inputId) submission.setError('', currentTarget)
     setActionError(previous => (previous?.sessionId === id ? previous : null))
   })
-  const failAction = (sessionId: string, text: string) => {
-    setActionError({ sessionId, text })
+  const activeRunKey = (sessionId: string): string | undefined => {
+    const task = current?.summary.id === sessionId ? current.summary : snapshot.tasks.find(item => item.id === sessionId)
+    return task && isActive(task.status) ? (task.runId ?? 'active') : undefined
+  }
+  const failAction = (sessionId: string, text: string, scope?: { runKey?: string | undefined; approvalId?: string | undefined }) => {
+    setActionError({
+      sessionId,
+      text,
+      ...(scope?.runKey !== undefined ? { runKey: scope.runKey } : {}),
+      ...(scope?.approvalId !== undefined ? { approvalId: scope.approvalId } : {}),
+    })
   }
   const clearAction = (sessionId: string) => {
     setActionError(previous => (previous?.sessionId === sessionId ? null : previous))
@@ -2249,10 +2314,13 @@ export function useSessionController({
         // reason the card already shows (a confirmation that did not pass) stays too; anything else clears it.
         if (unknown) mark({ uncertain: { decision, optionId, ...(note && decision === 'reject' ? { note } : {}) } })
         else mark({})
+        const runKey =
+          cause instanceof ApiError && cause.code === 'task-running' ? (activeRunKey(approval.sessionId) ?? 'active') : undefined
         if (settled === undefined) {
           const text = unknown ? '' : inlineError(cause)
-          if (text) failAction(approval.sessionId, text)
-        } else if (!settled.applied && settled.conflict) failAction(approval.sessionId, settled.message)
+          if (text) failAction(approval.sessionId, text, { approvalId: approval.id, runKey })
+        } else if (!settled.applied && settled.conflict)
+          failAction(approval.sessionId, settled.message, { approvalId: approval.id, runKey })
         else if (!settled.applied) setToast({ text: settled.message, tone: 'ok' })
         await refresh()
       } finally {
@@ -2291,7 +2359,7 @@ export function useSessionController({
       // An unknown outcome is said once, in the bar above the input with its 重试; it is not a failure.
       if (isUncertain(cause)) setCancelUncertain(previous => new Set(previous).add(id))
       else {
-        failAction(id, errorMessage(cause))
+        failAction(id, errorMessage(cause), { runKey: runId ?? activeRunKey(id) ?? 'active' })
         setCancelling(previous => without(previous, id))
       }
       throw cause
@@ -2472,9 +2540,16 @@ export function useSessionController({
         setConfigFeedback(previous =>
           new Map(previous).set(id, { kind: 'failed', message: text || COPY.settingUnchanged, configId: request.configId }),
         )
-        if (!inPlace && text && !(cause instanceof ApiError && isSessionStopCode(cause.code))) failAction(id, text)
+        if (!inPlace && text && !(cause instanceof ApiError && isSessionStopCode(cause.code))) {
+          const runKey = cause instanceof ApiError && cause.code === 'task-running' ? (activeRunKey(id) ?? 'active') : undefined
+          failAction(id, text, { runKey })
+        }
       }
     } finally {
+      if (applied) {
+        clearAction(id)
+        submission.setError('', `session:${id}`)
+      }
       setConfigBusy(previous => {
         const next = new Map(previous)
         next.delete(id)
@@ -2823,6 +2898,7 @@ export function useSessionController({
       : retryOfRefused(refusedInput, { draft: draftWritten ? draftStore.get() : '', attachments: attachmentDraft.items.length })
   const resend = async (prompt: string, teamRequest?: true) => {
     if (selectedId === null || !(await settingsLanded(selectedId))) return
+    clearAction(selectedId)
     clearUnverified(selectedId)
     await submission.send({ prompt, ...(teamRequest ? { teamRequest } : {}) })
   }
@@ -2959,7 +3035,7 @@ export function useSessionController({
     } catch (cause) {
       if (!(cause instanceof ClientError && cause.handled)) {
         const text = inlineError(cause)
-        if (text) failAction(approval.sessionId, text)
+        if (text) failAction(approval.sessionId, text, { approvalId: approval.id })
       }
       return false
     } finally {

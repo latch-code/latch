@@ -685,7 +685,9 @@ export function TeamStartComposer({
 
         {status.state === 'refused' && (
           <div className="team-start-notice">
-            <InlineNotice tone="error">{status.reason}</InlineNotice>
+            <InlineNotice tone="error" onClose={forget}>
+              {status.reason}
+            </InlineNotice>
           </div>
         )}
         {status.state === 'unknown' && (

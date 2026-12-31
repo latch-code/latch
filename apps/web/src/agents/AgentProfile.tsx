@@ -439,7 +439,7 @@ export function AgentProfile({
       }
       const writeLiveConfig = async (configId: string, value: string, account?: string) => {
         if (isCurrent) {
-          const ok = await Promise.resolve(shell.setConfig(configId, value, account ? { account } : undefined))
+          const ok = await Promise.resolve(shell.setConfig(configId, value, { ...(account ? { account } : {}), inPlace: true }))
           return ok !== false
         }
         await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {

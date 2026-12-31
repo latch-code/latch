@@ -257,6 +257,20 @@ it('keeps a definitive refusal scoped to its originating session and honors orig
     render('session-a')
     expect(submission.error).toBeTruthy()
     expect(submission.errorCode).toBe('agent-start-failed')
+
+    // Changing session A's model override clears the stale send refusal on session A.
+    act(() => submission.setOverride('session-a', { providerId: 'demo', model: 'demo-fast' }))
+    expect(submission.error).toBe('')
+    expect(submission.errorCode).toBeUndefined()
+
+    // A new-session refusal also clears when the person changes the draft's launch choice.
+    render(null)
+    act(() => submission.setError('请等这一轮结束。', 'new', 'task-running'))
+    expect(submission.error).toBe('请等这一轮结束。')
+    expect(submission.errorCode).toBe('task-running')
+    act(() => submission.updateChoice({ harnessId: 'alternate' }))
+    expect(submission.error).toBe('')
+    expect(submission.errorCode).toBeUndefined()
   } finally {
     act(() => root.unmount())
   }

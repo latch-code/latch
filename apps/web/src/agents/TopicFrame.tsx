@@ -12,11 +12,12 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentFrame } from './AgentFrame.tsx'
 import { personalChat } from './chat.ts'
 import { draftPermission, permissionView } from '../composer/permission.ts'
+import { ConfigFeedback } from '../composer/ThinkingControl.tsx'
 import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, findAgent, readsAgents, sessionAgent } from './model.ts'
 import { ActivityWord, IsolationNote, PermissionNote, Unavailable, WakeSource } from './parts.tsx'
 import { helperPermissionBlocked, permissionNote } from './personWords.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
-import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
+import { draftConfig, withLadderMode, withStartChoices, type ComposerChoice } from '../composerChoice.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { reachesHost, unreachableWords } from './connection.ts'
 import { wakeChip } from './wakes.ts'
@@ -25,7 +26,6 @@ const COPY = defineCopy(
   {
     deleted: '已删除',
     viewOnly: '这台设备只能查看',
-    afterTurn: '这一轮结束后可用',
     confirmingOptions: '正在确认对话选项',
     inProfile: (facts: string) => `资料里还有：${facts}`,
     evidence: '本次依据',
@@ -36,7 +36,6 @@ const COPY = defineCopy(
   {
     deleted: 'Deleted',
     viewOnly: 'This device is read only',
-    afterTurn: 'Available after this turn',
     confirmingOptions: 'Confirming chat options',
     inProfile: (facts: string) => `Also in the profile: ${facts}`,
     evidence: 'Sources',
@@ -108,28 +107,33 @@ export function TopicFrame({
     ? COPY.viewOnly
     : !reachesHost(connection)
       ? unreachableWords(connection, snapshot.hostName)
-      : shell.active
-        ? COPY.afterTurn
-        : topicBusy
-          ? COPY.confirmingOptions
-          : undefined
+      : topicBusy
+        ? COPY.confirmingOptions
+        : undefined
   const topicPermission =
     current !== null && topicHarness && detail
       ? permissionView({
           harness: topicHarness,
           mode: detail.summary.mode,
           ...(detail.permission ? { permission: detail.permission } : {}),
-          config: detail.config ?? [],
+          config: withStartChoices(detail.config ?? [], detail.startChoices),
           access,
           ...(topicLocked ? { locked: topicLocked } : {}),
         })
       : undefined
+  const topicModeId = topicPermission?.option?.id
   const topicPanel =
     topicPermission?.option && (topicPermission.rows?.length ?? 0) > 1
       ? {
           view: topicPermission,
           onChoose: (value: string) => {
-            if (topicPermission.option) void shell.setConfig(topicPermission.option.id, value)
+            if (topicPermission.option) void shell.setConfig(topicPermission.option.id, value, { inPlace: true })
+          },
+          ...(configFeedback && topicModeId !== undefined && configFeedback.configId === topicModeId
+            ? { feedback: <ConfigFeedback feedback={configFeedback} onRefresh={shell.refreshConfig} /> }
+            : {}),
+          onClose: () => {
+            if (current !== null) shell.clearConfigFeedback?.(current, [topicModeId])
           },
         }
       : undefined

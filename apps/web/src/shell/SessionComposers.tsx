@@ -830,6 +830,7 @@ export function SessionComposer({
   }
   const switchSessionModel = (model: ModelRef | undefined) => {
     if (!summary) return
+    shell.clearAction(summary.id)
     submission.setOverride(summary.id, model && sameModel(model, currentModel) ? undefined : model)
   }
   const baseOtherOptions =
@@ -1487,6 +1488,9 @@ export function SessionComposer({
       : undefined
   const directEntry = dispatchOwner === undefined ? undefined : directDispatch(shell, dispatchOwner)
   const readOnlyChat = current?.permission?.modeTiers?.[current.permission.expectedMode ?? '']?.tier === 'plan'
+  const errorTarget = selectedId === null ? (base.creator ? 'creator' : 'new') : (`session:${selectedId}` as const)
+  const shownActionError = selectedId !== null && actionError?.sessionId === selectedId ? actionError.text : ''
+  const dismissibleError = refusal || roundFailure || shownActionError
   const composer = (
     <>
       {references.picker}
@@ -1667,7 +1671,16 @@ export function SessionComposer({
         pendingInTranscript={pendingInTranscript}
         outgoingInTranscript={shell.sendingView !== null}
         sending={submission.sending || shell.preparingSend}
-        error={refusal || roundFailure || (actionError?.sessionId === selectedId ? actionError.text : '') || (sideBlocked ?? '')}
+        error={dismissibleError || (sideBlocked ?? '')}
+        {...(dismissibleError
+          ? {
+              onDismissError: () => {
+                if (refusal) base.submission.setError('', errorTarget)
+                if (roundFailure) teamRound.clear()
+                if (shownActionError && selectedId !== null) shell.clearAction(selectedId)
+              },
+            }
+          : {})}
         {...(refusal
           ? composerFailure(submission.errorCode, owner, openSettings, () => {
               void sendDraft()

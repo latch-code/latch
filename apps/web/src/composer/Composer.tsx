@@ -213,6 +213,7 @@ export function Composer({
   sending,
   error,
   errorActions,
+  onDismissError,
   pendingReason,
   onRetry,
   onAbandon,
@@ -345,6 +346,8 @@ export function Composer({
   error: string
   /** The refusal's own next steps (换个模型, 打开设置 › Harness, 重试…), beside the reason. */
   errorActions?: ReadonlyArray<{ label: string; run: () => void }>
+  /** Dismisses a settled error notice above the input while leaving any unsent draft intact. */
+  onDismissError?: () => void
   /** Why the pending submission is still unconfirmed after the last try, in the short wording of an inline error. */
   pendingReason?: string
   onRetry: () => void
@@ -1116,6 +1119,7 @@ export function Composer({
     <InlineNotice
       key="error"
       tone="error"
+      {...(onDismissError ? { onClose: onDismissError } : {})}
       {...(errorActions?.length
         ? {
             action: (
@@ -1138,6 +1142,7 @@ export function Composer({
         key="peer"
         tone={peers.attempt.state === 'unknown' ? 'warn' : 'error'}
         title={peers.attempt.state === 'unknown' ? MENTION_COPY.unknown : undefined}
+        {...(peers.attempt.state === 'failed' ? { onClose: peers.abandon } : {})}
         action={
           peers.attempt.state === 'unknown' ? (
             <>

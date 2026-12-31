@@ -611,7 +611,8 @@ export function useAgentMentions(
     return request ? dispatch(request, true) : Promise.resolve(false)
   }
   const abandon = () => {
-    if (source && scope.attempts.get(source)?.state === 'unknown') {
+    const state = source ? scope.attempts.get(source)?.state : undefined
+    if (source && (state === 'unknown' || state === 'failed')) {
       scope.attempts.delete(source)
       try {
         saveRequests(api, device, scope)
