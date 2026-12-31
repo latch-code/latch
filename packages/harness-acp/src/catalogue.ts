@@ -87,7 +87,20 @@ export function startCatalogue(
   // A start reports no settings of the harness's own: what the last read of this definition learned still stands.
   const cliStartMode = input.cliStartMode ?? (sameDefinition ? prior.cliStartMode : undefined)
   const { startMode } = input
-  const options = input.options.map(option => {
+  // A degraded `session/new` that omitted its model list must not wipe out a cached model catalogue of the same definition.
+  const hasModel = input.options.some(option => option.category === 'model' && option.options.length > 0)
+  const carryPriorModels =
+    input.source === 'session'
+    && sameDefinition
+    && !hasModel
+    && prior.options.some(option => option.category === 'model' && option.options.length > 0)
+  const mergedInput = carryPriorModels
+    ? [
+        ...prior.options.filter(option => option.category === 'model' || followsModel(option)),
+        ...input.options.filter(option => option.category !== 'model' && !followsModel(option)),
+      ]
+    : input.options
+  const options = mergedInput.map(option => {
     if (!input.isMode(option) || startMode === undefined || !option.options.some(value => value.value === startMode)) return option
     const initial = { ...option, category: 'mode', currentValue: startMode }
     if (startMode !== option.currentValue) delete initial.source
@@ -100,9 +113,9 @@ export function startCatalogue(
     ...(cliStartMode ? { cliStartMode } : {}),
     ...(input.agentVersion ? { agentVersion: input.agentVersion } : {}),
     options: bounded(options),
-    perModel: withModelOptions(kept, input.options),
+    perModel: carryPriorModels ? kept : withModelOptions(kept, input.options),
     reportedAt: input.at,
-    source: input.source,
+    source: carryPriorModels ? prior.source : input.source,
   }
 }
 

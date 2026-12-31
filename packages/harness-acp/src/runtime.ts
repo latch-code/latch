@@ -987,6 +987,32 @@ export class AgentRuntime implements Bridge, SizedBridge {
     )
   }
 
+  private hasModelOption(options: readonly SessionConfigOption[] | undefined): boolean {
+    return options?.some(option => option.category === 'model' && option.options.length > 0) === true
+  }
+
+  /**
+   * True when an attached native process failed to report a model selector for a session/account known to use one,
+   * so idle re-binds and config projections treat that process as incomplete rather than locking out model switching.
+   */
+  private liveMissingModels(task: AcpTask, live = this.lives.get(task.summary.id)): boolean {
+    const sessionId = task.summary.id
+    if (
+      !live?.initialized
+      || live.wire.stopping
+      || task.acp.route
+      || task.summary.modelRoute
+      || this.routeChanges.has(sessionId)
+      || task.acp.acpSessionId === undefined
+      || live.sessions.get(task.acp.acpSessionId) !== sessionId
+      || this.hasModelOption(task.config)
+    )
+      return false
+    if (task.acp.startConfig?.some(choice => choice.category === 'model')) return true
+    if (task.summary.model !== undefined) return true
+    return this.hasModelOption(this.accountMoves.accountCatalogue(task.acp.account).catalogue?.options)
+  }
+
   private liveHasCurrentConfig(task: AcpTask): boolean {
     const sessionId = task.summary.id
     const live = this.lives.get(sessionId)
@@ -997,12 +1023,23 @@ export class AgentRuntime implements Bridge, SizedBridge {
       || live.sessions.get(task.acp.acpSessionId) !== sessionId
     )
       return false
-    return this.runs.has(sessionId) || live.configHash === this.configHashNow(false, task.acp.account) || !this.canReloadConfig(live)
+    return (
+      this.runs.has(sessionId)
+      || (live.configHash === this.configHashNow(false, task.acp.account) && !this.liveMissingModels(task, live))
+      || !this.canReloadConfig(live)
+    )
   }
 
   private catalogueStamp(task: AcpTask): string {
     const sessionId = task.summary.id
-    if (!task.config?.length || task.acp.route || task.summary.modelRoute || this.routeChanges.has(sessionId)) return ''
+    if (task.acp.route || task.summary.modelRoute || this.routeChanges.has(sessionId)) return ''
+    if (!task.config?.length && !task.acp.acpSessionId && !task.acp.earlierSessionIds?.length) return ''
+    if (
+      !task.config?.length
+      && !task.acp.startConfig?.length
+      && !this.hasModelOption(this.accountMoves.accountCatalogue(task.acp.account).catalogue?.options)
+    )
+      return ''
     const live = this.lives.get(sessionId)
     const liveBound =
       live?.initialized === true
@@ -1013,7 +1050,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return task.acp.startConfig?.length ? `run\0${this.state.customModels?.join('\n') ?? ''}` : 'run'
     }
     const currentHash = this.configHashNow(false, task.acp.account)
-    const liveCurrent = liveBound && (live.configHash === currentHash || !this.canReloadConfig(live))
+    const liveCurrent =
+      liveBound && ((live.configHash === currentHash && !this.liveMissingModels(task, live)) || !this.canReloadConfig(live))
     if (liveCurrent && !task.acp.startConfig?.length) return 'live'
     const accountId = task.acp.account
     let reportedAt = ''
@@ -1038,41 +1076,75 @@ export class AgentRuntime implements Bridge, SizedBridge {
    */
   private projectedConfig(task: AcpTask): SessionConfigOption[] | undefined {
     const base = task.config
-    if (!base?.length || task.acp.route || task.summary.modelRoute || this.routeChanges.has(task.summary.id)) return base
-    const modelIndex = base.findIndex(option => option.category === 'model')
-    if (modelIndex < 0) return base
-    const taskModel = base[modelIndex]!
+    if (task.acp.route || task.summary.modelRoute || this.routeChanges.has(task.summary.id)) return base
+    const openedOnce = Boolean(base?.length || task.acp.acpSessionId || task.acp.earlierSessionIds?.length)
+    if (!openedOnce) return base
+    const modelIndex = base ? base.findIndex(option => option.category === 'model') : -1
+    const taskModel = modelIndex >= 0 ? base![modelIndex]! : undefined
+    const liveCurrent = this.liveHasCurrentConfig(task)
+    if (liveCurrent && (!taskModel?.options.length || !task.acp.startConfig?.length)) return base
     const name = accountName(this.context, task.acp.account)
     const unavailableText = `${name} 当前没有这个模型，请重新选择`
     const { catalogue, customModels } = this.accountMoves.accountCatalogue(task.acp.account)
-    const pendingModel = task.acp.startConfig?.find(choice => choice.category === 'model' || choice.configId === taskModel.id)
-    if (this.liveHasCurrentConfig(task)) {
-      if (
-        !pendingModel
-        || taskModel.options.some(item => item.value === pendingModel.value)
-        || customModels?.includes(pendingModel.value) === true
-      )
-        return base
+    const catModel = catalogue?.options.find(option => option.category === 'model' && option.options.length > 0)
+    const pendingModel = task.acp.startConfig?.find(
+      choice =>
+        choice.category === 'model'
+        || (taskModel !== undefined && choice.configId === taskModel.id)
+        || (catModel !== undefined && choice.configId === catModel.id),
+    )
+    if (taskModel && taskModel.options.length > 0) {
+      if (liveCurrent) {
+        if (
+          !pendingModel
+          || taskModel.options.some(item => item.value === pendingModel.value)
+          || customModels?.includes(pendingModel.value) === true
+        )
+          return base
+        const projectedModel: SessionConfigOption = {
+          ...taskModel,
+          currentValue: pendingModel.value,
+          options: [
+            {
+              value: pendingModel.value,
+              name: pendingModel.label ?? pendingModel.value,
+              unavailable: unavailableText,
+            },
+            ...taskModel.options,
+          ],
+        }
+        return base!.map((option, index) => (index === modelIndex ? projectedModel : option))
+      }
+      if (!catModel) return base
+      const wantedValue = pendingModel?.value ?? taskModel.currentValue
+      if (!wantedValue) return base
+      const wantedName = pendingModel?.label ?? taskModel.options.find(item => item.value === wantedValue)?.name ?? wantedValue
+      const inCatalogue = catModel.options.some(item => item.value === wantedValue)
+      const isCustom = !inCatalogue && customModels?.includes(wantedValue) === true
+      const options = inCatalogue
+        ? catModel.options
+        : isCustom
+          ? [{ value: wantedValue, name: wantedName }, ...catModel.options]
+          : [{ value: wantedValue, name: wantedName, unavailable: unavailableText }, ...catModel.options]
       const projectedModel: SessionConfigOption = {
         ...taskModel,
-        currentValue: pendingModel.value,
-        options: [
-          {
-            value: pendingModel.value,
-            name: pendingModel.label ?? pendingModel.value,
-            unavailable: unavailableText,
-          },
-          ...taskModel.options,
-        ],
+        currentValue: wantedValue,
+        options,
       }
-      return base.map((option, index) => (index === modelIndex ? projectedModel : option))
+      return base!.map((option, index) => (index === modelIndex ? projectedModel : option))
     }
-    const catModel = catalogue?.options.find(option => option.category === 'model')
-    if (!catModel?.options.length) return base
-    const wantedValue = pendingModel?.value ?? taskModel.currentValue
-    if (!wantedValue) return base
-    const wantedName = pendingModel?.label ?? taskModel.options.find(item => item.value === wantedValue)?.name ?? wantedValue
-    const inCatalogue = catModel.options.some(item => item.value === wantedValue)
+    if (liveCurrent || !catModel) return base
+    const matchedSummaryModel =
+      task.summary.model !== undefined
+        ? catModel.options.find(item => item.value === task.summary.model || item.name === task.summary.model)?.value
+        : undefined
+    const wantedValue = pendingModel?.value || taskModel?.currentValue || matchedSummaryModel || (task.summary.model ?? '')
+    const wantedName =
+      pendingModel?.label
+      ?? (matchedSummaryModel ? catModel.options.find(item => item.value === matchedSummaryModel)?.name : undefined)
+      ?? task.summary.model
+      ?? wantedValue
+    const inCatalogue = !wantedValue || catModel.options.some(item => item.value === wantedValue)
     const isCustom = !inCatalogue && customModels?.includes(wantedValue) === true
     const options = inCatalogue
       ? catModel.options
@@ -1080,11 +1152,38 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ? [{ value: wantedValue, name: wantedName }, ...catModel.options]
         : [{ value: wantedValue, name: wantedName, unavailable: unavailableText }, ...catModel.options]
     const projectedModel: SessionConfigOption = {
-      ...taskModel,
+      ...catModel,
+      ...(taskModel ? { id: taskModel.id, name: taskModel.name } : {}),
       currentValue: wantedValue,
       options,
     }
-    return base.map((option, index) => (index === modelIndex ? projectedModel : option))
+    const existing = base ?? []
+    const followsModel = (option: SessionConfigOption) => option.category === 'thought_level' || option.category === 'model_config'
+    const hasFollows = existing.some(followsModel)
+    let dependent: SessionConfigOption[] = []
+    if (!hasFollows && catalogue) {
+      const targetModel = wantedValue && inCatalogue ? wantedValue : catModel.currentValue
+      const perEntry = targetModel === catModel.currentValue ? undefined : catalogue.perModel.find(entry => entry.model === targetModel)
+      const rawDependent =
+        targetModel === catModel.currentValue
+          ? catalogue.options.filter(followsModel)
+          : perEntry !== undefined
+            ? perEntry.options.filter(followsModel)
+            : catalogue.options.filter(
+                option =>
+                  followsModel(option)
+                  && (!this.selection.profile?.thinkingPerModel
+                    || task.acp.startConfig?.some(choice => choice.configId === option.id) === true),
+              )
+      dependent = rawDependent.map(option => {
+        const pending = task.acp.startConfig?.find(choice => choice.configId === option.id)
+        return pending && option.options.some(item => item.value === pending.value) ? { ...option, currentValue: pending.value } : option
+      })
+    }
+    if (modelIndex >= 0) {
+      return [...existing.map((option, index) => (index === modelIndex ? projectedModel : option)), ...dependent]
+    }
+    return [...existing, projectedModel, ...dependent]
   }
 
   /** The other fields of `detail`: the run, its approvals and what the session may do now. */
@@ -1434,7 +1533,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
   onCatalogueUpdated(): void {
     this.detailStaticCache.clear()
     for (const task of Object.values(this.state.tasks)) {
-      if (task.acp.route || !task.config?.some(option => option.category === 'model')) continue
+      if (task.acp.route || task.summary.modelRoute) continue
+      const opened = Boolean(task.config?.length || task.acp.acpSessionId || task.acp.earlierSessionIds?.length)
+      if (!opened) continue
+      if (
+        !task.config?.some(option => option.category === 'model')
+        && !this.hasModelOption(this.accountMoves.accountCatalogue(task.acp.account).catalogue?.options)
+      )
+        continue
       this.dirtyStatic(task.summary.id)
       this.notify(task.summary.id)
     }
@@ -2550,7 +2656,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.assertNotChecking(sessionId)
       return this.configWrites.writeLaunchThinking(task, option, value, options, reach)
     }
-    if (option.currentValue === value) {
+    const confirmedInTask = task.config?.some(item => item.id === configId && item.options.length > 0) === true
+    if (option.currentValue === value && (mode || confirmedInTask)) {
       // Keep a pending start choice that already asks for this same value (e.g., after a deferred account move or
       // detached change): only a different draft choice is dropped when the person picks what the option already shows.
       const pendingSame = task.acp.startConfig?.some(
@@ -2610,7 +2717,24 @@ export class AgentRuntime implements Bridge, SizedBridge {
         return
       }
       // Before the session is opened, which would set the draft's choice for this option first, or refuse on it.
-      await this.configWrites.dropStartChoice(sessionId, configId, mode)
+      const hadSessionBeforeAttach = task.acp.acpSessionId !== undefined
+      const previousStart = task.acp.startConfig ? structuredClone(task.acp.startConfig) : undefined
+      if (!mode && option.category === 'model') {
+        const pendingModel = task.acp.startConfig?.find(choice => choice.category === 'model' || choice.configId === configId)
+        if (pendingModel && pendingModel.value !== value) {
+          const kept = (task.acp.startConfig ?? []).filter(choice => choice.category === 'mode' || choice.configId === LADDER_MODE)
+          if (kept.length) task.acp.startConfig = kept
+          else delete task.acp.startConfig
+          this.touch(task)
+          this.mark(task.summary.id)
+          this.notify(sessionId)
+          await this.flush(sessionId)
+        } else {
+          await this.configWrites.dropStartChoice(sessionId, configId, false)
+        }
+      } else {
+        await this.configWrites.dropStartChoice(sessionId, configId, mode)
+      }
       options.authorize?.()
       this.changingConfigs.set(sessionId, configId)
       let binding: Binding
@@ -2619,11 +2743,48 @@ export class AgentRuntime implements Bridge, SizedBridge {
       } finally {
         if (this.changingConfigs.get(sessionId) === configId) this.changingConfigs.delete(sessionId)
       }
-      const legacy = legacySelector(task, option)
+      const currentTask = this.task(sessionId)
+      const liveOption =
+        currentTask.config?.find(item => item.id === configId)
+        ?? (option.category === 'model' ? currentTask.config?.find(item => item.category === 'model') : undefined)
+      if (!mode && option.category === 'model' && (!liveOption || !liveOption.options.length)) {
+        const label = option.options.find(item => item.value === value)?.name ?? value
+        const others = (previousStart ?? []).filter(choice => choice.category === 'mode' || choice.configId === LADDER_MODE)
+        currentTask.acp.startConfig = [...others, { configId: option.id, value, category: 'model', label }]
+        if (!hadSessionBeforeAttach && !currentTask.acp.imported && !currentTask.acp.fork?.native) {
+          binding.live.sessions.delete(binding.acpSessionId)
+          delete currentTask.acp.acpSessionId
+          retireSession(this.context, currentTask.acp, binding.acpSessionId, currentTask.acp.account)
+          void binding.live.wire.stop('stop', this.limits.stopGraceMs)
+        } else if (this.canReloadConfig(binding.live)) {
+          void binding.live.wire.stop('stop', this.limits.stopGraceMs)
+        }
+        this.touch(currentTask)
+        this.mark(currentTask.summary.id)
+        this.notify(sessionId)
+        await this.flush(sessionId)
+        throw new AppError(
+          409,
+          'model-unavailable',
+          `${this.agent.name} 当前未返回可选的模型列表，已记录所选模型「${clip(label, 64)}」，请稍后重试。`,
+        )
+      }
+      if (
+        !mode
+        && option.category === 'model'
+        && liveOption
+        && !liveOption.options.some(item => item.value === value)
+        && !this.accountMoves.isCustomModel(currentTask, liveOption, value)
+      ) {
+        const label = option.options.find(item => item.value === value)?.name ?? value
+        throw new AppError(409, 'model-unavailable', `${this.agent.name} 现在没有模型「${clip(label, 64)}」，请重新选择。`)
+      }
+      const activeOption = liveOption ?? option
+      const legacy = legacySelector(currentTask, activeOption)
       const { method, params } =
-        legacy && option.category !== 'model'
+        legacy && activeOption.category !== 'model'
           ? { method: 'session/set_mode', params: { sessionId: binding.acpSessionId, modeId: value } }
-          : configWrite(this.context, task, binding.acpSessionId, option, value)
+          : configWrite(this.context, currentTask, binding.acpSessionId, activeOption, value)
       const apply = async (change?: ModeChange): Promise<void> => {
         let result: unknown
         options.authorize?.()
@@ -2647,7 +2808,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const parsed = configUpdate.safeParse(result)
         if (!legacy && parsed.success) this.reportConfig(current, parsed.data.configOptions)
         else if (!mode) {
-          const target = current.config?.find(item => item.id === configId)
+          const target =
+            current.config?.find(item => item.id === activeOption.id)
+            ?? (activeOption.category === 'model' ? current.config?.find(item => item.category === 'model') : undefined)
           if (target) target.currentValue = value
         }
         if (mode && !current.acp.drift) current.acp.expectedMode = value
@@ -4718,8 +4881,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const run = this.runs.get(key)
       const consultationId = run?.recordConsultationGuard ? run.id : undefined
       if (live?.initialized && !live.wire.stopping) {
+        const task = Object.hasOwn(this.state.tasks, key) ? this.state.tasks[key] : undefined
         const configStale =
-          !confirmed.route && live.configHash !== this.configHashNow(true, confirmed.account) && this.canReloadConfig(live)
+          !confirmed.route
+          && (live.configHash !== this.configHashNow(true, confirmed.account) || (task !== undefined && this.liveMissingModels(task, live)))
+          && this.canReloadConfig(live)
         const toolsStale = this.toolsStaleOn(live) && this.canReloadConfig(live)
         if (live.consultationRun === consultationId && !configStale && !toolsStale) return live
         await live.wire.stop('stop', this.limits.stopGraceMs)
@@ -5281,7 +5447,24 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // applyStart reads back model and other settings. Only an ordinary turn may repair a mismatched permission mode.
       if (live.consultationRun) this.verifyConsultation(taskId, binding)
       else await this.verifyMode(taskId, binding, signal)
-      if (refused) throw refused
+      if (refused) {
+        const latest = this.state.tasks[taskId]
+        const passiveWarm = this.warming.has(taskId) && !this.runs.has(taskId) && !this.holds.has(taskId)
+        if (refused.code === 'model-unavailable' && latest && !passiveWarm && !latest.acp.route && !this.hasModelOption(latest.config)) {
+          if (!current && !latest.acp.imported && !latest.acp.fork?.native) {
+            live.sessions.delete(binding.acpSessionId)
+            delete latest.acp.acpSessionId
+            retireSession(this.context, latest.acp, binding.acpSessionId, latest.acp.account)
+            this.touch(latest)
+            this.mark(taskId)
+            await this.flush(taskId)
+            void live.wire.stop('stop', this.limits.stopGraceMs)
+          } else if (this.canReloadConfig(live)) {
+            void live.wire.stop('stop', this.limits.stopGraceMs)
+          }
+        }
+        throw refused
+      }
       return binding
     } catch (error) {
       if (signal.aborted) throw signal.reason
@@ -5599,6 +5782,23 @@ export class AgentRuntime implements Bridge, SizedBridge {
     let acpSessionId: string
     let result: unknown
     let carried: string | undefined
+    let reopenedFromMissing: string | undefined
+    const unprompted =
+      Boolean(current)
+      && !task.acp.imported
+      && !task.acp.fork?.native
+      && !task.summary.usage
+      && !task.messages.some(message => message.role === 'assistant' || message.role === 'tool')
+      && !this.runs.get(taskId)?.sent
+    const reopenMissing = async (error: unknown): Promise<{ sessionId: string; result: unknown }> => {
+      if (!unprompted || !(error instanceof RpcError) || error.code !== RPC.notFound) throw error
+      const fresh = await setup('session/new', { cwd, mcpServers, ...directories }, eagerSkillsMeta)
+      const id = sessionState.safeParse(fresh)
+      if (!id.success || !id.data.sessionId) throw new AppError(502, 'agent-protocol', `${this.agent.name} 未返回有效的会话标识`)
+      reopenedFromMissing = current
+      if (!task.acp.route && this.selection.profile?.sessionAuth) this.observeOwnLogin(live, 'authenticated')
+      return { sessionId: id.data.sessionId, result: fresh }
+    }
     if (!current) {
       result =
         (await this.ownFork(taskId, live, setup, mcpServers, directories))
@@ -5621,24 +5821,36 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // Codex does not persist the client's collaboration choice on the thread. Restore it independently of permissions.
       const collaboration =
         this.selection.profile?.wire === 'codex' ? task.config?.find(item => item.id === CODEX_COLLABORATION_ID)?.currentValue : undefined
-      result = await setup(
-        'session/resume',
-        {
-          sessionId: current,
-          cwd,
-          mcpServers,
-          ...directories,
-          ...own,
-          ...(collaboration ? { collaboration } : {}),
-        },
-        eagerSkillsMeta,
-      )
-      acpSessionId = current
+      try {
+        result = await setup(
+          'session/resume',
+          {
+            sessionId: current,
+            cwd,
+            mcpServers,
+            ...directories,
+            ...own,
+            ...(collaboration ? { collaboration } : {}),
+          },
+          eagerSkillsMeta,
+        )
+        acpSessionId = current
+      } catch (error) {
+        const reopened = await reopenMissing(error)
+        result = reopened.result
+        acpSessionId = reopened.sessionId
+      }
     } else if (live.capabilities.load) {
       await assertLoadSafe(this.context, current)
       // The replay arrives before the response while the session is still unbound, so it is discarded.
-      result = await setup('session/load', { sessionId: current, cwd, mcpServers, ...directories }, eagerSkillsMeta)
-      acpSessionId = current
+      try {
+        result = await setup('session/load', { sessionId: current, cwd, mcpServers, ...directories }, eagerSkillsMeta)
+        acpSessionId = current
+      } catch (error) {
+        const reopened = await reopenMissing(error)
+        result = reopened.result
+        acpSessionId = reopened.sessionId
+      }
     } else {
       throw new AppError(409, 'harness-session-lost', '该 Harness 不支持恢复会话，请新建会话')
     }
@@ -5687,6 +5899,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (openingSkills) this.commandReads.applySkillsUpdate(live, target, openingSkills)
       this.noteCommandCatalogue(live, target)
     }
+    if (reopenedFromMissing && reopenedFromMissing !== acpSessionId) {
+      retireSession(this.context, target.acp, reopenedFromMissing, target.acp.account)
+    }
     if (carried) {
       retireSession(this.context, target.acp, carried, target.acp.account)
       // The old route cannot open the agent's new session: from here the move stands, with this write.
@@ -5712,10 +5927,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
       )
     else this.settingsNotes.delete(taskId)
     const folded = parsed.success ? foldConfig(parsed.data, latchMarks(this.context), hiddenConfig(this.context)) : undefined
+    const isNewNativeSession = !current || reopenedFromMissing !== undefined
     if (folded || live.processModes?.has(acpSessionId)) {
       this.configReads.configReported(taskId)
-      const earlier = current ? target.config : undefined
-      target.config = this.offered(target, folded?.options ?? [], live.gateway)
+      const earlier = isNewNativeSession ? undefined : target.config
+      const nextOptions = folded?.options ?? earlier?.filter(item => !isModeOption(target, item)) ?? []
+      target.config = this.offered(target, nextOptions, live.gateway)
       if (earlier) {
         if (this.selection.profile?.resumeResetsOptions) this.carryChoices(target, earlier)
         else this.carryUnavailableModel(target, earlier)
@@ -5727,22 +5944,22 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // Another account's list is that account's, not this definition's draft list.
       if (live.account === undefined) {
         if (!target.acp.route) {
-          if (!current) this.catalogueReads.noteStartCatalogue(target, target.config, result, live.configHash)
+          if (isNewNativeSession) this.catalogueReads.noteStartCatalogue(target, target.config, result, live.configHash)
           else this.catalogueReads.noteModelOptions(target, target.config, live.configHash)
-        } else if (!current) this.catalogueReads.noteServiceOptions(target, target.config, live.gateway)
+        } else if (isNewNativeSession) this.catalogueReads.noteServiceOptions(target, target.config, live.gateway)
       }
     }
     // A restored session can come back in another mode than the previous process last reported, so the recorded
     // mode is no evidence; unless this response reports one, the mode is set and read back before the next prompt.
     if (target.config?.some(item => isModeOption(target, item)) && (folded || live.processModes?.has(acpSessionId)))
       this.unconfirmed.delete(taskId)
-    else if (current) this.unconfirmed.add(taskId)
+    else if (!isNewNativeSession) this.unconfirmed.add(taskId)
     // Background warming or reattaching an idle session with no new messages must not rewrite its conversation timestamp.
-    const passiveWarm = this.warming.has(taskId) && Boolean(current) && !carried && heldNotes.length === 0 && !this.runs.has(taskId)
+    const passiveWarm = this.warming.has(taskId) && !isNewNativeSession && !carried && heldNotes.length === 0 && !this.runs.has(taskId)
     this.touch(target, 'soon', { preserveUpdatedAt: passiveWarm })
     this.mark(target.summary.id)
     this.notify(taskId)
-    if (!current || carried) {
+    if (isNewNativeSession || carried) {
       // A prompt follows at once. Were the Host to crash before this is durable, the task could not find the agent
       // session that received it, and the next prompt would quietly start a fresh one.
       await this.flush(taskId)
@@ -5817,7 +6034,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const chosen = task.acp.startConfig ?? []
     if (chosen.some(choice => choice.configId === earlierModel.id || choice.category === 'model')) return
     const nowModel = task.config?.find(option => option.id === earlierModel.id || option.category === 'model')
-    if (!nowModel || !nowModel.options.length) return
+    if (!nowModel || !nowModel.options.length) {
+      if (!earlierModel.options.length) return
+      task.acp.startConfig = [
+        ...chosen,
+        {
+          configId: earlierModel.id,
+          value: earlierModel.currentValue,
+          category: 'model',
+          label: earlierModel.options.find(item => item.value === earlierModel.currentValue)?.name ?? earlierModel.currentValue,
+        },
+      ]
+      return
+    }
     if (
       nowModel.options.some(item => item.value === earlierModel.currentValue)
       || this.accountMoves.isCustomModel(task, nowModel, earlierModel.currentValue)
@@ -5966,6 +6195,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // Passive background warming has no user turn to refuse: keep any unavailable/unverified choices for the person's
     // next send or model change instead of dropping them silently.
     const passiveWarm = this.warming.has(taskId) && !this.runs.has(taskId) && !this.holds.has(taskId)
+    // When the agent failed to report its model list at all, keep the chosen model and dependent settings pending
+    // instead of erasing them on a degraded response.
+    const modelOptionMissing =
+      !task.acp.route && !this.hasModelOption(this.state.tasks[taskId]?.config) && chosen.some(choice => role(choice) === 'model')
     // The first refusal is the one the turn reports.
     let refused: AppError | undefined
     const retained: StartChoice[] = []
@@ -5976,7 +6209,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         !option
         || !(option.options.some(item => item.value === choice.value) || this.accountMoves.isCustomModel(task, option, choice.value))
       ) {
-        if (passiveWarm) retained.push(choice)
+        if (passiveWarm || (modelOptionMissing && kind !== 'mode')) retained.push(choice)
         else await this.configWrites.dropStartChoice(taskId, choice.configId)
         if (kind === 'model')
           refused ??= new AppError(

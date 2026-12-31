@@ -34,6 +34,19 @@ describe('reading a draft’s model and thinking panel', () => {
     expect(panelCatalogueTarget(api, request, local)).toEqual({})
     expect(readsOnSelect(api, request, access)).toBe(false)
     expect(panelCatalogueTarget(api, { ...request, catalogue: list }, local)).toBeUndefined()
+    // A session-sourced catalogue that omitted models (with no prior explicit read) still requests a catalogue read on panel open.
+    expect(panelCatalogueTarget(api, { ...request, catalogue: { ...list, source: 'session' } }, local)).toEqual({})
+    expect(
+      panelCatalogueTarget(
+        api,
+        {
+          ...request,
+          catalogue: { ...list, source: 'session' },
+          catalogueRead: { ...read, last: { at: '2026-11-08T00:00:00Z', ok: true } },
+        },
+        local,
+      ),
+    ).toBeUndefined()
     expect(panelCatalogueTarget(api, { ...request, catalogue: list }, local, 'large')).toEqual({ model: 'large' })
     expect(
       panelCatalogueTarget(api, { ...request, catalogueRead: { ...read, modes: false }, catalogue: list }, local, 'large'),
