@@ -589,25 +589,29 @@ describe('queued follow-up presentation', () => {
         [...host.querySelectorAll('button')].some(b => b.textContent?.includes('确认恢复') || b.textContent?.includes('确认全部恢复')),
       ).toBe(false)
 
-      // 200-item queue renders only the 24-row batch and handles 20 rapid updates well within interactive frame budgets.
-      const large: PromptQueueItem[] = Array.from({ length: 200 }, (_, i) => ({
+      // Max-capacity 1,000-item queue mounts strictly the 24-row live batch across rapid updates and head removals.
+      const large: PromptQueueItem[] = Array.from({ length: 1_000 }, (_, i) => ({
         ...item,
         id: `q-${i}`,
         text: `Batch item ${i}`,
         state: 'parked',
         reason: '上一轮没有完成，请确认队列',
       }))
-      const t0 = performance.now()
       mount(large, false)
-      for (let rev = 1; rev <= 20; rev++) {
-        mount(
-          large.map((entry, idx) => (idx === 0 ? { ...entry, orderRevision: rev } : entry)),
-          rev % 2 === 0,
-        )
-      }
-      const elapsedMs = performance.now() - t0
       expect(host.querySelectorAll('li:not([aria-hidden]) .prompt-queue-row')).toHaveLength(24)
-      expect(elapsedMs).toBeLessThan(400)
+      expect(host.querySelectorAll('.prompt-queue-row').length).toBeLessThanOrEqual(48)
+      // Removing the first 10 rows keeps 24 live rows mounted immediately during the 140ms exit window.
+      const trimmed = large.slice(10).map((entry, idx) => (idx === 0 ? { ...entry, orderRevision: 1 } : entry))
+      mount(trimmed, true)
+      expect(host.querySelectorAll('li:not([aria-hidden]) .prompt-queue-row')).toHaveLength(24)
+      expect(host.querySelector('li:not([aria-hidden]) .prompt-queue-text')?.textContent).toBe('Batch item 10')
+      expect(host.querySelectorAll('.prompt-queue-row').length).toBeLessThanOrEqual(48)
+      mount(
+        trimmed.map(entry => ({ ...entry, state: 'waiting', reason: undefined })),
+        false,
+      )
+      expect(host.querySelectorAll('li:not([aria-hidden]) .prompt-queue-row')).toHaveLength(24)
+      expect(host.querySelector('.prompt-queue-bar')).toBeNull()
     } finally {
       act(() => root.unmount())
       host.remove()

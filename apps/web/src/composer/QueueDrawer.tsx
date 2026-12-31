@@ -206,10 +206,11 @@ function QueueRows({
   const [previous, setPrevious] = useState(items)
   const [rows, setRows] = useState(() => items.map((item, index) => ({ item, index, arrived: false })))
   if (previous !== items) {
+    const priorIds = new Set(previous.map(item => item.id))
     setPrevious(items)
     // Keep exiting rows at their old positions and fill the other slots in the new order in one pass.
     const live = new Set(items.map(item => item.id))
-    const next = items.map((item, index) => ({ item, index, arrived: true }))
+    const next = items.map((item, index) => ({ item, index, arrived: !priorIds.has(item.id) }))
     let cursor = 0
     const merged = rows.map(row => (live.has(row.item.id) ? next[cursor++]! : { ...row, index: -1 }))
     setRows(merged.concat(next.slice(cursor)))
