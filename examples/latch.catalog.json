@@ -79,18 +79,18 @@
       "zh": {
         "name": "上下文",
         "kind": "会话面板",
-        "summary": "查看上下文窗口还剩多少、哪一轮增长最多，以及哪些工具用得最多。",
-        "use": "在会话右栏点「＋」，打开「上下文」。Harness 报告已用量和容量后就能看到占比和剩余 tokens。选择一轮可回到原对话。内置 Agent 的请求可展开查看组成，并跳到对应的工具输出。",
+        "summary": "查看上下文窗口占用、逐步与逐轮演变、缓存命中率、耗时分布，以及工具、命令与文件活动。",
+        "use": "在会话右栏点「＋」或输入 /context 打开「上下文」，也可点右上角「铺满」切换双栏视图。可切换总量与增量查看每一步或每一轮的窗口变化，筛选失败与慢命令、按路径查看文件读写与增删行数，并一键定位到原对话或打开文件改动。",
         "agent": "供你查看会话统计，Agent 无需执行额外步骤。",
-        "access": "面板与工作台页面同权。上下文接口提供当前会话的只读统计和回合跳转。首次应用这份代码需在 Mac 确认。"
+        "access": "面板与工作台页面同权。上下文接口提供当前会话的只读统计以及回合、工具与文件跳转。首次应用这份代码需在 Mac 确认。"
       },
       "en": {
         "name": "Context",
         "kind": "Session panel",
-        "summary": "See how much context is left, which turn added the most tokens, and how often each tool ran.",
-        "use": "Choose + in the session sidebar and open Context. When the harness reports usage and capacity, the panel shows the percentage used and tokens remaining. Select a turn to revisit it. For built-in agent requests, inspect the input breakdown and jump to the original tool output.",
+        "summary": "Inspect context window usage, step and turn evolution, cache hit rate, timing split, and tool, command and file activity.",
+        "use": "Choose + in the session sidebar or run /context to open Context, and expand the panel for a two-column view. Switch between total and delta step timelines, filter failed or slow commands, inspect modified and read files, and jump to turns, tool rows or file previews.",
         "agent": "Shows you session statistics without requiring extra work from the agent.",
-        "access": "The panel runs with workbench page permissions. The context interface provides read-only statistics and turn navigation for the current session. Confirm this code on the host Mac before applying it."
+        "access": "The panel runs with workbench page permissions. The context interface provides read-only statistics and navigation to turns, tool rows and project files for the current session. Confirm this code on the host Mac before applying it."
       }
     },
     {

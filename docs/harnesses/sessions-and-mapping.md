@@ -61,7 +61,7 @@ sources:
 | `tool_call` / `tool_call_update` | `tool:<轮次>:<toolCallId>`（单条文本 ≤ 64 KiB，≤ 32 个 diff、单侧 ≤ 128 KiB；`oldText: null` 标新文件 `'none'`）。收到 `tool_call` 或新建行的 `tool_call_update` 时先将此前流式正文结算成行；仅更新已有行或归并入子 Agent 行的输出按 125 ms 节流推送而不打断正文；紧邻上一轮未完调用的迟到更新写回原行 |
 | `session/request_permission` | 提示性审批（`advisory: true`、`risk: 'R2'`），剥离持久化选项 |
 | `plan` / `configOptions`（及旧 `models`/`modes`） | `TaskDetail.plan`；`TaskDetail.config`（下拉项与通过 `isSafeBooleanOption` 剔除一切含权限/免询问/沙箱/持久化字样后的安全布尔项；兼容新旧选择器按实际来源调 `set_config_option`［v1 字符串 / v2 `id \| boolean`］、`set_model` 或 `set_mode`，模型上限 500、模式 100） |
-| `quota/status*` / `usage_update` / `PromptResponse.usage` | ACP 原生额度池 `acpQuota`；上下文窗口报告 `TaskDetail.usageReport` 与逐轮 `turn.contextWindow`（网关未报窗口时取服务声明长度）；轮次用量按 `usageScope` 折算 |
+| `quota/status*` / `usage_update` / `_latch_context_step` / `PromptResponse.usage` | ACP 原生额度池 `acpQuota`；上下文窗口报告 `TaskDetail.usageReport`、逐轮 `turn.contextWindow` 与自有直连线最近 96 步 `TaskDetail.windowSteps`（网关未报窗口时取服务声明长度）；轮次用量按 `usageScope` 折算 |
 | `session_info_update` | 会话标题（用户重命名优先）；插件 Harness 声明 `queue.meta` 时更新内存态 `live.harnessQueue` |
 
 带 `id` 的 JSON-RPC 回包若既无 `result` 也无 `error`，当即按内部错误失败并计入非协议噪声行；单行 stdout 超 64 MiB（`overflow`，计入崩溃退避）或 stdin 写队列积压满 64 MiB（`stalled`，当即清空写队列且不计崩溃暂停）时立即终止进程。时钟统一取 `HarnessHostOptions.clock()`。

@@ -2,7 +2,9 @@ import { RunFileTracking, recordFileOutputs } from '@latch-code/core/file-tracki
 import {
   AUTO_CONTINUE_CONFIG_ID,
   CONTEXT_WINDOW_HISTORY_LIMIT,
+  CONTEXT_WINDOW_STEP_LIMIT,
   CONTINUATION_PROMPT,
+  type ContextWindowStep,
   codeContextStart,
   currentTurnPlan,
   fileMentionContext,
@@ -189,6 +191,8 @@ import {
   planUpdate,
   promptResult,
   addTurnTokens,
+  CONTEXT_STEP_UPDATE,
+  contextStepUpdate,
   TOKENS_UPDATE,
   tokensUpdate,
   PROTOCOL_VERSION,
@@ -960,6 +964,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return deepFreeze(
       structuredClone({
         ...(task.usageReport ? { usageReport: task.usageReport } : {}),
+        ...(task.windowSteps?.length ? { windowSteps: task.windowSteps } : {}),
         ...(task.contextEvents?.length ? { contextEvents: task.contextEvents } : {}),
         ...(task.commands ? { commands: task.commands } : {}),
         ...(task.skills ? { skills: task.skills } : {}),
@@ -6705,6 +6710,88 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.notify(taskId)
       return
     }
+    if (update.sessionUpdate === CONTEXT_STEP_UPDATE) {
+      const wire = this.selection.profile?.wire
+      const nativeStep =
+        wire === 'codex' || wire === 'claude' || wire === 'pi' || wire === 'opencode' ? contextStepUpdate.safeParse(update) : undefined
+      if (!nativeStep?.success) return
+      const current = this.runs.get(taskId)
+      const active = current?.sent && current.live === live ? current : undefined
+      const {
+        stepKey,
+        turnId,
+        used: rawUsed,
+        size: rawSize,
+        durationMs: rawDuration,
+        toolCalls: rawToolCalls,
+        usage: rawUsage,
+      } = nativeStep.data
+      if (turnId && active?.userMessageId && turnId !== active.userMessageId) return
+      const activeUserMessageId = active?.userMessageId ?? turnId
+      if (!activeUserMessageId) return
+      const normalizedUsage =
+        rawUsage && this.selection.profile?.inputExcludesCache
+          ? {
+              ...rawUsage,
+              inputTokens: rawUsage.inputTokens + (rawUsage.cachedReadTokens ?? 0) + (rawUsage.cachedWriteTokens ?? 0),
+            }
+          : rawUsage
+      const stepUsage = normalizedUsage ? tokenUsage(normalizedUsage) : undefined
+      const used = rawUsed !== undefined ? Math.round(rawUsed) : undefined
+      if (used === undefined && !stepUsage) return
+      const tokensOnly = task.acp.route && this.selection.profile?.gateway?.usage === 'tokens-only'
+      const reportedSize = tokensOnly ? undefined : rawSize !== undefined ? Math.round(rawSize) : undefined
+      const window = reportedSize ?? this.catalogueReads.declaredContext(task, live)
+      const source = wire === 'claude' ? 'claude-sdk' : 'acp'
+      const epoch = task.acp.contextEpoch ?? 0
+      const durationMs = rawDuration !== undefined ? Math.round(rawDuration) : undefined
+      const reportedToolCalls = rawToolCalls !== undefined && rawToolCalls > 0 ? rawToolCalls : undefined
+      const steps = (task.windowSteps ??= [])
+      const existingSeq = stepKey && active ? active.stepSequences?.get(stepKey) : undefined
+      const existing = existingSeq !== undefined ? steps.find(item => item.sequence === existingSeq) : undefined
+      if (existing) {
+        if (used !== undefined) existing.used = used
+        if (window !== undefined) {
+          existing.size = window
+          if (reportedSize === undefined) existing.configuredSize = true
+          else delete existing.configuredSize
+        }
+        if (stepUsage) existing.usage = stepUsage
+        if (durationMs !== undefined) existing.durationMs = durationMs
+        if (reportedToolCalls !== undefined) existing.toolCalls = reportedToolCalls
+        existing.epoch = epoch
+        existing.at = this.now()
+      } else {
+        const sequence = (steps.at(-1)?.sequence ?? 0) + 1
+        const promptRow = task.messages.findLast(message => message.id === activeUserMessageId && message.role === 'user')
+        const freshContext = Boolean(promptRow?.freshContext && active && !active.stepFreshRecorded)
+        if (freshContext && active) active.stepFreshRecorded = true
+        if (stepKey && active) {
+          active.stepSequences ??= new Map()
+          active.stepSequences.set(stepKey, sequence)
+        }
+        const entry: ContextWindowStep = {
+          sequence,
+          at: this.now(),
+          turnId: activeUserMessageId,
+          source,
+          epoch,
+          ...(used !== undefined ? { used } : {}),
+          ...(window !== undefined ? { size: window } : {}),
+          ...(window !== undefined && reportedSize === undefined ? { configuredSize: true as const } : {}),
+          ...(stepUsage ? { usage: stepUsage } : {}),
+          ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(reportedToolCalls !== undefined ? { toolCalls: reportedToolCalls } : {}),
+          ...(freshContext ? { freshContext: true as const } : {}),
+        }
+        steps.push(entry)
+        if (steps.length > CONTEXT_WINDOW_STEP_LIMIT) steps.splice(0, steps.length - CONTEXT_WINDOW_STEP_LIMIT)
+      }
+      this.touch(task, 'soon', { messagesUnchanged: true })
+      this.mark(task.summary.id, { keepCaches: true })
+      this.notify(taskId)
+      return
+    }
     if (update.sessionUpdate === QUOTA_UPDATE) {
       const report = this.selection.profile?.wire === 'codex' ? quotaReport.safeParse(update) : undefined
       if (report?.success) this.quotaReads.noteQuota(live, report.data as QuotaReport)
@@ -6816,6 +6903,21 @@ export class AgentRuntime implements Bridge, SizedBridge {
           ? sessionReferences(live, task, undefined, reportedToolFields(parsed.data, this.selection.profile?.wire))
           : undefined
         if (reported && this.updateAppliers.lateToolReport(task, reported, update.sessionUpdate === 'tool_call')) return
+        const meta = isObject(update._meta) ? (update._meta as Record<string, unknown>) : undefined
+        const claudeMeta = meta && isObject(meta.claudeCode) ? (meta.claudeCode as Record<string, unknown>) : undefined
+        const wire = this.selection.profile?.wire
+        if (
+          update.sessionUpdate === 'tool_call'
+          && (wire === 'claude' || wire === 'pi')
+          && run?.userMessageId
+          && !claudeMeta?.parentToolUseId
+        ) {
+          const latestStep = task.windowSteps?.at(-1)
+          if (latestStep && latestStep.turnId === run.userMessageId) {
+            latestStep.toolCalls = (latestStep.toolCalls ?? 0) + 1
+            this.staticRevisions.set(taskId, (this.staticRevisions.get(taskId) ?? 0) + 1)
+          }
+        }
         if (
           parsed.success
           && imageTool(this.context, update)
@@ -6974,6 +7076,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
                 ...(reportedSize !== undefined ? { size: reportedSize } : {}),
                 ...(claude?.breakdown ? { breakdown: claude.breakdown } : {}),
               },
+            }
+            const latestStep = task.windowSteps?.at(-1)
+            if (latestStep && latestStep.turnId === activeUserMessageId) {
+              if (window !== undefined && latestStep.size === undefined) {
+                latestStep.size = window
+                if (reportedSize === undefined) latestStep.configuredSize = true
+              }
+              if (nativeClaude) latestStep.used = used
             }
             messagesUnchanged = false
           }

@@ -25,6 +25,7 @@ import {
   AUTH_STATUS_METHOD,
   availableCommand,
   type AvailableCommand,
+  CONTEXT_STEP_UPDATE,
   SESSION_COMMAND_LIMIT,
   FORK_METHOD,
   MCP_STATUS_METHOD,
@@ -387,6 +388,7 @@ interface Turn {
   usage?: TurnTokens
   /** Per-assistant-message usage observed mid-turn, deduplicated by message ID so multi-block frames never double-count. */
   stepUsages?: Map<string, TurnTokens>
+  stepStartedAt?: Map<string, number>
   /** Distinct top-level assistant message IDs seen in this turn, to detect multi-step turns for live context sampling. */
   assistantSteps?: Set<string>
   lastContextSampleAt?: number
@@ -558,6 +560,7 @@ interface Session {
   sent: Map<string, true>
   /** Permission or question callbacks currently awaiting the person's answer. */
   openAsks: number
+  lastMaxTokens?: number
   /** Number of settled `result` messages whose trailing `session_state_changed: 'idle'` has not arrived yet. */
   owedIdles: number
   contextReads?: number
@@ -1582,6 +1585,8 @@ export class ClaudeWire implements AgentWire {
     if (top && this.turn) {
       const turn = this.turn
       const stepKey = id ?? `step:${(turn.assistantSteps?.size ?? 0) + 1}`
+      turn.stepStartedAt ??= new Map()
+      if (!turn.stepStartedAt.has(stepKey)) turn.stepStartedAt.set(stepKey, Date.now())
       const stepUsage = !this.route ? readTurnTokens(said.usage) : undefined
       if (stepUsage) {
         turn.stepUsages ??= new Map()
@@ -1604,6 +1609,18 @@ export class ClaudeWire implements AgentWire {
               ...(turn.messageId ? { turnId: turn.messageId } : {}),
             })
           }
+          const startedAt = turn.stepStartedAt.get(stepKey)
+          const stepUsed =
+            stepUsage.inputTokens + (stepUsage.cachedReadTokens ?? 0) + (stepUsage.cachedWriteTokens ?? 0) + stepUsage.outputTokens
+          this.update(session, {
+            sessionUpdate: CONTEXT_STEP_UPDATE,
+            stepKey,
+            ...(turn.messageId ? { turnId: turn.messageId } : {}),
+            used: stepUsed,
+            ...(session.lastMaxTokens ? { size: session.lastMaxTokens } : {}),
+            ...(startedAt !== undefined ? { durationMs: Math.max(0, Date.now() - startedAt) } : {}),
+            usage: stepUsage,
+          })
         }
       }
       turn.assistantSteps ??= new Set()
@@ -1632,6 +1649,7 @@ export class ClaudeWire implements AgentWire {
     if (this.session !== session || readNumber <= (session.contextReported ?? 0)) return
     const context = generation === session.contextGeneration ? contextUsage.safeParse(sample).data : undefined
     if (!context) return
+    if (context.maxTokens) session.lastMaxTokens = context.maxTokens
     session.contextReported = readNumber
     this.update(session, {
       sessionUpdate: 'usage_update',
@@ -2274,6 +2292,7 @@ export class ClaudeWire implements AgentWire {
     const sample = await this.withTimeout(session.query.getContextUsage(), CONTEXT_TIMEOUT_MS).catch(() => undefined)
     if (readNumber <= (session.contextReported ?? 0)) return tokens
     const context = generation === session.contextGeneration ? contextUsage.safeParse(sample).data : undefined
+    if (context?.maxTokens) session.lastMaxTokens = context.maxTokens
     const cost =
       typeof message.total_cost_usd === 'number' && Number.isFinite(message.total_cost_usd) && !this.route
         ? message.total_cost_usd

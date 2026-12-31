@@ -5,11 +5,20 @@ export type { FileMention } from './file-refs.ts'
 export type { AttachmentRef } from './attachments.ts'
 
 export type {
+  ContextPanelCommandProgram,
+  ContextPanelCommandRun,
+  ContextPanelCommands,
   ContextPanelEvent,
+  ContextPanelFileEntry,
+  ContextPanelFiles,
   ContextPanelStep,
+  ContextPanelSubagent,
   ContextPanelToolContribution,
   ContextPanelToolCount,
+  ContextPanelToolDetail,
   ContextPanelTurn,
+  ContextPanelVitals,
+  ContextPanelWindowStep,
   SessionContext,
   SkillInfo,
   UiPanelInfo,

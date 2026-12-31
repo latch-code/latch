@@ -45,6 +45,7 @@ import { codexGatewayEnvironment } from '../profiles/codex-environment.ts'
 import { codexGatewayClash, codexModeRefusal, codexPolicy, codexProviderRefusal, type CodexPolicy } from '../profiles/codex-policy.ts'
 import {
   CARRY_METHOD,
+  CONTEXT_STEP_UPDATE,
   FORK_METHOD,
   IMAGE_GENERATION_META,
   MCP_STATUS_METHOD,
@@ -525,7 +526,7 @@ interface Turn {
   error?: string
   usage?: TurnTokens
   /** The current model call's message and reasoning time by Codex's own item times, and whether it also called a tool. */
-  call?: { ms: number; tool?: true }
+  call?: { ms: number; tool?: true; tools?: number }
   /**
    * The output of this turn's model calls that only wrote (no tool call, whose arguments stream outside any item's time)
    * and how long it streamed: the turn's speed.
@@ -2337,8 +2338,15 @@ export class CodexWire implements AgentWire {
     const done = phase === 'completed'
     const call = commandKey(child ?? sessionId, id)
     const emit = (update: Record<string, unknown> & { sessionUpdate: string }) => this.emit(sessionId, this.marked(update, child))
-    if (!child && this.turn && !done && !TEXT_ITEMS.has(String(item.type)))
-      this.turn.call = { ...this.turn.call, ms: this.turn.call?.ms ?? 0, tool: true }
+    if (!child && this.turn && !done && !TEXT_ITEMS.has(String(item.type))) {
+      const isToolItem = item.type !== 'contextCompaction'
+      this.turn.call = {
+        ...this.turn.call,
+        ms: this.turn.call?.ms ?? 0,
+        tool: true,
+        ...(isToolItem ? { tools: (this.turn.call?.tools ?? 0) + 1 } : {}),
+      }
+    }
     switch (item.type) {
       case 'contextCompaction': {
         if (child || !this.turn) return
@@ -2756,6 +2764,23 @@ export class CodexWire implements AgentWire {
     const last = isRecord(usage.last) ? usage.last : {}
     const total = isRecord(usage.total) ? usage.total : {}
     const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
+    const stepDurationMs = owner?.call?.ms && owner.call.ms > 0 ? Math.round(owner.call.ms) : undefined
+    const stepToolCalls = owner?.call?.tools && owner.call.tools > 0 ? owner.call.tools : undefined
+    const lastInput = count(last.inputTokens)
+    const lastOutput = count(last.outputTokens)
+    const lastCached = count(last.cachedInputTokens)
+    const lastWritten = this.route ? undefined : count(last.cacheWriteInputTokens)
+    const lastThought = count(last.reasoningOutputTokens)
+    const stepUsage: TurnTokens | undefined =
+      lastInput !== undefined && lastOutput !== undefined
+        ? {
+            inputTokens: lastInput,
+            outputTokens: lastOutput,
+            ...(lastCached !== undefined ? { cachedReadTokens: lastCached } : {}),
+            ...(lastWritten !== undefined ? { cachedWriteTokens: lastWritten } : {}),
+            ...(lastThought !== undefined ? { thoughtTokens: lastThought } : {}),
+          }
+        : undefined
     const input = count(total.inputTokens)
     const output = count(total.outputTokens)
     if (input !== undefined && output !== undefined) {
@@ -2804,6 +2829,18 @@ export class CodexWire implements AgentWire {
         ...(used !== undefined ? { used } : {}),
         ...(size ? { size } : {}),
         _meta: { latchCodexContext: { turnId: owner?.messageId } },
+      })
+    }
+    if (owner && (used !== undefined || (!this.route && stepUsage))) {
+      if (this.route) owner.call = undefined
+      this.update({
+        sessionUpdate: CONTEXT_STEP_UPDATE,
+        ...(owner.messageId ? { turnId: owner.messageId } : {}),
+        ...(used !== undefined ? { used } : {}),
+        ...(size ? { size } : {}),
+        ...(stepDurationMs !== undefined ? { durationMs: stepDurationMs } : {}),
+        ...(stepToolCalls !== undefined ? { toolCalls: stepToolCalls } : {}),
+        ...(!this.route && stepUsage ? { usage: stepUsage } : {}),
       })
     }
   }

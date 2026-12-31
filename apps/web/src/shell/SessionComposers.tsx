@@ -1678,6 +1678,13 @@ export function SessionComposer({
               awaited={awaitingDetail}
               harness={activeRunning}
               phone={phone}
+              onOpenContext={
+                shell.access.scopes.has('view')
+                  ? () => {
+                      shell.showSurface({ kind: 'context' })
+                    }
+                  : undefined
+              }
             />
           ) : undefined
         }

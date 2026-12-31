@@ -35,6 +35,8 @@ const COPY = defineCopy(
     retained: (n: number) => `最近 ${formatNumber(n)} 次请求`,
     input: '输入 token',
     output: '输出 token',
+    cacheRead: '缓存读取',
+    reasoning: '思考推理',
     duration: '请求耗时',
     noReport: '未报告',
     biggest: '此时占得最多',
@@ -93,6 +95,8 @@ const COPY = defineCopy(
     retained: (n: number) => plural(n, { one: 'Last request', other: 'Last {n} requests' }),
     input: 'Input tokens',
     output: 'Output tokens',
+    cacheRead: 'Cache read',
+    reasoning: 'Reasoning',
     duration: 'Request time',
     noReport: 'Not reported',
     biggest: 'Largest in this request',
@@ -334,7 +338,7 @@ export function RequestContextHistory({
   }
   return (
     <>
-      <section className="context-history">
+      <section className="context-history context-span-full">
         <header className="context-section-heading">
           <h3>{COPY.trend}</h3>
           <span>{steps[0].sequence > 1 ? COPY.retained(steps.length) : COPY.requests(steps.length)}</span>
@@ -405,6 +409,18 @@ export function RequestContextHistory({
             <dt>{COPY.output}</dt>
             <dd>{step.outputTokens === undefined ? COPY.noReport : formatNumber(step.outputTokens)}</dd>
           </div>
+          {step.cacheReadTokens !== undefined && (
+            <div>
+              <dt>{COPY.cacheRead}</dt>
+              <dd>{formatNumber(step.cacheReadTokens)}</dd>
+            </div>
+          )}
+          {step.reasoningTokens !== undefined && step.reasoningTokens > 0 && (
+            <div>
+              <dt>{COPY.reasoning}</dt>
+              <dd>{formatNumber(step.reasoningTokens)}</dd>
+            </div>
+          )}
           <div>
             <dt>{COPY.duration}</dt>
             <dd>

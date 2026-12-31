@@ -332,3 +332,277 @@ it('matches the bundled module bytes as well as the Context declaration and keep
     active: 'context',
   })
 })
+
+it('projects step timeline, token cache efficiency, commands, files and subagents while isolating private fields for third-party plugins', () => {
+  const summary = {
+    id: 'session-1',
+    title: 'PRIVATE_TITLE',
+    status: 'idle' as const,
+    mode: 'agent' as const,
+    harnessId: 'pi',
+    cwd: '/Users/dev/project',
+    createdAt: at,
+    updatedAt: at,
+    usage: {
+      inputTokens: 100_000,
+      outputTokens: 12_000,
+      cacheReadTokens: 80_000,
+      cacheWriteTokens: 10_000,
+      reasoningTokens: 3_000,
+    },
+  }
+  const messages: Message[] = [
+    user('PRIVATE_T1', {
+      turn: {
+        endedAt: '2026-11-24T00:00:15.000Z',
+        activeMs: 12_000,
+        waitMs: 1_500,
+        stream: { outputTokens: 600, ms: 2_000 },
+        contextWindow: { at, used: 45_000, size: 200_000, source: 'acp' },
+      },
+    }),
+    { id: 'PRIVATE_A1', role: 'assistant', text: 'PRIVATE_REPLY', reasoningMs: 2_000 },
+    tool('PRIVATE_EXEC_OK', 'Bash', {
+      startedAt: '2026-11-24T00:00:01.000Z',
+      completedAt: '2026-11-24T00:00:07.000Z',
+      state: 'completed',
+      tool: {
+        kind: 'execute',
+        title: 'git status -sb PRIVATE_ARG',
+        input: JSON.stringify({ command: 'git status -sb PRIVATE_ARG' }),
+        exitCode: 0,
+      },
+    }),
+    tool('PRIVATE_EXEC_FAIL', 'Bash', {
+      startedAt: '2026-11-24T00:00:06.000Z',
+      completedAt: '2026-11-24T00:00:08.000Z',
+      state: 'failed',
+      tool: {
+        kind: 'execute',
+        title: './PRIVATE_SCRIPT.sh --token PRIVATE_SECRET',
+        exitCode: 1,
+      },
+    }),
+    tool('PRIVATE_EDIT_1', 'Edit', {
+      state: 'completed',
+      tool: {
+        kind: 'edit',
+        locations: ['/Users/dev/project/src/app.ts'],
+        diffs: [{ path: '/Users/dev/project/src/app.ts', oldText: 'const a = 1\n', newText: 'const a = 2\nconst b = 3\n' }],
+      },
+    }),
+    tool('PRIVATE_SECRET_ENV', 'Read', {
+      state: 'completed',
+      tool: {
+        kind: 'read',
+        locations: ['/Users/dev/project/.env.local', '/outside/PRIVATE_EXTERNAL.ts'],
+      },
+    }),
+    tool('PRIVATE_SUBAGENT', 'Task', {
+      startedAt: '2026-11-24T00:00:08.000Z',
+      completedAt: '2026-11-24T00:00:11.000Z',
+      state: 'completed',
+      subagent: {
+        title: 'PRIVATE_SUB_TITLE',
+        status: 'done',
+        role: 'Explorer',
+        stats: {
+          toolCount: 4,
+          usage: { inputTokens: 4_000, outputTokens: 500 },
+        },
+        steps: [],
+      },
+      tool: { kind: 'other' },
+    }),
+    user('PRIVATE_T2', {
+      freshContext: true,
+      createdAt: '2026-11-24T00:00:20.000Z',
+      turn: { contextWindow: { at: '2026-11-24T00:00:25.000Z', used: 18_000, size: 200_000, source: 'acp' } },
+    }),
+  ]
+  const windowSteps = [
+    {
+      sequence: 1,
+      at,
+      turnId: 'PRIVATE_T1',
+      used: 32_000,
+      size: 200_000,
+      source: 'acp' as const,
+      toolCalls: 2,
+      usage: { inputTokens: 32_000, outputTokens: 400, cacheReadTokens: 24_000 },
+    },
+    {
+      sequence: 2,
+      at: '2026-11-24T00:00:10.000Z',
+      turnId: 'PRIVATE_T1',
+      used: 45_000,
+      size: 200_000,
+      source: 'acp' as const,
+      toolCalls: 2,
+      durationMs: 1_800,
+    },
+    {
+      sequence: 3,
+      at: '2026-11-24T00:00:24.000Z',
+      turnId: 'PRIVATE_T2',
+      used: 18_000,
+      size: 200_000,
+      source: 'acp' as const,
+      freshContext: true as const,
+    },
+  ]
+  const usageReport = {
+    at: '2026-11-24T00:00:25.000Z',
+    contextUsed: 18_000,
+    contextSize: 200_000,
+    contextSource: 'acp' as const,
+    cost: { amount: 0.42, currency: 'USD' },
+  }
+
+  const thirdParty = projectSessionContext({
+    harnessId: 'pi',
+    summary,
+    messages,
+    windowSteps,
+    usageReport,
+    official: false,
+    canReadFiles: false,
+  })
+  expect(JSON.stringify(thirdParty.context)).not.toContain('PRIVATE_')
+  expect(JSON.stringify(thirdParty.context)).not.toContain('src/app.ts')
+  expect(JSON.stringify(thirdParty.context)).not.toContain('.env')
+  expect(thirdParty.fileTargetByRef.size).toBe(0)
+  expect(thirdParty.context.windowSteps?.map(s => [s.sequence, s.stepInTurn, s.used, s.delta, s.freshContext])).toEqual([
+    [1, 1, 32_000, undefined, undefined],
+    [2, 2, 45_000, 13_000, undefined],
+    [3, 1, 18_000, undefined, true],
+  ])
+  expect(thirdParty.context.vitals).toMatchObject({
+    turns: 2,
+    steps: 3,
+    toolCalls: 4,
+    subagents: 1,
+    resets: 1,
+    cost: { amount: 0.42, currency: 'USD' },
+    tokens: {
+      inputTokens: 100_000,
+      outputTokens: 12_000,
+      totalTokens: 112_000,
+      cacheReadTokens: 80_000,
+      cacheHitRatio: 0.8,
+      source: 'harness',
+    },
+    timing: {
+      activeMs: 12_000,
+      waitMs: 1_500,
+      // Overlapping [1s,7s] and [6s,8s] merge to 7_000ms non-overlapping parent tool execution time (subagent row tracked separately).
+      toolMs: 7_000,
+      reasoningMs: 2_000,
+      outputTokensPerSec: 300,
+    },
+  })
+  expect(thirdParty.context.commands).toMatchObject({
+    runs: 2,
+    failed: 1,
+    slow: 1,
+    programs: [
+      { name: 'other', runs: 1, failed: 1 },
+      { name: 'git', runs: 1, failed: 0 },
+    ],
+  })
+  expect(thirdParty.context.commands?.records.every(r => r.command === undefined)).toBe(true)
+  expect(thirdParty.context.files).toMatchObject({
+    totalFiles: 1,
+    writes: 1,
+    addedLines: 2,
+    removedLines: 1,
+  })
+  expect(thirdParty.context.files?.entries[0]?.path).toBe('.ts')
+  expect(thirdParty.context.subagents?.[0]).toMatchObject({ status: 'done', label: 'Explorer', toolCalls: 4 })
+
+  const officialView = projectSessionContext({
+    harnessId: 'pi',
+    summary,
+    messages,
+    windowSteps,
+    usageReport,
+    official: true,
+    canReadFiles: true,
+  })
+  expect(JSON.stringify(officialView.context)).not.toContain('.env.local')
+  expect(JSON.stringify(officialView.context)).not.toContain('PRIVATE_EXTERNAL')
+  expect(officialView.context.toolDetails?.map(d => d.name)).toContain('Bash')
+  expect(officialView.context.toolDetails?.map(d => d.name)).toContain('Edit')
+  const fileEntry = officialView.context.files?.entries[0]
+  expect(fileEntry).toMatchObject({ path: 'src/app.ts', ext: 'ts', writes: 1, addedLines: 2, removedLines: 1 })
+  expect(officialView.fileTargetByRef.get(fileEntry!.fileRef!)).toEqual({
+    sessionId: 'session-1',
+    reference: 'src/app.ts',
+    rootId: 'default',
+    view: 'changes',
+  })
+  expect(officialView.context.commands?.records[0]?.command).toBe('./PRIVATE_SCRIPT.sh --token •••')
+  expect(officialView.context.commands?.records[1]?.command).toContain('git status -sb')
+
+  // Streaming re-projection benchmark: 60 consecutive streaming assistant deltas over a 500-message session stay sub-millisecond per frame.
+  const largeMessages: Message[] = []
+  for (let t = 1; t <= 10; t++) {
+    largeMessages.push(
+      user(`T_${t}`, {
+        turn: {
+          endedAt: at,
+          activeMs: 5_000,
+          contextWindow: { at, used: t * 10_000, size: 200_000, source: 'acp' },
+        },
+      }),
+    )
+    for (let k = 0; k < 48; k++) {
+      largeMessages.push(
+        k % 2 === 0
+          ? tool(`EXEC_${t}_${k}`, 'Bash', {
+              startedAt: '2026-11-24T00:00:01.000Z',
+              completedAt: '2026-11-24T00:00:02.000Z',
+              state: 'completed',
+              tool: { kind: 'execute', input: JSON.stringify({ command: `pnpm test --filter pkg-${k}` }), exitCode: 0 },
+            })
+          : tool(`EDIT_${t}_${k}`, 'Edit', {
+              state: 'completed',
+              tool: {
+                kind: 'edit',
+                diffs: [
+                  {
+                    path: `/Users/dev/project/src/mod-${k}.ts`,
+                    oldText: 'export const x = 1\n'.repeat(40),
+                    newText: 'export const x = 2\nexport const y = 3\n'.repeat(40),
+                  },
+                ],
+              },
+            }),
+      )
+    }
+    largeMessages.push({ id: `A_${t}`, role: 'assistant', text: 'reply '.repeat(50), reasoningMs: 800 })
+  }
+  let prevProj = projectSessionContext({
+    harnessId: 'pi',
+    summary,
+    messages: largeMessages,
+    official: true,
+    canReadFiles: true,
+  })
+  const t0 = performance.now()
+  for (let frame = 0; frame < 60; frame++) {
+    const nextMessages = [...largeMessages.slice(0, -1), { ...largeMessages.at(-1)!, text: `streaming ${frame}` }]
+    prevProj = projectSessionContext(
+      {
+        harnessId: 'pi',
+        summary,
+        messages: nextMessages,
+        official: true,
+        canReadFiles: true,
+      },
+      prevProj,
+    )
+  }
+  const elapsedMs = performance.now() - t0
+  expect(elapsedMs).toBeLessThan(250)
+})

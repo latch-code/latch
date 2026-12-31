@@ -17,6 +17,7 @@ import {
   ScanSearch,
   Shield,
   SquareKanban,
+  Layers,
   ListChecks,
   ClipboardList,
 } from 'lucide-react'
@@ -620,10 +621,11 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
             think: ReasonGlyph,
             permissions: Shield,
             changes: DiffGlyph,
+            context: Layers,
             review: ScanSearch,
           }[action.name],
         ),
-        root: action.name === 'new' || action.name === 'changes',
+        root: action.name === 'new' || action.name === 'changes' || action.name === 'context',
         ...(action.name === 'new' || action.name === 'changes' ? keys(action.name) : {}),
         run: !parked
           ? inSession(() => action.run?.())

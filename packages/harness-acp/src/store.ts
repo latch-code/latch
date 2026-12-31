@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import {
   CONTEXT_EVENT_LIMIT,
+  CONTEXT_WINDOW_STEP_LIMIT,
   COST_CURRENCIES,
   FILE_OBSERVATION_REASONS,
   GATEWAY_LOSSES,
@@ -28,6 +29,7 @@ import type {
   AgentBrief,
   AgentNote,
   ContextCompactionEvent,
+  ContextWindowStep,
   Message,
   SessionCommand,
   PlanEntry,
@@ -249,6 +251,7 @@ export interface AcpTask<Row = Message> {
   config?: SessionConfigOption[]
   /** The agent's latest report of its context window and cost. */
   usageReport?: UsageReport
+  windowSteps?: ContextWindowStep[]
   contextEvents?: ContextCompactionEvent[]
   revision: number
   acp: AcpRecord
@@ -660,6 +663,25 @@ const taskSchema = z.object({
       cost: z.object({ amount: z.number().nonnegative().finite(), currency: z.string().regex(/^[A-Z]{3}$/u) }).optional(),
       at: z.string(),
     })
+    .optional(),
+  windowSteps: z
+    .array(
+      z.object({
+        sequence: z.number().int().positive(),
+        at: z.string(),
+        turnId: z.string().max(128).optional(),
+        used: z.number().nonnegative().optional(),
+        size: z.number().positive().optional(),
+        configuredSize: z.literal(true).optional(),
+        source: contextSource.optional(),
+        epoch: contextEpoch.optional(),
+        usage: usage.optional(),
+        durationMs: z.number().nonnegative().optional(),
+        toolCalls: z.number().int().nonnegative().optional(),
+        freshContext: z.literal(true).optional(),
+      }),
+    )
+    .max(CONTEXT_WINDOW_STEP_LIMIT)
     .optional(),
   contextEvents: z.array(contextCompaction).max(CONTEXT_EVENT_LIMIT).optional(),
   revision: z.number().int().nonnegative(),

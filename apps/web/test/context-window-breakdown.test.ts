@@ -2,10 +2,10 @@
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import type { ContextWindowBreakdown, SessionContext } from '@latch-code/protocol'
+import type { ContextWindowBreakdown, SessionContext, TaskDetail } from '@latch-code/protocol'
 import * as ui from '@latch-code/ui'
 import { SessionContextPanel } from '../src/panel/SessionContextPanel.tsx'
-import { projectSessionContext } from '../src/panel/sessionContext.ts'
+import { projectSessionContext, useSessionContext } from '../src/panel/sessionContext.ts'
 
 const at = '2026-11-24T00:00:00.000Z'
 const privateTool = { kind: 'used', id: 'system_tools', tokens: 7800, name: 'PRIVATE_TOOL_NAME' } as const
@@ -37,15 +37,46 @@ function context(used: number, size?: number, composition = breakdown) {
   }).context
 }
 
-type RenderPanel = (value: SessionContext) => React.ReactElement | Promise<React.ReactElement>
-async function marketplacePanel(value: SessionContext, revealTurn: (ref: string) => void = () => {}) {
+type RenderPanel = (
+  value: SessionContext,
+  handlers?: {
+    revealTurn?: (ref: string) => void
+    revealTool?: (ref: string) => void
+    revealFile?: (ref: string) => void
+  },
+) => React.ReactElement | Promise<React.ReactElement>
+async function marketplacePanel(
+  value: SessionContext,
+  handlers: {
+    revealTurn?: (ref: string) => void
+    revealTool?: (ref: string) => void
+    revealFile?: (ref: string) => void
+  } = {},
+) {
   const modulePath = '../../../examples/context-insights/lib/panel.mjs'
   const { default: Panel }: { default: React.ComponentType<ui.ContextPluginPanelProps<SessionContext>> } = await import(modulePath)
-  return React.createElement(Panel, { react: React, ui, locale: 'zh-CN', context: value, revealTurn, revealTool() {} })
+  return React.createElement(Panel, {
+    react: React,
+    ui,
+    locale: 'zh-CN',
+    context: value,
+    revealTurn: handlers.revealTurn ?? (() => {}),
+    revealTool: handlers.revealTool ?? (() => {}),
+    revealFile: handlers.revealFile,
+  })
 }
 
 const entries: Array<{ name: string; panel: RenderPanel }> = [
-  { name: 'built-in Context', panel: value => React.createElement(SessionContextPanel, { context: value }) },
+  {
+    name: 'built-in Context',
+    panel: (value, handlers) =>
+      React.createElement(SessionContextPanel, {
+        context: value,
+        revealTurn: handlers?.revealTurn,
+        revealTool: handlers?.revealTool,
+        revealFile: handlers?.revealFile,
+      }),
+  },
   { name: 'marketplace Context', panel: marketplacePanel },
 ]
 
@@ -78,13 +109,13 @@ function expectChart(chart: Element, total: number, readings: ReadonlyArray<read
   }
 }
 
-async function withPanel<T>(element: React.ReactElement, inspect: (host: HTMLElement) => T) {
+async function withPanel<T>(element: React.ReactElement, inspect: (host: HTMLElement) => T | Promise<T>) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const host = document.createElement('div')
   const root = createRoot(host)
   try {
     await React.act(() => root.render(element))
-    return inspect(host)
+    return await inspect(host)
   } finally {
     await React.act(() => root.unmount())
     vi.unstubAllGlobals()
@@ -201,7 +232,7 @@ it('shows one attributable window with exact remaining capacity and a direct jum
   const window = { used: 82385, size: 200000, at }
   const turn = { ref: 'selected-turn', number: 7 }
   const reveal = vi.fn()
-  const panel = await marketplacePanel({ ...emptyHarness, window, windows: [{ window, turn }] }, reveal)
+  const panel = await marketplacePanel({ ...emptyHarness, window, windows: [{ window, turn }] }, { revealTurn: reveal })
   await withPanel(panel, host => {
     const overview = host.querySelector('.context-window-overview')!
     expect(overview.querySelector('header')?.textContent).toContain('第 7 轮')
@@ -252,7 +283,7 @@ it('jumps to the largest reported increase without comparing readings across a g
     row(6, 9000, 100),
   ]
   const reveal = vi.fn()
-  const panel = await marketplacePanel({ ...emptyHarness, windows }, reveal)
+  const panel = await marketplacePanel({ ...emptyHarness, windows }, { revealTurn: reveal })
   await withPanel(panel, host => {
     const growth = host.querySelector('.context-window-growth')!
     expect(growth.textContent).toContain('第 2 轮对话 · +500 tokens')
@@ -260,4 +291,302 @@ it('jumps to the largest reported increase without comparing readings across a g
     growth.querySelector('button')!.click()
     expect(reveal).toHaveBeenCalledWith('turn-2')
   })
+})
+
+describe.each(entries)('$name rich activity sections', ({ panel }) => {
+  it('renders step timeline total/delta modes, vitals efficiency, commands filtering, file preview jumps and subagents', async () => {
+    const revealTurn = vi.fn()
+    const revealTool = vi.fn()
+    const revealFile = vi.fn()
+    const rich: SessionContext = {
+      ...emptyHarness,
+      window: { at, used: 214_435, size: 1_048_576, source: 'acp' },
+      windows: [
+        { turn: { ref: 'turn-1', number: 1 }, window: { at, used: 117_425, size: 1_048_576, source: 'acp' } },
+        { turn: { ref: 'turn-2', number: 2 }, window: { at, used: 214_435, size: 1_048_576, source: 'acp' }, delta: 97_010 },
+      ],
+      windowSteps: [
+        {
+          sequence: 1,
+          at,
+          turn: { ref: 'turn-1', number: 1 },
+          stepInTurn: 1,
+          used: 117_425,
+          size: 1_048_576,
+          usage: { inputTokens: 117_425, outputTokens: 800, cacheReadTokens: 90_000 },
+          toolCalls: 3,
+        },
+        {
+          sequence: 2,
+          at,
+          turn: { ref: 'turn-2', number: 2 },
+          stepInTurn: 1,
+          used: 214_435,
+          size: 1_048_576,
+          delta: 97_010,
+          durationMs: 4_200,
+          toolCalls: 5,
+        },
+      ],
+      tools: {
+        total: 40,
+        failures: 1,
+        groups: [
+          { name: 'Bash', calls: 38, failed: 1, longestMs: 89_000 },
+          { name: 'Edit', calls: 2, failed: 0, longestMs: 1_200 },
+        ],
+      },
+      toolDetails: [
+        {
+          name: 'Bash',
+          kind: 'execute',
+          calls: 38,
+          failed: 1,
+          totalMs: 120_000,
+          longestMs: 89_000,
+          failedRef: 'tool-fail-ref',
+          longestRef: 'tool-slow-ref',
+        },
+        {
+          name: 'Edit',
+          kind: 'edit',
+          calls: 2,
+          failed: 0,
+          totalMs: 2_000,
+          longestMs: 1_200,
+          longestRef: 'tool-edit-ref',
+        },
+      ],
+      commands: {
+        runs: 38,
+        failed: 1,
+        slow: 2,
+        totalMs: 120_000,
+        longestMs: 89_000,
+        programs: [
+          { name: 'pi', runs: 20, failed: 0 },
+          { name: 'ssh', runs: 18, failed: 1 },
+        ],
+        records: [
+          {
+            status: 'failed',
+            program: 'ssh',
+            command: 'ssh devbox pi --version',
+            exitCode: 255,
+            durationMs: 89_000,
+            turn: { ref: 'turn-2', number: 2 },
+            toolRef: 'cmd-fail-ref',
+          },
+          {
+            status: 'completed',
+            program: 'pi',
+            command: 'pi list',
+            exitCode: 0,
+            durationMs: 1_200,
+            turn: { ref: 'turn-1', number: 1 },
+            toolRef: 'cmd-ok-ref',
+          },
+        ],
+      },
+      files: {
+        totalFiles: 2,
+        reads: 5,
+        writes: 1,
+        searches: 0,
+        images: 0,
+        addedLines: 30,
+        removedLines: 0,
+        entries: [
+          {
+            path: 'settings.json',
+            ext: 'json',
+            reads: 1,
+            writes: 1,
+            searches: 0,
+            addedLines: 30,
+            removedLines: 0,
+            fileRef: 'file-settings-ref',
+            toolRef: 'tool-edit-ref',
+          },
+          {
+            path: 'README.md',
+            ext: 'md',
+            reads: 4,
+            writes: 0,
+            searches: 0,
+            addedLines: 0,
+            removedLines: 0,
+            fileRef: 'file-readme-ref',
+          },
+        ],
+      },
+      subagents: [
+        {
+          index: 1,
+          status: 'done',
+          label: 'Explorer',
+          toolCalls: 6,
+          durationMs: 8_500,
+          usage: { inputTokens: 15_000, outputTokens: 900 },
+          toolRef: 'subagent-ref',
+        },
+      ],
+      vitals: {
+        turns: 2,
+        steps: 72,
+        toolCalls: 40,
+        skills: 2,
+        subagents: 1,
+        compactions: 0,
+        resets: 0,
+        tokens: {
+          inputTokens: 450_000,
+          outputTokens: 18_000,
+          cacheReadTokens: 360_000,
+          reasoningTokens: 4_000,
+          totalTokens: 468_000,
+          cacheHitRatio: 0.8,
+          source: 'harness',
+        },
+        cost: { amount: 0.48, currency: 'USD' },
+        timing: {
+          activeMs: 145_000,
+          timedTurns: 2,
+          toolMs: 110_000,
+          reasoningMs: 15_000,
+          waitMs: 5_000,
+          outputTokensPerSec: 64.5,
+        },
+      },
+    }
+
+    const element = await panel(rich, { revealTurn, revealTool, revealFile })
+    await withPanel(element, async host => {
+      // Vitals & cache efficiency
+      const vitals = host.querySelector('.context-vitals-section')!
+      expect(vitals).not.toBeNull()
+      expect(vitals.textContent).toContain('72')
+      expect(vitals.textContent).toContain('缓存命中 80%')
+      expect(vitals.textContent).toContain('64.5 tok/s')
+
+      // Step timeline total <-> delta toggle & locate turn
+      const stepTimeline = host.querySelector('.context-step-timeline')!
+      expect(stepTimeline).not.toBeNull()
+      expect(stepTimeline.textContent).toContain('第 2 步')
+      expect(stepTimeline.textContent).toContain('+97,010 tokens')
+      const deltaBtn = [...stepTimeline.querySelectorAll('button')].find(b => b.textContent === '增量')!
+      await React.act(() => deltaBtn.click())
+      expect(deltaBtn.getAttribute('aria-pressed')).toBe('true')
+      const locateBtn = [...stepTimeline.querySelectorAll('button')].find(b => b.textContent?.includes('定位第 2 轮对话'))!
+      locateBtn.click()
+      expect(revealTurn).toHaveBeenCalledWith('turn-2')
+
+      // Tool quick jump to failure
+      const failJump = [...host.querySelectorAll<HTMLButtonElement>('.context-tool-activity button')].find(
+        b => b.textContent === '定位失败',
+      )!
+      failJump.click()
+      expect(revealTool).toHaveBeenCalledWith('tool-fail-ref')
+
+      // Commands filtering & click-to-jump
+      const cmds = host.querySelector('.context-commands')!
+      expect(cmds.textContent).toContain('退出码 255')
+      const failedFilter = [...cmds.querySelectorAll<HTMLButtonElement>('.context-pill')].find(b => b.textContent?.startsWith('失败'))!
+      await React.act(() => failedFilter.click())
+      expect(cmds.textContent).toContain('ssh devbox pi --version')
+      expect(cmds.textContent).not.toContain('pi list')
+      cmds.querySelector<HTMLButtonElement>('.context-activity-button')!.click()
+      expect(revealTool).toHaveBeenCalledWith('cmd-fail-ref')
+
+      // Files diff counts & open file preview
+      const files = host.querySelector('.context-files')!
+      expect(files.textContent).toContain('+30')
+      files.querySelector<HTMLButtonElement>('.context-file-row')!.click()
+      expect(revealFile).toHaveBeenCalledWith('file-settings-ref')
+
+      // Subagents jump
+      const sub = host.querySelector('.context-subagents')!
+      expect(sub.textContent).toContain('Explorer')
+      sub.querySelector<HTMLButtonElement>('.context-activity-button')!.click()
+      expect(revealTool).toHaveBeenCalledWith('subagent-ref')
+    })
+  })
+})
+
+it('short-circuits live assistant prose deltas in useSessionContext and keeps ESM panel hooks stable across transitions', async () => {
+  const snapshots: SessionContext[] = []
+  const summary: TaskDetail['summary'] = {
+    id: 'session-stream-1',
+    title: 'Stream check',
+    mode: 'agent',
+    harnessId: 'pi',
+    status: 'running',
+    createdAt: at,
+    updatedAt: at,
+    cwd: '/Users/dev/project',
+    folders: [{ id: 'default', path: '/Users/dev/project' }],
+  }
+  const baseDetail: TaskDetail = {
+    summary,
+    approvals: [],
+    liveText: '',
+    cursor: 1,
+    messages: [
+      { id: 'U_1', role: 'user', text: 'hi', createdAt: at, turn: { endedAt: at, activeMs: 1_000 } },
+      { id: 'TOOL_1', role: 'tool', toolName: 'Bash', text: '', state: 'completed', tool: { kind: 'execute', input: 'git status' } },
+      { id: 'A_1', role: 'assistant', text: 'Hel', reasoning: 'think 1' },
+    ],
+  }
+  function Probe({ detail }: { detail: TaskDetail }) {
+    const bridge = useSessionContext(detail, undefined, undefined, { official: true, canReadFiles: true })
+    snapshots.push(bridge.context)
+    return React.createElement(SessionContextPanel, bridge)
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    await React.act(() => root.render(React.createElement(Probe, { detail: baseDetail })))
+    expect(snapshots).toHaveLength(1)
+    const initialContext = snapshots[0]!
+
+    // Prose + thinking delta + summary.updatedAt tick reuses the exact SessionContext object reference
+    await React.act(() =>
+      root.render(
+        React.createElement(Probe, {
+          detail: {
+            ...baseDetail,
+            summary: { ...summary, updatedAt: '2026-11-24T00:00:09.000Z' },
+            messages: [
+              baseDetail.messages[0]!,
+              baseDetail.messages[1]!,
+              { id: 'A_1', role: 'assistant', text: 'Hello world', reasoning: 'think 1+2' },
+            ],
+          },
+        }),
+      ),
+    )
+    expect(snapshots[1]).toBe(initialContext)
+
+    // Settled reasoningMs updates the projection immediately
+    await React.act(() =>
+      root.render(
+        React.createElement(Probe, {
+          detail: {
+            ...baseDetail,
+            messages: [
+              baseDetail.messages[0]!,
+              baseDetail.messages[1]!,
+              { id: 'A_1', role: 'assistant', text: 'Hello world', reasoningMs: 1_500 },
+            ],
+          },
+        }),
+      ),
+    )
+    expect(snapshots[2]).not.toBe(initialContext)
+    expect(snapshots[2]?.vitals?.timing?.reasoningMs).toBe(1_500)
+  } finally {
+    await React.act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
 })
