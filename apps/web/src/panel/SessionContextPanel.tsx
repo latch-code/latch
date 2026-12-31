@@ -4,7 +4,9 @@ import { Loading } from '@latch-code/ui'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { dateTime } from '../format.ts'
 import {
+  ContextAnatomySection,
   ContextCommandsSection,
+  ContextDiagnosticsSection,
   ContextFilesSection,
   ContextStepTimeline,
   ContextSubagentsSection,
@@ -127,6 +129,9 @@ export const SessionContextPanel = memo(function SessionContextPanel({
     files,
     subagents,
     vitals,
+    diagnostics,
+    anatomy,
+    timelineRibbon,
     loadingOlder,
     events,
   } = context
@@ -145,10 +150,18 @@ export const SessionContextPanel = memo(function SessionContextPanel({
         <ContextWindowHistory
           latest={window}
           windows={windows}
+          anatomy={anatomy}
           stepTimeline={
             <>
-              <ContextVitalsSection vitals={vitals} />
-              <ContextStepTimeline steps={windowSteps} revealTurn={revealTurn} />
+              <ContextDiagnosticsSection
+                diagnostics={diagnostics}
+                revealTurn={revealTurn}
+                revealTool={revealTool}
+                revealFile={revealFile}
+              />
+              <ContextVitalsSection vitals={vitals} timelineRibbon={timelineRibbon} revealTool={revealTool} />
+              <ContextAnatomySection anatomy={anatomy} revealTurn={revealTurn} revealTool={revealTool} revealFile={revealFile} />
+              <ContextStepTimeline steps={windowSteps} revealTurn={revealTurn} revealTool={revealTool} />
             </>
           }
           events={events}
@@ -160,7 +173,13 @@ export const SessionContextPanel = memo(function SessionContextPanel({
       ) : (
         request && <LatestRequest request={request} />
       )}
-      {!showWindows && <ContextVitalsSection vitals={vitals} />}
+      {!showWindows && (
+        <>
+          <ContextDiagnosticsSection diagnostics={diagnostics} revealTurn={revealTurn} revealTool={revealTool} revealFile={revealFile} />
+          <ContextVitalsSection vitals={vitals} timelineRibbon={timelineRibbon} revealTool={revealTool} />
+          <ContextAnatomySection anatomy={anatomy} revealTurn={revealTurn} revealTool={revealTool} revealFile={revealFile} />
+        </>
+      )}
       {fresh && (
         <section>
           <h3>{COPY.record}</h3>

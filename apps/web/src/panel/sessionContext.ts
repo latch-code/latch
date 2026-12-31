@@ -301,10 +301,20 @@ export function projectSessionContext(
   const fileTargetByRef = new Map<string, FileOpenTarget>()
   const fileRefByKey = new Map<string, string>()
   const messageIds = new Set<string>()
-  const repeatedMessageIds = new Set<string>()
+  const ambiguousRowIds = new Set<string>()
+  const firstRowByResultId = new Map<string, string>()
   for (const message of messages) {
-    if (messageIds.has(message.id)) repeatedMessageIds.add(message.id)
+    if (messageIds.has(message.id)) ambiguousRowIds.add(message.id)
     else messageIds.add(message.id)
+    if (message.role === 'tool' && message.contextToolId) {
+      const prevRowId = firstRowByResultId.get(message.contextToolId)
+      if (prevRowId !== undefined) {
+        ambiguousRowIds.add(prevRowId)
+        ambiguousRowIds.add(message.id)
+      } else {
+        firstRowByResultId.set(message.contextToolId, message.id)
+      }
+    }
   }
   const turnOf = (messageId: string) => {
     const index = byId.get(messageId)
@@ -317,7 +327,7 @@ export function projectSessionContext(
   const refForToolRow = (rowId: string) => {
     const ref = toolRefByRow.get(rowId) ?? previous?.toolRefByRow.get(rowId) ?? crypto.randomUUID()
     toolRefByRow.set(rowId, ref)
-    if (!repeatedMessageIds.has(rowId)) toolMessageByRef.set(ref, rowId)
+    if (!ambiguousRowIds.has(rowId)) toolMessageByRef.set(ref, rowId)
     return ref
   }
   const refForFileTarget = (key: string, target: FileOpenTarget) => {
@@ -471,11 +481,12 @@ function sameContextMessages(prev: readonly Message[], next: readonly Message[])
   const prevLast = prev[len - 1]!
   const nextLast = next[len - 1]!
   if (prevLast === nextLast) return true
-  // Assistant prose/thinking text deltas do not affect any SessionContext statistic.
+  // Assistant prose/thinking text deltas do not affect any SessionContext statistic until settled.
   return (
     prevLast.role === 'assistant'
     && nextLast.role === 'assistant'
     && prevLast.id === nextLast.id
+    && prevLast.completedAt === nextLast.completedAt
     && prevLast.reasoningMs === nextLast.reasoningMs
     && prevLast.attachments === nextLast.attachments
   )

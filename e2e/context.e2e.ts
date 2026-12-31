@@ -692,7 +692,7 @@ describe('a new context in a session', () => {
           {
             id: 'fixture-exec-1',
             role: 'tool',
-            text: '',
+            text: '## latch/main...origin/main\n M summary.md\n'.repeat(16),
             toolName: 'Bash',
             state: 'completed',
             startedAt: iso(2),
@@ -702,11 +702,21 @@ describe('a new context in a session', () => {
           {
             id: 'fixture-read-1',
             role: 'tool',
-            text: '',
+            text: '上线说明：核对上下文窗口与有效载荷。\n'.repeat(12),
             toolName: 'Read',
             state: 'completed',
             startedAt: iso(10),
             completedAt: iso(11),
+            tool: { kind: 'read', locations: [join(host.workspaceRoot, 'summary.md')] },
+          },
+          {
+            id: 'fixture-read-2',
+            role: 'tool',
+            text: '上线说明：核对上下文窗口与有效载荷。\n'.repeat(12),
+            toolName: 'Read',
+            state: 'completed',
+            startedAt: iso(12),
+            completedAt: iso(13),
             tool: { kind: 'read', locations: [join(host.workspaceRoot, 'summary.md')] },
           },
           {
@@ -722,7 +732,7 @@ describe('a new context in a session', () => {
           {
             id: 'fixture-exec-2',
             role: 'tool',
-            text: '',
+            text: 'ERR_TEST_FAILED: context regression fixture\n'.repeat(24),
             toolName: 'Bash',
             state: 'failed',
             startedAt: iso(22),
@@ -747,6 +757,15 @@ describe('a new context in a session', () => {
                 },
               ],
             },
+          },
+          {
+            id: 'fixture-asst-2',
+            role: 'assistant',
+            text: '已修复测试并更新上线说明。',
+            reasoning: '定位到失败用例并补齐上下文核对项。'.repeat(6),
+            reasoningMs: 3_200,
+            createdAt: iso(39),
+            completedAt: iso(44),
           },
         ],
         windowSteps: Array.from({ length: 12 }, (_, idx) => ({
@@ -783,12 +802,25 @@ describe('a new context in a session', () => {
       await panel.waitFor()
       expect(await promptValue(input(page))).toBe('')
 
+      await panel.getByRole('heading', { name: '执行质量与信息获取', exact: true }).waitFor()
       await panel.getByRole('heading', { name: '会话概览', exact: true }).waitFor()
+      await panel.getByRole('heading', { name: '上下文载荷解剖', exact: true }).waitFor()
       await panel.getByRole('heading', { name: '逐步窗口占用', exact: true }).waitFor()
       await panel.getByRole('heading', { name: '命令执行', exact: true }).waitFor()
       await panel.getByRole('heading', { name: '文件活动', exact: true }).waitFor()
+      await panel.getByText('重复读取 1 次', { exact: true }).waitFor()
+      await panel.getByText('1 次失败已自愈', { exact: true }).waitFor()
+      expect(await panel.locator('.context-donut-box svg').count()).toBe(2)
+      expect(await panel.locator('.context-treemap-cell').count()).toBeGreaterThanOrEqual(3)
       await noHorizontalOverflow(page, panel)
       await page.screenshot({ path: `${OUTPUT}/context-rich-sidebar-1440-dark.png`, animations: 'disabled' })
+      await panel.locator('.context-anatomy').scrollIntoViewIfNeeded()
+      await page.screenshot({ path: `${OUTPUT}/context-rich-sidebar-anatomy-1440-dark.png`, animations: 'disabled' })
+      await page.emulateMedia({ colorScheme: 'light' })
+      await panel.locator('.context-window-overview').scrollIntoViewIfNeeded()
+      await noHorizontalOverflow(page, panel)
+      await page.screenshot({ path: `${OUTPUT}/context-rich-sidebar-1440-light.png`, animations: 'disabled' })
+      await page.emulateMedia({ colorScheme: 'dark' })
 
       // Expand right panel to two-column dashboard
       await page.getByRole('button', { name: '铺满', exact: true }).click()
@@ -851,42 +883,48 @@ describe('a new context in a session', () => {
         w.__ctxStreamProbe = { midStreamMutations: 0, observing: false }
       })
 
-      await send(page, 'count 80')
+      await send(page, 'count 140')
       const stepsValue = panel.locator('.context-kpi-card').filter({ hasText: '请求步数' }).locator('dd')
       const liveReply = page.locator('.transcript .message-content').last()
-      // Wait until turn 3's user + assistant row have both registered (`对话轮次` === '3' and `请求步数` === '3')
+      // Wait until turn 3's user row has registered (`对话轮次` === '3' and `请求步数` === '3') and streaming has begun
       await expect.poll(() => turnsValue.textContent()).toBe('3')
       await expect.poll(() => stepsValue.textContent()).toBe('3')
       await liveReply.filter({ hasText: '7 8 ' }).waitFor()
-      await page.evaluate(() => {
-        const el = document.querySelector('.session-context')!
-        const w = window as unknown as {
-          __ctxStreamProbe: { midStreamMutations: number; observing: boolean; disconnect?: () => void }
-        }
-        const obs = new MutationObserver(() => {
-          if (w.__ctxStreamProbe.observing) w.__ctxStreamProbe.midStreamMutations++
-        })
-        obs.observe(el, { subtree: true, childList: true, characterData: true, attributes: true })
-        w.__ctxStreamProbe.observing = true
-        w.__ctxStreamProbe.disconnect = () => {
-          w.__ctxStreamProbe.observing = false
-          obs.disconnect()
-        }
-      })
-      // Let dozens of additional `task-delta` prose chunks stream through before stopping observation prior to settlement
-      await liveReply.filter({ hasText: '54 55 ' }).waitFor()
-      const midStreamMutations = await page.evaluate(() => {
-        const w = window as unknown as {
-          __ctxStreamProbe: { midStreamMutations: number; disconnect?: () => void }
-        }
-        w.__ctxStreamProbe.disconnect?.()
-        return w.__ctxStreamProbe.midStreamMutations
-      })
+      const midStreamMutations = await page.evaluate(
+        () =>
+          new Promise<number>(resolveProbe => {
+            const panelEl = document.querySelector('.session-context')!
+            const replyEl = document.querySelector('.transcript')!
+            let mutations = 0
+            let done = false
+            const panelObs = new MutationObserver(() => {
+              if (!done) mutations++
+            })
+            const finish = () => {
+              if (done) return
+              done = true
+              panelObs.disconnect()
+              replyObs.disconnect()
+              resolveProbe(mutations)
+            }
+            const replyObs = new MutationObserver(() => {
+              if (replyEl.textContent?.includes('64 65 ')) finish()
+            })
+            panelObs.observe(panelEl, { subtree: true, childList: true, characterData: true, attributes: true })
+            replyObs.observe(replyEl, { subtree: true, childList: true, characterData: true })
+            if (replyEl.textContent?.includes('64 65 ')) finish()
+          }),
+      )
       expect(midStreamMutations).toBe(0)
 
-      await liveReply.filter({ hasText: '78 79' }).waitFor()
+      await liveReply.filter({ hasText: '138 139' }).waitFor()
       await idle(sessionId)
       expect(await turnsValue.textContent()).toBe('3')
+      await panel
+        .locator('.context-anatomy')
+        .getByText(/第 3 轮 · Agent 回复/u)
+        .first()
+        .waitFor()
       await noHorizontalOverflow(page, panel)
     } finally {
       await context.close()

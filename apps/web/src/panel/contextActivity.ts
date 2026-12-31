@@ -1,16 +1,28 @@
 import {
   addHistoryUsage,
+  CREDENTIAL_CARRIERS,
+  CREDENTIAL_KEYS,
   earlierFacts,
   escapeSecurityText,
   holdsOlder,
   isFileMention,
+  LATCH_CREDENTIALS,
+  type ContextPanelAnatomy,
+  type ContextPanelAnatomyCategory,
+  type ContextPanelAnatomyCategoryId,
+  type ContextPanelAnatomyItem,
   type ContextPanelCommandProgram,
   type ContextPanelCommandRun,
   type ContextPanelCommands,
+  type ContextPanelDiagnostics,
   type ContextPanelEvent,
   type ContextPanelFileEntry,
   type ContextPanelFiles,
+  type ContextPanelPhaseSlice,
+  type ContextPanelRepeatedFile,
   type ContextPanelStep,
+  type ContextPanelStepAction,
+  type ContextPanelStepMilestone,
   type ContextPanelSubagent,
   type ContextPanelToolCount,
   type ContextPanelToolDetail,
@@ -38,6 +50,9 @@ const SLOW_COMMAND_MS = 5_000
 const COMMAND_RECORD_LIMIT = 40
 const FILE_ENTRY_LIMIT = 48
 const SUBAGENT_LIMIT = 24
+const ANATOMY_ITEM_LIMIT = 8
+const REPEATED_FILE_LIMIT = 5
+const RIBBON_SLICE_LIMIT = 48
 
 const KNOWN_HARNESS_TOOLS = new Set([
   'bash',
@@ -346,12 +361,17 @@ function extractPrograms(commandText: string | undefined): string[] {
   return found
 }
 
+const COMMAND_REDACT_PATTERNS: readonly RegExp[] = [...LATCH_CREDENTIALS, ...CREDENTIAL_CARRIERS, ...CREDENTIAL_KEYS]
+
 function previewCommandLine(commandText: string | undefined): string | undefined {
   if (!commandText) return undefined
-  const redacted = commandText
+  let redacted = commandText
     .replace(/(--(?:token|api[-_]?key|secret|password|auth)(?:=|\s+))\S+/giu, '$1•••')
     .replace(/\b(Bearer\s+)\S+/giu, '$1•••')
-    .replace(/\b(?:lmg1|lbt1|lst1)\.[A-Za-z0-9_-]+/gu, '•••')
+    .replace(/\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|AUTH)=)[^\s'"]+/giu, '$1•••')
+  for (const pattern of COMMAND_REDACT_PATTERNS) {
+    redacted = redacted.replace(pattern, '•••')
+  }
   const collapsed = escapeSecurityText(redacted.replace(/\s+/gu, ' ').trim())
   if (!collapsed) return undefined
   return collapsed.length > 140 ? `${collapsed.slice(0, 139)}…` : collapsed
@@ -365,6 +385,116 @@ function countLinesFast(text: string | undefined): number {
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) count++
   if (text.charCodeAt(text.length - 1) !== 10) count++
   return count
+}
+
+function utf8ByteLength(text: string | undefined): number {
+  if (!text) return 0
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) bytes += 1
+    else if (code < 0x800) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4
+          i++
+          continue
+        }
+      }
+      bytes += 3
+    } else bytes += 3
+  }
+  return bytes
+}
+
+interface CachedMessagePayload {
+  textRef: string
+  reasoningRef: string | undefined
+  toolOutputRef: string | undefined
+  toolInputRef: string | undefined
+  diffsRef: readonly FileDiff[] | undefined
+  briefRef: Message['agentBrief']
+  textBytes: number
+  textLines: number
+  reasoningBytes: number
+  reasoningLines: number
+  toolInputBytes: number
+  toolOutputBytes: number
+  toolOutputLines: number
+  briefBytes: number
+}
+
+const messagePayloadCache = new WeakMap<Message, CachedMessagePayload>()
+
+function getCachedMessagePayload(message: Message): CachedMessagePayload {
+  const textRef = message.text
+  const reasoningRef = message.reasoning
+  const toolOutputRef = message.tool?.output
+  const toolInputRef = message.tool?.input
+  const diffsRef = message.tool?.diffs
+  const briefRef = message.agentBrief
+  const cached = messagePayloadCache.get(message)
+  if (
+    cached
+    && cached.textRef === textRef
+    && cached.reasoningRef === reasoningRef
+    && cached.toolOutputRef === toolOutputRef
+    && cached.toolInputRef === toolInputRef
+    && cached.diffsRef === diffsRef
+    && cached.briefRef === briefRef
+  ) {
+    return cached
+  }
+  const role = message.role
+  const isTool = role === 'tool'
+  const isAssistant = role === 'assistant'
+  const isUser = role === 'user'
+  const textBytes = isTool ? 0 : utf8ByteLength(textRef)
+  const textLines = isTool ? 0 : countLinesFast(textRef)
+  const reasoningBytes = isAssistant ? utf8ByteLength(reasoningRef) : 0
+  const reasoningLines = isAssistant ? countLinesFast(reasoningRef) : 0
+  const toolInputBytes = isTool ? utf8ByteLength(toolInputRef) : 0
+  let toolOutputBytes = 0
+  let toolOutputLines = 0
+  if (isTool) {
+    const rawOut = toolOutputRef !== undefined && toolOutputRef.length > 0 ? toolOutputRef : textRef
+    toolOutputBytes = utf8ByteLength(rawOut)
+    toolOutputLines = countLinesFast(rawOut)
+    if (toolOutputBytes === 0 && diffsRef?.length) {
+      let diffBytes = 0
+      let diffLines = 0
+      for (const d of diffsRef) {
+        diffBytes += utf8ByteLength(d.newText)
+        diffLines += countLinesFast(d.newText)
+      }
+      toolOutputBytes = diffBytes
+      toolOutputLines = diffLines
+    }
+  }
+  let briefBytes = 0
+  if (isUser && briefRef?.segments?.length) {
+    for (const seg of briefRef.segments) briefBytes += utf8ByteLength(seg.text)
+  }
+  const entry: CachedMessagePayload = {
+    textRef,
+    reasoningRef,
+    toolOutputRef,
+    toolInputRef,
+    diffsRef,
+    briefRef,
+    textBytes,
+    textLines,
+    reasoningBytes,
+    reasoningLines,
+    toolInputBytes,
+    toolOutputBytes,
+    toolOutputLines,
+    briefBytes,
+  }
+  messagePayloadCache.set(message, entry)
+  return entry
 }
 
 function diffLineCounts(diff: FileDiff): { added: number; removed: number } {
@@ -510,6 +640,7 @@ interface ParsedToolRow {
   cmdPreview: string | undefined
   programs: readonly string[]
   preferredFolderId: string | undefined
+  readRangeKey: string
   candidates: ReadonlyArray<{ path: string; op: 'read' | 'write' | 'search' }>
   resolvedEnvKey?: string
   resolvedDiffsRef?: readonly FileDiff[]
@@ -534,6 +665,7 @@ function getParsedToolRow(message: Message): ParsedToolRow {
   const cmdPreview = cmdText ? previewCommandLine(cmdText) : undefined
 
   let preferredFolderId: string | undefined
+  let readRangeKey = 'full'
   const candidates: Array<{ path: string; op: 'read' | 'write' | 'search' }> = []
   if (actions?.length) {
     for (const action of actions) {
@@ -555,6 +687,15 @@ function getParsedToolRow(message: Message): ParsedToolRow {
       if (parsed && typeof parsed === 'object') {
         const obj = parsed as Record<string, unknown>
         if (typeof obj.folder === 'string') preferredFolderId = obj.folder
+        if (kind === 'read') {
+          const start = obj.offset ?? obj.startLine ?? obj.StartLine ?? obj.start_line ?? obj.line_start ?? obj.from ?? obj.line ?? ''
+          const end = obj.limit ?? obj.endLine ?? obj.EndLine ?? obj.end_line ?? obj.line_end ?? obj.to ?? ''
+          const byteOff = obj.ByteOffset ?? obj.byteOffset ?? obj.byte_offset ?? ''
+          const viewRange = Array.isArray(obj.view_range) ? obj.view_range.join('-') : ''
+          if (start !== '' || end !== '' || byteOff !== '' || viewRange !== '') {
+            readRangeKey = `${String(start)}:${String(end)}:${String(byteOff)}:${viewRange}`
+          }
+        }
         if (defaultOp && !candidates.length) {
           for (const key of ['path', 'file_path', 'filePath', 'Path', 'target_file']) {
             if (typeof obj[key] === 'string' && (obj[key] as string).trim()) {
@@ -577,6 +718,7 @@ function getParsedToolRow(message: Message): ParsedToolRow {
     cmdPreview,
     programs,
     preferredFolderId,
+    readRangeKey,
     candidates,
   }
   parsedToolRowCache.set(message, entry)
@@ -631,6 +773,9 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
   files?: ContextPanelFiles
   subagents?: ContextPanelSubagent[]
   vitals?: ContextPanelVitals
+  diagnostics?: ContextPanelDiagnostics
+  anatomy?: ContextPanelAnatomy
+  timelineRibbon?: ContextPanelPhaseSlice[]
   loadingOlder?: true
 } {
   const {
@@ -660,6 +805,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
   // 1. Project step-level window series for external harnesses
   const compactions = events.filter((e): e is Extract<ContextPanelEvent, { kind: 'compaction' }> => e.kind === 'compaction')
   let projectedWindowSteps: ContextPanelWindowStep[] | undefined
+  const stepTurnIds: Array<string | undefined> = []
   if (!standard && rawWindowSteps?.length) {
     const perTurnCounter = new Map<string, number>()
     const valid = rawWindowSteps.flatMap(raw => {
@@ -676,6 +822,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
         perTurnCounter.set(raw.turnId, stepInTurn)
       }
       const source = raw.source === 'claude-sdk' || raw.source === 'acp' ? raw.source : undefined
+      stepTurnIds.push(raw.turnId)
       return [
         {
           sequence: raw.sequence,
@@ -760,6 +907,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     relative?: string
     hasDiff: boolean
     reads: number
+    redundantReads: number
     writes: number
     searches: number
     addedLines: number
@@ -768,12 +916,106 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     latestRowId?: string
   }
   const fileMap = new Map<string, FileAccumulator>()
+  const trueFilesRead = new Set<string>()
+  const trueFilesModified = new Set<string>()
+  const trueFileReadRanges = new Map<string, Set<string>>()
+  const trueFileStats = new Map<
+    string,
+    {
+      displayPath: string
+      fileKey?: string
+      rootId?: string
+      relative?: string
+      hasDiff: boolean
+      reads: number
+      redundantReads: number
+      latestRowId?: string
+    }
+  >()
   let totalReadOps = 0
   let totalWriteOps = 0
   let totalSearchOps = 0
+  let totalRedundantReads = 0
+  let failedLookups = 0
+  let failedLookupRowId: string | undefined
   let totalImageCount = 0
   let totalAddedLines = 0
   let totalRemovedLines = 0
+
+  // Execution reliability & failure-streak recovery tracking
+  let execSettledCalls = 0
+  let execSucceededCalls = 0
+  let execFailedCalls = 0
+  let currentFailStreak = 0
+  let currentStreakFirstRowId: string | undefined
+  let maxFailureStreak = 0
+  let maxStreakRowId: string | undefined
+  let recoveredStreaks = 0
+  let lastCallFailed = false
+  let lastFailedRowId: string | undefined
+  let execSlowCalls = 0
+  let execLongestMs = 0
+  let execSlowestRowId: string | undefined
+
+  // Active-epoch start index (from latest freshContext user turn onward)
+  let activeStartIndex = 0
+  let preActiveTurns = 0
+  let seenNonSteeredUsers = 0
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!
+    if (m.role === 'user' && !m.steered) {
+      if (m.freshContext) {
+        activeStartIndex = i
+        preActiveTurns = seenNonSteeredUsers
+      }
+      seenNonSteeredUsers++
+    }
+  }
+
+  // Active-epoch payload anatomy accumulators
+  let activeInstrBytes = 0
+  let activeInstrItems = 0
+  const activeInstrEntries: Array<ContextPanelAnatomyItem & { sortBytes: number }> = []
+  let activeUserBytes = 0
+  let activeUserItems = 0
+  const activeUserEntries: Array<ContextPanelAnatomyItem & { sortBytes: number }> = []
+  let activeReasoningBytes = 0
+  let activeReasoningItems = 0
+  const activeReasoningEntries: Array<ContextPanelAnatomyItem & { sortBytes: number }> = []
+  let activeAssistantBytes = 0
+  let activeAssistantItems = 0
+  const activeAssistantEntries: Array<ContextPanelAnatomyItem & { sortBytes: number }> = []
+  let activeToolOutBytes = 0
+  let activeToolOutItems = 0
+  let activeNoiseBytes = 0
+  const activeToolEntries: Array<ContextPanelAnatomyItem & { sortBytes: number }> = []
+  let largestToolBytes = 0
+  let largestToolLines: number | undefined
+  let largestToolLabel: string | undefined
+  let largestToolRowId: string | undefined
+
+  // Step-level tool attribution & chronological phase ribbon accumulators
+  const turnToolEvents = new Map<
+    string,
+    Array<{
+      atMs: number | undefined
+      action: {
+        kind: ToolKind
+        label: string
+        failed?: true
+        durationMs?: number
+        bytes?: number
+        rowId: string
+      }
+    }>
+  >()
+  const rawRibbonSlices: Array<{
+    kind: ContextPanelPhaseSlice['kind']
+    durationMs: number
+    label?: string
+    turnId?: string
+    rowId?: string
+  }> = []
 
   const subagentMap = new Map<
     string,
@@ -804,7 +1046,11 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
   let latestStream: { outputTokens: number; ms: number } | undefined
   const toolIntervals: Array<[number, number]> = []
 
-  for (const message of messages) {
+  for (let msgIdx = 0; msgIdx < messages.length; msgIdx++) {
+    const message = messages[msgIdx]!
+    const inActiveEpoch = msgIdx >= activeStartIndex
+    const payload = inActiveEpoch ? getCachedMessagePayload(message) : undefined
+
     for (const att of message.attachments ?? []) {
       if (att.kind === 'image' || att.mime.startsWith('image/')) totalImageCount++
     }
@@ -822,6 +1068,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
         if (wait !== undefined && wait > 0) {
           settledWaitMs += wait
           hasWaitMs = true
+          rawRibbonSlices.push({ kind: 'wait', durationMs: Math.round(wait), turnId: message.id })
         }
       }
       if (turn?.stream && turn.stream.ms >= 300 && turn.stream.outputTokens > 0) {
@@ -836,6 +1083,44 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       const turnUsage = sanitizeUsage(turn?.usage)
       if (turnUsage) turnSumUsage = addHistoryUsage(turnSumUsage, turnUsage)
       else allTurnsHaveUsage = false
+
+      if (inActiveEpoch && payload) {
+        const turnRef = turnOf(message.id)
+        const turnNo = turnRef?.number ?? userTurnCount
+        if (payload.briefBytes > 0) {
+          activeInstrBytes += payload.briefBytes
+          activeInstrItems++
+          activeInstrEntries.push({
+            id: `brief-${userTurnCount}`,
+            label: 'Agent 指令',
+            bytes: payload.briefBytes,
+            sortBytes: payload.briefBytes,
+            ...(turnRef ? { turn: turnRef } : {}),
+          })
+        }
+        if (payload.textBytes > 0 || (message.fileRefs?.length ?? 0) > 0 || (message.attachments?.length ?? 0) > 0) {
+          activeUserBytes += payload.textBytes
+          activeUserItems++
+          const refNote = message.fileRefs?.length ? ` · @${message.fileRefs.length}` : ''
+          const attNote = message.attachments?.length ? ` · +${message.attachments.length}` : ''
+          activeUserEntries.push({
+            id: `user-${userTurnCount}`,
+            label: `#${turnNo}${refNote}${attNote}`,
+            bytes: payload.textBytes,
+            ...(payload.textLines > 0 ? { lines: payload.textLines } : {}),
+            sortBytes: payload.textBytes,
+            ...(turnRef ? { turn: turnRef } : {}),
+          })
+        }
+      }
+      continue
+    }
+
+    if (message.role === 'user' && message.steered) {
+      if (inActiveEpoch && payload && payload.textBytes > 0) {
+        activeUserBytes += payload.textBytes
+        activeUserItems++
+      }
       continue
     }
 
@@ -845,6 +1130,50 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       if (rMs !== undefined && rMs > 0) {
         totalReasoningMs += rMs
         hasReasoningMs = true
+        rawRibbonSlices.push({
+          kind: 'reasoning',
+          durationMs: Math.round(rMs),
+          ...(currentTurnId ? { turnId: currentTurnId } : {}),
+        })
+      }
+      const startMs = Date.parse(message.createdAt ?? '')
+      const endMs = Date.parse(message.completedAt ?? '')
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+        const netModelMs = Math.max(0, Math.round(endMs - startMs - (rMs ?? 0)))
+        if (netModelMs >= 80) {
+          rawRibbonSlices.push({
+            kind: 'model',
+            durationMs: netModelMs,
+            ...(currentTurnId ? { turnId: currentTurnId } : {}),
+          })
+        }
+      }
+      if (inActiveEpoch && payload) {
+        const turnRef = currentTurnId ? turnOf(currentTurnId) : undefined
+        if (payload.reasoningBytes > 0) {
+          activeReasoningBytes += payload.reasoningBytes
+          activeReasoningItems++
+          activeReasoningEntries.push({
+            id: `reason-${assistantStepCount}`,
+            label: turnRef ? `#${turnRef.number} · #${assistantStepCount}` : `#${assistantStepCount}`,
+            bytes: payload.reasoningBytes,
+            ...(payload.reasoningLines > 0 ? { lines: payload.reasoningLines } : {}),
+            sortBytes: payload.reasoningBytes,
+            ...(turnRef ? { turn: turnRef } : {}),
+          })
+        }
+        if (payload.textBytes > 0) {
+          activeAssistantBytes += payload.textBytes
+          activeAssistantItems++
+          activeAssistantEntries.push({
+            id: `asst-${assistantStepCount}`,
+            label: turnRef ? `#${turnRef.number} · #${assistantStepCount}` : `#${assistantStepCount}`,
+            bytes: payload.textBytes,
+            ...(payload.textLines > 0 ? { lines: payload.textLines } : {}),
+            sortBytes: payload.textBytes,
+            ...(turnRef ? { turn: turnRef } : {}),
+          })
+        }
       }
       continue
     }
@@ -890,6 +1219,51 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     const timing = cachedToolTiming(message)
     const { state, failed, roundedMs: measuredMs, interval } = timing
     if (interval) toolIntervals.push(interval)
+
+    // Execution reliability & consecutive failure streak state machine (settled calls only)
+    const settled = state === 'completed' || state === 'failed'
+    if (settled) {
+      execSettledCalls++
+      if (failed) {
+        execFailedCalls++
+        if (currentFailStreak === 0) currentStreakFirstRowId = message.id
+        currentFailStreak++
+        lastCallFailed = true
+        lastFailedRowId = message.id
+        if (currentFailStreak > maxFailureStreak) {
+          maxFailureStreak = currentFailStreak
+          maxStreakRowId = currentStreakFirstRowId
+        }
+        if (kind === 'read' || kind === 'search' || kind === 'fetch') {
+          failedLookups++
+          failedLookupRowId = message.id
+        }
+      } else {
+        execSucceededCalls++
+        if (currentFailStreak > 0) {
+          recoveredStreaks++
+          currentFailStreak = 0
+          currentStreakFirstRowId = undefined
+        }
+        lastCallFailed = false
+      }
+    }
+    if (measuredMs !== undefined) {
+      if (measuredMs >= SLOW_COMMAND_MS) execSlowCalls++
+      if (measuredMs >= execLongestMs) {
+        execLongestMs = measuredMs
+        execSlowestRowId = message.id
+      }
+      if (measuredMs >= 60) {
+        rawRibbonSlices.push({
+          kind: failed ? 'failed' : 'tool',
+          durationMs: measuredMs,
+          label: detailName,
+          ...(currentTurnId ? { turnId: currentTurnId } : {}),
+          rowId: message.id,
+        })
+      }
+    }
 
     const group = detailGroups.get(detailName) ?? {
       name: detailName,
@@ -981,11 +1355,25 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       parsedRow.resolvedDiffsRef = diffs
     }
 
+    let toolWasRedundantRead = false
+    let primaryResolvedFile: { key: string; rootId: string; relative: string; hasDiff: boolean } | undefined
+
     if (parsedRow.resolvedDiffs?.length) {
       for (const { added, removed, resolved } of parsedRow.resolvedDiffs) {
         totalWriteOps++
         totalAddedLines += added
         totalRemovedLines += removed
+        if (resolved) {
+          const trueKey = `${resolved.rootId}\n${resolved.relative}`
+          trueFilesModified.add(trueKey)
+          // Modifying a file invalidates previously cached read ranges so a post-edit verification read is not counted as redundant
+          trueFileReadRanges.delete(trueKey)
+          const tf = trueFileStats.get(trueKey)
+          if (tf) tf.hasDiff = true
+          if (!primaryResolvedFile) {
+            primaryResolvedFile = { key: trueKey, rootId: resolved.rootId, relative: resolved.relative, hasDiff: true }
+          }
+        }
         if (showDetailedNames && resolved) {
           const key = `${resolved.rootId}\n${resolved.relative}`
           const acc = fileMap.get(key) ?? {
@@ -996,6 +1384,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
             relative: resolved.relative,
             hasDiff: true,
             reads: 0,
+            redundantReads: 0,
             writes: 0,
             searches: 0,
             addedLines: 0,
@@ -1016,6 +1405,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
             ...(extKey !== 'other' ? { ext: extKey } : {}),
             hasDiff: false,
             reads: 0,
+            redundantReads: 0,
             writes: 0,
             searches: 0,
             addedLines: 0,
@@ -1036,6 +1426,42 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
         if (item.op === 'read') totalReadOps++
         else if (item.op === 'write') totalWriteOps++
         else totalSearchOps++
+
+        let isRedundantHere = false
+        if (resolved) {
+          const trueKey = `${resolved.rootId}\n${resolved.relative}`
+          if (!primaryResolvedFile) {
+            primaryResolvedFile = { key: trueKey, rootId: resolved.rootId, relative: resolved.relative, hasDiff: false }
+          }
+          if (item.op === 'write') {
+            trueFilesModified.add(trueKey)
+            trueFileReadRanges.delete(trueKey)
+          } else if (item.op === 'read' && !failed) {
+            trueFilesRead.add(trueKey)
+            const ranges = trueFileReadRanges.get(trueKey) ?? new Set<string>()
+            if (ranges.has(parsedRow.readRangeKey)) {
+              isRedundantHere = true
+              toolWasRedundantRead = true
+              totalRedundantReads++
+            } else {
+              ranges.add(parsedRow.readRangeKey)
+              trueFileReadRanges.set(trueKey, ranges)
+            }
+            const displayPath = showDetailedNames ? resolved.relative : resolved.ext ? `.${resolved.ext}` : 'other'
+            const tf = trueFileStats.get(trueKey) ?? {
+              displayPath,
+              ...(showDetailedNames ? { fileKey: trueKey, rootId: resolved.rootId, relative: resolved.relative } : {}),
+              hasDiff: false,
+              reads: 0,
+              redundantReads: 0,
+            }
+            tf.reads++
+            if (isRedundantHere) tf.redundantReads++
+            tf.latestRowId = message.id
+            trueFileStats.set(trueKey, tf)
+          }
+        }
+
         if (showDetailedNames && resolved) {
           const key = `${resolved.rootId}\n${resolved.relative}`
           const acc = fileMap.get(key) ?? {
@@ -1046,13 +1472,16 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
             relative: resolved.relative,
             hasDiff: false,
             reads: 0,
+            redundantReads: 0,
             writes: 0,
             searches: 0,
             addedLines: 0,
             removedLines: 0,
           }
-          if (item.op === 'read') acc.reads++
-          else if (item.op === 'write') acc.writes++
+          if (item.op === 'read') {
+            acc.reads++
+            if (isRedundantHere) acc.redundantReads++
+          } else if (item.op === 'write') acc.writes++
           else acc.searches++
           acc.latestTurnId = currentTurnId
           acc.latestRowId = message.id
@@ -1065,18 +1494,89 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
             ...(extKey !== 'other' ? { ext: extKey } : {}),
             hasDiff: false,
             reads: 0,
+            redundantReads: 0,
             writes: 0,
             searches: 0,
             addedLines: 0,
             removedLines: 0,
           }
-          if (item.op === 'read') acc.reads++
-          else if (item.op === 'write') acc.writes++
+          if (item.op === 'read') {
+            acc.reads++
+            if (isRedundantHere) acc.redundantReads++
+          } else if (item.op === 'write') acc.writes++
           else acc.searches++
           acc.latestTurnId = currentTurnId
           acc.latestRowId = message.id
           fileMap.set(extKey, acc)
         }
+      }
+    }
+
+    // Build safe human-readable label for step attribution & active payload anatomy
+    const safeActionLabel =
+      showDetailedNames && kind === 'execute' && parsedRow.cmdPreview
+        ? `${detailName} · ${parsedRow.cmdPreview.slice(0, 68)}`
+        : showDetailedNames && primaryResolvedFile
+          ? `${detailName} · ${primaryResolvedFile.relative}`
+          : kind === 'execute' && parsedRow.programs[0]
+            ? `${detailName} (${parsedRow.programs[0]})`
+            : detailName
+
+    const toolOutBytesForRow = payload ? payload.toolOutputBytes : getCachedMessagePayload(message).toolOutputBytes
+    if (currentTurnId) {
+      const tMsRaw = Date.parse(message.startedAt ?? message.createdAt ?? message.completedAt ?? '')
+      const list = turnToolEvents.get(currentTurnId) ?? []
+      list.push({
+        atMs: Number.isFinite(tMsRaw) ? tMsRaw : undefined,
+        action: {
+          kind,
+          label: safeActionLabel,
+          ...(failed ? { failed: true as const } : {}),
+          ...(measuredMs !== undefined ? { durationMs: measuredMs } : {}),
+          ...(toolOutBytesForRow > 0 ? { bytes: toolOutBytesForRow } : {}),
+          rowId: message.id,
+        },
+      })
+      turnToolEvents.set(currentTurnId, list)
+    }
+
+    if (inActiveEpoch && payload) {
+      if (payload.toolInputBytes > 0) {
+        activeAssistantBytes += payload.toolInputBytes
+        activeAssistantItems++
+      }
+      if (payload.toolOutputBytes > 0) {
+        activeToolOutBytes += payload.toolOutputBytes
+        activeToolOutItems++
+        const isNoise = failed || toolWasRedundantRead
+        if (isNoise) activeNoiseBytes += payload.toolOutputBytes
+        if (payload.toolOutputBytes > largestToolBytes) {
+          largestToolBytes = payload.toolOutputBytes
+          largestToolLines = payload.toolOutputLines > 0 ? payload.toolOutputLines : undefined
+          largestToolLabel = safeActionLabel
+          largestToolRowId = message.id
+        }
+        const turnRef = currentTurnId ? turnOf(currentTurnId) : undefined
+        const fileRef =
+          showDetailedNames && sessionId && primaryResolvedFile
+            ? refForFileTarget(primaryResolvedFile.key, {
+                sessionId,
+                reference: primaryResolvedFile.relative,
+                rootId: primaryResolvedFile.rootId,
+                ...(primaryResolvedFile.hasDiff ? { view: 'changes' as const } : {}),
+              })
+            : undefined
+        activeToolEntries.push({
+          id: `tool-${msgIdx}`,
+          label: safeActionLabel,
+          bytes: payload.toolOutputBytes,
+          ...(payload.toolOutputLines > 0 ? { lines: payload.toolOutputLines } : {}),
+          status: failed ? 'failed' : toolWasRedundantRead ? 'redundant' : 'ok',
+          sortBytes: payload.toolOutputBytes,
+          ...(turnRef ? { turn: turnRef } : {}),
+          toolRef: refForToolRow(message.id),
+          ...(fileRef ? { fileRef } : {}),
+        })
       }
     }
   }
@@ -1163,6 +1663,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
           path: entry.path,
           ...(entry.ext ? { ext: entry.ext } : {}),
           reads: entry.reads,
+          ...(entry.redundantReads > 0 ? { redundantReads: entry.redundantReads } : {}),
           writes: entry.writes,
           searches: entry.searches,
           addedLines: entry.addedLines,
@@ -1308,6 +1809,374 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     }
   }
 
+  // 8. Correlate per-turn tools & milestones onto projectedWindowSteps
+  let largestSpikeSeq: number | undefined
+  let largestSpikeTokens: number | undefined
+  let largestSpikeTurn: ContextPanelTurn | undefined
+  if (projectedWindowSteps && projectedWindowSteps.length > 0) {
+    const stepIndicesByTurn = new Map<string, number[]>()
+    for (let i = 0; i < projectedWindowSteps.length; i++) {
+      const tid = stepTurnIds[i]
+      if (!tid) continue
+      const arr = stepIndicesByTurn.get(tid) ?? []
+      arr.push(i)
+      stepIndicesByTurn.set(tid, arr)
+    }
+
+    const actionsByStep = new Map<number, ContextPanelStepAction[]>()
+    for (const [tid, toolList] of turnToolEvents) {
+      const indices = stepIndicesByTurn.get(tid)
+      if (!indices?.length || !toolList.length) continue
+      const stepTimes = indices.map(idx => Date.parse(projectedWindowSteps![idx]!.at))
+      const allStepTimesFinite = stepTimes.every(Number.isFinite)
+      for (let tIdx = 0; tIdx < toolList.length; tIdx++) {
+        const ev = toolList[tIdx]!
+        let chosenIdx = indices[0]!
+        if (ev.atMs !== undefined && allStepTimesFinite) {
+          for (let k = 0; k < indices.length; k++) {
+            if (stepTimes[k]! <= ev.atMs + 50) chosenIdx = indices[k]!
+          }
+        } else {
+          // Proportional bucket fallback when tool timestamps were omitted
+          const bucket = Math.min(indices.length - 1, Math.floor((tIdx * indices.length) / toolList.length))
+          chosenIdx = indices[bucket]!
+        }
+        const bucketActions = actionsByStep.get(chosenIdx) ?? []
+        if (bucketActions.length < 4) {
+          bucketActions.push({
+            kind: ev.action.kind,
+            label: ev.action.label,
+            ...(ev.action.failed ? { failed: true as const } : {}),
+            ...(ev.action.durationMs !== undefined ? { durationMs: ev.action.durationMs } : {}),
+            ...(ev.action.bytes !== undefined ? { bytes: ev.action.bytes } : {}),
+            toolRef: refForToolRow(ev.action.rowId),
+          })
+          actionsByStep.set(chosenIdx, bucketActions)
+        }
+      }
+    }
+
+    let maxSpikeIdx = -1
+    let maxSpikeVal = 0
+    let maxSlowIdx = -1
+    let maxSlowMs = 0
+    for (let i = 0; i < projectedWindowSteps.length; i++) {
+      const st = projectedWindowSteps[i]!
+      if (st.delta !== undefined && st.delta > maxSpikeVal) {
+        maxSpikeVal = st.delta
+        maxSpikeIdx = i
+      }
+      const actionMaxMs = (actionsByStep.get(i) ?? []).reduce((m, a) => Math.max(m, a.durationMs ?? 0), 0)
+      const effectiveStepMs = Math.max(st.durationMs ?? 0, actionMaxMs)
+      if (effectiveStepMs >= SLOW_COMMAND_MS && effectiveStepMs > maxSlowMs) {
+        maxSlowMs = effectiveStepMs
+        maxSlowIdx = i
+      }
+    }
+    if (maxSpikeIdx >= 0 && maxSpikeVal > 0) {
+      const spikeStep = projectedWindowSteps[maxSpikeIdx]!
+      largestSpikeSeq = spikeStep.sequence
+      largestSpikeTokens = maxSpikeVal
+      largestSpikeTurn = spikeStep.turn
+    }
+
+    projectedWindowSteps = projectedWindowSteps.map((st, idx) => {
+      const stepActions = actionsByStep.get(idx)
+      const hasFailedAction = stepActions?.some(a => a.failed) ?? false
+      let milestone: ContextPanelStepMilestone | undefined
+      if (st.freshContext) milestone = 'reset'
+      else if (st.compacted) milestone = 'compacted'
+      else if (hasFailedAction) milestone = 'failed'
+      else if (idx === maxSpikeIdx && projectedWindowSteps!.length >= 2) milestone = 'spike'
+      else if (idx === maxSlowIdx) milestone = 'slow'
+      return {
+        ...st,
+        ...(milestone ? { milestone } : {}),
+        ...(stepActions?.length ? { actions: stepActions } : {}),
+      }
+    })
+  } else if (standard && steps.length >= 2) {
+    let maxByteGain = 0
+    for (let i = 1; i < steps.length; i++) {
+      const prev = steps[i - 1]!
+      const cur = steps[i]!
+      if (cur.freshContext || prev.sequence + 1 !== cur.sequence) continue
+      const prevSum =
+        prev.bytes.instructions
+        + prev.bytes.skills
+        + prev.bytes.toolSchemas
+        + prev.bytes.user
+        + prev.bytes.assistant
+        + prev.bytes.toolResults
+      const curSum =
+        cur.bytes.instructions + cur.bytes.skills + cur.bytes.toolSchemas + cur.bytes.user + cur.bytes.assistant + cur.bytes.toolResults
+      const diff = curSum - prevSum
+      if (diff > maxByteGain) {
+        maxByteGain = diff
+        largestSpikeSeq = cur.sequence
+        largestSpikeTurn = cur.turn
+      }
+    }
+  }
+
+  // 9. Finalize Active-Epoch Context Anatomy (`anatomy`)
+  let anatomy: ContextPanelAnatomy | undefined
+  const activeFromTurn = activeStartIndex > 0 ? preActiveTurns + 1 + earlier.turns : undefined
+  const latestStandardStep = standard ? steps.at(-1) : undefined
+  const schemaBytes = latestStandardStep ? latestStandardStep.bytes.toolSchemas : 0
+  const schemaCount = latestStandardStep ? latestStandardStep.tools : 0
+  if (latestStandardStep) {
+    const stdGuideBytes = latestStandardStep.bytes.instructions + latestStandardStep.bytes.skills
+    if (stdGuideBytes > activeInstrBytes) {
+      activeInstrBytes = stdGuideBytes
+      activeInstrItems = Math.max(activeInstrItems, 1 + latestStandardStep.skills)
+      if (!activeInstrEntries.length) {
+        if (latestStandardStep.bytes.instructions > 0) {
+          activeInstrEntries.push({
+            id: 'std-instr',
+            label: 'instructions',
+            bytes: latestStandardStep.bytes.instructions,
+            sortBytes: latestStandardStep.bytes.instructions,
+          })
+        }
+        if (latestStandardStep.bytes.skills > 0) {
+          activeInstrEntries.push({
+            id: 'std-skills',
+            label: `skills (${latestStandardStep.skills})`,
+            bytes: latestStandardStep.bytes.skills,
+            sortBytes: latestStandardStep.bytes.skills,
+          })
+        }
+      }
+    }
+  } else if (reportedSkills?.length && showDetailedNames) {
+    for (let sIdx = 0; sIdx < Math.min(reportedSkills.length, 6); sIdx++) {
+      const sk = reportedSkills[sIdx]!
+      const descBytes = utf8ByteLength(sk.name) + utf8ByteLength(sk.description)
+      if (descBytes > 0) {
+        activeInstrBytes += descBytes
+        activeInstrItems++
+        activeInstrEntries.push({
+          id: `skill-${sIdx}`,
+          label: escapeSecurityText(sk.name).slice(0, 48),
+          bytes: descBytes,
+          sortBytes: descBytes,
+        })
+      }
+    }
+  }
+
+  const topEntries = (list: Array<ContextPanelAnatomyItem & { sortBytes: number }>): ContextPanelAnatomyItem[] =>
+    list
+      .sort((a, b) => b.sortBytes - a.sortBytes)
+      .slice(0, ANATOMY_ITEM_LIMIT)
+      .map(({ sortBytes: _sortBytes, ...rest }) => rest)
+
+  const rawCategories: ContextPanelAnatomyCategory[] = []
+  if (activeToolOutBytes > 0) {
+    rawCategories.push({
+      id: 'toolOutputs',
+      bytes: activeToolOutBytes,
+      items: activeToolOutItems,
+      ...(activeNoiseBytes > 0 ? { noiseBytes: activeNoiseBytes } : {}),
+      entries: topEntries(activeToolEntries),
+    })
+  }
+  if (schemaBytes > 0) {
+    rawCategories.push({
+      id: 'toolSchemas',
+      bytes: schemaBytes,
+      items: Math.max(1, schemaCount),
+      entries: [
+        {
+          id: 'std-schemas',
+          label: `${Math.max(1, schemaCount)} tools`,
+          bytes: schemaBytes,
+        },
+      ],
+    })
+  }
+  if (activeReasoningBytes > 0) {
+    rawCategories.push({
+      id: 'reasoning',
+      bytes: activeReasoningBytes,
+      items: activeReasoningItems,
+      entries: topEntries(activeReasoningEntries),
+    })
+  }
+  if (activeAssistantBytes > 0) {
+    rawCategories.push({
+      id: 'assistant',
+      bytes: activeAssistantBytes,
+      items: activeAssistantItems,
+      entries: topEntries(activeAssistantEntries),
+    })
+  }
+  if (activeUserBytes > 0) {
+    rawCategories.push({
+      id: 'userAndRefs',
+      bytes: activeUserBytes,
+      items: activeUserItems,
+      entries: topEntries(activeUserEntries),
+    })
+  }
+  if (activeInstrBytes > 0) {
+    rawCategories.push({
+      id: 'instructionsAndSkills',
+      bytes: activeInstrBytes,
+      items: Math.max(1, activeInstrItems),
+      entries: topEntries(activeInstrEntries),
+    })
+  }
+
+  const totalActiveBytes = rawCategories.reduce((acc, cat) => acc + cat.bytes, 0)
+  if (totalActiveBytes > 0 && (messages.length > 0 || steps.length > 0)) {
+    anatomy = {
+      ...(activeFromTurn !== undefined ? { activeFromTurn } : {}),
+      totalBytes: totalActiveBytes,
+      noiseBytes: activeNoiseBytes,
+      categories: rawCategories.sort((a, b) => b.bytes - a.bytes),
+    }
+  }
+
+  // 10. Finalize Agent Behavior & Signal Acquisition Diagnostics (`diagnostics`)
+  let diagnostics: ContextPanelDiagnostics | undefined
+  if (
+    messages.length > 0
+    && (execSettledCalls > 0
+      || totalReadOps > 0
+      || totalWriteOps > 0
+      || totalSearchOps > 0
+      || totalActiveBytes > 0
+      || (projectedWindowSteps?.length ?? 0) > 1
+      || steps.length > 1)
+  ) {
+    const repeatedCandidates = [...trueFileStats.values()].filter(item => item.redundantReads > 0)
+    const repeatedMerged = showDetailedNames
+      ? repeatedCandidates
+      : [
+          ...repeatedCandidates
+            .reduce((map, item) => {
+              const prev = map.get(item.displayPath)
+              if (prev) {
+                prev.reads += item.reads
+                prev.redundantReads += item.redundantReads
+                prev.latestRowId = item.latestRowId
+              } else {
+                map.set(item.displayPath, { ...item })
+              }
+              return map
+            }, new Map<string, (typeof repeatedCandidates)[number]>())
+            .values(),
+        ]
+    const repeatedFiles: ContextPanelRepeatedFile[] = repeatedMerged
+      .sort((a, b) => b.redundantReads - a.redundantReads || b.reads - a.reads)
+      .slice(0, REPEATED_FILE_LIMIT)
+      .map(item => {
+        const fileRef =
+          showDetailedNames && sessionId && item.fileKey && item.rootId && item.relative
+            ? refForFileTarget(item.fileKey, {
+                sessionId,
+                reference: item.relative,
+                rootId: item.rootId,
+                ...(item.hasDiff ? { view: 'changes' as const } : {}),
+              })
+            : undefined
+        return {
+          path: item.displayPath,
+          reads: item.reads,
+          redundantReads: item.redundantReads,
+          ...(fileRef ? { fileRef } : {}),
+          ...(item.latestRowId ? { toolRef: refForToolRow(item.latestRowId) } : {}),
+        }
+      })
+
+    const cacheHitRatio = vitals?.tokens?.cacheHitRatio
+    const reasoningOutputRatio =
+      vitals?.tokens?.reasoningTokens !== undefined && vitals.tokens.outputTokens > 0
+        ? Math.min(1, vitals.tokens.reasoningTokens / vitals.tokens.outputTokens)
+        : undefined
+
+    diagnostics = {
+      acquisition: {
+        filesRead: trueFilesRead.size,
+        filesModified: trueFilesModified.size,
+        readCalls: totalReadOps,
+        writeCalls: totalWriteOps,
+        searchCalls: totalSearchOps,
+        redundantReads: totalRedundantReads,
+        repeatedFiles,
+        failedLookups,
+        ...(failedLookupRowId ? { failedLookupRef: refForToolRow(failedLookupRowId) } : {}),
+      },
+      execution: {
+        settledCalls: execSettledCalls,
+        succeededCalls: execSucceededCalls,
+        failedCalls: execFailedCalls,
+        maxFailureStreak,
+        recoveredStreaks,
+        ...(lastCallFailed && lastFailedRowId ? { unresolvedFailure: true as const, unresolvedRef: refForToolRow(lastFailedRowId) } : {}),
+        ...(maxStreakRowId ? { streakRef: refForToolRow(maxStreakRowId) } : {}),
+        slowCalls: execSlowCalls,
+        longestCallMs: execLongestMs,
+        ...(execSlowestRowId ? { slowestRef: refForToolRow(execSlowestRowId) } : {}),
+      },
+      hygiene: {
+        ...(activeFromTurn !== undefined ? { activeFromTurn } : {}),
+        activeBytes: totalActiveBytes,
+        noiseBytes: activeNoiseBytes,
+        largestToolBytes,
+        ...(largestToolLines !== undefined ? { largestToolLines } : {}),
+        ...(largestToolLabel ? { largestToolLabel } : {}),
+        ...(largestToolRowId ? { largestToolRef: refForToolRow(largestToolRowId) } : {}),
+        ...(cacheHitRatio !== undefined ? { cacheHitRatio } : {}),
+        ...(reasoningOutputRatio !== undefined ? { reasoningOutputRatio } : {}),
+        ...(largestSpikeSeq !== undefined ? { largestSpikeSeq } : {}),
+        ...(largestSpikeTokens !== undefined ? { largestSpikeTokens } : {}),
+        ...(largestSpikeTurn ? { largestSpikeTurn } : {}),
+      },
+    }
+  }
+
+  // 11. Finalize Chronological Execution Phase Ribbon (`timelineRibbon`)
+  let timelineRibbon: ContextPanelPhaseSlice[] | undefined
+  if (rawRibbonSlices.length >= 2) {
+    let working = rawRibbonSlices
+    if (working.length > RIBBON_SLICE_LIMIT) {
+      // Coalesce into RIBBON_SLICE_LIMIT proportional buckets preserving failed slices
+      const bucketSize = Math.ceil(working.length / RIBBON_SLICE_LIMIT)
+      const coalesced: typeof rawRibbonSlices = []
+      for (let i = 0; i < working.length; i += bucketSize) {
+        const chunk = working.slice(i, i + bucketSize)
+        const totalMs = chunk.reduce((acc, s) => acc + s.durationMs, 0)
+        const failedSlice = chunk.find(s => s.kind === 'failed')
+        const dominant = failedSlice ?? chunk.reduce((best, cur) => (cur.durationMs > best.durationMs ? cur : best), chunk[0]!)
+        coalesced.push({
+          kind: dominant.kind,
+          durationMs: totalMs,
+          ...(dominant.label ? { label: dominant.label } : {}),
+          ...(dominant.turnId ? { turnId: dominant.turnId } : {}),
+          ...(dominant.rowId ? { rowId: dominant.rowId } : {}),
+        })
+      }
+      working = coalesced
+    }
+    const ribbonTotalMs = working.reduce((acc, s) => acc + s.durationMs, 0)
+    if (ribbonTotalMs > 0) {
+      timelineRibbon = working.map(slice => {
+        const turn = slice.turnId ? turnOf(slice.turnId) : undefined
+        return {
+          kind: slice.kind,
+          durationMs: slice.durationMs,
+          share: slice.durationMs / ribbonTotalMs,
+          ...(slice.label ? { label: slice.label } : {}),
+          ...(turn ? { turn } : {}),
+          ...(slice.rowId ? { toolRef: refForToolRow(slice.rowId) } : {}),
+        }
+      })
+    }
+  }
+
   return {
     ...(projectedWindowSteps?.length ? { windowSteps: projectedWindowSteps } : {}),
     ...(toolDetails?.length ? { toolDetails } : {}),
@@ -1315,6 +2184,9 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     ...(files ? { files } : {}),
     ...(subagents?.length ? { subagents } : {}),
     ...(vitals ? { vitals } : {}),
+    ...(diagnostics ? { diagnostics } : {}),
+    ...(anatomy ? { anatomy } : {}),
+    ...(timelineRibbon?.length ? { timelineRibbon } : {}),
     ...(holdsOlder({ history }) ? { loadingOlder: true as const } : {}),
   }
 }

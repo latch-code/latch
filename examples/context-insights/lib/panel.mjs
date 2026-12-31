@@ -174,11 +174,623 @@ function stepColumns(steps, mode, titleFor) {
     };
   });
 }
+var ANATOMY_SERIES_MAP = {
+  toolOutputs: 0,
+  toolSchemas: 1,
+  reasoning: 1,
+  assistant: 3,
+  userAndRefs: 2,
+  instructionsAndSkills: -1
+};
+function anatomyColor(catId) {
+  const idx = ANATOMY_SERIES_MAP[catId];
+  return idx >= 0 ? chartColors[idx] ?? "var(--faint)" : "var(--faint)";
+}
+function layoutTreemapRects(blocks, x = 0, y = 0, w = 100, h = 100) {
+  if (blocks.length === 0 || w <= 0 || h <= 0) return [];
+  if (blocks.length === 1) return [{ block: blocks[0], x, y, w, h }];
+  const total = blocks.reduce((acc2, b) => acc2 + b.bytes, 0);
+  if (total <= 0) return [];
+  const half = total / 2;
+  let acc = 0;
+  let splitIdx = 1;
+  let bestDiff = Infinity;
+  for (let i = 0; i < blocks.length - 1; i++) {
+    acc += blocks[i].bytes;
+    const diff = Math.abs(acc - half);
+    if (diff <= bestDiff) {
+      bestDiff = diff;
+      splitIdx = i + 1;
+    } else {
+      break;
+    }
+  }
+  const left = blocks.slice(0, splitIdx);
+  const right = blocks.slice(splitIdx);
+  const leftSum = left.reduce((s, b) => s + b.bytes, 0);
+  const ratio = Math.min(0.92, Math.max(0.08, leftSum / total));
+  if (w >= h * 1.08) {
+    const leftW = w * ratio;
+    return [
+      ...layoutTreemapRects(left, x, y, leftW, h),
+      ...layoutTreemapRects(right, x + leftW, y, w - leftW, h)
+    ];
+  }
+  const topH = h * ratio;
+  return [
+    ...layoutTreemapRects(left, x, y, w, topH),
+    ...layoutTreemapRects(right, x, y + topH, w, h - topH)
+  ];
+}
 
 // src/activity.ts
-function vitalsSection(env, vitals) {
+function seriesFill(series) {
+  return typeof series === "number" ? chartColors[series] ?? "var(--faint)" : "var(--faint)";
+}
+function donutRing(env, label, centerValue, centerSub, parts, formatVal) {
+  const { h, fmt } = env;
+  const total = sum(parts.map((p) => p.value));
+  if (total <= 0) return null;
+  const size = 92;
+  const stroke = 8;
+  const radius = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const gap = parts.length > 1 ? 1.5 : 0;
+  let offset = 0;
+  return h(
+    "div",
+    { className: "context-donut-layout" },
+    h(
+      "div",
+      { className: "context-donut-box" },
+      h(
+        "svg",
+        { viewBox: `0 0 ${size} ${size}`, width: size, height: size, role: "img", "aria-label": label },
+        h("circle", { cx: size / 2, cy: size / 2, r: radius, fill: "none", stroke: "var(--track)", strokeWidth: stroke }),
+        parts.map((part) => {
+          const rawLen = part.value / total * circumference;
+          const visibleLen = Math.max(0.5, rawLen - gap);
+          const currentOffset = offset;
+          offset += rawLen;
+          return h("circle", {
+            key: part.key,
+            cx: size / 2,
+            cy: size / 2,
+            r: radius,
+            fill: "none",
+            stroke: seriesFill(part.series),
+            strokeWidth: stroke,
+            strokeDasharray: `${visibleLen} ${circumference}`,
+            strokeDashoffset: -currentOffset,
+            transform: `rotate(-90 ${size / 2} ${size / 2})`
+          });
+        })
+      ),
+      h(
+        "div",
+        { className: "context-donut-center", "aria-hidden": true },
+        h("strong", null, centerValue),
+        h("span", null, centerSub)
+      )
+    ),
+    h(
+      "ul",
+      { className: "context-donut-legend" },
+      parts.map(
+        (part) => h(
+          "li",
+          { key: part.key },
+          h(
+            "span",
+            { className: "context-donut-legend-name" },
+            h("i", { className: "ui-chart-swatch", "aria-hidden": true, style: { background: seriesFill(part.series) } }),
+            h("span", null, part.label)
+          ),
+          h(
+            "span",
+            { className: "context-donut-legend-vals" },
+            h("span", null, formatVal(part.value)),
+            h("span", { className: "context-donut-legend-pct" }, fmt.partPercent(part.value / total))
+          )
+        )
+      )
+    )
+  );
+}
+function phaseSliceColor(kind) {
+  switch (kind) {
+    case "model":
+      return chartColors[0];
+    case "reasoning":
+      return chartColors[1];
+    case "tool":
+      return chartColors[3];
+    case "failed":
+      return "var(--red)";
+    case "wait":
+      return "var(--faint)";
+  }
+}
+function phaseKindLabel(t, kind) {
+  switch (kind) {
+    case "model":
+      return t.modelTime;
+    case "reasoning":
+      return t.reasoningTime;
+    case "tool":
+      return t.toolExecTime;
+    case "failed":
+      return t.failedToolTime;
+    case "wait":
+      return t.approvalWaitTime;
+  }
+}
+function phaseRibbon(env, slices, totalMs, revealTool) {
+  if (!slices || slices.length < 2) return null;
+  const { h, t, fmt, counted } = env;
+  return h(
+    "div",
+    { className: "context-phase-ribbon-wrap" },
+    h(
+      "div",
+      { className: "context-phase-ribbon", role: "group", "aria-label": t.phaseRibbonLabel },
+      slices.map((slice, idx) => {
+        const showDuration = slice.kind === "model" || slice.kind === "reasoning" || slice.durationMs >= 1e3;
+        const title = [
+          slice.label ?? phaseKindLabel(t, slice.kind),
+          ...showDuration ? [fmt.duration(slice.durationMs)] : [],
+          ...slice.turn ? [counted("turn", slice.turn.number)] : []
+        ].join(" · ");
+        const style = { width: `${Math.max(0.8, slice.share * 100)}%`, background: phaseSliceColor(slice.kind) };
+        return slice.toolRef && revealTool ? h("button", {
+          key: idx,
+          type: "button",
+          className: "context-phase-slice context-phase-slice-btn",
+          style,
+          title,
+          "aria-label": title,
+          onClick: () => revealTool(slice.toolRef)
+        }) : h("span", { key: idx, className: "context-phase-slice", style, title });
+      })
+    ),
+    h(
+      "div",
+      { className: "context-phase-ticks", "aria-hidden": true },
+      h("span", null, t.phaseStart),
+      h("span", null, t.phaseRibbonLabel),
+      h("span", null, fmt.duration(totalMs))
+    )
+  );
+}
+function diagnosticsSection(env, diagnostics, revealTurn, revealTool, revealFile) {
+  if (!diagnostics) return null;
+  const { h, t, fmt, fragment, counted } = env;
+  const { acquisition, execution, hygiene } = diagnostics;
+  const hasAcq = acquisition.readCalls > 0 || acquisition.writeCalls > 0 || acquisition.searchCalls > 0;
+  const hasExec = execution.settledCalls > 0 || execution.slowCalls > 0;
+  const hasHyg = hygiene.activeBytes > 0 || hygiene.largestSpikeSeq !== void 0;
+  if (!hasAcq && !hasExec && !hasHyg) return null;
+  const touchLabel = acquisition.filesRead > 0 || acquisition.filesModified > 0 ? t.filesTouchSummary(fmt.number(acquisition.filesRead), fmt.number(acquisition.filesModified)) : t.opsTouchSummary(fmt.number(acquisition.readCalls), fmt.number(acquisition.writeCalls));
+  const effectiveRatio = hygiene.activeBytes > 0 ? Math.max(0, (hygiene.activeBytes - hygiene.noiseBytes) / hygiene.activeBytes) : void 0;
+  const largestOutputNode = hygiene.largestToolBytes > 0 ? (() => {
+    const text = [
+      t.largestSingleOutput(fmt.bytes(hygiene.largestToolBytes)),
+      ...hygiene.largestToolLines ? [counted("lineCount", hygiene.largestToolLines)] : []
+    ].join(" · ");
+    return hygiene.largestToolRef && revealTool ? h("button", { type: "button", className: "context-inline-jump", onClick: () => revealTool(hygiene.largestToolRef) }, text) : h("span", { className: "context-badge" }, text);
+  })() : null;
+  return h(
+    "section",
+    { className: "context-diagnostics context-span-full" },
+    h(
+      "header",
+      { className: "context-heading" },
+      h("h3", null, t.diagnosticsTitle),
+      hygiene.activeFromTurn !== void 0 && h("span", { className: "context-badge" }, counted("activeSinceTurn", hygiene.activeFromTurn))
+    ),
+    h(
+      "div",
+      { className: "context-diag-list" },
+      hasAcq && h(
+        "div",
+        { className: "context-diag-row" },
+        h(
+          "div",
+          { className: "context-diag-head" },
+          h("span", { className: "context-diag-title" }, t.diagAcquisition),
+          h(
+            "span",
+            { className: "context-diag-fact" },
+            [touchLabel, ...acquisition.searchCalls > 0 ? [counted("searchCount", acquisition.searchCalls)] : []].join(" · ")
+          )
+        ),
+        h(
+          "div",
+          { className: "context-diag-signals" },
+          acquisition.redundantReads > 0 ? h(
+            fragment,
+            null,
+            h("span", { className: "context-badge context-badge-warn" }, counted("redundantReadsCount", acquisition.redundantReads)),
+            acquisition.repeatedFiles.slice(0, 2).map((rep, idx) => {
+              const jump = rep.fileRef && revealFile ? () => revealFile(rep.fileRef) : rep.toolRef && revealTool ? () => revealTool(rep.toolRef) : void 0;
+              const text = `${rep.path} ×${fmt.number(rep.reads)}`;
+              const key = rep.fileRef ?? `${rep.path}-${idx}`;
+              return jump ? h("button", { key, type: "button", className: "context-inline-jump", onClick: jump }, text) : h("span", { key, className: "context-code-tag" }, text);
+            })
+          ) : acquisition.readCalls > 0 && h("span", { className: "context-badge context-badge-ok" }, t.zeroRedundant),
+          acquisition.failedLookups > 0 && (acquisition.failedLookupRef && revealTool ? h(
+            "button",
+            {
+              type: "button",
+              className: "context-inline-jump context-inline-jump-err",
+              onClick: () => revealTool(acquisition.failedLookupRef)
+            },
+            counted("failedLookupsCount", acquisition.failedLookups)
+          ) : h("span", { className: "context-badge context-badge-err" }, counted("failedLookupsCount", acquisition.failedLookups)))
+        )
+      ),
+      hasExec && h(
+        "div",
+        { className: "context-diag-row" },
+        h(
+          "div",
+          { className: "context-diag-head" },
+          h("span", { className: "context-diag-title" }, t.diagExecution),
+          execution.settledCalls > 0 && h(
+            "span",
+            { className: "context-diag-fact" },
+            t.firstTryRate(
+              fmt.partPercent(execution.succeededCalls / execution.settledCalls),
+              fmt.number(execution.succeededCalls),
+              fmt.number(execution.settledCalls)
+            )
+          )
+        ),
+        h(
+          "div",
+          { className: "context-diag-signals" },
+          execution.unresolvedFailure ? execution.unresolvedRef && revealTool ? h(
+            "button",
+            {
+              type: "button",
+              className: "context-inline-jump context-inline-jump-err",
+              onClick: () => revealTool(execution.unresolvedRef)
+            },
+            t.unresolvedFail
+          ) : h("span", { className: "context-badge context-badge-err" }, t.unresolvedFail) : execution.maxFailureStreak >= 2 ? execution.streakRef && revealTool ? h(
+            "button",
+            {
+              type: "button",
+              className: "context-inline-jump context-inline-jump-warn",
+              onClick: () => revealTool(execution.streakRef)
+            },
+            counted("failStreak", execution.maxFailureStreak)
+          ) : h("span", { className: "context-badge context-badge-warn" }, counted("failStreak", execution.maxFailureStreak)) : execution.failedCalls > 0 && execution.recoveredStreaks > 0 ? h(
+            fragment,
+            null,
+            h("span", { className: "context-badge" }, counted("selfHealed", execution.failedCalls)),
+            execution.streakRef && revealTool && h(
+              "button",
+              { type: "button", className: "context-inline-jump", onClick: () => revealTool(execution.streakRef) },
+              t.jumpFailure
+            )
+          ) : execution.settledCalls > 0 && h("span", { className: "context-badge context-badge-ok" }, t.allFirstTry),
+          execution.slowCalls > 0 && (execution.slowestRef && revealTool ? h(
+            "button",
+            { type: "button", className: "context-inline-jump", onClick: () => revealTool(execution.slowestRef) },
+            t.slowSummary(fmt.number(execution.slowCalls), fmt.duration(execution.longestCallMs))
+          ) : h(
+            "span",
+            { className: "context-badge" },
+            t.slowSummary(fmt.number(execution.slowCalls), fmt.duration(execution.longestCallMs))
+          ))
+        )
+      ),
+      hasHyg && h(
+        "div",
+        { className: "context-diag-row" },
+        h(
+          "div",
+          { className: "context-diag-head" },
+          h("span", { className: "context-diag-title" }, t.diagHygiene),
+          effectiveRatio !== void 0 && h("span", { className: "context-diag-fact" }, t.effectivePayloadRate(fmt.partPercent(effectiveRatio)))
+        ),
+        h(
+          "div",
+          { className: "context-diag-signals" },
+          hygiene.activeBytes > 0 && (hygiene.noiseBytes > 0 ? h("span", { className: "context-badge context-badge-warn" }, t.noisePayload(fmt.bytes(hygiene.noiseBytes))) : h("span", { className: "context-badge context-badge-ok" }, t.cleanPayload)),
+          largestOutputNode,
+          hygiene.reasoningOutputRatio !== void 0 && hygiene.reasoningOutputRatio > 0 && h("span", { className: "context-badge" }, t.thinkingShare(fmt.partPercent(hygiene.reasoningOutputRatio))),
+          hygiene.largestSpikeTurn && hygiene.largestSpikeTokens !== void 0 && revealTurn && h(
+            "button",
+            {
+              type: "button",
+              className: "context-inline-jump",
+              onClick: () => revealTurn(hygiene.largestSpikeTurn.ref)
+            },
+            `${counted("turnShort", hygiene.largestSpikeTurn.number)} +${fmt.chartTokens(hygiene.largestSpikeTokens)}`
+          )
+        )
+      )
+    )
+  );
+}
+function anatomyCatName(t, id) {
+  switch (id) {
+    case "toolOutputs":
+      return t.catToolOutputs;
+    case "toolSchemas":
+      return t.catToolSchemas;
+    case "reasoning":
+      return t.catReasoning;
+    case "assistant":
+      return t.catAssistant;
+    case "userAndRefs":
+      return t.catUserAndRefs;
+    case "instructionsAndSkills":
+      return t.catInstructions;
+  }
+}
+function anatomyItemLabel(env, item, catId) {
+  const { t, counted } = env;
+  if (item.id.startsWith("brief-")) return t.entryAgentBrief;
+  if (item.id === "std-instr") return t.entryInstructions;
+  if (item.id === "std-skills") return t.entrySkills;
+  if (item.id === "std-schemas") {
+    const n = Number.parseInt(item.label, 10);
+    return Number.isFinite(n) && n > 0 ? counted("entrySchemas", n) : t.catToolSchemas;
+  }
+  if (catId === "userAndRefs" && item.label.startsWith("#")) {
+    const rest = item.label.slice(1);
+    const dot = rest.indexOf(" · ");
+    const num = Number.parseInt(dot >= 0 ? rest.slice(0, dot) : rest, 10);
+    if (Number.isFinite(num)) return `${counted("turn", num)}${dot >= 0 ? rest.slice(dot) : ""}`;
+  }
+  if ((catId === "reasoning" || catId === "assistant") && item.label.startsWith("#")) {
+    const parts = item.label.split(" · ");
+    const tNum = Number.parseInt(parts[0].slice(1), 10);
+    const kindWord = catId === "reasoning" ? t.catReasoning : t.catAssistant;
+    if (Number.isFinite(tNum)) return `${counted("turn", tNum)} · ${kindWord}`;
+  }
+  return item.label;
+}
+function buildAnatomyBlocks(env, anatomy) {
+  const { t, counted } = env;
+  const candidates = [];
+  for (const cat of anatomy.categories) {
+    let entrySum = 0;
+    const topSlice = cat.entries.slice(0, 4);
+    for (const entry of topSlice) {
+      entrySum += entry.bytes;
+      candidates.push({
+        id: `${cat.id}:${entry.id}`,
+        catId: cat.id,
+        label: anatomyItemLabel(env, entry, cat.id),
+        bytes: entry.bytes,
+        ...entry.lines !== void 0 ? { lines: entry.lines } : {},
+        ...entry.status ? { status: entry.status } : {},
+        ...entry.turn ? { turn: entry.turn } : {},
+        ...entry.toolRef ? { toolRef: entry.toolRef } : {},
+        ...entry.fileRef ? { fileRef: entry.fileRef } : {}
+      });
+    }
+    const restBytes = cat.bytes - entrySum;
+    const restItems = Math.max(1, cat.items - topSlice.length);
+    if (restBytes > 0) {
+      candidates.push({
+        id: `${cat.id}:rest`,
+        catId: cat.id,
+        label: topSlice.length > 0 ? `${anatomyCatName(t, cat.id)} · ${counted("otherEntries", restItems)}` : anatomyCatName(t, cat.id),
+        bytes: restBytes
+      });
+    }
+  }
+  const sorted = candidates.sort((a, b) => b.bytes - a.bytes);
+  if (sorted.length <= 12) return sorted;
+  const head = sorted.slice(0, 11);
+  const tail = sorted.slice(11);
+  const tailBytes = sum(tail.map((item) => item.bytes));
+  if (tailBytes > 0) {
+    head.push({
+      id: "__other__",
+      catId: tail[0].catId,
+      label: counted("otherEntries", tail.length),
+      bytes: tailBytes
+    });
+  }
+  return head;
+}
+function anatomySection(env, anatomy, revealTurn, revealTool, revealFile, state) {
+  if (!anatomy || anatomy.totalBytes <= 0 || anatomy.categories.length === 0) return null;
+  const { h, t, fmt, fragment, counted } = env;
+  const { viewMode, setViewMode, selectedId, setSelectedId, openCatId, setOpenCatId } = state;
+  const blocks = buildAnatomyBlocks(env, anatomy);
+  const rects = layoutTreemapRects(blocks);
+  const activeBlock = blocks.find((b) => b.id === selectedId) ?? blocks[0];
+  const effectiveOpenCat = openCatId === null ? null : openCatId && anatomy.categories.some((c) => c.id === openCatId) ? openCatId : anatomy.categories[0].id;
+  return h(
+    "section",
+    { className: "context-anatomy context-span-full" },
+    h(
+      "header",
+      { className: "context-heading" },
+      h(
+        "div",
+        { className: "context-title-row" },
+        h("h3", null, t.anatomyTitle),
+        h("span", null, fmt.bytes(anatomy.totalBytes))
+      ),
+      h(
+        "div",
+        { className: "context-mode-switch", role: "group", "aria-label": t.anatomyTitle },
+        ["treemap", "tree"].map(
+          (option) => h(
+            "button",
+            {
+              key: option,
+              type: "button",
+              className: "context-pill",
+              "aria-pressed": viewMode === option,
+              onClick: () => setViewMode(option)
+            },
+            option === "treemap" ? t.viewTreemap : t.viewTree
+          )
+        )
+      )
+    ),
+    h(
+      "p",
+      { className: "context-anatomy-caption" },
+      [t.anatomyBasis, ...anatomy.activeFromTurn !== void 0 ? [counted("activeSinceTurn", anatomy.activeFromTurn)] : []].join(" · ")
+    ),
+    viewMode === "treemap" ? h(
+      fragment,
+      null,
+      h(
+        "div",
+        { className: "context-treemap-stage", role: "group", "aria-label": t.viewTreemap },
+        rects.map(({ block, x, y, w, h: cellH }) => {
+          const isSelected = activeBlock?.id === block.id;
+          const color = anatomyColor(block.catId);
+          const shareText = fmt.partPercent(block.bytes / anatomy.totalBytes);
+          const showTitle = w >= 18 && cellH >= 18;
+          const showMeta = w >= 24 && cellH >= 28;
+          return h(
+            "button",
+            {
+              key: block.id,
+              type: "button",
+              className: "context-treemap-cell",
+              "data-status": block.status,
+              "aria-pressed": isSelected,
+              title: `${anatomyCatName(t, block.catId)} · ${block.label} · ${fmt.bytes(block.bytes)} (${shareText})`,
+              style: { left: `${x}%`, top: `${y}%`, width: `${w}%`, height: `${cellH}%`, "--treemap-hue": color },
+              onClick: () => setSelectedId(block.id)
+            },
+            showTitle && h("span", { className: "context-treemap-title" }, block.label),
+            showMeta && h("span", { className: "context-treemap-size" }, `${fmt.bytes(block.bytes)} · ${shareText}`)
+          );
+        })
+      ),
+      h(
+        "ul",
+        { className: "context-anatomy-legend" },
+        anatomy.categories.map(
+          (cat) => h(
+            "li",
+            { key: cat.id },
+            h("i", { className: "ui-chart-swatch", "aria-hidden": true, style: { background: anatomyColor(cat.id) } }),
+            h("span", null, anatomyCatName(t, cat.id)),
+            h("span", { className: "context-anatomy-legend-pct" }, fmt.partPercent(cat.bytes / anatomy.totalBytes))
+          )
+        )
+      ),
+      activeBlock && h(
+        "div",
+        { className: "context-treemap-inspector" },
+        h(
+          "div",
+          { className: "context-treemap-inspector-head" },
+          h(
+            "span",
+            { className: "context-title-row" },
+            h("i", { className: "ui-chart-swatch", "aria-hidden": true, style: { background: anatomyColor(activeBlock.catId) } }),
+            h("strong", null, activeBlock.label),
+            activeBlock.status === "failed" && h("span", { className: "context-badge context-badge-err" }, t.statusFailed),
+            activeBlock.status === "redundant" && h("span", { className: "context-badge context-badge-warn" }, t.statusRedundant)
+          ),
+          h(
+            "span",
+            { className: "context-activity-meta" },
+            [
+              anatomyCatName(t, activeBlock.catId),
+              fmt.bytes(activeBlock.bytes),
+              ...activeBlock.lines !== void 0 ? [counted("lineCount", activeBlock.lines)] : [],
+              fmt.partPercent(activeBlock.bytes / anatomy.totalBytes)
+            ].join(" · ")
+          )
+        ),
+        (activeBlock.toolRef && revealTool || activeBlock.turn && revealTurn || activeBlock.fileRef && revealFile) && h(
+          "div",
+          { className: "context-tool-jumps" },
+          activeBlock.toolRef && revealTool ? h(
+            "button",
+            { type: "button", className: "context-inline-jump", onClick: () => revealTool(activeBlock.toolRef) },
+            t.locateInChat
+          ) : activeBlock.turn && revealTurn && h(
+            "button",
+            { type: "button", className: "context-inline-jump", onClick: () => revealTurn(activeBlock.turn.ref) },
+            counted("locateTurn", activeBlock.turn.number)
+          ),
+          activeBlock.fileRef && revealFile && h(
+            "button",
+            { type: "button", className: "context-inline-jump", onClick: () => revealFile(activeBlock.fileRef) },
+            t.openFilePreview
+          )
+        )
+      )
+    ) : h(
+      "div",
+      { className: "context-anatomy-tree" },
+      anatomy.categories.map((cat) => {
+        const isOpen = effectiveOpenCat === cat.id;
+        return h(
+          "div",
+          { key: cat.id, className: "context-anatomy-cat" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "context-anatomy-cat-btn",
+              "aria-expanded": isOpen,
+              onClick: () => setOpenCatId(isOpen ? null : cat.id)
+            },
+            h(
+              "span",
+              { className: "context-title-row" },
+              h("i", { className: "ui-chart-swatch", "aria-hidden": true, style: { background: anatomyColor(cat.id) } }),
+              h("strong", null, anatomyCatName(t, cat.id)),
+              h("span", { className: "context-activity-meta" }, counted("itemCount", cat.items)),
+              cat.noiseBytes !== void 0 && cat.noiseBytes > 0 && h("span", { className: "context-badge context-badge-warn" }, fmt.bytes(cat.noiseBytes))
+            ),
+            h(
+              "span",
+              { className: "context-activity-meta" },
+              `${fmt.bytes(cat.bytes)} · ${fmt.partPercent(cat.bytes / anatomy.totalBytes)}`
+            )
+          ),
+          isOpen && cat.entries.length > 0 && h(
+            "div",
+            { className: "context-anatomy-entries" },
+            cat.entries.map((entry) => {
+              const onJump = entry.fileRef && revealFile ? () => revealFile(entry.fileRef) : entry.toolRef && revealTool ? () => revealTool(entry.toolRef) : entry.turn && revealTurn ? () => revealTurn(entry.turn.ref) : void 0;
+              const inner = h(
+                "div",
+                { className: "context-activity-row-head" },
+                h(
+                  "span",
+                  { className: "context-title-row" },
+                  h("bdi", { className: "context-file-path" }, anatomyItemLabel(env, entry, cat.id)),
+                  entry.status === "failed" && h("span", { className: "context-badge context-badge-err" }, t.statusFailed),
+                  entry.status === "redundant" && h("span", { className: "context-badge context-badge-warn" }, t.statusRedundant)
+                ),
+                h(
+                  "span",
+                  { className: "context-activity-meta" },
+                  [...entry.lines !== void 0 ? [counted("lineCount", entry.lines)] : [], fmt.bytes(entry.bytes)].join(" · ")
+                )
+              );
+              return onJump ? h("button", { key: entry.id, type: "button", className: "context-activity-button", onClick: onJump }, inner) : h("div", { key: entry.id, className: "context-activity-static" }, inner);
+            })
+          )
+        );
+      })
+    )
+  );
+}
+function vitalsSection(env, vitals, timelineRibbon, revealTool) {
   if (!vitals) return null;
-  const { h, ui, t, fmt } = env;
+  const { h, t, fmt } = env;
   const hasTokens = vitals.tokens !== void 0 && vitals.tokens.totalTokens > 0;
   const hasTiming = vitals.timing !== void 0 && vitals.timing.activeMs > 0;
   const hasActivity = hasTokens || hasTiming || vitals.turns > 0 || vitals.steps > 0 || vitals.toolCalls > 0 || vitals.subagents > 0 || vitals.compactions > 0;
@@ -226,11 +838,7 @@ function vitalsSection(env, vitals) {
             `${t.reportedCost} ${fmt.cost(vitals.cost.amount, vitals.cost.currency)}`
           )
         ),
-        h(ui.ShareBar, {
-          label: t.tokenComposition,
-          parts: tokenParts,
-          format: fmt.chartTokens
-        })
+        donutRing(env, t.tokenComposition, fmt.chartTokens(vitals.tokens.totalTokens), t.totalShort, tokenParts, fmt.chartTokens)
       ),
       timingParts.length > 0 && vitals.timing && h(
         "div",
@@ -247,16 +855,27 @@ function vitalsSection(env, vitals) {
           h("strong", null, fmt.duration(vitals.timing.activeMs)),
           h("span", null, t.activeTime)
         ),
-        h(ui.ShareBar, {
-          label: t.timingTitle,
-          parts: timingParts,
-          format: fmt.duration
-        })
+        donutRing(env, t.timingTitle, fmt.duration(vitals.timing.activeMs), t.activeTime, timingParts, fmt.duration),
+        phaseRibbon(env, timelineRibbon, vitals.timing.activeMs, revealTool)
       )
     )
   );
 }
-function stepTimelineSection(env, steps, revealTurn, state) {
+function milestoneLabel(env, milestone, seq) {
+  switch (milestone) {
+    case "spike":
+      return env.counted("milestoneSpike", seq);
+    case "compacted":
+      return env.counted("milestoneCompacted", seq);
+    case "slow":
+      return env.counted("milestoneSlow", seq);
+    case "failed":
+      return env.counted("milestoneFailed", seq);
+    case "reset":
+      return env.counted("milestoneReset", seq);
+  }
+}
+function stepTimelineSection(env, steps, revealTurn, state, revealTool) {
   const { h, ui, t, fmt, counted } = env;
   const { mode, setMode, pinnedSeq, setPinnedSeq } = state;
   if (!steps || steps.length < 2) return null;
@@ -288,6 +907,19 @@ function stepTimelineSection(env, steps, revealTurn, state) {
     selectIndex(target);
     buttons[target]?.focus();
   };
+  const milestones = steps.map((st, idx) => ({ st, idx })).filter((item) => item.st.milestone !== void 0).slice(-4);
+  const turnSpans = [];
+  for (let i = 0; i < steps.length; i++) {
+    const tNum = steps[i].turn?.number;
+    if (tNum === void 0) continue;
+    const prevSpan = turnSpans.at(-1);
+    if (prevSpan && prevSpan.turnNumber === tNum) {
+      prevSpan.count++;
+      prevSpan.lastIdx = i;
+    } else {
+      turnSpans.push({ turnNumber: tNum, count: 1, lastIdx: i });
+    }
+  }
   const used = current.used ?? current.usage?.inputTokens;
   return h(
     "section",
@@ -319,6 +951,24 @@ function stepTimelineSection(env, steps, revealTurn, state) {
         )
       )
     ),
+    milestones.length > 0 && h(
+      "div",
+      { className: "context-milestone-strip" },
+      milestones.map(
+        ({ st, idx }) => h(
+          "button",
+          {
+            key: st.sequence,
+            type: "button",
+            className: "context-pill",
+            "data-milestone": st.milestone,
+            "aria-pressed": index === idx,
+            onClick: () => selectIndex(idx)
+          },
+          milestoneLabel(env, st.milestone, st.sequence)
+        )
+      )
+    ),
     h(
       "div",
       { onKeyDown: move },
@@ -331,6 +981,24 @@ function stepTimelineSection(env, steps, revealTurn, state) {
         height: 120,
         onSelect: (key) => selectIndex(key === void 0 ? lastIndex : normalizedColumns.findIndex((col) => col.key === key))
       })
+    ),
+    turnSpans.length >= 2 && h(
+      "div",
+      { className: "context-turn-band" },
+      turnSpans.map(
+        (span, sIdx) => h(
+          "button",
+          {
+            key: `${span.turnNumber}-${sIdx}`,
+            type: "button",
+            className: "context-turn-band-seg",
+            "aria-pressed": current.turn?.number === span.turnNumber,
+            style: { flexGrow: span.count },
+            onClick: () => selectIndex(span.lastIdx)
+          },
+          counted(span.count >= 3 || turnSpans.length <= 4 ? "turn" : "turnShort", span.turnNumber)
+        )
+      )
     ),
     h(
       "div",
@@ -369,6 +1037,38 @@ function stepTimelineSection(env, steps, revealTurn, state) {
           `${t.output} ${fmt.number(current.usage.outputTokens)}`,
           ...current.usage.reasoningTokens !== void 0 && current.usage.reasoningTokens > 0 ? [`${t.reasoning} ${fmt.number(current.usage.reasoningTokens)}`] : []
         ].join(" · ")
+      ),
+      current.actions && current.actions.length > 0 && h(
+        "div",
+        { className: "context-step-actions", "aria-label": t.stepActionsLabel },
+        current.actions.map((act, aIdx) => {
+          const meta = [
+            ...act.durationMs !== void 0 && act.durationMs >= 1e3 ? [fmt.duration(act.durationMs)] : [],
+            ...act.bytes !== void 0 ? [fmt.bytes(act.bytes)] : []
+          ].join(" · ");
+          const inner = [
+            h(
+              "span",
+              { key: "title", className: "context-title-row" },
+              h("span", {
+                className: `context-status-dot ${act.failed ? "context-status-failed" : "context-status-completed"}`,
+                "aria-hidden": true
+              }),
+              h("bdi", { className: "context-file-path" }, act.label)
+            ),
+            meta && h("span", { key: "meta", className: "context-activity-meta" }, meta)
+          ];
+          return act.toolRef && revealTool ? h(
+            "button",
+            {
+              key: `${act.label}-${aIdx}`,
+              type: "button",
+              className: "context-step-action-row context-step-action-btn",
+              onClick: () => revealTool(act.toolRef)
+            },
+            ...inner
+          ) : h("div", { key: `${act.label}-${aIdx}`, className: "context-step-action-row" }, ...inner);
+        })
       ),
       (current.turn && revealTurn || index < lastIndex) && h(
         "div",
@@ -624,12 +1324,14 @@ function filesSection(env, files, revealFile, revealTool, state) {
   const { opFilter, setOpFilter, query, setQuery } = state;
   if (!files || files.entries.length === 0) return null;
   const detailedPaths = files.entries.some((entry) => entry.fileRef !== void 0 || entry.path.includes("/"));
-  const opKindsCount = [files.writes > 0, files.reads > 0, files.searches > 0].filter(Boolean).length;
-  const activeOp = opFilter === "write" && files.writes === 0 || opFilter === "read" && files.reads === 0 || opFilter === "search" && files.searches === 0 ? "all" : opFilter;
+  const redundantFileCount = files.entries.filter((entry) => (entry.redundantReads ?? 0) > 0).length;
+  const opKindsCount = [files.writes > 0, files.reads > 0, files.searches > 0, redundantFileCount > 0].filter(Boolean).length;
+  const activeOp = opFilter === "write" && files.writes === 0 || opFilter === "read" && files.reads === 0 || opFilter === "redundant" && redundantFileCount === 0 || opFilter === "search" && files.searches === 0 ? "all" : opFilter;
   const needle = query.trim().toLowerCase();
   const filtered = files.entries.filter((entry) => {
     if (activeOp === "write" && entry.writes === 0) return false;
     if (activeOp === "read" && entry.reads === 0) return false;
+    if (activeOp === "redundant" && !(entry.redundantReads && entry.redundantReads > 0)) return false;
     if (activeOp === "search" && entry.searches === 0) return false;
     if (needle && !entry.path.toLowerCase().includes(needle)) return false;
     return true;
@@ -637,13 +1339,14 @@ function filesSection(env, files, revealFile, revealTool, state) {
   const renderRows = (rows) => h(
     "div",
     { className: "context-activity-rows" },
-    rows.map((entry) => {
+    rows.map((entry, idx) => {
       const ops = [];
       if (entry.writes > 0) ops.push(counted("opWrites", entry.writes));
       if (entry.reads > 0) ops.push(counted("opReads", entry.reads));
       if (entry.searches > 0) ops.push(counted("opSearches", entry.searches));
       const hasDiff = entry.addedLines > 0 || entry.removedLines > 0;
       const onActivate = entry.fileRef && revealFile ? () => revealFile(entry.fileRef) : entry.toolRef && revealTool ? () => revealTool(entry.toolRef) : void 0;
+      const rowKey = entry.fileRef ?? `${entry.path}-${idx}`;
       const inner = [
         h(
           "div",
@@ -654,6 +1357,7 @@ function filesSection(env, files, revealFile, revealTool, state) {
         h(
           "div",
           { key: "stats", className: "context-file-row-stats" },
+          entry.redundantReads !== void 0 && entry.redundantReads > 0 && h("span", { className: "context-badge context-badge-warn" }, counted("opRedundant", entry.redundantReads)),
           hasDiff && h(
             "span",
             { className: "context-diff-stat" },
@@ -667,13 +1371,13 @@ function filesSection(env, files, revealFile, revealTool, state) {
       return onActivate ? h(
         "button",
         {
-          key: entry.path,
+          key: rowKey,
           type: "button",
           className: "context-activity-button context-file-row",
           onClick: onActivate
         },
         ...inner
-      ) : h("div", { key: entry.path, className: "context-activity-static context-file-row" }, ...inner);
+      ) : h("div", { key: rowKey, className: "context-activity-static context-file-row" }, ...inner);
     })
   );
   return h(
@@ -716,6 +1420,16 @@ function filesSection(env, files, revealFile, revealTool, state) {
           "button",
           { type: "button", className: "context-pill", "aria-pressed": activeOp === "read", onClick: () => setOpFilter("read") },
           `${t.filterRead} ${fmt.number(files.reads)}`
+        ),
+        redundantFileCount > 0 && h(
+          "button",
+          {
+            type: "button",
+            className: "context-pill",
+            "aria-pressed": activeOp === "redundant",
+            onClick: () => setOpFilter("redundant")
+          },
+          `${t.filterRedundant} ${fmt.number(redundantFileCount)}`
         ),
         files.searches > 0 && h(
           "button",
@@ -1001,6 +1715,8 @@ var copy = {
     opReads: (n) => `读 ${n}`,
     opWrites: (n) => `改 ${n}`,
     opSearches: (n) => `搜 ${n}`,
+    opRedundant: (n) => `重复 ×${n}`,
+    filterRedundant: "重复读",
     moreFiles: (n) => `其余 ${n} 项文件记录`,
     subagentStatus: {
       running: "运行中",
@@ -1009,7 +1725,62 @@ var copy = {
       failed: "失败",
       cancelled: "已取消",
       unknown: "未知"
-    }
+    },
+    diagnosticsTitle: "执行质量与信息获取",
+    diagAcquisition: "信息获取",
+    diagExecution: "执行闭环",
+    diagHygiene: "载荷信噪比",
+    filesTouchSummary: (readFiles, modFiles) => `读 ${readFiles} 文件 · 改 ${modFiles} 文件`,
+    opsTouchSummary: (reads, writes) => `读取 ${reads} 次 · 修改 ${writes} 次`,
+    searchCount: (n) => `搜 ${n} 次`,
+    zeroRedundant: "零重复读取",
+    redundantReadsCount: (n) => `重复读取 ${n} 次`,
+    failedLookupsCount: (n) => `检索失败 ${n} 次`,
+    firstTryRate: (rate, ok, total) => `成功率 ${rate}（${ok}/${total}）`,
+    allFirstTry: "全程一次通过",
+    unresolvedFail: "末尾失败未恢复",
+    failStreak: (n) => `连续失败 ${n} 次`,
+    selfHealed: (n) => `${n} 次失败已自愈`,
+    jumpFailure: "查看失败点",
+    slowSummary: (n, maxText) => `慢调用 ${n} 次 · 最慢 ${maxText}`,
+    effectivePayloadRate: (rate) => `有效载荷 ${rate}`,
+    cleanPayload: "无报错与重复载荷",
+    noisePayload: (bytesText) => `冗余与报错 ${bytesText}`,
+    largestSingleOutput: (bytesText) => `最大单条 ${bytesText}`,
+    lineCount: (n) => `${n} 行`,
+    thinkingShare: (rate) => `思考占输出 ${rate}`,
+    anatomyTitle: "上下文载荷解剖",
+    anatomyBasis: "当前上下文对话载荷 · UTF-8",
+    activeSinceTurn: (n) => `自第 ${n} 轮重置起`,
+    viewTreemap: "面积图",
+    viewTree: "分类树",
+    catToolOutputs: "工具输出",
+    catToolSchemas: "工具定义",
+    catReasoning: "思考推理",
+    catAssistant: "Agent 回复",
+    catUserAndRefs: "用户消息与引用",
+    catInstructions: "指令与技能",
+    entryAgentBrief: "Agent 指令",
+    entryInstructions: "系统指令",
+    entrySkills: "已启用技能",
+    entrySchemas: (n) => `${n} 项工具定义`,
+    otherEntries: (n) => `其余 ${n} 项`,
+    itemCount: (n) => `${n} 项`,
+    statusFailed: "失败",
+    statusRedundant: "重复读取",
+    locateInChat: "定位到对话",
+    openFilePreview: "查看文件",
+    phaseRibbonLabel: "时序执行带",
+    phaseStart: "0s",
+    totalShort: "总计",
+    failedToolTime: "失败调用",
+    milestoneSpike: (n) => `最大增长 #${n}`,
+    milestoneCompacted: (n) => `已压缩 #${n}`,
+    milestoneSlow: (n) => `最慢 #${n}`,
+    milestoneFailed: (n) => `失败 #${n}`,
+    milestoneReset: (n) => `重置 #${n}`,
+    stepActionsLabel: "本步执行动作",
+    turnShort: (n) => `T${n}`
   },
   en: {
     unavailable: "Context statistics require a newer version of Latch. Update Latch to view them.",
@@ -1219,6 +1990,8 @@ var copy = {
     opReads: (n) => `R ${n}`,
     opWrites: (n) => `W ${n}`,
     opSearches: (n) => `S ${n}`,
+    opRedundant: (n) => `Re-read ×${n}`,
+    filterRedundant: "Re-read",
     moreFiles: (n, count) => `${n} more file ${count === 1 ? "entry" : "entries"}`,
     subagentStatus: {
       running: "Running",
@@ -1227,7 +2000,62 @@ var copy = {
       failed: "Failed",
       cancelled: "Cancelled",
       unknown: "Unknown"
-    }
+    },
+    diagnosticsTitle: "Execution quality & signal acquisition",
+    diagAcquisition: "Signal acquisition",
+    diagExecution: "Execution loop",
+    diagHygiene: "Payload signal-to-noise",
+    filesTouchSummary: (readFiles, modFiles) => `Read ${readFiles} files · Edited ${modFiles}`,
+    opsTouchSummary: (reads, writes) => `${reads} reads · ${writes} edits`,
+    searchCount: (n, count) => `${n} ${count === 1 ? "search" : "searches"}`,
+    zeroRedundant: "No redundant reads",
+    redundantReadsCount: (n, count) => `${n} redundant ${count === 1 ? "re-read" : "re-reads"}`,
+    failedLookupsCount: (n, count) => `${n} failed ${count === 1 ? "lookup" : "lookups"}`,
+    firstTryRate: (rate, ok, total) => `Success ${rate} (${ok}/${total})`,
+    allFirstTry: "Passed on first try",
+    unresolvedFail: "Unrecovered trailing failure",
+    failStreak: (n, count) => `${n} consecutive ${count === 1 ? "failure" : "failures"}`,
+    selfHealed: (n, count) => `Recovered from ${n} ${count === 1 ? "failure" : "failures"}`,
+    jumpFailure: "Locate failure",
+    slowSummary: (n, maxText) => `${n} slow · max ${maxText}`,
+    effectivePayloadRate: (rate) => `Effective payload ${rate}`,
+    cleanPayload: "Zero failed or redundant bytes",
+    noisePayload: (bytesText) => `Noise & errors ${bytesText}`,
+    largestSingleOutput: (bytesText) => `Largest item ${bytesText}`,
+    lineCount: (n, count) => `${n} ${count === 1 ? "line" : "lines"}`,
+    thinkingShare: (rate) => `Thinking ${rate} of output`,
+    anatomyTitle: "Active context anatomy",
+    anatomyBasis: "Active context payload · UTF-8",
+    activeSinceTurn: (n) => `Since reset at turn ${n}`,
+    viewTreemap: "Treemap",
+    viewTree: "Categories",
+    catToolOutputs: "Tool outputs",
+    catToolSchemas: "Tool definitions",
+    catReasoning: "Reasoning",
+    catAssistant: "Agent replies",
+    catUserAndRefs: "User prompts & refs",
+    catInstructions: "Instructions & skills",
+    entryAgentBrief: "Agent instructions",
+    entryInstructions: "System instructions",
+    entrySkills: "Active skills",
+    entrySchemas: (n, count) => `${n} tool ${count === 1 ? "definition" : "definitions"}`,
+    otherEntries: (n, count) => `${n} other ${count === 1 ? "item" : "items"}`,
+    itemCount: (n, count) => `${n} ${count === 1 ? "item" : "items"}`,
+    statusFailed: "Failed",
+    statusRedundant: "Redundant read",
+    locateInChat: "Locate in chat",
+    openFilePreview: "Open file",
+    phaseRibbonLabel: "Execution timeline",
+    phaseStart: "0s",
+    totalShort: "Total",
+    failedToolTime: "Failed call",
+    milestoneSpike: (n) => `Peak +Δ #${n}`,
+    milestoneCompacted: (n) => `Compacted #${n}`,
+    milestoneSlow: (n) => `Slowest #${n}`,
+    milestoneFailed: (n) => `Failed #${n}`,
+    milestoneReset: (n) => `Reset #${n}`,
+    stepActionsLabel: "Actions in this step",
+    turnShort: (n) => `T${n}`
   }
 };
 
@@ -1307,6 +2135,7 @@ var styles = `
     white-space: nowrap;
   }
   .context-badge-ok { color: var(--green); }
+  .context-badge-warn { color: var(--amber); }
   .context-badge-err { color: var(--red); }
   .context-code-tag {
     display: inline-flex;
@@ -1616,7 +2445,8 @@ var styles = `
   }
   .context-inline-jump:hover { background: var(--hover); color: var(--ink); }
   .context-inline-jump:focus-visible { outline: 1px solid var(--ink); outline-offset: 2px; }
-  .context-inline-jump-err { color: var(--red); }
+  .context-inline-jump-err { color: var(--red); border-color: var(--red-line); }
+  .context-inline-jump-warn { color: var(--amber); border-color: var(--amber-line); }
   .context-window-figure {
     display: grid;
     gap: var(--sp-8);
@@ -1656,7 +2486,7 @@ var styles = `
   }
   .context-window-amounts small { display: block; font-weight: 400; }
   .context-window-meter {
-    display: block;
+    display: flex;
     height: var(--sp-10);
     overflow: hidden;
     border-radius: var(--r-full);
@@ -1664,8 +2494,25 @@ var styles = `
   }
   .context-window-meter > span, .context-window-choice-meter > span {
     display: block;
+    flex: none;
     height: 100%;
     background: var(--chart-1);
+  }
+  .context-window-meter-seg {
+    display: block;
+    flex: none;
+    height: 100%;
+  }
+  .context-window-meter-seg + .context-window-meter-seg {
+    box-shadow: inset 1px 0 var(--canvas);
+  }
+  .context-window-meter-reserve {
+    display: block;
+    flex: none;
+    height: 100%;
+    margin-inline-start: auto;
+    border-inline-start: 1px dashed var(--amber-icon);
+    background: repeating-linear-gradient(-45deg, var(--amber-line) 0 3px, transparent 3px 6px);
   }
   .context-window-choice-meter {
     grid-column: 1 / -1;
@@ -1894,6 +2741,276 @@ var styles = `
   .context-tool-result-link span {
     color: var(--muted);
   }
+  .context-diag-list { display: grid; gap: var(--sp-8); }
+  .context-diag-row {
+    display: grid;
+    gap: var(--sp-6);
+    padding: var(--sp-8) var(--sp-10);
+    border-radius: var(--r-8);
+    background: var(--sunken);
+  }
+  .context-diag-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-4) var(--sp-8);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .context-diag-title { color: var(--ink); font-weight: 600; }
+  .context-diag-fact { color: var(--muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .context-diag-signals { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); }
+  .context-diag-row .context-badge { background: var(--tag); }
+  .context-diag-row .context-inline-jump { background: var(--canvas); }
+  .context-diag-row .context-inline-jump:hover { border-color: var(--line-strong); background: var(--hover); }
+  .context-donut-layout {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--sp-12);
+  }
+  .context-donut-box { position: relative; width: 92px; height: 92px; display: grid; place-items: center; }
+  .context-donut-center {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: var(--sp-8);
+    text-align: center;
+    pointer-events: none;
+  }
+  .context-donut-center strong {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-weight: 600;
+  }
+  .context-donut-center span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+  }
+  .context-donut-legend {
+    display: grid;
+    gap: var(--sp-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .context-donut-legend li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+  .context-donut-legend-name {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+    color: var(--ink-2);
+  }
+  .context-donut-legend-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .context-donut-legend-vals {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--sp-6);
+    flex: none;
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .context-donut-legend-pct { min-width: 4.5ch; text-align: end; color: var(--muted); font-weight: 400; }
+  .context-phase-ribbon-wrap { display: grid; gap: var(--sp-4); margin-top: var(--sp-4); }
+  .context-phase-ribbon {
+    display: flex;
+    height: var(--sp-10);
+    overflow: hidden;
+    border-radius: var(--r-4);
+    background: var(--track);
+  }
+  .context-phase-slice { display: block; min-width: var(--sp-2); height: 100%; padding: 0; border: 0; }
+  .context-phase-slice + .context-phase-slice { box-shadow: inset 1px 0 var(--canvas); }
+  .context-phase-slice-btn { cursor: pointer; }
+  .context-phase-slice-btn:focus-visible { outline: 1px solid var(--ink); outline-offset: -1px; }
+  .context-phase-ticks {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+  }
+  .context-anatomy-caption { margin-bottom: var(--sp-8); }
+  .context-treemap-stage {
+    position: relative;
+    width: 100%;
+    height: 168px;
+    overflow: hidden;
+    border-radius: var(--r-8);
+    background: var(--sunken);
+  }
+  .context-treemap-cell {
+    --treemap-hue: var(--faint);
+    position: absolute;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+    padding: var(--sp-4) var(--sp-6);
+    border: 0;
+    border-inline-start: 3px solid var(--treemap-hue);
+    box-shadow: inset 0 0 0 1px var(--canvas);
+    background: color-mix(in srgb, var(--treemap-hue) 15%, var(--sunken));
+    color: var(--ink);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .context-treemap-cell:hover { background: color-mix(in srgb, var(--treemap-hue) 24%, var(--sunken)); }
+  .context-treemap-cell[data-status='failed'] {
+    border-inline-start-color: var(--red);
+    background: color-mix(in srgb, var(--red) 16%, var(--sunken));
+  }
+  .context-treemap-cell[data-status='failed']:hover { background: color-mix(in srgb, var(--red) 24%, var(--sunken)); }
+  .context-treemap-cell[data-status='redundant'] {
+    border-inline-start-color: var(--amber-icon);
+    background: color-mix(in srgb, var(--amber-icon) 14%, var(--sunken));
+  }
+  .context-treemap-cell[data-status='redundant']:hover { background: color-mix(in srgb, var(--amber-icon) 22%, var(--sunken)); }
+  .context-treemap-cell[aria-pressed='true'] {
+    z-index: 2;
+    box-shadow: inset 0 0 0 1.5px var(--ink), inset 0 0 0 2.5px var(--canvas);
+  }
+  .context-treemap-cell:focus-visible { z-index: 3; outline: 2px solid var(--ink); outline-offset: -2px; }
+  .context-treemap-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    font-weight: 600;
+  }
+  .context-treemap-size {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-2);
+    font-family: var(--mono);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+  }
+  .context-anatomy-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-6) var(--sp-12);
+    margin: var(--sp-8) 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    color: var(--ink-2);
+  }
+  .context-anatomy-legend li { display: inline-flex; align-items: center; gap: var(--sp-4); }
+  .context-anatomy-legend-pct { color: var(--muted); }
+  .context-treemap-inspector {
+    display: grid;
+    gap: var(--sp-6);
+    margin-top: var(--sp-8);
+    padding: var(--sp-8) var(--sp-10);
+    border-radius: var(--r-8);
+    background: var(--sunken);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .context-treemap-inspector-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4) var(--sp-8);
+  }
+  .context-anatomy-tree { display: grid; gap: var(--sp-6); }
+  .context-anatomy-cat { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-8); }
+  .context-anatomy-cat-btn {
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4) var(--sp-8);
+    width: 100%;
+    padding: var(--sp-8) var(--sp-10);
+    border: 0;
+    background: var(--sunken);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    text-align: start;
+    cursor: pointer;
+  }
+  .context-anatomy-cat-btn:hover { background: var(--hover); }
+  .context-anatomy-cat-btn:focus-visible { outline: 1px solid var(--ink); outline-offset: -1px; }
+  .context-anatomy-entries { display: grid; gap: var(--sp-4); padding: var(--sp-6); border-top: 1px solid var(--line); }
+  .context-milestone-strip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); margin-bottom: var(--sp-8); }
+  .context-turn-band { display: flex; gap: var(--sp-2); margin-top: var(--sp-4); }
+  .context-turn-band-seg {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: var(--sp-2) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-4);
+    background: var(--sunken);
+    color: var(--muted);
+    font: inherit;
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    text-align: center;
+    cursor: pointer;
+  }
+  .context-turn-band-seg:hover { background: var(--hover); color: var(--ink); }
+  .context-turn-band-seg[aria-pressed='true'] { border-color: var(--line-strong); color: var(--ink); font-weight: 600; }
+  .context-turn-band-seg:focus-visible { outline: 1px solid var(--ink); outline-offset: 1px; }
+  .context-step-actions { display: grid; gap: var(--sp-4); padding-top: var(--sp-6); border-top: 1px solid var(--line); }
+  .context-step-action-row {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    width: 100%;
+    padding: var(--sp-4) var(--sp-6);
+    border: 1px solid var(--line);
+    border-radius: var(--r-6);
+    background: var(--canvas);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    text-align: start;
+  }
+  .context-step-action-btn { cursor: pointer; }
+  .context-step-action-btn:hover { background: var(--hover); }
+  .context-step-action-btn:focus-visible { outline: 1px solid var(--ink); outline-offset: 1px; }
 }
 @container (min-width: 680px) {
   .context-insights .context-insights-grid {
@@ -1975,7 +3092,7 @@ function latestRequest(env, request) {
     )
   );
 }
-function windowUsage(env, report, breakdown) {
+function windowUsage(env, report, breakdown, anatomy) {
   const { h, t, fmt } = env;
   const { used, size } = report;
   if (used === void 0 || !(size !== void 0 && size > 0)) {
@@ -1985,11 +3102,31 @@ function windowUsage(env, report, breakdown) {
     ]);
   }
   const share = used / size;
+  const clampedShare = Math.min(share, 1);
   const percent = fmt.percent(share);
   const value = windowReading(fmt, used, size);
   const remaining = size - used;
   const unusedParts = breakdown?.categories.filter((part) => part.kind === "free" || part.kind === "buffer");
+  const bufferTokens = breakdown?.categories.filter((part) => part.kind === "buffer" && part.tokens > 0).reduce((acc, part) => acc + part.tokens, 0);
+  const reserveShare = bufferTokens && bufferTokens > 0 && used + bufferTokens <= size ? Math.min(1 - clampedShare, bufferTokens / size) : 0;
   const includesBuffer = unusedParts?.some((part) => part.kind === "buffer" && part.tokens > 0) && sumParts(unusedParts) === remaining;
+  const breakdownUsedParts = breakdown ? categoryParts(
+    breakdown.categories.filter((part) => part.kind === "used" && part.tokens > 0),
+    t
+  ) : [];
+  const breakdownUsedSum = sumParts(breakdownUsedParts);
+  const subSegments = breakdownUsedParts.length > 0 && used > 0 && breakdownUsedSum <= used ? [
+    ...breakdownUsedParts.map((part) => ({
+      key: part.label,
+      widthPct: part.tokens / used * clampedShare * 100,
+      color: partColor(part)
+    })),
+    ...breakdownUsedSum < used ? [{ key: "__unclassified__", widthPct: (used - breakdownUsedSum) / used * clampedShare * 100, color: "var(--faint)" }] : []
+  ] : anatomy && anatomy.totalBytes > 0 && anatomy.categories.length > 1 ? anatomy.categories.map((cat) => ({
+    key: cat.id,
+    widthPct: cat.bytes / anatomy.totalBytes * clampedShare * 100,
+    color: anatomyColor(cat.id)
+  })) : void 0;
   return h(
     "div",
     { className: "context-window-figure" },
@@ -2005,7 +3142,18 @@ function windowUsage(env, report, breakdown) {
         "aria-valuenow": Math.min(used, size),
         "aria-valuetext": `${value} · ${percent}`
       },
-      h("span", { style: { width: `${Math.min(share, 1) * 100}%` } })
+      subSegments ? subSegments.map(
+        (seg) => h("i", {
+          key: seg.key,
+          className: "context-window-meter-seg",
+          style: { width: `${seg.widthPct}%`, background: seg.color }
+        })
+      ) : h("span", { style: { width: `${clampedShare * 100}%` } }),
+      reserveShare > 0 && h("i", {
+        className: "context-window-meter-reserve",
+        title: t.buffer,
+        style: { width: `${reserveShare * 100}%` }
+      })
     ),
     countRows(
       env,
@@ -2210,7 +3358,7 @@ function compactionHistory(env, events, revealTurn) {
     )
   );
 }
-function windowHistory(env, context, revealTurn, pinned, setPinned, stepState) {
+function windowHistory(env, context, revealTurn, revealTool, revealFile, pinned, setPinned, stepState, anatomyState) {
   const { window: latest, windows, windowSteps, events = [] } = context;
   const { h, ui, t, fmt, fragment, counted } = env;
   const reports = windows.filter((row) => row.window);
@@ -2253,7 +3401,12 @@ function windowHistory(env, context, revealTurn, pinned, setPinned, stepState) {
           !showHistory && completedCompactions.has(focusedTurn.ref) && h("span", { className: "window-compaction-badge" }, t.compacted)
         )
       ),
-      report ? h(fragment, null, windowUsage(env, report, breakdown), reportTime(env, windowSource, report.at)) : h("p", null, t.noWindow),
+      report ? h(
+        fragment,
+        null,
+        windowUsage(env, report, breakdown, !pinnedSample ? context.anatomy : void 0),
+        reportTime(env, windowSource, report.at)
+      ) : h("p", null, t.noWindow),
       (focusedTurn && revealTurn || pinnedSample) && h(
         "div",
         { className: "context-window-actions" },
@@ -2261,8 +3414,10 @@ function windowHistory(env, context, revealTurn, pinned, setPinned, stepState) {
         pinnedSample && h(ui.Button, { variant: "ghost", onClick: () => setPinned(void 0) }, t.latestWindow)
       )
     ),
-    vitalsSection(env, context.vitals),
-    stepTimelineSection(env, windowSteps, revealTurn, stepState),
+    diagnosticsSection(env, context.diagnostics, revealTurn, revealTool, revealFile),
+    vitalsSection(env, context.vitals, context.timelineRibbon, revealTool),
+    anatomySection(env, context.anatomy, revealTurn, revealTool, revealFile, anatomyState),
+    stepTimelineSection(env, windowSteps, revealTurn, stepState, revealTool),
     showHistory && h(
       "section",
       { className: "context-window-history" },
@@ -2511,6 +3666,9 @@ function ContextInsights({
   const [cmdProgramFilter, setCmdProgramFilter] = react.useState();
   const [fileOpFilter, setFileOpFilter] = react.useState("all");
   const [fileQuery, setFileQuery] = react.useState("");
+  const [anatomyView, setAnatomyView] = react.useState("treemap");
+  const [anatomySelectedId, setAnatomySelectedId] = react.useState();
+  const [anatomyOpenCat, setAnatomyOpenCat] = react.useState();
   const stepState = { mode: stepMode, setMode: setStepMode, pinnedSeq: pinnedStepSeq, setPinnedSeq: setPinnedStepSeq };
   const cmdState = {
     statusFilter: cmdStatusFilter,
@@ -2519,6 +3677,14 @@ function ContextInsights({
     setProgramFilter: setCmdProgramFilter
   };
   const fileState = { opFilter: fileOpFilter, setOpFilter: setFileOpFilter, query: fileQuery, setQuery: setFileQuery };
+  const anatomyState = {
+    viewMode: anatomyView,
+    setViewMode: setAnatomyView,
+    selectedId: anatomySelectedId,
+    setSelectedId: setAnatomySelectedId,
+    openCatId: anatomyOpenCat,
+    setOpenCatId: setAnatomyOpenCat
+  };
   const t = copy[locale] ?? copy["zh-CN"];
   const fmt = formatters(locale);
   const env = { h, react, ui, t, fmt, fragment, counted: (key, n) => t[key](fmt.number(n), n) };
@@ -2536,9 +3702,25 @@ function ContextInsights({
         fragment,
         null,
         context.loadingOlder && h("p", { className: "context-loading-note context-span-full" }, t.loadingOlder),
-        showWindows && windowHistory(env, context, revealTurn, pinnedWindow, setPinnedWindow, stepState),
+        showWindows && windowHistory(
+          env,
+          context,
+          revealTurn,
+          revealTool,
+          revealFile,
+          pinnedWindow,
+          setPinnedWindow,
+          stepState,
+          anatomyState
+        ),
         context.steps.length > 0 ? requestHistory(env, context.steps, revealTurn, revealTool, pinned, setPinned) : context.request && latestRequest(env, context.request),
-        !showWindows && vitalsSection(env, context.vitals),
+        !showWindows && h(
+          fragment,
+          null,
+          diagnosticsSection(env, context.diagnostics, revealTurn, revealTool, revealFile),
+          vitalsSection(env, context.vitals, context.timelineRibbon, revealTool),
+          anatomySection(env, context.anatomy, revealTurn, revealTool, revealFile, anatomyState)
+        ),
         fresh && h("section", null, h("h3", null, t.record), reportTime(env, t.fresh, fresh)),
         toolActivitySection(env, context.tools, context.toolDetails, revealTool),
         commandsSection(env, context.commands, revealTool, cmdState),

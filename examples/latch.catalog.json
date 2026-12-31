@@ -79,17 +79,17 @@
       "zh": {
         "name": "上下文",
         "kind": "会话面板",
-        "summary": "查看上下文窗口占用、逐步与逐轮演变、缓存命中率、耗时分布，以及工具、命令与文件活动。",
-        "use": "在会话右栏点「＋」或输入 /context 打开「上下文」，也可点右上角「铺满」切换双栏视图。可切换总量与增量查看每一步或每一轮的窗口变化，筛选失败与慢命令、按路径查看文件读写与增删行数，并一键定位到原对话或打开文件改动。",
-        "agent": "供你查看会话统计，Agent 无需执行额外步骤。",
+        "summary": "在右侧栏诊断 Agent 信息获取与执行自愈质量，通过环形图、时序执行带与 2D 面积图透视真实上下文载荷。",
+        "use": "在会话右栏点「＋」、点击底栏窗口用量或输入 /context 打开「上下文」。直观查看重复读取、检索命中、连续失败自愈与载荷信噪比，用 2D 面积图与分类树定位最大入窗载荷，并按步骤、命令或文件一键定位到原对话或打开文件改动。",
+        "agent": "供你从真实上下文评估 Agent 表现与有效信息获取，Agent 无需执行额外步骤。",
         "access": "面板与工作台页面同权。上下文接口提供当前会话的只读统计以及回合、工具与文件跳转。首次应用这份代码需在 Mac 确认。"
       },
       "en": {
         "name": "Context",
         "kind": "Session panel",
-        "summary": "Inspect context window usage, step and turn evolution, cache hit rate, timing split, and tool, command and file activity.",
-        "use": "Choose + in the session sidebar or run /context to open Context, and expand the panel for a two-column view. Switch between total and delta step timelines, filter failed or slow commands, inspect modified and read files, and jump to turns, tool rows or file previews.",
-        "agent": "Shows you session statistics without requiring extra work from the agent.",
+        "summary": "Diagnose agent signal acquisition and execution recovery in the right sidebar with donut rings, execution timelines, and a 2D payload treemap.",
+        "use": "Choose + in the session sidebar, click the bottom window metric, or run /context to open Context. Spot redundant reads, failed lookups, retry recovery, and noisy tool outputs, inspect active payload composition in a 2D treemap or category tree, and jump straight to turns, tool rows, or file previews.",
+        "agent": "Lets you evaluate agent behavior and effective context acquisition without extra work from the agent.",
         "access": "The panel runs with workbench page permissions. The context interface provides read-only statistics and navigation to turns, tool rows and project files for the current session. Confirm this code on the host Mac before applying it."
       }
     },
