@@ -138,7 +138,7 @@ function Harness() {
           onReveal={reading.reveal}
         />
       )}
-      <div className="transcript" ref={reading.containerRef} {...reading.handlers} tabIndex={0} aria-label="会话记录">
+      <div className="transcript" ref={reading.containerRef} {...reading.handlers} aria-label="会话记录">
         <div className="transcript-content" ref={reading.contentRef}>
           {detail && (
             <Transcript

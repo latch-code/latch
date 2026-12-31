@@ -551,12 +551,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
           {frame}
         </header>
         {continuing ? (
-          <div
-            className="agent-chat-body has-past"
-            ref={reading.containerRef}
-            {...reading.handlers}
-            tabIndex={0}
-            aria-label={COPY.history(name)}>
+          <div className="agent-chat-body has-past" ref={reading.containerRef} {...reading.handlers} aria-label={COPY.history(name)}>
             <div className="transcript-content" ref={reading.contentRef}>
               <AgentChatHistory shell={shell} owner={owner} reading={reading} />
               {earlier}

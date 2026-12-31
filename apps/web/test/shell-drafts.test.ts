@@ -469,7 +469,7 @@ it("keeps the right panel shut on untouched sessions and remembers each session'
 
   await act(async () => toggle.click())
   await settle()
-  const overviewChoice = container!.querySelector<HTMLElement>('.panel-empty-choice[aria-keyshortcuts="O"]')
+  const overviewChoice = container!.querySelector<HTMLElement>('.panel-empty-choice[data-panel="overview"]')
   expect(overviewChoice).not.toBeNull()
   await act(async () => overviewChoice!.click())
   await settle()

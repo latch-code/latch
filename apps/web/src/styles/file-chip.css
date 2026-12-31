@@ -197,11 +197,6 @@
   background: var(--content-chip-wash-strong);
 }
 
-.file-chip-peek-hint {
-  display: block;
-  margin-top: var(--sp-2);
-  font-size: var(--fs-caption);
-}
 .file-peek.ui-modal-page {
   width: min(860px, calc(100vw - 2 * var(--sp-16)));
   height: min(720px, calc(100dvh - 2 * var(--sp-16)));

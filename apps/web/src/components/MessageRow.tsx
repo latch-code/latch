@@ -62,9 +62,7 @@ export function TimeLabel({ at, tip }: { at: number; tip?: (now: number) => Reac
   const now = useMinuteValue(time => new Date(time).setHours(0, 0, 0, 0))
   return (
     <Tooltip content={tip?.(now) ?? absoluteTime(at)}>
-      <time dateTime={new Date(at).toISOString()} tabIndex={0}>
-        {messageTime(at, now)}
-      </time>
+      <time dateTime={new Date(at).toISOString()}>{messageTime(at, now)}</time>
     </Tooltip>
   )
 }
@@ -269,7 +267,7 @@ export const AuthorLine = memo(function AuthorLine({
   return (
     <div className="assistant-meta">
       <Tooltip content={boundary && [boundary.label, boundary.detail].filter(Boolean).join('。')}>
-        <span className="assistant-meta-who" tabIndex={boundary ? 0 : undefined}>
+        <span className="assistant-meta-who">
           {/* The turn's source, not the harness's state now: the tile never draws readiness here. */}
           <MarkTile mark={harness?.capabilities.display.mark} size={16} />
           <span className="assistant-meta-name">{name}</span>
@@ -282,16 +280,14 @@ export const AuthorLine = memo(function AuthorLine({
       )}
       {fallback && (
         <Tooltip content={COPY.answeredBy(fallback)}>
-          <span className="assistant-meta-fallback" tabIndex={0}>
+          <span className="assistant-meta-fallback">
             <Badge>{COPY.fallback}</Badge>
           </span>
         </Tooltip>
       )}
       {chosen && model && (
         <Tooltip content={chosen.reported ? COPY.reportedModel(chosen.model, model) : COPY.unreportedModel(chosen.model, model)}>
-          <span className="assistant-meta-chosen" tabIndex={0}>
-            {COPY.chosenModel(chosen.model)}
-          </span>
+          <span className="assistant-meta-chosen">{COPY.chosenModel(chosen.model)}</span>
         </Tooltip>
       )}
       {status && <span className="assistant-meta-status">{status}</span>}
@@ -411,14 +407,12 @@ function UserMessage({
       }>
       {note && (
         <Tooltip content={note}>
-          <p className="message-change-note" tabIndex={0}>
-            {COPY.undoTold(voice ?? 'Harness')}
-          </p>
+          <p className="message-change-note">{COPY.undoTold(voice ?? 'Harness')}</p>
         </Tooltip>
       )}
       {message.steered && (
         <Tooltip content={steerCopy?.[1] ?? COPY.steeredTip(voice ?? 'Harness')}>
-          <p className="message-change-note message-steered" tabIndex={0} data-delivery={steer}>
+          <p className="message-change-note message-steered" data-delivery={steer}>
             {steerCopy?.[0] ?? COPY.steered}
           </p>
         </Tooltip>

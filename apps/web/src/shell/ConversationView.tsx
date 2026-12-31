@@ -1211,7 +1211,6 @@ export function ConversationView({
                     ref={reading.containerRef}
                     {...reading.handlers}
                     data-backdrop-scroll={showBackdrop ? '' : undefined}
-                    tabIndex={0}
                     aria-label={SHELL_COPY.transcript}>
                     <div
                       className="transcript-content"

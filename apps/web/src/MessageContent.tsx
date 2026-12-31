@@ -533,7 +533,7 @@ const CodeBlock = memo(function CodeBlock({
         </button>
       </div>
       {tail && <p className="message-code-tail-note">{COPY.foldedLines(lines - TAIL_LINES)}</p>}
-      <pre ref={pre} id={codeId} tabIndex={0} aria-label={language ? COPY.namedCode(language) : COPY.codeContent}>
+      <pre ref={pre} id={codeId} aria-label={language ? COPY.namedCode(language) : COPY.codeContent}>
         <code>
           <HighlightedCode
             code={code}
@@ -1065,7 +1065,7 @@ function Paragraph({ node, children, ...props }: ComponentProps<'p'> & { node?: 
 
 function ReplyTable({ node: _node, ...props }: ComponentProps<'table'> & { node?: unknown }) {
   return (
-    <div className="message-table-scroll" tabIndex={0} role="region" aria-label={COPY.table}>
+    <div className="message-table-scroll" role="region" aria-label={COPY.table}>
       <table {...props} />
     </div>
   )

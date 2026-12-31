@@ -50,7 +50,7 @@
   opacity: 1;
   transition: opacity var(--m-micro) var(--e-micro) 300ms;
 }
-.ui-resize-handle:is([data-dragging], :focus-visible)::after {
+.ui-resize-handle[data-dragging]::after {
   opacity: 1;
   transition-delay: 0s;
 }

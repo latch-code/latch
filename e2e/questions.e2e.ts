@@ -92,9 +92,9 @@ test('keeps text written before a question arrived as the next message, until å…
     page.on('request', observeAnswer)
     await page.locator('#session-navigation [data-space-primary]').click()
     await page.keyboard.press('1')
-    // The 1 went into the start screen's input, as its draft. The session under it is still the sidebar's current row;
-    // it leads back.
-    await page.locator('.sidebar [data-task-id][aria-current]').filter({ visible: true }).first().click()
+    // The 1 went into the start screen's input, as its draft. The session under it is still in the sidebar;
+    // clicking its row leads back.
+    await page.locator(`.sidebar [data-task-id="${sessionId}"]`).filter({ visible: true }).first().click()
     await page.locator('.question-card:not([data-arming])').waitFor()
     expect(answersWhileCovered).toBe(0)
     expect(seen).toEqual([])

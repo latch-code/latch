@@ -48,7 +48,7 @@ import {
   useMediaQuery,
   useTypeahead,
 } from './internal.ts'
-import { onPointerMoved } from './pointer.ts'
+import { isKeyboardFocusVisible, onPointerMoved } from './pointer.ts'
 import { Tooltip } from './tooltip.tsx'
 
 // ---- The layer ----------------------------------------------------------------------------------------------------
@@ -1057,13 +1057,13 @@ export function Menu({
       if (event.target instanceof Node && button.contains(event.target)) show()
     }
     const focus = () => {
-      if (button.matches(':focus-visible')) show()
+      if (isKeyboardFocusVisible(button)) show()
     }
     const leave = () => {
       stay()
       // Allow the pointer to cross the gap between the trigger and its menu.
       timer = setTimeout(() => {
-        if (preview.current && !button.matches(':focus-visible') && !menu.contains(document.activeElement)) setOpen(false)
+        if (preview.current && !isKeyboardFocusVisible(button) && !menu.contains(document.activeElement)) setOpen(false)
       }, 160)
     }
     const escape = (event: globalThis.KeyboardEvent) => {

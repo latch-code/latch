@@ -1,11 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { CSSProperties, FocusEvent, KeyboardEvent, PointerEvent } from 'react'
+import type { CSSProperties, PointerEvent } from 'react'
 import { splitChangeNote, type Message } from '@latch-code/protocol'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { ownTextStart, type Turn } from '../conversation.ts'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { escapeHiddenCharacters } from './VisibleText.tsx'
-import { loadAllHistory, loadOlderHistory } from '../core/sessionHistory.ts'
 
 const MIN_TURNS = 6
 const PREVIEW_LIMIT = 240
@@ -66,21 +65,17 @@ function keepMarkerInView(track: HTMLElement, button: HTMLElement | null) {
 const markerButton = (target: EventTarget | null) =>
   target instanceof Element ? target.closest<HTMLButtonElement>('[data-turn-index]') : null
 
-/** Where the next marks go once older pages are in: the first of the session, or the one right before a mark. */
-type FocusAfterRead = { first: true } | { before: string }
-
 export const ConversationRail = memo(function ConversationRail({
   turns,
-  sessionId,
+  sessionId: _sessionId,
   earlierTurns = 0,
-  older = false,
+  older: _older = false,
   liveId,
   getReadingMessageId,
   subscribeToReadingAnchor,
   onReveal,
 }: {
   turns: readonly Turn[]
-  /** The session the marks belong to, whose older pages ↑ past the first mark and Home read. */
   sessionId?: string
   /** Turns before the first held one (`history.earlier.turns`): marks are numbered in the whole session. */
   earlierTurns?: number
@@ -107,45 +102,14 @@ export const ConversationRail = memo(function ConversationRail({
   const resumeHoverOnMovement = useRef(false)
   const touchBrowsing = useRef(false)
   const [hovered, setHovered] = useState<HTMLButtonElement | null>(null)
-  const [focused, setFocused] = useState<string | null>(null)
-  const [focusPreview, setFocusPreview] = useState<HTMLButtonElement | null>(null)
-  const trigger = hovered ?? focusPreview
+  const trigger = hovered
   const excerpt = trigger ? markers[byMessage.get(trigger.value) ?? -1]?.excerpt : undefined
-  const tabIndex = (focused === null ? undefined : byMessage.get(focused)) ?? currentIndex ?? 0
-  const viewIndex = currentIndex ?? tabIndex
-  // A move past the first held mark reads older pages first and lands once their marks are drawn.
-  const [focusAfterRead, setFocusAfterRead] = useState<FocusAfterRead | null>(null)
-  const reading = useRef<FocusAfterRead | null>(null)
-  useLayoutEffect(() => {
-    const scroller = track.current
-    if (!focusAfterRead || !scroller) return
-    // Until the marks read are drawn the first mark is still the one moved from.
-    const before = 'first' in focusAfterRead ? undefined : byMessage.get(focusAfterRead.before)
-    if ('first' in focusAfterRead ? older : before === 0) return
-    setFocusAfterRead(null)
-    const index = before === undefined ? ('first' in focusAfterRead ? 0 : -1) : before - 1
-    if (index < 0) return
-    const target = scroller.children.item(index)
-    if (!(target instanceof HTMLButtonElement)) return
-    keepMarkerInView(scroller, target)
-    target.focus({ preventScroll: true })
-  }, [focusAfterRead, byMessage, older])
-  const readThen = (after: FocusAfterRead) => {
-    if (!sessionId || reading.current) return
-    reading.current = after
-    void ('first' in after ? loadAllHistory(sessionId) : loadOlderHistory(sessionId))
-      .then(read => {
-        if (read && reading.current === after) setFocusAfterRead(after)
-      })
-      .finally(() => {
-        if (reading.current === after) reading.current = null
-      })
-  }
+  const viewIndex = currentIndex ?? 0
 
   const keepCurrentInView = useCallback(() => {
     const scroller = track.current
-    if (scroller && !pointerInside.current && !touchBrowsing.current && !scroller.querySelector(':focus-visible')) {
-      const current = scroller.querySelector<HTMLElement>('[aria-current="true"]') ?? scroller.querySelector<HTMLElement>('[tabindex="0"]')
+    if (scroller && !pointerInside.current && !touchBrowsing.current) {
+      const current = scroller.querySelector<HTMLElement>('[aria-current="true"]')
       keepMarkerInView(scroller, current)
     }
   }, [])
@@ -191,7 +155,6 @@ export const ConversationRail = memo(function ConversationRail({
 
   const dismiss = useCallback(() => {
     setHovered(null)
-    setFocusPreview(null)
   }, [])
   useLayoutEffect(() => {
     if (!visible) return
@@ -238,56 +201,6 @@ export const ConversationRail = memo(function ConversationRail({
     resumeHoverOnMovement.current = false
     pointerOver(event)
   }
-  const focus = (event: FocusEvent<HTMLElement>) => {
-    const button = markerButton(event.target)
-    if (!button?.matches(':focus-visible')) return
-    setFocused(button.value)
-    setFocusPreview(button)
-  }
-  const keyDown = (event: KeyboardEvent<HTMLElement>) => {
-    const button = markerButton(event.target)
-    const scroller = track.current
-    if (!button || !scroller || event.altKey || event.ctrlKey || event.metaKey) return
-    const index = Number(button.dataset.turnIndex)
-    const last = markers.length - 1
-    // Another move replaces one still waiting on older marks.
-    reading.current = null
-    setFocusAfterRead(null)
-    let next: number
-    switch (event.key) {
-      case 'ArrowUp':
-        if (index === 0 && older) {
-          event.preventDefault()
-          readThen({ before: markers[0]!.id })
-          return
-        }
-        next = Math.max(0, index - 1)
-        break
-      case 'ArrowDown':
-        next = Math.min(last, index + 1)
-        break
-      case 'Home':
-        if (older) {
-          event.preventDefault()
-          readThen({ first: true })
-          return
-        }
-        next = 0
-        break
-      case 'End':
-        next = last
-        break
-      default:
-        return
-    }
-    event.preventDefault()
-    setHovered(null)
-    const target = scroller.children.item(next)
-    if (!(target instanceof HTMLButtonElement)) return
-    keepMarkerInView(scroller, target)
-    target.focus({ preventScroll: true })
-  }
-
   if (!visible) return null
   return (
     <nav
@@ -302,15 +215,7 @@ export const ConversationRail = memo(function ConversationRail({
         setHovered(null)
         keepCurrentInView()
       }}
-      onPointerDown={dismiss}
-      onFocus={focus}
-      onBlur={event => {
-        if (event.currentTarget.contains(event.relatedTarget)) return
-        setFocused(null)
-        setFocusPreview(null)
-        keepCurrentInView()
-      }}
-      onKeyDown={keyDown}>
+      onPointerDown={dismiss}>
       <div
         className="conversation-rail-track"
         ref={track}
@@ -323,7 +228,7 @@ export const ConversationRail = memo(function ConversationRail({
             value={marker.id}
             data-turn-index={index}
             data-preview={trigger?.value === marker.id ? '' : undefined}
-            tabIndex={index === tabIndex ? 0 : -1}
+            tabIndex={-1}
             aria-current={index === currentIndex ? true : undefined}
             aria-label={`${earlierTurns + index + 1} · ${marker.excerpt}`}
             onClick={() => {

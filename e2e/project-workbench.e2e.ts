@@ -296,19 +296,10 @@ it('previews the rail without moving the stage and keeps navigation, focus and p
     await page.keyboard.press('Escape')
     await body.waitFor({ state: 'hidden' })
     await focused(agent)
-    await page.keyboard.press('Alt+Shift+h')
-    await dialog.getByText(finished, { exact: true }).waitFor()
-    await capture(page, 'v3-recent')
-    await focused(dialog.getByRole('button').filter({ hasText: finished }))
-    await page.keyboard.press('Enter')
+    await button(page, '后退').click()
     await expect.poll(() => promptValue(editor)).toBe(draft)
     await button(page, '展开侧栏').click()
     await body.waitFor()
-    await button(rail, '搜索').focus()
-    await page.keyboard.press('F6')
-    await expect.poll(() => body.evaluate(n => n.contains(document.activeElement))).toBe(true)
-    await page.keyboard.press('Shift+F6')
-    await expect.poll(() => rail.evaluate(n => n.contains(document.activeElement))).toBe(true)
     await editor.focus()
     await capture(page, 'v3-session')
     // Exercise real, motion-enabled changes. Record timings for inspection, assert layout and editor continuity.
@@ -950,13 +941,9 @@ it('keeps results in the inbox when the badge reaches zero and does not steal se
     expect(await result.getAttribute('aria-current')).toBe('true')
     expect(await list.locator('.inbox-group').allTextContents()).toEqual(['需要你确认', '需要核对', '结果和提议'])
     expect(await list.locator('button').count()).toBe(3)
-    await preview.focus()
-    await page.keyboard.press('Shift+F6')
-    await expect.poll(() => result.evaluate(node => node === document.activeElement)).toBe(true)
+    await result.focus()
     await page.keyboard.press('ArrowUp')
     await expect.poll(() => needsCheck.getAttribute('aria-current')).toBe('true')
-    await page.keyboard.press('F6')
-    await expect.poll(() => preview.evaluate(node => node.contains(document.activeElement))).toBe(true)
     await decision.click()
     for (const [width, height] of [
       [1440, 900],
@@ -2598,6 +2585,15 @@ it('resizes and hides the project panel independently of the session inspector',
     await expect.poll(width).toBe(400)
     await capture(page, 'project-panel-default')
 
+    const dragHandle = async (dx: number) => {
+      const box = (await handle.boundingBox())!
+      const hx = box.x + box.width / 2
+      const hy = box.y + box.height / 2
+      await page.mouse.move(hx, hy)
+      await page.mouse.down()
+      await page.mouse.move(hx + dx, hy, { steps: 6 })
+      await page.mouse.up()
+    }
     const edge = (await panel.boundingBox())!
     const y = edge.y + edge.height / 2
     await page.mouse.move(edge.x, y)
@@ -2606,9 +2602,9 @@ it('resizes and hides the project panel independently of the session inspector',
     await expect.poll(width).toBe(480)
     expect(await page.locator('.titlebar-views').evaluate(el => el.getBoundingClientRect().right)).toBe(1504)
     await page.mouse.up()
-    await handle.press('Home')
+    await dragHandle(300)
     await expect.poll(width).toBe(360)
-    await handle.press('End')
+    await dragHandle(-600)
     await expect.poll(width).toBe(726)
     await page.setViewportSize({ width: 1280, height: 900 })
     await expect.poll(width).toBe(494)
@@ -2626,8 +2622,7 @@ it('resizes and hides the project panel independently of the session inspector',
     await expect.poll(width).toBe(726)
     await handle.dblclick()
     await expect.poll(width).toBe(400)
-    await handle.press('Shift+ArrowLeft')
-    await handle.press('ArrowRight')
+    await dragHandle(-24)
     await expect.poll(width).toBe(424)
 
     await button(panel, '关闭侧边面板').click()
@@ -4077,13 +4072,6 @@ it('leads back with 后退 to the exact place of a project page from every place
     }
     await capture(page, 'back-place')
     expect(seen).toEqual(expected)
-    // 最近访问 lists the same places. The new Agent's form is passed over once it is left.
-    await page.keyboard.press('Alt+Shift+h')
-    const recent = page.getByRole('dialog', { name: '最近访问' })
-    await recent.getByRole('button', { name: '定时任务' }).waitFor()
-    expect(await recent.getByRole('button', { name: '新建 Agent' }).count()).toBe(0)
-    await page.keyboard.press('Escape')
-    await recent.waitFor({ state: 'hidden' })
     // The other list's own place first, so that every stop below is one the person chose.
     await showSidebarSpace(page, chats)
     await project.waitFor({ state: 'hidden' })

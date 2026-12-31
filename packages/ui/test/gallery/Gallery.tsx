@@ -1925,10 +1925,10 @@ function Tiles() {
   )
 }
 
-/** A sidebar on the ground beside its paper, with the resize handle on the paper's edge, at rest or in a held state. */
+/** A sidebar on the ground beside its paper, with the resize handle on the paper's edge, at rest or hovered. */
 function ResizeSample({ force, dock = false }: { force?: string; dock?: boolean }) {
   return (
-    <Cell caption={force === 'hover' ? '悬停' : force === 'focus-visible' ? '键盘聚焦' : '静止'} force={force} at=".ui-resize-handle">
+    <Cell caption={force === 'hover' ? '悬停' : '静止'} force={force} at=".ui-resize-handle">
       <div className="gallery-columns" data-dock={dock || undefined}>
         <div className="gallery-column-side" />
         <ResizeHandle
@@ -1948,19 +1948,17 @@ function ResizeSample({ force, dock = false }: { force?: string; dock?: boolean 
   )
 }
 
-/** A side column's edge: the handle at rest (invisible), under a held hover, and with keyboard focus. */
+/** A side column's edge: the handle at rest (invisible) and under a held hover. */
 function Resize() {
   return (
     <Section title="调整面板尺寸">
       <Row label="侧栏边缘">
         <ResizeSample />
         <ResizeSample force="hover" />
-        <ResizeSample force="focus-visible" />
       </Row>
       <Row label="终端上边缘">
         <ResizeSample dock />
         <ResizeSample dock force="hover" />
-        <ResizeSample dock force="focus-visible" />
       </Row>
     </Section>
   )

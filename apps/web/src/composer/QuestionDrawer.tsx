@@ -637,7 +637,8 @@ export function QuestionDrawer({
     if (question.dispatch || locked || !armed) return undefined
     const keydown = (event: KeyboardEvent) => {
       if (!canAnswer || !numberKeysAt(card.current, event.target, pageKeys)) return
-      if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || event.repeat) return
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing || event.defaultPrevented || event.repeat)
+        return
       const option = /^[1-9]$/u.test(event.key) ? options[Number(event.key) - 1] : undefined
       if (!option) return
       event.preventDefault()

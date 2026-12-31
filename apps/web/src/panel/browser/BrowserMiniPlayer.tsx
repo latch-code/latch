@@ -19,7 +19,6 @@ const COPY = defineCopy(
     failed: '无法显示网页，展开后重试',
     action: '处理提示',
     move: '移动网页小窗',
-    keys: '方向键移动，按住 Shift 调整大小',
   },
   {
     pending: 'Website awaiting confirmation',
@@ -31,7 +30,6 @@ const COPY = defineCopy(
     failed: 'Expand to retry loading this page',
     action: 'Review',
     move: 'Move floating preview',
-    keys: 'Use arrow keys to move. Hold Shift to resize.',
   },
 )
 
@@ -167,17 +165,11 @@ export function BrowserMiniPlayer({
               type="button"
               className="browser-mini-handle"
               aria-label={COPY.move}
-              aria-description={`${title} · ${COPY.keys}`}
+              aria-description={title}
               onPointerDown={event => begin(event, 'move')}
               onDoubleClick={expand}
               onKeyDown={event => {
-                const dx = event.key === 'ArrowRight' ? 12 : event.key === 'ArrowLeft' ? -12 : 0
-                const dy = event.key === 'ArrowDown' ? 12 : event.key === 'ArrowUp' ? -12 : 0
-                if (dx || dy) {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setWanted(dragMini(area, aspect, frame, event.shiftKey ? (dx ? 'e' : 's') : 'move', dx, dy))
-                } else if (event.key === 'Enter' || event.key === ' ') {
+                if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault()
                   expand()
                 }

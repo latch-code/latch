@@ -173,18 +173,19 @@ export class VisualRecorder {
   }
 
   /** The screenshot alone, as the recorder would write it. */
-  async shot(page: Page, target?: Locator): Promise<Buffer> {
-    // The cursor rests in the top-left corner, where no control sits, so nothing shows a hover state. Touch
-    // viewports are driven with clicks too: an emulated tap leaves Chrome's tap highlight painted on the page.
+  async shot(page: Page, target?: Locator, options?: { keepPointer?: boolean }): Promise<Buffer> {
+    // The cursor rests in the top-left corner, where no control sits, so nothing shows a hover state unless the capture
+    // explicitly holds a live hover tooltip. Touch viewports are driven with clicks too: an emulated tap leaves Chrome's
+    // tap highlight painted on the page.
     const restore = visualLanguage === 'en' && (await page.locator('html').getAttribute('lang')) !== 'en'
     if (restore) await this.captureLanguage(page, 'en')
     try {
-      await page.mouse.move(0, 0)
+      if (!options?.keepPointer) await page.mouse.move(0, 0)
       await settle(page)
       if (visualLanguage === 'en') await layersInWindow(page)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
-      const options = { animations: 'disabled', caret: 'hide', scale: 'css', style: CAPTURE_STYLE } as const
-      return await (target ? target.screenshot(options) : page.screenshot(options))
+      const shotOptions = { animations: 'disabled', caret: 'hide', scale: 'css', style: CAPTURE_STYLE } as const
+      return await (target ? target.screenshot(shotOptions) : page.screenshot(shotOptions))
     } finally {
       if (restore) await this.captureLanguage(page, 'zh-CN')
     }
@@ -194,12 +195,19 @@ export class VisualRecorder {
    * Captures the current state in both themes. Every capture also asserts that the page does not scroll sideways;
    * `target` captures one element (such as the sidebar) instead of the viewport.
    */
-  async capture(page: Page, viewport: VisualViewport, surface: string, state: string, target?: Locator): Promise<void> {
+  async capture(
+    page: Page,
+    viewport: VisualViewport,
+    surface: string,
+    state: string,
+    target?: Locator,
+    options?: { keepPointer?: boolean },
+  ): Promise<void> {
     for (const theme of THEMES) {
       await page.emulateMedia({ colorScheme: theme })
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
       const file = captureName(surface, viewport.name, theme)
-      const image = await this.shot(page, target)
+      const image = await this.shot(page, target, options)
       await writeFile(join(VISUAL_OUTPUT, file), image)
       const mapping = this.boards[surface] ?? (surface.startsWith('ui-gallery-') ? this.boards['ui-gallery'] : undefined)
       const board = mapping?.[viewport.name]?.replaceAll('{theme}', theme) ?? null

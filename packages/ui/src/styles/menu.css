@@ -606,7 +606,8 @@
 .ui-value-picker[data-chevron='hover'] > .ui-value-picker-chevron {
   opacity: 0;
 }
-.ui-value-picker[data-chevron='hover']:is(:hover, :focus-visible, [aria-expanded='true']) > .ui-value-picker-chevron {
+.ui-value-picker[data-chevron='hover']:is(:hover, :focus-visible:not([data-pointer-focus]), [aria-expanded='true'])
+  > .ui-value-picker-chevron {
   opacity: 1;
 }
 /* A touch screen has no pointer to rest on the value: the arrow always says it can be changed. */

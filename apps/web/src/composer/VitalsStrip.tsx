@@ -136,7 +136,7 @@ function VitalsStrip({
           {workBody}
         </button>
       ) : (
-        <span className="vitals-item" tabIndex={0} data-item="work">
+        <span className="vitals-item" data-item="work">
           {workBody}
         </span>
       )}
@@ -215,7 +215,7 @@ function VitalsStrip({
           {contextBody}
         </button>
       ) : (
-        <span className="vitals-item" tabIndex={0} data-item="context" data-near={context.near ? '' : undefined}>
+        <span className="vitals-item" data-item="context" data-near={context.near ? '' : undefined}>
           {contextBody}
         </span>
       )}

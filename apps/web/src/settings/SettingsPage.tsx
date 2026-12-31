@@ -507,23 +507,6 @@ export function SettingsPage({
   useBackLayer(phone, onClose)
   useBackLayer(pushed, back)
 
-  // `/` goes to the search unless the person is typing somewhere or a sheet is open.
-  useEffect(() => {
-    if (!searchable || phone) return undefined
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
-      const target = event.target
-      if (!(target instanceof HTMLElement) || !target.closest('.settings-page')) return
-      if (target.isContentEditable || target.closest('input, textarea, select, dialog:not(.settings-overlay), [popover]')) return
-      event.preventDefault()
-      search.current?.querySelector('input')?.focus()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [searchable, phone])
-
   return (
     <section className="settings-page" data-entry="settings" onKeyDown={escape}>
       <header className="settings-overlay-header">

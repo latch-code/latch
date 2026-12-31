@@ -5,13 +5,11 @@ import { defineCopy } from '../core/i18n.ts'
 import { currentShell } from '../core/shell.ts'
 import { ShortcutCaps } from '../settings/shortcutCaps.tsx'
 import { shortcutRows } from '../workbenchShortcuts.ts'
-import { useCoarsePointer, useViewport } from '../breakpoints.ts'
+import { useCoarsePointer } from '../breakpoints.ts'
 import { usePreferences } from '../preferences.ts'
 
 const OVERLAY_COPY = defineCopy(
   {
-    recent: '最近访问',
-    focus: '在各区域间切换焦点',
     title: '快捷键',
     close: '关闭',
     settingsLink: '设置 › 快捷键',
@@ -19,8 +17,6 @@ const OVERLAY_COPY = defineCopy(
     none: '没有匹配的快捷键',
   },
   {
-    recent: 'Recent visits',
-    focus: 'Cycle workspace focus',
     title: 'Keyboard shortcuts',
     close: 'Close',
     settingsLink: 'Settings › Shortcuts',
@@ -45,20 +41,13 @@ export function ShortcutsOverlay({
   spaces?: boolean
 }) {
   useShortcutBindings()
-  const { followUpDefault, sendKey, classicNavigation } = usePreferences()
+  const { followUpDefault, sendKey } = usePreferences()
   const coarse = useCoarsePointer()
-  const viewport = useViewport()
   const [query, setQuery] = useState('')
   const needle = query.trim().toLocaleLowerCase()
-  const rows = [
-    ...shortcutRows(currentShell() !== null, undefined, { spaces, followUpDefault, sendKey, coarse }),
-    ...(!classicNavigation && viewport === 'desktop'
-      ? [
-          { id: 'recent-visits', label: OVERLAY_COPY.recent, keys: currentShell() ? '⌥⇧H' : 'Alt Shift H' },
-          { id: 'cycle-areas', label: OVERLAY_COPY.focus, keys: 'F6' },
-        ]
-      : []),
-  ].filter(row => `${row.label} ${row.keys}`.toLocaleLowerCase().includes(needle))
+  const rows = shortcutRows(currentShell() !== null, undefined, { spaces, followUpDefault, sendKey, coarse }).filter(row =>
+    `${row.label} ${row.keys}`.toLocaleLowerCase().includes(needle),
+  )
   const half = Math.ceil(rows.length / 2)
   const columns = [rows.slice(0, half), rows.slice(half)].filter(column => column.length)
   return (

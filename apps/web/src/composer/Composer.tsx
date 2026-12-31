@@ -586,60 +586,6 @@ export function Composer({
   useShortcutBindings()
   const desktop = clientKind() === 'desktop'
   const chords = queueDraft && followUpShortcuts(followUpDefault, desktop, { sendKey, coarse })
-  // While a modifier is held in the input, the send button names what Enter with it would do, when that is the other way.
-  const [heldAction, setHeldAction] = useState<FollowUpDefault | null>(null)
-  const previewChords = chooseDelivery && !coarse && chords ? chords : null
-  const steerChord = previewChords?.steer ?? null
-  const queueChord = previewChords?.queue ?? null
-  const previewingHeld = heldAction !== null
-  useEffect(() => {
-    setHeldAction(null)
-    if (steerChord === null && queueChord === null) return
-    const update = (event: KeyboardEvent) => {
-      setHeldAction(
-        box.current?.contains(document.activeElement) === true && !event.isComposing
-          ? matchHeldFollowUp(keyModifiers(event), steerChord, queueChord)
-          : null,
-      )
-    }
-    const clear = () => setHeldAction(null)
-    const onFocusOut = (event: FocusEvent) => {
-      if (!(event.relatedTarget instanceof Node && box.current?.contains(event.relatedTarget))) clear()
-    }
-    const onVisibility = () => {
-      if (document.hidden) clear()
-    }
-    window.addEventListener('keydown', update, true)
-    window.addEventListener('keyup', update, true)
-    window.addEventListener('focusout', onFocusOut, true)
-    window.addEventListener('compositionstart', clear, true)
-    window.addEventListener('blur', clear)
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      window.removeEventListener('keydown', update, true)
-      window.removeEventListener('keyup', update, true)
-      window.removeEventListener('focusout', onFocusOut, true)
-      window.removeEventListener('compositionstart', clear, true)
-      window.removeEventListener('blur', clear)
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
-  }, [steerChord, queueChord])
-  useEffect(() => {
-    if (!previewingHeld) return
-    // OS shortcuts (IME switch, screenshots, native menus) can swallow a modifier keyup without blurring the window;
-    // reconcile against the next pointer event's real hardware modifier flags.
-    const reconcile = (event: PointerEvent) => {
-      setHeldAction(
-        box.current?.contains(document.activeElement) === true ? matchHeldFollowUp(modifiers(event), steerChord, queueChord) : null,
-      )
-    }
-    window.addEventListener('pointermove', reconcile, { capture: true, passive: true })
-    window.addEventListener('pointerdown', reconcile, { capture: true, passive: true })
-    return () => {
-      window.removeEventListener('pointermove', reconcile, true)
-      window.removeEventListener('pointerdown', reconcile, true)
-    }
-  }, [previewingHeld, steerChord, queueChord])
   const submit = () => {
     if (dictation.active()) return
     if (answer) answer.onSubmit()
@@ -968,7 +914,6 @@ export function Composer({
         <FollowUpButton
           defaultQueue={defaultQueue}
           queueNote={queueNote}
-          held={heldAction === null ? undefined : heldAction === 'queue'}
           sendable={sendable}
           coarse={coarse}
           tip={sendTip}
@@ -1275,7 +1220,6 @@ export function Composer({
 function FollowUpButton({
   defaultQueue,
   queueNote,
-  held,
   sendable,
   coarse,
   tip,
@@ -1287,8 +1231,6 @@ function FollowUpButton({
 }: {
   defaultQueue: boolean
   queueNote: { id: string; text: string } | undefined
-  /** A modifier is held: what Enter with it does, queue (`true`) or send now; the button's name stays the default. */
-  held?: boolean | undefined
   sendable: boolean
   coarse: boolean
   tip: string | undefined
@@ -1298,9 +1240,7 @@ function FollowUpButton({
   deferPointerPreview: RefObject<boolean>
   choices: { queue(): void; steer(): void } | undefined
 }) {
-  const shownQueue = held ?? defaultQueue
-  const Glyph = shownQueue ? ListPlus : SendGlyph
-  const DefaultGlyph = defaultQueue ? ListPlus : SendGlyph
+  const Glyph = defaultQueue ? ListPlus : SendGlyph
   const button = (menu?: MenuTriggerProps) => (
     <button
       {...menu}
@@ -1324,15 +1264,8 @@ function FollowUpButton({
       }}>
       <span className="queue-button-face">
         <Glyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-        <span className="queue-button-label">{shownQueue ? COPY.queue : COPY.sendNow}</span>
+        <span className="queue-button-label">{defaultQueue ? COPY.queue : COPY.sendNow}</span>
       </span>
-      {/* The default's face keeps its room, so a held key centers the alternate face without shifting the row. */}
-      {shownQueue !== defaultQueue && (
-        <span className="queue-button-face queue-button-sizer" aria-hidden="true">
-          <DefaultGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-          <span className="queue-button-label">{defaultQueue ? COPY.queue : COPY.sendNow}</span>
-        </span>
-      )}
     </button>
   )
   if (!choices || !sendable) {
@@ -1512,36 +1445,5 @@ function RunBar({ run }: { run?: RunState }) {
         </span>
       </div>
     </Collapse>
-  )
-}
-
-type ModifierState = Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
-
-const modifiers = (event: ModifierState): ModifierState => ({
-  metaKey: event.metaKey,
-  ctrlKey: event.ctrlKey,
-  altKey: event.altKey,
-  shiftKey: event.shiftKey,
-})
-
-const keyModifiers = (event: KeyboardEvent): ModifierState =>
-  event.type === 'keyup'
-    ? {
-        metaKey: event.metaKey && event.key !== 'Meta',
-        ctrlKey: event.ctrlKey && event.key !== 'Control',
-        altKey: event.altKey && event.key !== 'Alt',
-        shiftKey: event.shiftKey && event.key !== 'Shift',
-      }
-    : modifiers(event)
-
-const matchHeldFollowUp = (
-  mods: ModifierState,
-  steerChord: ShortcutChord | null,
-  queueChord: ShortcutChord | null,
-): FollowUpDefault | null => {
-  if (!(mods.metaKey || mods.ctrlKey || mods.altKey || mods.shiftKey)) return null
-  const stroke = { key: 'Enter', code: 'Enter', ...mods, typing: true }
-  return (
-    [['steer', steerChord] as const, ['queue', queueChord] as const].find(([, chord]) => shortcutChordMatches(stroke, chord))?.[0] ?? null
   )
 }

@@ -1740,13 +1740,6 @@ describe('the shell', () => {
       const initialEdge = (await initialHandle.boundingBox())!
       expect(Math.round(initialEdge.x + initialEdge.width / 2)).toBe(800)
       const initialY = initialEdge.y + initialEdge.height / 2
-      await initialHandle.focus()
-      await page.keyboard.press('ArrowRight')
-      await expect.poll(() => initialHandle.getAttribute('aria-valuenow')).toBe('392')
-      await expect.poll(highlight).toBe('1')
-      await page.keyboard.press('ArrowLeft')
-      await expect.poll(() => initialHandle.getAttribute('aria-valuenow')).toBe('400')
-      await settleShell(page)
       await page.mouse.move(initialEdge.x + initialEdge.width / 2, initialY)
       await page.mouse.down()
       expect(await initialHandle.getAttribute('data-dragging')).not.toBeNull()

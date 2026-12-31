@@ -15,7 +15,7 @@ import { createPortal } from 'react-dom'
 import { motionAllowed } from './changes.ts'
 import { HOLD_MS, HOLD_SLOP, LayerClose, mergeRefs, pinLayer, setPopover } from './internal.ts'
 import { EASING, MOTION } from './motion.tsx'
-import { onPointerMoved, pointerStill, watchPointer } from './pointer.ts'
+import { isKeyboardFocusVisible, onPointerMoved, pointerStill, watchPointer } from './pointer.ts'
 
 /** Hovering waits this long before a tooltip appears. */
 const HOVER_DELAY = 400
@@ -87,6 +87,7 @@ export function Tooltip({
   const attach = useCallback((node: HTMLElement | null) => mergeRefs(trigger, childRef)(node), [childRef])
   const dismissPreview = useRef<() => void>(undefined)
   const closePreview = useCallback(() => dismissPreview.current?.(), [])
+  const dismissTooltip = useRef<() => void>(undefined)
   // Shown because a neighbour's tooltip had just gone: it glides from where that one stood.
   const glide = useRef(false)
 
@@ -95,8 +96,13 @@ export function Tooltip({
     const element = layer.current
     const anchor = externalAnchor ?? (preview ? trigger.current : element?.previousElementSibling)
     const shown = open && active && anchor?.getAttribute('aria-expanded') !== 'true'
+    if (shown && !preview) {
+      if (dismissCurrentTooltip && dismissCurrentTooltip !== dismissTooltip.current) dismissCurrentTooltip()
+      dismissCurrentTooltip = dismissTooltip.current
+    }
     setPopover(element, shown)
     if (!shown || !element || !anchor) return undefined
+    const selfDismiss = dismissTooltip.current
     const shouldGlide = glide.current
     glide.current = false
     if (shouldGlide) element.dataset.glide = ''
@@ -115,6 +121,7 @@ export function Tooltip({
       }
     }
     return () => {
+      if (!preview && dismissCurrentTooltip === selfDismiss) dismissCurrentTooltip = undefined
       anim?.cancel()
       unpin()
       delete element.dataset.glide
@@ -320,9 +327,10 @@ export function Tooltip({
       if (held || start) event.preventDefault()
     }
     const focus = () => {
-      if (anchor.matches(':focus-visible')) {
+      if (isKeyboardFocusVisible(anchor)) {
         engage()
         show(true)
+        document.addEventListener('pointerdown', outside, true)
       }
     }
     const key = (event: KeyboardEvent) => {
@@ -334,11 +342,14 @@ export function Tooltip({
         if (!anchor.matches(':hover')) disengage()
       }
     }
+    dismissTooltip.current = () => hide(false)
     if (preview) dismissPreview.current = dismiss
     anchor.addEventListener('pointerenter', enter)
     anchor.addEventListener('pointerdown', down)
     anchor.addEventListener('focus', focus)
     return () => {
+      if (dismissCurrentTooltip === dismissTooltip.current) dismissCurrentTooltip = undefined
+      dismissTooltip.current = undefined
       dismissPreview.current = undefined
       held = false
       start = null
@@ -373,7 +384,8 @@ export function Tooltip({
   )
 }
 
-// Hovering a new link while another still has keyboard focus should leave just one card on screen.
+// Hovering a new control or link while another still has keyboard focus should leave just one tooltip on screen.
+let dismissCurrentTooltip: (() => void) | undefined
 let dismissCurrentPreview: (() => void) | undefined
 
 /** Hover can cross onto the preview without giving it focus. Escape still belongs to it from elsewhere. */

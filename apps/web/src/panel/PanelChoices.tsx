@@ -1,5 +1,5 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
-import { Icon, IconButton, Kbd, Menu, PlusGlyph } from '@latch-code/ui'
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { Icon, IconButton, Menu, PlusGlyph } from '@latch-code/ui'
 import { History, UserRound } from 'lucide-react'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -109,15 +109,8 @@ export function PanelEmpty({
   useEffect(() => {
     if (takesFocus?.()) list.current?.focus({ preventScroll: true })
   }, [])
-  const keydown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return
-    const choice = choices.find(item => item.letter === event.key.toUpperCase())
-    if (!choice) return
-    event.preventDefault()
-    onChoose(choice.key)
-  }
   return (
-    <div className="panel-empty" ref={list} tabIndex={-1} onKeyDown={keydown}>
+    <div className="panel-empty" ref={list} tabIndex={-1}>
       {(choices.length > 0 || recent || profile) && (
         <div className="panel-empty-choices" role="group" aria-label={COPY.open}>
           {profile && (
@@ -133,7 +126,7 @@ export function PanelEmpty({
               key={choice.key}
               type="button"
               className="panel-empty-choice"
-              {...(choice.letter ? { 'aria-keyshortcuts': choice.letter } : {})}
+              data-panel={choice.key}
               onPointerEnter={() => preloadPanel(choice.key)}
               onFocus={() => preloadPanel(choice.key)}
               onClick={() => {
@@ -143,7 +136,6 @@ export function PanelEmpty({
               <span>
                 <VisibleText text={choice.label} />
               </span>
-              {choice.letter && <Kbd>{choice.letter}</Kbd>}
             </button>
           ))}
           {recent && (

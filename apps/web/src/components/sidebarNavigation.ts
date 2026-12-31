@@ -8,7 +8,7 @@ import {
   type TransitionEvent,
   type UIEvent,
 } from 'react'
-import { useScrollHover } from '@latch-code/ui'
+import { isKeyboardFocusVisible, useScrollHover } from '@latch-code/ui'
 import type { OtherComputerList } from '../core/computers.ts'
 import { useListMotion } from '../hooks/useListMotion.ts'
 import { computerShelfKey, remoteProjectKey, shelfMoreKey } from '../sessions.ts'
@@ -115,7 +115,7 @@ export function useSessionFocus() {
       const main = event.target.closest('.session-item')?.querySelector<HTMLElement>(localRow)
       const id = main && sessionId(main)
       const list = event.currentTarget.closest<HTMLElement>('.archive-shelf') ?? event.currentTarget
-      last.current = main && id && event.target.matches(':focus-visible') ? { main, id, list, control: event.target } : null
+      last.current = main && id && isKeyboardFocusVisible(event.target) ? { main, id, list, control: event.target } : null
     },
     onBlurCapture(event: FocusEvent<HTMLElement>) {
       if (event.relatedTarget) last.current = null

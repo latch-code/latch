@@ -638,6 +638,8 @@ button.prompt-chip {
   gap: var(--sp-8);
   min-height: 44px;
   padding: 0 var(--sp-8) var(--sp-8) var(--sp-8);
+  user-select: none;
+  -webkit-user-select: none;
 }
 .composer-leading {
   display: grid;
@@ -1808,10 +1810,6 @@ button.prompt-chip {
   justify-content: center;
   gap: var(--sp-6);
 }
-.queue-button-sizer {
-  visibility: hidden;
-  pointer-events: none;
-}
 /* On touch the send and stop buttons draw a 36px circle inside a 44px hit box (the pseudo-element is part of the
  * button), so the toolbar keeps its height and neighbouring boxes do not overlap. */
 @media (pointer: coarse) {
@@ -2876,6 +2874,8 @@ button.prompt-chip {
   line-height: var(--lh-caption);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .vitals-item {
   display: inline-flex;

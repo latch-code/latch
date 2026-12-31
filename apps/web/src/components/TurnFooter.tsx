@@ -86,14 +86,12 @@ const COPY = defineCopy(
   },
 )
 
-/** A fact of the footer with its details in a tooltip; it takes keyboard focus so the details are reachable. */
+/** A fact of the footer with its details in a tooltip. */
 function Fact({ tip, className, children }: { tip?: ReactNode; className?: string; children: ReactNode }) {
   if (!tip) return <span className={className ? `turn-fact ${className}` : 'turn-fact'}>{children}</span>
   return (
     <Tooltip content={tip}>
-      <span className={className ? `turn-fact ${className}` : 'turn-fact'} tabIndex={0}>
-        {children}
-      </span>
+      <span className={className ? `turn-fact ${className}` : 'turn-fact'}>{children}</span>
     </Tooltip>
   )
 }
@@ -193,7 +191,7 @@ function SettledFacts({
       )}
       {routedUsage && !incomplete && (
         <Tooltip content={<Lines lines={requests} />}>
-          <span className="turn-fact turn-fact-more" tabIndex={0} role="img" aria-label={COPY.requests}>
+          <span className="turn-fact turn-fact-more" role="img" aria-label={COPY.requests}>
             <Icon icon={InfoGlyph} size={12} />
           </span>
         </Tooltip>
