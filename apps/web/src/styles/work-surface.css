@@ -259,7 +259,7 @@
   .app-shell:not([data-inspector='sheet'])
     > .titlebar:has(> .titlebar-views:not(:empty))
     ~ .inspector-column:not([data-leaving])
-    .session-panel-strip::after {
+    :is(.session-panel-strip, .subagent-inspector-nav)::after {
     content: '';
     position: absolute;
     top: calc(var(--title-row) / 2);
@@ -269,6 +269,41 @@
     transform: translateY(-50%);
     background: var(--line);
     pointer-events: none;
+  }
+  /* Align the subagent nav bar with the shared title row and clear the window controls at its end. */
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav {
+    position: relative;
+    min-height: var(--title-row);
+    padding-inline: var(--sp-8) calc(var(--window-controls, 0px) + var(--sp-12));
+  }
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav[data-stacked] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--title-row) minmax(var(--sp-32), auto);
+    gap: 0;
+    padding-inline: 0;
+  }
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav[data-stacked]::before {
+    content: '';
+    position: absolute;
+    top: calc(var(--title-row) - 1px);
+    inset-inline: 0;
+    height: 1px;
+    background: var(--line);
+    pointer-events: none;
+  }
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav[data-stacked] > .ui-button {
+    justify-self: start;
+    align-self: center;
+    margin-inline-start: var(--sp-8);
+  }
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav[data-stacked] > .subagent-inspector-pager {
+    justify-self: end;
+    align-self: center;
+    margin-inline: var(--sp-12);
+  }
+  .inspector-column .subagent-inspector-nav button {
+    -webkit-app-region: no-drag;
   }
   .app-shell:not([data-inspector='sheet'], [data-remote-stage])
     > .titlebar:not([data-board], [data-frame-only]):has(> .titlebar-views:not(:empty))

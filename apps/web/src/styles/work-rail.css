@@ -147,9 +147,39 @@
     padding-inline-end: var(--sp-8);
   }
   .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .subagent-inspector-nav {
+    min-height: 40px;
+    padding-inline: var(--sp-8);
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .subagent-inspector-nav[data-stacked] {
+    display: flex;
+    gap: var(--sp-4);
+    padding-inline: var(--sp-8);
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .subagent-inspector-nav[data-stacked]::before {
+    content: none;
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .subagent-inspector-nav[data-stacked]
+    > .ui-button {
+    margin-inline-start: 0;
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .subagent-inspector-nav[data-stacked]
+    > .subagent-inspector-pager {
+    margin-inline: 0;
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
     > .titlebar:has(> .titlebar-views:not(:empty))
     ~ .inspector-column:not([data-leaving])
-    :is(.session-panel-strip, .agent-profile-head)::after,
+    :is(.session-panel-strip, .agent-profile-head, .subagent-inspector-nav)::after,
   .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'], [data-remote-stage])
     > .titlebar:not([data-board], [data-frame-only]):has(> .titlebar-views:not(:empty))
     ~ .inspector-column:not([data-leaving])::after {
