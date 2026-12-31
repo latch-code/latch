@@ -1259,10 +1259,11 @@ export function SshToolsDialog({
                   size="xs"
                   variant="ghost"
                   icon={Network}
+                  aria-label={ports.length > 0 ? COPY.portsCount(ports.length) : COPY.ports}
                   aria-pressed={portsOpen}
                   tooltip={COPY.portsHint}
                   onClick={() => setPortsOpen(previous => !previous)}>
-                  {ports.length > 0 ? COPY.portsCount(ports.length) : COPY.ports}
+                  <span className="ssh-tab-action-words">{ports.length > 0 ? COPY.portsCount(ports.length) : COPY.ports}</span>
                 </Button>
                 <IconButton
                   size="xs"
@@ -1276,9 +1277,10 @@ export function SshToolsDialog({
                     size="xs"
                     variant="ghost"
                     icon={MessageSquarePlus}
+                    aria-label={COPY.attach}
                     tooltip={currentSelection ? COPY.selected : COPY.recent}
                     onClick={() => attachCurrentToChat(false)}>
-                    {COPY.attach}
+                    <span className="ssh-tab-action-words">{COPY.attach}</span>
                   </Button>
                 )}
                 <Menu

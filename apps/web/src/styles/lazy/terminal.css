@@ -54,6 +54,16 @@
     min-width: 0;
     min-height: 0;
   }
+  @container (max-width: 560px) {
+    .ssh-tools .terminal-service {
+      display: none;
+    }
+  }
+  @container (max-width: 460px) {
+    .ssh-tab-action-words {
+      display: none;
+    }
+  }
   .ssh-launch-row {
     display: inline-flex;
     align-items: center;
