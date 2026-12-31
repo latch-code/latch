@@ -699,7 +699,7 @@ describe('the author line', () => {
     const html = line({ capabilities: { display } as never, level: 'L3', permission: undefined })
     // One focus stop, described by the tooltip; no row and no ⓘ of its own.
     expect(html).toMatch(
-      /<span class="assistant-meta-who" tabindex="0">.*<\/span><span[^>]*role="tooltip"[^>]*><span>Latch 不隔离 Claude Agent。Claude Agent 能读写这台 Mac 上的文件并运行命令。权限是 Claude Agent 自己的设置。<\/span>/u,
+      /<span class="assistant-meta-who">.*<\/span><span[^>]*role="tooltip"[^>]*><span>Latch 不隔离 Claude Agent。Claude Agent 能读写这台 Mac 上的文件并运行命令。权限是 Claude Agent 自己的设置。<\/span>/u,
     )
     expect(html).not.toContain('aria-label="说明"')
   })

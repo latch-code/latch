@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { IconButton, MoreGlyph, type MenuItem, type MenuTriggerProps } from '@latch-code/ui'
+import { IconButton, MoreGlyph, isKeyboardFocusVisible, type MenuItem, type MenuTriggerProps } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { ROW_REST_MS } from '../hooks/useRowPrefetch.ts'
 import { Menu, rowOf, type MenuSection } from './overlays.tsx'
@@ -58,7 +58,10 @@ export function SessionRow({
   const select = (item: Pick<MenuItem, 'id' | 'onSelect'>) => {
     const action = pinnedCopy && item.id === 'pin' ? 'unpin' : item.id === 'archive' ? 'archive' : undefined
     const current = row.current
-    const next = action && current?.querySelector(':focus-visible') ? neighbourRow(current, action) : null
+    const next =
+      action && current && [...current.querySelectorAll(':focus-visible')].some(isKeyboardFocusVisible)
+        ? neighbourRow(current, action)
+        : null
     item.onSelect()
     next?.focus()
   }
@@ -114,11 +117,13 @@ export function SessionRow({
       }}
       onPointerLeave={event => {
         cancelRest()
-        if (revealed && !event.currentTarget.contains(document.activeElement)) reveal(false)
+        const active = document.activeElement
+        const keyboardInside = active instanceof HTMLElement && event.currentTarget.contains(active) && !('pointerFocus' in active.dataset)
+        if (revealed && !event.currentTarget.querySelector('[aria-expanded="true"]') && !keyboardInside) reveal(false)
       }}
-      onFocus={() => {
+      onFocus={event => {
         cancelRest()
-        if (!revealed) reveal(true)
+        if (!revealed && !(event.target instanceof HTMLElement && 'pointerFocus' in event.target.dataset)) reveal(true)
       }}
       onBlur={event => {
         const { currentTarget, relatedTarget } = event

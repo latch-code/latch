@@ -46,7 +46,7 @@ const pointer = (type: string, x: number, init: PointerEventInit = {}) =>
   new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, clientX: x, clientY: 100, button: 0, ...init })
 
 describe('resize handle', () => {
-  it('resizes a bottom pane with the vertical arrows', async () => {
+  it('renders a non-focusable separator so Tab and Shift never select layout borders', async () => {
     const onResize = vi.fn()
     const onReset = vi.fn()
     const screen = await render(
@@ -57,47 +57,40 @@ describe('resize handle', () => {
         value={220}
         min={140}
         max={520}
+        style={{ left: 0, right: 0, top: 20 }}
         onResize={onResize}
         onReset={onReset}
       />,
     )
     const handle = screen.getByRole('separator', { name: '调整终端高度' })
     await expect.element(handle).toHaveAttribute('aria-orientation', 'horizontal')
+    await expect.element(handle).not.toHaveAttribute('tabindex')
     expect(getComputedStyle(handle.element()).cursor).toBe('row-resize')
     await userEvent.tab()
-    await userEvent.keyboard('{ArrowUp}{Shift>}{ArrowDown}{/Shift}{Home}{End}')
-    expect(onResize.mock.calls).toEqual([
-      [228, 'commit'],
-      [188, 'commit'],
-      [140, 'commit'],
-      [520, 'commit'],
-    ])
-    await userEvent.keyboard('{Enter}')
+    expect(document.activeElement).not.toBe(handle.element())
+    await userEvent.dblClick(handle)
+    expect(onReset).toHaveBeenCalledOnce()
+
+    // Two consecutive drags within double-click timing must not trigger a reset on the second release.
+    const node = handle.element() as HTMLElement
+    vi.spyOn(node, 'setPointerCapture').mockImplementation(() => {})
+    node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, clientY: 100 }))
+    node.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, clientY: 140 }))
+    node.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, clientY: 140 }))
+    node.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
     expect(onReset).toHaveBeenCalledOnce()
   })
 
-  it('is a named vertical separator that the arrows, Home, End and Enter drive', async () => {
+  it('exposes vertical separator metrics without entering the keyboard tab order', async () => {
     const screen = await render(<Column />)
     const handle = screen.getByRole('separator', { name: '调整侧栏宽度' })
     await expect.element(handle).toHaveAttribute('aria-orientation', 'vertical')
     await expect.element(handle).toHaveAttribute('aria-valuenow', '264')
     await expect.element(handle).toHaveAttribute('aria-valuemin', '220')
     await expect.element(handle).toHaveAttribute('aria-valuemax', '480')
+    await expect.element(handle).not.toHaveAttribute('tabindex')
     await userEvent.tab()
-    expect(document.activeElement).toBe(handle.element())
-    await userEvent.keyboard('{ArrowRight}')
-    await expect.element(handle).toHaveAttribute('aria-valuenow', '272')
-    await userEvent.keyboard('{Shift>}{ArrowLeft}{/Shift}')
-    await expect.element(handle).toHaveAttribute('aria-valuenow', '240')
-    await userEvent.keyboard('{End}')
-    await expect.element(handle).toHaveAttribute('aria-valuenow', '480')
-    await userEvent.keyboard('{Home}')
-    await expect.element(handle).toHaveAttribute('aria-valuenow', '220')
-    await userEvent.keyboard('{Enter}')
-    await expect.element(handle).toHaveAttribute('aria-valuetext', '已收起')
-    // A shut column opens one step past its minimum from the keyboard, as its edge is dragged out.
-    await userEvent.keyboard('{ArrowRight}')
-    await expect.element(handle).toHaveAttribute('aria-valuenow', '228')
+    expect(document.activeElement).not.toBe(handle.element())
   })
 
   it('reports the width under the pointer while dragging and once more on release, holding the pointer and the selection', async () => {
@@ -233,16 +226,22 @@ describe('resize handle', () => {
   it('resets on a double click', async () => {
     const screen = await render(<Column />)
     const handle = screen.getByRole('separator', { name: '调整侧栏宽度' })
-    await userEvent.tab()
-    await userEvent.keyboard('{End}')
+    const el = handle.element()
+    if (!(el instanceof HTMLElement)) throw new Error('Expected HTML element')
+    vi.spyOn(el, 'setPointerCapture').mockImplementation(() => {})
+    el.dispatchEvent(pointer('pointerdown', 264))
+    el.dispatchEvent(pointer('pointermove', 480))
+    el.dispatchEvent(pointer('pointerup', 480))
     await expect.element(handle).toHaveAttribute('aria-valuenow', '480')
     await userEvent.dblClick(handle)
     await expect.element(handle).toHaveAttribute('aria-valuenow', '264')
   })
 
-  it('draws its line in line-strong only after a 300ms hover, at once with keyboard focus, and takes no room', async () => {
+  it('draws its line in line-strong only after a 300ms hover, at once while dragging, and takes no room', async () => {
     const screen = await render(<Column />)
     const handle = screen.getByRole('separator', { name: '调整侧栏宽度' }).element()
+    if (!(handle instanceof HTMLElement)) throw new Error('Expected HTML element')
+    vi.spyOn(handle, 'setPointerCapture').mockImplementation(() => {})
     const line = () => getComputedStyle(handle, '::after')
     expect([line().opacity, line().width, line().backgroundColor]).toEqual(['0', '1px', 'rgba(18, 18, 28, 0.14)'])
     expect(getComputedStyle(handle).position).toBe('absolute')
@@ -251,9 +250,10 @@ describe('resize handle', () => {
     // The hover waits before the line shows, so passing over the edge does not flicker.
     expect(line().transitionDelay).toBe('0.3s')
     await userEvent.unhover(handle)
-    await userEvent.tab()
+    handle.dispatchEvent(pointer('pointerdown', 264))
     expect(line().transitionDelay).toBe('0s')
     await expect.poll(() => line().opacity).toBe('1')
+    handle.dispatchEvent(pointer('pointerup', 264))
   })
 
   it('tracks pane drags and transitions through shared layout-motion helpers without mutating :root on transitions', async () => {

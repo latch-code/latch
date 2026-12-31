@@ -620,31 +620,7 @@ export function FilePreview({
       />
     )
   return (
-    <section
-      className="file-preview"
-      aria-label={COPY.preview}
-      onKeyDown={event => {
-        if (
-          event.defaultPrevented
-          || event.nativeEvent.isComposing
-          || event.code !== 'Space'
-          || event.metaKey
-          || event.ctrlKey
-          || event.altKey
-          || !nativeFiles
-          || !file?.actions.quicklook
-        )
-          return
-        const target = event.target
-        if (
-          !(target instanceof Element)
-          || target.closest('input,textarea,select,button,a,audio,video,[contenteditable="true"],[role="slider"]')
-        )
-          return
-        event.preventDefault()
-        event.stopPropagation()
-        void native('quickLook')
-      }}>
+    <section className="file-preview" aria-label={COPY.preview}>
       <header className="file-preview-head" onDoubleClick={onHeaderDoubleClick}>
         {leadingIcon && <span className="file-preview-leading">{leadingIcon}</span>}
         <FileBreadcrumb

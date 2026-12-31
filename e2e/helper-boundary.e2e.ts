@@ -150,7 +150,7 @@ it.each([true, false])('keeps one accessible helper boundary before and after it
     await page.getByRole('radio', { name: '项目与代码', exact: true }).filter({ visible: true }).click()
     await openSession(page, code.sessionId)
     // A Code session says it on its reply's mark and name, as their tooltip, and keeps no row for it.
-    await page.locator('.transcript .assistant-meta-who[tabindex]').first().waitFor()
+    await page.locator('.transcript .assistant-meta-who').first().waitFor()
     expect(await page.locator('.transcript .assistant-meta-who + [role="tooltip"]').first().textContent()).toContain('不隔离')
     expect(await page.locator('.transcript .session-start-note').count()).toBe(0)
     expect(await page.locator('.agent-frame .agent-boundary-trigger').filter({ visible: true }).count()).toBe(0)

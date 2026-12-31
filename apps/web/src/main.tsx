@@ -1,7 +1,7 @@
 import './styles/index.css'
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import { CUSTOM_TOKENS, revealScrollbarsWhileScrolling } from '@latch-code/ui'
+import { CUSTOM_TOKENS, revealScrollbarsWhileScrolling, watchPointer } from '@latch-code/ui'
 import { App } from './App.tsx'
 import { bootCustomization } from './core/customBoot.ts'
 import { resolveLocale, setLocale } from './core/i18n.ts'
@@ -18,6 +18,7 @@ if (startAtHome) {
 bootCustomization(CUSTOM_TOKENS)
 setLocale(resolveLocale(readPreferences().locale))
 revealScrollbarsWhileScrolling()
+watchPointer()
 const root = document.getElementById('root')
 if (root === null) throw new Error('Missing application root')
 createRoot(root, {

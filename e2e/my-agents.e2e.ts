@@ -188,7 +188,13 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
     await send(name)
     // A long name must give way to the menu without moving it down into the shortcut row.
     const handle = page.getByRole('separator', { name: '调整侧栏宽度', exact: true })
-    await handle.press('Home')
+    {
+      const box = (await handle.boundingBox())!
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width / 2 - 44, box.y + box.height / 2, { steps: 4 })
+      await page.mouse.up()
+    }
     await expect.poll(() => handle.getAttribute('aria-valuenow')).toBe('220')
     await settleShell(page)
     const label = agentRow(page, agent.id).locator('.space-agent-name')

@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react'
+import { isKeyboardFocusVisible } from '@latch-code/ui'
 
 /** How long the pointer rests on a row before its session is read: past a pass over the list, well before a click. */
 export const ROW_REST_MS = 100
@@ -67,7 +68,7 @@ export function useRowPrefetch(
     const focus = (event: FocusEvent) => {
       const row = rowOf(event.target)
       const id = rowTaskId(row)
-      if (id && row?.matches(':focus-visible')) start(id)
+      if (id && isKeyboardFocusVisible(row)) start(id)
     }
     root.addEventListener('pointermove', move, { passive: true })
     root.addEventListener('pointerdown', down)

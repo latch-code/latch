@@ -319,6 +319,8 @@
   height: 100%;
   padding-block: var(--sp-8);
   background: var(--sidebar);
+  user-select: none;
+  -webkit-user-select: none;
   z-index: 1;
 }
 /* Static edge lighting never samples the windows or the scrolling content underneath. */
@@ -508,44 +510,6 @@
   padding-inline: var(--sidebar-head-inset) var(--sidebar-gutter);
   font-size: var(--fs-ui);
   font-weight: 600;
-}
-.work-recent {
-  display: grid;
-  gap: var(--sp-4);
-}
-.work-recent button {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: var(--sp-12);
-  border: 0;
-  padding: var(--sp-12);
-  background: transparent;
-  color: var(--ink);
-  font-size: var(--fs-ui);
-  border-radius: var(--r-8);
-  cursor: pointer;
-  text-align: start;
-}
-.work-recent button:hover {
-  background: var(--hover);
-}
-.work-recent button[aria-current] {
-  background: var(--selected);
-  box-shadow: var(--selected-ring);
-  font-weight: 500;
-}
-.work-recent span,
-.work-recent small {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.work-recent small {
-  margin-left: auto;
-  max-width: 36%;
-  color: var(--muted);
-  font-size: var(--fs-caption);
 }
 .v3-frame[data-preview-space][data-preview-leaving] > .sidebar > .sidebar-body,
 .work-peek-title[data-leaving] {

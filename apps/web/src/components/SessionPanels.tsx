@@ -672,7 +672,7 @@ function BlockContent({ block }: { block: UiPanelBlock }) {
               <VisibleText text={block.language} />
             </span>
           )}
-          <pre tabIndex={0}>
+          <pre>
             <code>
               <VisibleText text={block.text} />
             </code>
@@ -706,7 +706,7 @@ function BlockContent({ block }: { block: UiPanelBlock }) {
       )
     case 'table':
       return (
-        <div className="plugin-panel-table" role="region" tabIndex={0} aria-label={COPY.table}>
+        <div className="plugin-panel-table" role="region" aria-label={COPY.table}>
           <table>
             <thead>
               <tr>

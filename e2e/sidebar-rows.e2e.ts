@@ -435,7 +435,15 @@ describe('sidebar rows', () => {
           .evaluate(element => element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === 'ellipsis'),
       ).toBe(true)
       // At the minimum size the computer selector is a menu, with space for both tools and the fold.
-      await separator.press('Home')
+      {
+        const narrow = (await separator.boundingBox())!
+        const nx = narrow.x + narrow.width / 2
+        const ny = narrow.y + narrow.height / 2
+        await page.mouse.move(nx, ny)
+        await page.mouse.down()
+        await page.mouse.move(nx - 100, ny, { steps: 6 })
+        await page.mouse.up()
+      }
       await scope.waitFor()
       await expect.poll(() => side.evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(220)
       const localName = side.locator('.local-computer-bar .device-name')
@@ -712,9 +720,17 @@ describe('sidebar rows', () => {
       }
       await steady('default')
       const separator = page.getByRole('separator', { name: '调整侧栏宽度', exact: true })
+      const dragSidebar = async (dx: number) => {
+        const box = (await separator.boundingBox())!
+        const x = box.x + box.width / 2
+        const y = box.y + box.height / 2
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        await page.mouse.move(x + dx, y, { steps: 6 })
+        await page.mouse.up()
+      }
       const column = () => page.locator('.sidebar-body').evaluate(item => Math.round(item.getBoundingClientRect().width))
-      await separator.focus()
-      await page.keyboard.press('Home')
+      await dragSidebar(-44)
       await expect
         .poll(() => page.locator('#session-navigation').evaluate(item => Math.round(item.getBoundingClientRect().width)))
         .toBe(220)
@@ -722,8 +738,7 @@ describe('sidebar rows', () => {
       await steady('narrowest')
       await page.mouse.move(900, 20)
       await page.locator('#session-navigation').screenshot({ path: `${OUT}/project--narrow--light.png`, animations: 'disabled' })
-      await separator.focus()
-      await page.keyboard.press('End')
+      await dragSidebar(900)
       await steady('widest')
     } finally {
       await page.context().close()
@@ -958,7 +973,13 @@ describe('sidebar rows', () => {
       await page.screenshot({ path: `${OUT}/return-${theme}.png`, animations: 'disabled' })
 
       // At minimum width, reserve room for either the return label or the actions, never both.
-      await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).press('Home')
+      {
+        const box = (await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).boundingBox())!
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(box.x + box.width / 2 - 44, box.y + box.height / 2, { steps: 4 })
+        await page.mouse.up()
+      }
       const sidebar = page.locator('#session-navigation')
       await expect.poll(() => sidebar.evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(220)
       const main = item.locator('.session-item-main')
@@ -1066,8 +1087,13 @@ describe('sidebar rows', () => {
       await pinned.waitFor({ state: 'detached' })
       await expect.poll(() => real.locator('.session-item-main').evaluate(button => button === document.activeElement)).toBe(true)
 
-      await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).focus()
-      await page.keyboard.press('Home')
+      {
+        const box = (await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).boundingBox())!
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(box.x + box.width / 2 - 44, box.y + box.height / 2, { steps: 4 })
+        await page.mouse.up()
+      }
       await expect
         .poll(() => page.locator('#session-navigation').evaluate(item => Math.round(item.getBoundingClientRect().width)))
         .toBe(220)
@@ -1158,7 +1184,13 @@ describe('sidebar rows', () => {
       ])
       expect(foldRight).toBeLessThanOrEqual(actionsLeft)
       expect(await reachable(lead)).toEqual(['team-fold', 'session-item-pin', 'session-item-archive', 'session-item-more'])
-      await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).press('Home')
+      {
+        const box = (await page.getByRole('separator', { name: '调整侧栏宽度', exact: true }).boundingBox())!
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(box.x + box.width / 2 - 44, box.y + box.height / 2, { steps: 4 })
+        await page.mouse.up()
+      }
       await lead.hover()
       await expect.poll(() => lead.locator('.session-actions').evaluate(item => getComputedStyle(item).opacity)).toBe('1')
       expect(

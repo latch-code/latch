@@ -38,7 +38,7 @@ export function BranchSegment({ branch, base = false }: { branch: string; base?:
             {breakable(escapeHiddenCharacters(branch))}
           </>
         }>
-        <span className="composer-status-cut composer-branch" tabIndex={0}>
+        <span className="composer-status-cut composer-branch">
           <BranchGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
           <span className="composer-status-value composer-branch-name">
             <BranchName branch={branch} />

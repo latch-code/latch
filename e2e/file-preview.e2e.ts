@@ -188,7 +188,8 @@ describe('authenticated file column', () => {
           if (viewport.touch)
             expect(await file.locator('.file-chip-text').evaluate(node => getComputedStyle(node).textDecorationLine)).toContain('underline')
           await reply.screenshot({ path: `test-results/file-chips/prose-${viewport.name}-${theme}.png`, animations: 'disabled' })
-          await file.press('Shift+Enter')
+          await file.dispatchEvent('contextmenu', { bubbles: true, cancelable: true })
+          await page.locator('.ui-menu-item', { hasText: '临时查看' }).filter({ visible: true }).click()
           const peek = page.getByRole('dialog', { name: '临时查看' })
           await peek.getByText('func main() {}', { exact: true }).waitFor()
           const openInPanel = peek.getByRole('button', { name: '在文件面板中打开', exact: true })
@@ -208,7 +209,10 @@ describe('authenticated file column', () => {
           if (viewport.name === 'phone' && theme === 'light') {
             // A Markdown file also has a source toggle. Its name must still fit beside all five controls.
             await page.setViewportSize({ width: 320, height: viewport.height })
-            await reply.getByRole('button', { name: '预览文件：docs/API.md', exact: true }).press('Shift+Enter')
+            await reply
+              .getByRole('button', { name: '预览文件：docs/API.md', exact: true })
+              .dispatchEvent('contextmenu', { bubbles: true, cancelable: true })
+            await page.locator('.ui-menu-item', { hasText: '临时查看' }).filter({ visible: true }).click()
             await peek.getByRole('heading', { name: '请求示例', exact: true }).waitFor()
             await openInPanel.waitFor()
             const name = peek.getByText('API.md', { exact: true })

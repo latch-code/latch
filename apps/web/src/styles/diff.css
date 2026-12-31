@@ -117,10 +117,6 @@
   font-size: var(--fs-code);
   line-height: var(--lh-code);
 }
-.diff-body:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
 .diff-table {
   min-width: max-content;
   padding: 0;

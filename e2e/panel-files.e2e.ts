@@ -122,7 +122,11 @@ describe('the right panel', () => {
       await openPanelTab(page, '概要')
       await tabs.getByRole('tab', { name: '概要', exact: true }).waitFor()
       if (width === 1440) {
-        await page.getByRole('separator', { name: '调整侧边面板宽度', exact: true }).press('Home')
+        const box = (await page.getByRole('separator', { name: '调整侧边面板宽度', exact: true }).boundingBox())!
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2, { steps: 4 })
+        await page.mouse.up()
         await settleShell(page)
       }
       await openPanelTab(page, '文件')

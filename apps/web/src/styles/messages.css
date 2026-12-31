@@ -279,12 +279,14 @@
 .message-meta,
 .turn-footer {
   opacity: 0;
+  user-select: none;
+  -webkit-user-select: none;
   transition: opacity var(--m-micro) var(--e-micro);
 }
-.message-user:is(:focus-within, [data-shown]) .message-meta,
-.turn:focus-within > .turn-reply > .turn-footer,
-.turn-reply[data-shown] > .turn-footer,
-.turn-footer[data-pinned] {
+.message-meta:is(:focus-within, :has([aria-expanded='true'])),
+.message-user[data-shown] .message-meta,
+.turn-footer:is(:focus-within, [data-pinned], :has([aria-expanded='true'])),
+.turn-reply[data-shown] > .turn-footer {
   opacity: 1;
 }
 @media (hover: hover) {
@@ -322,6 +324,8 @@
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
+  user-select: none;
+  -webkit-user-select: none;
 }
 /* The mark and the name, one focus stop when they carry the Harness's boundary as their tooltip. */
 .assistant-meta-who {
@@ -630,6 +634,8 @@
   text-align: left;
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
+  user-select: none;
+  -webkit-user-select: none;
 }
 /* On the rail a row's light reaches 8 past its words on both sides, on the right no further than the column's own edge. */
 .work-rows :is(.process-row, .tool-tray > .tool-card-header) {
@@ -640,7 +646,7 @@
   padding: 0 var(--reach) 0 var(--sp-8);
   transition: background-color var(--m-micro) var(--e-micro);
 }
-.work-rows :is(.process-row, .tool-tray > .tool-card-header):focus-visible {
+.work-rows :is(.process-row, .tool-tray > .tool-card-header):focus-visible:not([data-pointer-focus]) {
   background: var(--hover);
 }
 @media (hover: hover) {

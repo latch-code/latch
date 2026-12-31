@@ -96,7 +96,7 @@ describe('message markdown', () => {
     expect(html).toContain('<ol>')
     expect(html).toContain('type="checkbox" disabled="" checked=""')
     expect(html).toContain('<del>旧内容</del>')
-    expect(html).toContain('class="message-table-scroll" tabindex="0" role="region"')
+    expect(html).toContain('class="message-table-scroll" role="region"')
     expect(html).toContain('<th>名称</th>')
     expect(html).not.toContain('<pre>')
   })
@@ -309,7 +309,7 @@ describe('message markdown', () => {
     expect(html).toContain('aria-expanded="false"')
     expect(html).toContain('展开全部 28 行')
     expect(html).toContain('line 28\n</code>')
-    expect(html).toContain('tabindex="0" aria-label="text 代码"')
+    expect(html).toContain('aria-label="text 代码"')
   })
 
   it.each([

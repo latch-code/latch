@@ -44,7 +44,8 @@ body {
 .workspace > .workspace-view > .topbar,
 .workspace-body,
 .workbench-home,
-.agents-page,
+.agents-nav-body > *,
+.agents-page :is(.settings-panel, .settings-levels),
 .agent-chat-body,
 .board-surface,
 .marketplace-workspace,
@@ -546,6 +547,8 @@ body {
   height: var(--topbar-height);
   padding: 0 var(--sp-12) 0 var(--sp-16);
   background: var(--canvas);
+  user-select: none;
+  -webkit-user-select: none;
 }
 /* A page's title in the title row: 52 tall, on the row's own surface. */
 .titlebar .topbar {
@@ -645,7 +648,7 @@ body {
   pointer-events: none;
   transition: opacity var(--m-micro) var(--e-micro);
 }
-.topbar-title-controls:is(:hover, :focus-within) .topbar-rename {
+.topbar-title-controls:is(:hover, :has(:focus-visible:not([data-pointer-focus]))) .topbar-rename {
   opacity: 1;
   pointer-events: auto;
 }
@@ -760,7 +763,7 @@ body {
   opacity: 0;
   transition: opacity var(--m-micro) var(--e-micro);
 }
-.topbar-title-button:is(:hover, :focus-visible, [aria-expanded='true']) .topbar-title-chevron {
+.topbar-title-button:is(:hover, :focus-visible:not([data-pointer-focus]), [aria-expanded='true']) .topbar-title-chevron {
   opacity: 1;
 }
 /* Where the session runs: plain meta text after the harness tile, not a pill. */
@@ -845,10 +848,6 @@ body {
       overflow-y: scroll;
     }
   }
-}
-.transcript:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 /* The column: its first line 16 under the top bar, clear of the 16px fade; turns space themselves (messages.css). */
 .transcript-content,

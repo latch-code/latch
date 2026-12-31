@@ -136,7 +136,6 @@ describe('workbench key routing', () => {
     const browser = shortcutRows(false, true)
     expect(desktop.find(row => row.id === 'new')?.keys).toBe('⌘N')
     expect(browser.find(row => row.id === 'new')?.keys).toBe('Alt N')
-    expect(browser.some(row => row.id === 'quick-look')).toBe(false)
     expect(desktop.every(row => !row.keys.includes('Alt') && !row.keys.includes('Ctrl'))).toBe(true)
     expect(shortcutKeys('palette', false, true)).toBe('⌘K')
     expect(shortcutKeys('palette', false, false)).toBe('Ctrl K')
@@ -146,7 +145,7 @@ describe('workbench key routing', () => {
     expect(shortcutKeys('controls', true)).toBe('⌥⌘1 … ⌥⌘4')
     expect(shortcutKeys('controls', false, false)).toBe('Alt Shift 1 … Alt Shift 4')
   })
-  it('keeps the 21 keys there were, and adds the session and control keys', () => {
+  it('keeps the 20 keys there were, and adds the session and control keys', () => {
     const before = {
       settings: ['⌘,', 'Alt ,'],
       new: ['⌘N', 'Alt N'],
@@ -159,7 +158,6 @@ describe('workbench key routing', () => {
       'file-search': ['⌘P', 'Alt P'],
       files: ['⇧⌘E', 'Alt Shift E'],
       'close-file': ['⌘W', 'Alt W'],
-      'quick-look': ['Space', null],
       previous: ['⇧⌘[', 'Alt ['],
       next: ['⇧⌘]', 'Alt ]'],
       'next-approval': ['⌥⌘A', 'Alt Shift A'],
@@ -170,7 +168,7 @@ describe('workbench key routing', () => {
       'undo-archive': ['⌘Z', 'Ctrl Z'],
       shortcuts: ['⌘/', 'Alt /'],
     } as const
-    expect(Object.keys(before)).toHaveLength(21)
+    expect(Object.keys(before)).toHaveLength(20)
     for (const [id, [desktop, browser]] of Object.entries(before)) {
       expect(shortcutKeys(id as keyof typeof before, true), id).toBe(desktop)
       expect(shortcutKeys(id as keyof typeof before, false, false), id).toBe(browser)
@@ -192,7 +190,6 @@ describe('workbench key routing', () => {
     // A range or alternatives is not one key to draw on a button.
     expect(shortcutButtonKeys('session', true)).toBeNull()
     expect(shortcutButtonKeys('decide', true)).toBeNull()
-    expect(shortcutButtonKeys('quick-look', false)).toBeNull()
   })
   it('draws each key of a shortcut, each alternative apart and the ends of a range', () => {
     const caps = (keys: string) => shortcutCaps(keys).map(part => part.caps)

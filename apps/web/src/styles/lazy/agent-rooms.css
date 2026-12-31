@@ -154,11 +154,16 @@
     transition: opacity var(--m-micro) var(--e-micro);
   }
   @media (hover: hover) and (pointer: fine) {
-    .agent-room-nav-item:not(:hover):not(:has(:focus-visible)):not(:has(.agent-room-nav-more[aria-expanded='true'])) .agent-room-nav-more {
+    .agent-room-nav-item:not(:hover):not(:has(:focus-visible:not([data-pointer-focus]))):not(
+        :has(.agent-room-nav-more[aria-expanded='true'])
+      )
+      .agent-room-nav-more {
       opacity: 0;
       pointer-events: none;
     }
-    .agent-room-nav-item:is(:hover, :has(:focus-visible), :has(.agent-room-nav-more[aria-expanded='true'])):has(.agent-room-nav-more)
+    .agent-room-nav-item:is(:hover, :has(:focus-visible:not([data-pointer-focus])), :has(.agent-room-nav-more[aria-expanded='true'])):has(
+        .agent-room-nav-more
+      )
       .agent-room-nav-tail {
       opacity: 0;
     }

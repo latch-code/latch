@@ -11,6 +11,8 @@
   height: 100%;
   min-height: 0;
   padding: var(--sp-4) var(--sp-8) 0;
+  user-select: none;
+  -webkit-user-select: none;
 }
 @media (min-width: 1024px) {
   .sidebar-body {
@@ -707,7 +709,7 @@
   transition: opacity var(--m-micro) var(--e-micro);
 }
 /* Hover, keyboard focus or an open menu lays the actions over the cell. A number stays: they come in before it. */
-.shelf-head:is(:hover, :has(:focus-visible), :has(.shelf-actions [aria-expanded='true']))
+.shelf-head:is(:hover, :has(:focus-visible:not([data-pointer-focus])), :has(.shelf-actions [aria-expanded='true']))
   > .shelf-tail:not([data-pending]):has(> .shelf-actions)
   > .row-end {
   opacity: 0;
@@ -748,7 +750,7 @@
 :is(.shelf-actions, .session-actions) > :not([role='tooltip']) {
   pointer-events: auto;
 }
-.shelf-head:is(:hover, :has(:focus-visible)) .shelf-actions,
+.shelf-head:is(:hover, :has(:focus-visible:not([data-pointer-focus]))) .shelf-actions,
 .shelf-actions:has([aria-expanded='true']) {
   opacity: 1;
 }
@@ -835,7 +837,7 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.session-item:is(.is-selected, :focus-within) .session-item-main,
+.session-item:is(.is-selected, :has(:focus-visible:not([data-pointer-focus]))) .session-item-main,
 .session-item-main:has(.state-mark[data-state='running']) {
   color: var(--ink);
 }
@@ -1032,7 +1034,7 @@
 /* More can be pointed at directly. Only the additional shortcuts wait for a rest on the title. */
 .session-actions:hover,
 .session-item[data-actions]:hover .session-actions,
-.session-item:has(:focus-visible) .session-actions,
+.session-item:has(:focus-visible:not([data-pointer-focus])) .session-actions,
 .session-actions:has([aria-expanded='true']) {
   opacity: 1;
 }
@@ -1050,7 +1052,11 @@
     --session-buttons: 3;
   }
   /* The return label and the actions share the end of the line, including at the minimum width. */
-  .session-item:is([data-actions]:hover, :has(:focus-visible), :has(.session-item-more:is(:hover, [aria-expanded='true']))) {
+  .session-item:is(
+    [data-actions]:hover,
+    :has(:focus-visible:not([data-pointer-focus])),
+    :has(.session-item-more:is(:hover, [aria-expanded='true']))
+  ) {
     & .session-title {
       padding-inline-end: calc(var(--session-buttons, 1) * var(--row-action));
     }
@@ -1058,7 +1064,7 @@
       display: none;
     }
   }
-  .session-list[data-scrolling] .session-item:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) {
+  .session-list[data-scrolling] .session-item:hover:not(:has(:focus-visible:not([data-pointer-focus])), :has([aria-expanded='true'])) {
     & .session-title {
       padding-inline-end: 0;
     }
@@ -1079,34 +1085,43 @@
   .session-list[data-scrolling] .session-item:not(.is-selected, :has([aria-expanded='true'])):hover {
     background: transparent;
   }
-  .session-list[data-scrolling] .session-item:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) .session-actions {
+  .session-list[data-scrolling]
+    .session-item:hover:not(:has(:focus-visible:not([data-pointer-focus])), :has([aria-expanded='true']))
+    .session-actions {
     opacity: 0;
   }
   .session-list[data-scrolling]
-    .session-item:hover:not(:has(:focus-visible), :has([aria-expanded='true']))
+    .session-item:hover:not(:has(:focus-visible:not([data-pointer-focus])), :has([aria-expanded='true']))
     .session-actions
     > .ui-icon-button {
     pointer-events: none;
   }
-  .session-list[data-scrolling] .shelf-head:hover:not(:focus-within, [data-folded]) .shelf-chevron {
+  .session-list[data-scrolling] .shelf-head:hover:not(:has(:focus-visible:not([data-pointer-focus])), [data-folded]) .shelf-chevron {
     opacity: 0;
   }
-  .session-list[data-scrolling] .shelf-head:hover:not(:has(:focus-visible, .shelf-actions [aria-expanded='true'])) .shelf-actions {
+  .session-list[data-scrolling]
+    .shelf-head:hover:not(:has(:focus-visible:not([data-pointer-focus]), .shelf-actions [aria-expanded='true']))
+    .shelf-actions {
     opacity: 0;
     pointer-events: none;
   }
-  .session-list[data-scrolling] .shelf-head:hover:not(:has(:focus-visible, .shelf-actions [aria-expanded='true'])) .shelf-tail > .row-end {
+  .session-list[data-scrolling]
+    .shelf-head:hover:not(:has(:focus-visible:not([data-pointer-focus]), .shelf-actions [aria-expanded='true']))
+    .shelf-tail
+    > .row-end {
     opacity: 1;
   }
   .session-list[data-scrolling] .device-section:not([data-active]) > .device-head:not(:has(.device-actions [aria-expanded='true'])):hover {
     background: transparent;
   }
-  .session-list[data-scrolling] .device-head:hover:not(:has(:focus-visible), :has(.device-actions [aria-expanded='true'])) .device-actions {
+  .session-list[data-scrolling]
+    .device-head:hover:not(:has(:focus-visible:not([data-pointer-focus])), :has(.device-actions [aria-expanded='true']))
+    .device-actions {
     opacity: 0;
     pointer-events: none;
   }
   .session-list[data-scrolling]
-    .device-head:hover:not(:has(:focus-visible), :has(.device-actions [aria-expanded='true']))
+    .device-head:hover:not(:has(:focus-visible:not([data-pointer-focus])), :has(.device-actions [aria-expanded='true']))
     :is(.device-count, .row-end) {
     opacity: 1;
   }
@@ -1818,12 +1833,12 @@ button.update-check-item-main:focus-visible {
   min-width: 0;
   min-height: 0;
 }
-.device-head:is(:hover, :has(:focus-visible)) .device-actions,
+.device-head:is(:hover, :has(:focus-visible:not([data-pointer-focus]))) .device-actions,
 .device-actions:has([aria-expanded='true']) {
   opacity: 1;
   pointer-events: auto;
 }
-.device-head:is(:hover, :has(:focus-visible)) :is(.device-count, .row-end),
+.device-head:is(:hover, :has(:focus-visible:not([data-pointer-focus]))) :is(.device-count, .row-end),
 .device-head:has(.device-actions [aria-expanded='true']) :is(.device-count, .row-end) {
   opacity: 0;
 }

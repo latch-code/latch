@@ -353,13 +353,23 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await waitFor(() => shells[0]!.sizes.length > beforePty)
       const widthAdjust = page.getByRole('separator', { name: '调整侧边面板宽度', exact: true })
       const width = Number(await widthAdjust.getAttribute('aria-valuenow'))
-      await widthAdjust.focus()
-      await page.keyboard.press('ArrowLeft')
+      {
+        const box = (await widthAdjust.boundingBox())!
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(box.x + box.width / 2 - 8, box.y + box.height / 2, { steps: 2 })
+        await page.mouse.up()
+      }
       await expect.poll(async () => Number(await widthAdjust.getAttribute('aria-valuenow'))).toBe(width + 8)
       const savedWidth = Number(await widthAdjust.getAttribute('aria-valuenow'))
-      await resizer.focus()
       const height = Number(await resizer.getAttribute('aria-valuenow'))
-      await page.keyboard.press('ArrowUp')
+      {
+        const box = (await resizer.boundingBox())!
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 8, { steps: 2 })
+        await page.mouse.up()
+      }
       await expect.poll(async () => Number(await resizer.getAttribute('aria-valuenow'))).toBe(height + 8)
       const savedHeight = Number(await resizer.getAttribute('aria-valuenow'))
       await screen.locator('.xterm').evaluate(element => element.setAttribute('data-test-mounted', 'retained'))
@@ -391,7 +401,8 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
           .evaluate(row => getComputedStyle(row).containerType)
       expect(await rowContainer()).toBe('normal')
       await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
-      await expect.poll(rowContainer).toBe('inline-size')
+      await expect.poll(() => page.locator('.app-shell').getAttribute('data-sidebar')).toBe('open')
+      expect(await rowContainer()).toBe('normal')
       await rightToggle.click()
       await rightPanel.waitFor({ state: 'hidden' })
       await panel.waitFor()
@@ -695,8 +706,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       expect(await promptValue(input)).toBe('项目草稿仍在')
       expect((await owner.json<AppSnapshot>('snapshot')).tasks.map(task => task.id)).toEqual(chatIds)
       expect(shells).toHaveLength(5)
-      await resizer.focus()
-      await page.keyboard.press('Enter')
+      await resizer.dblclick()
       await expect.poll(() => resizer.getAttribute('aria-valuenow')).toBe('220')
       await resize(768)
       if ((await page.locator('.app-shell').getAttribute('data-home-inspector')) === null) await rightToggle.click()

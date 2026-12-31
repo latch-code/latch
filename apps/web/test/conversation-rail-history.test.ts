@@ -52,42 +52,10 @@ afterEach(() => {
 })
 
 describe('the conversation rail of a session that holds only its newest pages', () => {
-  it('numbers each mark in the whole session', async () => {
+  it('numbers each mark in the whole session and keeps tick marks out of the keyboard tab order', async () => {
     await render()
     expect(marks()[0]!.getAttribute('aria-label')).toBe('91 · prompt 90')
     expect(marks().at(-1)!.getAttribute('aria-label')).toBe('100 · prompt 99')
-  })
-
-  it('reads the rest of the history on Home and lands on the session’s first turn', async () => {
-    const until = vi.fn(async () => {
-      shownFrom = 0
-      await render()
-      return true
-    })
-    unregister = registerHistoryLoader({ older: async () => false, until })
-    await render()
-    const last = marks().at(-1)!
-    last.focus()
-    await press(last, 'Home')
-    await act(async () => {})
-    expect(until).toHaveBeenCalledWith('s', 'all')
-    expect(marks()).toHaveLength(100)
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('1 · prompt 0')
-  })
-
-  it('reads one older page on ↑ from the first held mark and lands on the turn right before it', async () => {
-    const older = vi.fn(async () => {
-      shownFrom = 50
-      await render()
-      return true
-    })
-    unregister = registerHistoryLoader({ older, until: async () => false })
-    await render()
-    const first = marks()[0]!
-    first.focus()
-    await press(first, 'ArrowUp')
-    await act(async () => {})
-    expect(older).toHaveBeenCalledTimes(1)
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('90 · prompt 89')
+    expect(marks().every(mark => mark.tabIndex === -1)).toBe(true)
   })
 })

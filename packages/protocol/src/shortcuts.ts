@@ -165,7 +165,7 @@ const digits = (prefix: string, from: number, to: number) =>
 /**
  * Keys that stay as they are, by kind of client, with what they do: ranges (the Nth session, the composer's controls),
  * the terminal's panes, approving or refusing a request (a rebind must never make approving easier to hit), undoing an
- * archive and the safe-mode keys. Bare keys (Esc Esc, ↑, Space, Enter) are outside the grammar.
+ * archive and the safe-mode keys. Bare keys (Esc Esc, ↑, Enter) are outside the grammar.
  */
 export const FIXED_SHORTCUTS: Readonly<Record<ShortcutClient, ReadonlyArray<{ chord: ShortcutChord; label: string }>>> = {
   desktop: [

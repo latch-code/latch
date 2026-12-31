@@ -877,9 +877,8 @@ export function useReadingPosition({
         if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
         const target = event.target
         if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return
-        if (event.key === ' ' && target instanceof Element && target.closest('button, a')) return
-        const upward = ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.key === ' ' && event.shiftKey)
-        const downward = ['ArrowDown', 'PageDown', 'End'].includes(event.key) || (event.key === ' ' && !event.shiftKey)
+        const upward = ['ArrowUp', 'PageUp', 'Home'].includes(event.key)
+        const downward = ['ArrowDown', 'PageDown', 'End'].includes(event.key)
         if ((upward || downward) && !nestedScrollerConsumes(target, event.currentTarget, upward ? -1 : 1))
           controller.input(upward ? -1 : 1, viewport)
       },

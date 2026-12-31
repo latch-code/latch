@@ -636,13 +636,11 @@ export function useShellLayout({
     window.addEventListener('focus', syncFocus)
     window.addEventListener('blur', syncFocus)
     window.addEventListener('pointerdown', syncFocus, true)
-    window.addEventListener('keydown', syncFocus, true)
     document.addEventListener('visibilitychange', syncFocus)
     return () => {
       window.removeEventListener('focus', syncFocus)
       window.removeEventListener('blur', syncFocus)
       window.removeEventListener('pointerdown', syncFocus, true)
-      window.removeEventListener('keydown', syncFocus, true)
       document.removeEventListener('visibilitychange', syncFocus)
     }
   }, [])

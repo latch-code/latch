@@ -197,7 +197,7 @@ function SplitSides({ rows, tools, titled }: { rows: SplitRows; tools: RowTools;
           { key: 'after', label: COPY.after, tokens: after },
         ] as const
       ).map(side => (
-        <div className="diff-split-side" key={side.key} role="region" aria-label={COPY.code(side.label)} tabIndex={0}>
+        <div className="diff-split-side" key={side.key} role="region" aria-label={COPY.code(side.label)}>
           {titled ? <div className="diff-side-title">{side.label}</div> : <span className="sr-only">{side.label}</span>}
           {rows.map((row, index) => {
             const line = row[side.key]
@@ -680,7 +680,7 @@ function DiffFile({
           setOpen(true)
         }}>
         <div className="diff-paper">
-          <div className="diff-body" ref={source} role="region" tabIndex={0} aria-label={COPY.changes(path)}>
+          <div className="diff-body" ref={source} role="region" aria-label={COPY.changes(path)}>
             {note && !whole && <p className="diff-note">{note}</p>}
             {diff.binary ? (
               <p className="diff-empty">{COPY.binary}</p>

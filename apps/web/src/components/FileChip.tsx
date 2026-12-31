@@ -31,7 +31,6 @@ const CHIP_COPY = defineCopy(
     file: '文件',
     folder: '文件夹',
     peek: '临时查看',
-    peekHint: 'Shift + Enter 临时查看',
     preview: (name: string) => `预览文件：${name}`,
     openFolder: (name: string) => `打开文件夹：${name}`,
     folderMenu: (name: string) => `文件夹：${name}`,
@@ -40,7 +39,6 @@ const CHIP_COPY = defineCopy(
     file: 'File',
     folder: 'Folder',
     peek: 'Quick preview',
-    peekHint: 'Shift + Enter to preview here',
     preview: name => `Preview file: ${name}`,
     openFolder: name => `Open folder: ${name}`,
     folderMenu: name => `Folder: ${name}`,
@@ -73,7 +71,7 @@ interface ChipProps {
   path: string
   rootId?: string
   onPreview?: (button: HTMLButtonElement) => void
-  onPeek?: () => void
+  onPeek?: (origin?: HTMLElement | null) => void
   folderLink?: boolean
   actionPath?: string
   /** The link's own text; the path when there is none. */
@@ -144,7 +142,7 @@ export function FileChip(props: ChipProps) {
       }
     } else if (!answer) {
       preview = openReference
-      if (peek && !props.image && !props.prompt) onPeek = () => peek(target)
+      if (peek && !props.image && !props.prompt) onPeek = origin => peek(target, origin)
     } else if (answer.directory && openFolder && known) {
       preview = async button => {
         const focus = document.activeElement
@@ -264,14 +262,31 @@ interface ChipMenuProps extends ChipProps {
 
 /** The chip and its menu, 「文件：deck.pptx」: the header names the file, the foot says why something is not offered or where it is. */
 function ChipMenu({ name, checking = false, sections, note, copied, onOpen, triggerRef, ...props }: ChipMenuProps) {
+  const localTrigger = useRef<MenuTriggerProps | null>(null)
+  const { onPeek } = props
   const promptGlyph = copied ? CheckGlyph : props.folderLink || props.path.trim().endsWith('/') ? FolderGlyph : undefined
   return (
     <Menu
       label={props.folderLink ? CHIP_COPY.folder : CHIP_COPY.file}
       header={{ title: name, ...(checking ? { meta: FILE_COPY.checking } : {}) }}
       sections={
-        props.onPeek && props.allowPeekMenu !== false
-          ? [...sections, { id: 'preview', items: [{ id: 'peek', label: CHIP_COPY.peek, icon: EyeGlyph, onSelect: props.onPeek }] }]
+        onPeek && props.allowPeekMenu !== false
+          ? [
+              ...sections,
+              {
+                id: 'preview',
+                items: [
+                  {
+                    id: 'peek',
+                    label: CHIP_COPY.peek,
+                    icon: EyeGlyph,
+                    onSelect: () => {
+                      onPeek(localTrigger.current?.ref.current)
+                    },
+                  },
+                ],
+              },
+            ]
           : sections
       }
       footer={
@@ -285,6 +300,7 @@ function ChipMenu({ name, checking = false, sections, note, copied, onOpen, trig
       }
       size="sm"
       trigger={menu => {
+        localTrigger.current = menu
         if (triggerRef) triggerRef.current = menu
         const open = () => {
           if (onOpen) onOpen(menu)
@@ -301,7 +317,6 @@ function ChipMenu({ name, checking = false, sections, note, copied, onOpen, trig
                       ? `${props.path}/`
                       : props.path}
                 </span>
-                {props.onPeek && <span className="file-chip-peek-hint">{CHIP_COPY.peekHint}</span>}
               </>
             }>
             <button
@@ -312,7 +327,6 @@ function ChipMenu({ name, checking = false, sections, note, copied, onOpen, trig
               data-file-chip=""
               aria-haspopup={menu['aria-haspopup']}
               aria-expanded={menu['aria-expanded']}
-              aria-keyshortcuts={props.onPeek ? 'Shift+Enter' : undefined}
               aria-label={
                 props.folderLink
                   ? props.onPreview
@@ -323,20 +337,6 @@ function ChipMenu({ name, checking = false, sections, note, copied, onOpen, trig
                     : spoken(props)
               }
               onKeyDown={event => {
-                if (
-                  props.onPeek
-                  && event.key === 'Enter'
-                  && event.shiftKey
-                  && !event.metaKey
-                  && !event.ctrlKey
-                  && !event.altKey
-                  && !event.nativeEvent.isComposing
-                ) {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  if (!event.repeat) props.onPeek()
-                  return
-                }
                 if (event.key !== 'ArrowDown' || menu['aria-expanded']) return
                 event.preventDefault()
                 open()

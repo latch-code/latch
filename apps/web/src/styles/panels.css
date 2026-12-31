@@ -99,9 +99,6 @@
   .panel-empty-choice {
     height: 44px;
   }
-  .panel-empty-choice > .ui-kbd {
-    display: none;
-  }
 }
 .session-panel-terminal {
   display: flex;

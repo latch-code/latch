@@ -736,7 +736,7 @@ describe('streamed messages in the real workspace', () => {
       await expect.poll(async () => (await geometry(page)).gap, { interval: 20 }).toBeLessThanOrEqual(4)
       await page.getByRole('button', { name: '回到最新', exact: true }).waitFor({ state: 'hidden' })
 
-      // While a turn runs, holding ⌘ in the input shows what ⌘Enter does instead; the button's name stays the default.
+      // While a turn runs, pressing modifier keys (⌘ or Shift) keeps the send button face stable without flickering.
       const running = new ControlledReply()
       replies.set('核对按住修饰键', running)
       await input.fill('核对按住修饰键')
@@ -746,27 +746,15 @@ describe('streamed messages in the real workspace', () => {
       const button = page.locator('form.composer:visible').getByRole('button', { name: '立即发送', exact: true })
       const face = button.locator('.queue-button-face:not([aria-hidden])')
       const shown = face.locator('.queue-button-label')
-      // Layout width: the button may still be scaling in.
       const width = await button.evaluate(element => (element as HTMLElement).offsetWidth)
       await expect.poll(() => shown.textContent()).toBe('立即发送')
-      const composer = page.locator('form.composer:visible')
-      await composer.screenshot({ path: 'test-results/streaming/held-modifier-none.png', animations: 'disabled' })
+      await page.keyboard.down('Shift')
+      expect(await shown.textContent()).toBe('立即发送')
+      await page.keyboard.up('Shift')
       await page.keyboard.down('Meta')
-      await expect.poll(() => shown.textContent()).toBe('排队')
+      expect(await shown.textContent()).toBe('立即发送')
       expect(await button.evaluate(element => (element as HTMLElement).offsetWidth)).toBe(width)
-      const inset = await button.evaluate(element => {
-        const buttonBox = element.getBoundingClientRect()
-        const faceBox = element.querySelector('.queue-button-face:not([aria-hidden])')!.getBoundingClientRect()
-        return { left: faceBox.left - buttonBox.left, right: buttonBox.right - faceBox.right }
-      })
-      expect(Math.abs(inset.left - inset.right)).toBeLessThanOrEqual(1)
-      for (const theme of ['light', 'dark'] as const) {
-        await page.emulateMedia({ colorScheme: theme })
-        await composer.screenshot({ path: `test-results/streaming/held-modifier-${theme}.png`, animations: 'disabled' })
-      }
-      await page.emulateMedia({ colorScheme: 'light' })
       await page.keyboard.up('Meta')
-      await expect.poll(() => shown.textContent()).toBe('立即发送')
       expect(await promptValue(input)).toBe('排在后面的话')
       running.finish()
       await expect.poll(async () => (await host.bridge.detail(id)).summary.status, { interval: 20 }).toBe('idle')

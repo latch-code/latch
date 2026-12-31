@@ -219,7 +219,7 @@ export function TextPreview({
           />
         </div>
       )}
-      <pre ref={content} className="file-text" data-wrap={wrap ? '' : undefined} tabIndex={0}>
+      <pre ref={content} className="file-text" data-wrap={wrap ? '' : undefined}>
         {lines.slice(start, start + 200).map((text, index) => {
           const lineNumber = start + index + 1
           const inTargetRange = highlightRange && lineNumber >= line && lineNumber <= Math.max(line, endLine ?? line)
