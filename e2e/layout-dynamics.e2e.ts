@@ -556,6 +556,58 @@ test('animated right-panel open and close keep the conversation centered, unclip
     expect(closed.every((frame, index) => index === 0 || frame.titleLineWidth >= closed[index - 1]!.titleLineWidth - 2)).toBe(true)
     expect(closed.at(-1)!.paneMoving).toBe(false)
 
+    // Mid-flight reversal (rapid double-toggle): reversing 75ms into opening stays centered, unclipped, and pinned to bottom.
+    stop = await recordPanelSlide(page)
+    await toggle.click()
+    await page.waitForTimeout(75)
+    await toggle.click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
+    await page.waitForTimeout(300)
+    const reversed = await stop()
+    expect(reversed.some(frame => frame.inspectorWidth > 20 && frame.inspectorWidth < 380)).toBe(true)
+    expect(reversed.every(frame => !frame.holdingWidth)).toBe(true)
+    expect(reversed.every(frame => frame.transcriptCenterDelta <= 2)).toBe(true)
+    expect(reversed.every(frame => frame.maxMessageOverflow <= 1.5)).toBe(true)
+    expect(reversed.every(frame => frame.bottomGap <= 2.5)).toBe(true)
+    expect(reversed.at(-1)!.inspectorWidth).toBe(0)
+    expect(reversed.at(-1)!.paneMoving).toBe(false)
+
+    // Scrolled-up `read` mode: opening and closing the right panel keeps the top visible turn anchored without snapping to bottom.
+    const scrollerBox = (await page.locator('main.workspace .transcript').boundingBox())!
+    await page.mouse.move(scrollerBox.x + scrollerBox.width / 2, scrollerBox.y + scrollerBox.height / 2)
+    await page.mouse.wheel(0, -420)
+    await page.waitForTimeout(120)
+    const anchorBefore = await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>('main.workspace .transcript')!
+      const sTop = scroller.getBoundingClientRect().top
+      const rows = [...scroller.querySelectorAll<HTMLElement>('[data-message-id]')].filter(el => el.getClientRects().length > 0)
+      const hit = rows.find(el => el.getBoundingClientRect().bottom > sTop + 24)!
+      return {
+        id: hit.dataset.messageId!,
+        relTop: hit.getBoundingClientRect().top - sTop,
+        scrollTop: scroller.scrollTop,
+        bottomGap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      }
+    })
+    expect(anchorBefore.bottomGap).toBeGreaterThan(120)
+    await toggle.click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBe('open')
+    await page.waitForTimeout(320)
+    await toggle.click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
+    await page.waitForTimeout(300)
+    const anchorAfter = await page.evaluate(id => {
+      const scroller = document.querySelector<HTMLElement>('main.workspace .transcript')!
+      const sTop = scroller.getBoundingClientRect().top
+      const hit = scroller.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)!
+      return {
+        relTop: hit.getBoundingClientRect().top - sTop,
+        bottomGap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      }
+    }, anchorBefore.id)
+    expect(anchorAfter.bottomGap).toBeGreaterThan(120)
+    expect(Math.abs(anchorAfter.relTop - anchorBefore.relTop)).toBeLessThanOrEqual(8)
+
     await context.close()
   } finally {
     await browser.close()

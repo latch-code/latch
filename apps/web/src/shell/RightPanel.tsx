@@ -1,5 +1,5 @@
 import { closedFileName } from '../preview/useFileTabs.ts'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import { MOTION, usePresence } from '@latch-code/ui'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { fileContextKey } from '../preview/fileContext.ts'
@@ -95,13 +95,17 @@ export function SessionDraftEntry({ shell, creator = false }: { shell: ShellStat
 
 /** The session's panels: the same surfaces in the column beside the conversation and in the page over it. */
 export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
-  // Keep an exiting workspace for its transition without mounting one just to open or close a child.
+  // Keep an exiting workspace or standalone subagent reader for its transition without mounting one just to open or close a child.
   const workspace = usePresence(shell.workspacePanelOpen, shell.pageMode ? MOTION.pushExit : MOTION.panelExit)
+  const lastSubagentIdRef = useRef<string | null>(null)
+  if (shell.inspectedSubagentId) lastSubagentIdRef.current = shell.inspectedSubagentId
+  const subagent = usePresence(Boolean(shell.inspectedSubagentId), shell.pageMode ? MOTION.pushExit : MOTION.panelExit)
+  const shownSubagentId = shell.inspectedSubagentId ?? (!shell.workspacePanelOpen && subagent.leaving ? lastSubagentIdRef.current : null)
   return (
     <>
-      {shell.inspectedSubagentId && <SubagentConversationPanel shell={shell} id={shell.inspectedSubagentId} />}
+      {shownSubagentId && <SubagentConversationPanel shell={shell} id={shownSubagentId} />}
       {workspace.present && (
-        <div className="session-panel-host" hidden={!!shell.inspectedSubagentId}>
+        <div className="session-panel-host" hidden={!!shownSubagentId}>
           <WorkspacePanel shell={shell} stagingWrites={stagingWrites} />
         </div>
       )}
