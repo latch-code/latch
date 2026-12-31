@@ -810,11 +810,15 @@ function harnessBoard({
     const lock = current ? rowsReason : disabledReason
     return {
       value: option.currentValue,
-      options: agentConfigValues(option).map(item => ({
-        value: item.value,
-        label: escapeHiddenCharacters(item.name),
-        ...(lock ? { disabledReason: lock } : {}),
-      })),
+      options: agentConfigValues(option).map(item => {
+        const reason =
+          lock ?? (item.value !== option.currentValue && item.unavailable ? escapeHiddenCharacters(item.unavailable) : undefined)
+        return {
+          value: item.value,
+          label: escapeHiddenCharacters(item.name),
+          ...(reason ? { disabledReason: reason } : {}),
+        }
+      }),
     }
   }
   const levels = (other: string | undefined): BoardLevels<string> => {
@@ -1533,6 +1537,8 @@ export type SessionBoardProps = AgentConfigState & {
   onAccount?: ((account: string, configId: string, value: string) => void | Promise<unknown>) | undefined
   /** Why the session cannot change accounts now (a turn runs, an approval waits). */
   accountBlocked?: string | undefined
+  /** Called when the panel opens or closes. */
+  onOpenChange?: ((open: boolean) => void) | undefined
 }
 
 const followsModelOption = (option: SessionConfigOption) => option.category === 'thought_level' || isModelSetting(option)
@@ -1590,6 +1596,7 @@ function useSessionBoard({
   catalogueReads,
   onAccount,
   accountBlocked,
+  onOpenChange,
 }: SessionBoardProps): Board {
   // Only the panel previews a move. The Harness chip and all actual sends stay on the Host's confirmed account.
   const moving = preview?.account && preview.account !== running?.id ? accounts?.find(item => item.id === preview.account) : undefined
@@ -1756,6 +1763,7 @@ function useSessionBoard({
     ...(targetAccount ? { waitingName: harnessName(targetAccount) } : {}),
     onRefresh,
     onConfig: (configId, value) => write(configId, value),
+    ...(onOpenChange ? { onOpenChange } : {}),
     manage,
     locked,
     ...(showCatalogueRows

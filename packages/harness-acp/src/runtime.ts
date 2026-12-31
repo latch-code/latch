@@ -504,7 +504,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly markedRows = new WeakMap<StoredRow, { stopsKey: string; row: StoredRow }>()
   /** Successful publication only. A restored task rechecks the on-disk copy on its first turn. */
   private readonly publishedSkills = new WeakMap<AcpTask, string>()
-  readonly detailStaticCache = new Map<string, { staticRevision: number; catalogueStamp: string; fields: DetailStaticFields }>()
+  readonly detailStaticCache = new Map<
+    string,
+    { staticRevision: number; catalogueStamp: string; processLocked: boolean; fields: DetailStaticFields }
+  >()
 
   readonly resetQuota?: Bridge['resetQuota']
 
@@ -907,11 +910,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
   async taskHead(sessionId: string): Promise<DriverTaskHead> {
     await this.ready()
     const task = this.task(sessionId)
+    const processLocked = this.turnActiveForProcessChange(task)
     const known = this.detailStaticCache.get(sessionId)
     const fields =
-      known?.staticRevision === (this.staticRevisions.get(sessionId) ?? 0)
+      known?.staticRevision === (this.staticRevisions.get(sessionId) ?? 0) && known.processLocked === processLocked
         ? known.fields
-        : this.staticFields(task, this.readRows(task) as readonly Message[])
+        : this.staticFields(task, this.readRows(task) as readonly Message[], processLocked)
     return { ...this.head(task), ...fields }
   }
 
@@ -946,9 +950,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const messages = this.shownRows(task)
     const staticRevision = this.staticRevisions.get(sessionId) ?? 0
     const catalogueStamp = this.catalogueStamp(task)
+    const processLocked = this.turnActiveForProcessChange(task)
     let cached = this.detailStaticCache.get(sessionId)
-    if (cached?.staticRevision !== staticRevision || cached.catalogueStamp !== catalogueStamp)
-      cached = { staticRevision, catalogueStamp, fields: this.staticFields(task, messages) }
+    if (cached?.staticRevision !== staticRevision || cached.catalogueStamp !== catalogueStamp || cached.processLocked !== processLocked)
+      cached = { staticRevision, catalogueStamp, processLocked, fields: this.staticFields(task, messages, processLocked) }
     this.detailStaticCache.delete(sessionId)
     this.detailStaticCache.set(sessionId, cached)
     while (this.detailStaticCache.size > 128) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
@@ -957,10 +962,55 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return detail
   }
 
+  /** True while a turn, approval or child keeps a process-restarting setting change from running. */
+  private turnActiveForProcessChange(task: AcpTask): boolean {
+    const id = task.summary.id
+    const live = this.lives.get(id)
+    if (
+      this.runs.has(id)
+      || task.summary.status === 'running'
+      || task.summary.status === 'waiting-approval'
+      || hasUnsettledChildren(live, id)
+      || live?.wire.hasActiveCodexMember?.()
+    )
+      return true
+    for (const permission of this.requests.permissions.values()) if (permission.taskId === id) return true
+    return false
+  }
+
+  /**
+   * Annotates process-restarting choices (such as Antigravity's `--dangerously-skip-permissions` mode or launch-level
+   * thinking) as `unavailable` while a turn runs, so menus explain the wait instead of sending a doomed request.
+   */
+  private activeConfig(task: AcpTask, options: SessionConfigOption[], processLocked: boolean): SessionConfigOption[] {
+    if (!processLocked) return options
+    let changed = false
+    const next = options.map(option => {
+      const mode = isModeOption(task, option)
+      const launchThinking = !mode && option.category === 'thought_level' && option.source === 'launch'
+      if (!mode && !launchThinking) return option
+      let optionChanged = false
+      const choices = option.options.map(item => {
+        if (item.value === option.currentValue || item.unavailable !== undefined) return item
+        if (mode && !this.configWrites.changesProcessMode(task, item.value)) return item
+        optionChanged = true
+        return {
+          ...item,
+          unavailable: mode ? '会话空闲后才能切换这个权限档位' : '会话空闲后才能修改这个启动设置',
+        }
+      })
+      if (!optionChanged) return option
+      changed = true
+      return { ...option, options: choices }
+    })
+    return changed ? next : options
+  }
+
   /** The fields of `detail` that change rarely, frozen. */
-  private staticFields(task: AcpTask, rows: readonly Message[]): DetailStaticFields {
+  private staticFields(task: AcpTask, rows: readonly Message[], processLocked: boolean): DetailStaticFields {
     const plan = currentTurnPlan(rows, task.plan)
-    const config = this.projectedConfig(task)
+    const projected = this.projectedConfig(task)
+    const config = projected ? this.activeConfig(task, projected, processLocked) : undefined
     return deepFreeze(
       structuredClone({
         ...(task.usageReport ? { usageReport: task.usageReport } : {}),

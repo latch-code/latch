@@ -650,26 +650,80 @@ describe('queued follow-up presentation', () => {
     expect(html).toContain('&lt;script&gt;bad()&lt;/script&gt;')
     expect(html).not.toContain('<script>')
   })
-  it('keeps the follow-up button face stable when modifiers such as Shift or Control are pressed while editing', () => {
+  it('keeps the alternate follow-up face paired with a sizer, clears stale held modifiers, ignores bare Shift, and honors Mod+click', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const host = document.createElement('div')
-    document.body.append(host)
+    const outside = document.createElement('button')
+    document.body.append(host, outside)
     const root = createRoot(host)
+    const onSubmit = vi.fn()
+    const onQueue = vi.fn()
     const shownLabel = () => host.querySelector('.queue-button-face:not([aria-hidden]) .queue-button-label')?.textContent
+    const sizerLabel = () => host.querySelector('.queue-button-face[aria-hidden="true"] .queue-button-label')?.textContent
+    const hold = () =>
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', ctrlKey: true, bubbles: true }))
+      })
     try {
-      act(() => root.render(composer({ queueable: true, steerable: true, onSubmit: vi.fn(), onQueue: vi.fn() })))
+      act(() => root.render(composer({ queueable: true, steerable: true, onSubmit, onQueue })))
       const editor = host.querySelector<HTMLElement>('.cm-content')!
       editor.focus()
       expect(shownLabel()).toBe('立即发送')
+      expect(sizerLabel()).toBeUndefined()
 
+      // Bare Shift never flips the follow-up button.
       act(() => {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true, bubbles: true }))
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', ctrlKey: true, bubbles: true }))
+      })
+      expect(shownLabel()).toBe('立即发送')
+      expect(sizerLabel()).toBeUndefined()
+
+      // Holding Mod previews 排队 while keeping the default face as a hidden sizer.
+      hold()
+      expect(shownLabel()).toBe('排队')
+      expect(sizerLabel()).toBe('立即发送')
+
+      // Clicking the button while holding Mod executes the previewed alternate action (排队).
+      const sendButton = host.querySelector<HTMLButtonElement>('button.queue-button')!
+      act(() => {
+        sendButton.dispatchEvent(new MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      expect(onQueue).toHaveBeenCalledTimes(1)
+      expect(onSubmit).not.toHaveBeenCalled()
+
+      // Moving the pointer while Mod is still held keeps the preview; without Mod it reconciles a missed keyup.
+      act(() => window.dispatchEvent(new MouseEvent('pointermove', { ctrlKey: true, bubbles: true })))
+      expect(shownLabel()).toBe('排队')
+      act(() => window.dispatchEvent(new MouseEvent('pointermove', { ctrlKey: false, bubbles: true })))
+      expect(shownLabel()).toBe('立即发送')
+      expect(sizerLabel()).toBeUndefined()
+
+      // Leaving the composer clears the preview.
+      hold()
+      expect(shownLabel()).toBe('排队')
+      act(() => {
+        editor.dispatchEvent(new FocusEvent('focusout', { relatedTarget: outside, bubbles: true }))
+      })
+      expect(shownLabel()).toBe('立即发送')
+
+      // Starting IME composition clears the preview.
+      editor.focus()
+      hold()
+      expect(shownLabel()).toBe('排队')
+      act(() => window.dispatchEvent(new Event('compositionstart', { bubbles: true })))
+      expect(shownLabel()).toBe('立即发送')
+
+      // Releasing the modifier key clears even if a platform still reports the modifier flag on keyup.
+      hold()
+      expect(shownLabel()).toBe('排队')
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', code: 'ControlLeft', ctrlKey: true, bubbles: true }))
       })
       expect(shownLabel()).toBe('立即发送')
     } finally {
       act(() => root.unmount())
       host.remove()
+      outside.remove()
       vi.unstubAllGlobals()
     }
   })

@@ -90,7 +90,7 @@ import {
 import { forgetRoomDrafts, retainRoomAuthority } from '../core/roomDrafts.ts'
 import { forgetPrivateAgentCreation } from '../core/agentCreation.ts'
 import { joinDraft, takeHandedDraft } from '../core/draftHandoff.ts'
-import type { SessionConfigFeedback } from '../composer/modelReasoning.ts'
+import { feedbackFor, type SessionConfigFeedback } from '../composer/modelReasoning.ts'
 import {
   draftConfig,
   findHarness,
@@ -2346,11 +2346,16 @@ export function useSessionController({
   }
 
   /** `move`: the change is a move to another account of the session's preset, or a new native session on its own. */
-  const setConfig = async (configId: string, value: string, move?: { account?: string; reseed?: true }): Promise<boolean> => {
+  const setConfig = async (
+    configId: string,
+    value: string,
+    move?: { account?: string; reseed?: true; inPlace?: true },
+  ): Promise<boolean> => {
     if (selectedId === null) return false
+    const { inPlace, ...configMove } = move ?? {}
     const permission = current?.config?.find(option => option.id === configId)?.category === 'mode'
-    const request = beginConfig(selectedId, configId, value, permission ? { ...move, blocksSend: 'permission' } : move)
-    return request ? sendConfig(selectedId, request) : false
+    const request = beginConfig(selectedId, configId, value, permission ? { ...configMove, blocksSend: 'permission' } : configMove)
+    return request ? sendConfig(selectedId, request, undefined, inPlace === true) : false
   }
 
   /** Coalesce only model-panel choices. Permission changes, route changes and receipt retries never enter this queue. */
@@ -2387,7 +2392,7 @@ export function useSessionController({
         },
       )
       scope.sessions.set(id, picks)
-      void sendConfig(id, request, picks)
+      void sendConfig(id, request, picks, true)
     }
     if (level) picks.choose(level)
     const preview = picks.preview()
@@ -2409,7 +2414,7 @@ export function useSessionController({
     })
   }
 
-  const sendConfig = async (id: string, first: ConfigRequest, picks?: ModelPicks): Promise<boolean> => {
+  const sendConfig = async (id: string, first: ConfigRequest, picks?: ModelPicks, inPlace = false): Promise<boolean> => {
     let request = first
     setConfigBusy(previous => new Map(previous).set(id, first.configId))
     setConfigFeedback(previous => {
@@ -2417,7 +2422,7 @@ export function useSessionController({
       next.delete(id)
       return next
     })
-    clearAction(id)
+    if (!inPlace) clearAction(id)
     let settled!: (maySend: boolean) => void
     const flight = new Promise<boolean>(resolve => {
       settled = resolve
@@ -2467,7 +2472,7 @@ export function useSessionController({
         setConfigFeedback(previous =>
           new Map(previous).set(id, { kind: 'failed', message: text || COPY.settingUnchanged, configId: request.configId }),
         )
-        if (text && !(cause instanceof ApiError && isSessionStopCode(cause.code))) failAction(id, text)
+        if (!inPlace && text && !(cause instanceof ApiError && isSessionStopCode(cause.code))) failAction(id, text)
       }
     } finally {
       setConfigBusy(previous => {
@@ -2494,6 +2499,18 @@ export function useSessionController({
       settled(maySend)
     }
     return applied
+  }
+
+  /** Clears a settled failure inside a closed popover while leaving unknown outcomes intact for 核对. */
+  const clearConfigFeedback = (id: string, configIds?: readonly (string | undefined)[]) => {
+    setConfigFeedback(previous => {
+      const row = previous.get(id)
+      if (row?.kind !== 'failed') return previous
+      if (configIds && !feedbackFor(row, configIds)) return previous
+      const next = new Map(previous)
+      next.delete(id)
+      return next
+    })
   }
 
   /** 重试同一请求: the same identity and content; the Host answers from its receipt and never sends an unknown change again. */
@@ -3288,6 +3305,7 @@ export function useSessionController({
     configRequests,
     configFeedback,
     setConfigFeedback,
+    clearConfigFeedback,
     recoveryProjects,
     setRecoveryProjects,
     workspaceChanged,

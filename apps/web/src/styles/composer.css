@@ -1830,6 +1830,10 @@ button.prompt-chip {
   justify-content: center;
   gap: var(--sp-6);
 }
+.queue-button-sizer {
+  visibility: hidden;
+  pointer-events: none;
+}
 /* On touch the send and stop buttons draw a 36px circle inside a 44px hit box (the pseudo-element is part of the
  * button), so the toolbar keeps its height and neighbouring boxes do not overlap. */
 @media (pointer: coarse) {

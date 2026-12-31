@@ -510,6 +510,7 @@ export function SessionComposer({
     actionError,
     configBusy,
     configFeedback,
+    clearConfigFeedback,
     catalog,
     access,
     owner,
@@ -873,11 +874,24 @@ export function SessionComposer({
                 }
               : permission,
           onChoose: value => {
-            if (permission.option) chooseOption(permission.option, value)
+            if (!permission.option) return
+            if (selectedId === null) {
+              chooseOption(permission.option, value)
+              return
+            }
+            if (configBusy.has(selectedId)) return
+            void setConfig(permission.option.id, value, { inPlace: true })
           },
           ...(permissionPending ? { pending: true } : {}),
           ...(permissionChange && modeId !== undefined && permissionChange.configId === modeId
             ? { feedback: <ConfigFeedback feedback={permissionChange} onRefresh={refreshConfig} /> }
+            : {}),
+          ...(selectedId !== null
+            ? {
+                onClose: () => {
+                  clearConfigFeedback(selectedId, [modeId])
+                },
+              }
             : {}),
           // A draft's modes come from the same read as its model list, so opening the popover first asks as well.
           ...(selectedId === null && !newChoicesLocked
@@ -1959,7 +1973,17 @@ export function SessionComposer({
                     busy={configBusy.get(summary.id) ?? null}
                     {...(configFeedback.get(summary.id) ? { feedback: configFeedback.get(summary.id)! } : {})}
                     onRefresh={refreshConfig}
-                    onConfig={setConfig}
+                    onConfig={(configId, value) => setConfig(configId, value, { inPlace: true })}
+                    onOpenChange={open => {
+                      if (open) return
+                      const ids = sessionConfig
+                        .filter(
+                          option =>
+                            option.category === 'model' || option.category === 'thought_level' || option.category === 'model_config',
+                        )
+                        .map(option => option.id)
+                      clearConfigFeedback(summary.id, ids)
+                    }}
                     {...(runningInfo?.presetId === 'codex'
                     && runningInfo.capabilities.models.accountSwitch
                     && !summary.modelRoute
@@ -1973,7 +1997,7 @@ export function SessionComposer({
                     accounts={composerAccounts}
                     accountReads={visible && shell.connection === 'connected' ? { access, onRead: refresh } : undefined}
                     catalogueReads={visible && shell.connection === 'connected' ? { access, onRead: refresh } : undefined}
-                    onAccount={(account, configId, value) => setConfig(configId, value, { account })}
+                    onAccount={(account, configId, value) => setConfig(configId, value, { account, inPlace: true })}
                     accountBlocked={isActive(summary.status) ? COMPOSER_COPY.accountIdle : undefined}
                   />
                 ) : null}

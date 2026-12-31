@@ -3539,3 +3539,42 @@ it('recovers an already-persisted model-less unprompted session even when its st
   expect(settled.summary.status).toBe('idle')
   expect(settled.messages.some(item => item.role === 'assistant' && item.text.includes('Working.'))).toBe(true)
 })
+
+it('marks process-restarting turbo mode unavailable while a turn runs and clears it once idle', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-active-mode-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const { bridge, workspace } = await openFakeAntigravity({ root })
+  const { launchHash } = await bridge.launchPreview!({ cwd: workspace })
+  const started = await bridge.createTask({
+    prompt: 'hold-turn active mode check',
+    requestId: 'req-active-mode-1',
+    cwd: workspace,
+    expectedLaunchHash: launchHash,
+  })
+  const running = await waitForDetail(
+    bridge,
+    started.sessionId,
+    detail => detail.summary.status === 'running' && detail.config?.some(option => option.category === 'mode') === true,
+  )
+  const runningMode = running.config?.find(option => option.category === 'mode')
+  expect(runningMode?.currentValue).toBe('default')
+  expect(runningMode?.options.find(item => item.value === 'turbo')?.unavailable).toBe('会话空闲后才能切换这个权限档位')
+  expect(runningMode?.options.find(item => item.value === 'auto')?.unavailable).toBeUndefined()
+  // Repeated detail() reads while running must hit detailStaticCache in O(1) with frozen referential identity.
+  const t0 = performance.now()
+  for (let i = 0; i < 500; i++) {
+    const cached = await bridge.detail(started.sessionId)
+    if (i === 0 || i === 499) {
+      expect(cached.config).toBe(running.config)
+      expect(Object.isFrozen(cached.config)).toBe(true)
+    }
+  }
+  expect(performance.now() - t0).toBeLessThan(200)
+
+  await bridge.cancel(started.sessionId)
+  const idle = await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'cancelled')
+  const idleMode = idle.config?.find(option => option.category === 'mode')
+  expect(idleMode?.options.find(item => item.value === 'turbo')?.unavailable).toBeUndefined()
+  expect(idle.config).not.toBe(running.config)
+  expect(Object.isFrozen(idle.config)).toBe(true)
+})
