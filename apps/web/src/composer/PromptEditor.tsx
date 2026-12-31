@@ -42,8 +42,8 @@ export interface PromptInput {
 }
 
 const inputs = new WeakMap<EditorView, PromptInput>()
-/** Each chip's React root for its glyph; a widget equal to an earlier one keeps that one's DOM, so this is by element. */
-const glyphs = new WeakMap<HTMLElement, Root>()
+/** Each chip's React root and last rendered tooltip metadata; reused in place across caret and catalogue updates. */
+const glyphs = new WeakMap<HTMLElement, { root: Root; tip: string; hint: string }>()
 
 /** The prompt input drawn at or inside `element`, for code that finds the input in the page rather than by its ref. */
 export function promptInputOf(element: Element | null | undefined): PromptInput | undefined {
@@ -118,22 +118,40 @@ class ChipWidget extends WidgetType {
       && chipTip(other.chip) === chipTip(this.chip)
     )
   }
+  private renderGlyph(root: Root, chip: HTMLElement): void {
+    root.render(
+      <>
+        {chipIcon(this.chip)}
+        <PromptChipTooltip anchor={chip} chip={this.chip} token={this.token} />
+      </>,
+    )
+  }
   override eq(other: ChipWidget): boolean {
     return other.openReference === this.openReference && other.selected === this.selected && this.sameContent(other)
   }
   override updateDOM(dom: HTMLElement): boolean {
     if (dom instanceof HTMLButtonElement !== Boolean(this.openReference)) return false
     if (dom.dataset.kind !== this.chip.kind) return false
+    const entry = glyphs.get(dom)
+    if (!entry) return false
     const label = dom.querySelector('.prompt-chip-label')
     const spoken = dom.querySelector('.prompt-chip-token')
     if (label?.textContent !== chipLabel(this.chip) || spoken?.textContent !== chipSpokenText(this.chip, this.token)) return false
     const issue = this.chip.kind === 'image' ? this.chip.figureIssue : undefined
     if ((dom.dataset.figureIssue ?? undefined) !== issue) return false
-    const hint = this.chip.kind === 'command' ? (this.chip.inputHint ?? '') : ''
-    if ((dom.dataset.hint ?? '') !== hint) return false
     if (dom instanceof HTMLButtonElement) dom.onclick = () => this.openReference?.(this.token)
     if (this.selected) dom.dataset.selected = ''
     else delete dom.dataset.selected
+    const nextTip = chipTip(this.chip)
+    const nextHint = this.chip.kind === 'command' ? (this.chip.inputHint ?? '') : ''
+    if (entry.tip !== nextTip || entry.hint !== nextHint) {
+      entry.tip = nextTip
+      entry.hint = nextHint
+      if (nextHint) dom.dataset.hint = nextHint
+      else delete dom.dataset.hint
+      if (issue) dom.setAttribute('aria-label', nextTip)
+      this.renderGlyph(entry.root, dom)
+    }
     return true
   }
   toDOM(): HTMLElement {
@@ -144,12 +162,14 @@ class ChipWidget extends WidgetType {
     }
     chip.className = 'prompt-chip'
     chip.dataset.kind = this.chip.kind
-    if (this.chip.kind === 'command' && this.chip.inputHint) chip.dataset.hint = this.chip.inputHint
+    const hint = this.chip.kind === 'command' ? (this.chip.inputHint ?? '') : ''
+    if (hint) chip.dataset.hint = hint
     if (this.selected) chip.dataset.selected = ''
+    const tip = chipTip(this.chip)
     if (this.chip.kind === 'image' && this.chip.figureIssue) {
       chip.dataset.figureIssue = this.chip.figureIssue
       chip.setAttribute('role', 'img')
-      chip.setAttribute('aria-label', chipTip(this.chip))
+      chip.setAttribute('aria-label', tip)
     }
     const icon = document.createElement('span')
     icon.className = 'prompt-chip-icon'
@@ -165,19 +185,14 @@ class ChipWidget extends WidgetType {
     // The glyph box keeps its size from the start, so the line does not move when React draws into it;
     // the hover tooltip portals to document.body only while open, adding no DOM inside the editor.
     const root = createRoot(icon)
-    root.render(
-      <>
-        {chipIcon(this.chip)}
-        <PromptChipTooltip anchor={chip} chip={this.chip} token={this.token} />
-      </>,
-    )
-    glyphs.set(chip, root)
+    this.renderGlyph(root, chip)
+    glyphs.set(chip, { root, tip, hint })
     return chip
   }
   override destroy(dom: HTMLElement): void {
-    const root = glyphs.get(dom)
+    const entry = glyphs.get(dom)
     glyphs.delete(dom)
-    if (root) queueMicrotask(() => root.unmount())
+    if (entry) queueMicrotask(() => entry.root.unmount())
   }
   /** A press on a chip puts the caret beside it, as on text. */
   override ignoreEvent(): boolean {

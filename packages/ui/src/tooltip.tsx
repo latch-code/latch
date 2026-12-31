@@ -148,7 +148,7 @@ export function Tooltip({
     const element = layer.current
     const anchor = externalAnchor ?? (preview ? trigger.current : element?.previousElementSibling)
     if (!active || !(anchor instanceof HTMLElement)) return undefined
-    const editable = anchor.closest<HTMLElement>('[contenteditable="true"]')
+    const editableOf = () => anchor.closest<HTMLElement>('[contenteditable="true"]')
     watchPointer()
     let timer: ReturnType<typeof setTimeout> | undefined
     let holdTimer: ReturnType<typeof setTimeout> | undefined
@@ -156,6 +156,7 @@ export function Tooltip({
     // Shown by a press and hold: lifting the finger keeps it, and the click that ends the hold is swallowed.
     let held = false
     let engaged = false
+    let engagedEditable: HTMLElement | null = null
     let expanded: MutationObserver | undefined
     /** Under the pointer by a scroll or a shift of the page: hover starts with the pointer's next move, if still over it. */
     let stopWaiting: (() => void) | undefined
@@ -171,16 +172,22 @@ export function Tooltip({
       stopWaiting?.()
       stopWaiting = undefined
     }
-    const onEditableInput = () => {
+    const dismissFromEdit = () => {
+      held = false
       hide(false)
+      if (!anchor.matches(':hover') && document.activeElement !== anchor) disengage()
+    }
+    const onEditableInput = () => {
+      dismissFromEdit()
     }
     const onEditableKey = (event: KeyboardEvent) => {
       if (event.key === 'Shift' || event.key === 'Meta' || event.key === 'Control' || event.key === 'Alt') return
-      hide(false)
+      dismissFromEdit()
     }
     const engage = () => {
       if (engaged) return
       engaged = true
+      engagedEditable = editableOf()
       expanded = new MutationObserver(() => {
         if (anchor.getAttribute('aria-expanded') === 'true') hide()
       })
@@ -193,8 +200,8 @@ export function Tooltip({
       anchor.addEventListener('contextmenu', contextmenu)
       anchor.addEventListener('blur', blur)
       anchor.addEventListener('keydown', key)
-      editable?.addEventListener('input', onEditableInput, true)
-      editable?.addEventListener('keydown', onEditableKey, true)
+      engagedEditable?.addEventListener('input', onEditableInput, true)
+      engagedEditable?.addEventListener('keydown', onEditableKey, true)
     }
     const disengage = () => {
       if (!engaged || held || start !== null) return
@@ -209,20 +216,21 @@ export function Tooltip({
       anchor.removeEventListener('contextmenu', contextmenu)
       anchor.removeEventListener('blur', blur)
       anchor.removeEventListener('keydown', key)
-      editable?.removeEventListener('input', onEditableInput, true)
-      editable?.removeEventListener('keydown', onEditableKey, true)
+      engagedEditable?.removeEventListener('input', onEditableInput, true)
+      engagedEditable?.removeEventListener('keydown', onEditableKey, true)
+      engagedEditable = null
     }
     const show = (immediate: boolean) => {
       clearTimeout(timer)
       if (anchor.getAttribute('aria-expanded') === 'true' || (preview && layer.current)) return
-      if (editable && anchor.ownerDocument.querySelector('.ui-suggest:popover-open')) return
+      if (editableOf() && anchor.ownerDocument.querySelector('.ui-suggest:popover-open')) return
       glide.current = !preview && !immediate && isWarm()
       if (immediate || glide.current) setOpen(true)
       else
         timer = setTimeout(() => {
           if (
             anchor.getAttribute('aria-expanded') !== 'true'
-            && !(editable && anchor.ownerDocument.querySelector('.ui-suggest:popover-open'))
+            && !(editableOf() && anchor.ownerDocument.querySelector('.ui-suggest:popover-open'))
           )
             setOpen(true)
         }, HOVER_DELAY)

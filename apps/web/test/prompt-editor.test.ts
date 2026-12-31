@@ -656,8 +656,8 @@ describe('the prompt editor', () => {
     expect(view.contentDOM.querySelector('span.prompt-chip[data-kind="conversation"]')).not.toBeNull()
   })
 
-  it('updates chip selection state in place without recreating chip DOM or React roots, and handles large multi-chip drafts quickly', () => {
-    const { view, input } = mount('/compact 请用 $lark-apps 检查 @输出-1 ')
+  it('updates chip selection state and async catalogue descriptions in place without recreating chip DOM, and handles large multi-chip drafts quickly', () => {
+    const { view, input, render } = mount('/compact 请用 $lark-apps 检查 @输出-1 ')
     const commandNode = view.contentDOM.querySelector<HTMLElement>('.prompt-chip[data-kind="command"]')!
     const skillNode = view.contentDOM.querySelector<HTMLElement>('.prompt-chip[data-kind="skill"]')!
     expect(commandNode.hasAttribute('data-selected')).toBe(false)
@@ -671,6 +671,31 @@ describe('the prompt editor', () => {
     act(() => input().setSelectionRange(0, 0))
     expect(view.contentDOM.querySelector('.prompt-chip[data-kind="command"]')).toBe(commandNode)
     expect(commandNode.hasAttribute('data-selected')).toBe(false)
+
+    // When a Harness refreshes command description/inputHint asynchronously, the chip DOM stays in place while its hover card updates.
+    render({
+      catalogue: {
+        ...catalogue,
+        commands: [{ name: 'compact', description: '最新更新的摘要说明', inputHint: '[摘要焦点]' }],
+      },
+    })
+    expect(view.contentDOM.querySelector('.prompt-chip[data-kind="command"]')).toBe(commandNode)
+    expect(commandNode.dataset.hint).toBe('[摘要焦点]')
+    vi.useFakeTimers()
+    try {
+      act(() => {
+        commandNode.dispatchEvent(new PointerEvent('pointerenter', { clientX: 48, clientY: 48, pointerType: 'mouse' }))
+        vi.advanceTimersByTime(450)
+      })
+      const tip = document.body.querySelector('.ui-tooltip[data-variant="preview"]')
+      expect(tip?.querySelector('.prompt-chip-card-hint')?.textContent).toBe('[摘要焦点]')
+      expect(tip?.querySelector('.prompt-chip-card-body')?.textContent).toBe('最新更新的摘要说明')
+      act(() => {
+        commandNode.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+    } finally {
+      vi.useRealTimers()
+    }
 
     // Stress-test a 120-chip draft + 40 caret/typing transactions to verify sub-frame update throughput.
     const largeDraft = '/compact ' + Array.from({ length: 120 }, (_, i) => (i % 2 === 0 ? '$lark-apps' : '@输出-1')).join(' ') + ' 结尾'
