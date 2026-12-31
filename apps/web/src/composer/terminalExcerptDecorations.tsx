@@ -5,7 +5,7 @@ import { isolateHistory } from '@codemirror/commands'
 import { X } from 'lucide-react'
 import { Icon, TerminalGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
-import { terminalExcerpts } from './terminalExcerpt.ts'
+import { classifyTerminalLine, terminalExcerpts, terminalLineSpans, type TerminalSpanKind } from './terminalExcerpt.ts'
 
 class TerminalMark extends WidgetType {
   toDOM(): HTMLElement {
@@ -69,6 +69,13 @@ class RemoveExcerpt extends WidgetType {
 
 const removeExcerpt = Decoration.widget({ widget: new RemoveExcerpt(), side: -1 })
 const hideFence = Decoration.replace({})
+const SPAN_MARKS: Record<TerminalSpanKind, Decoration> = {
+  user: Decoration.mark({ class: 'terminal-excerpt-user' }),
+  cwd: Decoration.mark({ class: 'terminal-excerpt-cwd' }),
+  sigil: Decoration.mark({ class: 'terminal-excerpt-sigil' }),
+  addr: Decoration.mark({ class: 'terminal-excerpt-addr' }),
+  redacted: Decoration.mark({ class: 'terminal-excerpt-redacted' }),
+}
 
 function decorate(doc: EditorState['doc']) {
   const excerpts = terminalExcerpts(doc.toString())
@@ -88,10 +95,17 @@ function decorate(doc: EditorState['doc']) {
     fences.push(hideFence.range(header.to, opening.to), hideFence.range(last.to, to))
     for (let n = opening.number + 1; n <= last.number; n++) {
       const line = doc.line(n)
+      const tone = classifyTerminalLine(line.text)
       const classes = ['terminal-excerpt', 'terminal-excerpt-body']
-      if (/^\s/u.test(line.text)) classes.push('terminal-excerpt-detail')
+      if (tone === 'stack') classes.push('terminal-excerpt-detail')
+      else if (tone === 'error') classes.push('terminal-excerpt-error')
       if (n === last.number) classes.push('terminal-excerpt-end')
       lines.push(Decoration.line({ class: classes.join(' ') }).range(line.from))
+      if (tone === 'normal') {
+        for (const span of terminalLineSpans(line.text)) {
+          lines.push(SPAN_MARKS[span.kind].range(line.from + span.from, line.from + span.to))
+        }
+      }
     }
   }
   return { excerpts, lines: Decoration.set(lines, true), fences: Decoration.set(fences) }

@@ -1001,7 +1001,7 @@ private func compactReferenceEdits(conversation: String) -> [String: Any] {
     let literal = "`````text\n" + conversation + "\n" + a + hook + "\n" + handoff + "`````\n> user quote\n" + placeholder
     let legacy = "[引用回复 s/m1@3]\n> quoted"
     let opening = project(a)
-    let terminalTitles = ["终端 1", "终端 2 · 最近报错（较早的输出未包含）", "Terminal 12", "Terminal 1,024 · Latest error (earlier output omitted)"]
+    let terminalTitles = ["终端 1", "终端 2 · 最近报错（较早的输出未包含）", "devbox-gpu · 终端 2", "SSH · devbox-gpu · Terminal 1 · Latest error (earlier output omitted)", "Terminal 12", "Terminal 1,024 · Latest error (earlier output omitted)"]
     let output = "first 🚧\n```\nlast", fence = "````"
     let terminalStates = terminalTitles.map { title -> [String] in
         let block = title + "\n" + fence + "text\n" + output + "\n" + fence + "\n\n"

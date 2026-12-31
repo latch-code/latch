@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import type { Terminal as Xterm } from '@xterm/xterm'
 import type { FitAddon as XtermFitAddon } from '@xterm/addon-fit'
 import {
+  AlertGlyph,
   Button,
   CloseGlyph,
   CopyButton,
@@ -106,9 +107,12 @@ const COPY = defineCopy(
     resize: '调整终端高度',
     find: '查找终端输出',
     attach: '加入对话',
+    errorToDraft: '把最近报错加入草稿',
+    errorLabel: (name: string) => `${name} · 最近报错`,
     selected: '把选中的输出加入草稿',
     recent: '把最近的输出加入草稿',
     noOutput: '没有可以加入的输出',
+    noDiagnostic: '最近的输出里没有报错',
     possibleSecret: '加入的内容可能含密钥，发送前检查草稿',
     newLocalTerminal: '新建本机终端',
     more: '更多终端操作',
@@ -166,9 +170,12 @@ const COPY = defineCopy(
     resize: 'Resize terminal height',
     find: 'Find terminal output',
     attach: 'Add to chat',
+    errorToDraft: 'Add latest error to draft',
+    errorLabel: (name: string) => `${name} · Latest error`,
     selected: 'Add selected output to the draft',
     recent: 'Add recent output to the draft',
     noOutput: 'No output to add',
+    noDiagnostic: 'No error in recent output',
     possibleSecret: 'The added content may contain secret keys. Check the draft before sending.',
     newLocalTerminal: 'New local terminal',
     more: 'More terminal actions',
@@ -201,7 +208,7 @@ interface SshTabHandle {
   closeNow(): Promise<void>
   focus(): void
   find(query: string, previous: number | undefined, direction: 1 | -1): TerminalMatch | undefined
-  extract(selection: string): ReturnType<typeof extractScreenText> | undefined
+  extract(selection: string, errorOnly?: boolean): ReturnType<typeof extractScreenText> | undefined
   getWorkspace(): string
   setWorkspace(next: string): void
 }
@@ -569,21 +576,23 @@ function SshTerminalTabPane({
       },
       focus: () => terminal.current?.focus(),
       find: (query, previous, direction) => (terminal.current ? findTerminalLine(terminal.current, query, previous, direction) : undefined),
-      extract: currentSelection => (terminal.current ? extractScreenText(terminal.current, currentSelection) : undefined),
+      extract: (currentSelection, errorOnly = false) =>
+        terminal.current ? extractScreenText(terminal.current, currentSelection, undefined, errorOnly) : undefined,
       getWorkspace: () => workspaceRef.current,
       setWorkspace,
     })
     return () => onHandle(null)
   }, [api, onHandle, setWorkspace, start])
 
-  const attachToChat = () => {
+  const attachToChat = (errorOnly = false) => {
     if (!onCompose || !terminal.current) return
-    const extract = extractScreenText(terminal.current, selection)
+    const extract = extractScreenText(terminal.current, selection, undefined, errorOnly)
     if (!extract.text.trim()) {
-      onNotice({ tone: 'warn', text: COPY.noOutput })
+      onNotice({ tone: 'warn', text: errorOnly ? COPY.noDiagnostic : COPY.noOutput })
       return
     }
-    onCompose(`${draftText(`${computer.name} · ${tabLabel}`, extract)}\n`)
+    const baseLabel = `SSH · ${computer.name} · ${tabLabel}`
+    onCompose(`${draftText(errorOnly ? COPY.errorLabel(baseLabel) : baseLabel, extract)}\n`)
     if (extract.mayContainSecret) onNotice({ tone: 'warn', text: COPY.possibleSecret })
   }
 
@@ -652,7 +661,12 @@ function SshTerminalTabPane({
               id: 'output',
               items: [
                 ...(selection ? [{ id: 'copy', label: COPY.copy, icon: CopyGlyph, onSelect: () => void writeClipboard(selection) }] : []),
-                ...(onCompose ? [{ id: 'attach', label: COPY.attach, icon: MessageSquarePlus, onSelect: attachToChat }] : []),
+                ...(onCompose
+                  ? [
+                      { id: 'attach', label: COPY.attach, icon: MessageSquarePlus, onSelect: () => attachToChat(false) },
+                      { id: 'quote-error', label: COPY.errorToDraft, icon: AlertGlyph, onSelect: () => attachToChat(true) },
+                    ]
+                  : []),
                 { id: 'find', label: COPY.find, icon: SearchGlyph, onSelect: onToggleFind },
                 { id: 'ports', label: COPY.ports, icon: Network, onSelect: onTogglePorts },
               ],
@@ -1033,15 +1047,16 @@ export function SshToolsDialog({
       ? (computer.projects?.find(item => item.id === currentWorkspace)?.name ?? currentWorkspace)
       : COPY.homeShort
 
-  const attachCurrentToChat = () => {
+  const attachCurrentToChat = (errorOnly = false) => {
     if (!onCompose) return
     const handle = handles.current.get(currentTab.key)
-    const extract = handle?.extract(currentSelection)
+    const extract = handle?.extract(currentSelection, errorOnly)
     if (!extract || !extract.text.trim()) {
-      setNotice({ tone: 'warn', text: COPY.noOutput })
+      setNotice({ tone: 'warn', text: errorOnly ? COPY.noDiagnostic : COPY.noOutput })
       return
     }
-    onCompose(`${draftText(`${computer.name} · ${COPY.tab(currentTab.number)}`, extract)}\n`)
+    const baseLabel = `SSH · ${computer.name} · ${COPY.tab(currentTab.number)}`
+    onCompose(`${draftText(errorOnly ? COPY.errorLabel(baseLabel) : baseLabel, extract)}\n`)
     if (extract.mayContainSecret) setNotice({ tone: 'warn', text: COPY.possibleSecret })
   }
 
@@ -1262,7 +1277,7 @@ export function SshToolsDialog({
                     variant="ghost"
                     icon={MessageSquarePlus}
                     tooltip={currentSelection ? COPY.selected : COPY.recent}
-                    onClick={attachCurrentToChat}>
+                    onClick={() => attachCurrentToChat(false)}>
                     {COPY.attach}
                   </Button>
                 )}
@@ -1271,6 +1286,21 @@ export function SshToolsDialog({
                   align="end"
                   sections={() =>
                     [
+                      ...(onCompose && (currentTabStatus === 'running' || currentTabStatus === 'ended')
+                        ? [
+                            {
+                              id: 'quote',
+                              items: [
+                                {
+                                  id: 'quote-error',
+                                  label: COPY.errorToDraft,
+                                  icon: AlertGlyph,
+                                  onSelect: () => attachCurrentToChat(true),
+                                },
+                              ],
+                            },
+                          ]
+                        : []),
                       {
                         id: 'folders',
                         label: COPY.location,

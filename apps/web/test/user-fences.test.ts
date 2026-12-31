@@ -121,6 +121,29 @@ it('keeps file chips, reply citations and ordinary code alongside multiple termi
   expect(html).not.toContain(fence)
 })
 
+it('renders SSH terminal excerpts in sent user bubbles with terminal chrome and non-link semantic token spans', () => {
+  const fence = '`'.repeat(3)
+  const text = [
+    '帮我看下远端启动输出：',
+    'SSH · devbox-gpu · 终端 2（较早的输出未包含）',
+    fence + 'text',
+    'zengwenjie.paq@n37-028-098:~/Workspaces/ml-trainer$ npm run dev',
+    '  VITE v6.2.0  ready in 148 ms',
+    '  ➜  Local:   http://localhost:5173/',
+    '  Authorization: Bearer [已隐藏]',
+    fence,
+  ].join('\n')
+  const html = renderToStaticMarkup(createElement(UserText, { text }))
+  expect(html).toContain('<figure class="sent-terminal-excerpt">')
+  expect(html).toContain('SSH · devbox-gpu · 终端 2<small>（较早的输出未包含）</small>')
+  expect(html).toContain('<span class="sent-terminal-user">zengwenjie.paq@n37-028-098</span>')
+  expect(html).toContain('<span class="sent-terminal-cwd">~/Workspaces/ml-trainer</span>')
+  expect(html).toContain('<span class="sent-terminal-addr">http://localhost:5173/</span>')
+  expect(html).toContain('<span class="sent-terminal-redacted">[已隐藏]</span>')
+  expect(html).not.toContain('<a ')
+  expect(html).not.toContain(fence)
+})
+
 it('absorbs structural framing breaks around a reply quote while retaining outer and extra blank lines', () => {
   const text = '\n前文\n\n[引用回复 session/message@0]\n> 原句\n\n后文\n'
   expect(renderToStaticMarkup(createElement(UserText, { text }))).toBe(

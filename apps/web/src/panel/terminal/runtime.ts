@@ -128,14 +128,30 @@ function redactTerminalSecrets(raw: string): { text: string; redacted: boolean }
   return { text: result, redacted }
 }
 
-/** Extracts selected or recent lines from an xterm screen and redacts credential patterns before adding to chat draft. */
-export function extractScreenText(terminal: Terminal, selection: string, maxLines = ATTACH_LAST_LINES): TerminalText {
-  const chosen = selection.trim() ? selection : undefined
+const DIAGNOSTIC_RE =
+  /^(?:(?:[\w.]+(?:Error|Exception)|exception|error(?:\[[^\]]+\]| TS\d+)?|fatal(?: error)?|panic|错误|异常)[:：]|\[error\]|Traceback \(most recent call last\):|(?:npm (?:error|ERR!)|ERR_PNPM_[A-Z_]+|FAIL(?:ED)?)\s|(?:bash|zsh|sh): .*(?:not found|denied|such file)|[^\s]+(?:\(\d+,\d+\)|:\d+(?::\d+)?):\s*(?:fatal )?error\b)/iu
+const DIAGNOSTIC_DETAIL_RE =
+  /^(?:\s+(?:at\s|File "|\d+\s*\||\||\^|--> |Expected|Received)|(?:Caused by|Expected|Received):|\s*[>^~]+\s*(?:\d+\s*\|.*)?$)/u
+
+function recentDiagnosticLines(lines: string[]): string[] {
+  const start = lines.findLastIndex(line => DIAGNOSTIC_RE.test(line.trimStart()))
+  if (start === -1) return []
+  let end = start + 1
+  while (end < lines.length && end - start < 20 && DIAGNOSTIC_DETAIL_RE.test(lines[end]!)) end++
+  let before = start
+  while (before > 0 && start - before < 18 && /^\s+\S/u.test(lines[before - 1]!)) before--
+  if (before > 0 && lines[before - 1]!.trim() === 'Traceback (most recent call last):') return lines.slice(before - 1, end)
+  return lines.slice(start, end)
+}
+
+/** Extracts selected, recent, or latest-error lines from an xterm screen and redacts credential patterns before adding to chat draft. */
+export function extractScreenText(terminal: Terminal, selection: string, maxLines = ATTACH_LAST_LINES, errorOnly = false): TerminalText {
+  const chosen = !errorOnly && selection.trim() ? selection : undefined
   let source = chosen ?? ''
   let truncated = false
   if (chosen === undefined) {
     const buffer = terminal.buffer.active
-    const lines: string[] = []
+    const allLines: string[] = []
     for (let row = 0; row < buffer.length; row++) {
       let line = ''
       while (buffer.getLine(row + 1)?.isWrapped) {
@@ -143,13 +159,15 @@ export function extractScreenText(terminal: Terminal, selection: string, maxLine
         row++
       }
       line += buffer.getLine(row)?.translateToString(true) ?? ''
-      lines.push(line)
+      allLines.push(line)
     }
-    while (lines.length > 0 && !lines.at(-1)!.trim()) lines.pop()
-    if (lines.length > maxLines) {
-      truncated = true
-      lines.splice(0, lines.length - maxLines)
-    }
+    const picked = errorOnly ? recentDiagnosticLines(allLines) : allLines
+    let first = 0
+    let last = picked.length
+    while (first < last && !picked[first]!.trim()) first++
+    while (last > first && !picked[last - 1]!.trim()) last--
+    const lines = picked.slice(Math.max(first, last - maxLines), last)
+    truncated = last - first > lines.length
     source = lines.join('\n')
   }
   const { text, redacted } = redactTerminalSecrets(source)

@@ -171,6 +171,33 @@ describe('unified terminal theme, SSH runtime governance, and single-strip UI', 
     expect(extracted.mayContainSecret).toBe(true)
     expect(extracted.text).toContain('[已隐藏]')
     expect(extracted.text).not.toContain('sk-abcdefghijklmnopqrstuvwxyz123456')
+
+    const diagLines = [
+      'zengwenjie.paq@n37-028-098:~/Workspaces/ml-trainer$ python train.py',
+      'Loading dataset shard 1/4...',
+      'Traceback (most recent call last):',
+      '  File "train.py", line 88, in <module>',
+      'RuntimeError: CUDA out of memory',
+      'zengwenjie.paq@n37-028-098:~/Workspaces/ml-trainer$ ',
+    ]
+    const diagTerminal = {
+      buffer: {
+        active: {
+          length: diagLines.length,
+          getLine: (idx: number) =>
+            idx < diagLines.length
+              ? {
+                  isWrapped: false,
+                  translateToString: () => diagLines[idx]!,
+                }
+              : undefined,
+        },
+      },
+    } as unknown as Terminal
+    const errorExcerpt = extractScreenText(diagTerminal, 'ignored selection when errorOnly=true', 80, true)
+    expect(errorExcerpt.text).toBe(
+      ['Traceback (most recent call last):', '  File "train.py", line 88, in <module>', 'RuntimeError: CUDA out of memory'].join('\n'),
+    )
   })
 
   it('renders unified PanelTabs with peer local tabs and toggles non-occluding inline port forwarding without hiding the terminal', async () => {

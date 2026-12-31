@@ -137,16 +137,35 @@
   gap: var(--sp-6);
   padding: var(--sp-6) var(--sp-12);
   border-bottom: 1px solid var(--line);
+  background: var(--sidebar);
   color: var(--ink-2);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
+  font-weight: 500;
 }
 .sent-terminal-excerpt figcaption small,
-.sent-terminal-stack {
+.sent-terminal-stack,
+.sent-terminal-sigil,
+.sent-terminal-redacted {
   color: var(--muted);
+}
+.sent-terminal-user {
+  color: var(--ansi-green);
+  font-weight: 500;
+}
+.sent-terminal-cwd {
+  color: var(--ansi-blue);
+  font-weight: 500;
+}
+.sent-terminal-addr {
+  color: var(--ansi-cyan);
+}
+.sent-terminal-error {
+  color: var(--ansi-red);
 }
 .sent-terminal-excerpt figcaption small {
   font-size: inherit;
+  font-weight: 400;
 }
 .sent-terminal-excerpt pre {
   margin: 0;

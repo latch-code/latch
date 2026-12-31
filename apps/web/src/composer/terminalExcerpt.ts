@@ -7,9 +7,79 @@ export interface TerminalExcerpt {
   body: string
 }
 
-const heading = /^(终端 [\d,]+(?: · 最近报错)?|Terminal [\d,]+(?: · Latest error)?)(（较早的输出未包含）| \(earlier output omitted\))?$/u
+export type TerminalSpanKind = 'user' | 'cwd' | 'sigil' | 'addr' | 'redacted'
+
+export interface TerminalLineSpan {
+  from: number
+  to: number
+  kind: TerminalSpanKind
+}
+
+export type TerminalLineTone = 'normal' | 'stack' | 'error'
+
+const heading =
+  /^((?:(?:SSH · )?[\p{L}\p{N}][^\n`]{0,79}? · )?(?:终端 [\d,]+(?: · 最近报错)?|Terminal [\d,]+(?: · Latest error)?))(（较早的输出未包含）| \(earlier output omitted\))?$/u
 const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/u
 const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u
+
+const STACK_FRAME_RE = /^[ \t]+(?:at\s|File ")/u
+const ERROR_HEADER_RE =
+  /^(?:(?:[\w.]+(?:Error|Exception)|exception|error(?:\[[^\]]+\]| TS\d+)?|fatal(?: error)?|panic|错误|异常)[:：]|\[error\]|Traceback \(most recent call last\):|(?:npm (?:error|ERR!)|ERR_PNPM_[A-Z_]+|FAIL(?:ED)?)\s|(?:bash|zsh|sh): .*(?:not found|denied|such file))/iu
+const SSH_PROMPT_RE = /^([\w.-]+@[\w.-]+)(:)([^\s$#%]+)([#$])(?=\s|$)/u
+const LOCAL_PROMPT_RE = /^(~[^\s$#%]*|\.\/[^\s$#%]*)(\s+[$#%])(?=\s|$)/u
+const INLINE_TOKEN_RE = /(https?:\/\/(?:\[[0-9a-fA-F:.%]+\]|[^\s"'<>()[\],;])+)|(\[已隐藏\]|\[redacted\])/gu
+
+/** Classifies a terminal output line so only actual stack frames dim and error headers take diagnostic red. */
+export function classifyTerminalLine(line: string): TerminalLineTone {
+  if (STACK_FRAME_RE.test(line)) return 'stack'
+  if (ERROR_HEADER_RE.test(line.trimStart())) return 'error'
+  return 'normal'
+}
+
+/**
+ * Extracts non-overlapping semantic token spans (shell prompt user@host, working path, URLs, and redaction markers)
+ * within a normal terminal line for pure visual highlighting in both the CodeMirror composer and sent user bubbles.
+ */
+export function terminalLineSpans(line: string): TerminalLineSpan[] {
+  if (!line || classifyTerminalLine(line) !== 'normal') return []
+  const spans: TerminalLineSpan[] = []
+  let scanFrom = 0
+  const sshPrompt = SSH_PROMPT_RE.exec(line)
+  if (sshPrompt) {
+    const userEnd = sshPrompt[1]!.length
+    const colonEnd = userEnd + sshPrompt[2]!.length
+    const cwdEnd = colonEnd + sshPrompt[3]!.length
+    const sigilEnd = cwdEnd + sshPrompt[4]!.length
+    spans.push(
+      { from: 0, to: userEnd, kind: 'user' },
+      { from: userEnd, to: colonEnd, kind: 'sigil' },
+      { from: colonEnd, to: cwdEnd, kind: 'cwd' },
+      { from: cwdEnd, to: sigilEnd, kind: 'sigil' },
+    )
+    scanFrom = sigilEnd
+  } else {
+    const localPrompt = LOCAL_PROMPT_RE.exec(line)
+    if (localPrompt) {
+      const cwdEnd = localPrompt[1]!.length
+      const sigilEnd = cwdEnd + localPrompt[2]!.length
+      spans.push({ from: 0, to: cwdEnd, kind: 'cwd' }, { from: cwdEnd, to: sigilEnd, kind: 'sigil' })
+      scanFrom = sigilEnd
+    }
+  }
+  INLINE_TOKEN_RE.lastIndex = scanFrom
+  for (let match = INLINE_TOKEN_RE.exec(line); match !== null; match = INLINE_TOKEN_RE.exec(line)) {
+    const token = match[0]!
+    const from = match.index
+    if (match[2]) {
+      spans.push({ from, to: from + token.length, kind: 'redacted' })
+      continue
+    }
+    let to = from + token.length
+    while (to > from && /[.,;:!?]/u.test(line.charAt(to - 1))) to--
+    if (to > 'https://'.length + from) spans.push({ from, to, kind: 'addr' })
+  }
+  return spans
+}
 
 /** Recognize the terminal's complete excerpts, leaving ordinary code examples and incomplete edits as typed. */
 export function terminalExcerpts(text: string): TerminalExcerpt[] {

@@ -9902,6 +9902,8 @@ S4 -->|是\n继续| End["保留\\n"]`
       terminal: [
         '终端 1',
         '终端 2 · 最近报错（较早的输出未包含）',
+        'devbox-gpu · 终端 2',
+        'SSH · devbox-gpu · Terminal 1 · Latest error (earlier output omitted)',
         'Terminal 12',
         'Terminal 1,024 · Latest error (earlier output omitted)',
       ].map(title => [title, 'first 🚧\n```\nlast']),

@@ -353,11 +353,14 @@
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   border-radius: var(--r-8) var(--r-8) 0 0;
-  background: var(--raised);
+  background: var(--sidebar);
   color: var(--ink-2);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   font-weight: 500;
+}
+.prompt-editor .cm-line:not(.terminal-excerpt) + .terminal-excerpt-heading {
+  margin-top: var(--sp-4);
 }
 .terminal-excerpt-remove {
   position: absolute;
@@ -410,11 +413,28 @@
 .terminal-excerpt-heading + .terminal-excerpt-body {
   padding-top: var(--sp-6);
 }
-.prompt-editor .terminal-excerpt-detail {
+.prompt-editor .terminal-excerpt-detail,
+.prompt-editor .terminal-excerpt-sigil,
+.prompt-editor .terminal-excerpt-redacted {
   color: var(--muted);
+}
+.prompt-editor .terminal-excerpt-user {
+  color: var(--ansi-green);
+  font-weight: 500;
+}
+.prompt-editor .terminal-excerpt-cwd {
+  color: var(--ansi-blue);
+  font-weight: 500;
+}
+.prompt-editor .terminal-excerpt-addr {
+  color: var(--ansi-cyan);
+}
+.prompt-editor .terminal-excerpt-error {
+  color: var(--ansi-red);
 }
 .prompt-editor .terminal-excerpt-end {
   --prompt-line-padding: 0 var(--sp-12) var(--sp-6);
+  margin-bottom: var(--sp-6);
   border-bottom: 1px solid var(--line);
   border-radius: 0 0 var(--r-8) var(--r-8);
 }

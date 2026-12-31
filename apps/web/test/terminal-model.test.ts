@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TerminalSummary } from '@latch-code/protocol'
 import { pageApi } from '../src/core/api.ts'
-import { terminalExcerpts } from '../src/composer/terminalExcerpt.ts'
+import { classifyTerminalLine, terminalExcerpts, terminalLineSpans } from '../src/composer/terminalExcerpt.ts'
 import { TerminalLink, type TerminalSink } from '../src/panel/terminal/link.ts'
 import {
   draftText,
@@ -156,6 +156,10 @@ describe('latest-error excerpts in a draft or sent message', () => {
     [english, ''],
     [english, ' (earlier output omitted)'],
     [english, '（较早的输出未包含）'],
+    ['devbox-gpu · 终端 2', ''],
+    ['SSH · devbox-gpu · 终端 2', '（较早的输出未包含）'],
+    ['SSH · devbox-gpu · 终端 1 · 最近报错', ''],
+    ['SSH · devbox-gpu · Terminal 2 · Latest error', ' (earlier output omitted)'],
   ])('keeps the heading, truncation note and exact pasted body for %s%s', (label, notes) => {
     const body = ['Error: 找不到模块 🚧', '  at load (src/a.ts:8)', '', 'end  '].join('\n')
     const source = [label + notes, fence + 'text', body, fence].join('\n')
@@ -198,6 +202,31 @@ describe('latest-error excerpts in a draft or sent message', () => {
       [chinese, fence + 'text', '   ', fence].join('\n'),
     ])
       expect(terminalExcerpts(source)).toEqual([])
+  })
+
+  it('classifies error headers and stack frames without dimming normal indented CLI lines, and highlights shell prompts and URLs', () => {
+    expect(classifyTerminalLine('  VITE v6.2.0  ready in 148 ms')).toBe('normal')
+    expect(classifyTerminalLine('  ➜  Local:   http://localhost:5173/')).toBe('normal')
+    expect(classifyTerminalLine('    at render (app.ts:5:2)')).toBe('stack')
+    expect(classifyTerminalLine('  File "/srv/train.py", line 42, in main')).toBe('stack')
+    expect(classifyTerminalLine('TypeError: cannot read properties of undefined')).toBe('error')
+    expect(classifyTerminalLine('zsh: command not found: nvcc')).toBe('error')
+
+    const sshLine = 'zengwenjie.paq@n37-028-098:~/Workspaces/ml-trainer$ curl http://[::1]:8080/health.'
+    expect(terminalLineSpans(sshLine).map(s => [s.kind, sshLine.slice(s.from, s.to)])).toEqual([
+      ['user', 'zengwenjie.paq@n37-028-098'],
+      ['sigil', ':'],
+      ['cwd', '~/Workspaces/ml-trainer'],
+      ['sigil', '$'],
+      ['addr', 'http://[::1]:8080/health'],
+    ])
+
+    const localLine = '~/Workspaces/latch $ Authorization: Bearer [已隐藏]'
+    expect(terminalLineSpans(localLine).map(s => [s.kind, localLine.slice(s.from, s.to)])).toEqual([
+      ['cwd', '~/Workspaces/latch'],
+      ['sigil', ' $'],
+      ['redacted', '[已隐藏]'],
+    ])
   })
 })
 
