@@ -246,8 +246,11 @@ export class UpdateAppliers {
   recordCompaction(task: AcpTask, run: Run | undefined, sessionId: string, report: z.infer<typeof compactionUpdate>): void {
     const id = digest([task.summary.id, sessionId, report.compactionId])
     const status = compactionStatus.safeParse(report.status).data ?? 'unknown'
-    const native = this.context.selection.profile?.wire === 'claude' ? report.latchClaudeCompaction : undefined
-    const { turnId: nativeTurn, ...metrics } = native ?? {}
+    const wire = this.context.selection.profile?.wire
+    const nativeClaude = wire === 'claude' ? report.latchClaudeCompaction : undefined
+    const nativeAcp = wire === 'pi' || wire === 'opencode' || wire === 'cursor' ? report.latchCompaction : undefined
+    const { turnId: nativeTurn, ...claudeMetrics } = nativeClaude ?? {}
+    const metrics = nativeClaude ? claudeMetrics : (nativeAcp ?? {})
     const events = (task.contextEvents ??= [])
     const current = events.find(event => event.id === id)
     if (current && current.status !== status && current.status !== 'in_progress' && current.status !== 'unknown') return
@@ -260,9 +263,9 @@ export class UpdateAppliers {
     const event: ContextCompactionEvent = {
       id,
       at: this.host.now(),
-      source: native ? 'claude-sdk' : 'acp',
+      source: nativeClaude ? 'claude-sdk' : 'acp',
       status,
-      ...(turnId && (!native || nativeTurn === turnId) ? { turnId } : {}),
+      ...(turnId && (!nativeClaude || nativeTurn === turnId) ? { turnId } : {}),
       ...metrics,
     }
     events.push(event)

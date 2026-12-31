@@ -14,6 +14,7 @@ import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
 import {
   availableCommand,
   type AvailableCommand,
+  CONTEXT_STEP_UPDATE,
   SESSION_COMMAND_LIMIT,
   FORK_METHOD,
   RPC,
@@ -99,7 +100,13 @@ function compactCommand(text: string): { customInstructions?: string } | undefin
 }
 
 const text = z.string()
-const model = z.object({ provider: text.min(1).max(256), id: text.min(1).max(512), name: text.max(1000).optional().catch(undefined) })
+const count = z.number().nonnegative().finite()
+const model = z.object({
+  provider: text.min(1).max(256),
+  id: text.min(1).max(512),
+  name: text.max(1000).optional().catch(undefined),
+  contextWindow: count.optional().catch(undefined),
+})
 type PiModel = z.infer<typeof model>
 const state = z.object({
   sessionFile: text.optional().catch(undefined),
@@ -111,7 +118,6 @@ const state = z.object({
 const models = z.object({ models: z.array(z.unknown()) })
 const levels = z.object({ levels: z.array(text.max(64)).max(32) })
 const disposition = z.object({ disposition: text.optional() }).nullish().catch(undefined)
-const count = z.number().nonnegative().finite()
 const stats = z.object({
   tokens: z
     .object({ input: count, output: count, cacheRead: count.optional().catch(undefined), cacheWrite: count.optional().catch(undefined) })
@@ -262,6 +268,7 @@ interface Reply {
   id: string
   text: boolean
   thinking: boolean
+  startedAt: number
 }
 
 /** One answer of pi's, or a refusal that says pi did not answer as its RPC mode does. */
@@ -393,6 +400,7 @@ export class PiWire implements AgentWire {
   private reply?: Reply
   private replies = 0
   private compactionId?: string
+  private compactionStartedAt?: number
   /** The session pi's own commands were listed for; a new session lists them again. */
   private listedFor?: string
   private models: PiModel[] = []
@@ -1203,7 +1211,7 @@ export class PiWire implements AgentWire {
     switch (event.type) {
       case 'message_start': {
         const said = isRecord(event.message) ? event.message : {}
-        if (said.role === 'assistant') this.reply = { id: `reply-${++this.replies}`, text: false, thinking: false }
+        if (said.role === 'assistant') this.reply = { id: `reply-${++this.replies}`, text: false, thinking: false, startedAt: Date.now() }
         else if (said.role === 'user' && this.turn) {
           if (this.turn.seenUser) noteSteer(this.turn, userMessageText(said.content), 'consumed')
           else this.turn.seenUser = true
@@ -1256,24 +1264,52 @@ export class PiWire implements AgentWire {
         })
         return
       }
-      case 'compaction_start':
+      case 'compaction_start': {
         this.reply = undefined
         if (this.turn?.compaction) this.turn.compaction.reported = true
         this.compactionId = randomUUID()
-        this.update({ sessionUpdate: 'compaction_update', compactionId: this.compactionId, status: 'in_progress' })
+        this.compactionStartedAt = Date.now()
+        const trigger = event.reason === 'auto' || event.reason === 'manual' ? event.reason : undefined
+        this.update({
+          sessionUpdate: 'compaction_update',
+          compactionId: this.compactionId,
+          status: 'in_progress',
+          ...(trigger ? { latchCompaction: { trigger } } : {}),
+        })
         return
+      }
       case 'compaction_end': {
         const compactionId = this.compactionId ?? randomUUID()
+        const durationMs = this.compactionStartedAt !== undefined ? Math.max(0, Date.now() - this.compactionStartedAt) : undefined
         this.compactionId = undefined
+        this.compactionStartedAt = undefined
         if (this.turn?.compaction) this.turn.compaction.reported = true
         const result = isRecord(event.result) ? event.result : undefined
+        const trigger = event.reason === 'auto' || event.reason === 'manual' ? event.reason : undefined
+        const beforeTokens =
+          typeof result?.tokensBefore === 'number' && Number.isFinite(result.tokensBefore) && result.tokensBefore >= 0
+            ? Math.round(result.tokensBefore)
+            : undefined
+        const afterTokens =
+          typeof result?.estimatedTokensAfter === 'number'
+          && Number.isFinite(result.estimatedTokensAfter)
+          && result.estimatedTokensAfter >= 0
+            ? Math.round(result.estimatedTokensAfter)
+            : undefined
         // pi puts its own "Compaction failed: " before the reason, which the row already says.
         const failed = typeof event.errorMessage === 'string' ? event.errorMessage.replace(/^Compaction failed: /u, '') : undefined
         if (event.aborted !== true && failed === undefined && this.turn) this.turn.compacted = true
+        const metrics = {
+          ...(trigger ? { trigger } : {}),
+          ...(beforeTokens !== undefined ? { beforeTokens } : {}),
+          ...(afterTokens !== undefined ? { afterTokens } : {}),
+          ...(durationMs !== undefined ? { durationMs } : {}),
+        }
         this.update({
           sessionUpdate: 'compaction_update',
           compactionId,
           status: event.aborted === true ? 'cancelled' : failed !== undefined ? 'failed' : 'completed',
+          ...(Object.keys(metrics).length ? { latchCompaction: metrics } : {}),
           ...(typeof result?.summary === 'string' ? { summary: [{ type: 'text', text: result.summary }] } : {}),
           // The summary request goes to the model service, whose error can echo part of a key.
           ...(failed !== undefined ? { error: clip(redactKnownSecrets(failed), 2000) } : {}),
@@ -1368,6 +1404,34 @@ export class PiWire implements AgentWire {
     if (reply && !reply.text) {
       const written = blocksText(said.content, 'text')
       if (written) this.chunk('agent_message_chunk', written)
+    }
+    if (this.turn && isRecord(said.usage)) {
+      const raw = said.usage
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
+      const input = num(raw.input)
+      const output = num(raw.output)
+      const cacheRead = num(raw.cacheRead)
+      const cacheWrite = num(raw.cacheWrite)
+      const total = num(raw.totalTokens)
+      if (input !== undefined && output !== undefined) {
+        const stepUsage: TurnTokens = {
+          inputTokens: input + (cacheRead ?? 0) + (cacheWrite ?? 0),
+          outputTokens: output,
+          ...(cacheRead !== undefined ? { cachedReadTokens: cacheRead } : {}),
+          ...(cacheWrite !== undefined ? { cachedWriteTokens: cacheWrite } : {}),
+        }
+        const used = total ?? stepUsage.inputTokens + stepUsage.outputTokens
+        const size = this.current.model?.contextWindow
+        const durationMs = reply ? Math.max(0, Date.now() - reply.startedAt) : undefined
+        this.update({
+          sessionUpdate: CONTEXT_STEP_UPDATE,
+          ...(reply?.id ? { stepKey: reply.id } : {}),
+          used,
+          ...(!this.routed && size ? { size } : {}),
+          ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(!this.routed ? { usage: stepUsage } : {}),
+        })
+      }
     }
     this.reply = undefined
   }

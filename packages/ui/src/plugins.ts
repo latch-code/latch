@@ -44,4 +44,6 @@ export interface ContextPluginPanelProps<Context = unknown> {
   revealTurn(ref: string): void
   /** Scroll to the tool row referenced in the current projection. Invalid or stale references are ignored. */
   revealTool?(ref: string): void
+  /** Open the file or diff referenced in the current projection. Invalid or stale references are ignored. */
+  revealFile?(ref: string): void
 }

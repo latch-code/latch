@@ -231,8 +231,16 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
       active={panelShown.active}
       choices={shell.panelChoiceList}
       onChoose={shell.choosePanel}
+      canReadContextFiles={readsProjectFiles(snapshot.device.dataScope)}
       onRevealTurn={messageId => revealContext('turn', messageId)}
       onRevealTool={messageId => revealContext('tool', messageId)}
+      onOpenContextFile={target => {
+        if (target.view === 'changes' && readsChanges && target.rootId) {
+          openChangesTab({ scope: 'uncommitted', file: { path: target.reference, root: target.rootId } })
+        } else {
+          openFile(target)
+        }
+      }}
       onCloseTab={shell.closePanelTabKey}
       addTrigger={shell.panelAdd}
       addShortcut={shortcutKeys('panel-add', currentShell() !== null)}

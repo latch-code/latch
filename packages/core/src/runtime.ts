@@ -3130,6 +3130,24 @@ class HarnessRuntime implements Bridge, SizedBridge {
               context.inputTokens = live.usage.inputTokens
             if (Number.isSafeInteger(delta.outputTokens) && delta.outputTokens >= 0 && Number.isSafeInteger(live.usage.outputTokens))
               context.outputTokens = live.usage.outputTokens
+            if (
+              live.usage.cacheReadTokens !== undefined
+              && Number.isSafeInteger(live.usage.cacheReadTokens)
+              && live.usage.cacheReadTokens >= 0
+            )
+              context.cacheReadTokens = live.usage.cacheReadTokens
+            if (
+              live.usage.cacheWriteTokens !== undefined
+              && Number.isSafeInteger(live.usage.cacheWriteTokens)
+              && live.usage.cacheWriteTokens >= 0
+            )
+              context.cacheWriteTokens = live.usage.cacheWriteTokens
+            if (
+              live.usage.reasoningTokens !== undefined
+              && Number.isSafeInteger(live.usage.reasoningTokens)
+              && live.usage.reasoningTokens >= 0
+            )
+              context.reasoningTokens = live.usage.reasoningTokens
             this.notify(run.sessionId)
           } else if (delta.type === 'spend') run.spend = addSpend(run.spend, delta.spend)
           else if (delta.type === 'finish') finished = true

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Button, chartColour, LineChart, type LinePoint } from '@latch-code/ui'
 import type {
   ContextPanelEvent,
@@ -474,11 +474,13 @@ function CompactionHistory({ events, revealTurn }: { events: Compaction[]; revea
 export function ContextWindowHistory({
   latest,
   windows,
+  stepTimeline,
   events = [],
   revealTurn,
 }: {
   latest?: Window | undefined
   windows: SessionContext['windows']
+  stepTimeline?: ReactNode
   events?: SessionContext['events']
   revealTurn?: ((ref: string) => void) | undefined
 }) {
@@ -518,7 +520,7 @@ export function ContextWindowHistory({
   const choose = (row: TurnWindow) => setPinned(row === latestSample && (!latest || sameLatest) ? undefined : row.turn.ref)
   return (
     <>
-      <section className="context-window-overview">
+      <section className="context-window-overview context-span-full">
         <header className="context-section-heading">
           <h3>{COPY.title}</h3>
           {focusedTurn && <span>{COPY.turn(focusedTurn.number)}</span>}
@@ -535,6 +537,7 @@ export function ContextWindowHistory({
           <p>{COPY.noWindow}</p>
         )}
       </section>
+      {stepTimeline}
       {reports.length > 0 && (
         <section className="context-window-history">
           <header className="context-section-heading">

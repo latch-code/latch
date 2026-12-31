@@ -643,4 +643,173 @@ describe('a new context in a session', () => {
     ])
     await context.close()
   })
+
+  it('opens Context from /context, expands to the two-column dashboard, and previews files from file activity', async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 920 },
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+    })
+    const read = host.host.bridge.detail.bind(host.host.bridge)
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      body: { requestId: randomUUID(), harnessId: 'fake-agent', prompt: 'window-report 117425 1048576' },
+    })
+    await idle(sessionId)
+    await owner.json(`tasks/${sessionId}/prompt`, {
+      body: { requestId: randomUUID(), prompt: 'window-report 214435 1048576' },
+    })
+    await idle(sessionId)
+    const stub = vi.spyOn(host.host.bridge, 'detail').mockImplementation(async id => {
+      const payload = await read(id)
+      if (id !== sessionId) return payload
+      const turns = payload.messages.filter(m => m.role === 'user')
+      const t1 = turns[0]!.id
+      const t2 = turns[1]!.id
+      const baseMs = Date.UTC(2026, 10, 24, 9, 0, 0)
+      const iso = (sec: number) => new Date(baseMs + sec * 1000).toISOString()
+      return {
+        ...payload,
+        summary: {
+          ...payload.summary,
+          cwd: host.workspaceRoot,
+          usage: {
+            inputTokens: 420_000,
+            outputTokens: 16_000,
+            cacheReadTokens: 336_000,
+            reasoningTokens: 3_200,
+          },
+        },
+        messages: [
+          {
+            ...turns[0]!,
+            turn: {
+              ...turns[0]!.turn,
+              endedAt: iso(18),
+              activeMs: 16_000,
+              stream: { outputTokens: 480, ms: 8_000 },
+            },
+          },
+          {
+            id: 'fixture-exec-1',
+            role: 'tool',
+            text: '',
+            toolName: 'Bash',
+            state: 'completed',
+            startedAt: iso(2),
+            completedAt: iso(9),
+            tool: { kind: 'execute', title: 'git status -sb', exitCode: 0 },
+          },
+          {
+            id: 'fixture-read-1',
+            role: 'tool',
+            text: '',
+            toolName: 'Read',
+            state: 'completed',
+            startedAt: iso(10),
+            completedAt: iso(11),
+            tool: { kind: 'read', locations: [join(host.workspaceRoot, 'summary.md')] },
+          },
+          {
+            ...turns[1]!,
+            turn: {
+              ...turns[1]!.turn,
+              endedAt: iso(45),
+              activeMs: 24_000,
+              waitMs: 2_000,
+              stream: { outputTokens: 620, ms: 10_000 },
+            },
+          },
+          {
+            id: 'fixture-exec-2',
+            role: 'tool',
+            text: '',
+            toolName: 'Bash',
+            state: 'failed',
+            startedAt: iso(22),
+            completedAt: iso(35),
+            tool: { kind: 'execute', title: 'pnpm test --filter context', exitCode: 1 },
+          },
+          {
+            id: 'fixture-edit-1',
+            role: 'tool',
+            text: '',
+            toolName: 'Edit',
+            state: 'completed',
+            startedAt: iso(36),
+            completedAt: iso(38),
+            tool: {
+              kind: 'edit',
+              diffs: [
+                {
+                  path: join(host.workspaceRoot, 'summary.md'),
+                  oldText: '上线说明\n',
+                  newText: '上线说明\n已补充上下文核对项\n',
+                },
+              ],
+            },
+          },
+        ],
+        windowSteps: Array.from({ length: 12 }, (_, idx) => ({
+          sequence: idx + 1,
+          at: iso(idx * 3),
+          turnId: idx < 5 ? t1 : t2,
+          used: 60_000 + idx * 14_000,
+          size: 1_048_576,
+          source: 'acp' as const,
+          toolCalls: idx % 2 === 0 ? 2 : 1,
+          durationMs: 1_400 + (idx % 3) * 600,
+          usage: {
+            inputTokens: 60_000 + idx * 14_000,
+            outputTokens: 600 + idx * 40,
+            cacheReadTokens: Math.round((60_000 + idx * 14_000) * 0.78),
+          },
+        })),
+      }
+    })
+    try {
+      const page = await context.newPage()
+      page.setDefaultTimeout(15_000)
+      await enrollBrowser(page, host)
+      await openSession(page, sessionId)
+      const panel = page.locator('.session-context:not(.context-insights)')
+
+      // Open via /context slash command
+      await input(page).fill('/context')
+      await page
+        .getByRole('listbox', { name: '命令与提示模板', exact: true })
+        .getByRole('option', { name: /\/context/ })
+        .waitFor()
+      await input(page).press('Enter')
+      await panel.waitFor()
+      expect(await promptValue(input(page))).toBe('')
+
+      await panel.getByRole('heading', { name: '会话概览', exact: true }).waitFor()
+      await panel.getByRole('heading', { name: '逐步窗口占用', exact: true }).waitFor()
+      await panel.getByRole('heading', { name: '命令执行', exact: true }).waitFor()
+      await panel.getByRole('heading', { name: '文件活动', exact: true }).waitFor()
+      await noHorizontalOverflow(page, panel)
+      await page.screenshot({ path: `${OUTPUT}/context-rich-sidebar-1440-dark.png`, animations: 'disabled' })
+
+      // Expand right panel to two-column dashboard
+      await page.getByRole('button', { name: '铺满', exact: true }).click()
+      await expect.poll(() => panel.evaluate(el => getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/u).length)).toBe(2)
+      await panel.locator('.context-step-timeline').getByRole('button', { name: '增量', exact: true }).click()
+      await noHorizontalOverflow(page, panel)
+      await page.mouse.move(4, 4)
+      await page.screenshot({ path: `${OUTPUT}/context-rich-expanded-1440-dark.png`, animations: 'disabled' })
+
+      // Click summary.md in file activity to open its changes/preview
+      await panel
+        .locator('.context-files')
+        .getByRole('button', { name: /summary\.md/u })
+        .click()
+      await page
+        .getByRole('tab', { name: /summary\.md|改动/u })
+        .first()
+        .waitFor()
+    } finally {
+      stub.mockRestore()
+      await context.close()
+    }
+  })
 })

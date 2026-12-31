@@ -2,8 +2,8 @@
   "formatVersion": 1,
   "id": "context-insights",
   "name": "上下文",
-  "version": "1.2.1",
-  "description": "查看上下文窗口用了多少、还剩多少，找出用量增长的轮次，了解各工具的调用次数。",
+  "version": "1.3.0",
+  "description": "查看会话上下文窗口、逐步与逐轮演变、Token 缓存效率、工具与命令执行及文件改动，一键定位到原对话或文件预览。",
   "panels": [
     {
       "id": "insights",

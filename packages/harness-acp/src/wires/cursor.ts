@@ -13,7 +13,7 @@ import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import { clip, patchDiff, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
-import { RPC, RpcError, STEER_METHOD, type TurnTokens } from '../protocol.ts'
+import { CONTEXT_STEP_UPDATE, RPC, RpcError, STEER_METHOD, type TurnTokens } from '../protocol.ts'
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
 import type { AgentWire, WireHandlers } from './types.ts'
 
@@ -658,6 +658,30 @@ export class CursorWire implements AgentWire {
         if (typeof event.message === 'string' && event.message)
           this.update({ sessionUpdate: 'notice', severity: 'warning', title: clip(event.message, 300) })
         return
+      case 'usage': {
+        if (parent || !isRecord(event.usage)) return
+        const u = event.usage
+        const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
+        const inputTokens = num(u.inputTokens)
+        const outputTokens = num(u.outputTokens)
+        if (inputTokens === undefined || outputTokens === undefined) return
+        const cachedReadTokens = num(u.cacheReadTokens)
+        const cachedWriteTokens = num(u.cacheWriteTokens)
+        const thoughtTokens = num(u.reasoningTokens)
+        const stepUsage: TurnTokens = {
+          inputTokens,
+          outputTokens,
+          ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
+          ...(cachedWriteTokens !== undefined ? { cachedWriteTokens } : {}),
+          ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
+        }
+        this.update({
+          sessionUpdate: CONTEXT_STEP_UPDATE,
+          used: inputTokens + outputTokens,
+          usage: stepUsage,
+        })
+        return
+      }
       default:
         return
     }

@@ -14,7 +14,7 @@ import {
   TextAreaField,
   TextField,
 } from '@latch-code/ui'
-import type { ContextPanelProps, SessionPanelProps, TaskDetail, TaskSummary, UiPanelInfo } from '@latch-code/protocol'
+import type { ContextPanelProps, FileOpenTarget, SessionPanelProps, TaskDetail, TaskSummary, UiPanelInfo } from '@latch-code/protocol'
 import { MessageError, type HostApi } from '../core/api.ts'
 import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
 import { useApi } from '../core/hostScope.tsx'
@@ -94,16 +94,26 @@ class PanelBoundary extends Component<{ children: ReactNode; retry: () => void }
 function ContextPluginView({
   View,
   detail,
+  official,
+  canReadFiles,
   onRevealTurn,
   onRevealTool,
+  onRevealFile,
 }: {
   View: (props: ContextProps) => ReactNode
   detail: TaskDetail
+  official?: boolean | undefined
+  canReadFiles?: boolean | undefined
   onRevealTurn: ((messageId: string) => void) | undefined
   onRevealTool: ((messageId: string) => void) | undefined
+  onRevealFile: ((target: FileOpenTarget) => void) | undefined
 }) {
   const locale = useLocale()
-  const bridge = useSessionContext(detail, onRevealTurn, onRevealTool)
+  const bridge = useSessionContext(detail, onRevealTurn, onRevealTool, {
+    ...(official !== undefined ? { official } : {}),
+    ...(canReadFiles !== undefined ? { canReadFiles } : {}),
+    onRevealFile,
+  })
   return <View {...bridge} react={React} ui={contextUi} locale={locale} />
 }
 
@@ -114,16 +124,22 @@ export function ClientPluginPanel({
   canCompose,
   onCompose,
   detail,
+  official,
+  canReadFiles,
   onRevealTurn,
   onRevealTool,
+  onRevealFile,
 }: {
   panel: UiPanelInfo
   summary: TaskSummary
   canCompose: boolean
   onCompose: (text: string) => void
   detail?: TaskDetail | undefined
+  official?: boolean | undefined
+  canReadFiles?: boolean | undefined
   onRevealTurn?: ((messageId: string) => void) | undefined
   onRevealTool?: ((messageId: string) => void) | undefined
+  onRevealFile?: ((target: FileOpenTarget) => void) | undefined
 }) {
   const api = useApi()
   const [retry, setRetry] = useState(0)
@@ -197,7 +213,15 @@ export function ClientPluginPanel({
     return (
       <PanelBoundary key={retry} retry={reload}>
         {detail?.summary.id === summary.id ? (
-          <ContextPluginView View={View} detail={detail} onRevealTurn={onRevealTurn} onRevealTool={onRevealTool} />
+          <ContextPluginView
+            View={View}
+            detail={detail}
+            official={official}
+            canReadFiles={canReadFiles}
+            onRevealTurn={onRevealTurn}
+            onRevealTool={onRevealTool}
+            onRevealFile={onRevealFile}
+          />
         ) : (
           <Loading label={COPY.loadingContext} />
         )}

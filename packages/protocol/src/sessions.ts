@@ -991,7 +991,31 @@ export const RESEED_CONFIG_ID = '~reseed'
 export const CONTINUATION_PROMPT = '请紧接上一条输出截断处继续完成，不要重复已经输出的内容。'
 
 export const CONTEXT_STEP_LIMIT = 32
+export const CONTEXT_WINDOW_STEP_LIMIT = 96
 export const CONTEXT_TOOL_CONTRIBUTION_LIMIT = 5
+
+export interface ContextWindowStep {
+  /** Monotonic 1-based step sequence within this session. */
+  sequence: number
+  at: string
+  /** Message.id of the user turn that ran this step, when known. */
+  turnId?: string
+  /** Context tokens in use after or during this model step. */
+  used?: number
+  /** Context window capacity when reported or configured on this step. */
+  size?: number
+  configuredSize?: true
+  source?: ContextWindowSource
+  epoch?: number
+  /** Per-step model token usage when the wire reported step-level figures. */
+  usage?: TokenUsage
+  /** Wall time of the model call step when measured by the wire. */
+  durationMs?: number
+  /** Tool calls initiated after this model step before the next step, when known. */
+  toolCalls?: number
+  /** True when this step is the first after a freshContext reset. */
+  freshContext?: true
+}
 
 export interface RequestContextToolContribution {
   bytes: number
@@ -1015,6 +1039,9 @@ export interface RequestContextStep extends RequestContext {
   toolCalls: number
   status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
   outputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  reasoningTokens?: number
   /** Wall time of the model step; an abrupt restart has no known completion time. */
   durationMs?: number
   freshContext?: true
@@ -1026,6 +1053,8 @@ export interface TaskDetail {
   requestContext?: RequestContext
   /** Newest CONTEXT_STEP_LIMIT instrumented requests in order. Older sessions may only have requestContext. */
   contextSteps?: RequestContextStep[]
+  /** Newest CONTEXT_WINDOW_STEP_LIMIT per-step window and token observations from native harness wires. */
+  windowSteps?: ContextWindowStep[]
   /** Latest explicit compaction events in report order. Only present when the driver can record them. */
   contextEvents?: ContextCompactionEvent[]
   /** Actual availability on this conversation's local Codex process, when known. */

@@ -49,6 +49,7 @@ export interface RowSnapshot {
 export type DetailStaticFields = Pick<
   DriverTaskDetail,
   | 'usageReport'
+  | 'windowSteps'
   | 'contextEvents'
   | 'commands'
   | 'skills'
@@ -298,6 +299,9 @@ export interface Run {
   segment?: Segment
   /** A tool or another item can settle the visible row before Codex finishes that item. Scoped to this turn. */
   openCodexRows?: Map<string, { index: number; id: string }>
+  /** Per-step sequence numbers recorded in `task.windowSteps` during this turn, keyed by the wire's step identifier. */
+  stepSequences?: Map<string, number>
+  stepFreshRecorded?: true
   graceTimer?: NodeJS.Timeout
   /** System notes appended once the turn settles, after its last reply. */
   notes: string[]

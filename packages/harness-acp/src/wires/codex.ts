@@ -45,6 +45,7 @@ import { codexGatewayEnvironment } from '../profiles/codex-environment.ts'
 import { codexGatewayClash, codexModeRefusal, codexPolicy, codexProviderRefusal, type CodexPolicy } from '../profiles/codex-policy.ts'
 import {
   CARRY_METHOD,
+  CONTEXT_STEP_UPDATE,
   FORK_METHOD,
   IMAGE_GENERATION_META,
   MCP_STATUS_METHOD,
@@ -2756,6 +2757,22 @@ export class CodexWire implements AgentWire {
     const last = isRecord(usage.last) ? usage.last : {}
     const total = isRecord(usage.total) ? usage.total : {}
     const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
+    const stepDurationMs = owner?.call?.ms && owner.call.ms > 0 ? Math.round(owner.call.ms) : undefined
+    const lastInput = count(last.inputTokens)
+    const lastOutput = count(last.outputTokens)
+    const lastCached = count(last.cachedInputTokens)
+    const lastWritten = this.route ? undefined : count(last.cacheWriteInputTokens)
+    const lastThought = count(last.reasoningOutputTokens)
+    const stepUsage: TurnTokens | undefined =
+      lastInput !== undefined && lastOutput !== undefined
+        ? {
+            inputTokens: lastInput,
+            outputTokens: lastOutput,
+            ...(lastCached !== undefined ? { cachedReadTokens: lastCached } : {}),
+            ...(lastWritten !== undefined ? { cachedWriteTokens: lastWritten } : {}),
+            ...(lastThought !== undefined ? { thoughtTokens: lastThought } : {}),
+          }
+        : undefined
     const input = count(total.inputTokens)
     const output = count(total.outputTokens)
     if (input !== undefined && output !== undefined) {
@@ -2804,6 +2821,16 @@ export class CodexWire implements AgentWire {
         ...(used !== undefined ? { used } : {}),
         ...(size ? { size } : {}),
         _meta: { latchCodexContext: { turnId: owner?.messageId } },
+      })
+    }
+    if (owner && (used !== undefined || (!this.route && stepUsage))) {
+      this.update({
+        sessionUpdate: CONTEXT_STEP_UPDATE,
+        ...(owner.messageId ? { turnId: owner.messageId } : {}),
+        ...(used !== undefined ? { used } : {}),
+        ...(size ? { size } : {}),
+        ...(stepDurationMs !== undefined ? { durationMs: stepDurationMs } : {}),
+        ...(!this.route && stepUsage ? { usage: stepUsage } : {}),
       })
     }
   }

@@ -7,12 +7,14 @@ import {
   type ContextPanelEvent,
   type ContextPanelToolContribution,
   type ContextWindowBreakdown,
+  type FileOpenTarget,
   type Message,
   type RequestContext,
   type RequestContextToolContribution,
   type SessionContext,
   type TaskDetail,
 } from '@latch-code/protocol'
+import { projectRichSessionActivity } from './contextActivity.ts'
 import { countContextTools } from './contextToolStats.ts'
 
 // Provider, MCP, plugin and ACP names can contain private data even when they look like identifiers.
@@ -59,6 +61,17 @@ const standardTools = new Set([
   'device_press_button',
   'write_report',
   'long_task',
+  'propose_skill',
+  'propose_todo',
+  'propose_todos',
+  'propose_card',
+  'list_members',
+  'send_to_members',
+  'team_contract',
+  'team_note',
+  'render_ui',
+  'update_plan',
+  'read_conversation_reference',
 ])
 const toolKinds = new Set(['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'other'])
 
@@ -230,15 +243,22 @@ function panelEvents(
 type ContextRefCalls = {
   revealTurn(ref: string): void
   revealTool(ref: string): void
+  revealFile(ref: string): void
 }
 
 type ContextProjectionInput = {
   harnessId: string
   messages: readonly Message[]
+  summary?: TaskDetail['summary']
+  history?: TaskDetail['history']
+  skills?: TaskDetail['skills']
   requestContext?: TaskDetail['requestContext']
   contextSteps?: TaskDetail['contextSteps']
+  windowSteps?: TaskDetail['windowSteps']
   usageReport?: TaskDetail['usageReport']
   contextEvents?: TaskDetail['contextEvents']
+  official?: boolean
+  canReadFiles?: boolean
 }
 
 interface ContextProjection {
@@ -247,12 +267,28 @@ interface ContextProjection {
   refByMessage: ReadonlyMap<string, string>
   toolMessageByRef: ReadonlyMap<string, string>
   toolRefByResult: ReadonlyMap<string, string>
+  toolRefByRow: ReadonlyMap<string, string>
+  fileTargetByRef: ReadonlyMap<string, FileOpenTarget>
+  fileRefByKey: ReadonlyMap<string, string>
 }
 
 /** The reference maps belong to the workbench and are kept out of the snapshot sent to the module. */
 export function projectSessionContext(
-  { harnessId, messages, requestContext, contextSteps, usageReport, contextEvents: compactions }: ContextProjectionInput,
-  previous?: Pick<ContextProjection, 'refByMessage' | 'toolRefByResult'>,
+  {
+    harnessId,
+    messages,
+    summary,
+    history,
+    skills,
+    requestContext,
+    contextSteps,
+    windowSteps,
+    usageReport,
+    contextEvents: compactions,
+    official,
+    canReadFiles,
+  }: ContextProjectionInput,
+  previous?: Pick<ContextProjection, 'refByMessage' | 'toolRefByResult' | 'toolRefByRow' | 'fileRefByKey'>,
 ): ContextProjection {
   const standard = harnessId === 'standard'
   const turns = messages.filter(message => message.role === 'user' && !message.steered)
@@ -261,13 +297,34 @@ export function projectSessionContext(
   const refByMessage = new Map<string, string>()
   const toolMessageByRef = new Map<string, string>()
   const toolRefByResult = new Map<string, string>()
+  const toolRefByRow = new Map<string, string>()
+  const fileTargetByRef = new Map<string, FileOpenTarget>()
+  const fileRefByKey = new Map<string, string>()
+  const messageIds = new Set<string>()
+  const repeatedMessageIds = new Set<string>()
+  for (const message of messages) {
+    if (messageIds.has(message.id)) repeatedMessageIds.add(message.id)
+    else messageIds.add(message.id)
+  }
   const turnOf = (messageId: string) => {
     const index = byId.get(messageId)
     if (index === undefined) return undefined
     const ref = refByMessage.get(messageId) ?? previous?.refByMessage.get(messageId) ?? crypto.randomUUID()
     refByMessage.set(messageId, ref)
     messageByRef.set(ref, messageId)
-    return { number: index + 1, ref }
+    return { number: index + 1 + (history?.earlier.turns ?? 0), ref }
+  }
+  const refForToolRow = (rowId: string) => {
+    const ref = toolRefByRow.get(rowId) ?? previous?.toolRefByRow.get(rowId) ?? crypto.randomUUID()
+    toolRefByRow.set(rowId, ref)
+    if (!repeatedMessageIds.has(rowId)) toolMessageByRef.set(ref, rowId)
+    return ref
+  }
+  const refForFileTarget = (key: string, target: FileOpenTarget) => {
+    const ref = fileRefByKey.get(key) ?? previous?.fileRefByKey.get(key) ?? crypto.randomUUID()
+    fileRefByKey.set(key, ref)
+    fileTargetByRef.set(ref, target)
+    return ref
   }
   const recentSteps = standard ? (contextSteps ?? []).slice(-CONTEXT_STEP_LIMIT) : []
   const locateTool = recentSteps.some(step => step.toolContributions) ? toolLocations(messages) : undefined
@@ -299,6 +356,9 @@ export function projectSessionContext(
       status: step.status,
       ...(step.unmeasuredTools === undefined ? {} : { unmeasuredTools: step.unmeasuredTools }),
       ...(step.outputTokens === undefined ? {} : { outputTokens: step.outputTokens }),
+      ...(step.cacheReadTokens === undefined ? {} : { cacheReadTokens: step.cacheReadTokens }),
+      ...(step.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: step.cacheWriteTokens }),
+      ...(step.reasoningTokens === undefined ? {} : { reasoningTokens: step.reasoningTokens }),
       ...(step.durationMs === undefined ? {} : { durationMs: step.durationMs }),
       ...(step.freshContext === true ? { freshContext: true } : {}),
       ...(turn ? { turn } : {}),
@@ -338,22 +398,52 @@ export function projectSessionContext(
   const request = standard && requestContext ? requestCounts(requestContext) : undefined
   const window = latestWindow(usageReport)
   const freshAt = reportTime(turns.findLast(message => message.freshContext)?.createdAt)
+  const tools = countContextTools(messages, message => toolGroup(message, standard))
+  const rich = projectRichSessionActivity({
+    standard,
+    ...(official !== undefined ? { official } : {}),
+    ...(canReadFiles !== undefined ? { canReadFiles } : {}),
+    ...(summary ? { summary } : {}),
+    ...(history ? { history } : {}),
+    ...(skills ? { skills } : {}),
+    steps,
+    ...(request ? { request } : {}),
+    ...(windowSteps ? { windowSteps } : {}),
+    ...(usageReport ? { usageReport } : {}),
+    events,
+    tools,
+    messages,
+    baseToolGroup: message => toolGroup(message, standard),
+    turnOf,
+    refForToolRow,
+    refForFileTarget,
+  })
   return {
     context: {
       kind: standard ? 'standard' : 'harness',
       steps,
       windows,
-      tools: countContextTools(messages, message => toolGroup(message, standard)),
+      tools,
       ...(request ? { request } : {}),
       ...(window ? { window } : {}),
       ...(events.length ? { events } : {}),
       ...(freshAt ? { freshAt } : {}),
+      ...rich,
     },
     messageByRef,
     refByMessage,
     toolMessageByRef,
     toolRefByResult,
+    toolRefByRow,
+    fileTargetByRef,
+    fileRefByKey,
   }
+}
+
+export interface UseSessionContextOptions {
+  official?: boolean
+  canReadFiles?: boolean
+  onRevealFile?: ((target: FileOpenTarget) => void) | undefined
 }
 
 /** One mounted panel keeps its own committed references across live updates and reconnects. */
@@ -361,19 +451,49 @@ export function useSessionContext(
   detail: TaskDetail,
   onRevealTurn: ((messageId: string) => void) | undefined,
   onRevealTool: ((messageId: string) => void) | undefined,
+  options?: UseSessionContextOptions,
 ): ContextRefCalls & { context: SessionContext } {
-  const {
-    summary: { id, harnessId },
-    messages,
-    requestContext,
-    contextSteps,
-    usageReport,
-    contextEvents,
-  } = detail
+  const { summary, messages, history, skills, requestContext, contextSteps, windowSteps, usageReport, contextEvents } = detail
+  const { id, harnessId } = summary
+  const official = options?.official ?? false
+  const canReadFiles = options?.canReadFiles ?? false
+  const onRevealFile = options?.onRevealFile
   const [committed] = useState(() => new Map<string, ContextProjection>())
   const projection = useMemo(
-    () => projectSessionContext({ harnessId, messages, requestContext, contextSteps, usageReport, contextEvents }, committed.get(id)),
-    [committed, id, harnessId, messages, requestContext, contextSteps, usageReport, contextEvents],
+    () =>
+      projectSessionContext(
+        {
+          harnessId,
+          messages,
+          summary,
+          history,
+          skills,
+          requestContext,
+          contextSteps,
+          windowSteps,
+          usageReport,
+          contextEvents,
+          official,
+          canReadFiles,
+        },
+        committed.get(id),
+      ),
+    [
+      committed,
+      id,
+      harnessId,
+      messages,
+      summary,
+      history,
+      skills,
+      requestContext,
+      contextSteps,
+      windowSteps,
+      usageReport,
+      contextEvents,
+      official,
+      canReadFiles,
+    ],
   )
   const reveal = useRef<ContextRefCalls | null>(null)
   useLayoutEffect(() => {
@@ -388,16 +508,23 @@ export function useSessionContext(
         const messageId = projection.toolMessageByRef.get(ref)
         if (messageId !== undefined) onRevealTool?.(messageId)
       },
+      revealFile(ref) {
+        const target = projection.fileTargetByRef.get(ref)
+        if (target !== undefined) onRevealFile?.(target)
+      },
     }
     return () => {
       reveal.current = null
     }
-  }, [committed, id, projection, onRevealTurn, onRevealTool])
+  }, [committed, id, projection, onRevealTurn, onRevealTool, onRevealFile])
   const revealTurn = useCallback((ref: string) => {
     if (typeof ref === 'string') reveal.current?.revealTurn(ref)
   }, [])
   const revealTool = useCallback((ref: string) => {
     if (typeof ref === 'string') reveal.current?.revealTool(ref)
   }, [])
-  return { context: projection.context, revealTurn, revealTool }
+  const revealFile = useCallback((ref: string) => {
+    if (typeof ref === 'string') reveal.current?.revealFile(ref)
+  }, [])
+  return { context: projection.context, revealTurn, revealTool, revealFile }
 }

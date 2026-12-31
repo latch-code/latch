@@ -2,6 +2,13 @@ import type { SessionContext } from '@latch-code/protocol'
 import { Loading } from '@latch-code/ui'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { dateTime } from '../format.ts'
+import {
+  ContextCommandsSection,
+  ContextFilesSection,
+  ContextStepTimeline,
+  ContextSubagentsSection,
+  ContextVitalsSection,
+} from './ContextActivitySections.tsx'
 import { RequestContextHistory } from './RequestContextHistory.tsx'
 import { ContextToolActivity } from './ContextToolActivity.tsx'
 import { ContextWindowHistory } from './ContextWindowHistory.tsx'
@@ -9,6 +16,7 @@ import { ContextWindowHistory } from './ContextWindowHistory.tsx'
 const COPY = defineCopy(
   {
     loading: '正在读取会话上下文…',
+    loadingOlder: '正在加载更早的会话记录…',
     latest: '最近一次模型请求',
     messagesCount: (n: number) => `${formatNumber(n)} 条对话消息`,
     toolsCount: (n: number) => `${formatNumber(n)} 个可用工具`,
@@ -28,6 +36,7 @@ const COPY = defineCopy(
   },
   {
     loading: 'Loading session context…',
+    loadingOlder: 'Loading earlier session history…',
     latest: 'Latest model request',
     messagesCount: (n: number) => plural(n, { one: '{n} chat message', other: '{n} chat messages' }),
     toolsCount: (n: number) => plural(n, { one: '{n} available tool', other: '{n} available tools' }),
@@ -95,36 +104,72 @@ export function SessionContextPanel({
   context,
   revealTurn,
   revealTool,
+  revealFile,
 }: {
   context?: SessionContext
   revealTurn?: (ref: string) => void
   revealTool?: (ref: string) => void
+  revealFile?: (ref: string) => void
 }) {
   useLocale()
   if (!context) return <Loading label={COPY.loading} />
-  const { steps, request, freshAt, window, windows, tools, events } = context
+  const {
+    steps,
+    request,
+    freshAt,
+    window,
+    windows,
+    windowSteps,
+    tools,
+    toolDetails,
+    commands,
+    files,
+    subagents,
+    vitals,
+    loadingOlder,
+    events,
+  } = context
   const showWindows =
     context.kind === 'harness'
     || (!steps.length && !request)
     || window
     || windows.length > 0
+    || (windowSteps?.length ?? 0) > 0
     || events?.some(event => event.kind === 'compaction')
   const fresh = steps.length === 0 && !windows.length ? freshAt : undefined
   return (
     <div className="session-context">
+      {loadingOlder && <p className="context-loading-note context-span-full">{COPY.loadingOlder}</p>}
+      {showWindows && (
+        <ContextWindowHistory
+          latest={window}
+          windows={windows}
+          stepTimeline={
+            <>
+              <ContextVitalsSection vitals={vitals} />
+              <ContextStepTimeline steps={windowSteps} revealTurn={revealTurn} />
+            </>
+          }
+          events={events}
+          revealTurn={revealTurn}
+        />
+      )}
       {steps.length > 0 ? (
         <RequestContextHistory steps={steps} revealTurn={revealTurn} revealTool={revealTool} />
       ) : (
         request && <LatestRequest request={request} />
       )}
-      {showWindows && <ContextWindowHistory latest={window} windows={windows} events={events} revealTurn={revealTurn} />}
+      {!showWindows && <ContextVitalsSection vitals={vitals} />}
       {fresh && (
         <section>
           <h3>{COPY.record}</h3>
           <ReportTime label={COPY.fresh} at={fresh} />
         </section>
       )}
-      <ContextToolActivity tools={tools} />
+      <ContextToolActivity tools={tools} toolDetails={toolDetails} revealTool={revealTool} />
+      <ContextCommandsSection commands={commands} revealTool={revealTool} />
+      <ContextFilesSection files={files} revealFile={revealFile} revealTool={revealTool} />
+      <ContextSubagentsSection subagents={subagents} revealTool={revealTool} />
     </div>
   )
 }

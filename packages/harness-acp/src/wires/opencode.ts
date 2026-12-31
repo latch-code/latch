@@ -14,7 +14,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import { clip } from '../mapping.ts'
-import { PERMISSION_FACTS, QUOTA_READ_METHOD, RELEASE_CLAIM, RPC, RpcError, STEER_METHOD } from '../protocol.ts'
+import { CONTEXT_STEP_UPDATE, PERMISSION_FACTS, QUOTA_READ_METHOD, RELEASE_CLAIM, RPC, RpcError, STEER_METHOD } from '../protocol.ts'
 import { OPENCODE_DIRECT_MINIMUM, OPENCODE_RULES } from '../profiles/opencode.ts'
 import { compareVersions } from '../semver.ts'
 import { eventStreamReader } from './event-stream.ts'
@@ -377,6 +377,8 @@ interface Turn extends SessionEvents {
   submitted: Promise<void>
   finish?: string
   usage?: { turn: Tokens; last?: Tokens }
+  stepStartedAt?: number
+  stepCount?: number
   stepError?: Json
   executionError?: Json
   resolve(result: unknown): void
@@ -2077,17 +2079,40 @@ export class OpencodeWire implements AgentWire {
     switch (type) {
       case 'session.step.started':
         turn.stepError = undefined
+        turn.stepStartedAt = Date.now()
         this.sessionEvent(turn, type, event, data, undefined)
         return
       case 'session.step.ended': {
         const tokens = readTokens(data.tokens)
-        if (tokens) turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
+        if (tokens) {
+          turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
+          const durationMs = turn.stepStartedAt !== undefined ? Math.max(0, Date.now() - turn.stepStartedAt) : undefined
+          turn.stepStartedAt = undefined
+          this.send(turn.sessionId, {
+            sessionUpdate: CONTEXT_STEP_UPDATE,
+            stepKey: `step-${(turn.stepCount = (turn.stepCount ?? 0) + 1)}`,
+            used: totalTokens(tokens),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            usage: promptUsage(tokens),
+          })
+        }
         turn.finish = str(data.finish)
         return
       }
       case 'session.step.failed': {
         const tokens = readTokens(data.tokens)
-        if (tokens) turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
+        if (tokens) {
+          turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
+          const durationMs = turn.stepStartedAt !== undefined ? Math.max(0, Date.now() - turn.stepStartedAt) : undefined
+          turn.stepStartedAt = undefined
+          this.send(turn.sessionId, {
+            sessionUpdate: CONTEXT_STEP_UPDATE,
+            stepKey: `step-${(turn.stepCount = (turn.stepCount ?? 0) + 1)}`,
+            used: totalTokens(tokens),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            usage: promptUsage(tokens),
+          })
+        }
         turn.stepError = rec(data.error)
         return
       }
@@ -2166,7 +2191,11 @@ export class OpencodeWire implements AgentWire {
       case 'session.compaction.failed': {
         const reason = str(data.reason) ?? 'auto'
         const standard = this.standardCompaction && !child
-        const opened = (): Compaction => ({ messageId: str(data.inputID) ?? `msg_${String(event.id ?? '').replace(/^evt_/u, '')}`, reason })
+        const opened = (): Compaction => ({
+          messageId: str(data.inputID) ?? `msg_${String(event.id ?? '').replace(/^evt_/u, '')}`,
+          reason,
+          startedAt: Date.now(),
+        })
         const show = (update: Update, status: string, extra: Json = {}) =>
           send(
             standard
