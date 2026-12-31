@@ -373,10 +373,10 @@ describe('queued follow-up presentation', () => {
     expect(html).toContain('已暂停')
     expect(html).toContain('移除')
     expect(html).not.toContain('aria-label="编辑"')
-    expect(html).not.toContain('确认并发送')
-    expect(html).not.toContain('确认继续')
+    expect(html).not.toContain('确认恢复')
+    expect(html).not.toContain('确认全部恢复')
   })
-  it('offers one-click resume while running and when idle, removes dropped items, and requires inline confirmation before clearing all', async () => {
+  it('restores a paused queue to normal without sending (both running and idle), cleans dropped items first, and confirms clearing all', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const calls: Array<{ path: string; options: unknown }> = []
     const api = vi.fn(async (path: string, options?: unknown) => {
@@ -397,15 +397,16 @@ describe('queued follow-up presentation', () => {
       )
     try {
       const parked: PromptQueueItem[] = [
-        { ...item, id: 'p1', text: 'First review', state: 'parked', reason: 'Host 已重启，请确认后发送', canSteer: true },
-        { ...item, id: 'p2', text: 'Second verify', state: 'parked', reason: 'Host 已重启，请确认后发送', contentRevision: 2 },
+        { ...item, id: 'p1', text: 'First review', state: 'parked', reason: '上一轮没有完成，请确认队列', canSteer: true },
+        { ...item, id: 'p2', text: 'Second verify', state: 'parked', reason: '上一轮没有完成，请确认队列', contentRevision: 2 },
       ]
       // Running + paused: one-click confirm arms the whole queue for the active run without steering.
       mount(parked, { running: true, runId: 'run-7', steerRunId: 'run-7' })
+      expect(host.querySelector('.prompt-queue-state')?.textContent).toBe('已暂停 · 请确认队列')
       act(() => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!.click())
-      const armBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '确认全部继续 (2)')
+      const armBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '确认全部恢复 (2)')
       expect(armBtn).toBeDefined()
-      expect(host.querySelector('.prompt-queue-bar-copy')?.textContent).toContain('Host 已重启')
+      expect(host.querySelector('.prompt-queue-bar-copy')?.textContent).toContain('上一轮没有完成 · 确认后恢复排队，本轮完成将依次自动发送')
       // Shared pause reason is consolidated into the action bar instead of repeated under each row.
       expect(host.querySelectorAll('.prompt-queue-row .prompt-queue-reason')).toHaveLength(0)
       await act(async () => {
@@ -428,15 +429,19 @@ describe('queued follow-up presentation', () => {
       })
       // While waiting on an approval card, the confirm button yields primary accent to the approval card.
       mount(parked, { running: true, runId: 'run-7', hasApprovals: true })
-      const outlineBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '确认全部继续 (2)')
+      const outlineBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '确认全部恢复 (2)')
       expect(outlineBtn?.getAttribute('data-variant')).toBe('outline')
-      // Idle + paused: single queue-level confirm sends head and resumes followers, with no per-row send button.
+      // Idle + paused: confirming restores the list to normal (`mode: 'arm'`, no `runId`) instead of sending immediately!
       mount(parked, { running: false })
-      const sendAllBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '确认并依次发送 (2)')
-      expect(sendAllBtn).toBeDefined()
+      const armIdleBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '确认全部恢复 (2)')
+      expect(armIdleBtn).toBeDefined()
+      expect(host.querySelector('.prompt-queue-bar-copy')?.textContent).toContain(
+        '上一轮没有完成 · 确认后恢复排队，下一轮完成将依次自动发送',
+      )
+      // Unconfirmed paused rows never show a row-level 发送 button that would bypass list confirmation.
       expect([...host.querySelectorAll('.prompt-queue-row button')].map(b => b.textContent)).not.toContain('发送')
       await act(async () => {
-        sendAllBtn!.click()
+        armIdleBtn!.click()
       })
       expect(calls.at(-1)).toEqual({
         path: 'tasks/task/queue/resume',
@@ -448,11 +453,33 @@ describe('queued follow-up presentation', () => {
               { id: 'p1', contentRevision: 0 },
               { id: 'p2', contentRevision: 2 },
             ],
-            mode: 'send',
+            mode: 'arm',
           },
         },
       })
-      // Inline clear confirmation clears all items in one request.
+      // Once confirmed normal while idle (`state: 'waiting'`), warning tone disappears, calm subtitle explains next-turn wait,
+      // and row 0 offers an optional ghost 发送 button for explicit manual start.
+      mount(
+        [
+          { ...item, id: 'p1', text: 'First review', state: 'waiting' },
+          { ...item, id: 'p2', text: 'Second verify', state: 'waiting', contentRevision: 2 },
+        ],
+        { running: false },
+      )
+      expect(host.querySelector('.prompt-queue')?.getAttribute('data-tone')).toBeNull()
+      expect(host.querySelector('.prompt-queue-state')?.textContent).toBe('下一轮完成后自动发送')
+      expect(host.querySelector('.prompt-queue-bar')).toBeNull()
+      const manualSendBtns = [...host.querySelectorAll<HTMLButtonElement>('.prompt-queue-row button')].filter(b => b.textContent === '发送')
+      expect(manualSendBtns).toHaveLength(1)
+      await act(async () => {
+        manualSendBtns[0]!.click()
+      })
+      expect(calls.at(-1)).toEqual({
+        path: 'tasks/task/queue/p1/send',
+        options: { method: 'POST', body: { contentRevision: 0 } },
+      })
+      // Re-mount paused items to test inline clear confirmation.
+      mount(parked, { running: false })
       const clearBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '清空')
       expect(clearBtn).toBeDefined()
       act(() => clearBtn!.click())
@@ -465,9 +492,12 @@ describe('queued follow-up presentation', () => {
         path: 'tasks/task/queue/clear',
         options: { method: 'POST', body: { scope: 'all', orderRevision: 0, ids: ['p1', 'p2'] } },
       })
-      // Dropped head blocks resume and offers one-click removal of dropped items.
-      mount([{ ...item, id: 'd1', state: 'dropped', reason: '已撤销' }, parked[1]!], { running: false })
-      expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('确认并'))).toBe(false)
+      // Any dropped item in the list (at head or in middle) prioritizes cleaning invalid items first so the whole list becomes valid.
+      mount([parked[0]!, { ...item, id: 'd2', state: 'dropped', reason: '已撤销' }, parked[1]!], { running: false })
+      expect(
+        [...host.querySelectorAll('button')].some(b => b.textContent?.includes('确认恢复') || b.textContent?.includes('确认全部恢复')),
+      ).toBe(false)
+      expect(host.querySelector('.prompt-queue-bar-copy')?.textContent).toContain('有 1 条失效消息阻塞队列，移除后可确认恢复。')
       const dropBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '移除失效项')
       expect(dropBtn).toBeDefined()
       await act(async () => {
@@ -475,15 +505,9 @@ describe('queued follow-up presentation', () => {
       })
       expect(calls.at(-1)).toEqual({
         path: 'tasks/task/queue/clear',
-        options: { method: 'POST', body: { scope: 'dropped', orderRevision: 0, ids: ['d1'] } },
+        options: { method: 'POST', body: { scope: 'dropped', orderRevision: 0, ids: ['d2'] } },
       })
-      // Uncertain head offers row-level 重试 (never bulk confirm).
-      mount([{ ...item, id: 'u1', state: 'parked', delivery: 'uncertain', reason: '发送结果未确认' }, parked[1]!], { running: false })
-      expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('确认并'))).toBe(false)
-      expect([...host.querySelectorAll('.prompt-queue-row button')].some(b => b.textContent === '重试')).toBe(true)
-      // Mixed [parked, dropped, parked] labels the partial prefix honestly as 确认前 1 条 and supports Escape to cancel clear.
-      mount([parked[0]!, { ...item, id: 'd2', state: 'dropped', reason: '已撤销' }, parked[1]!], { running: true, runId: 'run-7' })
-      expect([...host.querySelectorAll('button')].some(b => b.textContent === '确认前 1 条')).toBe(true)
+      // Escape cancels inline clear confirmation.
       const clearMixed = [...host.querySelectorAll('button')].find(b => b.textContent === '清空')!
       act(() => clearMixed.click())
       expect([...host.querySelectorAll('button')].some(b => b.textContent === '确认清空')).toBe(true)
@@ -491,6 +515,99 @@ describe('queued follow-up presentation', () => {
         host.querySelector('.prompt-queue-bar')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       })
       expect([...host.querySelectorAll('button')].some(b => b.textContent === '确认清空')).toBe(false)
+      // Uncertain head offers row-level 重试 (never bulk confirm).
+      mount([{ ...item, id: 'u1', state: 'parked', delivery: 'uncertain', reason: '发送结果未确认' }, parked[1]!], { running: false })
+      expect(
+        [...host.querySelectorAll('button')].some(b => b.textContent?.includes('确认恢复') || b.textContent?.includes('确认全部恢复')),
+      ).toBe(false)
+      expect([...host.querySelectorAll('.prompt-queue-row button')].some(b => b.textContent === '重试')).toBe(true)
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+  it('restores keyboard focus to the drawer toggle when confirmation unmounts the bar, gates unhealthy queues, and batches 200 items smoothly', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const api = vi.fn(async () => ({ resumed: true, removed: true, count: 1 })) as unknown as ComponentProps<typeof HostScope>['api']
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    let currentItems: PromptQueueItem[] = [
+      { ...item, id: 'p1', text: 'Paused head', state: 'parked', reason: '上一轮没有完成，请确认队列' },
+    ]
+    const mount = (items: PromptQueueItem[], running = false) => {
+      currentItems = items
+      act(() =>
+        root.render(
+          createElement(HostScope, {
+            api,
+            children: drawer(items, true, {
+              queueResume: true,
+              running,
+              onChanged: async () => {
+                if (currentItems.length === 1 && currentItems[0]?.state === 'parked') {
+                  mount([{ ...item, id: 'p1', text: 'Paused head', state: 'waiting' }], false)
+                }
+              },
+            }),
+          }),
+        ),
+      )
+    }
+    try {
+      mount(currentItems)
+      const toggle = host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!
+      act(() => toggle.click())
+      const confirmBtn = [...host.querySelectorAll<HTMLButtonElement>('.prompt-queue-bar button')].find(b => b.textContent === '确认恢复')!
+      confirmBtn.focus()
+      expect(document.activeElement).toBe(confirmBtn)
+      await act(async () => {
+        confirmBtn.click()
+      })
+      expect(host.querySelector('.prompt-queue-bar')).toBeNull()
+      // Keyboard focus returns to `.prompt-queue-toggle` instead of falling back to `document.body`.
+      expect(document.activeElement).toBe(host.querySelector('.prompt-queue-toggle'))
+
+      // Mixed `[waiting, parked]` queue is unhealthy: row 0 does NOT offer immediate `发送` until the paused tail is confirmed.
+      mount([
+        { ...item, id: 'w1', text: 'Waiting head', state: 'waiting' },
+        { ...item, id: 'p2', text: 'Paused follower', state: 'parked', reason: '发送第一条后，后续消息将依次发送' },
+      ])
+      expect([...host.querySelectorAll('.prompt-queue-row button')].map(b => b.textContent)).not.toContain('发送')
+      expect([...host.querySelectorAll('.prompt-queue-bar button')].some(b => b.textContent === '确认恢复')).toBe(true)
+
+      // In-flight `delivery: 'sending'` suppresses `确认恢复` so users never collide with an in-flight steer/send.
+      mount(
+        [
+          { ...item, id: 's1', text: 'In flight', state: 'waiting', delivery: 'sending', reason: '正在发送' },
+          { ...item, id: 'p2', text: 'Paused follower', state: 'parked', reason: '上一轮没有完成，请确认队列' },
+        ],
+        true,
+      )
+      expect(
+        [...host.querySelectorAll('button')].some(b => b.textContent?.includes('确认恢复') || b.textContent?.includes('确认全部恢复')),
+      ).toBe(false)
+
+      // 200-item queue renders only the 24-row batch and handles 20 rapid updates well within interactive frame budgets.
+      const large: PromptQueueItem[] = Array.from({ length: 200 }, (_, i) => ({
+        ...item,
+        id: `q-${i}`,
+        text: `Batch item ${i}`,
+        state: 'parked',
+        reason: '上一轮没有完成，请确认队列',
+      }))
+      const t0 = performance.now()
+      mount(large, false)
+      for (let rev = 1; rev <= 20; rev++) {
+        mount(
+          large.map((entry, idx) => (idx === 0 ? { ...entry, orderRevision: rev } : entry)),
+          rev % 2 === 0,
+        )
+      }
+      const elapsedMs = performance.now() - t0
+      expect(host.querySelectorAll('li:not([aria-hidden]) .prompt-queue-row')).toHaveLength(24)
+      expect(elapsedMs).toBeLessThan(400)
     } finally {
       act(() => root.unmount())
       host.remove()

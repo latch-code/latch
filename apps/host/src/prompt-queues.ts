@@ -28,6 +28,35 @@ const VISIBLE = new Set(['waiting', 'parked', 'dropped', 'sending', 'uncertain']
 const MAX_RECEIPTS = 100_000
 const RECEIPTS_PER_DEVICE = 10_000
 const CONTINUE_QUEUE = '发送第一条后，后续消息将依次发送'
+const NEXT_RUN_PREFIX = '>'
+const EMPTY_RUN_ANCHOR_PREFIX = '>\n'
+
+function emptyRunState(summary: { status?: string | undefined; runOutcome?: string | undefined }): string {
+  return `${summary.status ?? ''}:${summary.runOutcome ?? ''}`
+}
+
+function nextRunWait(summary: { runId?: string | undefined; status?: string | undefined; runOutcome?: string | undefined }): string {
+  return summary.runId ? `${NEXT_RUN_PREFIX}${summary.runId}` : `${EMPTY_RUN_ANCHOR_PREFIX}${emptyRunState(summary)}`
+}
+
+function isNextRunWait(waitRunId: string): boolean {
+  return waitRunId.startsWith(NEXT_RUN_PREFIX)
+}
+
+function sameIdleWaitAnchor(
+  waitRunId: string,
+  summary: { runId?: string | undefined; status?: string | undefined; runOutcome?: string | undefined },
+): boolean {
+  if (!waitRunId.startsWith(NEXT_RUN_PREFIX)) return false
+  if (waitRunId.startsWith(EMPTY_RUN_ANCHOR_PREFIX)) {
+    return !summary.runId && waitRunId.slice(EMPTY_RUN_ANCHOR_PREFIX.length) === emptyRunState(summary)
+  }
+  return (summary.runId ?? '') === waitRunId.slice(NEXT_RUN_PREFIX.length)
+}
+
+function willDispatchByItself(item: Record): boolean {
+  return item.state === 'sending' || (item.state === 'waiting' && !isNextRunWait(item.waitRunId))
+}
 const attachmentIds = z
   .array(z.string().regex(/^[A-Za-z0-9_-]{22}$/u))
   .min(1)
@@ -97,7 +126,7 @@ const recordSchema = z.strictObject({
   editedUploads: z.array(uploadSchema).max(8).optional(),
   queuedAt: z.string().datetime(),
   state: z.enum(['waiting', 'parked', 'dropped', 'sending', 'uncertain', 'sent', 'removed']),
-  waitRunId: z.string().max(128),
+  waitRunId: z.string().max(200),
   orderRevision: z.number().int().nonnegative().optional(),
   contentRevision: z.number().int().nonnegative().optional(),
   reason: z.string().max(200).optional(),
@@ -121,6 +150,22 @@ function shownReason(reason: string): string {
     case '队列已暂停，请确认后发送':
     case '请先核对队首消息再继续发送':
       return CONTINUE_QUEUE
+    case 'Host 已重启，请确认后发送':
+      return 'Host 已重启，请确认队列'
+    case '排队保存结果未确认，请确认后发送':
+      return '排队保存结果未确认，请确认队列'
+    case '上一轮没有完成，请确认后发送':
+      return '上一轮没有完成，请确认队列'
+    case 'Host 已停止，请确认后发送':
+      return 'Host 已停止，请确认队列'
+    case '上一条未确认送达，请确认后发送':
+      return '上一条未确认送达，请确认队列'
+    case '部分设备缺少当前权限档位所需的审批权限，请检查后发送':
+      return '部分设备缺少当前权限档位所需的审批权限，请检查队列'
+    case '无法确认本轮进度，请核对后继续发送':
+      return '无法确认本轮进度，请核对队列'
+    case '发送未被接受，请检查后重试这一项':
+      return '发送未被接受，请检查队列'
     default:
       return reason
   }
@@ -254,6 +299,7 @@ export class PromptQueues {
   private bySession = new Map<string, readonly Record[]>()
   private readonly receiptsByDevice = new Map<string, number>()
   private visible = 0
+  private pendingCount = 0
   /** A `changed` per session still waiting for the lock: one made meanwhile would find what that one finds. */
   private readonly waitingChanges = new Map<string, Promise<void>>()
   private constructor(
@@ -290,7 +336,7 @@ export class PromptQueues {
       }
       if (item.state === 'waiting') {
         item.state = 'parked'
-        item.reason = 'Host 已重启，请确认后发送'
+        item.reason = 'Host 已重启，请确认队列'
       }
       if (VISIBLE.has(item.state) && (item.text === undefined || (!item.text && !item.attachmentIds?.length)))
         throw new AppError(500, 'queue-corrupt', '排队内容缺失，原文件已保留')
@@ -370,15 +416,20 @@ export class PromptQueues {
   }
 
   /** This session has an item that will still be sent by itself or is being sent now: a turn is queued to run. */
-  pendingIn(sessionId: string): boolean {
-    return this.items(sessionId).some(item => item.state === 'waiting' || item.state === 'sending')
+  pendingIn(
+    sessionId: string,
+    completedSummary?: { runId?: string | undefined; status?: string | undefined; runOutcome?: string | undefined },
+  ): boolean {
+    const items = this.items(sessionId)
+    if (items.some(willDispatchByItself)) return true
+    if (!completedSummary?.runId || completedSummary.runOutcome !== 'completed') return false
+    const head = items[0]
+    return head?.state === 'waiting' && isNextRunWait(head.waitRunId) && !sameIdleWaitAnchor(head.waitRunId, completedSummary)
   }
 
   /** Items that will still be sent by themselves or are being sent now. */
   pending(): number {
-    let count = 0
-    for (const item of this.entries.values()) if (item.state === 'waiting' || item.state === 'sending') count++
-    return count
+    return this.pendingCount
   }
 
   count(sessionId: string): number {
@@ -525,9 +576,25 @@ export class PromptQueues {
       }
       if (this.visible >= 1000) throw new AppError(409, 'queue-capacity', '这台电脑的待发队列已满，请等队列发出一些消息后再试。')
       // An upload can finish after the turn completes but before its waiting queue gets the lock to advance.
+      // An idle-confirmed queue stays healthy (`>priorRunId`) and admits new items onto the same wait slot.
       const waiting =
-        !!detail.summary.runId && items.every(row => row.state === 'waiting' && (active || completedRun(detail, row.waitRunId)))
+        (active ? !!detail.summary.runId : items.length > 0)
+        && items.every(
+          row =>
+            row.state === 'waiting'
+            && (active
+              ? row.waitRunId === detail.summary.runId || isNextRunWait(row.waitRunId)
+              : (!!detail.summary.runId && completedRun(detail, row.waitRunId)) || sameIdleWaitAnchor(row.waitRunId, detail.summary)),
+        )
       const next = new Map(this.entries)
+      if (waiting && active && detail.summary.runId) {
+        for (const row of items) if (isNextRunWait(row.waitRunId)) next.set(row.id, { ...row, waitRunId: detail.summary.runId })
+      }
+      const waitRunId = active
+        ? (detail.summary.runId ?? '')
+        : waiting
+          ? (items[0]?.waitRunId ?? nextRunWait(detail.summary))
+          : (detail.summary.runId ?? '')
       const item: Record = {
         ...actor,
         id: `queue-${randomUUID()}`,
@@ -539,7 +606,7 @@ export class PromptQueues {
         ...team,
         text: input.prompt,
         queuedAt: new Date(this.now()).toISOString(),
-        waitRunId: detail.summary.runId ?? '',
+        waitRunId,
         state: waiting ? 'waiting' : 'parked',
         ...(model ? { model } : {}),
         ...(binding ? { binding } : {}),
@@ -580,7 +647,7 @@ export class PromptQueues {
     } catch (cause) {
       if (!item.attachmentIds) throw cause
       // rename or directory sync may already have succeeded. Never release or dispatch on that uncertainty.
-      this.entries.set(item.id, { ...item, state: 'parked', reason: '排队保存结果未确认，请确认后发送' })
+      this.entries.set(item.id, { ...item, state: 'parked', reason: '排队保存结果未确认，请确认队列' })
       this.index()
       this.unconfirmedWrites.add(item.id)
       this.options.changed(item.sessionId)
@@ -651,7 +718,7 @@ export class PromptQueues {
           await this.save(updated)
         } catch {
           // Even a text-only change may already have been renamed into place. Never dispatch the previous version.
-          this.entries.set(item.id, { ...updated, state: 'parked', reason: '排队保存结果未确认，请确认后发送' })
+          this.entries.set(item.id, { ...updated, state: 'parked', reason: '排队保存结果未确认，请确认队列' })
           this.index()
           this.unconfirmedWrites.add(item.id)
           this.options.changed(sessionId)
@@ -752,7 +819,6 @@ export class PromptQueues {
       await authorize()
       if (!input.items.length || new Set(input.items.map(entry => entry.id)).size !== input.items.length)
         throw new AppError(400, 'invalid-input', '没有可确认的排队内容。')
-      if (input.mode === 'arm' && !input.runId) throw new AppError(400, 'invalid-input', '缺少当前运行轮次标识。')
       const queue = this.items(sessionId)
       if (queue.some(unconfirmedSteer)) throw new AppError(409, 'steer-unknown', '追加结果未确认，请核对会话记录')
       // Idempotent retry when the exact confirmed set has already settled into its target state.
@@ -760,21 +826,26 @@ export class PromptQueues {
       if (existing.every(item => item && item.sessionId === sessionId)) {
         const matched = existing as Record[]
         const revisionsMatch = matched.every((item, i) => (item.contentRevision ?? 0) === input.items[i]!.contentRevision)
-        if (input.mode === 'arm' && revisionsMatch && matched.every(item => item.state === 'waiting' && item.waitRunId === input.runId))
-          return { resumed: true, count: matched.length, mode: 'armed' }
         if (
-          revisionsMatch
-          && matched[0]!.state === 'sent'
-          && matched.slice(1).every(item => item.state === 'sent' || item.state === 'waiting')
+          input.mode === 'arm'
+          && revisionsMatch
+          && matched.every(item => item.state === 'waiting' && (input.runId === undefined || item.waitRunId === input.runId))
         )
+          return { resumed: true, count: matched.length, mode: 'armed' }
+        const settledSent = (item: Record) => item.state === 'sent' || (item.state === 'sending' && !item.steerRunId)
+        if (revisionsMatch && settledSent(matched[0]!) && matched.slice(1).every(item => settledSent(item) || item.state === 'waiting'))
           return { resumed: true, count: matched.length, mode: 'sent' }
       }
       if ((queue[0]?.orderRevision ?? 0) !== input.orderRevision) throw new AppError(409, 'queue-order', '队列已变化，请重新查看后再确认。')
       // Only the contiguous paused prefix before any blocker (sending, uncertain, dropped) can be resumed.
       const resumable: Record[] = []
+      const skippedWaiting: Record[] = []
       for (const item of queue) {
         if (item.state === 'waiting') {
-          if (input.mode === 'arm') continue
+          if (input.mode === 'arm') {
+            skippedWaiting.push(item)
+            continue
+          }
           break
         }
         if (item.state === 'parked') {
@@ -788,29 +859,53 @@ export class PromptQueues {
       if (resumable.some((item, i) => (item.contentRevision ?? 0) !== input.items[i]!.contentRevision))
         throw new AppError(409, 'queue-content-changed', '队列内容已更新，请重新查看后再确认。')
       const detail = await this.options.head(sessionId)
-      const active = ACTIVE.has(detail.summary.status) || detail.approvals.length > 0
+      const turnRunning = ACTIVE.has(detail.summary.status)
+      const hasApprovals = detail.approvals.length > 0
       let action: 'arm' | 'send'
+      let armWaitRunId = ''
       if (input.mode === 'arm') {
-        if (active) {
-          if (!detail.summary.runId || detail.summary.runId !== input.runId)
+        if (turnRunning) {
+          if (!input.runId || !detail.summary.runId || detail.summary.runId !== input.runId)
             throw new AppError(409, 'queue-run-changed', '当前轮次已变化，请重新查看队列后再确认。')
           action = 'arm'
-        } else if (completedRun(detail, input.runId!) && queue[0]?.id === resumable[0]?.id) {
-          // The exact turn the person confirmed for finished cleanly before this request landed.
-          checkUpdateWindow?.()
-          action = 'send'
+          armWaitRunId = detail.summary.runId
+        } else if (hasApprovals) {
+          // Approvals linger while status is not active: arm onto the next-turn slot so changed() will not re-park it.
+          if (input.runId !== undefined && detail.summary.runId !== input.runId)
+            throw new AppError(409, 'queue-run-changed', '当前轮次已变化，请重新查看队列后再确认。')
+          if (skippedWaiting.some(row => !sameIdleWaitAnchor(row.waitRunId, detail.summary))) {
+            this.options.changed(sessionId)
+            throw new AppError(409, 'queue-run-changed', '当前轮次已结束或变化，请重新核对队列后再确认。')
+          }
+          action = 'arm'
+          armWaitRunId = nextRunWait(detail.summary)
+        } else if (input.runId !== undefined) {
+          if (completedRun(detail, input.runId) && queue[0]?.id === resumable[0]?.id) {
+            // The exact turn the person confirmed for finished cleanly before this request landed.
+            checkUpdateWindow?.()
+            action = 'send'
+          } else {
+            this.options.changed(sessionId)
+            throw new AppError(409, 'queue-run-changed', '当前轮次已结束或变化，请重新核对队列后再确认。')
+          }
         } else {
-          throw new AppError(409, 'queue-run-changed', '当前轮次已结束或变化，请重新核对队列后再确认。')
+          if (skippedWaiting.some(row => !sameIdleWaitAnchor(row.waitRunId, detail.summary))) {
+            this.options.changed(sessionId)
+            throw new AppError(409, 'queue-run-changed', '当前轮次已结束或变化，请重新核对队列后再确认。')
+          }
+          action = 'arm'
+          armWaitRunId = nextRunWait(detail.summary)
         }
       } else {
-        if (active) throw new AppError(409, 'task-running', '请等当前轮次结束')
+        if (turnRunning || hasApprovals) throw new AppError(409, 'task-running', '请等当前轮次结束')
         if (queue[0]?.id !== resumable[0]?.id) throw new AppError(409, 'queue-order', '请先发送或移除前面的内容')
         checkUpdateWindow?.()
         action = 'send'
       }
       const checkResumableWriters = async () => {
-        // Deduplicate identical (writer, model, binding) checks within one pass while preserving exact per-item attribution.
-        const checked = new Set<string>()
+        // Deduplicate identical (writer, model, binding) checks within one pass while validating the full list so
+        // multiple revoked items are all marked in a single confirmation attempt instead of 2N round-trips.
+        const checked = new Map<string, unknown>()
         const checkOnce = async (writer: QueueActor, item: Record) => {
           const key = canonicalJson([
             writer.deviceId,
@@ -821,10 +916,20 @@ export class PromptQueues {
             item.model ?? null,
             item.binding ?? '',
           ])
-          if (checked.has(key)) return
-          await this.options.check(writer, item.sessionId, item.model, item.binding)
-          checked.add(key)
+          if (checked.has(key)) {
+            const cachedError = checked.get(key)
+            if (cachedError !== null) throw cachedError
+            return
+          }
+          try {
+            await this.options.check(writer, item.sessionId, item.model, item.binding)
+            checked.set(key, null)
+          } catch (error) {
+            checked.set(key, error)
+            throw error
+          }
         }
+        let firstFailure: AppError | undefined
         for (const item of resumable) {
           const source = deliveryWriters(item)
           try {
@@ -832,9 +937,11 @@ export class PromptQueues {
             for (const group of source.editedUploads ?? []) await checkOnce(group.actor, item)
             if (source.editor) await checkOnce(source.editor, item)
           } catch (error) {
-            throw await this.writerRefusal(item, error)
+            const refusal = await this.writerRefusal(item, error)
+            firstFailure ??= refusal
           }
         }
+        if (firstFailure) throw firstFailure
       }
       await checkResumableWriters()
       await beforeResume(resumable.length, action)
@@ -843,7 +950,11 @@ export class PromptQueues {
       if (action === 'arm') {
         this.assertOpen()
         const next = new Map(this.entries)
-        for (const item of resumable) next.set(item.id, { ...item, state: 'waiting', waitRunId: input.runId!, reason: undefined })
+        if (turnRunning) {
+          for (const row of skippedWaiting)
+            if (row.waitRunId !== armWaitRunId) next.set(row.id, { ...row, waitRunId: armWaitRunId, reason: undefined })
+        }
+        for (const item of resumable) next.set(item.id, { ...item, state: 'waiting', waitRunId: armWaitRunId, reason: undefined })
         await this.commit(next)
         this.options.changed(sessionId)
         return { resumed: true, count: resumable.length, mode: 'armed' }
@@ -867,7 +978,7 @@ export class PromptQueues {
       const detail = await this.options.head(sessionId)
       if (ACTIVE.has(detail.summary.status) || detail.approvals.length) throw new AppError(409, 'task-running', '请等当前轮次结束')
       await authorize?.()
-      await this.dispatch(item, { authorize, sender })
+      await this.dispatch(item, { authorize, sender, ...(item.state === 'waiting' ? { resumeIds: new Set<string>() } : {}) })
     })
   }
 
@@ -1018,12 +1129,24 @@ export class PromptQueues {
    * only a steer can move the queue and none of its messages is there yet, nothing is read again, since the message
    * that confirms it is a change of its own that brings the session back with a newer detail.
    */
-  changed(sessionId: string, active?: boolean, observed?: TaskDetail): Promise<void> {
+  changed(sessionId: string, active?: boolean, observed?: TaskDetail, observedHead?: Pick<TaskHead, 'summary'>): Promise<void> {
     const queued = this.items(sessionId)
-    const waitingMoves = queued[0]?.state === 'waiting' && !active
-    if (this.closed || (!queued.some(unconfirmedSteer) && !waitingMoves)) return Promise.resolve()
+    const headSnapshot = observed ?? observedHead
+    const hasNextRunWait = queued.some(item => item.state === 'waiting' && isNextRunWait(item.waitRunId))
+    const bindsActiveRun = hasNextRunWait && Boolean(active) && (headSnapshot === undefined || Boolean(headSnapshot.summary.runId))
+    const headWaiting = queued[0]?.state === 'waiting' ? queued[0] : undefined
+    const settledIdleWait =
+      headWaiting !== undefined
+      && isNextRunWait(headWaiting.waitRunId)
+      && !active
+      && headSnapshot !== undefined
+      && !ACTIVE.has(headSnapshot.summary.status)
+      && sameIdleWaitAnchor(headWaiting.waitRunId, headSnapshot.summary)
+    const waitingMoves = headWaiting !== undefined && !active && !settledIdleWait
+    if (this.closed || (!queued.some(unconfirmedSteer) && !bindsActiveRun && !waitingMoves)) return Promise.resolve()
     if (
       observed
+      && !bindsActiveRun
       && !waitingMoves
       && !queued.some(
         item =>
@@ -1040,24 +1163,54 @@ export class PromptQueues {
       const items = this.items(sessionId)
       const item = items[0]
       const unconfirmed = items.filter(unconfirmedSteer)
-      if (!unconfirmed.length && item?.state !== 'waiting') return
-      let detail: TaskDetail
-      try {
-        detail = await this.options.detail(sessionId)
-      } catch {
-        if (items.some(entry => entry.state === 'waiting')) await this.park(sessionId, '会话已不可用，请重新检查')
-        return
+      const pendingNextRun = items.some(entry => entry.state === 'waiting' && isNextRunWait(entry.waitRunId))
+      if (!unconfirmed.length && item?.state !== 'waiting' && !pendingNextRun) return
+      let head: TaskHead
+      if (unconfirmed.length) {
+        let detail: TaskDetail
+        try {
+          detail = await this.options.detail(sessionId)
+        } catch {
+          if (items.some(entry => entry.state === 'waiting')) await this.park(sessionId, '会话已不可用，请重新检查')
+          return
+        }
+        let unresolved = false
+        for (const entry of unconfirmed) if (!(await this.confirmSteer(entry, detail))) unresolved = true
+        if (unresolved) {
+          if (items.some(pending => pending.state === 'waiting')) await this.park(sessionId, '上一条追加尚未确认，请检查队列')
+          return
+        }
+        head = detail
+      } else {
+        try {
+          head = await this.options.head(sessionId)
+        } catch {
+          if (items.some(entry => entry.state === 'waiting')) await this.park(sessionId, '会话已不可用，请重新检查')
+          return
+        }
       }
-      let unresolved = false
-      for (const entry of unconfirmed) if (!(await this.confirmSteer(entry, detail))) unresolved = true
-      if (unresolved) {
-        if (items.some(pending => pending.state === 'waiting')) await this.park(sessionId, '上一条追加尚未确认，请检查队列')
+      if (ACTIVE.has(head.summary.status)) {
+        if (head.summary.runId && items.some(entry => entry.state === 'waiting' && isNextRunWait(entry.waitRunId))) {
+          const next = new Map(this.entries)
+          for (const entry of items)
+            if (entry.state === 'waiting' && isNextRunWait(entry.waitRunId)) next.set(entry.id, { ...entry, waitRunId: head.summary.runId })
+          await this.commit(next)
+          this.options.changed(sessionId)
+        }
         return
       }
       if (item?.state !== 'waiting') return
-      if (ACTIVE.has(detail.summary.status)) return
-      if (!completedRun(detail, item.waitRunId)) {
-        await this.park(sessionId, '上一轮没有完成，请确认后发送')
+      if (isNextRunWait(item.waitRunId)) {
+        if (sameIdleWaitAnchor(item.waitRunId, head.summary)) return
+        if (!head.summary.runId || !completedRun(head, head.summary.runId)) {
+          await this.park(sessionId, '上一轮没有完成，请确认队列')
+          return
+        }
+        await this.dispatch(item)
+        return
+      }
+      if (!completedRun(head, item.waitRunId)) {
+        await this.park(sessionId, '上一轮没有完成，请确认队列')
         return
       }
       await this.dispatch(item)
@@ -1087,7 +1240,7 @@ export class PromptQueues {
       const next = new Map(this.entries)
       for (const [key, item] of next)
         if (item.state === 'waiting' || item.state === 'sending')
-          next.set(key, { ...item, state: item.state === 'sending' ? 'uncertain' : 'parked', reason: 'Host 已停止，请确认后发送' })
+          next.set(key, { ...item, state: item.state === 'sending' ? 'uncertain' : 'parked', reason: 'Host 已停止，请确认队列' })
       if (next.size) await this.commit(next)
     })
   }
@@ -1119,7 +1272,7 @@ export class PromptQueues {
 
   private async unknownSend(item: Record): Promise<AppError> {
     await this.patch(item, { state: 'uncertain', reason: '发送结果未确认，请重试这一项' })
-    await this.park(item.sessionId, '上一条未确认送达，请确认后发送')
+    await this.park(item.sessionId, '上一条未确认送达，请确认队列')
     return new AppError(503, 'queue-send-unknown', '这条消息的发送结果未确认，请在队列里重试这一项。')
   }
 
@@ -1174,7 +1327,7 @@ export class PromptQueues {
         const approval =
           error.code === 'scope-required'
           && (error.details?.required === 'approve:standard' || error.details?.required === 'approve:elevated')
-        const reason = approval ? '部分设备缺少当前权限档位所需的审批权限，请检查后发送' : '发送未被接受，请检查后重试这一项'
+        const reason = approval ? '部分设备缺少当前权限档位所需的审批权限，请检查队列' : '发送未被接受，请检查队列'
         await this.patch(item, { state: 'parked', reason })
         await this.park(item.sessionId, approval ? CONTINUE_QUEUE : '上一条未发送，请检查队列')
         failure = error
@@ -1203,8 +1356,7 @@ export class PromptQueues {
       const runId = (await this.options.head(item.sessionId).catch(() => undefined))?.summary.runId
       for (const pending of followers) {
         if (runId) next.set(pending.id, { ...pending, state: 'waiting', waitRunId: runId, reason: undefined })
-        else if (pending.state === 'waiting')
-          next.set(pending.id, { ...pending, state: 'parked', reason: '无法确认本轮进度，请核对后继续发送' })
+        else if (pending.state === 'waiting') next.set(pending.id, { ...pending, state: 'parked', reason: '无法确认本轮进度，请核对队列' })
       }
     }
     await this.commit(next)
@@ -1219,10 +1371,12 @@ export class PromptQueues {
     const bySession = new Map<string, Record[]>()
     this.receiptsByDevice.clear()
     this.visible = 0
+    this.pendingCount = 0
     for (const item of this.entries.values()) {
       this.receiptsByDevice.set(item.deviceId, (this.receiptsByDevice.get(item.deviceId) ?? 0) + 1)
       if (!VISIBLE.has(item.state)) continue
       this.visible++
+      if (willDispatchByItself(item)) this.pendingCount++
       const items = bySession.get(item.sessionId)
       if (items) items.push(item)
       else bySession.set(item.sessionId, [item])

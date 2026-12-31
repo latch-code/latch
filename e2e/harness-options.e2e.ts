@@ -536,7 +536,7 @@ describe("choosing a Harness's own options before the first message", () => {
       await expect.poll(async () => (await latest()).summary.status).toBe('cancelled')
       const queue = page.getByRole('region', { name: '排队发送', exact: true })
       await queue.getByRole('button', { name: '展开排队消息', exact: true, expanded: false }).click()
-      const resume = queue.getByRole('button', { name: '确认并发送', exact: true })
+      const resume = queue.getByRole('button', { name: '确认恢复', exact: true })
       await expect.poll(() => resume.isEnabled()).toBe(true)
 
       const answer = join(directory, 'config-answer')

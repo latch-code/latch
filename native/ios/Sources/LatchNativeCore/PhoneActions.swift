@@ -400,8 +400,8 @@ public enum PhoneQueueControl {
             "items": .array(items.map { .object(["id": .string($0.id), "contentRevision": .number(Double($0.contentRevision))]) }),
             "mode": .string(mode),
         ]
-        if mode == "arm" {
-            guard let runId, LinkBytes.matches(runId, "[A-Za-z0-9_-]{1,128}") else { throw NativeFailure.invalidRecord }
+        if mode == "arm", let runId {
+            guard LinkBytes.matches(runId, "[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}") else { throw NativeFailure.invalidRecord }
             fields["runId"] = .string(runId)
         }
         return try NativePendingWrite(method: .post, path: path, fields: fields)
@@ -423,7 +423,8 @@ public enum PhoneQueueControl {
 
     public static func steer(session: String, item: String, run: String, contentRevision: UInt64) throws -> NativePendingWrite {
         let path = "/link/api/tasks/\(session)/queue/\(item)/steer"
-        guard action(.post, path) == .steer, contentRevision <= LinkBytes.maximumInteger, LinkBytes.matches(run, "[A-Za-z0-9_-]{1,128}") else { throw NativeFailure.invalidRecord }
+        guard action(.post, path) == .steer, contentRevision <= LinkBytes.maximumInteger,
+              LinkBytes.matches(run, "[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}") else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .post, path: path, fields: [
             "runId": .string(run), "contentRevision": .number(Double(contentRevision)),
         ])
@@ -476,13 +477,15 @@ public enum PhoneQueueDelivery: Sendable, Equatable {
                   let run = PhoneFollowUp.attachmentSteerRun(summary: summary, detail: detail) else { return nil }
             self = .steer(run)
         } else {
-            guard state == "parked", detail["queue"].array.first?["id"].string == id,
+            let queue = detail["queue"].array
+            guard queue.first?["id"].string == id,
                   detail["approvals"].array.isEmpty else { return nil }
             switch item["delivery"] {
             case .null:
-                guard !resumeSupported else { return nil }
+                let queueHealthy = queue.allSatisfy { $0["state"].string == "waiting" && $0["delivery"] == .null }
+                guard (state == "waiting" && queueHealthy) || (state == "parked" && !resumeSupported) else { return nil }
                 self = .send
-            case .string("uncertain"): self = .retry
+            case .string("uncertain") where state == "parked": self = .retry
             default: return nil
             }
         }

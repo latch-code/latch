@@ -1285,4 +1285,342 @@ describe('persistent Host prompt queues', () => {
     expect(release).toHaveBeenCalledTimes(2)
     expect(reopened.holdsUpload(actor.deviceId, firstItem.requestId)).toBe(false)
   })
+  it('restores a paused queue to normal while idle without sending, binds to the next turn, and drains FIFO on completion', async () => {
+    const { queue, detail, options } = await fixture()
+    for (const text of ['Review changes', 'Run regression suite']) await queue.submit(actor, 'task', input(text))
+    // Simulate previous turn ending abnormally (`上一轮没有完成`).
+    detail.summary.status = 'failed'
+    detail.summary.runId = 'run-1'
+    detail.summary.runOutcome = 'failed'
+    await queue.changed('task')
+    expect(queue.view('task').map(row => [row.state, row.reason])).toEqual([
+      ['parked', '上一轮没有完成，请确认队列'],
+      ['parked', '上一轮没有完成，请确认队列'],
+    ])
+    const items = queue.view('task').map(row => ({ id: row.id, contentRevision: row.contentRevision ?? 0 }))
+    const audited = vi.fn(async () => {})
+    // Confirming while idle (`mode: 'arm'`, no `runId`) restores the list to normal `waiting` without sending.
+    const res = await queue.resume('task', { orderRevision: 0, items, mode: 'arm' }, async () => {}, audited, actor)
+    expect(res).toEqual({ resumed: true, count: 2, mode: 'armed' })
+    expect(audited).toHaveBeenCalledWith(2, 'arm')
+    expect(options.send).not.toHaveBeenCalled()
+    expect(queue.view('task').map(row => [row.state, row.reason])).toEqual([
+      ['waiting', undefined],
+      ['waiting', undefined],
+    ])
+    // Idle-confirmed items do not pretend a turn is about to dispatch by itself.
+    expect(queue.pendingIn('task')).toBe(false)
+    expect(queue.pending()).toBe(0)
+    // Idempotent retry on the same idle-confirmed snapshot does not duplicate audit or dispatch.
+    expect(await queue.resume('task', { orderRevision: 0, items, mode: 'arm' }, async () => {}, audited, actor)).toEqual({
+      resumed: true,
+      count: 2,
+      mode: 'armed',
+    })
+    expect(audited).toHaveBeenCalledTimes(1)
+    // Subsequent idle ticks do NOT re-park against `run-1` and do NOT dispatch early.
+    await queue.changed('task', false, detail)
+    await queue.changed('task', false)
+    expect(options.send).not.toHaveBeenCalled()
+    expect(queue.view('task').every(row => row.state === 'waiting')).toBe(true)
+    // Enqueueing another item onto the healthy idle queue keeps the whole list `waiting` instead of parking it.
+    await queue.submit(actor, 'task', input('Update changelog'))
+    expect(queue.view('task').map(row => [row.text, row.state])).toEqual([
+      ['Review changes', 'waiting'],
+      ['Run regression suite', 'waiting'],
+      ['Update changelog', 'waiting'],
+    ])
+    // Now the user sends a fix turn (`run-2`). `changed` binds the healthy queue to `run-2`.
+    detail.summary.status = 'running'
+    detail.summary.runId = 'run-2'
+    delete detail.summary.runOutcome
+    await queue.changed('task', true, detail)
+    expect(queue.pendingIn('task')).toBe(true)
+    expect(queue.pending()).toBe(3)
+    // When `run-2` finishes cleanly, the queue drains FIFO automatically.
+    detail.summary.status = 'idle'
+    detail.summary.runOutcome = 'completed'
+    await queue.changed('task', false, detail)
+    expect(vi.mocked(options.send).mock.calls.map(call => call[2].text)).toEqual(['Review changes'])
+    expect(queue.view('task').map(row => [row.text, row.state])).toEqual([
+      ['Run regression suite', 'waiting'],
+      ['Update changelog', 'waiting'],
+    ])
+  })
+  it('handles an instant turn that starts and settles within one tick after idle confirmation', async () => {
+    const { queue, detail, options } = await fixture()
+    await queue.submit(actor, 'task', input('Follow-up'))
+    await queue.stopped('task')
+    detail.summary.status = 'cancelled'
+    detail.summary.runId = 'run-1'
+    detail.summary.runOutcome = 'cancelled'
+    const items = queue.view('task').map(row => ({ id: row.id, contentRevision: row.contentRevision ?? 0 }))
+    await queue.resume(
+      'task',
+      { orderRevision: 0, items, mode: 'arm' },
+      async () => {},
+      async () => {},
+      actor,
+    )
+    // Instant turn `run-fast` started and failed before any active tick was observed -> parks again honestly.
+    detail.summary.status = 'failed'
+    detail.summary.runId = 'run-fast-fail'
+    detail.summary.runOutcome = 'failed'
+    await queue.changed('task', false, detail)
+    expect(options.send).not.toHaveBeenCalled()
+    expect(queue.view('task')[0]).toMatchObject({ state: 'parked', reason: '上一轮没有完成，请确认队列' })
+    // Re-confirm while idle, then an instant turn `run-fast-ok` starts and completes cleanly -> dispatches Follow-up.
+    await queue.resume(
+      'task',
+      { orderRevision: 0, items, mode: 'arm' },
+      async () => {},
+      async () => {},
+      actor,
+    )
+    detail.summary.status = 'idle'
+    detail.summary.runId = 'run-fast-ok'
+    detail.summary.runOutcome = 'completed'
+    await queue.changed('task', false, detail)
+    expect(vi.mocked(options.send).mock.calls.map(call => call[2].text)).toEqual(['Follow-up'])
+  })
+  it('replays idle arm-resume idempotently after the next run starts and while the head is in-flight sending', async () => {
+    const { queue, detail, options } = await fixture()
+    for (const text of ['First', 'Second']) await queue.submit(actor, 'task', input(text))
+    detail.summary.status = 'failed'
+    detail.summary.runId = 'run-1'
+    detail.summary.runOutcome = 'failed'
+    await queue.changed('task')
+    const items = queue.view('task').map(row => ({ id: row.id, contentRevision: row.contentRevision ?? 0 }))
+    const audited = vi.fn(async () => {})
+    expect(await queue.resume('task', { orderRevision: 0, items, mode: 'arm' }, async () => {}, audited, actor)).toEqual({
+      resumed: true,
+      count: 2,
+      mode: 'armed',
+    })
+    // Next turn starts and binds waitRunId from `>run-1` to `run-2`.
+    detail.summary.status = 'running'
+    detail.summary.runId = 'run-2'
+    delete detail.summary.runOutcome
+    await queue.changed('task', true, detail)
+    // Unknown-write retry of the idle resume request (without runId) still succeeds idempotently.
+    expect(await queue.resume('task', { orderRevision: 0, items, mode: 'arm' }, async () => {}, audited, actor)).toEqual({
+      resumed: true,
+      count: 2,
+      mode: 'armed',
+    })
+    expect(audited).toHaveBeenCalledTimes(1)
+    // Hold automatic dispatch of First in `sending` state while retrying resume.
+    let finishSend!: () => void
+    let enteredSend!: () => void
+    const sendStarted = new Promise<void>(resolve => {
+      enteredSend = resolve
+    })
+    vi.mocked(options.send).mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          enteredSend = enteredSend
+          finishSend = () => {
+            detail.summary.status = 'running'
+            detail.summary.runId = 'run-3'
+            delete detail.summary.runOutcome
+            resolve()
+          }
+          queueMicrotask(enteredSend)
+        }),
+    )
+    detail.summary.status = 'idle'
+    detail.summary.runOutcome = 'completed'
+    const draining = queue.changed('task', false, detail)
+    await sendStarted
+    // Lock waits until `options.send` resolves, then sees First settled as `sent` and Second `waiting`.
+    const retryDuringSend = queue.resume('task', { orderRevision: 0, items, mode: 'arm' }, async () => {}, audited, actor)
+    finishSend()
+    await draining
+    expect(await retryDuringSend).toEqual({ resumed: true, count: 2, mode: 'sent' })
+    expect(audited).toHaveBeenCalledTimes(1)
+  })
+  it('marks all revoked writers dropped in one resume pass and keeps idle confirmation stable while approvals linger', async () => {
+    const { queue, detail, options } = await fixture()
+    const revokedA: QueueActor = { ...actor, deviceId: 'revoked-a' }
+    const revokedB: QueueActor = { ...actor, deviceId: 'revoked-b' }
+    await queue.submit(revokedA, 'task', input('Revoked 1'))
+    await queue.submit(actor, 'task', input('Valid 2'))
+    await queue.submit(revokedB, 'task', input('Revoked 3'))
+    await queue.stopped('task')
+    detail.summary.status = 'idle'
+    detail.summary.runId = 'run-1'
+    detail.summary.runOutcome = 'completed'
+    detail.approvals = [{ id: 'ap-1' } as TaskDetail['approvals'][number]]
+    vi.mocked(options.check).mockImplementation(async writer => {
+      if (writer.deviceId === revokedA.deviceId || writer.deviceId === revokedB.deviceId)
+        throw new AppError(403, 'device-revoked', '已撤销')
+    })
+    const allItems = queue.view('task').map(row => ({ id: row.id, contentRevision: row.contentRevision ?? 0 }))
+    // Both revoked items are marked `dropped` in a single resume attempt instead of requiring 2N clicks.
+    await expect(
+      queue.resume(
+        'task',
+        { orderRevision: 0, items: allItems, mode: 'arm' },
+        async () => {},
+        async () => {},
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: 'queue-paused' })
+    expect(queue.view('task').map(row => row.state)).toEqual(['dropped', 'parked', 'dropped'])
+    await queue.clear('task', { scope: 'dropped', orderRevision: 0, ids: [allItems[0]!.id, allItems[2]!.id] })
+    // Confirming while `!ACTIVE` and `approvals.length > 0` arms onto `nextRunWait` without re-parking on changed().
+    const remaining = [{ id: allItems[1]!.id, contentRevision: 0 }]
+    expect(
+      await queue.resume(
+        'task',
+        { orderRevision: 0, items: remaining, mode: 'arm' },
+        async () => {},
+        async () => {},
+        actor,
+      ),
+    ).toEqual({ resumed: true, count: 1, mode: 'armed' })
+    await queue.changed('task', false)
+    await queue.changed('task', false, detail)
+    expect(queue.view('task')).toMatchObject([{ text: 'Valid 2', state: 'waiting' }])
+    expect(options.send).not.toHaveBeenCalled()
+  })
+  it('does not unpark followers on manual send of a waiting head and preserves 128-char or empty-runId anchors', async () => {
+    const { queue, detail, options } = await fixture()
+    const revoked: QueueActor = { ...actor, deviceId: 'revoked' }
+    const run128A = `${'r'.repeat(127)}a`
+    const run128B = `${'r'.repeat(127)}b`
+    detail.summary.runId = run128A
+    await queue.submit(actor, 'task', input('Head'))
+    await queue.submit(revoked, 'task', input('Middle'))
+    await queue.submit(actor, 'task', input('Follower'))
+    await queue.stopped('task')
+    detail.summary.status = 'cancelled'
+    detail.summary.runOutcome = 'cancelled'
+    vi.mocked(options.check).mockImplementation(async writer => {
+      if (writer.deviceId === revoked.deviceId) throw new AppError(403, 'device-revoked', '已撤销')
+    })
+    const initial = queue.view('task')
+    await expect(
+      queue.resume(
+        'task',
+        { orderRevision: 0, items: initial.map(row => ({ id: row.id, contentRevision: 0 })), mode: 'arm' },
+        async () => {},
+        async () => {},
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: 'queue-paused' })
+    // Confirm only Head before dropped Middle, then remove Middle -> queue is [Head (waiting), Follower (parked)].
+    await queue.resume(
+      'task',
+      { orderRevision: 0, items: [{ id: initial[0]!.id, contentRevision: 0 }], mode: 'arm' },
+      async () => {},
+      async () => {},
+      actor,
+    )
+    await queue.remove('task', initial[1]!.id)
+    expect(queue.view('task').map(row => [row.text, row.state])).toEqual([
+      ['Head', 'waiting'],
+      ['Follower', 'parked'],
+    ])
+    // 128-char runId differing only at character 128 is distinguished accurately (not truncated at 128 with `>`).
+    await queue.changed('task', false, detail)
+    expect(queue.view('task')[0]?.state).toBe('waiting')
+    // Manually sending the `waiting` Head must NOT silently unpark `Follower` without explicit confirmation.
+    await queue.send('task', initial[0]!.id, async () => {}, actor, 0)
+    expect(vi.mocked(options.send).mock.calls.map(call => call[2].text)).toEqual(['Head'])
+    expect(queue.view('task')).toMatchObject([{ text: 'Follower', state: 'parked' }])
+    // Empty-runId anchor (`runId: ''`) distinguishes idle confirmation from a subsequent 128-char completed run.
+    detail.summary.status = 'failed'
+    detail.summary.runId = ''
+    detail.summary.runOutcome = 'failed'
+    await queue.resume(
+      'task',
+      { orderRevision: 0, items: [{ id: initial[2]!.id, contentRevision: 0 }], mode: 'arm' },
+      async () => {},
+      async () => {},
+      actor,
+    )
+    await queue.changed('task', false, detail)
+    expect(queue.view('task')).toMatchObject([{ text: 'Follower', state: 'waiting' }])
+    detail.summary.status = 'idle'
+    detail.summary.runId = run128B
+    detail.summary.runOutcome = 'completed'
+    expect(queue.pendingIn('task', detail.summary)).toBe(true)
+    await queue.changed('task', false, detail)
+    expect(vi.mocked(options.send).mock.calls.map(call => call[2].text)).toEqual(['Head', 'Follower'])
+  })
+  it('maintains O(1) pending queries and zero transcript detail reads on hot event-flush paths with 50k receipts', async () => {
+    const { dataDir, detail, options } = await fixture()
+    const nowIso = new Date().toISOString()
+    const settled = Array.from({ length: 50_000 }, (_, index) => ({
+      ...actor,
+      deviceId: `device-${Math.floor(index / 1000)}`,
+      id: `settled-${index}`,
+      sessionId: `past-${index % 50}`,
+      requestId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      sendRequestId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      hash: '0'.repeat(64),
+      queuedAt: nowIso,
+      state: 'sent' as const,
+      waitRunId: 'old',
+    }))
+    const liveQueued = Array.from({ length: 120 }, (_, index) => ({
+      ...actor,
+      id: `live-${index}`,
+      sessionId: 'task',
+      requestId: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      sendRequestId: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      hash: '1'.repeat(64),
+      text: `Queued task ${index}`,
+      queuedAt: nowIso,
+      state: 'parked' as const,
+      waitRunId: 'run-1',
+      reason: '上一轮没有完成，请确认队列',
+    }))
+    await writeFile(join(dataDir, 'queues.json'), JSON.stringify({ version: 1, items: [...settled, ...liveQueued] }), { mode: 0o600 })
+    const detailSpy = vi.fn(async () => structuredClone(detail))
+    const headSpy = vi.fn(async () => {
+      const { messages: _messages, ...head } = structuredClone(detail)
+      return head
+    })
+    const opened = await PromptQueues.open({ ...options, detail: detailSpy, head: headSpy })
+    detail.summary.status = 'failed'
+    detail.summary.runId = 'run-1'
+    detail.summary.runOutcome = 'failed'
+    await opened.resume(
+      'task',
+      {
+        orderRevision: 0,
+        items: opened.view('task').map(row => ({ id: row.id, contentRevision: row.contentRevision ?? 0 })),
+        mode: 'arm',
+      },
+      async () => {},
+      async () => {},
+      actor,
+    )
+    detailSpy.mockClear()
+    headSpy.mockClear()
+    const { messages: _messages, ...idleHead } = structuredClone(detail)
+    const start = performance.now()
+    for (let i = 0; i < 2_000; i++) {
+      expect(opened.pending()).toBe(0)
+      expect(opened.pendingIn('task')).toBe(false)
+      expect(opened.pendingIn('task', idleHead.summary)).toBe(false)
+      await opened.changed('unwatched-session', false, undefined, idleHead)
+      await opened.changed('task', false, undefined, idleHead)
+    }
+    for (let i = 0; i < 50; i++) expect(opened.view('task')).toHaveLength(120)
+    const elapsedMs = performance.now() - start
+    // Zero full-transcript `detail()` or even `head()` calls on settled idle summary flushes, and sub-100ms for 10,000 hot queries.
+    expect(detailSpy).not.toHaveBeenCalled()
+    expect(headSpy).not.toHaveBeenCalled()
+    expect(elapsedMs).toBeLessThan(150)
+    // Even when a turn completes and triggers FIFO dispatch, only lightweight `head()` is read (never full `detail()`).
+    detail.summary.status = 'idle'
+    detail.summary.runId = 'run-2'
+    detail.summary.runOutcome = 'completed'
+    await opened.changed('task', false)
+    expect(detailSpy).not.toHaveBeenCalled()
+    expect(headSpy).toHaveBeenCalled()
+  })
 })

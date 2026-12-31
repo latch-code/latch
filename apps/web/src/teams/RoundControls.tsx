@@ -508,19 +508,18 @@ export function MemberSpeakLine({
     }
   }
 
+  const allFreeOfDelivery = queue.every(item => !item.delivery)
+  const droppedInQueue = queue.filter(item => item.state === 'dropped')
+  const hasAbnormalQueue = queue.some(item => item.state !== 'waiting' || (item.delivery !== undefined && item.delivery !== 'sending'))
   const resumableQueue: PromptQueueItem[] = []
-  if (!queue.some(item => item.delivery === 'steer-unknown')) {
+  if (allFreeOfDelivery && droppedInQueue.length === 0) {
     for (const item of queue) {
       if (item.delivery || item.state === 'dropped') break
-      if (item.state === 'waiting') {
-        if (memberRun.running) continue
-        break
-      }
+      if (item.state === 'waiting') continue
       if (item.state === 'parked') resumableQueue.push(item)
     }
   }
-  const canResumeMemberQueue =
-    resumableQueue.length > 0 && (!memberRun.running ? queue[0]?.id === resumableQueue[0]?.id : !!memberRun.runId)
+  const canResumeMemberQueue = resumableQueue.length > 0 && (!memberRun.running || !!memberRun.runId)
 
   const resumeMemberQueue = async () => {
     if (!member.sessionId || !canResumeMemberQueue || queueBusy) return
@@ -532,9 +531,47 @@ export function MemberSpeakLine({
         body: {
           orderRevision: queue[0]?.orderRevision ?? 0,
           items: resumableQueue.map(item => ({ id: item.id, contentRevision: item.contentRevision ?? 0 })),
-          mode: memberRun.running ? 'arm' : 'send',
+          mode: 'arm',
           ...(memberRun.running && memberRun.runId ? { runId: memberRun.runId } : {}),
         },
+      })
+      await readMemberDetail()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setQueueBusy(false)
+    }
+  }
+
+  const clearDroppedMemberQueue = async () => {
+    if (!member.sessionId || !droppedInQueue.length || queueBusy) return
+    setQueueBusy(true)
+    setError('')
+    try {
+      await api(`tasks/${encodeURIComponent(member.sessionId)}/queue/clear`, {
+        method: 'POST',
+        body: {
+          scope: 'dropped',
+          orderRevision: queue[0]?.orderRevision ?? 0,
+          ids: droppedInQueue.map(item => item.id),
+        },
+      })
+      await readMemberDetail()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setQueueBusy(false)
+    }
+  }
+
+  const sendHeadMemberQueue = async (item: PromptQueueItem) => {
+    if (!member.sessionId || memberRun.running || queueBusy) return
+    setQueueBusy(true)
+    setError('')
+    try {
+      await api(`tasks/${encodeURIComponent(member.sessionId)}/queue/${encodeURIComponent(item.id)}/send`, {
+        method: 'POST',
+        body: { contentRevision: item.contentRevision ?? 0 },
       })
       await readMemberDetail()
     } catch (cause) {
@@ -565,56 +602,72 @@ export function MemberSpeakLine({
       {queue.length > 0 && (
         <div className="team-member-queue">
           <div className="team-member-queue-head">
-            <span className="team-member-queue-label">
-              {resumableQueue.length > 0 ? TEAM_COPY.queuedPausedHeading : TEAM_COPY.queuedHeading}
-            </span>
-            {canResumeMemberQueue && (
-              <Button size="xs" variant="outline" disabled={queueBusy} onClick={() => void resumeMemberQueue()}>
-                {TEAM_COPY.resumeQueued}
+            <span className="team-member-queue-label">{hasAbnormalQueue ? TEAM_COPY.queuedPausedHeading : TEAM_COPY.queuedHeading}</span>
+            {droppedInQueue.length > 0 ? (
+              <Button size="xs" variant="outline" disabled={queueBusy} onClick={() => void clearDroppedMemberQueue()}>
+                {TEAM_COPY.removeDroppedQueued}
               </Button>
+            ) : (
+              canResumeMemberQueue && (
+                <Button size="xs" variant="outline" disabled={queueBusy} onClick={() => void resumeMemberQueue()}>
+                  {TEAM_COPY.resumeQueued}
+                </Button>
+              )
             )}
           </div>
           <ul className="team-member-queue-list">
-            {queue.map(item => (
-              <li key={item.id} className="team-member-queue-item">
-                {editingQueue?.id === item.id ? (
-                  <div className="team-member-queue-edit">
-                    <input
-                      className="team-again-input"
-                      value={editingQueue.text}
-                      aria-label={TEAM_COPY.editQueued}
-                      onChange={event => setEditingQueue({ id: item.id, text: event.target.value })}
-                    />
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={queueBusy || !editingQueue.text.trim()}
-                      onClick={() => void saveQueuedEdit()}>
-                      {TEAM_COPY.saveQueued}
-                    </Button>
-                    <Button size="xs" variant="ghost" disabled={queueBusy} onClick={() => setEditingQueue(undefined)}>
-                      {TEAM_COPY.cancelEdit}
-                    </Button>
-                  </div>
-                ) : (
-                  <>
-                    <span className="team-member-queue-text">{item.text}</span>
-                    <span className="team-member-queue-actions">
+            {queue.map((item, index) => {
+              const canEditRow = item.state !== 'dropped' && !item.delivery
+              const canRetryRow = !memberRun.running && index === 0 && item.delivery === 'uncertain'
+              const canSendHeadRow = !memberRun.running && index === 0 && !hasAbnormalQueue && allFreeOfDelivery && item.state === 'waiting'
+              return (
+                <li key={item.id} className="team-member-queue-item">
+                  {editingQueue?.id === item.id ? (
+                    <div className="team-member-queue-edit">
+                      <input
+                        className="team-again-input"
+                        value={editingQueue.text}
+                        aria-label={TEAM_COPY.editQueued}
+                        onChange={event => setEditingQueue({ id: item.id, text: event.target.value })}
+                      />
                       <Button
                         size="xs"
-                        variant="ghost"
-                        disabled={queueBusy}
-                        onClick={() => setEditingQueue({ id: item.id, text: item.text })}>
-                        {TEAM_COPY.editQueued}
+                        variant="outline"
+                        disabled={queueBusy || !editingQueue.text.trim()}
+                        onClick={() => void saveQueuedEdit()}>
+                        {TEAM_COPY.saveQueued}
                       </Button>
-                      <Button size="xs" variant="ghost" disabled={queueBusy} onClick={() => void withdrawQueued(item.id)}>
-                        {TEAM_COPY.withdrawQueued}
+                      <Button size="xs" variant="ghost" disabled={queueBusy} onClick={() => setEditingQueue(undefined)}>
+                        {TEAM_COPY.cancelEdit}
                       </Button>
-                    </span>
-                  </>
-                )}
-              </li>
-            ))}
+                    </div>
+                  ) : (
+                    <>
+                      <span className="team-member-queue-text">{item.text}</span>
+                      <span className="team-member-queue-actions">
+                        {(canSendHeadRow || canRetryRow) && (
+                          <Button size="xs" variant="ghost" disabled={queueBusy} onClick={() => void sendHeadMemberQueue(item)}>
+                            {canRetryRow ? TEAM_COPY.retryQueued : TEAM_COPY.sendQueuedNow}
+                          </Button>
+                        )}
+                        {canEditRow && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={queueBusy}
+                            onClick={() => setEditingQueue({ id: item.id, text: item.text })}>
+                            {TEAM_COPY.editQueued}
+                          </Button>
+                        )}
+                        <Button size="xs" variant="ghost" disabled={queueBusy} onClick={() => void withdrawQueued(item.id)}>
+                          {TEAM_COPY.withdrawQueued}
+                        </Button>
+                      </span>
+                    </>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         </div>
       )}
