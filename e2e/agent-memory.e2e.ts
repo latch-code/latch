@@ -770,16 +770,26 @@ it('learns a chat preference from ordinary feedback and uses it on the next requ
         await expect44TapHit(streamingFooter.getByRole('button', { name: '复制', exact: true }))
         await expect44TapHit(liveReceipt)
       }
-      const footerBeforeSettle = await streamingFooter.boundingBox()
+      const [footerBeforeSettle, receiptBeforeSettle] = await Promise.all([streamingFooter.boundingBox(), liveReceipt.boundingBox()])
       expect(footerBeforeSettle).not.toBeNull()
+      expect(receiptBeforeSettle).not.toBeNull()
 
       const releaseFinish = releaseDirectFinish as (() => void) | undefined
       releaseFinish?.()
       await streamingFooter.locator('time').waitFor()
       await expectFooterBefore(streamingFooter, liveReceipt)
-      const footerAfterSettle = await streamingFooter.boundingBox()
+      const [replyBubbleBox, footerAfterSettle, receiptAfterSettle] = await Promise.all([
+        latestTurn(darkPage).locator('.agent-dm-bubble').last().boundingBox(),
+        streamingFooter.boundingBox(),
+        liveReceipt.boundingBox(),
+      ])
+      expect(replyBubbleBox).not.toBeNull()
       expect(footerAfterSettle).not.toBeNull()
+      expect(receiptAfterSettle).not.toBeNull()
       expect(Math.abs(footerAfterSettle!.height - footerBeforeSettle!.height)).toBeLessThanOrEqual(1)
+      expect(Math.abs(receiptAfterSettle!.y - receiptBeforeSettle!.y)).toBeLessThanOrEqual(1)
+      expect(footerAfterSettle!.y - replyBubbleBox!.y - replyBubbleBox!.height).toBeLessThanOrEqual(4)
+      expect(receiptAfterSettle!.y - footerAfterSettle!.y - footerAfterSettle!.height).toBeLessThanOrEqual(10)
       if (touch) await expect44TapHit(liveReceipt)
       await darkPage.screenshot({ path: `${OUT}/settled-receipt-${width}-dark.png` })
       await darkContext.close()

@@ -250,15 +250,17 @@ describe('a turn card whose files are still being read', () => {
       })
       expect(view.container.querySelector('[data-awaited]')).toBeNull()
       expect(view.container.querySelector('.turn-cards .changed-files')).not.toBeNull()
-      // A turn that changed nothing has no card to wait for.
+      // A turn that changed nothing has no card to wait for, nor an empty wrapper adding block spacing.
       view.rerender(card('turn-8', 0))
       expect(view.container.querySelector('[data-awaited]')).toBeNull()
+      expect(view.container.firstChild).toBeNull()
       view.rerender(card('turn-9', 3))
       expect(view.container.querySelector('.turn-cards[data-awaited]')).not.toBeNull()
       await act(async () => {
         refuse(new Error('offline'))
       })
       expect(view.container.querySelector('[data-awaited]')).toBeNull()
+      expect(view.container.firstChild).toBeNull()
     } finally {
       view.unmount()
       bindSessionCacheAuthority(null)

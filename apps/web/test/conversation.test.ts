@@ -1461,9 +1461,11 @@ describe('a settled turn', () => {
     expect(withReceipt).toMatch(
       /class="turn"[^>]*data-has-insert=""[^>]*>.*class="thinking-line"[^>]*>.*在准备.*class="memory-proposals"/su,
     )
-    // Once the reply writes, its text speaks for itself; a turn at rest says nothing either.
+    // Once the reply writes, its text speaks for itself; a turn at rest says nothing either and mounts no empty TurnCards div.
     expect(turn('running', '正在写')).not.toContain('thinking-line')
-    expect(turn('idle', '')).not.toContain('thinking-line')
+    const settledEmpty = turn('idle', '')
+    expect(settledEmpty).not.toContain('thinking-line')
+    expect(settledEmpty).not.toContain('<div></div>')
   })
 
   it("says where the Harness's service holds the turn in its queue, its own words only on hover", () => {

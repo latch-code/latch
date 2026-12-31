@@ -290,7 +290,7 @@
 .turn-reply > :where(:not(:first-child)) {
   margin-top: var(--sp-12);
 }
-.turn-reply > .ui-collapse {
+.turn-reply > :is(.ui-collapse, .turn-cards-probe) {
   margin-top: 0;
 }
 /* The author line, on every turn: the Agent's mark and name, then the engine and the model, quieter. */
