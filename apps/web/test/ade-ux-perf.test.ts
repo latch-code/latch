@@ -267,6 +267,63 @@ describe('a turn card whose files are still being read', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('mounts a zero-margin probe to revalidate when an earlier running read cached an empty file list', async () => {
+    let intersect: ((isIntersecting: boolean) => void) | undefined
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        private readonly callback: IntersectionObserverCallback
+        constructor(callback: IntersectionObserverCallback) {
+          this.callback = callback
+        }
+        observe(target: Element) {
+          intersect = isIntersecting => {
+            this.callback([{ isIntersecting, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+          }
+        }
+        disconnect() {}
+      },
+    )
+    bindSessionCacheAuthority('host-1:dev-1:all')
+    const sessionId = 'sess-stale'
+    const turnId = 'turn-stale'
+    const key = `${sessionId}\0${new URLSearchParams({ scope: 'turn', turn: turnId }).toString()}`
+    changeListCache.set(key, makeChangeList(turnId, 0))
+    const api = fakeHostApi()
+    api.mockImplementation(async () => makeChangeList(turnId, 2) as never)
+    const view = mount(
+      createElement(HostScope, {
+        api,
+        children: createElement(
+          ChangesLinkContext.Provider,
+          { value: { open: vi.fn() } },
+          turnCardsWithRecords({
+            sessionId,
+            turn: emptyTurn,
+            record: makeTurnRecord(turnId, 2),
+            revision: 'r2',
+            engine: 'Claude Code',
+            active: false,
+            outputs: undefined,
+          }),
+        ),
+      }),
+    )
+    try {
+      expect(view.container.querySelector('.turn-cards-probe')).not.toBeNull()
+      expect(api).not.toHaveBeenCalled()
+      await act(async () => {
+        intersect?.(true)
+      })
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(view.container.querySelector('.turn-cards .changed-files')).not.toBeNull()
+    } finally {
+      view.unmount()
+      bindSessionCacheAuthority(null)
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('file chip labels on a turn card', () => {
