@@ -514,12 +514,20 @@ fun ConversationScreen(
 
     // Window-isolated Prompt Queue (`native/android/AGENTS.md` invariant!)
     if (state.queuedPrompts.isNotEmpty()) {
+      val queueWritable = (state.projectAccess?.writable ?: true) &&
+        state.contentWindowOpen &&
+        !state.privacyCurtainVisible &&
+        state.pendingWrite == null &&
+        !state.sendingPrompt &&
+        state.selectedSession?.archived != true
       key(state.activeHostId, sessionId, state.contentWindowExpiresAtMs) {
         PromptQueue(
           rows = state.queuedPrompts,
+          canAct = queueWritable,
           isRunning = isRunning || state.activeApprovals.isNotEmpty(),
           hasApprovals = state.activeApprovals.isNotEmpty(),
-          canArmWhileRunning = state.queueResumeSupported && state.selectedSession?.runId != null,
+          supportsResume = state.queueResumeSupported,
+          hasRunId = state.selectedSession?.runId != null,
           isZh = isZh,
           onSteerOrSend = onSteerQueuedPrompt,
           onResume = onResumeQueuedPrompts,
@@ -1243,7 +1251,11 @@ private fun QueueStatus.label(isZh: Boolean): String = when (this) {
 
 private fun trimQueueConfirmSuffix(reason: String?): String? {
   var text = reason?.takeIf { it.isNotBlank() && it != "发送第一条后，后续消息将依次发送" } ?: return null
-  val suffixes = listOf("，请确认后继续发送", "，请确认后发送", ", 请确认后发送", "请确认后继续发送", "请确认后发送")
+  val suffixes = listOf(
+    "，请确认后继续发送", "，请核对后继续发送", "，请确认后发送", ", 请确认后发送", "，请检查后发送",
+    "，请确认队列", "，请核对队列", "，请检查队列",
+    "请确认后继续发送", "请核对后继续发送", "请确认后发送", "请检查后发送", "请确认队列", "请核对队列", "请检查队列",
+  )
   for (suffix in suffixes) {
     if (text.endsWith(suffix)) {
       text = text.removeSuffix(suffix)
@@ -1253,18 +1265,32 @@ private fun trimQueueConfirmSuffix(reason: String?): String? {
   return text.trim(' ', '，', ',', '。', '.').takeIf { it.isNotEmpty() }
 }
 
+private data class AndroidQueueAnalysis(
+  val allFreeOfDelivery: Boolean,
+  val hasSteerUnknown: Boolean,
+  val uncertainHead: QueuedPromptItem?,
+  val droppedItems: List<QueuedPromptItem>,
+  val parkedTotal: Int,
+  val firstParkedReason: String?,
+  val resumable: List<QueuedPromptItem>,
+  val resumableIds: Set<String>,
+)
+
 /**
  * Window/host/session-isolated Prompt Queue (`QueueDrawer.tsx` & `Drawers.swift` parity + `native/android/AGENTS.md`):
  * - Collapsed by default (`prompt_queue_toggle`), showing total count and highest-priority warning status.
  * - Expanded (`prompt_queue_items`) shows a queue-level confirmation/clear action bar above Host-ordered items,
- *   row-level `"引导"` (running & steerable) or `"重试"` (idle uncertain head), and `⋯` overflow (`上移`, `下移`, `编辑`, `移除`).
+ *   row-level `"引导"` (running & steerable), `"发送"` (idle confirmed head), or `"重试"` (idle uncertain head),
+ *   and `⋯` overflow (`上移`, `下移`, `编辑`, `移除`).
  */
 @Composable
 private fun PromptQueue(
   rows: List<QueuedPromptItem>,
+  canAct: Boolean,
   isRunning: Boolean,
   hasApprovals: Boolean,
-  canArmWhileRunning: Boolean,
+  supportsResume: Boolean,
+  hasRunId: Boolean,
   isZh: Boolean,
   onSteerOrSend: (QueuedPromptItem) -> Unit,
   onResume: () -> Unit,
@@ -1286,75 +1312,94 @@ private fun PromptQueue(
   val shape = RoundedCornerShape(16.dp)
   val action = if (expanded) (if (isZh) "收起队列" else "Collapse queue") else (if (isZh) "展开队列" else "Expand queue")
   val clearKey = remember(rows) { rows.joinToString(",") { "${it.id}:${it.contentRevision}" } }
-  val confirmingClear = expanded && confirmClearKey == clearKey
+  val confirmingClear = expanded && canAct && confirmClearKey == clearKey
 
-  val hasSteerUnknown = rows.any { it.delivery == "steer-unknown" }
-  val uncertainHead = rows.firstOrNull()?.takeIf { it.delivery == "uncertain" }
-  val droppedItems = rows.filter { it.status == QueueStatus.DROPPED }
-  val resumable = remember(rows, isRunning, hasSteerUnknown) {
-    if (hasSteerUnknown) emptyList()
-    else buildList {
-      for (row in rows) {
-        if (row.delivery != null || row.status == QueueStatus.DROPPED || row.status == QueueStatus.SENDING) break
-        if (row.status == QueueStatus.WAITING) {
-          if (isRunning) continue
-          break
-        }
-        if (row.status == QueueStatus.PAUSED) add(row)
+  val analysis = remember(rows) {
+    var allFree = true
+    var steerUnknown = false
+    var parkedCount = 0
+    var firstParkedReason: String? = null
+    var prefixOpen = true
+    val dropped = ArrayList<QueuedPromptItem>()
+    val rawResumable = ArrayList<QueuedPromptItem>()
+    for (row in rows) {
+      if (row.delivery != null || row.status == QueueStatus.SENDING) {
+        allFree = false
+        if (row.delivery == "steer-unknown") steerUnknown = true
+        prefixOpen = false
+      } else if (row.status == QueueStatus.DROPPED) {
+        dropped.add(row)
+        prefixOpen = false
+      } else if (row.status == QueueStatus.PAUSED) {
+        parkedCount++
+        if (firstParkedReason == null) firstParkedReason = row.reason
+        if (prefixOpen) rawResumable.add(row)
       }
     }
+    val effectiveResumable = if (allFree && !steerUnknown && dropped.isEmpty()) rawResumable else emptyList()
+    AndroidQueueAnalysis(
+      allFreeOfDelivery = allFree,
+      hasSteerUnknown = steerUnknown,
+      uncertainHead = rows.firstOrNull()?.takeIf { it.delivery == "uncertain" },
+      droppedItems = dropped,
+      parkedTotal = parkedCount,
+      firstParkedReason = firstParkedReason,
+      resumable = effectiveResumable,
+      resumableIds = effectiveResumable.map { it.id }.toSet(),
+    )
   }
-  val resumableIds = remember(resumable) { resumable.map { it.id }.toSet() }
-  val canConfirm = resumable.isNotEmpty() && if (isRunning) canArmWhileRunning else rows.firstOrNull()?.id == resumable.first().id
-  val sharedPauseRaw = resumable.firstOrNull()?.reason
+  val allFreeOfDelivery = analysis.allFreeOfDelivery
+  val hasSteerUnknown = analysis.hasSteerUnknown
+  val uncertainHead = analysis.uncertainHead
+  val droppedItems = analysis.droppedItems
+  val parkedTotal = analysis.parkedTotal
+  val resumable = analysis.resumable
+  val resumableIds = analysis.resumableIds
+  val queueHealthy = parkedTotal == 0 && droppedItems.isEmpty() && allFreeOfDelivery
+  val canOrderRows = canAct && allFreeOfDelivery && rows.size > 1
+  val canConfirm = canAct && supportsResume && resumable.isNotEmpty() && (!isRunning || hasRunId)
+  val sharedPauseRaw = resumable.firstOrNull()?.reason ?: analysis.firstParkedReason
   val sharedCause = trimQueueConfirmSuffix(sharedPauseRaw)
-  val parkedTotal = rows.count { it.status == QueueStatus.PAUSED && it.delivery == null }
-  val partialConfirm = resumable.size < parkedTotal || droppedItems.isNotEmpty()
 
   val barSummary: String? = when {
     hasSteerUnknown -> if (isZh) "追加结果未确认，请核对会话记录并移除后再继续。" else "An added message is unconfirmed. Check the conversation and remove it first."
     uncertainHead != null -> if (isZh) "第 1 条发送结果未确认，请核对会话记录后再重试或移除。" else "The first message’s delivery is unconfirmed. Check the conversation, then retry or remove."
+    droppedItems.isNotEmpty() -> if (droppedItems.size == rows.size) {
+      if (isZh) "全部排队消息因权限或配置变化无法发送。" else "No queued messages can be sent after permission or session changes."
+    } else if (parkedTotal > 0) {
+      if (isZh) "有 ${droppedItems.size} 条失效消息阻塞队列，移除后可确认恢复。" else "${droppedItems.size} unsent message(s) block the queue. Remove to confirm the rest."
+    } else {
+      if (isZh) "有 ${droppedItems.size} 条失效消息阻塞队列，移除后恢复正常排队。" else "${droppedItems.size} unsent message(s) block the queue. Remove to continue."
+    }
     resumable.isNotEmpty() -> {
       val prefix = sharedCause?.let { "$it · " } ?: ""
       if (canConfirm) {
         if (isRunning) {
           prefix + if (isZh) {
-            if (resumable.size > 1) "确认后本轮完成将依次自动发送" else "确认后本轮完成将自动发送"
+            if (resumable.size > 1) "确认后恢复排队，本轮完成将依次自动发送" else "确认后恢复排队，本轮完成将自动发送"
           } else {
-            if (resumable.size > 1) "Will send in order after this turn" else "Will send after this turn"
+            if (resumable.size > 1) "Confirm to resume; will send in order after this turn" else "Confirm to resume; will send after this turn"
           }
         } else {
           prefix + if (isZh) {
-            if (resumable.size > 1) "确认后将按顺序依次发送" else "确认后将立即发送"
+            if (resumable.size > 1) "确认后恢复排队，下一轮完成将依次自动发送" else "确认后恢复排队，下一轮完成将自动发送"
           } else {
-            if (resumable.size > 1) "Will send in order now" else "Will send now"
+            if (resumable.size > 1) "Confirm to resume; will send in order after the next turn" else "Confirm to resume; will send after the next turn"
           }
         }
-      } else if (isRunning && !canArmWhileRunning) {
-        if (isZh) "当前电脑暂不支持运行中恢复队列，请等本轮结束后确认。" else "Cannot resume during a turn on this computer. Confirm after it ends."
+      } else if (canAct && !supportsResume) {
+        if (isZh) "当前电脑暂不支持直接恢复排队，请等空闲时手动发送或更新应用。" else "Cannot restore a paused queue without sending on this computer. Send manually when idle or update Latch."
       } else {
         sharedCause ?: sharedPauseRaw ?: if (isZh) "排队已暂停" else "Queue paused"
       }
     }
-    droppedItems.isNotEmpty() -> if (droppedItems.size == rows.size) {
-      if (isZh) "全部排队消息因权限或配置变化无法发送。" else "No queued messages can be sent after permission or session changes."
-    } else {
-      if (isZh) "有 ${droppedItems.size} 条失效消息阻塞队列，移除后可继续。" else "${droppedItems.size} unsent message(s) block the queue. Remove to continue."
-    }
+    parkedTotal > 0 -> sharedCause ?: sharedPauseRaw ?: if (isZh) "排队已暂停" else "Queue paused"
     else -> null
   }
-  val confirmLabel = if (isRunning) {
-    when {
-      partialConfirm -> if (isZh) "确认前 ${resumable.size} 条" else "Confirm first ${resumable.size}"
-      resumable.size == 1 -> if (isZh) "确认继续" else "Confirm"
-      else -> if (isZh) "确认全部继续 (${resumable.size})" else "Confirm all (${resumable.size})"
-    }
+  val confirmLabel = if (resumable.size == 1) {
+    if (isZh) "确认恢复" else "Confirm queue"
   } else {
-    when {
-      partialConfirm -> if (isZh) "确认前 ${resumable.size} 条并发送" else "Confirm & send first ${resumable.size}"
-      resumable.size == 1 -> if (isZh) "确认并发送" else "Confirm & send"
-      else -> if (isZh) "确认并依次发送 (${resumable.size})" else "Confirm & send (${resumable.size})"
-    }
+    if (isZh) "确认全部恢复 (${resumable.size})" else "Confirm all (${resumable.size})"
   }
 
   Column(
@@ -1390,9 +1435,13 @@ private fun PromptQueue(
         modifier = Modifier.background(tint.copy(alpha = 0.09f), RoundedCornerShape(12.dp)).padding(horizontal = 7.dp, vertical = 2.dp),
       )
       Text(
-        text = if (status == QueueStatus.WAITING) "" else status.label(isZh),
+        text = if (status == QueueStatus.WAITING) {
+          if (isRunning) "" else (if (isZh) "下一轮后发送" else "After next turn")
+        } else {
+          status.label(isZh)
+        },
         style = MaterialTheme.typography.labelMedium,
-        color = tint,
+        color = if (attention) tint else colors.muted,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.weight(1f),
@@ -1402,7 +1451,7 @@ private fun PromptQueue(
     if (expanded) {
       if (barSummary != null) {
         HorizontalDivider(color = colors.line)
-        val isErrorBar = droppedItems.isNotEmpty() && resumable.isEmpty() && !hasSteerUnknown && uncertainHead == null
+        val isErrorBar = droppedItems.isNotEmpty() && !hasSteerUnknown && uncertainHead == null
         Column(
           modifier = Modifier
             .fillMaxWidth()
@@ -1452,7 +1501,7 @@ private fun PromptQueue(
               style = MaterialTheme.typography.bodySmall,
               color = if (isErrorBar) colors.red else colors.ink2,
             )
-            if (canConfirm || droppedItems.isNotEmpty() || rows.size > 1) {
+            if (canAct && (canConfirm || droppedItems.isNotEmpty() || rows.size > 1)) {
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
@@ -1462,7 +1511,7 @@ private fun PromptQueue(
                   Box(
                     modifier = Modifier
                       .clip(RoundedCornerShape(999.dp))
-                      .clickable { confirmClearKey = clearKey }
+                      .clickable(role = Role.Button) { confirmClearKey = clearKey }
                       .padding(horizontal = 10.dp, vertical = 5.dp)
                       .testTag("queue_clear_all"),
                   ) {
@@ -1475,7 +1524,7 @@ private fun PromptQueue(
                       .clip(RoundedCornerShape(999.dp))
                       .background(colors.sunken)
                       .border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp))
-                      .clickable { onClear("dropped") }
+                      .clickable(role = Role.Button) { onClear("dropped") }
                       .padding(horizontal = 10.dp, vertical = 5.dp)
                       .testTag("queue_clear_dropped"),
                   ) {
@@ -1496,7 +1545,7 @@ private fun PromptQueue(
                       .clip(RoundedCornerShape(999.dp))
                       .background(if (hasApprovals) colors.sunken else colors.accent)
                       .then(if (hasApprovals) Modifier.border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp)) else Modifier)
-                      .clickable { onResume() }
+                      .clickable(role = Role.Button) { onResume() }
                       .padding(horizontal = 12.dp, vertical = 5.dp)
                       .testTag("queue_resume_confirm"),
                   ) {
@@ -1520,9 +1569,11 @@ private fun PromptQueue(
           val coveredByBar = barSummary != null && item.id in resumableIds &&
             (item.reason == null || item.reason == sharedPauseRaw || item.reason == "发送第一条后，后续消息将依次发送")
           val repeated = !coveredByBar && item.status == QueueStatus.PAUSED && previous?.status == item.status && previous.reason == item.reason
-          val canSteerRow = isRunning && item.canSteer && item.delivery == null && item.status != QueueStatus.DROPPED
-          val canRetryRow = !isRunning && index == 0 && item.delivery == "uncertain"
-          val editable = item.status != QueueStatus.DROPPED && item.delivery == null
+          val canSteerRow = canAct && isRunning && hasRunId && item.canSteer && item.delivery == null && item.status != QueueStatus.DROPPED
+          val canRetryRow = canAct && !isRunning && index == 0 && item.delivery == "uncertain"
+          val canSendNowRow = canAct && !isRunning && index == 0 && item.delivery == null &&
+            ((queueHealthy && item.status == QueueStatus.WAITING) || (!supportsResume && item.status == QueueStatus.PAUSED))
+          val editable = canAct && item.status != QueueStatus.DROPPED && item.delivery == null
           if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), color = colors.line)
           Row(
             modifier = Modifier
@@ -1555,19 +1606,23 @@ private fun PromptQueue(
               }
             }
 
-            if (item.status != QueueStatus.SENDING) {
-              if (canSteerRow || canRetryRow) {
+            if (canAct && item.status != QueueStatus.SENDING) {
+              if (canSteerRow || canSendNowRow || canRetryRow) {
                 Box(
                   modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(colors.sunken)
                     .border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp))
-                    .clickable { onSteerOrSend(item) }
+                    .clickable(role = Role.Button) { onSteerOrSend(item) }
                     .padding(horizontal = 10.dp, vertical = 5.dp)
                     .testTag("queue_primary_${item.id}"),
                 ) {
                   Text(
-                    text = if (canSteerRow) (if (isZh) "引导" else "Steer") else (if (isZh) "重试" else "Retry"),
+                    text = when {
+                      canSteerRow -> if (isZh) "引导" else "Steer"
+                      canSendNowRow -> if (isZh) "发送" else "Send"
+                      else -> if (isZh) "重试" else "Retry"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.ink,
                   )
@@ -1580,21 +1635,35 @@ private fun PromptQueue(
                   color = colors.muted,
                   modifier = Modifier
                     .clip(CircleShape)
-                    .clickable { itemMenuOpen = true }
+                    .clickable(
+                      role = Role.Button,
+                      onClickLabel = if (isZh) "排队消息操作" else "Queued message actions",
+                    ) { itemMenuOpen = true }
+                    .semantics {
+                      contentDescription = if (isZh) "排队消息操作" else "Queued message actions"
+                    }
                     .padding(horizontal = 8.dp, vertical = 6.dp)
                     .testTag("queue_more_${item.id}"),
                 )
                 DropdownMenu(expanded = itemMenuOpen, onDismissRequest = { itemMenuOpen = false }) {
-                  if (canSteerRow || canRetryRow) {
+                  if (canSteerRow || canSendNowRow || canRetryRow) {
                     DropdownMenuItem(
-                      text = { Text(if (canSteerRow) (if (isZh) "立即引导本轮" else "Steer Now") else (if (isZh) "重试发送" else "Retry Send")) },
+                      text = {
+                        Text(
+                          when {
+                            canSteerRow -> if (isZh) "立即引导本轮" else "Steer Now"
+                            canSendNowRow -> if (isZh) "立即发送" else "Send Now"
+                            else -> if (isZh) "重试发送" else "Retry Send"
+                          },
+                        )
+                      },
                       onClick = {
                         itemMenuOpen = false
                         onSteerOrSend(item)
                       },
                     )
                   }
-                  if (index > 0) {
+                  if (canOrderRows && index > 0) {
                     DropdownMenuItem(
                       text = { Text(if (isZh) "上移" else "Move Up") },
                       onClick = {
@@ -1603,7 +1672,7 @@ private fun PromptQueue(
                       },
                     )
                   }
-                  if (index < rows.lastIndex) {
+                  if (canOrderRows && index < rows.lastIndex) {
                     DropdownMenuItem(
                       text = { Text(if (isZh) "下移" else "Move Down") },
                       onClick = {
@@ -1634,7 +1703,7 @@ private fun PromptQueue(
           }
         }
       }
-      if (barSummary == null && rows.size > 1) {
+      if (barSummary == null && canAct && rows.size > 1) {
         HorizontalDivider(color = colors.line)
         Row(
           modifier = Modifier

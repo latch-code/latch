@@ -20380,7 +20380,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         approvals,
         {
           isPrivate,
-          queuedNext: !ACTIVE_STATUSES.has(summary.status) && hasQueuedNext(id),
+          queuedNext: !ACTIVE_STATUSES.has(summary.status) && promptQueues.pendingIn(id, approvals.length > 0 ? undefined : summary),
           prNotice: prNoticeOf(id),
           settledApprovalIds: approvals.length
             ? approvals.filter(approval => harnessHub.receipts.approval(approval.id) !== undefined).map(approval => approval.id)
@@ -20727,9 +20727,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ),
         )
         const observed = new Map(results.flatMap(item => (item.kind === 'detail' ? [[item.sessionId, item.detail] as const] : [])))
+        const observedHeads = new Map(
+          results.flatMap(item =>
+            item.kind === 'summary' ? [[item.sessionId, { summary: item.summary, approvals: item.approvals }] as const] : [],
+          ),
+        )
         for (const { sessionId } of results)
           void promptQueues
-            .changed(sessionId, running.has(sessionId), observed.get(sessionId))
+            .changed(sessionId, running.has(sessionId), observed.get(sessionId), observedHeads.get(sessionId))
             .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
         // An unreadable session may have gone with its decisions. Ordinary display updates do not need another full scan.
         if (anyAttentionChanged || fallback) schedulePush()
@@ -20937,10 +20942,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         const approvals = await decorateAll(rawApprovals, [...listedTasks])
+        const taskById = new Map(listedTasks.map(task => [task.id, task]))
+        const approvalSessionIds = new Set(approvals.map(approval => approval.sessionId))
+        const taskHasQueuedNext = (sessionId: string): boolean => {
+          const summary = approvalSessionIds.has(sessionId) ? undefined : taskById.get(sessionId)
+          return summary ? promptQueues.pendingIn(sessionId, summary) : hasQueuedNext(sessionId)
+        }
         const proposalRows = new Map(workItems.proposals().map(row => [row.id, row]))
         const teamSummaries = teamRoutes.summaries('all')
         const prNotices = harnessHub.followedPrs().flatMap(sessionId => prNoticeOf(sessionId) ?? [])
-        const excerptIds = notifications.pendingExcerptSessions(listedTasks, hasQueuedNext, teamSummaries)
+        const excerptIds = notifications.pendingExcerptSessions(listedTasks, taskHasQueuedNext, teamSummaries)
         const replyExcerpts = new Map<string, string>()
         if (excerptIds.length > 0) {
           await Promise.all(
@@ -20980,7 +20991,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           tasks: listedTasks,
           approvals,
           questions: looked(id => questions.waiting(id)),
-          hasQueuedNext: looked(hasQueuedNext),
+          hasQueuedNext: looked(taskHasQueuedNext),
           workProposals: inputs.workProposals,
           isProposalPrivate: looked(id => {
             const row = proposalRows.get(id)

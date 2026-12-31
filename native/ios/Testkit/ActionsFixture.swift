@@ -611,11 +611,18 @@ private func checkQueueDelivery() throws {
           action(running: true, delivery: .string("uncertain")) == nil, action(delivery: .string("sending")) == nil
     else { throw FixtureStage(name: "queue primary action") }
     let parkedRow: NativeJSON = .object(["id": .string("item"), "state": .string("parked"), "delivery": .null])
+    let waitingRow: NativeJSON = .object(["id": .string("item"), "state": .string("waiting"), "delivery": .null])
     let idleSummary: NativeJSON = .object(["status": .string("idle")])
     let idleDetail: NativeJSON = .object(["summary": idleSummary, "queue": .array([parkedRow]), "approvals": .array([])])
+    let idleNormalDetail: NativeJSON = .object(["summary": idleSummary, "queue": .array([waitingRow]), "approvals": .array([])])
+    let idleMixedDetail: NativeJSON = .object(["summary": idleSummary, "queue": .array([waitingRow, parkedRow]), "approvals": .array([])])
     guard PhoneQueueDelivery(item: parkedRow, detail: idleDetail, summary: idleSummary, control: true, stopping: false, resumeSupported: true) == nil,
-          let resumeWrite = try? PhoneQueueControl.resume(session: "ses_1", orderRevision: 2, items: [("q1", 0), ("q2", 1)], mode: "arm", runId: "run_1"),
+          PhoneQueueDelivery(item: waitingRow, detail: idleNormalDetail, summary: idleSummary, control: true, stopping: false, resumeSupported: true) == .send,
+          PhoneQueueDelivery(item: waitingRow, detail: idleMixedDetail, summary: idleSummary, control: true, stopping: false, resumeSupported: true) == nil,
+          let resumeWrite = try? PhoneQueueControl.resume(session: "ses_1", orderRevision: 2, items: [("q1", 0), ("q2", 1)], mode: "arm", runId: "run:1.a+b@c"),
           PhoneQueueControl(resumeWrite) == .resume,
+          let idleResumeWrite = try? PhoneQueueControl.resume(session: "ses_1", orderRevision: 2, items: [("q1", 0)], mode: "arm"),
+          PhoneQueueControl(idleResumeWrite) == .resume,
           let clearWrite = try? PhoneQueueControl.clear(session: "ses_1", orderRevision: 2, scope: "dropped", ids: ["q1"]),
           PhoneQueueControl(clearWrite) == .clear
     else { throw FixtureStage(name: "queue resume control") }

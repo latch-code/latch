@@ -2397,21 +2397,24 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   fun steerQueuedPrompt(sessionId: String, item: QueuedPromptItem) {
     if (_uiState.value.conversationId != sessionId) return
+    val state = _uiState.value
+    val session = state.selectedSession
+    val isRunning = session?.status in setOf("running", "waiting-approval") || state.activeApprovals.isNotEmpty()
     val client = workspaceClient
     if (client == null) {
       // Stage preview support
       _uiState.update { st -> st.copy(queuedPrompts = st.queuedPrompts.filterNot { it.id == item.id }) }
-      postToast("已转为立即引导本轮")
+      postToast(if (isRunning) "已转为立即引导本轮" else "已发送排队首条消息")
       return
     }
-    val session = _uiState.value.selectedSession
-    val isRunning = session?.status in setOf("running", "waiting-approval") || _uiState.value.activeApprovals.isNotEmpty()
+    if (state.projectAccess?.writable == false || !state.contentWindowOpen || state.privacyCurtainVisible || session?.archived == true) return
     val runId = session?.runId
+    if (isRunning && runId == null) return
     viewModelScope.launch {
       try {
         withContext(Dispatchers.IO) {
-          if (isRunning && runId != null) {
-            client.steerQueueItem(sessionId, item.id, runId = runId, contentRevision = item.contentRevision)
+          if (isRunning) {
+            client.steerQueueItem(sessionId, item.id, runId = runId!!, contentRevision = item.contentRevision)
           } else {
             client.sendQueueItem(sessionId, item.id, contentRevision = item.contentRevision)
           }
@@ -2426,55 +2429,44 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   fun resumeQueuedPrompts(sessionId: String) {
     if (_uiState.value.conversationId != sessionId) return
     val state = _uiState.value
+    if (state.projectAccess?.writable == false || !state.contentWindowOpen || state.privacyCurtainVisible || state.selectedSession?.archived == true) return
     val rows = state.queuedPrompts
-    if (rows.any { it.delivery == "steer-unknown" }) return
+    if (rows.any { it.delivery != null || it.status == QueueStatus.DROPPED }) return
     val isRunning = state.selectedSession?.status in setOf("running", "waiting-approval") || state.activeApprovals.isNotEmpty()
     val resumable = ArrayList<QueuedPromptItem>()
     for (row in rows) {
       if (row.delivery != null || row.status == QueueStatus.DROPPED || row.status == QueueStatus.SENDING) break
-      if (row.status == QueueStatus.WAITING) {
-        if (isRunning) continue
-        break
-      }
+      if (row.status == QueueStatus.WAITING) continue
       if (row.status == QueueStatus.PAUSED) resumable.add(row)
     }
     if (resumable.isEmpty()) return
     val runId = state.selectedSession?.runId
     val client = workspaceClient
     if (client == null) {
-      // Stage preview support
+      // Stage preview support: confirming always restores the paused items to normal waiting state without sending early.
       val ids = resumable.map { it.id }.toSet()
       _uiState.update { st ->
         st.copy(
-          queuedPrompts = if (isRunning) {
-            st.queuedPrompts.map { if (it.id in ids) it.copy(status = QueueStatus.WAITING, reason = null) else it }
-          } else {
-            st.queuedPrompts.drop(1).map { if (it.id in ids) it.copy(status = QueueStatus.WAITING, reason = null) else it }
-          },
+          queuedPrompts = st.queuedPrompts.map { if (it.id in ids) it.copy(status = QueueStatus.WAITING, reason = null) else it },
         )
       }
-      postToast(if (isRunning) "已确认继续排队" else "已确认并开始发送")
+      postToast("已恢复正常排队")
       return
     }
-    val rev = state.queueRevision
     val supportsResume = state.queueResumeSupported
+    if (!supportsResume) return
+    if (isRunning && runId == null) return
+    val rev = state.queueRevision
     viewModelScope.launch {
       try {
         withContext(Dispatchers.IO) {
-          if (supportsResume) {
-            val mode = if (isRunning) "arm" else "send"
-            if (mode == "arm" && runId == null) return@withContext
-            client.resumeQueue(
-              sessionId = sessionId,
-              orderRevision = rev,
-              items = resumable.map { it.id to it.contentRevision },
-              mode = mode,
-              runId = if (mode == "arm") runId else null,
-            )
-          } else if (!isRunning) {
-            val first = resumable.first()
-            client.sendQueueItem(sessionId, first.id, contentRevision = first.contentRevision)
-          }
+          client.resumeQueue(
+            sessionId = sessionId,
+            orderRevision = rev,
+            items = resumable.map { it.id to it.contentRevision },
+            mode = "arm",
+            runId = if (isRunning) runId else null,
+          )
         }
         loadSessionDetail(sessionId)
       } catch (e: NativeException) {
