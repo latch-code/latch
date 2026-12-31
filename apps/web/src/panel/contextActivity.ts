@@ -409,6 +409,47 @@ function utf8ByteLength(text: string | undefined): number {
   return bytes
 }
 
+const EMPTY_DIFFS: readonly FileDiff[] = []
+
+interface TopKBuffer<T extends { sortBytes: number }> {
+  items: T[]
+  minBytes: number
+  minIdx: number
+}
+
+function createTopK<T extends { sortBytes: number }>(): TopKBuffer<T> {
+  return { items: [], minBytes: -1, minIdx: 0 }
+}
+
+function recomputeTopKMin<T extends { sortBytes: number }>(buf: TopKBuffer<T>): void {
+  let minIdx = 0
+  let minBytes = buf.items[0]!.sortBytes
+  for (let i = 1; i < buf.items.length; i++) {
+    const val = buf.items[i]!.sortBytes
+    if (val < minBytes) {
+      minBytes = val
+      minIdx = i
+    }
+  }
+  buf.minIdx = minIdx
+  buf.minBytes = minBytes
+}
+
+function acceptsTopK<T extends { sortBytes: number }>(buf: TopKBuffer<T>, sortBytes: number): boolean {
+  return buf.items.length < ANATOMY_ITEM_LIMIT || sortBytes > buf.minBytes
+}
+
+function pushTopK<T extends { sortBytes: number }>(buf: TopKBuffer<T>, entry: T): void {
+  if (buf.items.length < ANATOMY_ITEM_LIMIT) {
+    buf.items.push(entry)
+    if (buf.items.length === ANATOMY_ITEM_LIMIT) recomputeTopKMin(buf)
+    return
+  }
+  if (entry.sortBytes <= buf.minBytes) return
+  buf.items[buf.minIdx] = entry
+  recomputeTopKMin(buf)
+}
+
 interface CachedMessagePayload {
   textRef: string
   reasoningRef: string | undefined
@@ -416,6 +457,9 @@ interface CachedMessagePayload {
   toolInputRef: string | undefined
   diffsRef: readonly FileDiff[] | undefined
   briefRef: Message['agentBrief']
+  createdAtRef: string | undefined
+  completedAtRef: string | undefined
+  startedAtRef: string | undefined
   textBytes: number
   textLines: number
   reasoningBytes: number
@@ -424,6 +468,9 @@ interface CachedMessagePayload {
   toolOutputBytes: number
   toolOutputLines: number
   briefBytes: number
+  createdAtMs: number
+  completedAtMs: number
+  startedAtMs: number
 }
 
 const messagePayloadCache = new WeakMap<Message, CachedMessagePayload>()
@@ -435,6 +482,9 @@ function getCachedMessagePayload(message: Message): CachedMessagePayload {
   const toolInputRef = message.tool?.input
   const diffsRef = message.tool?.diffs
   const briefRef = message.agentBrief
+  const createdAtRef = message.createdAt
+  const completedAtRef = message.completedAt
+  const startedAtRef = message.startedAt
   const cached = messagePayloadCache.get(message)
   if (
     cached
@@ -444,6 +494,9 @@ function getCachedMessagePayload(message: Message): CachedMessagePayload {
     && cached.toolInputRef === toolInputRef
     && cached.diffsRef === diffsRef
     && cached.briefRef === briefRef
+    && cached.createdAtRef === createdAtRef
+    && cached.completedAtRef === completedAtRef
+    && cached.startedAtRef === startedAtRef
   ) {
     return cached
   }
@@ -477,6 +530,9 @@ function getCachedMessagePayload(message: Message): CachedMessagePayload {
   if (isUser && briefRef?.segments?.length) {
     for (const seg of briefRef.segments) briefBytes += utf8ByteLength(seg.text)
   }
+  const createdAtMs = createdAtRef ? Date.parse(createdAtRef) : NaN
+  const completedAtMs = completedAtRef ? Date.parse(completedAtRef) : NaN
+  const startedAtMs = startedAtRef ? Date.parse(startedAtRef) : NaN
   const entry: CachedMessagePayload = {
     textRef,
     reasoningRef,
@@ -484,6 +540,9 @@ function getCachedMessagePayload(message: Message): CachedMessagePayload {
     toolInputRef,
     diffsRef,
     briefRef,
+    createdAtRef,
+    completedAtRef,
+    startedAtRef,
     textBytes,
     textLines,
     reasoningBytes,
@@ -492,6 +551,9 @@ function getCachedMessagePayload(message: Message): CachedMessagePayload {
     toolOutputBytes,
     toolOutputLines,
     briefBytes,
+    createdAtMs,
+    completedAtMs,
+    startedAtMs,
   }
   messagePayloadCache.set(message, entry)
   return entry
@@ -587,11 +649,18 @@ function normalizedFolders(summary: Pick<TaskSummary, 'folders' | 'cwd'> | undef
   return env
 }
 
+interface ResolvedProjectFile {
+  rootId: string
+  relative: string
+  trueKey: string
+  ext?: string
+}
+
 function resolveProjectFile(
   candidate: unknown,
   env: ReturnType<typeof normalizedFolders>,
   preferredFolder?: NormalizedFolder,
-): { rootId: string; relative: string; ext?: string } | undefined {
+): ResolvedProjectFile | undefined {
   if (typeof candidate !== 'string') return undefined
   const trimmed = candidate.trim()
   if (!trimmed || !env.folders.length) return undefined
@@ -617,25 +686,29 @@ function resolveProjectFile(
   const dot = fileName.lastIndexOf('.')
   const rawExt = dot > 0 ? fileName.slice(dot + 1).toLowerCase() : undefined
   const ext = rawExt && SAFE_EXTENSIONS.has(rawExt) ? rawExt : undefined
-  return { rootId: root.id, relative, ...(ext ? { ext } : {}) }
+  return { rootId: root.id, relative, trueKey: `${root.id}\n${relative}`, ...(ext ? { ext } : {}) }
 }
 
 interface ResolvedDiffEntry {
   added: number
   removed: number
-  resolved: { rootId: string; relative: string; ext?: string } | undefined
+  resolved: ResolvedProjectFile | undefined
 }
 
 interface ResolvedCandidateEntry {
   op: 'read' | 'write' | 'search'
-  resolved: { rootId: string; relative: string; ext?: string } | undefined
+  resolved: ResolvedProjectFile | undefined
 }
 
 interface ParsedToolRow {
+  toolNameRef: string | undefined
+  rawKindRef: ToolKind | undefined
   input: string | undefined
   title: string | undefined
   locations: readonly string[] | undefined
   actions: NonNullable<Message['tool']>['actions']
+  kind: ToolKind
+  knownHarnessToolName: string | undefined
   cmdText: string | undefined
   cmdPreview: string | undefined
   programs: readonly string[]
@@ -651,15 +724,27 @@ interface ParsedToolRow {
 const parsedToolRowCache = new WeakMap<Message, ParsedToolRow>()
 
 function getParsedToolRow(message: Message): ParsedToolRow {
+  const toolNameRef = message.toolName
+  const rawKindRef = message.tool?.kind
   const input = message.tool?.input
   const title = message.tool?.title
   const locations = message.tool?.locations
   const actions = message.tool?.actions
   const cached = parsedToolRowCache.get(message)
-  if (cached && cached.input === input && cached.title === title && cached.locations === locations && cached.actions === actions) {
+  if (
+    cached
+    && cached.toolNameRef === toolNameRef
+    && cached.rawKindRef === rawKindRef
+    && cached.input === input
+    && cached.title === title
+    && cached.locations === locations
+    && cached.actions === actions
+  ) {
     return cached
   }
   const kind = safeToolKind(message)
+  const trimmedName = toolNameRef?.trim()
+  const knownHarnessToolName = trimmedName && KNOWN_HARNESS_TOOLS.has(trimmedName.toLowerCase()) ? trimmedName : undefined
   const cmdText = kind === 'execute' ? extractCommandText(message) : undefined
   const programs = kind === 'execute' ? extractPrograms(cmdText) : []
   const cmdPreview = cmdText ? previewCommandLine(cmdText) : undefined
@@ -710,10 +795,14 @@ function getParsedToolRow(message: Message): ParsedToolRow {
     }
   }
   const entry: ParsedToolRow = {
+    toolNameRef,
+    rawKindRef,
     input,
     title,
     locations,
     actions,
+    kind,
+    knownHarnessToolName,
     cmdText,
     cmdPreview,
     programs,
@@ -726,11 +815,22 @@ function getParsedToolRow(message: Message): ParsedToolRow {
 }
 
 function mergedIntervalDuration(intervals: Array<[number, number]>): number {
-  if (!intervals.length) return 0
-  const sorted = intervals.toSorted((a, b) => a[0] - b[0] || a[1] - b[1])
+  const len = intervals.length
+  if (len === 0) return 0
+  if (len === 1) return intervals[0]![1] - intervals[0]![0]
+  let isOrdered = true
+  for (let i = 1; i < len; i++) {
+    const prev = intervals[i - 1]!
+    const cur = intervals[i]!
+    if (cur[0] < prev[0] || (cur[0] === prev[0] && cur[1] < prev[1])) {
+      isOrdered = false
+      break
+    }
+  }
+  const sorted = isOrdered ? intervals : intervals.toSorted((a, b) => a[0] - b[0] || a[1] - b[1])
   let total = 0
   let [curStart, curEnd] = sorted[0]!
-  for (let i = 1; i < sorted.length; i++) {
+  for (let i = 1; i < len; i++) {
     const [start, end] = sorted[i]!
     if (start <= curEnd) curEnd = Math.max(curEnd, end)
     else {
@@ -972,27 +1072,41 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     }
   }
 
-  // Active-epoch payload anatomy accumulators
+  // Active-epoch payload anatomy accumulators (bounded top-K buffers defer ref resolution to the <= 8 winners)
+  interface DeferredAnatomyCandidate {
+    id: string
+    label: string
+    bytes: number
+    lines?: number
+    status?: 'ok' | 'failed' | 'redundant'
+    sortBytes: number
+    turnId?: string
+    rowId?: string
+    primaryFile?: { key: string; rootId: string; relative: string; hasDiff: boolean }
+  }
   let activeInstrBytes = 0
   let activeInstrItems = 0
-  const activeInstrEntries: Array<ContextPanelAnatomyItem & { sortBytes: number }> = []
+  const activeInstrTop = createTopK<DeferredAnatomyCandidate>()
   let activeUserBytes = 0
   let activeUserItems = 0
-  const activeUserEntries: Array<ContextPanelAnatomyItem & { sortBytes: number }> = []
+  const activeUserTop = createTopK<DeferredAnatomyCandidate>()
   let activeReasoningBytes = 0
   let activeReasoningItems = 0
-  const activeReasoningEntries: Array<ContextPanelAnatomyItem & { sortBytes: number }> = []
+  const activeReasoningTop = createTopK<DeferredAnatomyCandidate>()
   let activeAssistantBytes = 0
   let activeAssistantItems = 0
-  const activeAssistantEntries: Array<ContextPanelAnatomyItem & { sortBytes: number }> = []
+  const activeAssistantTop = createTopK<DeferredAnatomyCandidate>()
   let activeToolOutBytes = 0
   let activeToolOutItems = 0
   let activeNoiseBytes = 0
-  const activeToolEntries: Array<ContextPanelAnatomyItem & { sortBytes: number }> = []
+  const activeToolTop = createTopK<DeferredAnatomyCandidate>()
   let largestToolBytes = 0
   let largestToolLines: number | undefined
   let largestToolLabel: string | undefined
   let largestToolRowId: string | undefined
+
+  const hasProjectedSteps = Boolean(projectedWindowSteps && projectedWindowSteps.length > 0)
+  const earlierTurnsOffset = history?.earlier.turns ?? 0
 
   // Step-level tool attribution & chronological phase ribbon accumulators
   const turnToolEvents = new Map<
@@ -1085,32 +1199,35 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       else allTurnsHaveUsage = false
 
       if (inActiveEpoch && payload) {
-        const turnRef = turnOf(message.id)
-        const turnNo = turnRef?.number ?? userTurnCount
+        const turnNo = userTurnCount + earlierTurnsOffset
         if (payload.briefBytes > 0) {
           activeInstrBytes += payload.briefBytes
           activeInstrItems++
-          activeInstrEntries.push({
-            id: `brief-${userTurnCount}`,
-            label: 'Agent 指令',
-            bytes: payload.briefBytes,
-            sortBytes: payload.briefBytes,
-            ...(turnRef ? { turn: turnRef } : {}),
-          })
+          if (acceptsTopK(activeInstrTop, payload.briefBytes)) {
+            pushTopK(activeInstrTop, {
+              id: `brief-${userTurnCount}`,
+              label: 'brief',
+              bytes: payload.briefBytes,
+              sortBytes: payload.briefBytes,
+              turnId: message.id,
+            })
+          }
         }
         if (payload.textBytes > 0 || (message.fileRefs?.length ?? 0) > 0 || (message.attachments?.length ?? 0) > 0) {
           activeUserBytes += payload.textBytes
           activeUserItems++
-          const refNote = message.fileRefs?.length ? ` · @${message.fileRefs.length}` : ''
-          const attNote = message.attachments?.length ? ` · +${message.attachments.length}` : ''
-          activeUserEntries.push({
-            id: `user-${userTurnCount}`,
-            label: `#${turnNo}${refNote}${attNote}`,
-            bytes: payload.textBytes,
-            ...(payload.textLines > 0 ? { lines: payload.textLines } : {}),
-            sortBytes: payload.textBytes,
-            ...(turnRef ? { turn: turnRef } : {}),
-          })
+          if (acceptsTopK(activeUserTop, payload.textBytes)) {
+            const refNote = message.fileRefs?.length ? ` · @${message.fileRefs.length}` : ''
+            const attNote = message.attachments?.length ? ` · +${message.attachments.length}` : ''
+            pushTopK(activeUserTop, {
+              id: `user-${userTurnCount}`,
+              label: `#${turnNo}${refNote}${attNote}`,
+              bytes: payload.textBytes,
+              ...(payload.textLines > 0 ? { lines: payload.textLines } : {}),
+              sortBytes: payload.textBytes,
+              turnId: message.id,
+            })
+          }
         }
       }
       continue
@@ -1136,8 +1253,9 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
           ...(currentTurnId ? { turnId: currentTurnId } : {}),
         })
       }
-      const startMs = Date.parse(message.createdAt ?? '')
-      const endMs = Date.parse(message.completedAt ?? '')
+      const msgPayload = payload ?? getCachedMessagePayload(message)
+      const startMs = msgPayload.createdAtMs
+      const endMs = msgPayload.completedAtMs
       if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
         const netModelMs = Math.max(0, Math.round(endMs - startMs - (rMs ?? 0)))
         if (netModelMs >= 80) {
@@ -1149,30 +1267,34 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
         }
       }
       if (inActiveEpoch && payload) {
-        const turnRef = currentTurnId ? turnOf(currentTurnId) : undefined
+        const turnNo = userTurnCount > 0 ? userTurnCount + earlierTurnsOffset : undefined
         if (payload.reasoningBytes > 0) {
           activeReasoningBytes += payload.reasoningBytes
           activeReasoningItems++
-          activeReasoningEntries.push({
-            id: `reason-${assistantStepCount}`,
-            label: turnRef ? `#${turnRef.number} · #${assistantStepCount}` : `#${assistantStepCount}`,
-            bytes: payload.reasoningBytes,
-            ...(payload.reasoningLines > 0 ? { lines: payload.reasoningLines } : {}),
-            sortBytes: payload.reasoningBytes,
-            ...(turnRef ? { turn: turnRef } : {}),
-          })
+          if (acceptsTopK(activeReasoningTop, payload.reasoningBytes)) {
+            pushTopK(activeReasoningTop, {
+              id: `reason-${assistantStepCount}`,
+              label: turnNo !== undefined ? `#${turnNo} · #${assistantStepCount}` : `#${assistantStepCount}`,
+              bytes: payload.reasoningBytes,
+              ...(payload.reasoningLines > 0 ? { lines: payload.reasoningLines } : {}),
+              sortBytes: payload.reasoningBytes,
+              ...(currentTurnId ? { turnId: currentTurnId } : {}),
+            })
+          }
         }
         if (payload.textBytes > 0) {
           activeAssistantBytes += payload.textBytes
           activeAssistantItems++
-          activeAssistantEntries.push({
-            id: `asst-${assistantStepCount}`,
-            label: turnRef ? `#${turnRef.number} · #${assistantStepCount}` : `#${assistantStepCount}`,
-            bytes: payload.textBytes,
-            ...(payload.textLines > 0 ? { lines: payload.textLines } : {}),
-            sortBytes: payload.textBytes,
-            ...(turnRef ? { turn: turnRef } : {}),
-          })
+          if (acceptsTopK(activeAssistantTop, payload.textBytes)) {
+            pushTopK(activeAssistantTop, {
+              id: `asst-${assistantStepCount}`,
+              label: turnNo !== undefined ? `#${turnNo} · #${assistantStepCount}` : `#${assistantStepCount}`,
+              bytes: payload.textBytes,
+              ...(payload.textLines > 0 ? { lines: payload.textLines } : {}),
+              sortBytes: payload.textBytes,
+              ...(currentTurnId ? { turnId: currentTurnId } : {}),
+            })
+          }
         }
       }
       continue
@@ -1210,12 +1332,9 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     }
 
     // Ordinary tool call
-    const kind = safeToolKind(message)
-    const rawToolName = message.toolName?.trim()
-    const detailName =
-      showDetailedNames && !standard && rawToolName && KNOWN_HARNESS_TOOLS.has(rawToolName.toLowerCase())
-        ? rawToolName
-        : baseToolGroup(message)
+    const parsedRow = getParsedToolRow(message)
+    const { kind, knownHarnessToolName } = parsedRow
+    const detailName = showDetailedNames && !standard && knownHarnessToolName ? knownHarnessToolName : baseToolGroup(message)
     const timing = cachedToolTiming(message)
     const { state, failed, roundedMs: measuredMs, interval } = timing
     if (interval) toolIntervals.push(interval)
@@ -1288,8 +1407,6 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     }
     detailGroups.set(detailName, group)
 
-    const parsedRow = getParsedToolRow(message)
-
     // Command execution tracking
     if (kind === 'execute') {
       cmdTotalRuns++
@@ -1324,7 +1441,8 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     }
 
     // File operations tracking (resolved paths and diff line counts are cached per tool message & workspace folder set)
-    const diffs = appliedDiffs(message)
+    const rawDiffs = appliedDiffs(message)
+    const diffs = rawDiffs.length > 0 ? rawDiffs : EMPTY_DIFFS
     if (parsedRow.resolvedEnvKey !== folderEnv.envKey || parsedRow.resolvedDiffsRef !== diffs) {
       const preferred = parsedRow.preferredFolderId
         ? (folderEnv.folders.find(folder => folder.id === parsedRow.preferredFolderId) ?? folderEnv.folders[0])
@@ -1364,7 +1482,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
         totalAddedLines += added
         totalRemovedLines += removed
         if (resolved) {
-          const trueKey = `${resolved.rootId}\n${resolved.relative}`
+          const { trueKey } = resolved
           trueFilesModified.add(trueKey)
           // Modifying a file invalidates previously cached read ranges so a post-edit verification read is not counted as redundant
           trueFileReadRanges.delete(trueKey)
@@ -1375,7 +1493,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
           }
         }
         if (showDetailedNames && resolved) {
-          const key = `${resolved.rootId}\n${resolved.relative}`
+          const key = resolved.trueKey
           const acc = fileMap.get(key) ?? {
             key,
             path: resolved.relative,
@@ -1429,7 +1547,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
 
         let isRedundantHere = false
         if (resolved) {
-          const trueKey = `${resolved.rootId}\n${resolved.relative}`
+          const { trueKey } = resolved
           if (!primaryResolvedFile) {
             primaryResolvedFile = { key: trueKey, rootId: resolved.rootId, relative: resolved.relative, hasDiff: false }
           }
@@ -1463,7 +1581,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
         }
 
         if (showDetailedNames && resolved) {
-          const key = `${resolved.rootId}\n${resolved.relative}`
+          const key = resolved.trueKey
           const acc = fileMap.get(key) ?? {
             key,
             path: resolved.relative,
@@ -1512,19 +1630,22 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       }
     }
 
-    // Build safe human-readable label for step attribution & active payload anatomy
-    const safeActionLabel =
-      showDetailedNames && kind === 'execute' && parsedRow.cmdPreview
-        ? `${detailName} · ${parsedRow.cmdPreview.slice(0, 68)}`
-        : showDetailedNames && primaryResolvedFile
-          ? `${detailName} · ${primaryResolvedFile.relative}`
-          : kind === 'execute' && parsedRow.programs[0]
-            ? `${detailName} (${parsedRow.programs[0]})`
-            : detailName
-
-    const toolOutBytesForRow = payload ? payload.toolOutputBytes : getCachedMessagePayload(message).toolOutputBytes
-    if (currentTurnId) {
-      const tMsRaw = Date.parse(message.startedAt ?? message.createdAt ?? message.completedAt ?? '')
+    if (hasProjectedSteps && currentTurnId) {
+      const safeActionLabel =
+        showDetailedNames && kind === 'execute' && parsedRow.cmdPreview
+          ? `${detailName} · ${parsedRow.cmdPreview.slice(0, 68)}`
+          : showDetailedNames && primaryResolvedFile
+            ? `${detailName} · ${primaryResolvedFile.relative}`
+            : kind === 'execute' && parsedRow.programs[0]
+              ? `${detailName} (${parsedRow.programs[0]})`
+              : detailName
+      const msgPayload = payload ?? getCachedMessagePayload(message)
+      const toolOutBytesForRow = msgPayload.toolOutputBytes
+      const tMsRaw = Number.isFinite(msgPayload.startedAtMs)
+        ? msgPayload.startedAtMs
+        : Number.isFinite(msgPayload.createdAtMs)
+          ? msgPayload.createdAtMs
+          : msgPayload.completedAtMs
       const list = turnToolEvents.get(currentTurnId) ?? []
       list.push({
         atMs: Number.isFinite(tMsRaw) ? tMsRaw : undefined,
@@ -1550,33 +1671,37 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
         activeToolOutItems++
         const isNoise = failed || toolWasRedundantRead
         if (isNoise) activeNoiseBytes += payload.toolOutputBytes
-        if (payload.toolOutputBytes > largestToolBytes) {
-          largestToolBytes = payload.toolOutputBytes
-          largestToolLines = payload.toolOutputLines > 0 ? payload.toolOutputLines : undefined
-          largestToolLabel = safeActionLabel
-          largestToolRowId = message.id
+        const isNewLargest = payload.toolOutputBytes > largestToolBytes
+        const qualifiesTop = acceptsTopK(activeToolTop, payload.toolOutputBytes)
+        if (isNewLargest || qualifiesTop) {
+          const safeActionLabel =
+            showDetailedNames && kind === 'execute' && parsedRow.cmdPreview
+              ? `${detailName} · ${parsedRow.cmdPreview.slice(0, 68)}`
+              : showDetailedNames && primaryResolvedFile
+                ? `${detailName} · ${primaryResolvedFile.relative}`
+                : kind === 'execute' && parsedRow.programs[0]
+                  ? `${detailName} (${parsedRow.programs[0]})`
+                  : detailName
+          if (isNewLargest) {
+            largestToolBytes = payload.toolOutputBytes
+            largestToolLines = payload.toolOutputLines > 0 ? payload.toolOutputLines : undefined
+            largestToolLabel = safeActionLabel
+            largestToolRowId = message.id
+          }
+          if (qualifiesTop) {
+            pushTopK(activeToolTop, {
+              id: `tool-${msgIdx}`,
+              label: safeActionLabel,
+              bytes: payload.toolOutputBytes,
+              ...(payload.toolOutputLines > 0 ? { lines: payload.toolOutputLines } : {}),
+              status: failed ? 'failed' : toolWasRedundantRead ? 'redundant' : 'ok',
+              sortBytes: payload.toolOutputBytes,
+              ...(currentTurnId ? { turnId: currentTurnId } : {}),
+              rowId: message.id,
+              ...(primaryResolvedFile ? { primaryFile: primaryResolvedFile } : {}),
+            })
+          }
         }
-        const turnRef = currentTurnId ? turnOf(currentTurnId) : undefined
-        const fileRef =
-          showDetailedNames && sessionId && primaryResolvedFile
-            ? refForFileTarget(primaryResolvedFile.key, {
-                sessionId,
-                reference: primaryResolvedFile.relative,
-                rootId: primaryResolvedFile.rootId,
-                ...(primaryResolvedFile.hasDiff ? { view: 'changes' as const } : {}),
-              })
-            : undefined
-        activeToolEntries.push({
-          id: `tool-${msgIdx}`,
-          label: safeActionLabel,
-          bytes: payload.toolOutputBytes,
-          ...(payload.toolOutputLines > 0 ? { lines: payload.toolOutputLines } : {}),
-          status: failed ? 'failed' : toolWasRedundantRead ? 'redundant' : 'ok',
-          sortBytes: payload.toolOutputBytes,
-          ...(turnRef ? { turn: turnRef } : {}),
-          toolRef: refForToolRow(message.id),
-          ...(fileRef ? { fileRef } : {}),
-        })
       }
     }
   }
@@ -1930,9 +2055,9 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     if (stdGuideBytes > activeInstrBytes) {
       activeInstrBytes = stdGuideBytes
       activeInstrItems = Math.max(activeInstrItems, 1 + latestStandardStep.skills)
-      if (!activeInstrEntries.length) {
+      if (!activeInstrTop.items.length) {
         if (latestStandardStep.bytes.instructions > 0) {
-          activeInstrEntries.push({
+          pushTopK(activeInstrTop, {
             id: 'std-instr',
             label: 'instructions',
             bytes: latestStandardStep.bytes.instructions,
@@ -1940,7 +2065,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
           })
         }
         if (latestStandardStep.bytes.skills > 0) {
-          activeInstrEntries.push({
+          pushTopK(activeInstrTop, {
             id: 'std-skills',
             label: `skills (${latestStandardStep.skills})`,
             bytes: latestStandardStep.bytes.skills,
@@ -1956,7 +2081,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       if (descBytes > 0) {
         activeInstrBytes += descBytes
         activeInstrItems++
-        activeInstrEntries.push({
+        pushTopK(activeInstrTop, {
           id: `skill-${sIdx}`,
           label: escapeSecurityText(sk.name).slice(0, 48),
           bytes: descBytes,
@@ -1966,11 +2091,32 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
     }
   }
 
-  const topEntries = (list: Array<ContextPanelAnatomyItem & { sortBytes: number }>): ContextPanelAnatomyItem[] =>
-    list
+  const finalizeTopEntries = (buf: TopKBuffer<DeferredAnatomyCandidate>): ContextPanelAnatomyItem[] =>
+    buf.items
       .sort((a, b) => b.sortBytes - a.sortBytes)
-      .slice(0, ANATOMY_ITEM_LIMIT)
-      .map(({ sortBytes: _sortBytes, ...rest }) => rest)
+      .map(cand => {
+        const turn = cand.turnId ? turnOf(cand.turnId) : undefined
+        const toolRef = cand.rowId ? refForToolRow(cand.rowId) : undefined
+        const fileRef =
+          showDetailedNames && sessionId && cand.primaryFile
+            ? refForFileTarget(cand.primaryFile.key, {
+                sessionId,
+                reference: cand.primaryFile.relative,
+                rootId: cand.primaryFile.rootId,
+                ...(cand.primaryFile.hasDiff ? { view: 'changes' as const } : {}),
+              })
+            : undefined
+        return {
+          id: cand.id,
+          label: cand.label,
+          bytes: cand.bytes,
+          ...(cand.lines !== undefined ? { lines: cand.lines } : {}),
+          ...(cand.status ? { status: cand.status } : {}),
+          ...(turn ? { turn } : {}),
+          ...(toolRef ? { toolRef } : {}),
+          ...(fileRef ? { fileRef } : {}),
+        }
+      })
 
   const rawCategories: ContextPanelAnatomyCategory[] = []
   if (activeToolOutBytes > 0) {
@@ -1979,7 +2125,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       bytes: activeToolOutBytes,
       items: activeToolOutItems,
       ...(activeNoiseBytes > 0 ? { noiseBytes: activeNoiseBytes } : {}),
-      entries: topEntries(activeToolEntries),
+      entries: finalizeTopEntries(activeToolTop),
     })
   }
   if (schemaBytes > 0) {
@@ -2001,7 +2147,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       id: 'reasoning',
       bytes: activeReasoningBytes,
       items: activeReasoningItems,
-      entries: topEntries(activeReasoningEntries),
+      entries: finalizeTopEntries(activeReasoningTop),
     })
   }
   if (activeAssistantBytes > 0) {
@@ -2009,7 +2155,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       id: 'assistant',
       bytes: activeAssistantBytes,
       items: activeAssistantItems,
-      entries: topEntries(activeAssistantEntries),
+      entries: finalizeTopEntries(activeAssistantTop),
     })
   }
   if (activeUserBytes > 0) {
@@ -2017,15 +2163,15 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       id: 'userAndRefs',
       bytes: activeUserBytes,
       items: activeUserItems,
-      entries: topEntries(activeUserEntries),
+      entries: finalizeTopEntries(activeUserTop),
     })
   }
   if (activeInstrBytes > 0) {
     rawCategories.push({
       id: 'instructionsAndSkills',
       bytes: activeInstrBytes,
-      items: Math.max(1, activeInstrItems),
-      entries: topEntries(activeInstrEntries),
+      items: activeUserItems >= 0 ? Math.max(1, activeInstrItems) : 1,
+      entries: finalizeTopEntries(activeInstrTop),
     })
   }
 
