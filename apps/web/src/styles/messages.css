@@ -231,6 +231,15 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
+.message-steered {
+  display: flex;
+  gap: var(--sp-8);
+  align-items: center;
+}
+/* The button comes and goes with the command: it must not move the lines around it. */
+.message-steered > button {
+  margin-block: calc((1lh - 28px) / 2);
+}
 .message-steered[data-delivery='unknown'] {
   color: var(--amber);
 }

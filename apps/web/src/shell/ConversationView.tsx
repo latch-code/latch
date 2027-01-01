@@ -1412,6 +1412,9 @@ export function ConversationView({
                                                           active={active}
                                                           changes={transcriptChanges}
                                                           {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
+                                                          {...(catalog?.features?.moveToBackground && access.scopes.has('run')
+                                                            ? { onMoveToBackground: shell.moveToBackground }
+                                                            : {})}
                                                           onReveal={reading.reveal}
                                                           onInspectSubagent={shell.inspectSubagent}
                                                           inspectedSubagentId={shell.inspectedSubagentId}

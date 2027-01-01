@@ -139,6 +139,7 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | `POST /tasks/:id/prompt`、`/tasks/:id/queue…`、`/tasks/:id/questions/:qid/answer` | `run`（读排队编辑正文另需 `view`；私有会话另需 `all`） | 发送或入队消息、队列增删改调序、`steer` 追加、`interrupt` 打断并发送、`resume` 一键恢复与 `clear` 批量清理、回答表单或提交异步回答（携带所见的 `asyncReply`） |
 | `PATCH` / `DELETE /tasks/:id`、`POST /tasks/batch`、`POST /tasks/:id/attend` | `run`（`attend` 的 `opened` 仅需 `view`；私有会话另需 `all`） | 元数据修改、带可选临时产物/工作树释放的删除、批处理与看板已读核对 |
 | `POST /tasks/:id/cancel`、`…/stop-subagent`、`…/stop-background`、`…/keep-waiting`、`…/computer-stop` | `view` | 停止运行（`force` 须带 `runId`）、停子 Agent、停一项后台工作、推迟静默提示、停止本机操控工具 |
+| `POST /tasks/:id/background-command` | `run`（私有会话另需 `all`） | 先审计，再把 `messageId` 那条追加所等的前台命令转到后台；已经结束或转不了答 `409 command-not-movable` |
 | `POST /tasks/:id/warm` | `run` | 先审计，再为空闲的外部 Harness 会话提前启动进程：每会话每分钟至多一次，与 Agent 预热共用每设备与全机上限；不合适只答 `{ accepted: false }` |
 | `POST /approvals/:id` | 拒绝 `view`；批 R1 `approve:standard`；批 R2 `approve:elevated`；批 L3 `run` | 串行审批决定与可选拒绝附言 |
 | `POST /tasks/:id/config`、`GET …/config-requests/:rid`、`POST …/check` | 修改与核对 `run`（放宽 Standard 档位另需对应批准权）；查回执限原设备 `view` | 会话配置变更与空闲只读核对 |

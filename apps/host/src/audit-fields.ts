@@ -535,6 +535,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'task.question.answered': { sessionId: 'short', questionId: 'short' },
   'task.subagent.stopped': { sessionId: 'short', subagentId: 'short' },
   'task.background.stopped': { sessionId: 'short' },
+  'task.command.backgrounded': { sessionId: 'short', messageId: 'short' },
   'task.warm.requested': { sessionId: 'short' },
   'task.tool.judged': { sessionId: 'short', callHash: 'short', modeHash: 'short', kind: 'show', outcome: 'show', source: 'show' },
   'task.turn.self-started': { sessionId: 'short', runId: 'short', cause: 'show' },

@@ -1554,6 +1554,34 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
     })
   })
 
+  it('marks an addition that begins with a path as composed, and no command', async () => {
+    const h = harness()
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+    void h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/work/trace.log first' }] }).catch(() => {})
+    const texts = ['/work/trace.log look', '/* a comment */', '/review main/next', 'see /work/trace.log', '/']
+    for (const text of texts) await h.wire.request('_session/steering', { sessionId, prompt: [{ type: 'text', text }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(6))
+    expect(q.prompts.map(item => item.client_composed)).toEqual([undefined, true, true, undefined, undefined, undefined])
+    await h.wire.stop('kill', 0)
+  })
+
+  it('does not take Claude’s empty word on lost background work for the end of the prompt', async () => {
+    const h = harness()
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+    let over = false
+    const turn = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'go on' }] }).finally(() => (over = true))
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(1))
+    const result = { type: 'result', subtype: 'success', origin: { kind: 'task-notification' } }
+    q.out.push({ ...result, num_turns: 0, result: '' })
+    for (let i = 0; i < 5; i++) await tick()
+    expect(over).toBe(false)
+    // One that did something is a turn's end as before.
+    q.out.push({ ...result, num_turns: 1, result: 'done' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
   it('settles a steered turn whose results name no message at idle, and fails it when that cycle failed', async () => {
     const h = harness()
     await h.wire.request('initialize', {})

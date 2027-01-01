@@ -767,6 +767,8 @@ export interface Message {
   steered?: true
   /** Per-message evidence from a wire that can distinguish queueing from consumption. Never inferred from unrelated output. */
   steerDelivery?: 'pending' | 'consumed' | 'not-delivered' | 'unknown'
+  /** With `pending`: the turn waits for a command, which `POST /tasks/:id/background-command` lets go on beside it. */
+  steerWaitsFor?: 'command'
   /** User: this turn began a new context. The agent saw none of the messages before it; they stay in the history. */
   freshContext?: true
   /**

@@ -206,6 +206,8 @@ export interface HostFeatures {
   runLiveness?: true
   /** `TaskDetail.background` and `TaskSummary.background`, and `POST /tasks/:id/stop-background` stops one of them. */
   backgroundWork?: true
+  /** `POST /tasks/:id/background-command`, for an added message with `steerWaitsFor`. */
+  moveToBackground?: true
   /** A cancel takes `force`: the run was asked to stop already, and the person will not wait for the Harness any longer. */
   forceStop?: true
   /** `POST /tasks/:id/warm`: the process of a session at rest may start while the person writes. */

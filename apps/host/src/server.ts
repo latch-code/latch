@@ -1344,6 +1344,8 @@ const cancelSchema = z
 const stopSubagentSchema = z.strictObject({ subagentId: opaqueId })
 /** `BackgroundWork.id`, as the Harness's driver gave it. */
 const stopBackgroundSchema = z.strictObject({ workId: z.string().min(1).max(256) })
+/** `Message.id` of an added message with `steerWaitsFor`. */
+const backgroundCommandSchema = z.strictObject({ messageId: opaqueId })
 const warmSchema = z.strictObject({})
 /** 停 on 「操控这台 Mac」 in one session: nothing to say. */
 const computerStopSchema = z.strictObject({}).optional()
@@ -19160,6 +19162,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         configCheck: true,
         runLiveness: true,
         backgroundWork: true,
+        moveToBackground: true,
         forceStop: true,
         sessionWarm: true,
         queueInterrupt: true,
@@ -25299,6 +25302,30 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { accepted: true })
         return true
       }
+      if (method === 'POST' && action === 'background-command') {
+        // The command outlives its turn from here on, so nothing happens without the record.
+        requireScope(caller, 'run')
+        limits.classC.take(caller.device.id)
+        const { messageId } = backgroundCommandSchema.parse(await jsonBody(req))
+        await assertSessionAccess(caller, id)
+        assertWritable(id)
+        const seq = await audited({
+          action: 'task.command.backgrounded',
+          actor: actorOf(caller),
+          target: id,
+          detail: { sessionId: id, messageId },
+        })
+        let moved = false
+        try {
+          recheck(caller, 'run')
+          moved = await hub!.moveToBackground(id, messageId)
+        } finally {
+          if (!moved) auditFailed(seq, caller)
+        }
+        if (!moved) throw new AppError(409, 'command-not-movable', '这条命令已经结束，或它的 Harness 不能把它转到后台。')
+        json(res, { accepted: true })
+        return true
+      }
       if (method === 'POST' && action === 'warm') {
         requireScope(caller, 'run')
         limits.classC.take(caller.device.id)
@@ -28904,7 +28931,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return
       }
       const task = path.match(
-        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|stop-background|warm|attend|computer-stop|conversation-references|browser-origins|side-questions|history))?$/,
+        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|stop-background|background-command|warm|attend|computer-stop|conversation-references|browser-origins|side-questions|history))?$/,
       )
       if (task && (await handleTask(req, res, caller, safeDecode(task[1]!), task[2], method))) return
       const approval = path.match(/^\/link\/api\/approvals\/([^/]+)$/)

@@ -2252,6 +2252,12 @@ export class HarnessHub implements Bridge {
     return bridge.stopBackground ? bridge.stopBackground(sessionId, workId) : false
   }
 
+  /** See `Bridge.moveToBackground`. */
+  async moveToBackground(sessionId: string, messageId: string): Promise<boolean> {
+    const { bridge } = await this.route(sessionId)
+    return bridge.moveToBackground ? bridge.moveToBackground(sessionId, messageId) : false
+  }
+
   async markOutsideContent(sessionId: string, origin?: MessageOrigin): Promise<void> {
     this.options.outsideContent?.(sessionId, 'mark')
     const { bridge } = await this.route(sessionId)

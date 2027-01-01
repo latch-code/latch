@@ -17,6 +17,7 @@ async function fixture() {
   const background: BackgroundWork[] = []
   const stopped: string[] = []
   const warmed: string[] = []
+  const moved: string[][] = []
   const cancel = vi.fn<Bridge['cancel']>()
   const provider: ModelProvider = {
     id: 'background-model',
@@ -61,6 +62,7 @@ async function fixture() {
             },
             cancel,
             warm: async (id: string) => warmed.push(id) > 0,
+            moveToBackground: async (id: string, messageId: string) => messageId === 'waits' && moved.push([id, messageId]) > 0,
             stopBackground: async (_id: string, workId: string) => background.some(work => work.id === workId) && stopped.push(workId) > 0,
           })
         },
@@ -90,7 +92,7 @@ async function fixture() {
       .split('\n')
       .map(line => JSON.parse(line) as { seq: number; action: string; actor: { deviceId?: string }; detail: Record<string, unknown> })
       .filter(record => record.action === action)
-  return { host, owner, background, stopped, warmed, cancel, start, summary, records }
+  return { host, owner, background, stopped, warmed, moved, cancel, start, summary, records }
 }
 
 const server: BackgroundWork = { id: 'command-1', kind: 'command', label: 'pnpm dev --secret-name', stoppable: true }
@@ -137,6 +139,28 @@ it('lets any device that reads the session stop one piece of it, on record, and 
   expect(unrecorded.headers.get('x-latch-audit')).toBe('failed')
   expect(await unrecorded.json()).toEqual({ accepted: true })
   expect(stopped).toHaveLength(2)
+})
+
+it('moves the command an added message waits for to the background, on record, and not without the record', async () => {
+  const { host, owner, moved, start, records } = await fixture()
+  const id = await start('hello')
+  const move = (messageId: string, device = owner) => device.request(`tasks/${id}/background-command`, { body: { messageId } })
+  expect((await move('waits', await host.enroll({ scopes: ['view'] }))).status).toBe(403)
+  expect((await move('')).status).toBe(400)
+  expect(await (await move('waits')).json()).toEqual({ accepted: true })
+  expect(moved).toEqual([[id, 'waits']])
+  expect((await records('task.command.backgrounded')).map(record => record.detail)).toEqual([{ sessionId: id, messageId: 'waits' }])
+
+  const late = await move('read-by-now')
+  expect(late.status).toBe(409)
+  expect(await late.json()).toMatchObject({ error: 'command-not-movable' })
+  const refused = (await records('task.command.backgrounded')).at(-1)!
+  await vi.waitFor(async () => expect((await records('action.failed')).at(-1)?.detail).toEqual({ refSeq: refused.seq }))
+
+  const failing = vi.spyOn(host.host.security.audit, 'append').mockRejectedValue(new AppError(503, 'audit-unavailable', '审计记录写入失败'))
+  expect((await move('waits')).status).toBe(503)
+  failing.mockRestore()
+  expect(moved).toHaveLength(1)
 })
 
 it('passes a forced stop to the driver with its run, on record, and refuses one that names no run', async () => {

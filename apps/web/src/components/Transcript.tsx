@@ -86,6 +86,7 @@ import {
   ThinkingBody,
   settledThoughtWords,
   TurnEditLocked,
+  MoveToBackground,
   type LiveReasoning,
   type Speaker,
 } from './MessageRow.tsx'
@@ -1513,6 +1514,8 @@ interface TranscriptProps {
   onCopyError?: (error: unknown) => void
   /** Stops one subagent that can be stopped alone, by its row's ID; rejects when that failed, after saying so. */
   onStopSubagent?: (subagentId: string) => Promise<void>
+  /** Moves the command an added message waits for to the background, by the message's ID. */
+  onMoveToBackground?: (messageId: string) => Promise<void>
   /** Opens or closes the child conversation, remembering its trigger for the return. */
   onInspectSubagent?: (subagentId: string | null, opener?: HTMLElement) => void
   /** Currently inspected subagent ID, used to highlight its transcript row without invalidating turn history caches. */
@@ -1569,6 +1572,7 @@ export const Transcript = memo(function Transcript({
     onSource,
     onCopyError,
     onStopSubagent,
+    onMoveToBackground,
     onInspectSubagent,
     inspectedSubagentId,
     onReveal,
@@ -1985,7 +1989,9 @@ export const Transcript = memo(function Transcript({
                     <TurnSlotContext.Provider value={windowing.slot}>
                       <LinkDeliveryKey.Provider value={deliveryScope ? `${deliveryScope}\0${sessionId}` : undefined}>
                         <QuestionReplySources.Provider value={questionSources}>
-                          <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                          <MoveToBackground.Provider value={onMoveToBackground}>
+                            <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                          </MoveToBackground.Provider>
                         </QuestionReplySources.Provider>
                       </LinkDeliveryKey.Provider>
                     </TurnSlotContext.Provider>

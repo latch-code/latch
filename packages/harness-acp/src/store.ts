@@ -497,6 +497,7 @@ const message = z.object({
   teamRequest: z.literal(true).optional(),
   steered: z.literal(true).optional(),
   steerDelivery: z.enum(['pending', 'consumed', 'not-delivered', 'unknown']).optional(),
+  steerWaitsFor: z.literal('command').optional(),
   freshContext: z.literal(true).optional(),
   nativeFork: z.literal(true).optional(),
   ownTurn: z.object({ cause: z.enum(OWN_TURN_CAUSES).catch('other'), after: z.string().max(128).optional() }).optional(),

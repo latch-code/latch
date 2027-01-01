@@ -79,6 +79,8 @@ export interface ClaudeQuery extends AsyncIterable<unknown> {
   supportedCommands(): Promise<unknown[]>
   getContextUsage(): Promise<unknown>
   stopTask(taskId: string): Promise<void>
+  /** Moves a call Claude waits for to the background. `false`: nothing of that ID runs in the foreground. */
+  backgroundTasks?(toolUseId: string): Promise<boolean>
   /** `applied`: the model and effort in force, whatever set them. */
   getSettings?(): Promise<unknown>
   renameSession?(title: string, sessionId: string): Promise<unknown>
@@ -417,6 +419,9 @@ class Inbox implements AsyncIterable<unknown> {
 /** Minimum gap between mid-turn context usage samples on long multi-step turns. */
 const LIVE_CONTEXT_SAMPLE_MS = 15_000
 
+/** Enough of a record's end for the last turn. */
+const RECENT_BYTES = 2 * 1024 * 1024
+
 /** A turn Claude began by itself: a timer it set, or background work of its own that ended. */
 interface OwnRun {
   /** Latch did not take it: it is interrupted, and nothing more it does is reported. */
@@ -429,7 +434,7 @@ interface OwnRun {
 interface Turn {
   uuid: string
   uuids: Set<string>
-  pendingSteers?: Map<string, PromptContext['steerDelivery']>
+  pendingSteers?: Map<string, PromptContext | undefined>
   usage?: TurnTokens
   /** Per-assistant-message usage observed mid-turn, deduplicated by message ID so multi-block frames never double-count. */
   stepUsages?: Map<string, TurnTokens>
@@ -503,6 +508,21 @@ interface StreamedMessage {
 
 /** As `AgentProcess.write` does for the other wires, as the SDK writes to the pipe itself: half a character is one nobody can read. */
 const wellFormed = (value: string) => value.replace(/\p{Surrogate}/gu, '\ufffd')
+
+/** As Claude Code tells a path from a command: a second slash in the first word, or a comment's start. */
+const beginsWithPath = (blocks: z.infer<typeof promptParams>['prompt']): boolean =>
+  /^\s*\/(?:[^\s/]*\/|\*)/u.test(blocks[0]?.type === 'text' ? (blocks[0].text ?? '') : '')
+
+/**
+ * How Claude Code ends a cycle in which it only told the model of work lost with an earlier process: ahead of the prompt
+ * that resumed the session, whose own answer is still to come.
+ */
+const endsNothing = (message: Record<string, unknown>): boolean =>
+  isRecord(message.origin)
+  && message.origin.kind === 'task-notification'
+  && message.subtype === 'success'
+  && message.num_turns === 0
+  && message.result === ''
 
 function promptContent(blocks: z.infer<typeof promptParams>['prompt']): unknown[] {
   const content: unknown[] = []
@@ -648,6 +668,8 @@ interface Session {
   tasksById: Map<string, Child>
   /** Active non-ambient background task IDs reported by Claude Code (`task_started`, `task_updated`, `background_tasks_changed`). */
   backgroundTasks: Set<string>
+  /** The commands Claude waits for in its own turn and can move to the background, by call. */
+  foreground: Set<string>
   /** What it last said goes on in the background, and the calls that began tasks, by the task's ID. */
   background: ReportedWork[]
   taskCalls: Map<string, string | undefined>
@@ -1212,6 +1234,7 @@ export class ClaudeWire implements AgentWire {
       children: new Map<string, Child>(),
       tasksById: new Map<string, Child>(),
       backgroundTasks: new Set<string>(),
+      foreground: new Set<string>(),
       background: [],
       taskCalls: new Map(),
       tasks: new Map() as TaskList,
@@ -1616,7 +1639,8 @@ export class ClaudeWire implements AgentWire {
     const content = promptContent(parsed.data.prompt)
     const turn = this.turn
     if (!turn || turn.cancelled || turn.stopped || turn.own?.refused) return Promise.resolve({ outcome: 'promptRequired' })
-    const uuid = randomUUID()
+    // Claude's record keeps it, so the row is found there after a restart (`deliveries`).
+    const uuid = context?.messageId ?? randomUUID()
     if (
       !session.inbox.push({
         type: 'user',
@@ -1626,23 +1650,58 @@ export class ClaudeWire implements AgentWire {
         uuid,
         priority: 'next',
         origin: { kind: 'human' },
+        // Claude would hold a path back until the turn is over, as it does a command.
+        ...(beginsWithPath(parsed.data.prompt) ? { client_composed: true } : {}),
       })
     )
       return Promise.resolve({ outcome: 'failed' })
     remember(session.sent, uuid, true)
     turn.uuids.add(uuid)
-    ;(turn.pendingSteers ??= new Map()).set(uuid, context?.steerDelivery)
+    ;(turn.pendingSteers ??= new Map()).set(uuid, context)
     // Another steer may arrive in the quiet interval between cycles. Retain the last result and its recovery timer.
     context?.steerDelivery?.('pending')
+    this.reportWaits(session)
     const answer = { outcome: 'injected' as const }
     onResult?.(answer)
     return Promise.resolve(answer)
   }
 
+  /** Says of every addition still waiting whether it waits for a command that could go on in the background. */
+  private reportWaits(session: Session): void {
+    for (const context of this.turn?.pendingSteers?.values() ?? []) context?.steerWaits?.(session.foreground.size > 0)
+  }
+
+  /** The command is over, or runs in the background now. */
+  private leftForeground(session: Session, toolUseId: string): void {
+    if (session.foreground.delete(toolUseId)) this.reportWaits(session)
+  }
+
+  async moveToBackground(): Promise<boolean> {
+    const { session, turn } = this
+    // What is being stopped must not outlive the stop.
+    if (!session || !turn || turn.cancelled || turn.stopped) return false
+    const moved = await Promise.all([...session.foreground].map(id => session.query.backgroundTasks?.(id).catch(() => false)))
+    return moved.includes(true)
+  }
+
+  async deliveries(sent: ReadonlyArray<{ id: string; at: string }>): Promise<Map<string, 'consumed' | 'not-delivered'>> {
+    const found = new Map<string, 'consumed' | 'not-delivered'>()
+    const { session } = this
+    if (!this.store || !session) return found
+    const { messages } = await this.store.messages(session.id, session.cwd, RECENT_BYTES)
+    const times = messages.flatMap(message => (message.timestamp ? [Date.parse(message.timestamp)] : []))
+    for (const { id, at } of sent) {
+      if (messages.some(message => message.uuid === id)) found.set(id, 'consumed')
+      // Missing says something only where the record was read from before it was sent to after.
+      else if (times.some(time => time < Date.parse(at)) && times.some(time => time > Date.parse(at))) found.set(id, 'not-delivered')
+    }
+    return found
+  }
+
   private steerSettled(turn: Turn, id: string, status: 'consumed' | 'not-delivered' | 'unknown'): boolean {
-    const report = turn.pendingSteers?.get(id)
+    const context = turn.pendingSteers?.get(id)
     if (!turn.pendingSteers?.delete(id)) return false
-    report?.(status)
+    context?.steerDelivery?.(status)
     return true
   }
 
@@ -1650,6 +1709,7 @@ export class ClaudeWire implements AgentWire {
   private closeTurn(turn: Turn): void {
     if (this.session?.compacting) this.compaction(this.session, turn.cancelled ? 'cancelled' : 'unknown')
     for (const id of turn.pendingSteers?.keys() ?? []) this.steerSettled(turn, id, 'unknown')
+    this.session?.foreground.clear()
   }
 
   private interrupted(turn: Turn, receipt: unknown): void {
@@ -1803,10 +1863,10 @@ export class ClaudeWire implements AgentWire {
     const pending = this.turn?.pendingSteers
     if (pending?.size) {
       for (const id of consumedIds(message)) {
-        const report = pending.get(id)
-        if (report) {
+        const context = pending.get(id)
+        if (context) {
           pending.set(id, undefined)
-          report('consumed')
+          context.steerDelivery?.('consumed')
         }
       }
     }
@@ -2077,6 +2137,7 @@ export class ClaudeWire implements AgentWire {
 
   private onToolResult(session: Session, block: Record<string, unknown>, output: unknown): void {
     const id = block.tool_use_id as string
+    this.leftForeground(session, id)
     const use = session.toolUses.get(id)
     const failed =
       block.is_error === true
@@ -2225,7 +2286,13 @@ export class ClaudeWire implements AgentWire {
       // Claude's ID for the subagent, which stops it alone: from now on its row can be stopped.
       const child = this.findChild(session, message.tool_use_id, message.task_id)
       if (!child) {
-        remember(session.taskCalls, message.task_id, typeof message.tool_use_id === 'string' ? message.tool_use_id : undefined)
+        const call = typeof message.tool_use_id === 'string' ? message.tool_use_id : undefined
+        remember(session.taskCalls, message.task_id, call)
+        const command = message.task_type === 'local_bash' && message.is_backgrounded === false
+        if (call && command && session.toolUses.get(call)?.sessionId === session.id) {
+          session.foreground.add(call)
+          this.reportWaits(session)
+        }
         return this.reportWork(session)
       }
       const again = child.ended === true
@@ -2255,6 +2322,7 @@ export class ClaudeWire implements AgentWire {
       const child = session.tasksById.get(message.task_id)
       if (ofEarlierRun(child, message.run_id)) return
       if (patch.is_backgrounded === true) {
+        this.leftForeground(session, session.taskCalls.get(message.task_id) ?? '')
         session.backgroundTasks.add(message.task_id)
         if (child) child.backgrounded = true
       }
@@ -2778,6 +2846,7 @@ export class ClaudeWire implements AgentWire {
       void this.reportUsage(session, message)
       return
     }
+    if (!owner && !turn.own && endsNothing(message)) return
     this.noteTurnActivity(session, turn)
     turn.usage = addTurnTokens(turn.usage, readTurnTokens(message.usage))
     for (const id of consumed) this.steerSettled(turn, id, 'consumed')

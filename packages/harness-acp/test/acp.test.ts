@@ -5937,7 +5937,11 @@ describe('command cache from real sessions', () => {
       await settled(bridge, sessionId)
       const first = calls.mock.calls.find(call => call[0] === 'session/prompt')!
       expect(JSON.stringify(first[1])).toContain('$brief-only')
-      expect((first as readonly unknown[])[5]).toEqual({ userText: 'echo $actual', messageId: expect.any(String) })
+      expect((first as readonly unknown[])[5]).toEqual({
+        userText: 'echo $actual',
+        messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
+      })
       calls.mockClear()
       const seeded = await bridge.createTask({ prompt: '', seed: 'Historical example $history-only\n', requestId: rid() })
       const later = rid()
@@ -5947,13 +5951,18 @@ describe('command cache from real sessions', () => {
       await settled(bridge, seeded.sessionId)
       const second = calls.mock.calls.find(call => call[0] === 'session/prompt')!
       expect(JSON.stringify(second[1])).toContain('$history-only')
-      expect((second as readonly unknown[])[5]).toEqual({ userText: 'echo current', messageId: expect.any(String) })
+      expect((second as readonly unknown[])[5]).toEqual({
+        userText: 'echo current',
+        messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
+      })
       calls.mockClear()
       await bridge.prompt(sessionId, 'echo $unproven', rid())
       await settled(bridge, sessionId)
       // No proven input: only the message the prompt opens, never words of the person's.
       expect((calls.mock.calls.find(call => call[0] === 'session/prompt') as readonly unknown[])[5]).toEqual({
         messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
       })
     } finally {
       calls.mockRestore()
@@ -5987,7 +5996,11 @@ describe('command cache from real sessions', () => {
       const sent = calls.mock.calls.find(call => call[0] === 'session/prompt')!
       expect(JSON.stringify(sent[1])).toContain('$file-only')
       expect(JSON.stringify(sent[1])).toContain('$attachment-only')
-      expect((sent as readonly unknown[])[5]).toEqual({ userText: 'echo current', messageId: expect.any(String) })
+      expect((sent as readonly unknown[])[5]).toEqual({
+        userText: 'echo current',
+        messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
+      })
       expect(
         (await fixture.log()).filter(row => row.method === 'session/prompt').every(row => !JSON.stringify(row.params).includes('userText')),
       ).toBe(true)
@@ -6003,6 +6016,7 @@ describe('command cache from real sessions', () => {
       expect((calls.mock.calls.find(call => call[0] === 'session/prompt') as readonly unknown[])[5]).toEqual({
         userText: '',
         messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
       })
       await bridge.close()
       const saved = (await storedState(fixture.dataDir)) as { tasks: Record<string, { acp: object }> }
@@ -6017,6 +6031,7 @@ describe('command cache from real sessions', () => {
       // No proven input: only the message the prompt opens, never words of the person's.
       expect((calls.mock.calls.find(call => call[0] === 'session/prompt') as readonly unknown[])[5]).toEqual({
         messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
       })
     } finally {
       calls.mockRestore()
@@ -6037,7 +6052,11 @@ describe('command cache from real sessions', () => {
       await settled(bridge, sessionId)
       const sent = calls.mock.calls.find(call => call[0] === 'session/prompt')!
       expect(JSON.stringify(sent[1])).toContain('$history-only')
-      expect((sent as readonly unknown[])[5]).toEqual({ userText: 'echo $current', messageId: expect.any(String) })
+      expect((sent as readonly unknown[])[5]).toEqual({
+        userText: 'echo $current',
+        messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
+      })
       calls.mockClear()
       await expect(
         bridge.createTask({

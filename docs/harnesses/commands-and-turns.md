@@ -58,7 +58,7 @@ sources:
 
 `TaskDetail.background` 列出一轮结束后还在进行的工作（最多 64 项，只在内存里），`DriverTaskSummary.background` 是其中任务与命令的数目，定时器不计。`activityCounts` 把已结束一轮的会话按此归入 `backgroundTasks` 或（只剩命令时）`backgroundCommands`；线路只知道还有工作、说不出是什么时算作任务。来源有三处：线路每次变化时以 `_latch/background_update` 报告的完整清单（ACP 线以同名通知转交自己从 Agent 的报告里读出的内容，Agent 直接发来的一律丢弃），还在后台工作的子 Agent 行，以及 Antigravity 的常驻任务。这份清单不属于任何一轮，不会开始新的一轮。
 
-`Bridge.stopBackground` 单独停止其中一项：子 Agent 与 `cancelSubagent` 相同，其余交给线路；Harness 拒绝时答 `false`，接受后仍标为 `stopping`，直到 Harness 不再报告它。
+`Bridge.stopBackground` 单独停止其中一项：子 Agent 与 `cancelSubagent` 相同，其余交给线路；Harness 拒绝时答 `false`，接受后仍标为 `stopping`，直到 Harness 不再报告它。`Bridge.moveToBackground` 反过来把追加在等的前台命令转到后台，只由用户触发；这一轮正在停止时答 `false`。
 
 | Harness | 列出什么 | 单独停止 |
 | --- | --- | --- |

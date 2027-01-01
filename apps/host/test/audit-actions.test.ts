@@ -320,6 +320,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'task.approval-auto-rejected': { sessionId, reason: 'persistent-only' },
   'task.subagent.stopped': { sessionId, subagentId: 'subagent:7c9e6679-7425-40de-944b-e07fc1f90ae7' },
   'task.background.stopped': { sessionId },
+  'task.command.backgrounded': { sessionId, messageId: 'm-1' },
   'task.warm.requested': { sessionId },
   'task.config.checked': { sessionId, configIdHash: hex, toHash: hex, outcome: 'applied', refSeq: 3 },
   'task.tool.judged': { sessionId, callHash: hex, modeHash: hex, kind: 'execute', outcome: 'approved', source: 'agent-report' },

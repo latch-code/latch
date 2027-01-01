@@ -71,6 +71,8 @@ export interface PromptContext {
    * only `not-delivered` counts: the Harness dropped it unread.
    */
   steerDelivery?: (state: NonNullable<Message['steerDelivery']>) => void
+  /** Of one steer: whether it waits for commands that `AgentWire.moveToBackground` can move. */
+  steerWaits?: (forCommand: boolean) => void
 }
 
 export interface AgentWire {
@@ -130,6 +132,10 @@ export interface AgentWire {
   /** It answers `SET_TITLE_METHOD`, at any time while the session is open, a running turn included. */
   readonly renames?: true | undefined
   readonly codexTeam?: 'available' | 'disabled' | undefined
+  /** Lets the commands the agent waits for in its turn go on in the background. `false`: there are none. */
+  moveToBackground?(): Promise<boolean>
+  /** Looks additions up in the agent's own record by Latch's ID; one it cannot tell of is left out. */
+  deliveries?(sent: ReadonlyArray<{ id: string; at: string }>): Promise<Map<string, 'consumed' | 'not-delivered'>>
   /** Whether somebody went on with the session outside this process, which then knows nothing of it. */
   wentOnElsewhere?(): Promise<boolean>
   /** Whether a background child subagent on this live wire is still actively running. */

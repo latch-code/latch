@@ -337,6 +337,27 @@ function EditTurnButton({ message, onEdit }: { message: Message; onEdit: (messag
   )
 }
 
+/** Lets the command the message of this ID waits for go on in the background; settles once the Host answered. */
+export const MoveToBackground = createContext<((messageId: string) => Promise<void>) | undefined>(undefined)
+
+function MoveToBackgroundButton({ messageId }: { messageId: string }) {
+  const move = useContext(MoveToBackground)
+  const [asked, setAsked] = useState(false)
+  if (!move) return null
+  return (
+    <Button
+      variant="link"
+      size="xs"
+      disabled={asked}
+      onClick={() => {
+        setAsked(true)
+        void move(messageId).finally(() => setAsked(false))
+      }}>
+      {COPY.moveToBackground}
+    </Button>
+  )
+}
+
 function UserMessage({
   message,
   sourceText,
@@ -412,11 +433,12 @@ function UserMessage({
         </Tooltip>
       )}
       {(message.steered || steer) && (
-        <Tooltip content={steerCopy?.[1] ?? COPY.steeredTip(voice ?? 'Harness')}>
-          <p className="message-change-note message-steered" data-delivery={steer}>
-            {steerCopy?.[0] ?? COPY.steered}
-          </p>
-        </Tooltip>
+        <div className="message-change-note message-steered" data-delivery={steer}>
+          {steer === 'pending' && message.steerWaitsFor === 'command' && <MoveToBackgroundButton messageId={message.id} />}
+          <Tooltip content={steerCopy?.[1] ?? COPY.steeredTip(voice ?? 'Harness')}>
+            <p>{steerCopy?.[0] ?? COPY.steered}</p>
+          </Tooltip>
+        </div>
       )}
       {/* The agent fetched an MCP prompt during this turn: text Latch never saw is in its context. Always said. */}
       {message.origin === 'mcp-prompt' && <p className="message-change-note">{COPY.fromMcp}</p>}
@@ -780,5 +802,6 @@ export const MessageRow = memo(
     && a.message.questionReplyTo === b.message.questionReplyTo
     && a.message.proposedPlan === b.message.proposedPlan
     && a.message.steered === b.message.steered
-    && a.message.steerDelivery === b.message.steerDelivery,
+    && a.message.steerDelivery === b.message.steerDelivery
+    && a.message.steerWaitsFor === b.message.steerWaitsFor,
 )

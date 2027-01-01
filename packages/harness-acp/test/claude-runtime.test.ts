@@ -113,6 +113,10 @@ class ScriptedQuery implements ClaudeQuery {
     return this.context
   }
   async stopTask() {}
+  async backgroundTasks(id: string) {
+    this.calls.push(['backgroundTasks', id])
+    return true
+  }
   close() {
     this.done = true
     this.waiting?.({ value: undefined, done: true })
@@ -234,8 +238,9 @@ async function steering() {
     expect(await send()).toBe('injected')
     await vi.waitFor(() => expect(query.prompts.length).toEqual(count + 1))
     const row = (host = bridge) => host.detail(sessionId).then(detail => detail.messages.find(message => message.requestId === requestId))
-    expect(await row()).toMatchObject({ steered: true, steerDelivery: 'pending' })
-    return { send, row, id: query.prompts[count].uuid }
+    // Claude keeps it under the row's own ID.
+    expect(await row()).toMatchObject({ id: query.prompts[count].uuid, steered: true, steerDelivery: 'pending' })
+    return { send, row, id: String(query.prompts[count].uuid) }
   }
   return { t, bridge, query, sessionId, add }
 }
@@ -383,6 +388,80 @@ describe('the Claude Agent SDK wire under the runtime', () => {
     expect((await bridge.detail(sessionId)).summary.status).toBe('running')
     query.reply(query.prompts[1], 'answered the addition')
     expect(said(await settled(bridge, sessionId))).toContain('answered the addition')
+  })
+
+  it('offers to move the command an addition waits for, and only that', async () => {
+    const { bridge, query, sessionId, add } = await steering()
+    const call = (id: string, parent: string | null = null, name = 'Bash', input: object = { command: 'sleep 60' }) =>
+      query.send({
+        type: 'assistant',
+        parent_tool_use_id: parent,
+        message: { id: rid(), content: [{ type: 'tool_use', id, name, input }] },
+      })
+    const registered = (id: string, task_type = 'local_bash') =>
+      query.send({ type: 'system', subtype: 'task_started', task_id: `task-${id}`, tool_use_id: id, task_type, is_backgrounded: false })
+    const waits = (row: { steerWaitsFor?: string } | undefined) => row?.steerWaitsFor
+    call('agent', null, 'Agent', { description: 'look', prompt: 'look around' })
+    registered('agent', 'local_agent')
+    call('nested', 'agent')
+    registered('nested')
+    call('own')
+    const extra = await add('also this')
+    await until(bridge, sessionId, detail => detail.messages.some(row => row.id === 'tool:1:own'))
+    // Neither a subagent, nor a command of one, nor a command Claude cannot move yet.
+    expect(waits(await extra.row())).toBeUndefined()
+    expect(await bridge.moveToBackground!(sessionId, extra.id)).toBe(false)
+    registered('own')
+    await vi.waitFor(async () => expect(waits(await extra.row())).toBe('command'))
+    const later = await add('and this')
+    expect(waits(await later.row())).toBe('command')
+    expect(await bridge.moveToBackground!(sessionId, 'another row')).toBe(false)
+    expect(await bridge.moveToBackground!(sessionId, extra.id)).toBe(true)
+    expect(query.calls.filter(([name]) => name === 'backgroundTasks')).toEqual([['backgroundTasks', 'own']])
+    query.send({ type: 'system', subtype: 'task_updated', task_id: 'task-own', patch: { is_backgrounded: true } })
+    await vi.waitFor(async () => expect(waits(await extra.row())).toBeUndefined())
+    expect(await bridge.moveToBackground!(sessionId, extra.id)).toBe(false)
+    // The next one ends by itself.
+    call('next')
+    registered('next')
+    await vi.waitFor(async () => expect(waits(await extra.row())).toBe('command'))
+    query.send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'next', content: 'done' }] } })
+    await vi.waitFor(async () => expect(waits(await extra.row())).toBeUndefined())
+  })
+
+  it('takes the offer back once the addition was read, and with the turn', async () => {
+    const { bridge, query, sessionId, add } = await steering()
+    query.send({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { id: 'm', content: [{ type: 'tool_use', id: 'own', name: 'Bash', input: {} }] },
+    })
+    query.send({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'task-own',
+      tool_use_id: 'own',
+      task_type: 'local_bash',
+      is_backgrounded: false,
+    })
+    const read = await add('read')
+    const left = await add('left')
+    await vi.waitFor(async () => expect(await left.row()).toMatchObject({ steerWaitsFor: 'command' }))
+    query.send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'next' } }, user_message_uuids: [read.id] })
+    await vi.waitFor(async () => expect((await read.row())?.steerDelivery).toBe('consumed'))
+    expect(await read.row()).not.toHaveProperty('steerWaitsFor')
+    // Nothing that is being stopped moves out of the stop's reach.
+    let stopped!: (receipt: object) => void
+    const interrupt = vi.spyOn(query, 'interrupt').mockReturnValue(new Promise<object>(resolve => (stopped = resolve)))
+    const stop = bridge.cancel(sessionId)
+    await vi.waitFor(() => expect(interrupt).toHaveBeenCalled())
+    expect(await bridge.moveToBackground!(sessionId, left.id)).toBe(false)
+    expect(query.calls.some(([name]) => name === 'backgroundTasks')).toBe(false)
+    stopped({ cancelled: [left.id], still_queued: [] })
+    query.send({ type: 'result', subtype: 'success', user_message_uuid: query.prompts[0].uuid })
+    await stop
+    await settled(bridge, sessionId)
+    expect(await left.row()).not.toHaveProperty('steerWaitsFor')
   })
 
   it('records an unconfirmed addition on idle without a matching UUID and never resends it', async () => {
@@ -1096,6 +1175,41 @@ describe('Claude’s own store under the runtime (a configuration directory of t
     expect(t.queries.at(-1)!.calls).not.toContainEqual(['setPermissionMode', 'acceptEdits'])
     expect((await bridge.detail(unattended.sessionId)).permission).toMatchObject({ expectedMode: 'default' })
     expect(widened).toHaveLength(1)
+  })
+
+  it.runIf(claudeStoreAvailable())('finds out from Claude’s record whether it had read what a restart cut off', async () => {
+    const fixture = await claudeFixture()
+    cleanups.push(() => fixture.remove())
+    const t = await computer(async () => {}, {}, { options: { claudeStore: true }, accountDirectory: fixture.config })
+    let bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({ prompt: 'one', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+    await vi.waitFor(() => expect(t.queries[0]?.prompts).toHaveLength(1), { timeout: 8_000 })
+    await bridge.steer!(sessionId, 'read', rid())
+    await bridge.steer!(sessionId, 'dropped', rid())
+    await bridge.close()
+    const query = t.queries[0]!
+    const [first, read] = query.prompts.map(item => String(item.uuid))
+    const id = String(query.options.sessionId)
+    const row = line(id, t.main)
+    const soon = new Date(Date.now() + 60_000).toISOString()
+    const record = [row(prompt(first!, null, 'one')), { ...row(prompt(read!, first!, 'read')), timestamp: new Date().toISOString() }]
+    const fates = async () => (await bridge.detail(sessionId)).messages.flatMap(message => message.steerDelivery ?? [])
+    const reopen = async () => {
+      await bridge.close()
+      bridge = await t.open()
+      expect(await fates()).toContain('unknown')
+      await bridge.warm!(sessionId)
+    }
+    await fixture.write(id, [record[0]!, { ...record[1]!, timestamp: '2026-11-01T00:00:00.000Z' }])
+    await reopen()
+    // Nothing in the record is later than the second one: it says nothing of it.
+    await vi.waitFor(async () => expect(await fates()).toEqual(['consumed', 'unknown']), { timeout: 8_000 })
+    await fixture.write(id, [...record, { ...row(answer(uuidOf(9), read!, 'm', [{ type: 'text', text: 'seen' }])), timestamp: soon }])
+    await reopen()
+    await vi.waitFor(async () => expect(await fates()).toEqual(['consumed', 'not-delivered']), { timeout: 8_000 })
+    // Neither was sent again.
+    expect(t.queries.slice(1).flatMap(item => item.prompts)).toEqual([])
   })
 
   it.runIf(claudeStoreAvailable())('opens a session anew that went on outside Latch, and no other', async () => {

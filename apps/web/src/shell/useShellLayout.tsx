@@ -4224,6 +4224,14 @@ export function useShellLayout({
       throw cause
     }
   })
+  const moveToBackground = useStableCallback(async (messageId: string) => {
+    if (!current) return
+    try {
+      await api(`tasks/${encodeURIComponent(current.summary.id)}/background-command`, { method: 'POST', body: { messageId } })
+    } catch (cause) {
+      setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  })
   const readContextRow = useStableCallback((sessionId: string, kind: ContextRow['kind'], messageId: string) => {
     if (!canViewContext || current?.summary.id !== sessionId) return undefined
     if (kind === 'subagent') {
@@ -5706,6 +5714,7 @@ export function useShellLayout({
     inspectSubagent,
     stepBackSubagent,
     stopSubagent,
+    moveToBackground,
     leaveSubagentForChat,
     contextToolMessageId: activeContextRow?.kind === 'tool' ? activeContextRow.messageId : undefined,
     revealMessageId,

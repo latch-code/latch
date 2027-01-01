@@ -699,6 +699,11 @@ export interface Bridge {
    * Harness reports that it ended. `false`: nothing of that ID can be stopped now.
    */
   stopBackground?(sessionId: string, workId: string): Promise<boolean>
+  /**
+   * Optional, with `Message.steerWaitsFor`. Lets the command that the added message `messageId` waits for go on in the
+   * background, so that the Harness reads the message. `false`: it waits for none that can be moved now.
+   */
+  moveToBackground?(sessionId: string, messageId: string): Promise<boolean>
   approvals(): Approval[]
   decide(approvalId: string, decision: 'allow' | 'reject', options?: DecideOptions): Promise<boolean>
   subscribe(listener: (sessionId?: string) => void): () => void

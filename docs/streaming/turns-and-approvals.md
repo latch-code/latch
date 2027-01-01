@@ -110,7 +110,7 @@ Host 声明 `sessionWarm` 时，在空闲的外部 Harness 会话里打下第一
 
 ### 追加到运行中的一轮
 
-`TaskDetail.steer` 为真时（Standard 默认支持，设 `maxSteps` 时末次请求前关闭；ACP 由 `initialize` 的 `_meta.steering.supported` 声明；点停止后立即关闭），`steer: true` 经 `Bridge.steer` 投递：Agent 接纳后作为带 `steered` 的用户消息并入当前轮，客户端不按它切新轮，并通过 `Message.steerDelivery`（`pending` → `consumed`/`not-delivered`/`unknown`）原位重绘送达状态（文本分叉仅带走 `consumed` 的追加）。轮次已结束或 Agent 答 `promptRequired` 时自动退回排队/新轮；以 Harness 命令开头的文字不作追加而是排队，只有它在运行中就能执行的命令（`steerCommands`，如暂停目标）例外；目标条的按钮发出这类命令时不动输入框里的草稿。明确拒绝回 `409 steer-failed`（确定未发出）；超时或中断回 `409 steer-unknown`（绝不自动重发，因底层 Agent 会另起消息）。若本轮非正常结束且末次追加后无任何输出，结算时插入系统消息提示 Agent 可能未读到。
+`TaskDetail.steer` 为真时（Standard 默认支持，设 `maxSteps` 时末次请求前关闭；ACP 由 `initialize` 的 `_meta.steering.supported` 声明；点停止后立即关闭），`steer: true` 经 `Bridge.steer` 投递：Agent 接纳后作为带 `steered` 的用户消息并入当前轮，客户端不按它切新轮，并通过 `Message.steerDelivery`（`pending` → `consumed`/`not-delivered`/`unknown`）原位重绘送达状态（文本分叉仅带走 `consumed` 的追加）。`steerWaitsFor: 'command'` 表示它在等一条前台命令，`POST /tasks/:id/background-command` 让那条命令转到后台继续，只由用户触发。轮次已结束或 Agent 答 `promptRequired` 时自动退回排队/新轮；以 Harness 命令开头的文字不作追加而是排队，只有它在运行中就能执行的命令（`steerCommands`，如暂停目标）例外；目标条的按钮发出这类命令时不动输入框里的草稿。明确拒绝回 `409 steer-failed`（确定未发出）；超时或中断回 `409 steer-unknown`（绝不自动重发，因底层 Agent 会另起消息）。若本轮非正常结束且末次追加后无任何输出，结算时插入系统消息提示 Agent 可能未读到。
 
 ### Harness 自己开始的轮次
 

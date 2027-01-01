@@ -346,6 +346,8 @@ export const SESSION_ACTIONS = {
   'task.subagent.stopped': z.strictObject({ sessionId: opaqueId, subagentId: opaqueId }),
   /** A person stopped one piece of the session's background work. What it was may be a command line, so it is not here. */
   'task.background.stopped': z.strictObject({ sessionId: opaqueId }),
+  /** A person let the command an added message waits for go on in the background. */
+  'task.command.backgrounded': z.strictObject({ sessionId: opaqueId, messageId: opaqueId }),
   /** The process of a session at rest was asked to start while the person writes; no prompt went to it. */
   'task.warm.requested': z.strictObject({ sessionId: opaqueId }),
   /**

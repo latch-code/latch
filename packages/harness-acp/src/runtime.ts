@@ -336,7 +336,7 @@ import {
 } from './runtime/route-check.ts'
 import { RouteMoves } from './runtime/route-move.ts'
 import { retryStart } from './runtime/start-retry.ts'
-import { attachmentsReach, awaitPromptTurn, TurnSteering } from './runtime/steer.ts'
+import { attachmentsReach, awaitPromptTurn, setDelivery, TurnSteering } from './runtime/steer.ts'
 import { ensureSubagentPlace, promptWaitsSubagents, stopInPromptSubagentPoll, SubagentWaits } from './runtime/subagent-waits.ts'
 import { TERMINATED, terminatedReply } from './runtime/terminated.ts'
 import { sendWhenFree } from './runtime/busy-retry.ts'
@@ -789,7 +789,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           if (stored.steerDelivery !== 'pending' && !stored.outputsPending) continue
           const row = editableRow(task.messages, index)
           if (row.steerDelivery === 'pending') {
-            row.steerDelivery = 'unknown'
+            setDelivery(row, 'unknown')
             task.revision++
             changed.add(task.summary.id)
           }
@@ -2563,6 +2563,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
   async stopBackground(sessionId: string, workId: string): Promise<boolean> {
     await this.ready()
     return this.background.stop(this.task(sessionId), workId)
+  }
+
+  /** Lets the command an added message waits for go on in the background, so the Harness reads the message now. */
+  async moveToBackground(sessionId: string, messageId: string): Promise<boolean> {
+    await this.ready()
+    return this.turnSteering.moveToBackground(this.task(sessionId), messageId)
   }
 
   /** Compact key describing live subagent stoppability for `sessionId`, so unchanged rows are shown as they were. */
@@ -5339,7 +5345,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       for (const [index, item] of task.messages.entries()) {
         // No receipt for this turn can arrive after it has been detached from its wire.
-        if (item.steerDelivery === 'pending') editableRow(task.messages, index).steerDelivery = 'unknown'
+        if (item.steerDelivery === 'pending') setDelivery(editableRow(task.messages, index), 'unknown')
         if (item.subagent && !stillWorking.has(item.id) && unsettled(item)) settleSubagent(editableRow(task.messages, index), at)
       }
       // Completed children need no more polling unless the agent resumes them.
@@ -6731,6 +6737,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       )
     }
     this.quotaReads.askQuota(live)
+    if (current) this.turnSteering.lookUp(target, wire)
     // What the process was answered for before this session was on record goes into it now.
     const heldNotes = live.heldNotes?.splice(0) ?? []
     for (const note of heldNotes)

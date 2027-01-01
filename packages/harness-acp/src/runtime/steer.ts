@@ -4,15 +4,16 @@
  */
 import { randomUUID } from 'node:crypto'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
-import type { AttachmentRef, Message } from '@latch-code/protocol'
+import { opensTurn, type AttachmentRef, type Message } from '@latch-code/protocol'
 import { AppError, type QueuedSteerOptions, type SteerOptions, type SteerOutcome } from '@latch-code/sdk'
 import { checkedAttachments, promptBlocks } from '../attachments.ts'
 import { clip } from '../mapping.ts'
 import { harnessPromptSource } from '../prompt-source.ts'
 import { codexQuestionReply } from '../questions.ts'
 import { addTurnTokens, promptResult, STEER_METHOD, steerResult } from '../protocol.ts'
-import { editableRow } from '../rows.ts'
+import { editableRow, type RowDraft } from '../rows.ts'
 import { ConnectionClosed, ConnectionStopping, RequestTimeout } from '../wires/process.ts'
+import type { AgentWire } from '../wires/types.ts'
 import type { CatalogueReads } from './catalogue-reads.ts'
 import { accountName, type RuntimeContext } from './context.ts'
 import { cancelledBeforeSend, message, steerUnknown } from './errors.ts'
@@ -70,6 +71,11 @@ interface TurnSteeringHost {
   flush(taskId?: string): Promise<void>
   runAccountName(run: Run): string
   onPromptResult(run: Run, request: Promise<unknown>, result: unknown): void
+}
+
+export function setDelivery(row: RowDraft, state: NonNullable<Message['steerDelivery']>): void {
+  row.steerDelivery = state
+  delete row.steerWaitsFor
 }
 
 export class TurnSteering {
@@ -183,9 +189,38 @@ export class TurnSteering {
     const task = this.host.state.tasks[run.taskId]
     const index = task?.messages.findLastIndex(row => row.id === run.userMessageId) ?? -1
     if (!task || index < 0) return
-    editableRow(task.messages, index).steerDelivery = 'not-delivered'
+    setDelivery(editableRow(task.messages, index), 'not-delivered')
+    this.changed(task)
+  }
+
+  async moveToBackground(task: AcpTask, messageId: string): Promise<boolean> {
+    const wire = this.host.runs.get(task.summary.id)?.live?.wire
+    const waits = task.messages.some(row => row.id === messageId && row.steerDelivery === 'pending' && row.steerWaitsFor === 'command')
+    return waits && !wire?.stopping && ((await wire?.moveToBackground?.()) ?? false)
+  }
+
+  /** The last turn was cut off with additions in it: whether the agent had read them stands in its own record. */
+  lookUp(task: AcpTask, wire: AgentWire): void {
+    const rows = task.messages.slice(task.messages.findLastIndex(opensTurn) + 1)
+    const open = rows.filter(row => row.steered && row.steerDelivery === 'unknown')
+    if (!wire.deliveries || !open.length) return
+    wire.deliveries(open.map(({ id, createdAt }) => ({ id, at: createdAt ?? '' }))).then(
+      found => {
+        if (!found.size || this.host.state.tasks[task.summary.id] !== task) return
+        for (const [index, row] of task.messages.entries()) {
+          const known = row.steerDelivery === 'unknown' && found.get(row.id)
+          if (known) setDelivery(editableRow(task.messages, index), known)
+        }
+        this.changed(task)
+      },
+      () => {},
+    )
+  }
+
+  private changed(task: AcpTask): void {
     this.host.touch(task, 'soon', { staticUnchanged: true })
     this.host.mark(task.summary.id, { keepCaches: true })
+    this.host.notify(task.summary.id)
   }
 
   private async steerOnce(
@@ -246,10 +281,19 @@ export class TurnSteering {
       const task = this.host.state.tasks[run.taskId]
       if (!task) return
       if (task.messages[rowIndex]?.id !== messageId) return
-      task.messages[rowIndex] = { ...task.messages[rowIndex], steerDelivery: status }
-      this.host.touch(task, 'soon', { staticUnchanged: true })
-      this.host.mark(task.summary.id, { keepCaches: true })
-      this.host.notify(task.summary.id)
+      setDelivery(editableRow(task.messages, rowIndex), status)
+      this.changed(task)
+    }
+    let forCommand = false
+    const steerWaits = (waits: boolean) => {
+      if (waits === forCommand) return
+      forCommand = waits
+      const task = this.host.state.tasks[run.taskId]
+      if (delivery !== 'pending' || !added || this.host.runs.get(run.taskId) !== run || task?.messages[rowIndex]?.id !== messageId) return
+      const row = editableRow(task.messages, rowIndex)
+      if (waits) row.steerWaitsFor = 'command'
+      else delete row.steerWaitsFor
+      this.changed(task)
     }
     // The agent may stream its reply to the text right behind its answer, in the same read: the turn splits before it.
     const add = (result: unknown): void => {
@@ -271,6 +315,7 @@ export class TurnSteering {
         steered: true,
         ...(options?.questionReply ? { questionReplyTo: options.questionReply.messageId } : {}),
         ...(delivery ? { steerDelivery: delivery } : {}),
+        ...(delivery === 'pending' && forCommand ? { steerWaitsFor: 'command' as const } : {}),
         ...(attachments.length ? { attachments } : {}),
         createdAt: this.host.now(),
         ...(queued ? { queuedAt: queued.queuedAt } : {}),
@@ -311,7 +356,7 @@ export class TurnSteering {
             timeoutMs,
             undefined,
             add,
-            { userText: options?.questionReply ? undefined : userText, messageId, steerDelivery },
+            { userText: options?.questionReply ? undefined : userText, messageId, steerDelivery, steerWaits },
           )
       const answer = steerResult.safeParse(result)
       outcome = answer.success ? answer.data.outcome : 'unknown'

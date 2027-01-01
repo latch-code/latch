@@ -89,6 +89,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'task.approval-auto-rejected': 'Automatically denied approval',
   'task.subagent.stopped': 'Stopped sub-agent',
   'task.background.stopped': 'Stopped background work',
+  'task.command.backgrounded': 'Moved command to background',
   'task.warm.requested': 'Prestarted Harness',
   'task.tool.judged': 'Assessed tool risk',
   'task.turn.self-started': 'Harness started a turn by itself',
