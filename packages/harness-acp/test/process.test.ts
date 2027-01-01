@@ -1,11 +1,23 @@
 import { spawn } from 'node:child_process'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
-import { AgentProcess, groupAlive, killProcess, setProcessLister, setWriteQueueLimit } from '../src/wires/process.ts'
+import { AgentProcess, groupAlive, groupsSince, killProcess, setProcessLister, setWriteQueueLimit } from '../src/wires/process.ts'
 
 afterEach(() => {
   setProcessLister(undefined)
   setWriteQueueLimit(undefined)
   vi.restoreAllMocks()
+})
+
+it('keeps a detached group when the displayed start time can round back across the turn boundary', async () => {
+  setProcessLister(async () =>
+    [
+      '501 1 501 Thu Jan 1 11:50:00 2026',
+      '502 501 502 Thu Jan 1 12:00:00 2026',
+      '503 501 503 Thu Jan 1 11:59:59 2026',
+      '504 501 501 Thu Jan 1 12:00:01 2026',
+    ].join('\n'),
+  )
+  expect(await groupsSince(501, Date.UTC(2026, 0, 1, 12, 0, 1, 700))).toEqual([502])
 })
 
 it.skipIf(process.platform === 'win32')('retries a failed process listing before ending the parent of a detached command', async () => {

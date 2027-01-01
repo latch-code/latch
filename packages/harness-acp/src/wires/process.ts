@@ -127,7 +127,7 @@ const psListing: Lister = timeoutMs =>
     execFile(
       '/bin/ps',
       ['-A', '-o', 'pid=,ppid=,pgid=,lstart='],
-      { env: {}, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      { env: { LC_ALL: 'C', TZ: 'UTC' }, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
       (error, stdout) => resolve(error ? undefined : stdout),
     )
   })
@@ -166,12 +166,13 @@ export async function descendants(root: number, timeoutMs = PROCESS_LIST_MS): Pr
   return listed && below(listed, root)
 }
 
-/** The processes below `root` outside its own group that began at `since` or later; `ps` tells it to the second. */
+/** A start near the turn boundary cannot prove a command never ran. Allow for both the boot clock and ps rounding
+ * down to seconds. An unreadable start also counts as potentially current. */
 export async function groupsSince(root: number, since: number): Promise<number[] | undefined> {
   const listed = await listProcesses()
   if (!listed) return undefined
   return [...below(listed, root)].flatMap(([pid, pgid]) =>
-    pgid === listed.get(root)?.pgid || Date.parse(listed.get(pid)!.start) + 1_000 <= since ? [] : [pid],
+    pgid === listed.get(root)?.pgid || Date.parse(listed.get(pid)!.start + ' UTC') + 2_000 <= since ? [] : [pid],
   )
 }
 
