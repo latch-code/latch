@@ -2979,6 +2979,20 @@ export function useSessionController({
     clearUnverified(selectedId)
     await submission.send({ prompt: command }, active ? (canSteerDraft(command, false) ? 'steer' : 'queue') : undefined)
   }
+  /**
+   * Asks to stop one piece of background work. Its ID names the request: pressed again after no answer, the same one is
+   * asked again. Settles with whether the Host took it.
+   */
+  const stopBackground = async (workId: string): Promise<boolean> => {
+    if (selectedId === null) return false
+    try {
+      await api(`tasks/${encodeURIComponent(selectedId)}/stop-background`, { method: 'POST', body: { workId } })
+      return true
+    } catch (cause) {
+      setToast({ text: errorMessage(cause), tone: 'error' })
+      return false
+    }
+  }
   const retryStopped = () => {
     if (stopRetry?.kind === 'draft') void sendDraft()
     else if (stopRetry?.kind === 'prompt') void resend(stopRetry.prompt, stopRetry.teamRequest)
@@ -3515,6 +3529,7 @@ export function useSessionController({
     mentionChoice,
     sendDraft,
     sendCommand,
+    stopBackground,
     preparingSend,
     sendSplitDraft,
     retryDraft,

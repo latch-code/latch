@@ -116,6 +116,7 @@ import { QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.ts
 import { QueueEditForm } from '../composer/QueueEditForm.tsx'
 import { RejectNoteForm } from '../composer/RejectNoteForm.tsx'
 import { QueueDrawer } from '../composer/QueueDrawer.tsx'
+import { BackgroundStrip } from '../composer/BackgroundStrip.tsx'
 import { GoalStrip } from '../composer/GoalStrip.tsx'
 import { WorkspaceRecovery } from '../composer/WorkspaceRecovery.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
@@ -1767,11 +1768,17 @@ export function SessionComposer({
         drawers={drawers}
         goal={
           home || selectedId === null ? undefined : (
-            <GoalStrip
-              goal={current?.summary.id === selectedId ? current.goal : undefined}
-              {...(gate.kind === 'read-only' ? {} : { onCommand: shell.sendCommand })}
-              blocked={goalBlocked}
-            />
+            <>
+              <BackgroundStrip
+                work={current?.summary.id === selectedId ? current.background : undefined}
+                {...(catalog?.features?.backgroundWork && access.scopes.has('view') ? { onStop: shell.stopBackground } : {})}
+              />
+              <GoalStrip
+                goal={current?.summary.id === selectedId ? current.goal : undefined}
+                {...(gate.kind === 'read-only' ? {} : { onCommand: shell.sendCommand })}
+                blocked={goalBlocked}
+              />
+            </>
           )
         }
         stepBack={approvals.length > 0 || answersQuestion}
