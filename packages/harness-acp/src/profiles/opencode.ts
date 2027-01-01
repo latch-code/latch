@@ -4,7 +4,7 @@ import { QUOTA_READ_METHOD } from '../protocol.ts'
 import { opencodeQuota } from '../quota.ts'
 import { bareVersion } from '../version-line.ts'
 import { prefixedModels } from './gateway-model.ts'
-import type { HarnessProfile, LoginStatus, ProjectedChild, ReleaseSource } from './types.ts'
+import type { CommandRule, HarnessProfile, LoginStatus, ProjectedChild, ReleaseSource } from './types.ts'
 import { routeContextTokens } from './route-window.ts'
 import { readOpenCodeSubagentCall } from './subagent-calls.ts'
 
@@ -318,6 +318,36 @@ export const opencodeAcpProfile: HarnessProfile = {
   },
 }
 
+/**
+ * Commands of OpenCode's terminal, aliases included, that its server does not list (2.7.0): typed, they would reach the
+ * model as words. Those that would also change something Latch does not hand on say that instead.
+ */
+const REFUSED: readonly CommandRule[] = [
+  { names: ['cd', 'worktrees'], why: 'folders', instead: 'folders' },
+  { names: ['connect', 'login', 'auth'], why: 'login', instead: 'account' },
+  { names: ['pair', 'web'], why: 'publish' },
+  { names: ['settings'], why: 'settings' },
+  { names: ['plugins'], why: 'extensions' },
+  { names: ['update', 'restart'], why: 'program' },
+  { names: ['undo', 'redo', 'fork'], why: 'terminal', instead: 'fork' },
+  { names: ['sessions', 'resume', 'continue'], why: 'terminal', instead: 'history' },
+  { names: ['new', 'clear'], why: 'terminal', instead: 'new-session' },
+  { names: ['models', 'variants', 'thinking', 'effort'], why: 'terminal', instead: 'model' },
+  { names: ['agents'], why: 'terminal', instead: 'permission' },
+  { names: ['usage', 'stats'], why: 'terminal', instead: 'usage' },
+  { names: ['mcps'], why: 'terminal', instead: 'mcp' },
+  { names: ['btw', 'side'], why: 'terminal', instead: 'ask' },
+  { names: ['diff'], why: 'terminal', instead: 'changes' },
+  { names: ['copy'], why: 'terminal', instead: 'copy' },
+  {
+    names: [
+      ...['open', 'projects', 'project', 'export', 'reload', 'status', 'debug', 'highlights', 'terminal', 'exit', 'quit', 'q'],
+      ...['timeline', 'find', 'editor', 'skills', 'themes', 'help'],
+    ],
+    why: 'terminal',
+  },
+]
+
 /** `opencode --version` prints `opencode v2.2.6`; a bare version is read as well. Anything else is no answer. */
 function opencodeVersion(stdout: string): string | undefined {
   const first = stdout.split(/\r?\n/u).find(line => line.trim()) ?? ''
@@ -336,6 +366,7 @@ export const opencodeProfile: HarnessProfile = {
   // 2: `serve --stdio` with its warnings on stderr, leftover claims of Latch's sessions released (`wires/opencode.ts`).
   version: 2,
   wire: 'opencode',
+  commands: { renames: ['rename'], refused: REFUSED },
   quota: {
     request: {
       method: QUOTA_READ_METHOD,

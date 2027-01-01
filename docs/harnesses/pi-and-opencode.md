@@ -1,7 +1,8 @@
 ---
-description: pi 与 OpenCode 接入及通知压缩规范：pi --mode rpc 线路、私有 0600 权限扩展、/compact、原生 .jsonl 分叉与历史接入；opencode serve --stdio 直连与 opencode acp 后备、OPENCODE_CONFIG_CONTENT 权限求值与残留 claim 清理、旧定义自动直连迁移，以及跨 Harness 通知、压缩与 token 用量汇总。
+description: pi 与 OpenCode 接入及通知压缩规范：pi --mode rpc 线路、私有 0600 权限扩展、自带命令、扩展自行开始的运行、原生 .jsonl 分叉与历史接入；opencode serve --stdio 直连与 opencode acp 后备、OPENCODE_CONFIG_CONTENT 权限求值、命令与目标、残留 claim 清理、旧定义自动直连迁移，以及跨 Harness 通知、压缩与 token 用量汇总。
 sources:
   - packages/harness-acp/src/wires/pi.ts
+  - packages/harness-acp/src/wires/pi-commands.ts
   - packages/harness-acp/src/wires/pi-gate.ts
   - packages/harness-acp/src/wires/pi-plugins.ts
   - packages/harness-acp/src/pi-store.ts
@@ -9,6 +10,8 @@ sources:
   - packages/harness-acp/src/profiles/pi-gateway.ts
   - packages/harness-acp/src/wires/opencode.ts
   - packages/harness-acp/src/wires/opencode-events.ts
+  - packages/harness-acp/src/wires/opencode-commands.ts
+  - packages/harness-acp/src/wires/opencode-goal.ts
   - packages/harness-acp/src/profiles/opencode.ts
   - packages/harness-acp/src/runtime/usage.ts
 ---
@@ -29,9 +32,11 @@ sources:
   - `rule`（按规则放行）：另直接放行 `edit` 与 `write`，其余先询问；
   - `never`（不再询问）：全部放行。
   线通过私有控制命令切换与读回档位（禁止用户提示词伪造调用），每次读/换档必须**同时收到命令 `handled` 应答与匹配完整私有扩展路径的当次进程新状态回报**（超时或断连绝不拿旧缓存充当证明；扩展询问失败则拒跑工具，但其他已加载 pi 扩展仍可在工具钩子外执行本机代码，非 OS 沙箱）。
-- **模型、轮次、网关抑重试与扩展提问**：`get_available_models` 列 `provider/model`（空表判未登录），`get_available_thinking_levels` 列思考深度（`resumeResetsOptions` 在恢复后重设并经 `get_state` 读回核对；走网关时由私有扩展注入进程内 provider、透传 `reasoning` 并将 `maxTokens` 钳制在 `contextWindow` 内，同时从子进程继承环境删除凭据）。`prompt` 等 `agent_settled` 结算后读 `get_session_stats`（`error` 判失败、`length` 判长度截断、扩展 `handled` 命令在无压缩/执行时立即收尾）。停止先 `clear_queue` 再 `abort`（防 `abort` 继续消费排队追加，撤回内容写提示行）。运行中追加在 `agent_start`–`agent_end` 间调 `steer`（遇窗口边界竞争时先 `clear_queue` 核对本轮新增用户消息与撤回清单，无确证标结果未知）。经 Latch 模型网关时遇 `auto_retry_start` 立即发 `abort_retry`（`gateway-busy` 除外），避免 pi 重复重试或调会污染用户全局配置的 `set_auto_retry`。扩展提问中 `confirm` 走审批卡，`select` 限选给定项，`input`/`editor` 限 ≤ 2,000 字符非敏感预填（敏感字段或跳过均回取消）。
-- **`/compact`、原生 `.jsonl` 分叉、外部会话接入与扩展归组**：
-  - **手动 `/compact`**：作为 `idleOnly` 命令暴露（排队或追加回 409 `command-queued`），纯 `/compact [说明]` 无图输入改发 RPC `compact`（`customInstructions`）；已报压缩事件后的取消/失败不令本轮报错，压缩后上下文占用置未知直至下轮回复。
+- **模型、轮次、网关抑重试与扩展提问**：`get_available_models` 列 `provider/model`（空表判未登录），`get_available_thinking_levels` 列思考深度（`resumeResetsOptions` 在恢复后重设并经 `get_state` 读回核对；走网关时由私有扩展注入进程内 provider、透传 `reasoning` 并将 `maxTokens` 钳制在 `contextWindow` 内，同时从子进程继承环境删除凭据）。`prompt` 等 `agent_settled` 结算后读 `get_session_stats`（`error` 判失败、`length` 判长度截断、扩展 `handled` 命令在无压缩/执行时立即收尾）。停止先 `clear_queue` 再 `abort`（防 `abort` 继续消费排队追加，撤回内容写提示行）。运行中追加在 `agent_start`–`agent_end` 间调 `steer`（遇窗口边界竞争时先 `clear_queue` 核对本轮新增用户消息与撤回清单，无确证标结果未知）。经 Latch 模型网关时遇 `auto_retry_start` 立即发 `abort_retry`（`gateway-busy` 除外），避免 pi 重复重试或调会污染用户全局配置的 `set_auto_retry`。扩展提问中 `confirm` 走审批卡，`select` 限选给定项，`input`/`editor` 限 ≤ 2,000 字符非敏感预填（敏感字段或跳过均回取消），`placeholder`（≤ 200 字符）显示在问题后。带 `timeout` 的对话框在 pi 自行作答前 250 ms 撤下，剩余时间不足 250 ms 的不问；扩展自己取消的对话框要到本轮结束才撤下。
+- **每轮后跟随 pi 的状态**：扩展与命令可以换会话文件、模型、思考或名称，线在每轮结束后读 `get_state` 更新显示。新的会话文件只在它是 pi 刚建立的、或本会话以前用过的时才跟随；换到其他已有会话时切回原文件，切不回就停止 pi。扩展重新加载后权限扩展从默认档重新开始：`plan` 档立即重设，其余档位在下一条消息前先按 `ask` 处理。
+- **扩展自行开始的运行**：按 [Harness 自己开始的轮次](commands-and-turns.md#harness-自己开始的轮次)以 `other` 上报；不接受就清空排队并 `abort`，10 秒内停不下来则结束进程，触发它的那条消息仍留在 pi 的上下文里。`rule` 与 `never` 档放行的工具可能在 Latch 记录这一轮之前已经运行。扩展写给人的消息（`display`）与通知按原文显示，一条通知最多分成 8 段；两轮之间只显示消息的文字。
+- **自带命令、原生 `.jsonl` 分叉、外部会话接入与扩展归组**：
+  - **`/compact`、`/name` 与 `/export`**：pi 自己执行却不在 `get_commands` 里的三条，由 `pi-commands.ts` 改发对应的 RPC，各自单独成轮，不接受图片；作为提示发出时它们的文字会交给模型。`/compact [说明]` 传 `customInstructions`；已报压缩事件后的取消/失败不令本轮报错，压缩后上下文占用置未知直至下轮回复。`/export [文件名]` 只写会话文件夹以内的 `.html`/`.htm`（按真实路径核对，已有的同名文件会被覆盖）；JSONL 只能在 pi 的终端里导出。
   - **原生分叉**：同定义同目录分叉仅在首轮发送时执行——新进程 `switch_session` 到源 `.jsonl` 调 `get_entries`，沿当前分支定位分叉轮次之后首条用户消息前执行 `fork`（最新轮则 `clone`），再以 `get_entries` 核实新文件精确停在预期末尾条目（忽略 `fork` 返回的含内部指令块的文本；跨目录、分叉点后清空过上下文、源文件缺失、带入后续压缩或核对失配时先 `new_session` 脱离源文件再退回文字背景种子）。
   - **零写入外部会话接入（`pi-store.ts`）**：因 pi 自带打开操作会改写旧格式或补写文件，列出与预览在启用 `cliStore` 时由 Latch 直接以 `O_NOFOLLOW` 只读解析 `PI_CODING_AGENT_SESSION_DIR`、全局 `sessionDir` 或 `~/.pi/agent/sessions/--<编码>--/` 下本人普通 v3 `.jsonl`（不建目录、不改 `mtime`，上限 2,000 目录 / 5,000 文件，核对头 `cwd` 与 `id`，预览上限 64 MiB 沿 `parentId` 抽取当前分支文字与工具状态，附 `useUnknown`），直到接入后发首轮才调 `switch_session`。
   - **「设置 › 扩展」插件列**：按 `get_commands` 的 `sourceInfo` 聚合扩展包/目录尾段或文件名（剔除 Latch 私有权限扩展与 pi 内置扩展，同名跨源项省略并标不完整，上限 200 项，绝不外泄完整路径）。
@@ -45,11 +50,16 @@ sources:
   - **四档主 Agent 规则**：全局与 `build`、`plan` 均设为除只读/glob/grep/list 外一律 `ask`、跨目录 `external_directory: 'ask'`（覆盖 2.x 默认放行）、禁读 `.env`/`.env.*`；`plan` 另设 `edit: 'deny'`、`bash: 'deny'`、`subagent: 'deny'`；`auto-edit` 放行 `edit` 其余 `ask`；`yolo` 全放行。子 Agent 先写 `task: 'deny'` 再写 `subagent: 'ask'`（使不答子会话权限的 1.x 保持禁用，而把 `task` 归一化为 `subagent` 的 2.x 按后写生效变为启动前询问）。
   - **最后匹配求值与例外提示**：2.2.6 按「托管策略 → 全局配置 → `OPENCODE_CONFIG` → 向上 `opencode.json*`/`.opencode` → `OPENCODE_CONFIG_CONTENT` → 系统托管设置」顺序以**最后匹配**求值，因此用户全局与项目放行规则均被 Latch 的 `* ask` 盖住；仍能越过询问的仅有系统托管设置、`.opencode` 自定义新 Agent（按更宽模式对待）、插件 `permission.evaluate` 钩子（`.opencode` 启动还会自动装依赖跑代码），以及用户在 OpenCode 界面点过 Always 存入数据库的项目级规则——直连在开/恢复会话时只读 `GET /api/permission/saved` 列出至多 20 条 `SessionPermission.inEffect`（「总是允许 · 动作 资源」），走模型网关时另读 `/api/agent` 提示钉了外部厂商模型的隐藏子 Agent（如 `compaction`/`title`）。
   - **启动前配置自检（`latchConfig`）**：因 2.2.6 遇非法 JSON 配置仅打警告并退回内置全放行 `* allow`，直连在启动前强制校验最终合成的 `OPENCODE_CONFIG_CONTENT` 确为合法 JSON 对象且全局与四档 Agent 的 `permission` 字段与 profile 完全一致，否则拒绝启动。
-- **停机前中断与崩溃残留 `claim` 清理**：OpenCode 2.x 因服务关闭而中断的顶层会话会保留 `claim`，导致用户自己启动的 `opencode serve --service` 后台自动续跑该会话。因此线停进程前先对在途会话发 `POST …/interrupt`（等 2 秒）；若因强杀或 Host 崩溃遗留了 `time.busy > time.idle`、收件箱为空且无暂存撤销的 Latch 自建会话，下次 `session/resume` 时自动调无副作用的 `DELETE …/revert`（限 3 秒读回 `idle`）唤醒空跑一次安全释放 `claim`（外部接入与预览会话绝不唤醒）。`/api/event` 意外断开时线立即终止服务进程。
+- **停机前中断与崩溃残留 `claim` 清理**：OpenCode 2.x 因服务关闭而中断的顶层会话会保留 `claim`，导致用户自己启动的 `opencode serve --service` 后台自动续跑该会话。因此线停进程前先对在途会话发 `POST …/interrupt`（等 2 秒）；若因强杀或 Host 崩溃遗留了 `time.busy > time.idle`、收件箱为空且无暂存撤销的 Latch 自建会话，下次 `session/resume` 时自动调无副作用的 `DELETE …/revert`（限 3 秒读回 `idle`）唤醒空跑一次安全释放 `claim`（外部接入与预览会话绝不唤醒）。2.7.0 起该请求不再唤醒空闲会话（0.5 秒内 `time.busy` 不变即不再等），`claim` 随下一轮结束释放；用户自己的后台服务若在 Latch 的一轮运行期间启动或更新重启，会按用户自己的 OpenCode 设置再运行一遍该会话，不经 Latch 审批、Latch 也停不了，轮次结束时凭 `time.busy` 晚于本进程开始 1 秒以上在时间线警告。`/api/event` 意外断开时线立即终止服务进程。
 - **轮次、运行中追加核销、子会话保活与外部接入**：
-  - 轮次发 `POST /api/session/:id/prompt`（`delivery: steer`，内部上下文先发 `/synthetic`，`/compact` 与目录命令均标 `idleOnly` 且不附人物 brief，分别走 `/compact` 与 `/command`），见匹配消息 ID 的 `session.inbox.delivered` 算开始、`session.execution.*` 算结束；运行中追加先查 `/api/session/active`，在途时以 `delivery: steer, resume: false` 投递，轮末或取消时对未确认条目调 `DELETE …/inbox/:id` 并查 `/api/session/:id/message` 历史——**仅正文与随附上下文双双确认撤回才回 `promptRequired` 交 Host 重排，否则保结果未知**。
+  - 轮次发 `POST /api/session/:id/prompt`（`delivery: steer`，内部上下文先发 `/synthetic`；`/compact`、`/rename` 与清单里的命令各走自己的接口），见匹配消息 ID 的 `session.inbox.delivered` 算开始、`session.execution.*` 算结束；运行中追加先查 `/api/session/active`，在途时以 `delivery: steer, resume: false` 投递，轮末或取消时对未确认条目调 `DELETE …/inbox/:id` 并查 `/api/session/:id/message` 历史——**仅正文与随附上下文双双确认撤回才回 `promptRequired` 交 Host 重排，否则保结果未知**。
   - 直连相对 `opencode acp` 的增强：目录命令（如 `/review`）的完整输出留在本轮展示；跨轮跟踪同进程（及恢复反查）的已核实父链子会话，父轮结束后由 `hasActiveSubagent` 保活继续转发后台子会话正文、工具、权限请求（`permission.asked` → `/permission/:id/reply`，他处已答 `permission.replied` 发 `$/cancel_request` 撤卡；`form.created` 转提问卡）与终态；取消一直等服务真实结束事件而不像适配器 5 秒硬弃；文件编辑仅取补丁片段而不读磁盘全文；shell `metadata.output` 按 80 ms 推送完整行并单独展示 `metadata.exit`。
   - **2.x 历史会话接入**：`HistoryImportRule` 要求 2.x；因 OpenCode 会持久化 `additionalDirectories` 而 Latch 不向其授予附加目录，列表与加载前二次校验均剔除带附加目录授权的会话（仅统计主文件夹内被隐去的数量 `withheld`），预览标注无跨进程写锁 `useUnknown`。
+
+- **命令的定义与询问**：清单（`GET /api/command`）只有名称和说明。线另读 `GET /api/config` 与命令文件夹里的 Markdown，找出命令切换的 Agent、模型与模板里的 shell。含 shell 的命令在提示排队之前就会运行，OpenCode 的任何规则都不询问，所以每次发送都由 Latch 先列出这些命令请人允许，各权限档相同；定义读不到或过大时也先询问。命令换用更宽的 Agent 时这一轮会被取消，需要先在权限菜单里换档。
+- **目标与自己开始的轮次**：`/goal` 是 OpenCode 自带的插件，状态取自 `POST /api/rpc/opencode.goal/get` 与 `rpc.opencode.goal.changed`；同一目标的各轮合为一轮运行，停止时一并暂停目标，暂停与清除在运行中立即生效。后台任务的通知也会让它自己开始一轮（`background`、`goal` 或 `other`），不接受就中断。
+- **人自己的定时任务**：直连在 `OPENCODE_CONFIG_CONTENT` 里写入 `automations: false`，Latch 启动的服务不会执行人在 OpenCode 里建立的定时任务；`opencode acp` 后备路线没有关闭。
+- **步骤、花费与技能**：`todowrite` 投影为步骤清单，花费按会话与全部子会话累计，技能取自 `GET /api/skill`。
 
 ## 旧定义改为直连
 
@@ -79,5 +89,9 @@ Claude Agent 与 OpenCode 早期预设保存为适配器命令（`claude-agent-a
 | Grok Build | `PromptResponse._meta.usage`（`turnUsage`） | `turn` | 已含在输入内 |
 | Qwen Code | 已发出轮次内每次模型调用（含子 Agent）后空文本 `agent_message_chunk._meta.usage` 累加（历史重放忽略） | `turn` | 已含；任一步缺缓存字段则整轮省略缓存细分 |
 | Cursor（SDK 路线） | `RunResult.usage`（或 `run.usage`）；花费由 `agent.getUsage()` `cost.chargedCents` 经 `usage_update` 异步补报 | `turn` | 原样保留，缓存读写另列 |
-| DeepSeek Harness / goose | 协议不报本轮 token（`usageScope: 'none'`）；非网关自有登录轮次结束后 1 秒分别由 Host 只读解析单会话 `.v4.jsonl.zstd` 日志（[见账号与网关](accounts-and-gateway.md#deepseek-harness-的会话日志)）或 `sessions.db` `usage_ledger` | 仅入轮次流水 | DSH 日志加回缓存；goose `Usage` 已含 |
-| GitHub Copilot 及未核对预设 | 未经实机核对（`usageScope: 'none'`），不记录 | — | — |
+| DeepSeek Harness | 会话私有的 `latch-activity` 插件逐次报告每次模型调用（含子 Agent），本轮累加；插件没有报到的版本由 Host 只读解析会话日志（[见账号与网关](accounts-and-gateway.md#deepseek-harness-的会话日志)），仅入轮次流水 | `turn` | 输入不含缓存，自动加回 |
+| GitHub Copilot | 会话事件 `assistant.usage` 逐次报告每次模型调用（含子 Agent），本轮累加 | `turn` | 已含在输入内 |
+| goose | 协议不报本轮 token（`usageScope: 'none'`）；非网关自有登录轮次结束后 1 秒由 Host 只读读取 `sessions.db` `usage_ledger` | 仅入轮次流水 | `Usage` 已含 |
+| OMP、Mistral Vibe | `PromptResponse.usage`（按源码核对） | `turn` | OMP 输入不含缓存，自动加回；Vibe 原样 |
+| Hermes | `PromptResponse.usage` 的会话累计（按源码核对） | `session` | 输入不含缓存，自动加回 |
+| 其余预设 | 报告的含义未核对，或只含最后一次模型调用（`usageScope: 'none'`），不记录 | — | — |

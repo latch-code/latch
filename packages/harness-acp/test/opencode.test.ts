@@ -12,260 +12,21 @@ import { formSchema, formAnswer } from '../src/wires/opencode-events.ts'
 import { openWire } from '../src/wires/index.ts'
 import { latchConfig, messageId, opencodeArgs } from '../src/wires/opencode.ts'
 import { ConnectionClosed, ConnectionStopping, RequestTimeout, type ExitInfo } from '../src/wires/process.ts'
-import type { AgentWire } from '../src/wires/types.ts'
+import {
+  AGENTS,
+  beginSteerableTurn,
+  cleanUp,
+  cleanups,
+  MODELS,
+  open,
+  promptOf,
+  started,
+  startFake,
+  syntheticIdOf,
+  type Fake,
+} from './helpers/fake-opencode.ts'
 
-/**
- * A stand-in for `opencode serve`: the child only reports its pid, arguments and password to the test's own server, which
- * plays OpenCode 2.2.6's API and event stream, then says where it listens as the real one does.
- */
-const STUB = `#!/usr/bin/env node
-const http = require('node:http')
-const port = Number(process.env.FAKE_PORT)
-const body = JSON.stringify({ pid: process.pid, argv: process.argv, password: process.env.OPENCODE_PASSWORD, legacy: process.env.OPENCODE_SERVER_PASSWORD, user: process.env.OPENCODE_SERVER_USERNAME, config: process.env.OPENCODE_CONFIG_CONTENT })
-const request = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/__register', headers: { 'content-type': 'application/json' } }, response => {
-  response.resume()
-  response.on('end', () => {
-    process.stderr.write('debug: password is ' + process.env.OPENCODE_PASSWORD + '\\n')
-    process.stdout.write(JSON.stringify({ url: 'http://127.0.0.1:' + port }) + '\\n')
-  })
-})
-request.end(body)
-// As \`serve --stdio\`: the server's lease ends with its standard input.
-process.stdin.resume()
-process.stdin.on('end', () => process.exit(0))
-setInterval(() => {}, 1000)
-`
-
-interface Seen {
-  method: string
-  path: string
-  authorization?: string
-  body?: unknown
-}
-
-interface Registered {
-  pid: number
-  argv: string[]
-  password?: string
-  legacy?: string
-  user?: string
-  config?: string
-}
-
-type Route = (body: unknown, path: string) => { status?: number; body?: unknown; replyAfter?: Promise<void> } | undefined
-
-const MODELS = [
-  {
-    id: 'fake-model',
-    modelID: 'fake-model',
-    providerID: 'latch',
-    name: 'fake-model',
-    enabled: true,
-    variants: [{ id: 'low' }, { id: 'high' }],
-    limit: { context: 100000 },
-  },
-  { id: 'fake-two', modelID: 'fake-two', providerID: 'latch', name: 'fake-two', enabled: true, variants: [], limit: { context: 50000 } },
-  { id: 'off', modelID: 'off', providerID: 'other', name: 'Off', enabled: false, variants: [] },
-]
-const AGENTS = [
-  { id: 'build', name: 'Build', mode: 'primary', hidden: false, description: 'The default agent.' },
-  { id: 'general', name: 'General', mode: 'subagent', hidden: false },
-  { id: 'title', name: 'Title', mode: 'primary', hidden: true },
-  { id: 'plan', name: 'Plan', mode: 'primary', hidden: false, description: 'Read-only agent.' },
-  { id: 'auto-edit', name: 'auto-edit', mode: 'primary', hidden: false, description: 'x' },
-  { id: 'yolo', name: 'yolo', mode: 'primary', hidden: false, description: 'y' },
-]
-
-async function startFake(options: { version?: string; wrongPid?: boolean; noApi?: boolean } = {}) {
-  const seen: Seen[] = []
-  const streams = new Set<http.ServerResponse>()
-  const routes = new Map<string, Route>()
-  let registered!: (value: Registered) => void
-  const child = new Promise<Registered>(resolve => {
-    registered = resolve
-  })
-  let pid = 0
-  const sessions = new Map<string, Record<string, unknown>>()
-  let password = ''
-  const server = http.createServer((request, response) => {
-    let text = ''
-    request.on('data', chunk => (text += chunk))
-    request.on('end', () => {
-      const url = new URL(request.url ?? '/', 'http://x')
-      const body = text ? (JSON.parse(text) as unknown) : undefined
-      const reply = (status: number, value?: unknown) => {
-        response.writeHead(status, value === undefined ? {} : { 'content-type': 'application/json' })
-        response.end(value === undefined ? undefined : JSON.stringify(value))
-      }
-      if (url.pathname === '/__register') {
-        const info = body as Registered
-        pid = info.pid
-        password = info.password ?? ''
-        registered(info)
-        return reply(204)
-      }
-      seen.push({ method: request.method ?? '', path: `${url.pathname}${url.search}`, authorization: request.headers.authorization, body })
-      if (request.headers.authorization !== `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`)
-        return reply(401, { _tag: 'UnauthorizedError', message: 'Unauthorized' })
-      const key = `${request.method} ${url.pathname}`
-      const custom = routes.get(key)?.(body, url.pathname)
-      if (custom) return void Promise.resolve(custom.replyAfter).then(() => reply(custom.status ?? 200, custom.body))
-      if (key === 'GET /api/event') {
-        response.writeHead(200, { 'content-type': 'text/event-stream' })
-        response.write(`data: ${JSON.stringify({ id: 'evt_0', type: 'server.connected', data: {} })}\n\n`)
-        streams.add(response)
-        response.on('close', () => streams.delete(response))
-        return
-      }
-      if (options.noApi && url.pathname.startsWith('/api/')) return reply(404, { message: 'Not Found' })
-      if (key === 'GET /api/info')
-        return reply(200, { version: options.version ?? '2.2.6', pid: options.wrongPid ? pid + 1 : pid, urls: [], paths: { tmp: '/tmp' } })
-      if (key === 'GET /api/plugin') return reply(200, { data: [{ id: 'core' }] })
-      if (key === 'GET /api/model') return reply(200, { data: MODELS })
-      if (key === 'GET /api/model/default') return reply(200, { data: MODELS[0] })
-      if (key === 'GET /api/agent') return reply(200, { data: AGENTS })
-      if (key === 'GET /api/command') return reply(200, { data: [{ name: 'review', description: 'review changes' }, { name: 'compact' }] })
-      if (key === 'GET /api/session/active') return reply(200, { data: {} })
-      if (key === 'POST /api/session') {
-        const id = `ses_${sessions.size + 1}`
-        const location = (body as { location: { directory: string } }).location
-        const session = { id, projectID: 'p', cost: 0, tokens: {}, time: { created: 1, updated: 2 }, location }
-        sessions.set(id, session)
-        return reply(200, { data: session })
-      }
-      const sessionMatch = /^\/api\/session\/([^/]+)(\/.*)?$/u.exec(url.pathname)
-      if (sessionMatch) {
-        const session = sessions.get(sessionMatch[1]!)
-        if (!session) return reply(404, { _tag: 'SessionNotFoundError', sessionID: sessionMatch[1], message: 'not found' })
-        const rest = sessionMatch[2] ?? ''
-        if (request.method === 'GET' && rest === '') return reply(200, { data: { ...session, cost: 0.25 } })
-        if (rest === '/prompt' || rest === '/compact' || rest === '/synthetic')
-          return reply(200, { data: { id: (body as { id?: string }).id ?? 'msg_x', sessionID: session.id, type: 'user' } })
-        if (rest === '/interrupt') return reply(200, { interrupted: true })
-        if (rest === '/model' || rest === '/agent' || rest === '/command' || rest.endsWith('/reply')) return reply(204)
-        if (rest === '/message') return reply(200, { data: [], cursor: {} })
-        if (request.method === 'GET' && rest.startsWith('/message/'))
-          return reply(404, { _tag: 'MessageNotFoundError', sessionID: session.id, messageID: rest.slice('/message/'.length) })
-        if (request.method === 'DELETE') return reply(204)
-        return reply(204)
-      }
-      if (request.method === 'PUT' && url.pathname.startsWith('/api/experimental/mcp/')) return reply(200, { data: {} })
-      reply(404, { _tag: 'NotFound', message: 'no route' })
-    })
-  })
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as { port: number }).port
-  return {
-    port,
-    seen,
-    child,
-    routes,
-    sessions,
-    emit(type: string, data: Record<string, unknown>) {
-      const line = `data: ${JSON.stringify({ id: `evt_${type}`, type, data })}\n\n`
-      for (const stream of streams) stream.write(line)
-    },
-    /** Writes raw event-stream text, for events cut across writes. */
-    write(text: string) {
-      for (const stream of streams) stream.write(text)
-    },
-    dropStreams() {
-      for (const stream of streams) stream.destroy()
-    },
-    close: () =>
-      new Promise<void>(resolve => {
-        server.closeAllConnections()
-        server.close(() => resolve())
-      }),
-  }
-}
-
-type Fake = Awaited<ReturnType<typeof startFake>>
-
-const cleanups: Array<() => Promise<void> | void> = []
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
-})
-
-async function open(
-  fake: Fake,
-  answer?: (method: string, params: unknown) => Promise<unknown>,
-  extraEnv: Record<string, string> = {},
-  options: { maxLineBytes?: number } = {},
-) {
-  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'latch-opencode-wire-')))
-  const tmp = join(cwd, 'tmp')
-  await mkdir(tmp, { mode: 0o700 })
-  const program = join(cwd, 'opencode-stub')
-  await writeFile(program, STUB)
-  await chmod(program, 0o755)
-  const updates: Array<{ sessionId: string; update: Record<string, unknown> }> = []
-  const requests: Array<{ method: string; params: unknown }> = []
-  const notes: Array<{ method: string; params: unknown }> = []
-  let exit: ExitInfo | undefined
-  const wire: AgentWire = openWire(
-    'opencode',
-    {
-      command: program,
-      args: [],
-      cwd,
-      env: {
-        PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ''}`,
-        FAKE_PORT: String(fake.port),
-        OPENCODE_SERVER_USERNAME: 'someone',
-        TMPDIR: tmp,
-        OPENCODE_CONFIG_CONTENT: opencodeProfile.permission.defaultEnv.OPENCODE_CONFIG_CONTENT!,
-        ...extraEnv,
-      },
-      maxLineBytes: options.maxLineBytes ?? 1024 * 1024,
-      redact: text => text,
-    },
-    {
-      request: async (method, params) => {
-        requests.push({ method, params })
-        if (!answer) throw new RpcError(RPC.methodNotFound, 'none')
-        return answer(method, params)
-      },
-      notification: (method, params) => {
-        if (method === 'session/update') updates.push(params as (typeof updates)[number])
-        else notes.push({ method, params })
-      },
-      exit: info => {
-        exit = info
-      },
-    },
-  )
-  cleanups.push(async () => {
-    await wire.stop('kill', 1000)
-    await rm(cwd, { recursive: true, force: true })
-  })
-  return { wire, cwd, tmp, updates, requests, notes, exit: () => exit }
-}
-
-async function started(answer?: (method: string, params: unknown) => Promise<unknown>) {
-  const fake = await startFake()
-  cleanups.push(fake.close)
-  const opened = await open(fake, answer)
-  const init = await opened.wire.request('initialize', { protocolVersion: 1, clientCapabilities: { session: { compaction: {} } } }, 10_000)
-  const created = (await opened.wire.request('session/new', { cwd: opened.cwd, mcpServers: [] }, 10_000)) as {
-    sessionId: string
-    configOptions: Array<{ id: string; currentValue: string; options: Array<{ value: string }> }>
-  }
-  return { fake, ...opened, init, created }
-}
-
-const promptOf = (fake: Fake) => fake.seen.findLast(item => item.path.endsWith('/prompt'))!
-const syntheticIdOf = (fake: Fake) => (fake.seen.findLast(item => item.path.endsWith('/synthetic'))!.body as { id: string }).id
-
-async function beginSteerableTurn(fake: Fake, wire: AgentWire, sessionID: string, text: string) {
-  fake.routes.set('GET /api/session/active', () => ({ body: { data: { [sessionID]: { status: 'running' } } } }))
-  const turn = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text }] })
-  turn.catch(() => {})
-  await vi.waitFor(() => expect(promptOf(fake).body).toMatchObject({ text }))
-  fake.emit('session.execution.started', { sessionID })
-  fake.emit('session.inbox.delivered', { sessionID, inboxID: (promptOf(fake).body as { id: string }).id })
-  return { turn }
-}
+afterEach(cleanUp)
 
 describe('OpenCode server wire', () => {
   it('starts the server on a loopback port it picks, with the password only in its environment', async () => {
@@ -357,6 +118,7 @@ describe('OpenCode server wire', () => {
     expect(updates[0]?.update.availableCommands).toEqual([
       { name: 'review', description: 'review changes' },
       { name: 'compact', description: 'Compact the session' },
+      { name: 'rename', description: 'Rename the session', input: { hint: '新名称' } },
     ])
     const answer = wire.request('session/prompt', {
       sessionId: sessionID,
@@ -437,6 +199,50 @@ describe('OpenCode server wire', () => {
       size: 100000,
       cost: { amount: 0.25, currency: 'USD' },
     })
+  })
+
+  it('adds what a text or a thought says only at its end, and nothing it showed already', async () => {
+    const { fake, wire, created, updates } = await started()
+    const sessionID = created.sessionId
+    const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'go')
+    const say = (kind: 'text' | 'reasoning', ordinal: number, pieces: string[], whole: string, session = sessionID) => {
+      for (const delta of pieces) fake.emit(`session.${kind}.delta`, { sessionID: session, assistantMessageID: 'msg_a', ordinal, delta })
+      fake.emit(`session.${kind}.ended`, { sessionID: session, assistantMessageID: 'msg_a', ordinal, text: whole })
+    }
+    const before = updates.length
+    fake.emit('session.created', { sessionID: 'ses_kid', parentID: sessionID, title: 'Worker' })
+    fake.emit('session.execution.started', { sessionID: 'ses_kid' })
+    say('reasoning', 0, [], 'A thought told at once. ')
+    say('text', 0, ['Streamed ', 'whole. '], 'Streamed whole. ')
+    say('text', 1, ['Cut '], 'Cut short. ')
+    // A part of the subagent has the same message and number, and is not the main one's.
+    fake.emit('session.text.delta', { sessionID, assistantMessageID: 'msg_a', ordinal: 2, delta: 'Mine ' })
+    say('text', 2, [], 'The subagent’s own.', 'ses_kid')
+    fake.emit('session.text.ended', { sessionID, assistantMessageID: 'msg_a', ordinal: 2, text: 'Mine too. ' })
+    say('text', 3, ['Written one way. '], 'Rewritten at the end. ')
+    say('text', 4, [], '')
+    say('text', 5, [], 'Told at once.')
+    fake.emit('session.execution.succeeded', { sessionID })
+    await turn
+    const said = updates.slice(before).map(item => item.update)
+    const spoken = (kind: string, child: boolean) =>
+      said
+        .filter(update => update.sessionUpdate === kind && Boolean(update._meta) === child)
+        .map(update => (update.content as { text: string }).text)
+    expect(spoken('agent_thought_chunk', false)).toEqual(['A thought told at once. '])
+    expect(spoken('agent_message_chunk', false)).toEqual([
+      'Streamed ',
+      'whole. ',
+      'Cut ',
+      'short. ',
+      'Mine ',
+      'too. ',
+      'Written one way. ',
+      'Told at once.',
+    ])
+    expect(spoken('agent_message_chunk', true)).toEqual(['The subagent’s own.'])
+    expect(said.find(update => update.sessionUpdate === 'agent_thought_chunk')?.messageId).toBe('msg_a:reasoning:0')
+    expect(said.find(update => update.sessionUpdate === 'agent_message_chunk')?.messageId).toBe('msg_a')
   })
 
   it('reads events cut anywhere across writes, with CRLF line ends, no space after `data:` and data over several lines', async () => {
@@ -742,7 +548,9 @@ describe('OpenCode server wire', () => {
     await wire.request('session/load', { sessionId: created.sessionId, cwd, mcpServers: [] }, 5_000)
     expect(updates.map(item => [item.update.sessionUpdate, item.update.messageId ?? item.update.toolCallId])).toEqual([
       ['available_commands_update', undefined],
+      ['_latch/skills_update', undefined],
       ['available_commands_update', undefined],
+      ['_latch/skills_update', undefined],
       ['user_message_chunk', 'msg_1'],
       ['agent_thought_chunk', 'msg_2:reasoning:0'],
       ['agent_message_chunk', 'msg_2'],
@@ -848,7 +656,8 @@ describe('OpenCode server wire', () => {
     const child = await fake.child
     const seen = JSON.parse(child.config!) as { permission: unknown; plugins: string[] }
     const plugin = join(tmp, 'latch-opencode-server')
-    expect(seen).toEqual({ ...rules, plugins: ['/elsewhere/own-plugin', plugin] })
+    // The person's schedules, which every server of theirs runs, are not run by this one.
+    expect(seen).toEqual({ ...rules, automations: false, plugins: ['/elsewhere/own-plugin', plugin] })
     const file = join(plugin, 'index.ts')
     expect((await stat(file)).mode & 0o777).toBe(0o600)
     const source = await readFile(file, 'utf8')
@@ -899,8 +708,8 @@ describe('OpenCode server wire', () => {
     expect(read.method).toBe('GET')
     expect(read.path).toContain(`location%5Bdirectory%5D=${encodeURIComponent(opened.cwd)}`)
     expect(fake.seen.filter(item => item.path.startsWith('/api/permission/saved') && item.method !== 'GET')).toEqual([])
-    // Never the routes that answer with secrets.
-    expect(fake.seen.some(item => /^\/api\/(credential|provider|config)\b/u.test(item.path))).toBe(false)
+    // Never the routes that answer with nothing but secrets.
+    expect(fake.seen.some(item => /^\/api\/(credential|provider)\b/u.test(item.path))).toBe(false)
   })
 
   it('lets a leftover claim of its own session go on resume when nothing is queued, and never on a load', async () => {
@@ -934,6 +743,76 @@ describe('OpenCode server wire', () => {
     // Once idle again, nothing more is done.
     await opened.wire.request('session/resume', own, 5_000)
     expect(cleared()).toHaveLength(1)
+    // 2.7.0 wakes no session without work: the session opens without waiting for a run that does not come.
+    session.time = { created: 1, updated: 2, busy: 40, idle: 31 }
+    fake.routes.set(`DELETE /api/session/${sessionId}/revert`, () => ({ status: 204 }))
+    const asked = Date.now()
+    await opened.wire.request('session/resume', own, 5_000)
+    expect(cleared()).toHaveLength(2)
+    expect(Date.now() - asked).toBeLessThan(2_500)
+  })
+
+  it.each(['its end', 'a stop'] as const)('says at %s that another OpenCode process ran the session during the turn', async ending => {
+    const { fake, wire, updates, created } = await started()
+    const { sessionId } = created
+    const session = fake.sessions.get(sessionId)!
+    const began = (at: number) => {
+      session.time = { created: 1, updated: 2, busy: at }
+      fake.write(
+        `data: ${JSON.stringify({ id: `evt_${at}`, created: at, type: 'session.execution.started', data: { sessionID: sessionId } })}\n\n`,
+      )
+    }
+    const run = async (at: number, meanwhile: () => void) => {
+      const turn = wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: `at ${at}` }] })
+      await vi.waitFor(() => expect(promptOf(fake).body).toMatchObject({ text: `at ${at}` }))
+      began(at)
+      fake.emit('session.inbox.delivered', { sessionID: sessionId, inboxID: (promptOf(fake).body as { id: string }).id })
+      meanwhile()
+      if (ending === 'a stop') wire.notify('session/cancel', { sessionId })
+      if (ending === 'a stop')
+        await vi.waitFor(() => expect(fake.seen.some(item => item.path === `/api/session/${sessionId}/interrupt`)).toBe(true))
+      fake.emit(ending === 'a stop' ? 'session.execution.interrupted' : 'session.execution.succeeded', {
+        sessionID: sessionId,
+        reason: 'user',
+      })
+      return turn
+    }
+    const stopReason = ending === 'a stop' ? 'cancelled' : 'end_turn'
+    const said = () => updates.filter(item => item.update.sessionUpdate === 'notice').map(item => String(item.update.title))
+    expect(await run(10_000, () => {})).toMatchObject({ stopReason })
+    expect(said()).toEqual([])
+    // The person's background service starts and carries the session on: a run no event of this server tells of.
+    expect(
+      await run(20_000, () => {
+        session.time = { created: 1, updated: 2, busy: 25_000 }
+      }),
+    ).toMatchObject({ stopReason })
+    expect(said()).toEqual([expect.stringContaining('另一个 OpenCode 进程')])
+  })
+
+  it('takes a run its own server begins right after a turn for no other process’s', async () => {
+    const { fake, wire, updates, created } = await started()
+    const { sessionId } = created
+    const session = fake.sessions.get(sessionId)!
+    const event = (at: number) =>
+      fake.write(
+        `data: ${JSON.stringify({ id: `evt_${at}`, created: at, type: 'session.execution.started', data: { sessionID: sessionId } })}\n\n`,
+      )
+    const turn = wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'one' }] })
+    await vi.waitFor(() => expect(promptOf(fake).body).toMatchObject({ text: 'one' }))
+    event(10_000)
+    fake.emit('session.inbox.delivered', { sessionID: sessionId, inboxID: (promptOf(fake).body as { id: string }).id })
+    // The record is ahead of the event, which is still on its way when the turn's end reads it.
+    let read = false
+    fake.routes.set(`GET /api/session/${sessionId}`, () => {
+      if (!read) setTimeout(() => event(20_000), 50)
+      read = true
+      return { body: { data: { ...session, time: { created: 1, updated: 2, busy: 20_000, idle: 15_000 } } } }
+    })
+    fake.emit('session.execution.succeeded', { sessionID: sessionId })
+    expect(await turn).toMatchObject({ stopReason: 'end_turn' })
+    expect(read).toBe(true)
+    expect(updates.filter(item => item.update.sessionUpdate === 'notice')).toEqual([])
   })
 
   it('interrupts what the server still runs before it stops, as a person’s stop', async () => {
@@ -1240,32 +1119,33 @@ describe('OpenCode server wire', () => {
     expect(notices[0]!.title).not.toContain('请重新发送')
   })
 
-  it('forwards root todo.updated events as session plan updates and ignores child subagent todos', async () => {
+  it('shows the list the todo tool leaves as the plan, a subagent’s own list left out', async () => {
     const { fake, wire, created, updates } = await started()
     const sessionId = created.sessionId
     const { turn } = await beginSteerableTurn(fake, wire, sessionId, 'plan work')
     fake.emit('session.created', { sessionID: 'ses_child', parentID: sessionId, title: 'Researcher' })
-    fake.emit('todo.updated', {
-      sessionID: 'ses_child',
-      todos: [{ content: 'Child step', status: 'in_progress' }],
-    })
-    fake.emit('todo.updated', {
-      sessionID: sessionId,
-      todos: [
-        { content: '梳理数据链路', status: 'in_progress', priority: 'high' },
-        { content: '核实访问权限', status: 'pending' },
-      ],
-    })
+    const todos = [
+      { content: '梳理数据链路', status: 'in_progress' },
+      { content: '核实访问权限', status: 'pending' },
+      { content: 7, status: 'pending' },
+    ]
+    for (const [sessionID, id] of [
+      ['ses_child', 'call_child'],
+      [sessionId, 'call_root'],
+    ]) {
+      fake.emit('session.tool.input.started', { sessionID, id, name: 'todowrite' })
+      fake.emit('session.tool.called', { sessionID, id, name: 'todowrite', input: { todos } })
+      fake.emit('session.tool.success', { sessionID, id, content: [{ type: 'text', text: 'Todos updated' }], metadata: { todos } })
+    }
     fake.emit('session.execution.succeeded', { sessionID: sessionId })
     await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
-    const plans = updates.filter(item => item.update.sessionUpdate === 'plan')
-    expect(plans).toEqual([
+    expect(updates.filter(item => item.update.sessionUpdate === 'plan')).toEqual([
       {
         sessionId,
         update: {
           sessionUpdate: 'plan',
           entries: [
-            { content: '梳理数据链路', status: 'in_progress', priority: 'high' },
+            { content: '梳理数据链路', status: 'in_progress' },
             { content: '核实访问权限', status: 'pending' },
           ],
         },
@@ -1358,21 +1238,14 @@ describe('OpenCode server wire', () => {
     fake.emit('session.execution.succeeded', { sessionID })
     await expect(cancelledTurn).resolves.toMatchObject({ stopReason: 'cancelled' })
 
-    // 4. Cancelling a slash command before session.inbox.enqueued does not prematurely settle before enqueue is observed.
+    // 4. A command stopped while it still runs: what it queued all the same is found and withdrawn.
     fake.seen.length = 0
     fake.routes.delete('GET /api/session/active')
+    fake.routes.set(`POST /api/session/${sessionID}/command`, () => ({ status: 204, replyAfter: new Promise(() => {}) }))
     const cmdTurn = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: '/review' }] })
-    let cmdSettled = false
-    void cmdTurn.then(
-      () => (cmdSettled = true),
-      () => (cmdSettled = true),
-    )
     await vi.waitFor(() => expect(fake.seen.some(item => item.path === `/api/session/${sessionID}/command`)).toBe(true))
+    fake.routes.set(`GET /api/session/${sessionID}/inbox`, () => ({ body: { data: [{ id: 'inb_cmd_1', type: 'user', payload: {} }] } }))
     wire.notify('session/cancel', { sessionId: sessionID })
-    await vi.waitFor(() => expect(fake.seen.some(item => item.path === `/api/session/${sessionID}/interrupt`)).toBe(true))
-    await sleep(50)
-    expect(cmdSettled).toBe(false)
-    fake.emit('session.inbox.enqueued', { sessionID, inboxID: 'inb_cmd_1', item: { type: 'user' } })
     await expect(cmdTurn).resolves.toMatchObject({ stopReason: 'cancelled' })
     expect(fake.seen.some(item => item.method === 'DELETE' && item.path === `/api/session/${sessionID}/inbox/inb_cmd_1`)).toBe(true)
   })
@@ -1798,8 +1671,9 @@ describe('OpenCode server wire', () => {
     const lastCommands = opened.updates.findLast(item => item.update.sessionUpdate === 'available_commands_update')?.update
       .availableCommands
     expect(lastCommands).toEqual([
-      { name: 'fresh-cmd', description: 'new' },
+      { name: 'fresh-cmd', description: 'new', scope: 'plugin' },
       { name: 'compact', description: 'Compact the session' },
+      { name: 'rename', description: 'Rename the session', input: { hint: '新名称' } },
     ])
 
     // Stale failing reload must not delete the newer cached catalog entry.
