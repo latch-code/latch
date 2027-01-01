@@ -64,7 +64,6 @@
 }
 
 .find-bar {
-  --work-float-tint: var(--glass);
   --work-float-filter: blur(16px) saturate(1.1);
   position: absolute;
   inset-block-start: var(--sp-10);

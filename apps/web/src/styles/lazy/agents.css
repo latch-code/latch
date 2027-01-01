@@ -5630,9 +5630,10 @@
     gap: var(--sp-2);
   }
   .unified-im-item {
+    --chat-row-inset: calc(var(--density-row) - var(--sp-4));
     contain: layout style;
     content-visibility: auto;
-    contain-intrinsic-size: auto 56px;
+    contain-intrinsic-size: auto calc(var(--sp-40) + 2 * var(--chat-row-inset));
   }
   .agent-roster:not([data-page]) .unified-im-item > :is(.unified-im-row, .unified-im-more) {
     grid-area: 1 / 1;
@@ -5642,8 +5643,8 @@
     align-items: center;
     gap: var(--sp-10);
     height: auto;
-    min-height: 54px;
-    padding: var(--sp-8);
+    min-height: calc(38px + 2 * var(--chat-row-inset));
+    padding: var(--chat-row-inset) var(--sp-8);
     border-radius: var(--r-8);
   }
   .agent-roster:not([data-page]) .unified-im-item:has(.unified-im-more) .space-agent.unified-im-row {
@@ -5863,7 +5864,7 @@
     align-self: start;
     justify-self: end;
     z-index: 1;
-    margin-top: calc(var(--sp-8) + (var(--lh-ui) - 24px) / 2);
+    margin-top: calc(var(--chat-row-inset) + (var(--lh-ui) - 24px) / 2);
     margin-inline-end: var(--sp-4);
     transition: opacity var(--m-micro) var(--e-micro);
   }
@@ -5902,7 +5903,7 @@
       .agent-roster:not([data-page]) .unified-im-item:has(.unified-im-more) .unified-im-time {
         position: absolute;
         inset-inline-end: var(--sp-4);
-        inset-block-end: calc(var(--sp-8) + (var(--lh-caption) - var(--lh-meta)) / 2);
+        inset-block-end: calc(var(--chat-row-inset) + (var(--lh-caption) - var(--lh-meta)) / 2);
       }
       .agent-roster:not([data-page]) .unified-im-item:has(.unified-im-more) .unified-im-body:has(.unified-im-time) .unified-im-bottom {
         margin-inline-end: var(--sp-24);

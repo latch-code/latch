@@ -37,8 +37,9 @@
     display calc(var(--m-enter) * 0.7) allow-discrete,
     overlay calc(var(--m-enter) * 0.7) allow-discrete;
 }
-/* Opt in per layer. A popover stays in the trigger's DOM tree even when the browser draws it in the top layer. */
-:is(.ui-popover[popover], .ui-suggest[popover], [role='search'])[data-frosted]:not(
+/* Opt in per layer. A popover stays in the trigger's DOM tree even when the browser draws it in the top layer.
+ * The in-place samples choose their own material but share the same rendering and solid fallbacks. */
+:is(.ui-popover, .ui-suggest[popover], [role='search'])[data-frosted]:not(
     [data-secure],
     [data-lock],
     [data-secure] *,
@@ -50,7 +51,9 @@
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and
     (color: color-mix(in srgb, currentcolor, transparent)) {
     @media (min-width: 768px) and (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
-      :root:not([data-floating-material='solid']) & {
+      :root:not([data-floating-material='solid']) &:not([data-floating-material]),
+      &[data-floating-material='frosted'],
+      &[data-floating-material='clear'] {
         box-shadow:
           inset 0 1px 0 var(--work-float-highlight),
           var(--sh-pop);
@@ -58,7 +61,8 @@
         -webkit-backdrop-filter: var(--work-float-filter);
         backdrop-filter: var(--work-float-filter);
       }
-      :root[data-floating-material='clear'] & {
+      :root[data-floating-material='clear'] &:not([data-floating-material]),
+      &[data-floating-material='clear'] {
         --muted: var(--work-ink-2);
         --faint: var(--muted);
         background-color: var(--work-float-clear-tint);

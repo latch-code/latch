@@ -7,7 +7,7 @@ import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { showShelvesWhole, showTooltip, tooltipText } from './helpers/layout.ts'
+import { closeSettings, openSection, openSettings, showShelvesWhole, showTooltip, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/sidebar-rows'
 const LONG_MODEL = 'a-very-long-model-identifier-from-a-model-service-2026-11-11-preview'
@@ -742,6 +742,22 @@ describe('sidebar rows', () => {
       await page.locator('#session-navigation').screenshot({ path: `${OUT}/project--narrow--light.png`, animations: 'disabled' })
       await dragSidebar(900)
       await steady('widest')
+
+      // Fit more rows, with the same click targets at the end and room for a second line when a result is unknown.
+      await separator.dblclick()
+      const settings = await openSettings(page)
+      await openSection(settings, '外观')
+      await settings.getByRole('radiogroup', { name: '密度' }).getByRole('radio', { name: '紧凑' }).click()
+      await closeSettings(settings)
+      const compact = await measure()
+      expect(compact.map(item => item.name)).toEqual(rows.map(item => item.name))
+      for (const { name, kind, height, noted } of compact) {
+        if (noted) expect(height, name).toBeGreaterThan(34)
+        else expect(height, name).toBe(kind === 'heading' ? 24 : 28)
+      }
+      await steady('compact')
+      await page.mouse.move(900, 20)
+      await page.locator('#session-navigation').screenshot({ path: `${OUT}/project--compact--light.png`, animations: 'disabled' })
     } finally {
       await page.context().close()
     }

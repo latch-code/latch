@@ -26,7 +26,7 @@
   margin: 0 auto 0 0;
 }
 .workbench-session-group {
-  margin-bottom: var(--sp-32);
+  margin-bottom: calc(var(--sp-8) + 2 * var(--density-row));
 }
 .workbench-session-group-head {
   min-height: 36px;
@@ -146,7 +146,7 @@
   .workbench-session-row {
     grid-template-columns: 16px minmax(0, 1fr) 54px;
     gap: var(--sp-8);
-    min-height: 64px;
+    min-height: calc(var(--sp-40) + 2 * var(--density-row));
   }
   .workbench-session-row > .ui-status-word {
     grid-area: 2 / 2;

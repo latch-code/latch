@@ -384,7 +384,8 @@
  * more. A row is as wide as the list at every level, so its fill and the cell at its end stand on the same lines.
  */
 .sidebar {
-  --row-height: 34px;
+  /* The title line and its two 4px insets still fit at 28px. Heads, actions and sticky offsets share this height. */
+  --row-height: max(var(--sp-28), calc(2 * var(--density-row) + var(--sp-10)));
   --row-action: 24px;
   /* From the row's edge to its lead, and from the lead's 14px to the words. */
   --row-inset: 10px;
