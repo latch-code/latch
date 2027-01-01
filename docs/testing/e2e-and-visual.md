@@ -28,7 +28,7 @@ e2e 在同一 Vitest 进程内通过 `startTestHost` 启动临时 Host 并加载
 - **出帧慢的机器**：托管机器出帧慢，脚本与按键照常执行，新布局要等下一帧。改窗口尺寸用 `helpers/layout.ts` 的 `resize`；侧栏或面板过渡后先 `settleShell`，再读位置或点击其中的控件；按回车发送前先等发送按钮可点；滚动对话先等它停在末尾，再用滚轮，跟随末尾时脚本的滚动会被收回。断言次数、顺序与最终状态，不断言毫秒。
 - **设备与正常入口**：每台浏览器设备使用独立 `BrowserContext` 并经 `enrollBrowser` 走真实连接页登记（手机经 HTTPS 与邀请的登记集中在 `enrollment.e2e.ts`；需要模拟本机桌面端或辅助设备时用 `testHost.enroll({ listener: 'unix' })` 等 API 设备直接驱动 Host）。打开会话等交互一律经真实控件或 `e2e/helpers/layout.ts` 的 `openSession` 驱动，禁止用 CSS 隐藏、直接调用内部函数或手填 DTO 绕过界面。
 - **CodeMirror 输入框**：消息输入框为 `.cm-content`（`getByRole('textbox')`），`fill` 与 `press` 可正常使用，但包含语义块时 DOM 元素文本不等于草稿且 `inputValue` 不可用；读写草稿与选区必须使用 `e2e/helpers/prompt.ts` 的 `promptValue`、`promptSelection`、`setPromptSelection`。
-- **假 Harness 命令与登录**：`slash.e2e.ts` 让假 ACP 在建连时上报命令，核对首轮后的菜单、补全与原文发送；`harness-command-cache.e2e.ts` 核对重启后同项目缓存命中及切换项目后撤下旧结果；`harness-goal.e2e.ts` 用假 Codex 核对命令被拒的原因可见、草稿保留，以及目标条的暂停、继续与清除。`harness-login.e2e.ts` 与 `desktop-login-terminal.e2e.ts` 用两台临时 Host 与假 `agy` 验证远端登录引导、模型读取被拒与恢复，不调用真实 CLI。
+- **假 Harness 命令与登录**：`slash.e2e.ts` 让假 ACP 在建连时上报命令，核对首轮后的菜单、补全与原文发送。`slash-skills.e2e.ts` 验证原生技能的补全与发送。`harness-command-cache.e2e.ts` 核对重启后同项目缓存命中及切换项目后撤下旧结果；`harness-goal.e2e.ts` 用假 Codex 核对命令被拒的原因可见、草稿保留，以及目标条的暂停、继续与清除。`harness-login.e2e.ts` 与 `desktop-login-terminal.e2e.ts` 用两台临时 Host 与假 `agy` 验证远端登录引导、模型读取被拒与恢复，不调用真实 CLI。
 - **故障注入与剪贴板隔离**：拦截与替换只放在 Host 已授权响应之后，拆除拦截前先放行并等待处理结算；复制用例只在被测顶层页面记录内存写入并阻断选区复制，绝不读写系统剪贴板（系统剪贴板传输由真机另验）。
 - **三宽、主题、安全样式与脱敏截图**：UI 用例覆盖手机、平板、桌面三宽与浅深色，用 `e2e/helpers/layout.ts` 的 `reachable`、`layersInWindow` 断言无横向溢出且弹层在视口内；连接页、审批卡与安全横幅在 `e2e/helpers/security.ts` 注入自定义样式后必须保持不变。截图写入 `test-results/<用例名>/`，二维码与设备指纹在截图前替换为固定图案或设为透明，不得包含任何凭据。浏览器的可见性、时钟与触控模拟不替代 OS 后台、真机软键盘或真机 Safari。
 

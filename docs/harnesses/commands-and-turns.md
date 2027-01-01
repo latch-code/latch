@@ -32,7 +32,7 @@ sources:
 - **状态跟随**：命令改变了模型、思考、模式、标题、会话或目标时，Latch 以 Harness 随后的报告为准更新显示，不按命令文字推测。
 - **名称同步**：在 Latch 里改名后，若线路支持（`AgentWire.renames`，ACP 需声明 `sessionCapabilities.title`），在会话已打开时立即、否则在下一轮结束后把名字交给 Harness；对方不接受只记日志。Harness 报告的标题不覆盖手动起的名字；人用 Harness 自己的命令改名（`CommandPolicy.renames`）时，则以新名字为准。
 - **草稿的双层缓存**：`POST /agents/:id/commands`（`view`，**纯读缓存绝不起 CLI**）优先取同项目、同真实目录 `dev`/`inode`、同完整 `launchHash` 的最新公开普通会话缓存 `harness-commands.json`（0600，≤ 64 份 / 2 MiB，`source=previous-session`），未命中或来源转私有时回退 `acp-store/` 定义级 `ownCommands`（`source=harness`）。
-- **原生技能目录**：`TaskDetail.skills` 与草稿目录仅下发公开的 `name`、`invocation`、`description` 与 `scope`（≤ 200 项 / 64 KiB，绝不含本地路径或正文），前端按 `prompt-tokens.ts` 渲染令牌块（Codex `$name`、pi `/skill:name` 与以 `/name` 调用的技能，细则见各自子文档）。
+- **原生技能目录**：`TaskDetail.skills` 与草稿目录仅下发公开的 `name`、`invocation`、`description` 与 `scope`（≤ 200 项 / 64 KiB，绝不含本地路径或正文），Web、iOS 与 Android 均按原始调用名补全（Codex `$name`、pi `/skill:name` 与 `/name`）。行内只提供 `$name` 技能和提示模板。技能与命令调用名相同时合成一行，保留别名与参数提示，选中只更新草稿。Web 另按 `prompt-tokens.ts` 渲染令牌块。
 
 ## 命令改变权限档
 

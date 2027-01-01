@@ -137,7 +137,7 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 | `LATCH_IOS_CLIPBOARD_TEST_DEVICE=<UDID>` | `e2e/ios-clipboard.e2e.ts` | 默认仅测随机独立 pasteboard；指定自有模拟器后验证公开剪贴板标记往返与清空 |
 | `LATCH_IOS_STAGE_PROBE=<前缀>` | `e2e/ios-pairing-stage.e2e.ts` | 只读公开阶段探针，不改动模拟器或剪贴板 |
 
-- **`ios-screens` 选项与场景族**：支持 `LATCH_IOS_SCENES`（逗号前缀过滤）、`LATCH_IOS_SCREENS_{DERIVED_DATA,DIR,DEVICE}` 与 `LATCH_IOS_SCREENS_KEEP_RUNNING=1`。内置场景覆盖：会话阅读、补页与窗口裁剪（`conversation-*`、`scroll-bench`、`stream-bench*`）、离线时的单个底栏重试按钮与 iPad 标题（`offline-draft`、`conversation-offline`、`conversation-locked-offline`）、输入栏、排队与附件上传（`prompt-*`、`steer`、`attach*`、`reply-quote-draft`、`terminal-draft`）、收件箱、待办与大字号无障碍（`inbox-*`、`workspace*`、`work-*`、`state-*`、`notice-*`、`type-a1-*`、`type-a3-*`）、差异审阅与项目文件（`review*`、`project-files`，其中 `review-large` 测量百文件差异排版耗时）、个人 Agent、团队、多账号与小组件（`agents*`、`agent-*`、`session-team`、`team-*`、`account-*`、`usage-*`、`markdown*`、`pictures`、`push-approval`、`question-reminder`）。注意：无签名构建无 App Group，小组件仅显示提示；iOS 模拟器可能拒绝 Vault Class A 文件保护，真机另验。
+- **`ios-screens` 选项与场景族**：支持 `LATCH_IOS_SCENES`（逗号前缀过滤）、`LATCH_IOS_SCREENS_{DERIVED_DATA,DIR,DEVICE}` 与 `LATCH_IOS_SCREENS_KEEP_RUNNING=1`。内置场景覆盖：会话阅读、补页与窗口裁剪（`conversation-*`、`scroll-bench`、`stream-bench*`）、离线时的单个底栏重试按钮与 iPad 标题（`offline-draft`、`conversation-offline`、`conversation-locked-offline`）、输入栏、命令、排队与附件上传（`prompt-*`、`slash-many`、`slash-skills`、`steer`、`attach*`、`reply-quote-draft`、`terminal-draft`）、收件箱、待办与大字号无障碍（`inbox-*`、`workspace*`、`work-*`、`state-*`、`notice-*`、`type-a1-*`、`type-a3-*`）、差异审阅与项目文件（`review*`、`project-files`，其中 `review-large` 测量百文件差异排版耗时）、个人 Agent、团队、多账号与小组件（`agents*`、`agent-*`、`session-team`、`team-*`、`account-*`、`usage-*`、`markdown*`、`pictures`、`push-approval`、`question-reminder`）。注意：无签名构建无 App Group，小组件仅显示提示；iOS 模拟器可能拒绝 Vault Class A 文件保护，真机另验。
 - **`ios-live` 选项与控制文件**：支持 `LATCH_IOS_LIVE_HOLD=<文件>`（配 `HOLD_MINUTES` 及 `.pair`、`.wait<n>`、`.revoke<n>`、`.stop<n>`、`.run`、`.fail`、`.received`、`.metrics` 控制文件，状态写 `.info`）、`LATCH_IOS_LIVE_{PAIR_SECONDS,HOSTS,KEEP,DEVICE,DIR}`，以及夹具种子开关 `LATCH_IOS_LIVE_{WORK,HISTORY,AGENTS,ATTACH,ACTIVITY,COMPUTER,METRICS}=1` 与 `LATCH_IOS_SLASH=1`。
 - **模拟器安全隔离规则**：
   1. **设备归属**：只关闭与删除本次新建的模拟器，绝不按名称清理历史设备；对 `DEVICE` 指定的已有模拟器仅安装/启停 App、清空剪贴板并在结束时恢复原浅深色。
@@ -150,12 +150,12 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 
 | 命令 / 用例 | 验证范围 |
 | --- | --- |
-| `cd native/android && ./gradlew :core:test` | JUnit 4 校验全部共享向量、`EncryptedVault`、`PacedTextReveal`、Markdown 解析（含边写边读）、工具行的状态与输出预览、`/` 的归属与提问限制 |
+| `cd native/android && ./gradlew :core:test` | JUnit 4 校验全部共享向量、`EncryptedVault`、`PacedTextReveal`、Markdown 解析（含边写边读）、工具行的状态与输出预览、`/` 的归属、技能补全、会话设置与提问限制 |
 | `cd native/android && ./gradlew :app:testScreensDebugUnitTest :app:testProductDebugUnitTest` | 核对两个构建变体的 Agent 投影、主对话归属、待核对命令与失效处理，以及会话命令、清空标记与提问限制 |
 | `pnpm test --project @latch-code/host-android` | `apps/host/test/native-android.test.ts`（需 JDK 21 `JAVA_HOME`）：TLS 1.3 mTLS、六位核对码、`outer-pad-v2` 中继、304 ETag、`delta-v2` SSE、看板、个人 Agent、窗口续期与撤销墓碑 |
 | `e2e/android-app.e2e.ts` | 构建 `assembleProductDebug`，核对开源与品牌许可声明，并扫描全部 `classes*.dex` 确认不含 `ScreensStage`、`LiveSoftwareKeys`、`RenderProbe` 等测试符号 |
 
-模拟器交互验收仅使用 `codes.latch.android.screens` 变体与本次新建、用毕即删的 AVD，连接 `startTestHost`（端口 `0`）或通过 `--es latch_scene <prompt-queue|question|question-form|question-async|question-async-finished|agent-home|agent-first|agent-starting|agent-unconfirmed|agent-retry|agent-chat|agent-sources|project-desk|project-desk-result|project-desk-room|slash-harness|slash-search|slash-unlisted|slash-built-in|goal|goal-blocked|context-clearing|context-cleared|question-limits|reply-written|tool-rows|session-config|session-config-readonly|session-config-saving|turn-limit|turn-exited|background|background-several|background-rows|stop-now|queue-interrupt|message-delivery|approval-warning|line-diff>`、`--es latch_theme <light|dark>` 与 `--es latch_language en` 验收布局与运行时字节码。
+模拟器交互验收仅使用 `codes.latch.android.screens` 变体与本次新建、用毕即删的 AVD，连接 `startTestHost`（端口 `0`）或通过 `--es latch_scene <prompt-queue|question|question-form|question-async|question-async-finished|agent-home|agent-first|agent-starting|agent-unconfirmed|agent-retry|agent-chat|agent-sources|project-desk|project-desk-result|project-desk-room|slash-harness|slash-search|slash-skills|slash-draft|slash-unlisted|slash-built-in|goal|goal-blocked|context-clearing|context-cleared|question-limits|reply-written|tool-rows|session-config|session-config-readonly|session-config-saving|turn-limit|turn-exited|background|background-several|background-rows|stop-now|queue-interrupt|message-delivery|approval-warning|line-diff>`、`--es latch_theme <light|dark>` 与 `--es latch_language en` 验收布局与运行时字节码。
 
 ## 性能测量
 
