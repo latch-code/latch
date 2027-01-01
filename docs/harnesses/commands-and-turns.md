@@ -97,7 +97,7 @@ sources:
   - 握手时请求它的会话事件（`github.com/copilot/sessionEvent`），由此得知子 Agent 各做了什么、它自己开始的轮次、每次模型调用的用量与错误。模型服务出错的轮次记为失败。
   - 停止时若主 Agent 正在等一个子 Agent，只有关闭会话才能停下它：进程随之结束，定时器与后台命令一起结束，下一条消息重新打开会话。其他情况下停止不影响定时器与后台命令。
   - 设有定时器（`/after`、`/every`）或后台命令时进程最多保留 7 天，停止之后、到下一条消息之前不再为定时器保留。机器接口没有列出或取消定时器的命令。
-- **Antigravity**：命令清单由它报告，名字区分大小写；`/compact` 与 `/usage` 只在空闲时单独发送，其余命令之后附上人物 brief 等内容。只能从会话末尾分叉。子 Agent 见[归属与转录](sessions-and-mapping.md#子-agent)。
+- **Antigravity**：命令清单由它报告，名字区分大小写；`/compact` 与 `/usage` 只在空闲时单独发送，其余命令之后附上人物 brief 等内容。它在提示词任何位置找单独出现的命令（`commandsAnywhere`），所以 Latch 附加的内容里，命令名的斜杠后插入零宽空格；人写的文字不变。只能从会话末尾分叉。子 Agent 见[归属与转录](sessions-and-mapping.md#子-agent)。
 - **Cursor**：见 [Cursor 的两条路线](claude-and-cursor.md#cursor-的-sdk-路线与-acp-路线)。
 
 以下各家没有在真实程序上核对，规则来自它们的源码或文档，档位都不能独立读回。它们的委派调用显示为子 Agent 行（`profiles/long-tail-subagents.ts`）；Hermes 的 `delegate_task`、Kimi 的 `AgentSwarm` 与 OMP 一次派出多个的调用仍是一行工具，Kiro 与 Auggie 怎样报告子 Agent 没有资料。

@@ -756,6 +756,12 @@ export interface HarnessProfile {
    */
   readonly keepLeadingSlashCommand?: true
   /**
+   * The harness runs its commands wherever they stand alone in a prompt, not only at its start: those it has without
+   * being asked, for the prompt that goes out before it lists any. What Latch adds to a prompt then names none of them
+   * (`runtime/commands-anywhere.ts`); the person's own words stay as they are.
+   */
+  readonly commandsAnywhere?: readonly string[]
+  /**
    * Rewrites one `session/update` into what ACP says before Latch reads it, where this harness says the same thing its own
    * way. Returns the update to read; it never adds what the harness did not send.
    */

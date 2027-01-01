@@ -715,7 +715,24 @@ rl.on('line', line => {
               content: label + ' contents',
             }),
           ]
+          if (label === 'alpha' && text.includes('alpha-cannot-start')) lines.length = 1
           fs.writeFileSync(dir + '/transcript.jsonl', lines.join('\\n') + '\\n')
+        }
+        if (text.includes('alpha-cannot-start')) {
+          const notice = (name, id) =>
+            'The following is a <SYSTEM_MESSAGE> not actually sent by the user.\\n\\n<SYSTEM_MESSAGE>\\n[Message] timestamp=2026-12-20T10:00:02Z sender=system ' +
+            'priority=MESSAGE_PRIORITY_HIGH content=The subagent ' + name + ' (research) with id "' + id + '" encountered an error and has either ' +
+            'stopped or failed to start execution: agent executor error: Error 400, key lmg1.' + 'a'.repeat(43) + '\\n</SYSTEM_MESSAGE>'
+          const at = { created_at: '2026-12-20T10:00:02Z', status: 'DONE' }
+          fs.appendFileSync(
+            parentTranscript,
+            [
+              { ...at, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', step_index: 103, content: notice('Alpha Worker', child1) },
+              { ...at, source: 'MODEL', type: 'PLANNER_RESPONSE', step_index: 104, content: notice('Beta Worker', child2) },
+            ]
+              .map(line => JSON.stringify(line))
+              .join('\\n') + '\\n',
+          )
         }
         writeRunningChild(child1, 'alpha')
         if (!singleChild) writeRunningChild(child2, 'beta')
@@ -740,7 +757,7 @@ rl.on('line', line => {
               }) + '\\n',
             )
           }
-          finishChild(child1, singleChild ? 'alpha-turn2' : 'alpha-ok')
+          if (!text.includes('alpha-cannot-start')) finishChild(child1, singleChild ? 'alpha-turn2' : 'alpha-ok')
           if (!singleChild) finishChild(child2, 'beta-ok')
         }
         sendUpdate({
@@ -2905,6 +2922,31 @@ it('settles envelope-only subagents immediately at end_turn on agy >= 1.5.20, is
   expect(spawned).toHaveLength(1)
   expect(spawned[0]!.subagent?.status).toBe('done')
   expect(spawned[0]!.subagent?.result).toBe('alpha-turn2')
+})
+
+it('ends a subagent Antigravity could not start as failed with its reason, by the notice alone and not by a quotation of it', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-failed-start-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const parentUuid = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+  await mkdir(join(cliHome, '.gemini', 'antigravity-cli', 'brain', parentUuid, '.system_generated', 'logs'), { recursive: true })
+  const gate = join(cliHome, 'finish')
+  const { bridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_VERSION: '1.6.1', FAKE_AGY_CLI_HOME: cliHome, FAKE_AGY_SESSION_ID: parentUuid, FAKE_AGY_WAKE_GATE: gate },
+    pluginOptions: { subagentPollMs: 25, subagentWakeupIdleMs: 5_000, cliStore: { home: cliHome } },
+  })
+  const { sessionId } = await bridge.createTask({ prompt: 'in-prompt-subagent-flow alpha-cannot-start', requestId: 'failed-start' })
+  const rows = (detail: Awaited<ReturnType<typeof bridge.detail>>) => detail.messages.flatMap(row => row.subagent ?? [])
+  const during = await waitForDetail(bridge, sessionId, detail => rows(detail).some(row => row.status === 'failed'))
+  expect(during.summary.status).toBe('running')
+  expect(rows(during).map(row => [row.title, row.status])).toEqual([
+    ['Alpha Worker', 'failed'],
+    ['Beta Worker', 'running'],
+  ])
+  expect(rows(during)[0]!.error).toMatch(/^agent executor error: Error 400, key /u)
+  expect(rows(during)[0]!.error).not.toContain('aaaa')
+  await writeFile(gate, '')
+  const after = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(rows(after).map(row => row.status)).toEqual(['failed', 'done'])
 })
 
 it('avoids awaitingSubagents flicker during intermittent parent thinking, settles segment before waiting, and preserves tool phase across coalesced updates', async () => {

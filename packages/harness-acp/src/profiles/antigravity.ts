@@ -235,6 +235,23 @@ export const antigravityProfile: HarnessProfile = {
     swarm: '并行任务',
   },
   keepLeadingSlashCommand: true,
+  // Checked on 1.6.7: `/goal` in a quoted line began a goal, and did not with a zero-width space behind the slash.
+  commandsAnywhere: [
+    'agy-customizations',
+    'antigravity-guide',
+    'boost',
+    'browser',
+    'compact',
+    'goal',
+    'grill-me',
+    'learn',
+    'plan',
+    'run-workflow',
+    'schedule',
+    'swarm',
+    'teamwork',
+    'usage',
+  ],
   permission: {
     approvals: 'prompts',
     defaultEnv: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },

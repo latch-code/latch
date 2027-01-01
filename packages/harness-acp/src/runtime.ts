@@ -43,6 +43,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { CommandCache, commandDirectory } from './command-cache.ts'
 import { harnessPromptSource } from './prompt-source.ts'
+import { withoutCommands } from './runtime/commands-anywhere.ts'
 import { terminalResumeCommand, terminalResumeSupported } from './terminal-resume.ts'
 import { lstat, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -1973,6 +1974,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     create.authorizeConsultation?.()
     const run = this.reserve(sessionId, 1, context, create.userText)
+    if (create.userText !== undefined) run.ownLength = create.userText.length + context.length - prompt.length
     if (create.firstStartGuard) run.needsToolGateway = true
     if (create.turnGuide) run.turnGuide = create.turnGuide
     if (create.ownTurns) run.ownTurns = true
@@ -2266,6 +2268,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const carried = seed + (waitingLead ? waitingTaskContext(waitingLead, options.waitingTask?.(waitingLead)) : '')
     options.authorizeConsultation?.()
     const run = this.reserve(sessionId, task.acp.turnSeq + 1, carried + context, options.questionReply ? undefined : userText)
+    if (run.userText !== undefined) run.ownLength = run.userText.length + context.length - prompt.length
     if (options.turnGuide) run.turnGuide = options.turnGuide
     if (options.ownTurns) run.ownTurns = true
     if (options.unattended || options.agentContext?.unattended) run.unattended = true
@@ -4693,7 +4696,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (fork?.native && run.seq === 1) run.prompt = (fork.instead ?? '') + run.prompt.slice(fork.prefixLength)
       // A new session's first message was checked before its process could list what it takes.
       if (run.seq === 1) this.commandReads.assertSendable(run.prompt, task, binding)
-      const { commands: policy, commandsWithoutContext, keepLeadingSlashCommand } = this.selection.profile ?? {}
+      const { commands: policy, commandsWithoutContext, keepLeadingSlashCommand, commandsAnywhere } = this.selection.profile ?? {}
       const named = commandCall(policy, run.prompt)?.name
       const nativeCommand = this.commandReads.startsCommand(binding, task, run.prompt)
       if (nativeCommand) run.nativeCommand = true
@@ -4703,17 +4706,21 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // agent that takes a command from the first block (`keepLeadingSlashCommand`) gets what Latch adds after it.
       const contextAfter = named !== undefined && keepLeadingSlashCommand === true && !commandsWithoutContext?.includes(named)
       const alone = nativeCommand && !contextAfter
+      const names =
+        commandsAnywhere && new Set([...commandsAnywhere, ...(binding.live.commandNames?.get(binding.acpSessionId)?.keys() ?? [])])
+      const plain = (added: string): string => (names ? withoutCommands(added, names) : added)
+      const addedLength = run.prompt.length - (run.ownLength ?? run.prompt.length)
       const content = await this.turnSteering.inputBlocks(
         run,
         binding.live,
-        nativeCommand ? commandText(policy, run.prompt) : run.prompt,
+        nativeCommand ? commandText(policy, run.prompt) : plain(run.prompt.slice(0, addedLength)) + run.prompt.slice(addedLength),
         run.attachments ?? [],
       )
       const brief = alone ? undefined : this.state.tasks[run.taskId]?.acp.brief
       const pendingNote = alone ? undefined : this.state.tasks[run.taskId]?.acp.note
       const note = pendingNote && pendingNote.key !== this.state.tasks[run.taskId]?.acp.noteSent ? pendingNote : undefined
       const lead = [brief, note].flatMap(block =>
-        block ? [{ type: 'text', text: block.segments.map(segment => segment.text).join('\n') }] : [],
+        block ? [{ type: 'text', text: plain(block.segments.map(segment => segment.text).join('\n')) }] : [],
       )
       if (
         !alone
@@ -4724,7 +4731,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         lead.push({ type: 'text', text: GENERATIVE_UI_FENCE_HINT })
       }
       if (task.acp.pluginCreation && !alone) lead.push({ type: 'text', text: PLUGIN_CREATION_GUIDE })
-      const tail = run.turnGuide && !alone ? [{ type: 'text' as const, text: `\n\n${run.turnGuide}` }] : []
+      const tail = run.turnGuide && !alone ? [{ type: 'text' as const, text: plain(`\n\n${run.turnGuide}`) }] : []
       const blocks = lead.length || tail.length ? (contextAfter ? [...content, ...lead, ...tail] : [...lead, ...content, ...tail]) : content
       if (run.cancelRequested) {
         status = 'cancelled'

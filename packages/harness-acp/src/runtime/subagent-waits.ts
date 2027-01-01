@@ -381,12 +381,15 @@ export class SubagentWaits {
     const children = trackedAsyncChildren(task, live)
     if (!children.length) return unavailable
 
-    if (task.acp.acpSessionId && children.some(child => !child.nativeSessionId)) {
-      const spawned = await readAntigravityParentSubagents(
+    let parentRead: ReturnType<typeof readAntigravityParentSubagents> | undefined
+    const readSpawned = () =>
+      (parentRead ??= readAntigravityParentSubagents(
         place,
-        task.acp.acpSessionId,
+        task.acp.acpSessionId!,
         run.parentLogStartOffset ? { minOffset: run.parentLogStartOffset } : undefined,
-      )
+      ))
+    if (task.acp.acpSessionId && children.some(child => !child.nativeSessionId)) {
+      const spawned = await readSpawned()
       const unbound = new Set(children.filter(child => !child.nativeSessionId))
       const unmatchedRefs: typeof spawned = []
       // First pass: bind exact role + prompt matches before falling back positionally.
@@ -426,7 +429,13 @@ export class SubagentWaits {
       if (!child.nativeSessionId) continue
       const currentRow = childRow(task, child)
       if (!currentRow?.subagent) continue
-      const snap = await readAntigravitySubagent(place, child.nativeSessionId)
+      let snap = await readAntigravitySubagent(place, child.nativeSessionId)
+      // One that could not start, or stopped over an error, still looks at work in its own record. A later step there is a new start.
+      if (task.acp.acpSessionId && (!snap || snap.status === 'running')) {
+        const failure = (await readSpawned()).find(ref => ref.conversationId === child.nativeSessionId)?.failure
+        if (failure && !((snap?.steps.at(-1)?.createdAt ?? '') > failure.at))
+          snap = { stats: {}, ...snap, steps: [...(snap?.steps ?? [])], status: 'failed', error: failure.error }
+      }
       if (run.cancelRequested || this.host.closed || live.wire.stopping || this.host.lives.get(run.taskId) !== live) break
       if (!snap) {
         if (currentRow.subagent.status === 'running' || currentRow.subagent.status === 'waiting') unavailable.add(child)

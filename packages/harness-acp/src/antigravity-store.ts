@@ -510,6 +510,8 @@ export interface AntigravitySpawnedRef {
   role?: string
   typeName?: string
   prompt?: string
+  /** That it could not start or go on, as Antigravity told the parent; the subagent's own record says nothing of it. */
+  failure?: { at: string; error: string }
 }
 
 /** Returns the current byte size of a parent Antigravity session's `transcript.jsonl` (0 if not created yet). */
@@ -566,6 +568,14 @@ export async function readAntigravityParentSubagents(
   }
 
   const refs: AntigravitySpawnedRef[] = []
+  const failures = new Map<string, { at: string; error: string }>()
+  for (const entry of entries) {
+    if (entry.type !== 'SYSTEM_MESSAGE' || typeof entry.content !== 'string') continue
+    const said = systemMessage(entry.content)
+    const notice = said?.sender === 'system' ? FAILURE_NOTICE.exec(said.body) : null
+    if (notice)
+      failures.set(notice[1]!.toLowerCase(), { at: safeIso(entry.created_at) ?? '', error: clip(place.redact(notice[2]!.trim()), 2_000) })
+  }
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!
     if (entry.type !== 'PLANNER_RESPONSE' || !Array.isArray(entry.tool_calls)) continue
@@ -592,6 +602,7 @@ export async function readAntigravityParentSubagents(
         ...(typeof args.Role === 'string' && args.Role.trim() ? { role: args.Role.trim() } : {}),
         ...(typeof args.TypeName === 'string' && args.TypeName.trim() ? { typeName: args.TypeName.trim() } : {}),
         ...(typeof args.Prompt === 'string' && args.Prompt.trim() ? { prompt: args.Prompt.trim() } : {}),
+        ...(failures.has(childId) ? { failure: failures.get(childId)! } : {}),
       })
     }
   }
@@ -728,12 +739,21 @@ function extractUserFollowUp(content: string): string | undefined {
 
 type SubagentSystemMessage = { kind: 'agent-message'; text: string } | { kind: 'background-wakeup'; sender: string } | { kind: 'other' }
 
-function classifySubagentSystemMessage(content: string, selfId: string): SubagentSystemMessage {
-  const inner = /<SYSTEM_MESSAGE>\s*([\s\S]*?)\s*<\/SYSTEM_MESSAGE>/u.exec(content)?.[1] ?? content
+/** Antigravity's fixed notice to the parent (seen on 1.6.7). */
+const FAILURE_NOTICE =
+  /^The subagent [\s\S]*? with id "([0-9a-f-]{36})" encountered an error and has either stopped or failed to start execution:([\s\S]*)$/iu
+
+function systemMessage(content: string): { sender: string; body: string } | undefined {
+  // The sentence before the block names the tag too, so the block is the one that opens with the message's own head.
+  const inner = /<SYSTEM_MESSAGE>\s*(\[Message\][\s\S]*?)\s*<\/SYSTEM_MESSAGE>/u.exec(content)?.[1] ?? content
   const match = /^\[Message\]\s+timestamp=\S+\s+sender=([^\s]+)\s+priority=\S+\s+content=([\s\S]*)$/u.exec(inner.trim())
-  if (!match) return { kind: 'other' }
-  const sender = match[1]!.trim().toLowerCase()
-  const body = match[2]!.trim()
+  return match ? { sender: match[1]!.trim().toLowerCase(), body: match[2]!.trim() } : undefined
+}
+
+function classifySubagentSystemMessage(content: string, selfId: string): SubagentSystemMessage {
+  const said = systemMessage(content)
+  if (!said) return { kind: 'other' }
+  const { sender, body } = said
   if (sender === 'system') return { kind: 'other' }
   if (sender.startsWith(`${selfId}/`)) return { kind: 'background-wakeup', sender }
   if (AGY_CONVERSATION_UUID.test(sender) && sender !== selfId && body) return { kind: 'agent-message', text: body }

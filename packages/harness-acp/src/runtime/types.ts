@@ -287,6 +287,8 @@ export interface Run {
   prompt: string
   /** Host-proven current user text, before file references, seed and brief; absent after unproven SDK input. */
   userText?: string
+  /** With it: how much of the end of `prompt` is the person's message and its file references; Latch added the rest. */
+  ownLength?: number
   /** Host execution-side guide for this turn only. */
   turnGuide?: string
   /** The process may begin turns by itself after this one (`CreateTaskInput.ownTurns`). */
