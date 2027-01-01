@@ -291,6 +291,11 @@ struct SlashControlSheet: View {
             request.action == .model && $0.kind == .model || request.action == .think && $0.kind == .thinking || request.action == .permissions && $0.kind == .permission
         }
     }
+    /** The session's other accounts with their models, as the model chip lists them. */
+    private var accounts: [PhoneAccountModels] {
+        guard current, request.action == .model, PhoneSessionAccounts.blocked(model.detail["summary"]) == nil else { return [] }
+        return PhoneSessionAccounts.others(model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array)
+    }
     var body: some View {
         NavigationStack {
             Group {
@@ -317,8 +322,20 @@ struct SlashControlSheet: View {
                                             }
                                         }.disabled(!current || model.busy || !model.pending.isEmpty || !model.canChooseConfig(control.configId, value: row.value))
                                     }
-                                } header: { Text(group.title ?? control.title) } footer: {
+                                } header: { Text(group.title ?? (accounts.isEmpty ? control.title : model.engineName(model.runningEngine(model.detail["summary"])))) } footer: {
                                     if group.id == groups.last?.id, let note = control.note { HStack { Text(note); if let detail = control.noteDetail { InfoHint(text: detail) } } }
+                                }
+                            }
+                        }
+                        ForEach(accounts) { account in
+                            ForEach(PhoneOptionGroups.of(account.rows.filter { PhoneOptionGroups.matches(query, $0.name, $0.group) })) { group in
+                                Section([account.name, group.title].compactMap { $0 }.joined(separator: " · ")) {
+                                    ForEach(group.rows) { row in
+                                        Button(row.name) {
+                                            Task { guard current else { return }; await model.setAccount(account.account, value: row.value) }
+                                            dismiss()
+                                        }.accessibilityHint(account.storeWords)
+                                    }
                                 }
                             }
                         }

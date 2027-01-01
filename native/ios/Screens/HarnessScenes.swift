@@ -22,6 +22,7 @@ extension ScreensStage {
             return
         }
         model.sessionId = harnessSession
+        if name.hasPrefix("turn-") { stageCutOffCatalog(model) }
         let running = ["goal", "goal-details", "goal-queue"].contains(name)
         model.detail = patched(harnessDetail(running: running)) { detail in
             switch name {
@@ -39,6 +40,16 @@ extension ScreensStage {
             case "option-headings": detail["config"] = .array([headedModels, headedThinking])
             case "tool-pictures": detail["messages"] = toolPictures()
             case "slash-many": detail["commands"] = manyCommands
+            case "turn-limit", "turn-timed":
+                detail["summary"] = patched(detail["summary"]!) { $0["status"] = .string("failed") }
+                detail["messages"] = cutOff(note: #"{"id":"c4","role":"system","state":"failed","errorCode":"usage-limited","text":"Codex 的使用额度已用完。","resetsAt":"{{8040}}","createdAt":"{{-30}}"}"#)
+                if name == "turn-timed" { detail["queue"] = json(#"[{"id":"q1","text":"继续做剩下的公证步骤","state":"waiting","canSteer":false,"sendAt":"{{8040}}"}]"#) }
+            case "turn-cut-off":
+                detail["summary"] = patched(detail["summary"]!) {
+                    $0["status"] = .string("interrupted")
+                    $0["runEnd"] = json(#"{"reason":"process-exited","at":"{{-30}}"}"#)
+                }
+                detail["messages"] = cutOff(note: #"{"id":"c4","role":"system","state":"failed","text":"Codex 已退出。","createdAt":"{{-30}}"}"#)
             case "goal-cycle":
                 // Longer than the page, so its end rests on what stands over the composer.
                 detail["messages"] = .array(detail["messages"]!.array + [.object(["id": .string("h5"), "role": .string("assistant"), "state": .string("completed"),
@@ -49,6 +60,31 @@ extension ScreensStage {
         // The list stands only over an input that is being written in.
         if name == "slash-many" { Task { @MainActor in await focusComposer()?.insertText("/") } }
         if name == "goal-cycle" { cycleGoal(model) }
+    }
+
+    /** A second account of the Harness, and a Host that can send at a time. */
+    private static func stageCutOffCatalog(_ model: PhoneModel) {
+        model.snapshot = patched(model.snapshot) { root in
+            root["catalog"] = patched(root["catalog"]!) { catalog in
+                catalog["features"] = patched(catalog["features"]!) { $0["sendLater"] = .bool(true); $0["queueControl"] = .bool(true) }
+                let owner = catalog["harnesses"]!.array.first { $0["id"].string == "codex" } ?? .null
+                let codex = patched(owner) { harness in
+                    harness["presetId"] = .string("codex"); harness["status"] = .string("ready")
+                    harness["capabilities"] = patched(harness["capabilities"] ?? .object([:])) {
+                        $0["models"] = json(#"{"owner":"harness","accountSwitch":true}"#)
+                    }
+                }
+                let work = patched(codex) { $0["id"] = .string("codex-work"); $0["label"] = .string("Codex · 工作"); $0["catalogue"] = json(#"{"options":[{"id":"model","category":"model","options":[{"value":"gpt-5.5","name":"gpt-5.5"},{"value":"gpt-5.5-mini","name":"gpt-5.5-mini"}]}]}"#) }
+                catalog["harnesses"] = .array(catalog["harnesses"]!.array.filter { $0["id"].string != "codex" } + [codex, work])
+            }
+        }
+    }
+    private static func cutOff(note: String) -> NativeJSON {
+        json("""
+        [{"id":"c1","role":"user","text":"把公证补上，再写发布说明。","createdAt":"{{-200}}"},
+         {"id":"c2","role":"tool","toolName":"shell","state":"completed","tool":{"kind":"execute","input":"{\\"command\\":\\"pnpm release:notarize\\"}"},"text":"submitted"},
+         {"id":"c3","role":"assistant","state":"failed","text":"公证已经提交，正在等结果。发布说明还没有开始写。","createdAt":"{{-60}}"},\(note)]
+        """)
     }
 
     /** A goal that comes, changes and goes while the page stands, for a recording that shows whether anything else moves. */

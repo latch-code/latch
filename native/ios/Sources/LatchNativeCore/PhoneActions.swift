@@ -347,15 +347,18 @@ public struct PhoneTurnActions: Equatable, Sendable {
     public let retry: PhoneRetry?
     /** The message a fork keeps up to: the turn's last. */
     public let forkFrom: String?
+    /** What a turn that went wrong offers beside its reason; its 重试 is there then, and not among these. */
+    public var next: PhoneNextSteps?
     public var isEmpty: Bool { copy == nil && retry == nil && forkFrom == nil }
     public static let none = PhoneTurnActions(copy: nil, retry: nil, forkFrom: nil)
 
     /**
      * `canSend`: this phone may type into the session now; `canFork`: the Host offers forks (`features.fork`) and this
      * phone may start a session. A running turn offers nothing. `reseeds`: its failure offers 带文字记录重新开始 instead of
-     * 重试 (`PhoneSessionAccounts.offersReseed`).
+     * 重试 (`PhoneSessionAccounts.reseedNote`). `ended`: the session at rest, for what a turn that went wrong offers.
      */
-    public static func of(_ turn: PhoneTurn, latest: Bool, running: Bool, canSend: Bool, canFork: Bool, reseeds: Bool = false) -> PhoneTurnActions {
+    public static func of(_ turn: PhoneTurn, latest: Bool, running: Bool, canSend: Bool, canFork: Bool, reseeds: Bool = false,
+                          ended: PhoneNextSteps.Context? = nil) -> PhoneTurnActions {
         guard !running else { return .none }
         let text = PhoneConversation.turnText(turn)
         var retry: PhoneRetry?
@@ -364,8 +367,9 @@ public struct PhoneTurnActions: Equatable, Sendable {
             let prompt = resendText(user)
             if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { retry = PhoneRetry(prompt: prompt, warning: resendWarning(turn)) }
         }
-        let end = (turn.replies.last ?? turn.user)?["id"].string
-        return PhoneTurnActions(copy: text.isEmpty ? nil : text, retry: retry, forkFrom: canFork ? end.flatMap { $0.hasPrefix("live:") ? nil : $0 } : nil)
+        let end = (turn.replies.last ?? turn.user)?["id"].string, forkFrom = canFork ? end.flatMap { $0.hasPrefix("live:") ? nil : $0 } : nil
+        let next = latest && !reseeds ? ended.flatMap { PhoneNextSteps.of(turn, retry: retry, canFork: forkFrom != nil, in: $0) } : nil
+        return PhoneTurnActions(copy: text.isEmpty ? nil : text, retry: next == nil ? retry : nil, forkFrom: forkFrom, next: next)
     }
     /**
      * What resending sends again: the person's words, without the Host's note about an undo. A fork's text record of its
@@ -491,6 +495,11 @@ public enum PhoneQueueControl {
         ])
     }
 
+    /** 「14:31 发送」, for an item that waits for its time (`PromptQueueItem.sendAt`). */
+    public static func due(_ item: NativeJSON, now: Date) -> String? {
+        PhoneTime.parse(item["sendAt"]).map { PhoneTime.due($0, now: now) + " 发送" }
+    }
+
     /** Resolves the active run ID from the freshest summary or detail payload, including `live.runId`. */
     public static func activeRunId(detail: NativeJSON, summary: NativeJSON) -> String? {
         for source in [summary, detail["summary"]] {
@@ -532,7 +541,12 @@ public enum PhoneQueueDelivery: Sendable, Equatable {
     public init?(item: NativeJSON, detail: NativeJSON, summary: NativeJSON, control: Bool, stopping: Bool, resumeSupported: Bool = false) {
         guard !stopping, let id = item["id"].string, let state = item["state"].string,
               state == "waiting" || state == "parked" else { return nil }
-        if PhoneSessionMenu.active(summary) || PhoneSessionMenu.active(detail["summary"]) {
+        if item["sendAt"] != .null {
+            // It waits for a time and not for a turn: no run takes it in, and whatever stands before it does not hold it.
+            guard !PhoneSessionMenu.active(summary), !PhoneSessionMenu.active(detail["summary"]),
+                  item["delivery"] == .null, detail["approvals"].array.isEmpty else { return nil }
+            self = .send
+        } else if PhoneSessionMenu.active(summary) || PhoneSessionMenu.active(detail["summary"]) {
             guard item["delivery"] == .null, control, detail["steer"].bool, item["canSteer"].bool,
                   (item["attachmentCount"].integer ?? 0) == 0 || detail["steerAttachments"].bool,
                   let run = PhoneFollowUp.attachmentSteerRun(summary: summary, detail: detail) else { return nil }

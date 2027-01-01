@@ -448,7 +448,7 @@ struct ConversationView: View {
                     if running && !sendingTurn {
                         RunStatusLine(person: frame != nil, waitingForReply: liveTurn.map(PhoneConversation.waitingForReply) ?? true,
                             showsGenericStatus: !dictation.isActive).id("status")
-                    } else if let runEnd {
+                    } else if let runEnd, turns.isEmpty {
                         RunEndView(end: runEnd, offersComputerCheck: offersComputerCheck)
                     }
                     if model.detailCached && !model.revalidatingDetail && model.connected && !model.showsReconnectingBanner {
@@ -488,9 +488,10 @@ struct ConversationView: View {
                             mark: mark, engine: engineName, helper: frame?.entry, fileScope: fileScope,
                             teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
                             plan: hasContent && !turn.plan.isEmpty ? turn.plan : (isLast ? sessionPlan : []),
-                            endSaid: latest && runEnd != nil,
+                            end: latest ? runEnd : nil, offersComputerCheck: latest && offersComputerCheck,
                             actions: (model.detailCached && !model.revalidatingDetail) ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
-                                reseeds: canSend && reseedNote != nil),
+                                reseeds: canSend && reseedNote != nil,
+                                ended: latest && !running ? PhoneNextSteps.Context(detail: model.detail, catalog: model.snapshot["catalog"], end: runEnd, now: model.hostNow()) : nil),
                             actionsDisabled: model.detailCached,
                             retryBlocked: retryBlocked, canHandOffBase: canHandOffBase, canCopyTranscript: canCopyTranscript,
                             index: index, canCite: canCite, reseedNote: live || !model.canRun ? nil : reseedNote, reseedBlocked: reseedBlocked,
@@ -594,7 +595,6 @@ struct ConversationView: View {
                         delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: nil,
                         mark: model.engineMark(model.runningEngine(summary)), engine: engine, fileScope: PhoneFileScope(model.detail["summary"]),
                         teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: model.hasContentWindow && model.privateSnapshot.confirmed ? model.snapshot["teams"].array : []) },
-                        endSaid: false,
                         canCite: model.canRun && !model.currentSummary["archived"].bool && model.currentSummary["personal"] == .null && !model.detailCached,
                         reseedNote: live || !model.canRun ? nil : PhoneSessionAccounts.reseedNote(turn, latest: live, detail: model.detail,
                             harnesses: model.snapshot["catalog"]["harnesses"].array),
@@ -1228,7 +1228,7 @@ private struct RunStatusLine: View {
     }
 }
 
-private struct RunEndView: View {
+struct RunEndView: View {
     let end: PhoneRunEnd
     let offersComputerCheck: Bool
     var body: some View {

@@ -312,7 +312,7 @@ extension PhoneModel {
     /** Attachments keep the session and, for an immediate steer, the turn selected before the upload. */
     @discardableResult func send(text: String, followUp: PhoneFollowUp = .send, steerRun: String? = nil, nextModel: PhoneModelChoice? = nil,
         attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, draftOwner: UUID? = nil,
-        autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false, keepsClearing: Bool = false) async -> Bool {
+        autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false, keepsClearing: Bool = false, sendAt: String? = nil) async -> Bool {
         let queue = followUp == .queue, steer = followUp == .steer
         awayFirstNew = nil
         guard transportReady else {
@@ -371,6 +371,8 @@ extension PhoneModel {
             if let nextModel, sessionId != nil { fields["model"] = .object(["providerId": .string(nextModel.providerId), "model": .string(nextModel.model)]) }
             if steer { fields["steer"] = .bool(true) }
             else if queue { fields["queue"] = .bool(true) }
+            // The Host sends it then: one a session, listed with what waits.
+            else if let sendAt { fields["queue"] = .bool(true); fields["sendAt"] = .string(sendAt) }
             else if sessionId == nil { fields["mode"] = .string("agent") }
             let fresh = sessionId.map { clearing.contains($0) && !queue && !steer && !keepsClearing } ?? false
             if fresh { fields["freshContext"] = .bool(true) }

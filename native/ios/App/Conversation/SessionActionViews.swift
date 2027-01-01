@@ -330,6 +330,45 @@ struct TurnActionBar: View {
     }
 }
 
+/** The ways on from a turn that went wrong (`PhoneNextSteps`), beside its reason. */
+struct NextStepsView: View {
+    // Non-observing, as `TurnActionBar`.
+    @Environment(\.phoneModel) private var phone
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let steps: [PhoneNextSteps.Step]
+    let turn: Int
+    let blocked: Bool
+    @State private var confirming: (retry: PhoneRetry, at: String?)?
+    var body: some View {
+        if !steps.isEmpty, let model = phone.model {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(FlowChips(spacing: 8, lineSpacing: 0))
+            layout {
+                ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                    Button(PhoneNextSteps.words(step, now: model.hostNow())) { take(step, model) }
+                        .buttonStyle(PhoneActionStyle(.secondary, capsule: true))
+                        .disabled(blocked && step != .newSession)
+                }
+            }
+            .confirmationDialog("重试", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), titleVisibility: .hidden, presenting: confirming) { held in
+                Button("重试") { send(held.retry, at: held.at, model) }
+                Button("取消", role: .cancel) {}
+            } message: { Text($0.retry.warning ?? "") }
+        }
+    }
+    private func take(_ step: PhoneNextSteps.Step, _ model: PhoneModel) {
+        switch step {
+        case .model: model.choosingModel = model.sessionId
+        case .newSession:
+            if let last = model.transcriptTurns.turns.last, let end = (last.replies.last ?? last.user)?["id"].string { model.beginFork(turn: turn, upTo: end) }
+        case let .send(_, retry, at): if retry.warning != nil { confirming = (retry, at) } else { send(retry, at: at, model) }
+        }
+    }
+    /** An ordinary message of the person's: their draft and 清空上下文 wait for what they type. */
+    private func send(_ retry: PhoneRetry, at: String?, _ model: PhoneModel) {
+        Task { await model.send(text: retry.prompt, keepsClearing: true, sendAt: at) }
+    }
+}
+
 /** The same actions held down on any settled turn. */
 struct TurnActionsMenu: View {
     @EnvironmentObject private var model: PhoneModel

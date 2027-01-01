@@ -311,6 +311,12 @@ struct PromptComposer: View {
         .onChange(of: focusRequest) { _, _ in
             if canReturnToDraft { focused = true }
         }
+        .onChange(of: model.choosingModel) { _, id in
+            guard let id else { return }
+            model.choosingModel = nil
+            guard id == draftId, id == model.sessionId else { return }
+            slashControl = SlashControlRequest(action: .model, sessionId: id, query: "", host: model.generation, content: model.privateSnapshot.epoch)
+        }
         .onChange(of: consultationID) { previous, current in
             guard previous != nil, current == nil, let caret = consultationCaret else { return }
             consultationCaret = nil

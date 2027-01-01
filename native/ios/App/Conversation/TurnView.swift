@@ -39,8 +39,9 @@ struct TurnView: View, Equatable {
     var teamCard: PhoneTeamReturn.Card? = nil
     /** This turn’s saved checklist, falling back to the session plan only on the latest turn. */
     var plan: [PhonePlanEntry] = []
-    /** The run's own line says how it ended, so the footer does not say it twice. */
-    let endSaid: Bool
+    /** How the run ended; its line says it, so the footer does not say it twice. */
+    var end: PhoneRunEnd? = nil
+    var offersComputerCheck = false
     /** 复制, 重试 and 从这里分叉, and where the turn is in the session. */
     var actions = PhoneTurnActions.none
     /** Keeps TurnActionBar space reserved while revalidating cached detail without allowing premature taps. */
@@ -62,7 +63,7 @@ struct TurnView: View, Equatable {
     nonisolated static func == (a: TurnView, b: TurnView) -> Bool {
         a.session == b.session && a.turn == b.turn && a.latest == b.latest && a.status == b.status && a.running == b.running && a.frozen == b.frozen && a.delivery == b.delivery
             && a.switched == b.switched && a.timeDivider == b.timeDivider && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
-            && a.endSaid == b.endSaid && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.retryBlocked == b.retryBlocked && a.canHandOffBase == b.canHandOffBase && a.canCopyTranscript == b.canCopyTranscript && a.helper == b.helper && a.teamCard == b.teamCard
+            && a.end == b.end && a.offersComputerCheck == b.offersComputerCheck && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.retryBlocked == b.retryBlocked && a.canHandOffBase == b.canHandOffBase && a.canCopyTranscript == b.canCopyTranscript && a.helper == b.helper && a.teamCard == b.teamCard
             && PhoneConversation.samePlan(a.plan, b.plan) && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
     }
     private var outcome: String { PhoneConversation.outcome(turn, latestStatus: status) }
@@ -229,12 +230,20 @@ struct TurnView: View, Equatable {
                                 .environment(\.codeSideTextSelection, messageSelection(message))
                             messageCards(message)
                         }.frame(maxWidth: .infinity, alignment: .trailing)
+                    case let .note(message) where end?.way != nil && (message["state"].string == "failed" || message["interrupted"].bool):
+                        // The run's end line says the same with the same steps; the note is the record once a later turn follows.
+                        EmptyView()
                     case let .note(message):
                         if let answered = PhoneQuestionRecord(asked: message) {
                             QuestionRecordView(record: answered)
                         } else {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(PhoneConversation.withoutCode(message["text"].string ?? "")).font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
+                                if message["state"].string == "failed" {
+                                    FailedNote(message: message, next: !running && actions.next?.note == message["id"].string ? actions.next : nil,
+                                        turn: index, blocked: retryBlocked || actionsDisabled)
+                                } else {
+                                    Text(PhoneConversation.withoutCode(message["text"].string ?? "")).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                                }
                                 if !running, let id = message["id"].string, reseedNote == id {
                                     Button("带文字记录重新开始") { Task { await phone.model?.reseedSession() } }
                                         .buttonStyle(PhoneActionStyle(.secondary))
@@ -294,18 +303,43 @@ struct TurnView: View, Equatable {
     }
     @ViewBuilder private func footer(copyInActionBar: Bool) -> some View {
         TurnFileCards(session: session, turn: turn, scope: fileScope, open: open).equatable()
-        switch endSaid ? "completed" : outcome {
+        if let end { RunEndView(end: end, offersComputerCheck: offersComputerCheck) }
+        switch end != nil || actions.next?.note != nil ? "completed" : outcome {
         case "failed": Text("失败").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
         case "stopped": Text(PhoneConversation.turnText(turn).isEmpty ? "已停止" : "已停止 · 保留了部分回复").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
         case "interrupted": Text("回复中断").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
         default: EmptyView()
         }
+        if let next = actions.next, next.note == nil { NextStepsView(steps: next.steps, turn: index, blocked: retryBlocked || actionsDisabled) }
         if !actions.isEmpty && (latest || tapped) {
             TurnActionBar(actions: actions, index: index, turn: turn, showsCopy: copyInActionBar,
                           retryBlocked: retryBlocked, canHandOffBase: canHandOffBase, canCopyTranscript: canCopyTranscript)
                 .disabled(actionsDisabled)
                 .opacity(actionsDisabled ? 0.5 : 1)
                 .padding(.leading, -8)
+        }
+    }
+}
+
+/** Why a turn failed and what to do about it. Only a limit that ends by itself follows the clock. */
+private struct FailedNote: View {
+    @Environment(\.phoneModel) private var phone
+    let message: NativeJSON
+    let next: PhoneNextSteps?
+    let turn: Int
+    let blocked: Bool
+    var body: some View {
+        if let resetsAt = PhoneTime.parse(message["resetsAt"]), let model = phone.model {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                let now = model.hostNow(at: context.date)
+                note(now < resetsAt ? " " + PhoneUsage.resetWords(resetsAt, now: now) : "", steps: next?.open(now: now) ?? [])
+            }
+        } else { note("", steps: next?.steps ?? []) }
+    }
+    private func note(_ reset: String, steps: [PhoneNextSteps.Step]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(PhoneConversation.withoutCode(message["text"].string ?? "") + reset).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
+            NextStepsView(steps: steps, turn: turn, blocked: blocked)
         }
     }
 }

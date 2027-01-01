@@ -1245,6 +1245,8 @@ struct PhoneWindowKey: Equatable {
     @Published var subagentStops = PhoneSubagentStops()
     /** The fork being drafted from a turn, the rename and the delete being asked about. */
     @Published var forkDraft: PhoneForkDraft?
+    /** The session whose models were asked for away from its input, which opens them. */
+    @Published var choosingModel: String?
     @Published var renaming: NativeJSON? { didSet { if renaming?["id"] != oldValue?["id"] { renameDraft = renaming?["title"].string ?? "" } } }
     /** The rename field's text, starting from the session's title. */
     @Published var renameDraft = ""

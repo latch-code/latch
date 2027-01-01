@@ -257,6 +257,9 @@ public struct PhoneRunStatus: Equatable, Sendable {
     public let clock: String?
 }
 public struct PhoneRunEnd: Equatable, Sendable {
+    /** What a reason the Host gave leaves to do; with one, the run's line stands in for the turn's own note. */
+    public enum Way: Sendable { case resend, signIn, newSession }
+    public let way: Way?
     public let failed: Bool
     public let text: String
     public let unknown: [String]
@@ -928,7 +931,7 @@ public enum PhoneConversation {
             return PhoneKeyed(id: id, element: element)
         }
     }
-    private static func hasAnswerText(_ message: NativeJSON) -> Bool {
+    static func hasAnswerText(_ message: NativeJSON) -> Bool {
         message["role"].string == "assistant" && message["text"].string?.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) != nil
     }
     public static func turnText(_ turn: PhoneTurn) -> String {
@@ -1395,14 +1398,15 @@ public enum PhoneConversation {
         let resultLine = result.map { $0 + (checked ? " · 已核对" : "，请核对") }
         let uncertain = resultLine.map { " · " + $0 } ?? ""
         switch end["reason"].string {
-        case "process-exited": return PhoneRunEnd(failed: true, text: engine + " 已退出 · 这一轮没有完成" + uncertain, unknown: unknown)
-        case "login-required": return PhoneRunEnd(failed: true, text: engine + " 还没登录 · 在 Mac 的终端里登录后重试" + uncertain, unknown: unknown)
-        case "forced-stop": return PhoneRunEnd(failed: false, text: "已强制停止" + uncertain, unknown: unknown)
-        case "host-stopped": return PhoneRunEnd(failed: false, text: "Latch 重启时中断" + uncertain, unknown: unknown)
-        case "turn-ended": return resultLine.map { _ in PhoneRunEnd(failed: false, text: engine + " 结束了这一轮" + uncertain, unknown: unknown) }
+        case "process-exited": return PhoneRunEnd(way: .resend, failed: true, text: engine + " 已退出 · 这一轮没有完成" + uncertain, unknown: unknown)
+        case "login-required": return PhoneRunEnd(way: .signIn, failed: true, text: engine + " 还没登录 · 在 Mac 的终端里登录后重试" + uncertain, unknown: unknown)
+        // What was still running when it was forced has to be checked before anything is sent again.
+        case "forced-stop": return PhoneRunEnd(way: count > 0 && checked ? .resend : .newSession, failed: false, text: "已强制停止" + uncertain, unknown: unknown)
+        case "host-stopped": return PhoneRunEnd(way: .resend, failed: false, text: "Latch 重启时中断" + uncertain, unknown: unknown)
+        case "turn-ended": return resultLine.map { _ in PhoneRunEnd(way: .newSession, failed: false, text: engine + " 结束了这一轮" + uncertain, unknown: unknown) }
         default:
             let failed = summary["status"].string == "failed" || (summary["status"].string == "idle" && summary["runOutcome"].string == "failed")
-            return resultLine.map { PhoneRunEnd(failed: failed, text: failed ? "上次运行失败 · " + $0 : $0, unknown: unknown) }
+            return resultLine.map { PhoneRunEnd(way: nil, failed: failed, text: failed ? "上次运行失败 · " + $0 : $0, unknown: unknown) }
         }
     }
     private static let riskWords = ["code-root": "Latch 自己的代码", "protected-path": "受保护的文件", "outside-workspace": "在项目文件夹之外",

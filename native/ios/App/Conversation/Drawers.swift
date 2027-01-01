@@ -679,6 +679,8 @@ struct QueueChips: View {
     @ScaledMetric(relativeTo: .footnote) private var rowHeight: CGFloat = 56
     private var minimumRowHeight: CGFloat { max(48, rowHeight) }
     private var order: [String] { items.compactMap { $0["id"].string } }
+    /** One that waits for its time stands last and takes no part in the order. */
+    private var ordered: [NativeJSON] { items.filter { $0["sendAt"] == .null } }
     private var control: Bool { model.snapshot["catalog"]["features"]["queueControl"].bool }
     private var supportsResume: Bool { model.snapshot["catalog"]["features"]["queueResume"].bool }
     private var canAct: Bool {
@@ -686,7 +688,7 @@ struct QueueChips: View {
             && model.sessionId == sessionId && model.detail["summary"]["id"].string == sessionId
     }
     private var canOrder: Bool {
-        canAct && canSend && control && items.count > 1 && items.allSatisfy { $0["delivery"] == .null }
+        canAct && canSend && control && ordered.count > 1 && ordered.allSatisfy { $0["delivery"] == .null }
     }
     private var activeSummary: NativeJSON { model.currentSummary != .null ? model.currentSummary : model.detail["summary"] }
     private var running: Bool {
@@ -880,7 +882,8 @@ struct QueueChips: View {
         let sending = items.contains { $0["delivery"].string == "sending" }
         let idleWaiting = !running && alert == nil && !sending && !working
             && items.contains { $0["state"].string == "waiting" && $0["delivery"] == .null }
-        let progress = working ? "正在更新" : (sending ? "正在发送" : (idleWaiting ? "下一轮后发送" : nil))
+        let due = items.lazy.compactMap { PhoneQueueControl.due($0, now: model.hostNow()) }.first
+        let progress = working ? "正在更新" : (sending ? "正在发送" : due ?? (idleWaiting ? "下一轮后发送" : nil))
         return Button {
             if expanded { feedback = nil; confirmClearKey = nil }
             let approving = !model.detail["approvals"].array.isEmpty
@@ -929,8 +932,8 @@ struct QueueChips: View {
     }
 
     private var queueRows: some View {
-        let base = order, rev = revision
-        let reorderable = canOrder && base.count == items.count
+        let base = ordered.compactMap { $0["id"].string }, rev = revision
+        let reorderable = canOrder && base.count == ordered.count
         let hasBar = barSummary != nil
         let resumableIds = Set(resumableItems.compactMap { $0["id"].string })
         let sharedReason = sharedPauseRaw
@@ -944,7 +947,7 @@ struct QueueChips: View {
                             index: index,
                             base: base,
                             revision: rev,
-                            reorderable: reorderable,
+                            reorderable: reorderable && item["sendAt"] == .null,
                             hasBar: hasBar,
                             resumableIds: resumableIds,
                             sharedReason: sharedReason
@@ -980,7 +983,10 @@ struct QueueChips: View {
             && (rawReason == nil || rawReason == sharedReason || rawReason == "发送第一条后，后续消息将依次发送")
         let repeated = !coveredByBar && state == "parked" && delivery == nil && previous["state"].string == state
             && previous["delivery"] == .null && previous["reason"] == item["reason"]
-        let warningText: String? = if coveredByBar || repeated {
+        let due = PhoneQueueControl.due(item, now: model.hostNow())
+        let warningText: String? = if let due {
+            due
+        } else if coveredByBar || repeated {
             nil
         } else if let reason = rawReason, !reason.isEmpty {
             PhoneConversation.visible(reason)
@@ -1016,7 +1022,7 @@ struct QueueChips: View {
                         if let warningText {
                             Text(warningText)
                                 .font(.caption2.weight(.medium))
-                                .foregroundStyle(state == "dropped" ? PhoneTheme.red : PhoneTheme.amber)
+                                .foregroundStyle(due != nil ? PhoneTheme.muted : state == "dropped" ? PhoneTheme.red : PhoneTheme.amber)
                                 .lineLimit(state == "parked" ? 2 : 1)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -1252,7 +1258,7 @@ private extension PhoneQueueDelivery {
     var hint: String {
         switch self {
         case .steer: "追加到正在运行的这一轮"
-        case .send: "发送队首消息，后续消息按顺序继续排队"
+        case .send: "现在发送这条消息，其余的继续排队"
         case .retry: "重试上次发送"
         }
     }
