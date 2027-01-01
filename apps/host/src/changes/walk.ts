@@ -1,6 +1,6 @@
 // Lists the regular files of a session's folders by their metadata, without following a symlink or reading content.
 import { constants, type BigIntStats } from 'node:fs'
-import { realpath, stat } from 'node:fs/promises'
+import { lstat, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { isFileMention } from '@latch-code/protocol'
 import { FileWork, type Listed } from '../files/file-thread.ts'
@@ -50,6 +50,8 @@ export function splitKey(key: string): { root: string; path: string } {
 
 /** The file thread writes the same. */
 export const signature = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+/** The `dev:ino` a signature was taken of. */
+export const identityOf = (sig: string) => sig.slice(0, sig.indexOf(':', sig.indexOf(':') + 1))
 /** The file a signature was taken of, and its size. */
 export function signedFile(sig: string): { dev: bigint; ino: bigint; size: number } {
   const [dev, ino, size] = sig.split(':')
@@ -102,8 +104,7 @@ export class ProtectedIndex {
   /** `has` for the entries of one directory. Most directories hold nothing protected, so most names are not compared. */
   inside(directory: string): (name: string, sig: string) => boolean {
     const names = this.named.get(fold(directory))
-    return (name, sig) =>
-      this.ids.has(sig.slice(0, sig.indexOf(':', sig.indexOf(':') + 1))) || (names !== undefined && names.has(fold(name)))
+    return (name, sig) => this.ids.has(identityOf(sig)) || (names !== undefined && names.has(fold(name)))
   }
 }
 
@@ -119,6 +120,16 @@ export async function realRoots(folders: readonly FileRoot[], guard: ProtectedIn
   return roots
 }
 
+/**
+ * A directory's listing, when `id` was found at that path before. Another directory there now counts as well, unless a
+ * link leads to it or it is protected: then what was found is gone.
+ */
+export async function ownListing(listed: Listed, id: string | undefined, path: string, guard: ProtectedIndex): Promise<Listed> {
+  if (!listed || listed === 'gone' || id === undefined || listed.id === id) return listed
+  const [real, info] = await Promise.all([realpath(path), lstat(path, { bigint: true })]).catch(() => [])
+  return real === path && info?.isDirectory() && !guard.has(path, info) ? listed : 'gone'
+}
+
 const typeOf = (mode: number) => mode & constants.S_IFMT
 
 /** Directories asked for and not listed yet: enough that the thread is never idle, few enough that others get a turn. */
@@ -129,6 +140,8 @@ interface Folder {
   relative: string
   depth: number
   next: Folder | undefined
+  /** As the listing it was found in says. */
+  id: string | undefined
   /** Settled once its listing came, its files are in `files` and its own folders stand behind it. */
   listed?: Promise<void>
   entries: number
@@ -136,7 +149,15 @@ interface Folder {
   /** Nothing in it was left unread. */
   whole: boolean
 }
-const folderAt = (relative: string, depth: number, next?: Folder): Folder => ({ relative, depth, next, entries: 0, files: [], whole: true })
+const folderAt = (relative: string, depth: number, id?: string, next?: Folder): Folder => ({
+  relative,
+  depth,
+  id,
+  next,
+  entries: 0,
+  files: [],
+  whole: true,
+})
 
 /**
  * Walks each folder depth-first in name order, skipping ignored names, symlinks, other non-regular files and protected
@@ -213,11 +234,13 @@ const directoryOf = (root: FileRoot, folder: Folder) => (folder.relative ? join(
 async function sortOut(
   root: FileRoot,
   folder: Folder,
-  listed: Listed,
+  listing: Listed,
   guard: ProtectedIndex,
   depth: number,
   git: RootGitIgnore | undefined,
 ): Promise<void> {
+  const directory = directoryOf(root, folder)
+  const listed = await ownListing(listing, folder.id, directory, guard)
   if (!listed || listed === 'gone') {
     // Gone since the directory above it was listed: nothing of the walk is missing.
     folder.whole = listed === 'gone'
@@ -233,13 +256,13 @@ async function sortOut(
     const path = pathOf(index)
     if (isIgnoredPath(names[index]) || !isFileMention({ root: root.id, path })) continue
     kept.push(index)
-    const directory = typeOf(modes[index]) === constants.S_IFDIR
+    const isDirectory = typeOf(modes[index]) === constants.S_IFDIR
     // Each verdict depends only on the path and the rules, so asking them together answers as asking one by one.
-    if (git && !git.keeps(path, directory))
-      verdicts.push((directory ? git.isIgnoredDir(path) : git.isIgnored(path)).then(ignored => ignored && hidden.add(index)))
+    if (git && !git.keeps(path, isDirectory))
+      verdicts.push((isDirectory ? git.isIgnoredDir(path) : git.isIgnored(path)).then(ignored => ignored && hidden.add(index)))
   }
   if (verdicts.length) await Promise.all(verdicts)
-  const guarded = guard.inside(directoryOf(root, folder))
+  const guarded = guard.inside(directory)
   // Backwards, so that the folders end up behind this one in name order.
   for (const index of kept.toReversed()) {
     const sig = sigs[index]
@@ -248,7 +271,8 @@ async function sortOut(
     else if (sig && !guarded(names[index], sig)) {
       const type = typeOf(modes[index])
       if (type === constants.S_IFREG) folder.files.push({ root: root.id, path: pathOf(index), sig, mode: modes[index] & 0o777 })
-      else if (type === constants.S_IFDIR && folder.depth < depth) folder.next = folderAt(pathOf(index), folder.depth + 1, folder.next)
+      else if (type === constants.S_IFDIR && folder.depth < depth)
+        folder.next = folderAt(pathOf(index), folder.depth + 1, identityOf(sig), folder.next)
       else if (type === constants.S_IFDIR) folder.whole = false
     }
   }

@@ -16660,8 +16660,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             // Only ACP harnesses, which take MCP servers: their agent's `latch-browser` server reaches the browser tools.
             ...(toolGateway?.listening && kindOf(driver) === 'acp' ? { toolGateway } : {}),
             trackFiles: async input => {
-              await runStarting(driver.id, input)
-              return fileTracking.start(input)
+              // Nobody who hears of the run writes into its folders, so the two looks at them go side by side.
+              const [handle] = await Promise.all([fileTracking.start(input), runStarting(driver.id, input)])
+              return handle
             },
             attachmentPath: async (ref, sessionId, signal) => {
               signal?.throwIfAborted()

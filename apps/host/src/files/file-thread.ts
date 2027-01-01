@@ -4,9 +4,11 @@
 import { Worker } from 'node:worker_threads'
 
 export interface Listing {
+  /** The directory that was listed, as `dev:ino`. */
+  id: string
   /** Everything in the directory is counted; one past the limit stands for all that exceed it. */
   entries: number
-  /** Its regular files and folders in name order; none when it exceeds the limit. */
+  /** Its regular files and folders in name order. Past the limit: none, or with `part` those found until then. */
   names: string[]
   /** Each one's `signature()`: '' when it has gone since, '!' when it cannot be read. */
   sigs: string[]
@@ -28,7 +30,7 @@ export interface ReadFile {
 
 /** What the thread does: what it is given (`of`) and what it answers (`to`), or nothing for what it could not do. */
 interface Jobs {
-  list: { of: { path: string; limit: number }; to: Listing | 'gone' }
+  list: { of: { path: string; limit: number; part?: boolean }; to: Listing | 'gone' }
   /** Reads the file `id` (`dev:ino`) at `path`, unless it is larger than `most` or changes meanwhile. */
   read: { of: { path: string; id: string; most: number; store: string }; to: ReadFile }
   /** Puts content into an `ObjectStore`'s directory. */
@@ -59,14 +61,16 @@ const create = path => {
   }
 };
 const jobs = {
-  list({ path, limit }, closed) {
+  list({ path, limit, part }, closed) {
     const names = [], sigs = [], modes = [];
-    let entries = 0;
+    let entries = 0, id;
     try {
+      const own = lstatSync(path, { bigint: true });
+      id = own.dev + ':' + own.ino;
       const directory = opendirSync(path, { bufferSize: 256 });
       try {
         for (let entry; entries <= limit && !Atomics.load(closed, 0) && (entry = directory.readSync()); entries++)
-          if (entry.isFile() || entry.isDirectory()) names.push(entry.name);
+          if (entries < limit && (entry.isFile() || entry.isDirectory())) names.push(entry.name);
       } finally {
         directory.closeSync();
       }
@@ -74,7 +78,7 @@ const jobs = {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return 'gone';
       throw error;
     }
-    if (entries > limit) return { entries, names: [], sigs, modes };
+    if (entries > limit && !part) return { id, entries, names: [], sigs, modes };
     for (const name of names.sort()) {
       if (Atomics.load(closed, 0)) return undefined;
       let sig = '', mode = 0;
@@ -90,7 +94,7 @@ const jobs = {
       sigs.push(sig);
       modes.push(mode);
     }
-    return { entries, names, sigs, modes };
+    return { id, entries, names, sigs, modes };
   },
   read({ path, id, most, store }) {
     // O_NONBLOCK: a FIFO swapped in since its directory was listed does not wait for a writer.
@@ -260,10 +264,10 @@ export class FileWork {
     return (await this.thread.run(this, job, items, transfer)) as Array<Jobs[Job]['to'] | undefined>
   }
 
-  /** Lists a directory with at most `limit` entries. Those asked for in one go share their messages. */
-  list(path: string, limit: number): Promise<Listed> {
+  /** Lists a directory with at most `limit` entries, or the first of them with `part`. Those asked for in one go share their messages. */
+  list(path: string, limit: number, part = false): Promise<Listed> {
     if (!this.listings.length) queueMicrotask(() => this.sendListings())
-    return new Promise(settle => this.listings.push({ of: { path, limit }, settle }))
+    return new Promise(settle => this.listings.push({ of: { path, limit, part }, settle }))
   }
 
   private sendListings(): void {

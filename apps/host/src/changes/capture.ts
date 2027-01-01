@@ -14,7 +14,7 @@ import { hasSecretContent, isSecretPath } from '../files/secrets.ts'
 import { SNIFF_BYTES } from '../files/sniff.ts'
 import type { ObjectStore } from './objects.ts'
 import { CHANGE_LIMIT, type Change, type Entry, type FileState, type Manifest } from './records.ts'
-import { signature, signedFile, splitKey, type Walk, type WalkedFile } from './walk.ts'
+import { identityOf, signature, signedFile, splitKey, type Walk, type WalkedFile } from './walk.ts'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
 const PARALLEL = 8
@@ -194,7 +194,7 @@ class SmallFiles {
     const { context, files } = this
     const read = await context.objects.readFiles(
       this.work,
-      group.map(({ root, file }) => ({ path: join(root.path, file.path), id: file.sig.split(':', 2).join(':') })),
+      group.map(({ root, file }) => ({ path: join(root.path, file.path), id: identityOf(file.sig) })),
       context.copyLimit,
     )
     const unread: Pending[] = []

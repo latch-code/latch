@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ObjectStore } from '../src/changes/objects.ts'
-import { signature } from '../src/changes/walk.ts'
+import { ownListing, ProtectedIndex, signature } from '../src/changes/walk.ts'
 import { FileThread, FileWork } from '../src/files/file-thread.ts'
 
 const cleanup: Array<() => Promise<void>> = []
@@ -32,7 +32,7 @@ class Hanging extends EventEmitter {
   terminate = async () => 0
 }
 const threadOf = (create: () => unknown, idleMs?: number, hangsMs?: number) => new FileThread(create as () => Worker, idleMs, hangsMs)
-const NOTHING = { entries: 0, names: [], sigs: [], modes: [] }
+const NOTHING = { id: expect.any(String), entries: 0, names: [], sigs: [], modes: [] }
 
 describe('listing directories', () => {
   it('gives the files and folders in name order with their metadata, and counts everything', async () => {
@@ -48,7 +48,43 @@ describe('listing directories', () => {
     const infos = await Promise.all(listed.names.map(name => lstat(join(base, name), { bigint: true })))
     expect(listed.sigs).toEqual(infos.map(signature))
     expect(listed.modes).toEqual(infos.map(info => Number(info.mode)))
-    expect(await workOn().list(base, 3)).toEqual({ entries: 4, names: [], sigs: [], modes: [] })
+    const own = await lstat(base, { bigint: true })
+    expect(listed.id).toBe(`${own.dev}:${own.ino}`)
+    // One entry more than it may have: nothing, or those found until then.
+    expect(await workOn().list(base, 3)).toEqual({ ...NOTHING, id: listed.id, entries: 4 })
+    const part = await workOn().list(base, 3, true)
+    if (!part || part === 'gone') throw new Error('unread')
+    expect(part.entries).toBe(4)
+    expect(listed.names.filter(name => part.names.includes(name))).toEqual(part.names)
+    expect(part.names.length).toBe(part.sigs.length)
+    // The link may be among the first three.
+    expect([2, 3]).toContain(part.names.length)
+  })
+
+  it('takes another directory at the same path, unless a link leads to it or it is protected', async () => {
+    const base = await folder()
+    for (const path of ['project/sub', 'elsewhere/sub']) {
+      await mkdir(join(base, path), { recursive: true })
+      await writeFile(join(base, path, 'a.txt'), path)
+    }
+    const path = join(base, 'project/sub')
+    const guard = await ProtectedIndex.of([join(base, 'private')])
+    const before = await workOn().list(path, 10)
+    if (!before || before === 'gone') throw new Error('unread')
+    const look = async (index = guard) => ownListing(await workOn().list(path, 10), before.id, path, index)
+    expect(await look()).toEqual(before)
+    // Kept, so that its number is not given to the next one.
+    await rename(path, join(base, 'moved'))
+    await mkdir(path)
+    expect(await look()).toEqual({ ...NOTHING, id: expect.not.stringMatching(`^${before.id}$`) })
+    expect(await look(await ProtectedIndex.of([path]))).toBe('gone')
+    await rm(path, { recursive: true })
+    await symlink(join(base, 'elsewhere/sub'), path)
+    expect(await look()).toBe('gone')
+    await rm(path)
+    await rename(join(base, 'project'), join(base, 'old'))
+    await symlink(join(base, 'elsewhere'), join(base, 'project'))
+    expect(await look()).toBe('gone')
   })
 
   it('tells a directory that has gone from one that cannot be read', async () => {
