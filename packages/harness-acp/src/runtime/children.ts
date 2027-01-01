@@ -9,6 +9,7 @@ import { maskKnownSecretsIn, sha256Hex } from '@latch-code/core/node-kit'
 import type { HarnessSecurityEvent } from '@latch-code/sdk'
 import type { AntigravityStorePlace } from '../antigravity-store.ts'
 import {
+  afterEnd,
   blockText,
   clip,
   configFromOptions,
@@ -150,7 +151,7 @@ interface SubagentRowsHost {
   readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment' | 'hasCall'>
   /** `SubagentWaits` and `Requests`, spelled out: their files import this one. */
   readonly subagentWaits: { startInPromptSubagentPoll(run: Run, live: Live): void }
-  readonly requests: { hasOpenInteraction(run: Run): boolean }
+  readonly requests: { hasOpenInteraction(run: Run): boolean; withdraw(tool: ToolState): void }
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
   mark(taskId?: string, options?: { keepCaches?: boolean }): void
@@ -705,7 +706,11 @@ export class SubagentRows {
             ? child.tools.get(own.toolCallId)
             : undefined
         const shown = row && prior && streaming(prior) ? findStep(row, prior.id) : undefined
-        const state = childCall(child, row, known ? own : call, this.host.now())
+        const before = child.tools.get(own.toolCallId) ?? child.loose.get(own.toolCallId)
+        const fields = !known ? call : before && update.sessionUpdate === 'tool_call_update' ? afterEnd(before, own) : own
+        const state = childCall(child, row, fields, this.host.now())
+        // It ended without the answer it asked for: the question goes with it.
+        if (state.awaiting > 0 && (fields.status === 'completed' || fields.status === 'failed')) this.host.requests.withdraw(state)
         // Latch knows no mode of a subagent's own, so its calls are judged by the mode of the session that started it.
         this.judge(task, state, parsed.data.toolCallId, denial)
         if (!row) return

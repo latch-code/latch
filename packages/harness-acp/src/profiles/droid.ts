@@ -1,4 +1,5 @@
 import { readDroidSubagentCall } from './long-tail-subagents.ts'
+import { exitLine, withToolResult } from './tool-results.ts'
 import type { HarnessProfile } from './types.ts'
 
 /**
@@ -28,6 +29,8 @@ export const droidProfile: HarnessProfile = {
   projectConfigPaths: ['.factory', '.mcp.json'],
   usageScope: 'none',
   readSubagentCall: readDroidSubagentCall,
+  // A command's output ends with its exit code, whatever the call's status. Not in its documentation.
+  normalizeUpdate: withToolResult(exitLine(/^\[Process exited with code (-?\d+)\]$/u)),
   // The commands it lists over ACP are skills; the rest are its terminal's.
   commands: {
     refused: [

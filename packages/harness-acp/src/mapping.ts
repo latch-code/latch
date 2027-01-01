@@ -37,7 +37,17 @@ export const TOOL_TEXT_LIMIT = 64 * 1024
 const BLOCK_REASON_LIMIT = 1000
 /** Per side, so one diff stays within 256 KiB. */
 const DIFF_SIDE_LIMIT = 128 * 1024
+/** Unchanged lines a shortened diff keeps on either side of what changed. */
+const DIFF_CONTEXT = 3
 const TRUNCATED = '\n…（内容过长，已截断）'
+
+/** Output past `TOOL_TEXT_LIMIT` keeps its beginning and its end, where a command says how it went. */
+const OUTPUT_HEAD = 16 * 1024
+const OUTPUT_TAIL = TOOL_TEXT_LIMIT - OUTPUT_HEAD
+/** Output that still grows leaves out this much at a time: in between it only grows, so clients are sent what is new. */
+const OUTPUT_STEP = 4 * 1024
+/** More than any mark of a cut takes, so text that was cut before is not cut again. */
+const MARK_ROOM = 64
 
 export const OUTCOME_UNKNOWN = 'TOOL_OUTCOME_UNKNOWN: 结果未知，请先核对它做了什么。Latch 不会自动重做。'
 export const NOT_STARTED = 'TOOL_NOT_STARTED: 本轮已结束，工具没有开始执行。'
@@ -64,6 +74,63 @@ export function append(current: string, piece: string, limit = TEXT_LIMIT): stri
   if (current.length > limit) return current
   const next = current + piece
   return next.length > limit ? `${next.slice(0, limit)}${TRUNCATED}` : next
+}
+
+/**
+ * A diff too long to show whole, without most of what both sides have in common before and after the change. The lines
+ * left out before it stay as empty ones, so every other line keeps its number. Both sides end in the mark that tells a
+ * client it has not the whole file.
+ */
+function shortenDiff(before: string, after: string): [string, string] {
+  const shared = Math.min(before.length, after.length)
+  let start = 0
+  while (start < shared && before.charCodeAt(start) === after.charCodeAt(start)) start++
+  let end = 0
+  while (end < shared - start && before.charCodeAt(before.length - 1 - end) === after.charCodeAt(after.length - 1 - end)) end++
+  // To whole lines, and the context: `start` at the beginning of a line, the common end from a line break on.
+  for (let line = 0; line <= DIFF_CONTEXT && start > 0; line++) start = before.lastIndexOf('\n', start - 2) + 1
+  let tail = before.length - end
+  for (let line = 0; line <= DIFF_CONTEXT && tail < before.length; line++) {
+    const next = before.indexOf('\n', tail + 1)
+    tail = next < 0 ? before.length : next
+  }
+  end = before.length - tail
+  const lines = before.slice(0, start).split('\n').length - 1
+  const head = lines ? `…（前 ${lines} 行没有改动，已省略）${'\n'.repeat(lines)}` : ''
+  const side = (text: string) => `${`${head}${text.slice(start, text.length - end)}`.slice(0, DIFF_SIDE_LIMIT)}${TRUNCATED}`
+  return [side(before), side(after)]
+}
+
+const omission = (units: number) => `\n…（中间省略 ${units} 个字符）…\n`
+
+/** Streamed output as it is kept: `omitted` units are left out of its middle. */
+export interface KeptOutput {
+  text: string
+  omitted: number
+}
+
+function keepEnds(head: string, omitted: number, rest: string, growing: boolean): KeptOutput {
+  const over = Math.max(0, rest.length - OUTPUT_TAIL)
+  const cut = growing ? Math.ceil(over / OUTPUT_STEP) * OUTPUT_STEP : over
+  const all = omitted + cut
+  // Either cut can fall into a surrogate pair.
+  const start = head.replace(/[\ud800-\udbff]$/, '\ufffd')
+  const end = rest.slice(cut).replace(/^[\udc00-\udfff]/, '\ufffd')
+  return { text: `${start}${omission(all)}${end}`, omitted: all }
+}
+
+/** The output of a call as its row shows it. `growing`: more is to come. */
+export function clipOutput(text: string, growing = false): string {
+  if (text.length <= TOOL_TEXT_LIMIT + MARK_ROOM) return text
+  return keepEnds(text.slice(0, OUTPUT_HEAD), 0, text.slice(OUTPUT_HEAD), growing).text
+}
+
+/** Appends streamed output, leaving out more of its middle once it is past the limit. */
+export function appendOutput(kept: KeptOutput, piece: string): KeptOutput {
+  const text = kept.text + piece
+  const tailAt = kept.omitted ? OUTPUT_HEAD + omission(kept.omitted).length : OUTPUT_HEAD
+  if (text.length - tailAt <= OUTPUT_TAIL) return { text, omitted: kept.omitted }
+  return keepEnds(text.slice(0, OUTPUT_HEAD), kept.omitted, text.slice(tailAt), true)
 }
 
 /** Only changed hunks and their reported context. Never read a project file to reconstruct the rest. */
@@ -119,7 +186,7 @@ export function blockText(block: ContentBlock): string {
     case 'resource_link':
       return `[${block.name || block.uri || '资源'}](${block.uri ?? ''})`
     case 'resource':
-      return block.resource?.text !== undefined ? clip(block.resource.text, TOOL_TEXT_LIMIT) : `[${block.resource?.uri ?? '资源'}]`
+      return block.resource?.text !== undefined ? clipOutput(block.resource.text) : `[${block.resource?.uri ?? '资源'}]`
     default:
       return ''
   }
@@ -180,6 +247,14 @@ export function reportedToolFields(fields: ToolFields, wire?: WireKind): ToolFie
   if (wire === 'codex' || (fields.actions == null && fields.exitCode === undefined)) return fields
   const { actions: _actions, exitCode, ...rest } = fields
   return (wire === 'cursor' || wire === 'opencode') && exitCode !== undefined ? { ...rest, exitCode } : rest
+}
+
+/** What counts of progress that comes after the agent reported the call's end: output, when the row has none. */
+export function afterEnd(state: ToolState, fields: ToolFields): ToolFields {
+  if (state.status !== 'completed' && state.status !== 'failed') return fields
+  if (fields.status !== 'pending' && fields.status !== 'in_progress') return fields
+  const { toolCallId, content, rawOutput } = fields
+  return state.content.length || state.rawOutput !== undefined ? { toolCallId } : { toolCallId, content, rawOutput }
 }
 
 /** Merges an update into the call; `at` stamps when it was first seen, began to run and settled. */
@@ -382,12 +457,15 @@ function parsedToolContent(items: readonly unknown[]): { texts: string[]; diffs:
       const text = blockText(content.content)
       if (text) texts.push(text)
     } else if (content.type === 'diff' && content.path && content.newText !== undefined && diffs.length < 32) {
+      let { oldText, newText } = content
+      if (typeof oldText === 'string' && Math.max(oldText.length, newText.length) > DIFF_SIDE_LIMIT)
+        [oldText, newText] = shortenDiff(oldText, newText)
       // ACP marks a new file with an explicit null; an agent that leaves oldText out says nothing about the file.
       diffs.push({
         path: content.path,
-        ...(typeof content.oldText === 'string' ? { oldText: clip(content.oldText, DIFF_SIDE_LIMIT), previous: 'text' as const } : {}),
-        ...(content.oldText === null ? { previous: 'none' as const } : {}),
-        newText: clip(content.newText, DIFF_SIDE_LIMIT),
+        ...(typeof oldText === 'string' ? { oldText, previous: 'text' as const } : {}),
+        ...(oldText === null ? { previous: 'none' as const } : {}),
+        newText: clip(newText, DIFF_SIDE_LIMIT),
       })
     } else if (content.type === KEPT_PICTURE) pictured = true
   }
@@ -437,13 +515,14 @@ export function toolDetail(state: ToolState): ToolDetail {
     outputWithoutFiles = outputWithoutFiles ? `${outputWithoutFiles}\n\n${state.final.note}` : state.final.note
   const locations = parsedToolLocations(state.locations)
   const ui = extractToolUi(state)
+  const growing = state.status === 'in_progress' && !state.final
   return {
     ...(kind ? { kind } : {}),
     ...(state.title ? { title: clip(state.title, 1000) } : {}),
     ...(state.rawInput !== undefined ? { input: shownInput(state) } : {}),
-    ...(output !== undefined ? { output: clip(output, TOOL_TEXT_LIMIT) } : {}),
+    ...(output !== undefined ? { output: clipOutput(output, growing) } : {}),
     ...(state.exitCode !== undefined ? { exitCode: state.exitCode } : {}),
-    ...(outputWithoutFiles !== undefined ? { outputWithoutFiles: clip(outputWithoutFiles, TOOL_TEXT_LIMIT) } : {}),
+    ...(outputWithoutFiles !== undefined ? { outputWithoutFiles: clipOutput(outputWithoutFiles, growing) } : {}),
     ...(locations.length ? { locations } : {}),
     ...(state.actions?.length ? { actions: state.actions } : {}),
     ...(diffs.length ? { diffs } : {}),

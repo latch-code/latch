@@ -58,7 +58,7 @@ sources:
 | ACP v1 / v2 消息或字段 | Latch 会话投影与约束 |
 | --- | --- |
 | `agent_message_chunk` / `agent_thought_chunk` | 流式正文 `liveMessageId`（`msg:<id>` 或首片生成 UUID，结算不变）与 `liveReasoning`（结算入 `reasoning`，记录当步 `model` 与 `thinking`）；音频块仅留安全 MIME 占位 `[音频 …]` 不落字节 |
-| `tool_call` / `tool_call_update` | `tool:<轮次>:<toolCallId>`（单条文本 ≤ 64 KiB，≤ 32 个 diff、单侧 ≤ 128 KiB；`oldText: null` 标新文件 `'none'`）。收到 `tool_call` 或新建行的 `tool_call_update` 时先将此前流式正文结算成行；仅更新已有行或归并入子 Agent 行的输出按 125 ms 节流推送而不打断正文；紧邻上一轮未完调用的迟到更新写回原行。结果里的图片存为该行的附件（每次调用 ≤ 4 张），存不下的写「[图片]」；`cancelled` 状态的调用按取消结束 |
+| `tool_call` / `tool_call_update` | `tool:<轮次>:<toolCallId>`（单条文本 ≤ 64 KiB，输出超出时留开头 16 KiB 与结尾 48 KiB，中间一行写明省略多少，运行中每 4 KiB 才重切一次；≤ 32 个 diff、单侧 ≤ 128 KiB，超出时先省去两侧相同的首尾、行号不变；`oldText: null` 标新文件 `'none'`）。收到 `tool_call` 或新建行的 `tool_call_update` 时先将此前流式正文结算成行；仅更新已有行或归并入子 Agent 行的输出按 125 ms 节流推送而不打断正文；紧邻上一轮未完调用的迟到更新写回原行。结果里的图片存为该行的附件（每次调用 ≤ 4 张），存不下的写「[图片]」；`cancelled` 状态的调用按取消结束；已报告结束的调用再收到进行中的更新时只补缺失的输出；Copilot、Cline、Kimi、Droid、Auggie 由预设从原始结果读出失败与文字 |
 | `session/request_permission` | 提示性审批（`advisory: true`、`risk: 'R2'`），剥离持久化选项 |
 | `plan` / `configOptions`（及旧 `models`/`modes`） | `TaskDetail.plan`；`TaskDetail.config`（下拉项与通过 `isSafeBooleanOption` 剔除一切含权限/免询问/沙箱/持久化字样后的安全布尔项；兼容新旧选择器按实际来源调 `set_config_option`［v1 字符串 / v2 `id \| boolean`］、`set_model` 或 `set_mode`，模型上限 500、模式 100） |
 | `quota/status*` / `usage_update` / `_latch_context_step` / `PromptResponse.usage` | ACP 原生额度池 `acpQuota`；上下文窗口报告 `TaskDetail.usageReport`、逐轮 `turn.contextWindow` 与自有直连线最近 96 步 `TaskDetail.windowSteps`（网关未报窗口时取服务声明长度）；轮次用量按 `usageScope` 折算 |
@@ -79,7 +79,7 @@ sources:
 
 ## 审批
 
-剥离 `allow_always`、`reject_always`、预设隐藏项与未知类型后只展示一次性允许与拒绝（若过滤后无一次性允许选项则当场自动拒绝、写系统行并上报 `approval-auto-rejected`；提交隐藏项回 400 `approval-option-hidden`）。允许需 `run`、拒绝需 `view`，多设备竞争仅首个生效；人的选择在 `ToolDetail.decision` 记 `allowed`/`rejected` 与 `via`，超时/取消/重启/漂移关闭记 `cancelled` 无 `via`（同一调用曾获允许后不被后续取消覆盖）；Claude 直连与内置支持带 `run` 权限的拒绝说明；文件 diff 按设备数据范围脱敏投影（[文件差异的设备投影](../streaming/reading-and-rendering.md#文件差异的设备投影)）。
+剥离 `allow_always`、`reject_always`、预设隐藏项与未知类型后只展示一次性允许与拒绝（若过滤后无一次性允许选项则当场自动拒绝、写系统行并上报 `approval-auto-rejected`；提交隐藏项回 400 `approval-option-hidden`）。允许需 `run`、拒绝需 `view`，多设备竞争仅首个生效；人的选择在 `ToolDetail.decision` 记 `allowed`/`rejected` 与 `via`，超时/取消/重启/漂移关闭记 `cancelled` 无 `via`（同一调用曾获允许后不被后续取消覆盖）；调用自己先结束时，它未答的审批当场撤回，不记决定；Claude 直连与内置支持带 `run` 权限的拒绝说明；文件 diff 按设备数据范围脱敏投影（[文件差异的设备投影](../streaming/reading-and-rendering.md#文件差异的设备投影)）。
 
 ### 计划审批
 

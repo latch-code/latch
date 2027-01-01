@@ -270,11 +270,18 @@ describe('property: the rows a turn leaves', () => {
               .map(item => (item.kind === 'say' ? item.text : ''))
               .join(''),
           )
-          // The call as its last report left it; one the agent never finished is closed with the turn.
-          const reports = steps.filter((item): item is Extract<Step, { kind: 'call' | 'update' }> => 'call' in item && item.call === id)
-          const status = reports.findLast(item => item.status !== undefined)?.status
+          // The call as its last report left it; one the agent never finished is closed with the turn. Progress that comes
+          // after the call's end is late: it neither opens the call again nor changes it.
+          let status: Extract<Step, { kind: 'call' | 'update' }>['status']
+          const ended = () => status === 'completed' || status === 'failed'
+          const reports = steps.filter((item): item is Extract<Step, { kind: 'call' | 'update' }> => {
+            if (!('call' in item) || item.call !== id) return false
+            if (ended() && (item.status === 'pending' || item.status === 'in_progress')) return false
+            status = item.status ?? status
+            return true
+          })
           const row = rows[at]
-          if (status === 'completed' || status === 'failed') expect(row.state).toBe(status)
+          if (ended()) expect(row.state).toBe(status)
           else expect(['failed', 'cancelled']).toContain(row.state)
           const title = reports.findLast(item => 'title' in item && item.title)?.title
           if (title) expect(row.tool?.title).toBe(title)

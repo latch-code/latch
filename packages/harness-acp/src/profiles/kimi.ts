@@ -1,5 +1,8 @@
 import { readKimiSubagentCall } from './long-tail-subagents.ts'
+import { exitLine, itemText, withToolResult } from './tool-results.ts'
 import type { HarnessProfile } from './types.ts'
+
+const readResult = withToolResult(exitLine(/^Command failed with exit code: (-?\d+)\.$/u))
 
 /**
  * Kimi Code CLI over ACP (`kimi acp`). Its approvals and commands were read in its source, the rest in its documentation;
@@ -28,6 +31,12 @@ export const kimiProfile: HarnessProfile = {
   projectConfigPaths: ['.kimi', '.kimi-code', '.agents/skills', '.mcp.json'],
   usageScope: 'none',
   readSubagentCall: readKimiSubagentCall,
+  // Until a call ends its text is its arguments as the model writes them, never output. Not in its documentation.
+  normalizeUpdate(update) {
+    const running = update.status === 'pending' || update.status === 'in_progress'
+    if (!running || !Array.isArray(update.content)) return readResult(update)
+    return { ...update, content: update.content.filter(item => itemText(item) === undefined) }
+  },
   // Opening a session is refused without a login or a key it can use.
   sessionAuth: true,
   // It answers a command it does not have by itself, so none of these reaches the model; the control says what to use.

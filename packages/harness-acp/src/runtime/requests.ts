@@ -19,7 +19,18 @@ import {
   type ToolDecision,
 } from '@latch-code/protocol'
 import { AppError, type DecideOptions, type HarnessSecurityEvent } from '@latch-code/sdk'
-import { clip, mergeTool, pretty, reportedToolFields, settleAskedTool, toolDetail, toolKind, toolLabel, toolMessage } from '../mapping.ts'
+import {
+  clip,
+  mergeTool,
+  pretty,
+  reportedToolFields,
+  settleAskedTool,
+  toolDetail,
+  toolKind,
+  toolLabel,
+  toolMessage,
+  type ToolState,
+} from '../mapping.ts'
 import { classifyMode, filterPermissionOptions, isVisibleOption, modeAnswer } from '../permission.ts'
 import type { ExtensionRequest, ModeAnswer, PlanForm } from '../profiles/index.ts'
 import { permissionRequest, RPC, RpcError, toolFields, type PermissionOption, type RpcId } from '../protocol.ts'
@@ -822,6 +833,12 @@ export class Requests {
       this.host.mark(task.summary.id)
     }
     this.host.notify(permission.taskId)
+  }
+
+  /** A call that is over asks for nothing any more. */
+  withdraw(tool: ToolState): void {
+    for (const permission of [...this.permissions.values()])
+      if (permission.tool === tool) this.closePermission(permission, CANCELLED_OUTCOME)
   }
 
   /** What a session that is waiting only on requests that came after its turn returns to once they are answered. */

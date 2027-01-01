@@ -17,6 +17,8 @@ import { contentBlock, planUpdate, toolFields, type ToolFields } from '../src/pr
 
 /** How much the note that text was cut adds, without naming its words. */
 const MARK = clip('ab', 1).length - 1
+/** The same of the line that stands for the middle of an output. */
+const MIDDLE_MARK = 64
 const DIFF_SIDE = 128 * 1024
 /** Matches only a surrogate that has lost its other half. */
 const LONE_SURROGATE = /\p{Surrogate}/u
@@ -140,8 +142,9 @@ describe('property: content blocks', () => {
         if (block.type === 'text') expect(shown).toBe(block.text ?? '')
         if (block.type === 'image' || block.type === 'audio') expect(/[\r\n]/u.test(shown)).toBe(false)
         if (block.type === 'resource' && block.resource?.text !== undefined) {
-          expect(shown.length).toBeLessThanOrEqual(TOOL_TEXT_LIMIT + MARK)
-          expect(shown.startsWith(block.resource.text.slice(0, TOOL_TEXT_LIMIT))).toBe(true)
+          expect(shown.length).toBeLessThanOrEqual(TOOL_TEXT_LIMIT + MIDDLE_MARK)
+          // A cut may replace half a character, hence one unit less.
+          expect(shown.startsWith(block.resource.text.slice(0, TOOL_TEXT_LIMIT / 4 - 1))).toBe(true)
         }
         if (!['text', 'image', 'audio', 'resource_link', 'resource'].includes(block.type)) expect(shown).toBe('')
       },
@@ -326,8 +329,8 @@ describe('property: tool calls', () => {
         expect((message.toolName ?? '').length).toBeLessThanOrEqual(200 + MARK)
         expect((tool.title ?? '').length).toBeLessThanOrEqual(1000 + MARK)
         expect((tool.input ?? '').length).toBeLessThanOrEqual(TOOL_TEXT_LIMIT + MARK)
-        expect((tool.output ?? '').length).toBeLessThanOrEqual(TOOL_TEXT_LIMIT + MARK)
-        expect((tool.outputWithoutFiles ?? '').length).toBeLessThanOrEqual(TOOL_TEXT_LIMIT + MARK)
+        expect((tool.output ?? '').length).toBeLessThanOrEqual(TOOL_TEXT_LIMIT + MIDDLE_MARK)
+        expect((tool.outputWithoutFiles ?? '').length).toBeLessThanOrEqual(TOOL_TEXT_LIMIT + MIDDLE_MARK)
         expect(tool.locations?.length ?? 0).toBeLessThanOrEqual(64)
         expect(tool.diffs?.length ?? 0).toBeLessThanOrEqual(32)
         for (const diff of tool.diffs ?? []) {

@@ -24,6 +24,7 @@ import {
   clip,
   KEPT_PICTURE,
   LOST_PICTURE,
+  afterEnd,
   mergeTool,
   modelName,
   pictureIn,
@@ -196,7 +197,7 @@ interface UpdateAppliersHost {
     ): boolean
   }
   readonly subagentWaits: { noteParentPromptOutput(run: Run, kind: 'text' | 'thought' | 'tool'): void }
-  readonly requests: { openApprovals(taskId: string): Approval[] }
+  readonly requests: { openApprovals(taskId: string): Approval[]; withdraw(tool: ToolState): void }
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
   mark(taskId?: string, options?: { keepCaches?: boolean }): void
@@ -677,7 +678,7 @@ export class UpdateAppliers {
   applyTool(
     task: AcpTask,
     run: Run | undefined,
-    fields: ToolFields,
+    sent: ToolFields,
     created: boolean,
     denial?: ToolDenial,
     live?: Live,
@@ -686,7 +687,8 @@ export class UpdateAppliers {
     // A `tool_call` begins a step of the turn, so the reply said before it ends here, as it always has; also for a
     // subagent's call that is shown on the subagent's row. An update ends it only by making a row (`placeToolRow`).
     if (created && run?.segment) this.settleSegment(run, task, 'completed')
-    const state = this.toolState(task, fields.toolCallId)
+    const state = this.toolState(task, sent.toolCallId)
+    const fields = created ? sent : afterEnd(state, sent)
     // More output of a call already running, and nothing else, as a command prints: see `lag`.
     const progress = !created && this.host.batchable(run) && streaming(state) && outputOnly(fields, rawUpdate)
     const activity = run?.activity
@@ -696,6 +698,7 @@ export class UpdateAppliers {
     mergeTool(state, fields, this.host.now())
     this.keepPictures(task, run, state)
     this.host.subagentRows.judge(task, state, fields.toolCallId, denial)
+    if (state.awaiting > 0 && (fields.status === 'completed' || fields.status === 'failed')) this.host.requests.withdraw(state)
     if (!state.checklistReported && !state.blocked && state.status !== 'failed' && state.awaiting === 0) {
       const plan = toolPlanEntries(state.name, state.rawInput)
       if (plan !== undefined) {

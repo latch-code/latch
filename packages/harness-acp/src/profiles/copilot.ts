@@ -1,6 +1,8 @@
 import { copilotDialect } from '../wires/dialects/copilot.ts'
+import { isRecord } from '../wires/process.ts'
 import { CLAUDE_PROJECT_SKIP } from './claude-agent.ts'
 import { readCopilotSubagentCall } from './subagent-calls.ts'
+import { withToolResult, type ReadToolResult } from './tool-results.ts'
 import type { HarnessProfile } from './types.ts'
 
 /** `copilot --version` prints `GitHub Copilot CLI 1.0.120.` and then an update hint (1.0.120). */
@@ -10,6 +12,14 @@ const MODES = 'https://agentclientprotocol.com/protocol/session-modes'
 const AGENT = `${MODES}#agent`
 const PLAN = `${MODES}#plan`
 const AUTOPILOT = `${MODES}#autopilot`
+
+/** A command that failed ends as `completed` with its exit code in `contents`, and a file read has its text in `content` alone (1.0.120). */
+const readToolResult: ReadToolResult = raw => {
+  if (!isRecord(raw)) return undefined
+  const exit = Array.isArray(raw.contents) ? raw.contents.find(item => isRecord(item) && item.type === 'shell_exit') : undefined
+  const text = [raw.content, raw.message].find(item => typeof item === 'string')
+  return { failed: Number.isInteger(exit?.exitCode) && exit.exitCode !== 0, text }
+}
 
 /** Names of its terminal with no control of Latch's for them (`copilot help commands`). */
 const TERMINAL_ONLY = [
@@ -37,6 +47,7 @@ export const copilotProfile: HarnessProfile = {
   hiddenModes: [AUTOPILOT],
   dialect: copilotDialect,
   readSubagentCall: readCopilotSubagentCall,
+  normalizeUpdate: withToolResult(readToolResult),
   commands: {
     ignoreCase: true,
     renames: ['rename'],

@@ -1,3 +1,4 @@
+import { exitLine, withToolResult } from './tool-results.ts'
 import type { HarnessProfile } from './types.ts'
 
 /**
@@ -24,6 +25,8 @@ export const auggieProfile: HarnessProfile = {
   },
   projectConfigPaths: ['.augment', '.augment-guidelines', '.mcp.json'],
   usageScope: 'none',
+  // A failed command's output ends with its exit code. Not in its documentation.
+  normalizeUpdate: withToolResult(exitLine(/^Command exited with code (-?\d+)$/u)),
   commands: {
     refused: [
       { names: ['permissions'], why: 'mode' },

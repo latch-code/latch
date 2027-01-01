@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { z } from 'zod'
 import type { Message, Subagent } from '@latch-code/protocol'
-import { append, blockText, clip, mergeTool, settleToolMessage, TOOL_TEXT_LIMIT, type ToolState } from './mapping.ts'
+import { append, appendOutput, blockText, clip, mergeTool, settleToolMessage, TOOL_TEXT_LIMIT, type ToolState } from './mapping.ts'
 import { contentBlock, sessionReference, type SessionMessage, type ToolFields } from './protocol.ts'
 import { editableRow, editableSubagent, type RowDraft, type StoredRow, type SubagentDraft } from './rows.ts'
 
@@ -98,6 +98,8 @@ export interface Child {
   delegations?: Map<string, ToolFields>
   /** The step its text is being appended to, until a tool call comes between. */
   textStep?: string
+  /** What was left out of that step's middle (`KeptOutput`). */
+  textOmitted?: number
   /** It said it can be stopped alone (`capabilities.cancel`). */
   cancellable?: boolean
   /** Latch sent it a stop, and it has not yet said it stopped. */
@@ -339,12 +341,16 @@ export function childText(child: Child, row: RowDraft, piece: string, at: string
   const steps = editableSteps(row)
   if (child.textStep && steps.at(-1)?.id === child.textStep) {
     const last = editableRow(steps, steps.length - 1)
-    last.text = append(last.text, piece, TOOL_TEXT_LIMIT)
+    const { text, omitted } = appendOutput({ text: last.text, omitted: child.textOmitted ?? 0 }, piece)
+    last.text = text
+    child.textOmitted = omitted
     return
   }
   const id = randomUUID()
-  upsertStep(row, { id, role: 'assistant', text: append('', piece, TOOL_TEXT_LIMIT), state: 'completed', createdAt: at })
+  const { text, omitted } = appendOutput({ text: '', omitted: 0 }, piece)
+  upsertStep(row, { id, role: 'assistant', text, state: 'completed', createdAt: at })
   child.textStep = id
+  child.textOmitted = omitted
 }
 
 /** The step of a message between sessions on a subagent's row: the same for a message ID whenever it is seen. */

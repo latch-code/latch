@@ -1,6 +1,30 @@
 import { clineDialect } from '../wires/dialects/cline.ts'
+import { isRecord } from '../wires/process.ts'
 import { readClineSubagentCall } from './long-tail-subagents.ts'
+import { withToolResult, type ReadToolResult } from './tool-results.ts'
 import type { HarnessProfile } from './types.ts'
+
+function jsonLine(line: string): unknown {
+  try {
+    return JSON.parse(line)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Each of its tools runs a batch and ends as `completed`, with an entry for what every item said and whether it went
+ * well. An opened session has the same entries again, as one line of JSON each.
+ */
+const readToolResult: ReadToolResult = raw => {
+  const all = typeof raw === 'string' ? raw.split('\n').map(jsonLine) : Array.isArray(raw) ? raw : [raw]
+  const entries = all.filter(isRecord).filter(entry => typeof entry.result === 'string')
+  if (!entries.length || entries.length < all.length) return undefined
+  return {
+    failed: entries.some(entry => entry.success === false),
+    text: entries.map(entry => entry.result || (typeof entry.error === 'string' ? entry.error : '')).join('\n'),
+  }
+}
 
 /**
  * Cline CLI over ACP (`cline --acp`). Its approvals, options and commands were read in its source; nothing here has been
@@ -25,6 +49,7 @@ export const clineProfile: HarnessProfile = {
   projectConfigPaths: ['.cline', '.clinerules', '.mcp.json'],
   usageScope: 'none',
   readSubagentCall: readClineSubagentCall,
+  normalizeUpdate: withToolResult(readToolResult),
   sessionAuth: true,
   noImages: true,
   // It opens a session again in `act` and on the default provider and model, and builds it again for another mode or provider.
