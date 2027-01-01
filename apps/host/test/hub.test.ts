@@ -155,7 +155,16 @@ it('reads one summary list per driver for a project and never reads target detai
 })
 
 describe('reads without the whole transcript', () => {
-  const selections: RowSelection[] = ['last-turn', 'first-user', 'inputs', 'spoken', { requestId: 'r2' }, { requestId: 'none' }]
+  const selections: RowSelection[] = [
+    'last-turn',
+    'first-user',
+    'inputs',
+    'spoken',
+    'all',
+    { id: 't1' },
+    { requestId: 'r2' },
+    { requestId: 'none' },
+  ]
   const window = { at: '2026-10-31T06:00:00.000Z', used: 5, size: 10, epoch: 2 }
   const content = (id: string, freshContext = false): DriverTaskDetail => ({
     summary: summary(id, 'waiting-approval'),
@@ -173,6 +182,7 @@ describe('reads without the whole transcript', () => {
       { id: 'u2', role: 'user', text: 'two', requestId: 'r2', turn: { contextWindow: window } },
       { id: 't1', role: 'tool', text: '', state: 'running' },
       { id: 'u3', role: 'user', text: 'more', requestId: 'r3', steered: true },
+      { id: 'own', role: 'system', text: '', ownTurn: { cause: 'other' } },
     ],
     approvals: [approval(`approval-${id}`, id)],
     liveText: 'live',

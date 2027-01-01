@@ -29,7 +29,8 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 /** The Host's records an export reads; each answers only what the person's own data is. */
 export interface ExportSources {
   sessions: () => Promise<TaskSummary[]>
-  detail: (sessionId: string) => Promise<TaskDetail>
+  /** Every row of one session, which need not stay in memory for it. */
+  rows: (sessionId: string) => Promise<Pick<TaskDetail, 'messages'>>
   harnessName: (harnessId: string) => string | undefined
   /** 我的 Agent and 通用: the definition's own words and the memories. */
   owners: () => Array<{
@@ -127,7 +128,7 @@ function messageOut(message: Message) {
 }
 
 /** A session as it goes out: what it was, and its conversation. */
-function sessionOut(summary: TaskSummary, detail: TaskDetail, harnessName: string | undefined) {
+function sessionOut(summary: TaskSummary, messages: readonly Message[], harnessName: string | undefined) {
   return {
     id: summary.id,
     title: clean(summary.title),
@@ -137,7 +138,7 @@ function sessionOut(summary: TaskSummary, detail: TaskDetail, harnessName: strin
     ...(summary.createdAt ? { createdAt: summary.createdAt } : {}),
     updatedAt: summary.updatedAt,
     ...(summary.imported ? { imported: true } : {}),
-    messages: detail.messages.map(messageOut),
+    messages: messages.map(messageOut),
   }
 }
 
@@ -339,15 +340,15 @@ export class DataExports {
         sessions.length * 2 + owners.length + (projects.length ? 1 : 0) + (ledgers.length ? 1 : 0) + (items.length ? 1 : 0) + 2
       for (const summary of sessions) {
         stop()
-        let detail: TaskDetail
+        let messages: readonly Message[]
         try {
-          detail = await sources.detail(summary.id)
+          messages = (await sources.rows(summary.id)).messages
         } catch {
           skipped.push({ session: summary.id, reason: '读不到这个会话的记录' })
           job.state.progress.done += 2
           continue
         }
-        const session = sessionOut(summary, detail, sources.harnessName(summary.harnessId))
+        const session = sessionOut(summary, messages, sources.harnessName(summary.harnessId))
         const name = fileId(summary.id)
         await write('sessions', `${name}.json`, json(session))
         await write('sessions', `${name}.md`, sessionMarkdown(session))

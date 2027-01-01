@@ -75,4 +75,15 @@ describe('private session search', () => {
     const hung = new SessionSearch({ budgetMs: 10, list: async () => [task], spoken: () => new Promise(() => {}) })
     expect(await hung.search('x')).toEqual({ hits: [], truncated: true })
   })
+  it('finds in the next search what took longer to read than one search waits, and reads it once', async () => {
+    const task = summary('a')
+    let finish!: (detail: TaskDetail) => void
+    const spoken = vi.fn(() => new Promise<TaskDetail>(resolve => (finish = resolve)))
+    const search = new SessionSearch({ budgetMs: 10, list: async () => [task], spoken })
+    for (let times = 0; times < 2; times++) expect(await search.search('late')).toEqual({ hits: [], truncated: true })
+    finish(detail(task, [message('m', 'user', 'late')]))
+    expect((await search.search('late')).hits).toHaveLength(1)
+    expect((await search.search('late')).hits).toHaveLength(1)
+    expect(spoken).toHaveBeenCalledTimes(1)
+  })
 })

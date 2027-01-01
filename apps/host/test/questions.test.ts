@@ -45,12 +45,15 @@ const input = () => ({
     { questionId: 'checks', optionIds: ['unit', 'browser'] },
   ],
 })
+const notUsed = async () => {
+  throw new Error('not used')
+}
 async function fixture() {
   const dataDir = await mkdtemp(join(tmpdir(), 'latch-questions-'))
   roots.push(dataDir)
   const changed = vi.fn()
   let detail: TaskDetail = { summary: {} as TaskDetail['summary'], messages: [], approvals: [], cursor: 0, liveText: '' }
-  const service = await Questions.open({ dataDir, changed, detail: async () => detail })
+  const service = await Questions.open({ dataDir, changed, detail: async () => detail, rows: async () => detail })
   services.push(service)
   return {
     service,
@@ -419,18 +422,18 @@ test.each([true, false])('reconciles an interrupted answer only when its exact o
   const reopened = await Questions.open({
     dataDir,
     changed: () => undefined,
-    detail: async () => {
-      throw new Error('not used')
+    detail: notUsed,
+    rows: async (_session, selection) => {
+      expect(selection).toEqual({ id: 'tool:call' })
+      return {
+        messages: committed
+          ? [{ id: 'tool:call', role: 'tool', text: output.text, state: 'completed', tool: { output: output.text } }]
+          : [],
+      }
     },
   })
   services.push(reopened)
-  await reopened.reconcile(async () => ({
-    summary: {} as TaskDetail['summary'],
-    liveText: '',
-    cursor: 0,
-    approvals: [],
-    messages: committed ? [{ id: 'tool:call', role: 'tool', text: output.text, state: 'completed', tool: { output: output.text } }] : [],
-  }))
+  await reopened.reconcile()
   expect(reopened.view('session')).toEqual([])
   const retry = reopened.answer('session', question.id, 'device', submission, authorize, audit)
   if (committed) await expect(retry).resolves.toMatchObject({ answered: true })
@@ -450,9 +453,8 @@ test('refuses corrupt storage, duplicate question IDs and oversized question pac
     Questions.open({
       dataDir,
       changed: () => undefined,
-      detail: async () => {
-        throw new Error('not used')
-      },
+      detail: notUsed,
+      rows: notUsed,
     }),
   ).rejects.toMatchObject({ code: 'questions-corrupt' })
   expect(await readFile(join(dataDir, 'questions.json'), 'utf8')).toBe('{broken')
@@ -470,9 +472,8 @@ test('never stores a call ID it could not read back, and skips one unreadable re
   const reopened = await Questions.open({
     dataDir,
     changed: () => undefined,
-    detail: async () => {
-      throw new Error('not used')
-    },
+    detail: notUsed,
+    rows: notUsed,
     log: text => lines.push(text),
   })
   services.push(reopened)
@@ -558,17 +559,17 @@ test('unknown async deliveries survive restart and recover only their exact corr
   expect(stored).not.toContain('Which branch?')
   expect(stored).not.toContain('Main')
   await service.close()
-  const restored = await Questions.open({ dataDir, changed: vi.fn(), detail: async () => detail })
+  const restored = await Questions.open({ dataDir, changed: vi.fn(), detail: async () => detail, rows: async () => detail })
   services.push(restored)
   const row = { id: 'answer', role: 'user' as const, steered: true as const, text: '> Which branch?\n\nMain', requestId: body.requestId }
   detail.messages.push(row)
-  await restored.reconcile(async () => detail)
+  await restored.reconcile()
   expect(restored.stateOf(id)).toBe('answering')
   await expect(submit(restored, send)).rejects.toMatchObject({ code: 'question-result-unknown' })
   detail.messages[2] = { ...row, questionReplyTo: 'row', text: 'Wrong' }
   await expect(submit(restored, send)).rejects.toMatchObject({ code: 'question-result-unknown' })
   detail.messages[2] = { ...row, questionReplyTo: 'row' }
-  await restored.reconcile(async () => detail)
+  await restored.reconcile()
   await expect(submit(restored, send)).resolves.toEqual({ answered: true, questionId: id, requestId: body.requestId })
   expect(send).toHaveBeenCalledOnce()
   expect(restored.withReplies('session', detail.messages)[1].suggestedAnswer?.answers[0].choices).toEqual(['Main'])

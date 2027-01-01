@@ -15,8 +15,8 @@ function previews(messages: Message[]) {
     count: messages.length,
     message: index === 'latest' ? messages.at(-1) : messages[index],
   }))
-  const detail = vi.fn(async () => ({ messages }))
-  return { preview: new AgentChatPreviews({ row: transcriptMessage, detail }, receipt), transcriptMessage, detail }
+  const spoken = vi.fn(async () => ({ messages }))
+  return { preview: new AgentChatPreviews({ row: transcriptMessage, spoken }, receipt), transcriptMessage, spoken }
 }
 
 test('rechecks settlement and new runs at the same timestamp without reading every delta', async () => {
@@ -54,10 +54,10 @@ test('a pending preview cannot supersede the settled reply, and simultaneous rea
 })
 
 test('skips a recorded automatic delivery but keeps real user turns including identical pasted text and references', async () => {
-  const { preview, transcriptMessage, detail } = previews([person, reply, automatic])
+  const { preview, transcriptMessage, spoken } = previews([person, reply, automatic])
   expect((await preview.get(idle).reading)?.preview).toBe(reply.text)
-  expect(transcriptMessage).toHaveBeenCalledTimes(2)
-  expect(detail).not.toHaveBeenCalled()
+  expect(transcriptMessage).toHaveBeenCalledTimes(1)
+  expect(spoken).toHaveBeenCalledTimes(1)
   for (const message of [
     { ...automatic, personalChatInput: 'direct' as const },
     { ...automatic, requestId: 'manual', origin: 'conversation-reference' as const },
@@ -88,14 +88,14 @@ test('keeps source names readable while a chat is waiting, without expanding or 
   )
 })
 
-test('skips automatic and tool-only tails through the bounded fallback without losing the reply or its own timestamp', async () => {
+test('skips automatic and tool-only tails in one read without losing the reply or its own timestamp', async () => {
   const at = '2026-11-02T02:00:00.000Z'
-  const { preview, detail, transcriptMessage } = previews([
+  const { preview, spoken, transcriptMessage } = previews([
     { ...reply, completedAt: at },
     ...Array.from({ length: 21 }, (_, i) => ({ id: 't' + i, role: 'tool' as const, text: 'tool' })),
     automatic,
   ])
   expect(await preview.get(idle).reading).toEqual({ at, role: 'assistant', preview: reply.text })
-  expect(transcriptMessage).toHaveBeenCalledTimes(17)
-  expect(detail).toHaveBeenCalledTimes(1)
+  expect(transcriptMessage).toHaveBeenCalledTimes(1)
+  expect(spoken).toHaveBeenCalledTimes(1)
 })

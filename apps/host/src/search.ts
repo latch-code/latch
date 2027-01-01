@@ -15,9 +15,15 @@ interface CachedText {
   messages: Array<Pick<Message, 'id' | 'text'>>
 }
 
+/** In characters. A session at rest is read from disk for its text, so the long ones are worth keeping too. */
+const SESSION_TEXT = 4_000_000
+const ALL_TEXT = 20_000_000
+
 /** Session text is bounded and private to the Host. Queries never become URLs or cache keys. */
 export class SessionSearch {
   private readonly cache = new Map<string, CachedText>()
+  /** Sessions being read, by ID and `updatedAt`: one that outlasts its search is there for the next. */
+  private readonly reading = new Map<string, Promise<CachedText>>()
   private readonly now: () => number
   private readonly budget: number
   constructor(private readonly source: SearchSource) {
@@ -60,33 +66,17 @@ export class SessionSearch {
         const remaining = Math.max(1, this.budget - (this.now() - started))
         let timer: ReturnType<typeof setTimeout> | undefined
         try {
-          const spoken = await Promise.race([
-            this.source.spoken(summary.id),
+          const read = await Promise.race([
+            this.read(summary, running),
             new Promise<null>(done => {
               timer = setTimeout(() => done(null), remaining)
             }),
           ])
-          if (!spoken) {
+          if (!read) {
             truncated = true
             break
           }
-          const scanned = blockingSection('search.scan')
-          cached = {
-            updatedAt: summary.updatedAt,
-            messages: spoken.messages
-              .filter(message => message.role === 'user' || message.role === 'assistant')
-              .map(({ id, text }) => ({ id, text })),
-          }
-          this.cache.delete(summary.id)
-          const characters = (entry: CachedText) => entry.messages.reduce((sum, item) => sum + item.text.length, 0)
-          if (!running && characters(cached) <= 1_000_000) this.cache.set(summary.id, cached)
-          let total = [...this.cache.values()].reduce((sum, entry) => sum + characters(entry), 0)
-          while (this.cache.size > 500 || total > 10_000_000) {
-            const oldest = this.cache.keys().next().value!
-            total -= characters(this.cache.get(oldest)!)
-            this.cache.delete(oldest)
-          }
-          scanned(spoken.messages.length)
+          cached = read
         } catch {
           // A removed or unavailable session must not prevent searches in the rest.
           continue
@@ -123,5 +113,43 @@ export class SessionSearch {
       if (truncated) break
     }
     return { hits, truncated }
+  }
+
+  private read(summary: TaskSummary, running: boolean): Promise<CachedText> {
+    const { id, updatedAt } = summary
+    const key = `${id}\0${updatedAt}`
+    const under = this.reading.get(key)
+    if (under && !running) return under
+    const reading = this.source.spoken(id).then(spoken => {
+      const scanned = blockingSection('search.scan')
+      const text = {
+        updatedAt,
+        messages: spoken.messages
+          .filter(message => message.role === 'user' || message.role === 'assistant')
+          .map(({ id, text }) => ({ id, text })),
+      }
+      if (!running) this.keep(id, text)
+      scanned(spoken.messages.length)
+      return text
+    })
+    if (!running) {
+      const settled = () => void this.reading.delete(key)
+      this.reading.set(key, reading)
+      reading.then(settled, settled)
+    }
+    return reading
+  }
+
+  private keep(id: string, text: CachedText): void {
+    this.cache.delete(id)
+    const characters = (entry: CachedText) => entry.messages.reduce((sum, item) => sum + item.text.length, 0)
+    if (characters(text) > SESSION_TEXT) return
+    this.cache.set(id, text)
+    let total = [...this.cache.values()].reduce((sum, entry) => sum + characters(entry), 0)
+    while (this.cache.size > 500 || total > ALL_TEXT) {
+      const oldest = this.cache.keys().next().value!
+      total -= characters(this.cache.get(oldest)!)
+      this.cache.delete(oldest)
+    }
   }
 }

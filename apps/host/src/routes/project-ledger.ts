@@ -160,7 +160,7 @@ export function createLedgerRoutes(context: RouteContext, deps: LedgerDeps) {
         if (input.kind === 'excerpt') {
           await deps.assertSession(caller, input.sessionId)
           authorize()
-          const { summary, messages } = await context.hub.detail(input.sessionId)
+          const { summary, messages } = await context.hub.detailRows(input.sessionId, { id: input.messageId })
           const msg = messages.find(m => m.id === input.messageId)
           if (
             !msg

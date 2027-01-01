@@ -3574,6 +3574,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         pluginFeedback?.touch(id)
       },
       detail: id => hub!.detail(id),
+      rows: (id, selection) => hub!.detailRows(id, selection),
       log,
     })
     startupCleanup.push(() => questions.close())
@@ -5089,7 +5090,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       now,
       sources: {
         sessions: () => harnessHub.listTasks(),
-        detail: id => harnessHub.detail(id),
+        rows: id => harnessHub.detailRows(id, 'all'),
         harnessName: id => harnessHub.info(id)?.capabilities.display.label,
         owners: () => {
           const memoriesOf = (owner: string) =>
@@ -5321,7 +5322,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       throw new AppError(409, 'harness-unavailable', `请先配置并启用 Harness ${requiredHarness}`)
     }
     for (const driver of registry.harnesses()) await mount(driver, driver.id === requiredHarness)
-    await questions.reconcile(id => harnessHub.detail(id))
+    await questions.reconcile()
     async function findProjectStart(
       pending: PendingProjectStart,
       proof: Awaited<ReturnType<HarnessHub['listTasksProven']>>,
@@ -5740,11 +5741,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     )
     startupCleanup.push(() => promptQueues.close())
     if (attachmentStore.hasDrafts()) {
-      // Only sessions a mounted Harness listed and whose messages were read here: one whose Harness is off or failed to
-      // list is absent, so its reserved drafts are kept.
+      // Only sessions a mounted Harness listed and whose messages are known here: one whose Harness is off or failed to
+      // list, or that does not read now, is absent, so its reserved drafts are kept.
       const listed = new Map<string, ReadonlySet<string>>()
       for (const task of await hub!.listTasks()) {
-        const { messages } = await hub!.detailRows(task.id, 'inputs')
+        const read = harnessHub.mayHaveAttachments(task.id)
+          ? await harnessHub.detailRows(task.id, 'inputs').catch(() => undefined)
+          : { messages: [] }
+        if (!read) continue
+        const { messages } = read
         const refs = timedSync('attachments.sweep', () => messages.flatMap(message => message.attachments ?? []), messages.length)
         if (refs.length) await attachmentStore.recoverSession(task.id, refs)
         listed.set(task.id, new Set([...refs.map(ref => ref.id), ...promptQueues.heldAttachmentIds(task.id)]))
@@ -6950,7 +6955,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
         async sessionBrief(caller, sessionId) {
           await assertSessionAccess(caller, sessionId)
-          const detail = await hub!.detail(sessionId).catch(() => undefined)
+          const detail = await hub!.detailRows(sessionId, 'spoken').catch(() => undefined)
           if (!detail) return undefined
           let summary = ''
           for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
@@ -10395,6 +10400,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await hub!.cancel(sessionId, runId ? { runId } : undefined)
       },
       detail: id => hub!.detail(id),
+      inputs: id => hub!.detailRows(id, 'inputs'),
       async audit(caller, item) {
         await audited({
           action: 'agent.mentioned',
@@ -10792,7 +10798,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const agentPreviews = new AgentChatPreviews(
       {
         row: (id, index) => harnessHub.transcriptMessage(id, index),
-        detail: id => harnessHub.detail(id),
+        spoken: id => harnessHub.detailRows(id, 'spoken'),
       },
       handoffs,
     )
@@ -14384,7 +14390,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const loaded = await Promise.all(
             retiredCandidates.map(task =>
               harnessHub
-                .detail(task.id)
+                .detailRows(task.id, 'spoken')
                 .then(past => ({
                   topicId: past.summary.id,
                   ...(past.summary.title ? { title: past.summary.title } : {}),

@@ -566,7 +566,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       requireScope(caller, 'run')
       const input = rewindPreviewSchema.parse(await jsonBody(req))
       const session = await writable(caller, sessionId)
-      const turnIds = turnsFrom((await hub.detail(sessionId)).messages, input.messageId)
+      const turnIds = turnsFrom((await hub.detailRows(sessionId, 'spoken')).messages, input.messageId)
       const preview: RewindPreview = turnIds
         ? await (await engine()).previewRewind({ session, turnIds })
         : { available: false, reason: 'not-recorded' }
@@ -578,7 +578,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       requireScope(caller, 'run')
       const input = rewindSchema.parse(await jsonBody(req))
       const session = await writable(caller, sessionId)
-      const turnIds = turnsFrom((await hub.detail(sessionId)).messages, input.messageId)
+      const turnIds = turnsFrom((await hub.detailRows(sessionId, 'spoken')).messages, input.messageId)
       if (!turnIds) throw new AppError(409, 'change-not-recorded', '这一条之后有的轮次没有改动记录，文件退不回这一条之前。')
       const receipt = await (
         await engine()

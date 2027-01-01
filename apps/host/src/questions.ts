@@ -15,7 +15,7 @@ import {
   type QuestionResult,
   type TaskDetail,
 } from '@latch-code/protocol'
-import { AppError } from '@latch-code/sdk'
+import { AppError, type RowSelection } from '@latch-code/sdk'
 import { canonicalJson, frozenRows, maskKnownSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import type { DeviceCaller } from './routes/registry.ts'
 import {
@@ -263,6 +263,7 @@ export interface QuestionsOptions {
   dataDir: string
   changed(sessionId: string): void
   detail(sessionId: string): Promise<TaskDetail>
+  rows(sessionId: string, selection: RowSelection): Promise<Pick<TaskDetail, 'messages'>>
   /** The Host log: only counts and fixed words, never a record's content. */
   log?: (text: string) => void
 }
@@ -317,15 +318,23 @@ export class Questions {
     return new Questions(options, new Map(items.map(item => [item.id, item])))
   }
 
-  async reconcile(detail: (sessionId: string) => Promise<TaskDetail>): Promise<void> {
+  /** Whether the call that asked got the answer and has it in the session's record. */
+  private async resultRecorded({ sessionId, toolCallId, result }: Record): Promise<boolean> {
+    const id = `tool:${toolCallId}`
+    const message = (await this.options.rows(sessionId, { id })).messages.find(message => message.id === id)
+    return message?.state === 'completed' && message.tool?.output === result
+  }
+
+  async reconcile(): Promise<void> {
     await this.lock(async () => {
       const next = new Map(this.items)
       for (const item of next.values()) {
         if (item.state !== 'pending' && item.state !== 'answering') continue
         if (item.id.startsWith(ASYNC_QUESTION)) {
           if (
-            await detail(item.sessionId)
-              .then(task => replyRecorded(task.messages, item))
+            await this.options
+              .rows(item.sessionId, 'spoken')
+              .then(({ messages }) => replyRecorded(messages, item))
               .catch(() => false)
           )
             next.set(item.id, { ...item, state: 'answered' })
@@ -333,10 +342,7 @@ export class Questions {
         }
         let committed = false
         if (item.state === 'answering' && item.result) {
-          const message = await detail(item.sessionId)
-            .then(value => value.messages.find(message => message.id === `tool:${item.toolCallId}`))
-            .catch(() => undefined)
-          committed = message?.state === 'completed' && message.tool?.output === item.result
+          committed = await this.resultRecorded(item).catch(() => false)
         }
         next.set(item.id, { ...item, state: committed ? 'answered' : 'closed', input: undefined, result: undefined })
       }
@@ -565,8 +571,7 @@ export class Questions {
         const prior = this.receipts.get(questionId)
         if (item.state === 'answering' && prior) return { wait: prior.promise }
         if (item.state === 'answering' && item.result) {
-          const message = (await this.options.detail(sessionId)).messages.find(message => message.id === `tool:${item.toolCallId}`)
-          if (message?.state === 'completed' && message.tool?.output === item.result) {
+          if (await this.resultRecorded(item)) {
             const next = new Map(this.items)
             next.set(questionId, { ...item, state: 'answered', input: undefined, result: undefined })
             await this.commit(next)

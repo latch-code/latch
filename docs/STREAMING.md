@@ -108,7 +108,7 @@ Standard 成员在本轮生成时，先核对聊天室的请求号和当前执�
 
 - **`delta-v2` 超集与 `task-messages`。** 除纯正文追加继续发 `task-delta` 外，工具进度、历史行、审批、计划、状态或回合结算等变化在变动消息数不超过 `新消息数 / 2 + 8` 且符合字段长度界限时发送 `task-messages`（原生流另经 `native-json.ts` 结构界限校验，超限回退完整 `task-state` 或尾窗基线；原生重放日志仍只存 canonical 完整事件）。2,000 条历史消息加 1 条工具更新时，单帧从完整 `task-state` 的约 988 KB 降至约 0.7 KB。
 - **帧操作与子 Agent 步骤后缀。** `messages: { from, keep, update, append }` 基于长度 `from` 保留前 `keep` 条、按升序索引原地替换同 ID 的 `update` 行并拼接 `append`（中间插入、删除或换序从变更点起整段重发尾部，保证顺序精确）；`set` 携带除 `messages`/`sync` 外变更的顶层字段完整值，`unset` 列出移除字段（客户端拒绝两者冲突或包含 `messages`/`sync`）。非原生 `delta-v2` 请求附加 `steps=1` 时，`update` 项可携带 `steps: { from, keep, lastId }` 仅增量传输 `message.subagent.steps` 的变更后缀（Host 步骤摘要预算每基线 512 KiB，早于尾页的历史行始终整行发送，任何 ID 或条数失配按基线修复处理）。
-- **冻结行比较与引用保持。** Standard 与 ACP 存储的消息行深度冻结（修改时换新对象），Host 对尾页网页流与窗口手机流仅投影和比较对象引用变化的行；所有差异均从该读者对应 `dataScope` 已投影的授权视图上计算，绝不泄露完整帧会省略的字段。客户端应用 `task-messages` 时复用影子里未变消息与顶层字段的同一对象引用，`useTranscriptProjection` 与 `projectTurns` 按引用相等直接跳过历史回合重算。
+- **冻结行比较与引用保持。** Standard 与 ACP 存储的消息行深度冻结（修改时换新对象），Host 对尾页网页流与窗口手机流仅投影和比较名字（`rowName`，放回磁盘再载入仍相同）变化的行；所有差异均从该读者对应 `dataScope` 已投影的授权视图上计算，绝不泄露完整帧会省略的字段。客户端应用 `task-messages` 时复用影子里未变消息与顶层字段的同一对象引用，`useTranscriptProjection` 与 `projectTurns` 按引用相等直接跳过历史回合重算。
 
 ### 分段读取历史
 
@@ -117,7 +117,7 @@ Standard 成员在本轮生成时，先核对聊天室的请求号和当前执�
 - **按整轮切页与选择加入。** 一轮从一条非 `steered` 的用户消息起至下一轮开始前止（首条用户消息前的系统行并入最早一轮），分页从不切开同一轮。网页与桌面端显式选择加入，不带参数的旧读者与导出接口仍获逐字节一致的整份详情：
   - `GET /link/api/tasks/:id?history=tail`（及写入的 `include=detail-tail`）返回最新至多 10 轮、约 1 MiB（单轮超大时至少保留最新一轮），附 `history: { total, start, hasOlder, cursor?, previousId?, earlier, earlierSince? }`，拥有独立 `tail` ETag 与 `304` 重验。
   - `GET /link/api/tasks/:id/history?before=<cursor>` 返回游标前至多 40 轮、约 2 MiB。`cursor` 格式为 `索引.消息ID的SHA256前16位base64url`：格式非法回 `400 history-cursor-invalid`；历史被压缩或回退改写导致索引越界或 ID 不符回 `409 history-cursor-stale`，客户端重读最新页后再用新游标续读。
-- **早期事实与 `earlierSince` 校验。** `earlier` 汇总 `[0, start)` 区间的轮数、步数、启动过的子 Agent 数、计时轮数与 `activeMs`、路由用量、首轮原生分叉标记与输出标记，使顶栏与用量条无需拉取全量历史。Host 跟踪至多 256 个会话（非冻结行预算 32 Mi UTF-16 单元）上次读取的行引用，记录 `start` 之前发生原地改写或删除的最新 `earlierSince` revision；重连或 HTTP 复读时，仅当 `earlierSince` 不晚于本地已持有早期页所在 revision 且 `previousId` 衔接时才拼接旧页，同一 SSE 订阅内的 `task-messages` 则通过 `from === start + 本地尾页条数` 原地把 `< start` 的 `update` 路由给已加载早期页（`keep < start` 触发修复并丢弃旧页）。
+- **早期事实与 `earlierSince` 校验。** `earlier` 汇总 `[0, start)` 区间的轮数、步数、启动过的子 Agent 数、计时轮数与 `activeMs`、路由用量、首轮原生分叉标记与输出标记，使顶栏与用量条无需拉取全量历史。Host 跟踪至多 256 个会话（非冻结行预算 32 Mi UTF-16 单元）上次读取的行的名字，记录 `start` 之前发生原地改写或删除的最新 `earlierSince` revision；重连或 HTTP 复读时，仅当 `earlierSince` 不晚于本地已持有早期页所在 revision 且 `previousId` 衔接时才拼接旧页，同一 SSE 订阅内的 `task-messages` 则通过 `from === start + 本地尾页条数` 原地把 `< start` 的 `update` 路由给已加载早期页（`keep < start` 触发修复并丢弃旧页）。
 - **网页渐进补页与原位重验。** 打开会话只读最新页；首屏不足一屏且 `hasOlder` 时给首次补页最多 120 ms 窗口，超时先渲染已有内容并在上方留白（慢读才出现单转圈，无文字骨架跳动），读者上滚至距顶 1.25 屏内自动预读（连续至多 3 页），插入前经 `holdAnchor` 锁住阅读锚点。会话内查找、打印、导出、交接或展开全部子 Agent 时拉齐所需历史页。当新完整状态要求重读早期页但分页边界与消息顺序仍衔接时，正文与刻度条临时保留已显示的旧页并在后台补读到阅读锚点（核验完成前暂停旧轮编辑、分叉、复制到此与交接，临时行不进缓存或导出）。
 
 ### 流量计数

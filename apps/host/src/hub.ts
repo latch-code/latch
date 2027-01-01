@@ -1,6 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { blockingSection, timedSync, frozenRows, isFrozenRows, isSizedBridge, type SessionSize } from '@latch-code/core/node-kit'
+import {
+  blockingSection,
+  timedSync,
+  frozenRows,
+  isFrozenRows,
+  isSizedBridge,
+  nameRow,
+  rowName,
+  type SessionSize,
+} from '@latch-code/core/node-kit'
 import { withHarnessPromptSource } from '@latch-code/harness-acp'
 import { githubWakeUrl, pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -349,6 +358,8 @@ function decorateHubMessage(
   const next: Message = extra ? { ...shown, ...('fork' in extra ? { forkContext: extra.fork } : { importContext: extra.rebuilt }) } : shown
   if (cacheable && key !== undefined) {
     deepFreezePlain(next)
+    // Named after the row it shows, which a session read back from disk names as before.
+    nameRow(next, `${rowName(message)}\0${key}`)
     let perMessage = DECORATED_HUB_MESSAGES.get(message)
     if (!perMessage) DECORATED_HUB_MESSAGES.set(message, (perMessage = new Map()))
     if (perMessage.size >= 4) perMessage.delete(perMessage.keys().next().value!)
@@ -1100,6 +1111,13 @@ export class HarnessHub implements Bridge {
       .flatMap(({ bridge, trust }) => (trust.kind !== 'plugin' && isSizedBridge(bridge) ? bridge.largestSessions(limit) : []))
       .toSorted((a, b) => b.bytes - a.bytes)
       .slice(0, limit)
+  }
+
+  /** Whether a row of the session may carry an attachment, told without reading one. */
+  mayHaveAttachments(sessionId: string): boolean {
+    const id = this.routes.get(sessionId)
+    const member = id === undefined ? undefined : this.member(id)
+    return !member || member.trust.kind === 'plugin' || !isSizedBridge(member.bridge) || member.bridge.mayHaveAttachments(sessionId)
   }
 
   /** `detail` without its rows, for a reader that needs none. A plugin, or a driver that has only `detail`, is read whole. */

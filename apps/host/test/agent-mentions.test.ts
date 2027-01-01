@@ -40,6 +40,7 @@ async function fixture(emptyChats = false, agents: string[] = [source, target]) 
       owners: () => new Set(live),
       slot: async () => (emptyChats ? { state: 'empty' } : { state: 'ready', sessionId: 'target' }),
       detail,
+      inputs: detail,
       async audit() {
         audited++
         events.push('audit')

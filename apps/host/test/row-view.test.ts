@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { frozenRows } from '@latch-code/core/node-kit'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { frozenRows, nameRow, rowName, type RowName } from '@latch-code/core/node-kit'
 import {
   TASK_DELTA_PROTOCOL,
   TASK_MESSAGES_PROTOCOL,
@@ -8,10 +8,11 @@ import {
   type TaskStateEvent,
   type TaskStreamProtocol,
 } from '@latch-code/protocol'
+import { collectGarbage } from '@latch-code/testkit'
 import { allTaskContent, workTaskContent } from '../src/task-content.ts'
 import { TaskDeltaCache, TaskDeltaStream, type RowView } from '../src/task-delta.ts'
 import { forgetObservedHistory, historyTail, observeHistory } from '../src/task-history.ts'
-import { shapeNativeTaskDetail, transcriptResponse } from '../src/transcript-page.ts'
+import { shapeNativeTaskDetail, taskDetailEntity, transcriptResponse } from '../src/transcript-page.ts'
 
 const AT = '2026-12-24T00:00:00.000Z'
 afterEach(() => forgetObservedHistory())
@@ -137,6 +138,51 @@ describe('a view of rows the driver keeps frozen', () => {
     const frame = stream.encode(eventOf(detailOf([]), 2), new Map(), viewOf(shown, seen))
     expect(frame).toMatchObject({ type: 'task-messages', messages: { from: 20_000, keep: 20_000, update: [{ index: 19_990 }] } })
     expect(new Set(seen)).toEqual(new Set([19_990, 20_000]))
+  })
+
+  it('takes the rows of a session read from disk again for the ones it knew by their names, and looks at none', () => {
+    const rows = Array.from({ length: 200 }, (_, index) => (index % 5 ? tool(`m${index}`, 'one') : row(`m${index}`, true)))
+    const shown = frozenRows(rows)
+    const again = frozenRows(structuredClone(rows))
+    for (const [index, message] of shown.entries()) nameRow(again[index]!, rowName(message))
+    const stream = new TaskDeltaStream('subscription-a', new TaskDeltaCache(), TASK_MESSAGES_PROTOCOL, true)
+    const seen: number[] = []
+    stream.encode(eventOf(detailOf([]), 1), new Map(), viewOf(shown, seen))
+    const frame = stream.encode(eventOf(detailOf([], { liveText: 'more' }), 2), new Map(), viewOf(again, seen))
+    expect(frame.type).not.toBe('task-state')
+    expect(seen).toEqual([])
+    const since = (messages: readonly Message[], revision: number) =>
+      historyTail(detailOf(messages as Message[]), detail => detail, { revision }).history!.earlierSince
+    expect(since(shown, 1)).toBe(1)
+    expect(since(again, 2)).toBe(1)
+    // One that came back without its name may be another.
+    expect(since(frozenRows(structuredClone(rows)), 3)).toBe(3)
+  })
+
+  it('keeps no row of a detail it sent, and answers for the rows read from disk again as for those', async () => {
+    const sync = { instanceId: 'kept', revision: 1 }
+    const names: RowName[] = []
+    const read = () => {
+      const detail = detailOf(frozenRows(Array.from({ length: 50 }, (_, index) => tool(`m${index}`, 'one'))))
+      for (const [index, message] of detail.messages.entries()) nameRow(message, (names[index] ??= rowName(message)))
+      return detail
+    }
+    const send = () => {
+      const detail = read()
+      expect(shapeNativeTaskDetail(detail, sync)).toBeDefined()
+      return { etag: taskDetailEntity(detail, sync).etag, rows: detail.messages.map(message => new WeakRef(message)) }
+    }
+    const { etag, rows } = send()
+    await collectGarbage()
+    expect(rows.filter(message => message.deref())).toEqual([])
+    const again = read()
+    const written = vi.spyOn(JSON, 'stringify')
+    const entity = taskDetailEntity(again, sync)
+    const looked = written.mock.calls.filter(([value]) => again.messages.includes(value as Message))
+    written.mockRestore()
+    expect(entity.etag).toBe(etag)
+    expect(looked).toEqual([])
+    expect(JSON.parse(entity.body)).toEqual({ ...again, sync })
   })
 
   it('shows a narrower reader its own rows of a session a wider reader was shown first', () => {

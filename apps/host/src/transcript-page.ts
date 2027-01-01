@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { rowName, type RowName } from '@latch-code/core/node-kit'
 import type { Message, MessageClip, Subagent, TaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
@@ -538,25 +539,18 @@ function tailWindowEntity(
 }
 
 const ENTITY_CACHE_LIMIT = 96
-const ENTITY_CACHE_MAX_CHARS = 32 * 1024 * 1024
 
-/** What a detail last sent was made of, and its tag. Its text is not kept: `frozenJson` has the rows read lately. */
+/** What a detail last sent was made of, and its tag. Neither its text nor its rows are kept, only their names. */
 interface CachedDetailEntity {
   prefix: string
   suffix: string
-  messages: readonly object[]
-  /** How long the text is: the rows held here are bounded by it. */
+  names: readonly RowName[]
   chars: number
   etag: string
   nativeWholeFits?: boolean
 }
 
 const ENTITY_CACHE = new Map<string, CachedDetailEntity>()
-let entityCacheChars = 0
-
-function cachedContent({ prefix, suffix, messages }: CachedDetailEntity): string {
-  return `${prefix}${messages.map(message => frozenJson(message)).join(',')}${suffix}`
-}
 
 /** A detail as sent. After a revalidation the text is made only if it is read: a `304` needs none. */
 interface DetailEntity {
@@ -566,10 +560,9 @@ interface DetailEntity {
   etag: string
 }
 
-function sameMessageRefs(a: readonly unknown[], b: readonly unknown[]): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
+/** Whether the rows from `start` on are still the frozen ones these names were taken of, or read from disk again. */
+function sameRows(names: readonly RowName[], rows: readonly object[], start = 0): boolean {
+  return names.length === rows.length - start && names.every((name, index) => rowName(rows[start + index]!) === name)
 }
 
 function appendSyncField(content: string, sync: { instanceId: string; revision: number; hostTime?: string }): string {
@@ -609,12 +602,12 @@ function appendSyncWithEtag(
       const suffix = `]${afterParts.length ? `,${afterParts.join(',')}` : ''}}`
       const cacheKey = `${sync.instanceId}\0${sessionId}\0${variant}`
       const cached = ENTITY_CACHE.get(cacheKey)
-      if (cached && cached.prefix === prefix && cached.suffix === suffix && sameMessageRefs(cached.messages, rawMessages)) {
+      if (cached && cached.prefix === prefix && cached.suffix === suffix && sameRows(cached.names, rawMessages)) {
         ENTITY_CACHE.delete(cacheKey)
         ENTITY_CACHE.set(cacheKey, cached)
         return {
           get body() {
-            return appendSyncField(cachedContent(cached), sync)
+            return appendSyncField(`${prefix}${rawMessages.map(message => frozenJson(message as object)).join(',')}${suffix}`, sync)
           },
           chars: cached.chars,
           etag: cached.etag,
@@ -636,22 +629,11 @@ function appendSyncWithEtag(
       const content = `${prefix}${serializedMessages.join(',')}${suffix}`
       const etag = `"${createHash('sha256').update(sync.instanceId).update('\0').update(content).digest('hex').slice(0, 32)}"`
       let cachedEntry: CachedDetailEntity | undefined
-      if (allFrozen && content.length <= ENTITY_CACHE_MAX_CHARS / 2) {
-        cachedEntry = { prefix, suffix, messages: rawMessages.slice() as object[], chars: content.length, etag }
-        const previous = ENTITY_CACHE.get(cacheKey)
-        if (previous) {
-          entityCacheChars -= previous.chars
-          ENTITY_CACHE.delete(cacheKey)
-        }
+      if (allFrozen) {
+        cachedEntry = { prefix, suffix, names: rawMessages.map(rowName), chars: content.length, etag }
+        ENTITY_CACHE.delete(cacheKey)
         ENTITY_CACHE.set(cacheKey, cachedEntry)
-        entityCacheChars += content.length
-        while (ENTITY_CACHE.size > ENTITY_CACHE_LIMIT || entityCacheChars > ENTITY_CACHE_MAX_CHARS) {
-          const oldest = ENTITY_CACHE.keys().next().value
-          if (oldest === undefined) break
-          const removed = ENTITY_CACHE.get(oldest)
-          ENTITY_CACHE.delete(oldest)
-          if (removed) entityCacheChars -= removed.chars
-        }
+        if (ENTITY_CACHE.size > ENTITY_CACHE_LIMIT) ENTITY_CACHE.delete(ENTITY_CACHE.keys().next().value!)
       }
       return { body: appendSyncField(content, sync), chars: content.length, etag, cachedEntry }
     }
@@ -691,7 +673,7 @@ const NATIVE_VOLATILE_SET: ReadonlySet<string> = new Set([...NATIVE_VOLATILE_FIE
 
 interface CachedNativeShape {
   /** The newest rows, from the one before the window: it depends on these and on how many there are. */
-  inputMessages: readonly Message[]
+  input: readonly RowName[]
   nonVolatileKeys: readonly string[]
   nonVolatileValues: readonly unknown[]
   nonVolatilePrints: Map<string, string>
@@ -707,7 +689,8 @@ interface CachedNativeShape {
   liveReasoningJsonBytes: number
   liveReasoningUtf8: number
   otherVolatileBytes: number
-  taken: readonly Message[]
+  /** Made again when nobody has held it for a while: no row is kept in memory for this. */
+  taken: WeakRef<readonly Message[]>
   messagesBytes: number
   messageWindow: { start: number; total: number; clipped?: string[] }
 }
@@ -734,9 +717,9 @@ function tryFastShapeNative(
   sync: { instanceId: string; revision: number; hostTime?: string },
   source: readonly Message[],
 ): TaskDetail | undefined {
-  const { inputMessages } = cached
-  const from = source.length - inputMessages.length
-  if (source.length !== cached.messageWindow.total || inputMessages.some((row, index) => row !== source[from + index])) return undefined
+  const { input } = cached
+  const taken = cached.taken.deref()
+  if (!taken || source.length !== cached.messageWindow.total || !sameRows(input, source, source.length - input.length)) return undefined
   const record = shown as unknown as Record<string, unknown>
   const keys = Object.keys(record)
   if (keys.length > NATIVE_JSON.keys - 2) return undefined
@@ -817,7 +800,7 @@ function tryFastShapeNative(
     const key = cached.presentVolatileKeys[i]!
     out[key] = record[key]
   }
-  out.messages = cached.taken
+  out.messages = taken
   out.messageWindow = cached.messageWindow
   out.sync = sync
   return out as unknown as TaskDetail
@@ -897,7 +880,7 @@ export function shapeNativeTaskDetail(
         }
         const frozenTaken = Object.freeze(built.taken)
         const entry: CachedNativeShape = {
-          inputMessages,
+          input: inputMessages.map(rowName),
           nonVolatileKeys,
           nonVolatileValues,
           nonVolatilePrints,
@@ -913,7 +896,7 @@ export function shapeNativeTaskDetail(
           liveReasoningJsonBytes: shown.liveReasoning === undefined ? 0 : Buffer.byteLength(JSON.stringify(shown.liveReasoning)),
           liveReasoningUtf8: shown.liveReasoning === undefined ? 0 : Buffer.byteLength(shown.liveReasoning),
           otherVolatileBytes,
-          taken: frozenTaken,
+          taken: new WeakRef(frozenTaken),
           messagesBytes: built.messagesBytes,
           messageWindow: built.messageWindow,
         }
