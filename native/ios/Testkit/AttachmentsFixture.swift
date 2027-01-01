@@ -1051,7 +1051,7 @@ func phoneRefusalsFixture() -> [String: Any] {
         "notAccepted": NativeHostRefusal.notAccepted5xx.sorted(),
         "queueRefusals": [shown("queue-full", .unsupported), shown("queue-capacity", .busy), shown("steer-failed", .unsupported),
             shown("steer-unknown", .resultUnknown), shown("queue-full", .forbidden), shown("queue-full", .expired),
-            shown("queue-full", .contextChanged), shown("harness-version-unsupported", .unsupported)],
+            shown("queue-full", .contextChanged), shown("agent-not-found", .unsupported)],
         "unknown": cases.map { NativeHostRefusal.leavesUnknown(status: $0.0, body: body($0.1, "x")) },
         "refusal": NativeHostRefusal.parse(status: 503, body: body("agent-start-failed", "Flaky Agent 启动失败：进程退出（退出码 1）"))?.message ?? "",
         // A 5xx with no code, or not JSON at all, stays unknown.
