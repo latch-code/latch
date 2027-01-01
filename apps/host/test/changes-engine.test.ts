@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FileDiff } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
@@ -18,25 +18,29 @@ import { fileKey } from '../src/changes/walk.ts'
 const git = findGit()
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const step of cleanup.splice(0).reverse()) await step()
 })
 
-async function fixture(limits: Partial<ChangeLimits> = {}) {
+const copy = async (source: string, target: string) => writeFile(target, await readFile(source))
+async function fixture(limits: Partial<ChangeLimits> = {}, clone = copy) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'latch-changes-engine-')))
   cleanup.push(() => rm(base, { recursive: true, force: true }))
   const dataDir = join(base, 'data'),
     project = join(base, 'project')
   await mkdir(dataDir, { mode: 0o700 })
   await mkdir(project)
-  const excluded: string[][] = []
+  const excluded: string[][] = [],
+    logged: string[] = []
   const open = () =>
     ChangesEngine.open({
       dataDir,
       protectedPaths: [dataDir],
       git: git ?? false,
       limits,
-      clone: async (source, target) => writeFile(target, await readFile(source)),
+      clone,
       excludeFromBackup: async paths => excluded.push(paths),
+      log: text => logged.push(text),
     })
   const engine = await open()
   cleanup.push(() => engine.close())
@@ -45,7 +49,33 @@ async function fixture(limits: Partial<ChangeLimits> = {}) {
   const beforeWrite = async (plan: ChangeWritePlan) => {
     plans.push(plan)
   }
-  return { base, dataDir, project, engine, session, plans, beforeWrite, excluded, open, file: (path: string) => join(project, path) }
+  const store = join(dataDir, 'snapshots', directoryKey(session.projectId))
+  return {
+    base,
+    dataDir,
+    project,
+    engine,
+    session,
+    /** Another session of the same project and folders. */
+    sibling: (id: string): ChangesSession => ({ ...session, id }),
+    plans,
+    beforeWrite,
+    excluded,
+    logged,
+    open,
+    file: (path: string) => join(project, path),
+    records: (id: string) => new SessionFiles(join(store, 'sessions', directoryKey(id)), id, session.projectId).read(),
+    /** What the store holds once the tidying turns leave behind is done. */
+    async objects() {
+      await engine.idle()
+      return (await new ObjectStore(join(store, 'objects')).list()).objects
+    },
+    async turn(session: ChangesSession, turnId: string, work: () => Promise<unknown> = async () => {}, of = engine) {
+      await of.beginTurn({ session, turnId })
+      await work()
+      await of.settleTurn({ session, turnId, outcome: 'completed' })
+    },
+  }
 }
 
 describe('per-turn snapshots and the turn scope', () => {
@@ -306,22 +336,17 @@ describe('retention and recovery', () => {
     expect(existsSync(object)).toBe(false)
   })
 
-  it('keeps the latest turns per session and removes content nothing refers to', async () => {
-    const f = await fixture({ turnsPerSession: 2 })
-    const objects = async () => {
-      const directory = join(f.dataDir, 'snapshots', (await readdir(join(f.dataDir, 'snapshots')))[0]!, 'objects')
-      let count = 0
-      for (const name of await readdir(directory)) if (/^[0-9a-f]{2}$/u.test(name)) count += (await readdir(join(directory, name))).length
-      return count
-    }
-    for (let turn = 1; turn <= 4; turn++) {
+  it('keeps the latest turns per session, and removes what only dropped ones referred to once enough of them went', async () => {
+    const f = await fixture({ turnsPerSession: 2, turnsPerSweep: 2 })
+    const counts: number[] = []
+    for (let turn = 1; turn <= 5; turn++) {
       await writeFile(f.file('a.txt'), `version ${turn}\n`)
-      await f.engine.beginTurn({ session: f.session, turnId: `run-${turn}` })
-      await writeFile(f.file('a.txt'), `version ${turn} edited\n`)
-      await f.engine.settleTurn({ session: f.session, turnId: `run-${turn}`, outcome: 'completed' })
+      await f.turn(f.session, `run-${turn}`, () => writeFile(f.file('a.txt'), `version ${turn} edited\n`))
+      counts.push((await f.objects()).size)
     }
-    expect((await f.engine.turns({ session: f.session })).map(turn => turn.turnId)).toEqual(['run-3', 'run-4'])
-    expect(await objects()).toBe(4)
+    expect((await f.engine.turns({ session: f.session })).map(turn => turn.turnId)).toEqual(['run-4', 'run-5'])
+    // The first turn a Host drops counts for those the one before it dropped last.
+    expect(counts).toEqual([2, 4, 4, 6, 4])
   })
 
   it('drops the oldest turns to stay within the project cap and records over-cap files without content', async () => {
@@ -334,9 +359,126 @@ describe('retention and recovery', () => {
     await f.engine.beginTurn({ session: f.session, turnId: 'run-2' })
     await writeFile(f.file('a.txt'), 'w'.repeat(30))
     await f.engine.settleTurn({ session: f.session, turnId: 'run-2', outcome: 'completed' })
+    await f.engine.idle()
     expect((await f.engine.turns({ session: f.session })).map(turn => turn.turnId)).toEqual(['run-2'])
     const list = await f.engine.list({ session: f.session, scope: 'turn' })
     expect(list.files).toMatchObject([{ path: 'a.txt', status: 'M' }])
+  })
+
+  it('records a file without its content when what other sessions keep leaves no room for it', async () => {
+    const f = await fixture({ projectBytes: 64 })
+    await writeFile(f.file('a.txt'), 'x'.repeat(30))
+    await f.turn(f.sibling('session-2'), 'run-1')
+    await writeFile(f.file('a.txt'), 'y'.repeat(30))
+    await f.turn(f.session, 'run-2')
+    await writeFile(f.file('a.txt'), 'z'.repeat(30))
+    await f.turn(f.session, 'run-3')
+    expect((await f.records('session-1')).head!.files[fileKey('main', 'a.txt')]).toMatchObject({ size: 30, kept: 'cap' })
+    expect([...(await f.objects()).values()]).toEqual([30, 30])
+    // With less to hold, it is read and kept at the next turn.
+    await f.engine.deleteSession({ id: 'session-2', projectId: f.session.projectId })
+    await f.turn(f.session, 'run-4')
+    expect((await f.records('session-1')).head!.files[fileKey('main', 'a.txt')]).toMatchObject({ size: 30, kept: 'stored' })
+  })
+
+  it('takes what has not changed from another session of the same folders, and reads only the rest', async () => {
+    const f = await fixture()
+    await writeFile(f.file('same.txt'), 'same\n')
+    await writeFile(f.file('other.txt'), 'first\n')
+    await f.turn(f.session, 'run-1')
+    await writeFile(f.file('other.txt'), 'second\n')
+    const reading = vi.spyOn(ObjectStore.prototype, 'readFiles')
+    const read = () => reading.mock.calls.splice(0).flatMap(([, files]) => files.map(file => basename(file.path)))
+    const second = f.sibling('session-2')
+    await f.turn(second, 'run-2', () => writeFile(f.file('same.txt'), 'changed\n'))
+    expect(read()).toEqual(['other.txt', 'same.txt'])
+    // What changed before its first turn is nothing it has to tell of, and what it did change is compared in full.
+    expect((await f.engine.list({ session: second, scope: 'session' })).files).toMatchObject([{ path: 'same.txt', add: 1, del: 1 }])
+    const restarted = await f.open()
+    cleanup.push(() => restarted.close())
+    await f.turn(f.sibling('session-3'), 'run-3', undefined, restarted)
+    expect(read()).toEqual([])
+    const elsewhere = join(f.base, 'elsewhere')
+    await mkdir(elsewhere)
+    await writeFile(join(elsewhere, 'same.txt'), 'changed\n')
+    await f.turn({ ...f.sibling('session-4'), folders: [{ id: 'main', path: elsewhere }] }, 'run-4', undefined, restarted)
+    expect(read()).toEqual(['same.txt'])
+  })
+
+  it('lets go of the records used longest ago, but not of a turn that runs', async () => {
+    const f = await fixture()
+    await f.engine.beginTurn({ session: f.sibling('running'), turnId: 'run-0' })
+    for (let n = 1; n <= 13; n++) await f.turn(f.sibling(`session-${n}`), `run-${n}`)
+    const reading = vi.spyOn(SessionFiles.prototype, 'read')
+    expect(await f.engine.turns({ session: f.sibling('running') })).toMatchObject([{ turnId: 'run-0', state: 'running' }])
+    expect(await f.engine.turns({ session: f.sibling('session-13') })).toMatchObject([{ turnId: 'run-13', state: 'settled' }])
+    expect(reading).not.toHaveBeenCalled()
+    expect(await f.engine.turns({ session: f.sibling('session-1') })).toMatchObject([{ turnId: 'run-1', state: 'settled' }])
+    expect(reading).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a turn that starts while its session is read anew', async () => {
+    let cloning = false,
+      go = () => {}
+    const held = new Promise<void>(resolve => (go = resolve))
+    const f = await fixture({ copyLimit: 4 }, async (source, target) => {
+      cloning = true
+      await held
+      await copy(source, target)
+    })
+    await writeFile(f.file('large.txt'), 'large enough to be cloned')
+    const begun = f.engine.beginTurn({ session: f.session, turnId: 'run-1' })
+    await vi.waitFor(() => expect(cloning).toBe(true))
+    for (let n = 2; n <= 14; n++) await f.engine.turns({ session: f.sibling(`session-${n}`) })
+    expect(await f.engine.turns({ session: f.session })).toEqual([])
+    go()
+    await begun
+    expect(await f.engine.turns({ session: f.session })).toMatchObject([{ turnId: 'run-1', state: 'running' }])
+    await f.engine.settleTurn({ session: f.session, turnId: 'run-1', outcome: 'completed' })
+    expect((await f.records('session-1')).turns).toMatchObject([{ turnId: 'run-1', state: 'settled' }])
+  })
+
+  it('removes the content of deleted sessions at once, looking through the others one time for all', async () => {
+    const f = await fixture()
+    for (let n = 1; n <= 4; n++) {
+      await writeFile(f.file('a.txt'), `of session ${n}\n`)
+      await f.turn(f.sibling(`session-${n}`), `run-${n}`)
+    }
+    const looking = vi.spyOn(ObjectStore.prototype, 'list')
+    await Promise.all([1, 2, 3].map(n => f.engine.deleteSession({ id: `session-${n}`, projectId: f.session.projectId })))
+    expect(looking).toHaveBeenCalledTimes(1)
+    expect([...(await f.objects()).keys()]).toEqual([sha256(Buffer.from('of session 4\n'))])
+  })
+
+  it('removes nothing while a record cannot be read', async () => {
+    const f = await fixture({ turnsPerSession: 1 })
+    await writeFile(f.file('a.txt'), 'one\n')
+    await f.turn(f.session, 'run-1')
+    await writeFile(f.file('a.txt'), 'two\n')
+    vi.spyOn(SessionFiles, 'references').mockRejectedValueOnce(new Error('EIO'))
+    await f.engine.beginTurn({ session: f.session, turnId: 'run-2' })
+    expect((await f.objects()).size).toBe(2)
+    expect(f.logged).toEqual(['改动记录没有整理：EIO'])
+    // It is looked at again when the turn ends.
+    await f.engine.settleTurn({ session: f.session, turnId: 'run-2', outcome: 'completed' })
+    expect((await f.objects()).size).toBe(1)
+  })
+
+  it('reads in full only the sessions a stopped Host left running, and one that fails does not hold up the others', async () => {
+    const f = await fixture()
+    await writeFile(f.file('a.txt'), 'before\n')
+    await f.turn(f.sibling('settled'), 'run-1')
+    for (const id of ['failing', 'left']) await f.engine.beginTurn({ session: f.sibling(id), turnId: `run-${id}` })
+    await f.engine.close()
+    const restarted = await f.open()
+    cleanup.push(() => restarted.close())
+    const scanning = vi.spyOn(SessionFiles, 'scan')
+    vi.spyOn(SessionFiles.prototype, 'write').mockRejectedValueOnce(new Error('ENOSPC'))
+    await restarted.recover()
+    expect(scanning).toHaveBeenCalledTimes(2)
+    expect(f.logged).toEqual([expect.stringContaining('ENOSPC')])
+    const states = await Promise.all(['failing', 'left'].map(async id => (await f.records(id)).turns[0]!.state))
+    expect(states.toSorted()).toEqual(['running', 'settled'])
   })
 
   it('settles a turn a stopped Host left running as interrupted, and forgets a deleted session', async () => {

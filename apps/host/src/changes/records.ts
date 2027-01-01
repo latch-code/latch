@@ -3,7 +3,7 @@
 //   <project>/sessions/<session>/head.json    the session's files as last recorded
 //   <project>/sessions/<session>/turns.json   its retained turns, oldest first
 // Project and session directories are named by a hash of their IDs. Directories are 0700, files 0600.
-import { chmod, lstat, mkdir, readFile, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, open, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
@@ -235,6 +235,12 @@ export const directoryKey = (id: string) => sha256Hex(id).slice(0, 32)
 
 const errorCode = (error: unknown) => (error instanceof Error && 'code' in error ? error.code : undefined)
 
+/** How the records write a turn that has not settled, and a content they refer to. */
+const RUNNING = Buffer.from('"state":"running"')
+const HASH_FIELD = '"hash":"'
+/** Enough of `head.json` to see its folders, which stand before its files. */
+const HEAD_START = 16 * 1024
+
 /** Makes sure `path` is a directory for this user alone: created 0700, or an existing real directory we own. */
 export async function privateDirectory(path: string): Promise<void> {
   await mkdir(path, { mode: 0o700 }).catch((error: unknown) => {
@@ -247,24 +253,19 @@ export async function privateDirectory(path: string): Promise<void> {
   if ((info.mode & 0o077) !== 0) await chmod(path, 0o700)
 }
 
-async function load<T>(path: string, schema: z.ZodType<T>): Promise<T | undefined> {
-  let text: string
+function parse<T>(text: string | undefined, schema: z.ZodType<T>): T | undefined {
+  if (text === undefined) return undefined
+  let value: unknown
   try {
-    text = await readFile(path, 'utf8')
+    value = JSON.parse(text)
   } catch {
     return undefined
   }
-  const parsed = schema.safeParse(
-    (() => {
-      try {
-        return JSON.parse(text) as unknown
-      } catch {
-        return undefined
-      }
-    })(),
-  )
+  const parsed = schema.safeParse(value)
   return parsed.success ? parsed.data : undefined
 }
+const load = async <T>(path: string, schema: z.ZodType<T>): Promise<T | undefined> =>
+  parse(await readFile(path, 'utf8').catch(() => undefined), schema)
 
 export interface ScannedSession {
   sessionId: string
@@ -313,6 +314,46 @@ export class SessionFiles {
       projectId: owner.projectId,
       ...(sameOwner ? { head: head.manifest as Manifest } : {}),
       turns: (turns?.turns ?? []) as TurnRecord[],
+    }
+  }
+
+  /** What a session directory holds if its last turn did not settle. The others are not parsed. */
+  static async unsettled(directory: string): Promise<ScannedSession | undefined> {
+    const text = await readFile(join(directory, 'turns.json')).catch(() => undefined)
+    const scanned = text?.includes(RUNNING) ? await SessionFiles.scan(directory) : undefined
+    return scanned?.turns.at(-1)?.state === 'running' ? scanned : undefined
+  }
+
+  /** The record of its files a session directory of the project holds, if it is of these folders. */
+  static async headOf(directory: string, projectId: string, folders: readonly Folder[]): Promise<Manifest | undefined> {
+    const file = await open(join(directory, 'head.json')).catch(() => undefined)
+    if (!file) return undefined
+    try {
+      const { buffer, bytesRead } = await file.read(Buffer.alloc(HEAD_START), 0, HEAD_START, 0)
+      if (!buffer.subarray(0, bytesRead).includes(`"folders":${JSON.stringify(folders)}`)) return undefined
+      const head = parse(await file.readFile('utf8'), headSchema)
+      return head?.projectId === projectId ? (head.manifest as Manifest) : undefined
+    } catch {
+      return undefined
+    } finally {
+      await file.close()
+    }
+  }
+
+  /**
+   * Adds every content a session directory's records refer to. Read from their text, so it can name one too many but
+   * none too few; fails when a record is there and cannot be read.
+   */
+  static async references(directory: string, hashes: Set<string>): Promise<void> {
+    for (const name of ['head.json', 'turns.json']) {
+      const text = await readFile(join(directory, name), 'latin1').catch((error: unknown) => {
+        if (errorCode(error) === 'ENOENT' || errorCode(error) === 'ENOTDIR') return ''
+        throw error
+      })
+      for (let at = text.indexOf(HASH_FIELD); at >= 0; at = text.indexOf(HASH_FIELD, at)) {
+        at += HASH_FIELD.length
+        hashes.add(text.slice(at, at + 64))
+      }
     }
   }
 

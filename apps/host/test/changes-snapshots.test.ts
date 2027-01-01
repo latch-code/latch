@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -31,7 +31,7 @@ async function fixture(options: { clone?: CloneFile } = {}) {
     copyLimit: 16,
     cloneLimit: 1024,
     deadline: Date.now() + 10_000,
-    room: { bytes: 1_000_000 },
+    room: async () => true,
     now: () => Date.parse('2026-10-27T00:00:00.000Z'),
     ...extra,
   })
@@ -222,7 +222,7 @@ describe('capturing a record', () => {
     const objectInfo = await stat(f.objects.pathOf(entry.hash!))
     expect(objectInfo.mode & 0o777).toBe(0o600)
     // An unchanged file is not read again: removing its object does not change the reused entry.
-    await f.objects.remove(entry.hash!)
+    await f.objects.remove(entry.hash!, entry.size)
     await writeFile(join(f.root, 'b.txt'), 'beta')
     const second = await capture(f.roots, await f.walk(), first, f.context())
     expect(second.files[fileKey('main', 'a.txt')]).toBe(entry)
@@ -242,6 +242,42 @@ describe('capturing a record', () => {
     await rm(join(f.root, 'b.txt'))
     const second = await capture(f.roots, await f.walk(), first, f.context())
     expect(Object.keys(second.files)).toEqual([fileKey('main', 'a.txt')])
+  })
+
+  it('says when everything has been read: what changes then is not in the record', async () => {
+    const f = await fixture()
+    for (const name of ['a.txt', 'b.txt']) await writeFile(join(f.root, name), 'before')
+    await writeFile(join(f.root, 'big.txt'), 'x'.repeat(100))
+    const said: number[] = []
+    const read = () => {
+      said.push(1)
+      for (const name of ['a.txt', 'b.txt', 'big.txt']) writeFileSync(join(f.root, name), 'after')
+    }
+    const first = await capture(f.roots, await f.walk(), undefined, f.context({ read }))
+    const states = ['a.txt', 'b.txt', 'big.txt'].map(name => first.files[fileKey('main', name)]!)
+    expect(states.map(({ size, kept }) => `${size} ${kept}`)).toEqual(['6 stored', '6 stored', '100 stored'])
+    const { hash } = first.files[fileKey('main', 'a.txt')]!
+    expect(Buffer.from((await f.objects.read(hash!, 1024))!).toString()).toBe('before')
+    const second = await capture(f.roots, await f.walk(), first, f.context())
+    expect(compare(first, second).changes.map(change => change.path)).toEqual(['a.txt', 'b.txt', 'big.txt'])
+    await capture(f.roots, await f.walk(), second, f.context({ read: () => said.push(2) }))
+    expect(said).toEqual([1, 2])
+  })
+
+  it('takes content several files hold once, and keeps none of them when it cannot be stored', async () => {
+    const f = await fixture()
+    for (const name of ['a.txt', 'b.txt']) await writeFile(join(f.root, name), 'same')
+    await writeFile(join(f.root, 'c.txt'), 'other')
+    const asked: number[] = []
+    const room = async (size: number) => asked.push(size) > 0
+    const first = await capture(f.roots, await f.walk(), undefined, f.context({ room }))
+    expect(asked.toSorted()).toEqual([4, 5])
+    expect(Object.values(first.files).map(file => file.kept)).toEqual(['stored', 'stored', 'stored'])
+    const { hash } = first.files[fileKey('main', 'a.txt')]!
+    await rm(join(f.store, hash!.slice(0, 2)), { recursive: true })
+    await writeFile(join(f.store, hash!.slice(0, 2)), 'a file where the folder was')
+    const second = await capture(f.roots, await f.walk(), undefined, f.context())
+    expect(['a.txt', 'b.txt', 'c.txt'].map(name => second.files[fileKey('main', name)]!.kept)).toEqual(['skipped', 'skipped', 'stored'])
   })
 
   it('never reads a secret-looking name, keeps a secret by content out of the objects, and records why', async () => {
@@ -277,7 +313,7 @@ describe('capturing a record', () => {
     await writeFile(join(f.root, 'big.txt'), 'x'.repeat(100))
     await writeFile(join(f.root, 'huge.txt'), 'x'.repeat(2000))
     await writeFile(join(f.root, 'small.txt'), 'small')
-    const elsewhere = await capture(f.roots, await f.walk(), undefined, f.context({ storeDev: -1n, room: { bytes: 0 } }))
+    const elsewhere = await capture(f.roots, await f.walk(), undefined, f.context({ storeDev: -1n, room: async () => false }))
     expect(elsewhere.files[fileKey('main', 'big.txt')]).toMatchObject({ kept: 'large' })
     expect(elsewhere.files[fileKey('main', 'huge.txt')]).toMatchObject({ kept: 'large' })
     expect(elsewhere.files[fileKey('main', 'small.txt')]).toMatchObject({ kept: 'cap' })
@@ -285,7 +321,7 @@ describe('capturing a record', () => {
 
   it('removes a damaged object when it is read, so a later capture stores it again', async () => {
     const f = await fixture()
-    const { hash } = await f.objects.putBytes(Buffer.from('content'))
+    const hash = await f.objects.putBytes(Buffer.from('content'))
     await writeFile(f.objects.pathOf(hash), 'tampered')
     expect(await f.objects.read(hash, 1024)).toBeUndefined()
     expect((await f.objects.list()).objects.has(hash)).toBe(false)

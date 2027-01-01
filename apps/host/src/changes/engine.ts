@@ -29,6 +29,7 @@ import {
 import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import { canonicalJson } from '@latch-code/core/node-kit'
 import { excludeFromBackup } from '../backup.ts'
+import { FileWork } from '../files/file-thread.ts'
 import { isIgnoredPath } from '../files/ignore.ts'
 import { openRootGitIgnore } from '../files/git-ignore-scope.ts'
 import type { FileRoot, ManagedHomeAccess } from '../files/resolve.ts'
@@ -62,6 +63,10 @@ import type { ChangeWritePlan, DiscardTarget } from './types.ts'
 import { ProtectedIndex, fileKey, realRoots, signature, signedFile, splitKey, walkFolders } from './walk.ts'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
+/** Sessions of a project whose records stay in memory. The others are read again when asked for. */
+const SESSIONS_KEPT = 12
+/** Other sessions' records looked at for one of the same folders. */
+const LENDERS = 24
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,128}$/u
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/u
 // Keep the original change arrays for object retention. Only the current scope is shown or written back.
@@ -77,6 +82,8 @@ export interface ChangesSession {
 export interface ChangeLimits {
   /** Turns kept per session, oldest dropped first. */
   turnsPerSession: number
+  /** Turns a project drops between two looks for what only they referred to. */
+  turnsPerSweep: number
   /** Logical bytes of kept content per project; past it the oldest turns go first. */
   projectBytes: number
   /** Files up to this size are copied into a snapshot; larger ones are cloned (APFS), or not kept on another volume. */
@@ -97,6 +104,7 @@ export interface ChangeLimits {
 }
 export const DEFAULT_LIMITS: ChangeLimits = {
   turnsPerSession: 20,
+  turnsPerSweep: 20,
   projectBytes: 2 * 1024 ** 3,
   copyLimit: 1024 ** 2,
   cloneLimit: 128 * 1024 ** 2,
@@ -158,9 +166,16 @@ interface ProjectState {
   directory: string
   objects: ObjectStore
   storeDev: bigint
+  /** Those used last, the latest at the end. */
   sessions: Map<string, Promise<SessionState>>
-  /** Kept content each session refers to, by session ID; read from disk on first need. */
+  /** Kept content each session refers to, by session ID. Only a project past its cap needs it; it is kept up to date from then on. */
   index?: Map<string, SessionIndex>
+  /** Content came in since the project last was within its cap. */
+  grew: boolean
+  /** Turns dropped since the last look for what nothing refers to. An earlier Host may have left some. */
+  dropped: number
+  /** The `tidy` waiting in the queue. */
+  tidying?: Promise<void>
   queue: Promise<unknown>
 }
 
@@ -381,6 +396,8 @@ export class ChangesEngine {
           objects: new ObjectStore(join(directory, 'objects'), this.options.clone),
           storeDev: (await lstat(join(directory, 'objects'), { bigint: true })).dev,
           sessions: new Map(),
+          grew: false,
+          dropped: this.limits.turnsPerSweep - 1,
           queue: Promise.resolve(),
         }
       })()
@@ -390,17 +407,39 @@ export class ChangesEngine {
     return project
   }
 
+  private directoryOf(project: ProjectState, sessionId: string): string {
+    return join(project.directory, 'sessions', directoryKey(sessionId))
+  }
+
   private session(project: ProjectState, sessionId: string): Promise<SessionState> {
-    let state = project.sessions.get(sessionId)
-    if (!state) {
-      state = (async (): Promise<SessionState> => {
-        const files = new SessionFiles(join(project.directory, 'sessions', directoryKey(sessionId)), sessionId, project.id)
+    const known = project.sessions.get(sessionId)
+    const state =
+      known
+      ?? (async (): Promise<SessionState> => {
+        const files = new SessionFiles(this.directoryOf(project, sessionId), sessionId, project.id)
         return { id: sessionId, files, ...(await files.read()) }
       })()
-      state.catch(() => project.sessions.delete(sessionId))
-      project.sessions.set(sessionId, state)
-    }
+    this.use(project, sessionId, state)
+    if (!known)
+      state.catch(() => {
+        if (project.sessions.get(sessionId) === state) project.sessions.delete(sessionId)
+      })
     return state
+  }
+
+  /** Makes this the state everyone gets, and lets go of those used longest ago. One whose turn runs stays. */
+  private use(project: ProjectState, sessionId: string, state: Promise<SessionState>): void {
+    const { sessions } = project
+    sessions.delete(sessionId)
+    sessions.set(sessionId, state)
+    if (sessions.size <= SESSIONS_KEPT) return
+    void (async () => {
+      for (const [id, other] of sessions) {
+        const running = (await other.catch(() => undefined))?.running
+        if (sessions.size <= SESSIONS_KEPT) return
+        if (!running && sessions.get(id) === other) sessions.delete(id)
+      }
+    })()
   }
 
   /** One mutation of a project at a time: snapshots, undo, discards and pruning. */
@@ -418,6 +457,8 @@ export class ChangesEngine {
   }
 
   private async save(project: ProjectState, state: SessionState): Promise<void> {
+    // Someone who only reads may have read the records anew while they were changed.
+    this.use(project, state.id, Promise.resolve(state))
     await privateDirectory(state.files.directory)
     await state.files.write(state)
     project.index?.set(state.id, this.indexOf(state))
@@ -443,7 +484,7 @@ export class ChangesEngine {
     return { refs, pinned, ...(oldest ? { oldest: oldest.startedAt } : {}), idle: !state.turns.length && !state.running }
   }
 
-  /** What every session of the project refers to, read from disk for sessions this process has not loaded. */
+  /** What every session of the project refers to, read from disk for the sessions that are not in memory. */
   private async projectIndex(project: ProjectState): Promise<Map<string, SessionIndex>> {
     if (project.index) return project.index
     const index = new Map<string, SessionIndex>()
@@ -484,15 +525,31 @@ export class ChangesEngine {
   }
 
   /** Drops the session's oldest turns past the per-session limit. */
-  private trimSession(state: SessionState): boolean {
-    let dropped = false
-    while (state.turns.length > this.limits.turnsPerSession && this.dropOldest(state)) dropped = true
-    return dropped
+  private trimSession(project: ProjectState, state: SessionState): void {
+    while (state.turns.length > this.limits.turnsPerSession && this.dropOldest(state)) project.dropped++
+  }
+
+  /**
+   * Whether the project may take in so much more content. Older turns make way afterwards (`enforceCap`): past the cap,
+   * only the content no pruning can drop limits what a snapshot adds.
+   */
+  private room(project: ProjectState): (size: number) => Promise<boolean> {
+    let taken = 0,
+      pinned: Promise<number> | undefined
+    return async size => {
+      if ((await project.objects.bytes()) + size > this.limits.projectBytes) {
+        const fixed = await (pinned ??= this.retained(project, 'pinned'))
+        if (fixed + taken + size > this.limits.projectBytes) return false
+      }
+      taken += size
+      project.grew = true
+      return true
+    }
   }
 
   /** Drops the project's oldest turns, then the heads of sessions left without turns, until it fits its cap. */
-  private async enforceCap(project: ProjectState): Promise<boolean> {
-    let dropped = false
+  private async enforceCap(project: ProjectState): Promise<void> {
+    if (!project.grew || (await project.objects.bytes()) <= this.limits.projectBytes) return
     while ((await this.retained(project)) > this.limits.projectBytes) {
       const index = await this.projectIndex(project)
       const oldest = [...index]
@@ -510,18 +567,64 @@ export class ChangesEngine {
         continue
       }
       await this.save(project, state)
-      dropped = true
     }
-    return dropped
+    await this.collect(project)
+    project.grew = false
   }
 
   /** Removes content no session refers to, and temporary files a stopped write left behind. */
   private async collect(project: ProjectState): Promise<void> {
-    const referenced = new Set<string>()
-    for (const session of (await this.projectIndex(project)).values()) for (const hash of session.refs.keys()) referenced.add(hash)
+    const referenced = new Set<string>(),
+      sessions = join(project.directory, 'sessions')
+    for (const name of await readdir(sessions)) await SessionFiles.references(join(sessions, name), referenced)
+    // Also what a write that failed has left only in memory.
+    for (const loading of [...project.sessions.values()]) {
+      const state = await loading.catch(() => undefined)
+      for (const hash of state ? this.indexOf(state).refs.keys() : []) referenced.add(hash)
+    }
     const { objects, leftovers } = await project.objects.list()
-    for (const hash of objects) if (!referenced.has(hash)) await project.objects.remove(hash)
+    for (const [hash, size] of objects) if (!referenced.has(hash)) await project.objects.remove(hash, size)
     for (const path of leftovers) await unlink(path).catch(() => {})
+    project.dropped = 0
+  }
+
+  /**
+   * Makes room and removes what nothing refers to any more, once the work waiting for the project now is done and for
+   * all who ask until then. No turn waits for it.
+   */
+  private tidy(project: ProjectState): Promise<void> {
+    return (project.tidying ??= this.locked(project, async () => {
+      delete project.tidying
+      try {
+        await this.enforceCap(project)
+        if (project.dropped >= this.limits.turnsPerSweep) await this.collect(project)
+      } catch (error) {
+        this.log(`改动记录没有整理：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }))
+  }
+
+  /**
+   * The record another session of the project made last of these folders. A session's first turn takes from it what has
+   * not changed since, instead of reading every file again.
+   */
+  private async lender(project: ProjectState, roots: readonly FileRoot[]): Promise<Manifest | undefined> {
+    const loaded = await Promise.all([...project.sessions.values()].map(state => state.then(({ head }) => head).catch(() => undefined)))
+    const [head] = loaded
+      .filter(head => head !== undefined && sameFolders(head.folders, roots))
+      .toSorted((a, b) => b!.capturedAt.localeCompare(a!.capturedAt))
+    if (head) return head
+    const directory = join(project.directory, 'sessions')
+    const work = new FileWork(Date.now() + this.limits.captureMs)
+    const listed = await work.list(directory, Infinity).finally(() => work.close())
+    if (!listed || listed === 'gone') return undefined
+    const changed = listed.sigs.map(sig => Number(sig.split(':')[3] ?? 0))
+    const latest = [...listed.names.keys()].toSorted((a, b) => changed[b]! - changed[a]!)
+    for (const index of latest.slice(0, LENDERS)) {
+      const head = await SessionFiles.headOf(join(directory, listed.names[index]!), project.id, roots)
+      if (head) return head
+    }
+    return undefined
   }
 
   // ---- snapshots ---------------------------------------------------------------------------------------------------
@@ -531,6 +634,7 @@ export class ChangesEngine {
     roots: readonly FileRoot[],
     guard: ProtectedIndex,
     previous: Manifest | undefined,
+    read?: () => void,
   ): Promise<{ manifest: Manifest; omittedKeys: ReadonlySet<string> }> {
     const deadline = Date.now() + this.limits.captureMs
     const walk = await walkFolders(
@@ -553,8 +657,8 @@ export class ChangesEngine {
       copyLimit: this.limits.copyLimit,
       cloneLimit: this.limits.cloneLimit,
       deadline,
-      // Older turns make way afterwards (enforceCap); only the content no pruning can drop limits a snapshot.
-      room: { bytes: Math.max(0, this.limits.projectBytes - (await this.retained(project, 'pinned'))) },
+      room: this.room(project),
+      ...(read ? { read } : {}),
       now: this.now,
     })
     return { manifest, omittedKeys }
@@ -618,23 +722,25 @@ export class ChangesEngine {
   }
 
   /**
-   * Records the session's folders as a turn starts. Resolves once the snapshot is on disk, so the caller can hold the
-   * turn's first prompt until then. A turn already recorded is left as it is.
+   * Records the session's folders as a turn starts. Resolves once the record is on disk; the caller can hold the turn's
+   * first prompt until `read` is called, when every file it could change has been read. A turn already recorded is left
+   * as it is.
    */
-  async beginTurn(input: { session: ChangesSession; turnId: string }): Promise<void> {
-    const { session, turnId } = input
+  async beginTurn(input: { session: ChangesSession; turnId: string; read?: () => void }): Promise<void> {
+    const { session, turnId, read } = input
     checkSession(session)
     if (!RUN_ID.test(turnId)) throw new AppError(400, 'change-turn-invalid', '轮次标识无效。')
-    const tidy = await this.mutate(session.projectId, async project => {
+    await this.mutate(session.projectId, async project => {
       const state = await this.session(project, session.id)
       await this.settleStale(project, state, turnId)
-      if (state.turns.some(turn => turn.turnId === turnId)) return undefined
+      if (state.turns.some(turn => turn.turnId === turnId)) return
       const guard = await this.protectedIndex(session.id, session.folders)
       const roots = await realRoots(session.folders, guard)
-      if (!roots.length) return undefined
+      if (!roots.length) return
       const startedAt = this.now()
       const previous = state.head && sameFolders(state.head.folders, roots) ? state.head : undefined
-      const { manifest: head, omittedKeys } = await this.snapshot(project, roots, guard, previous)
+      const lent = previous ?? (await this.lender(project, roots))
+      const { manifest: head, omittedKeys } = await this.snapshot(project, roots, guard, lent, read)
       const between = previous ? compare(previous, head, omittedKeys) : { changes: [], partial: false }
       state.head = head
       // The message that carried a note has reached the engine with this turn; what no message carried stays due.
@@ -656,19 +762,17 @@ export class ChangesEngine {
         },
       ]
       state.running = turnId
-      const trimmed = this.trimSession(state)
+      this.trimSession(project, state)
       await this.save(project, state)
-      return trimmed
+      this.tidyLater(project)
     })
-    // The turn needs only its start on disk. Making room and removing what no turn refers to wait for nothing, so they
-    // run next under the same lock instead of holding up the turn's first prompt.
-    if (tidy !== undefined && !this.closed)
-      void this.mutate(session.projectId, async project => {
-        if ((await this.enforceCap(project)) || tidy) await this.collect(project)
-      }).catch((error: unknown) => this.log(`改动记录没有整理：${error instanceof Error ? error.message : String(error)}`))
   }
 
-  /** Waits for the work under way, such as the tidying a turn's start leaves behind. */
+  private tidyLater(project: ProjectState): void {
+    if (!this.closed) void this.track(() => this.tidy(project))
+  }
+
+  /** Waits for the work under way, such as the tidying a turn leaves behind. */
   async idle(): Promise<void> {
     while (this.busy.size) await Promise.allSettled([...this.busy])
   }
@@ -731,7 +835,7 @@ export class ChangesEngine {
     state.turns = state.turns.map(item => (item === turn ? settled : item))
     if (state.running === turn.turnId) delete state.running
     await this.save(project, state)
-    if (await this.enforceCap(project)) await this.collect(project)
+    this.tidyLater(project)
   }
 
   /** The edited files no snapshot holds: outside the folders, or ignored in them. */
@@ -802,21 +906,22 @@ export class ChangesEngine {
     await this.settle(project, state, last, 'interrupted', undefined, [])
   }
 
-  /** Settles the turns a stopped Host left running and removes leftover temporary files. Call once at startup. */
+  /** Settles the turns a stopped Host left running. Call once at startup. */
   async recover(): Promise<void> {
-    for (const name of await readdir(this.root).catch(() => [])) {
-      if (!/^[0-9a-f]{32}$/u.test(name)) continue
-      const directory = join(this.root, name, 'sessions')
-      let projectId: string | undefined
-      for (const entry of await readdir(directory).catch(() => [])) {
-        const scanned = await SessionFiles.scan(join(directory, entry))
-        if (!scanned || directoryKey(scanned.projectId) !== name || directoryKey(scanned.sessionId) !== entry) continue
-        projectId = scanned.projectId
-        if (scanned.turns.at(-1)?.state === 'running')
-          await this.mutate(projectId, async project => this.settleStale(project, await this.session(project, scanned.sessionId)))
-      }
-      if (projectId) await this.mutate(projectId, project => this.collect(project))
-    }
+    const projects = (await readdir(this.root).catch(() => [])).filter(name => /^[0-9a-f]{32}$/u.test(name))
+    await Promise.all(
+      projects.map(async name => {
+        const directory = join(this.root, name, 'sessions')
+        for (const entry of await readdir(directory).catch(() => [])) {
+          const { projectId, sessionId } = (await SessionFiles.unsettled(join(directory, entry))) ?? {}
+          if (!projectId || !sessionId || directoryKey(projectId) !== name || directoryKey(sessionId) !== entry || this.closed) continue
+          await this.mutate(projectId, async project => this.settleStale(project, await this.session(project, sessionId))).catch(
+            (error: unknown) =>
+              this.log(`会话 ${sessionId} 上次没有结束的一轮没有记录完：${error instanceof Error ? error.message : String(error)}`),
+          )
+        }
+      }),
+    )
   }
 
   /** Records that other sessions ran in this turn's folder meanwhile; a turn no longer kept is left alone. */
@@ -836,12 +941,15 @@ export class ChangesEngine {
   /** Forgets a deleted session's snapshots. */
   async deleteSession(input: { id: string; projectId: string }): Promise<void> {
     if (!PROJECT_ID.test(input.projectId)) throw new AppError(400, 'change-session-invalid', '会话信息无效。')
-    await this.mutate(input.projectId, async project => {
-      const state = await this.session(project, input.id)
-      await state.files.remove()
-      project.sessions.delete(input.id)
-      ;(await this.projectIndex(project)).delete(input.id)
-      await this.collect(project)
+    await this.track(async () => {
+      const project = await this.project(input.projectId)
+      await this.locked(project, async () => {
+        project.sessions.delete(input.id)
+        project.index?.delete(input.id)
+        await new SessionFiles(this.directoryOf(project, input.id), input.id, project.id).remove()
+        project.dropped = this.limits.turnsPerSweep
+      })
+      await this.tidy(project)
     })
   }
 

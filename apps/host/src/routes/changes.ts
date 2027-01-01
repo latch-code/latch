@@ -84,7 +84,7 @@ interface OpenRun {
 
 /** The edits the run's tool calls report; undefined when its messages cannot be told apart, so nothing is attributed. */
 function runEdits(messages: readonly Message[], opener: string | undefined): FileDiff[] | undefined {
-  const start = opener === undefined ? -1 : messages.findIndex(message => message.id === opener)
+  const start = opener === undefined ? -1 : messages.findLastIndex(message => message.id === opener)
   if (start < 0) return undefined
   const after = messages.slice(start + 1)
   const end = after.findIndex(opensTurn)
@@ -231,18 +231,21 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     // Two runs overlap exactly when one starts while the other is open, so looking here finds every pair once.
     const others = [...open.values()].filter(other => other.session.id !== sessionId && shareFolder(other.session.folders, folders))
     open.set(sessionId, run)
+    let read = () => {}
+    const filesRead = new Promise<void>(resolve => (read = resolve))
     run.begun = (async () => {
       await previous
-      // The turn waits only for its start on disk; reading the message that opened it goes alongside.
       const [turn] = await Promise.all([
         hub.detailRows(sessionId, 'last-turn').catch(() => undefined),
-        engine().then(changes => changes.beginTurn({ session, turnId: runId })),
+        engine().then(changes => changes.beginTurn({ session, turnId: runId, read })),
       ])
       run.opener = turn?.messages.findLast(opensTurn)?.id
       refresh(sessionId)
     })()
     if (others.length) void noteOverlap(run, others)
-    return run.begun
+    const recorded = run.begun.catch((error: unknown) => log(`会话 ${sessionId} 这一轮开始时的文件没有记录：${errorText(error)}`))
+    // The turn waits until the files it could change have been read, not for their record on disk.
+    return Promise.race([filesRead, recorded])
   })
   lifecycle.on('runSettled', ({ sessionId, runId, outcome }) => {
     const run = open.get(sessionId)

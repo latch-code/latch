@@ -3,11 +3,11 @@ import { constants, type BigIntStats } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { isFileMention } from '@latch-code/protocol'
+import { FileWork, type Listed } from '../files/file-thread.ts'
 import { openRootGitIgnore, type RootGitIgnore } from '../files/git-ignore-scope.ts'
 import { isIgnoredPath } from '../files/ignore.ts'
 import { ProtectedPaths, type FileRoot } from '../files/resolve.ts'
 import type { GitReader } from './git.ts'
-import { Listings, type Listed } from './listings.ts'
 
 export interface WalkedFile {
   root: string
@@ -48,7 +48,7 @@ export function splitKey(key: string): { root: string; path: string } {
   return { root: key.slice(0, at), path: key.slice(at + 1) }
 }
 
-/** `listings.ts` writes the same. */
+/** The file thread writes the same. */
 export const signature = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
 /** The file a signature was taken of, and its size. */
 export function signedFile(sig: string): { dev: bigint; ino: bigint; size: number } {
@@ -151,13 +151,12 @@ export async function walkFolders(
   const files = new Map<string, WalkedFile>(),
     complete = new Set<string>(),
     gitScopes = new Map<string, RootGitIgnore>(),
-    listings = new Listings(limits.entries)
+    work = new FileWork(limits.deadline)
   let entries = 0
-  const late = setTimeout(() => listings.close(), Math.max(0, limits.deadline - Date.now()))
   try {
     for (const root of roots) {
       // The listing is under way while Git's index is read.
-      const listing = listings.list(root.path)
+      const listing = work.list(root.path, limits.entries)
       const git = gitOptions?.honourGitignore
         ? await openRootGitIgnore(root, {
             ...(gitOptions.git ? { git: gitOptions.git } : {}),
@@ -177,7 +176,7 @@ export async function walkFolders(
         // Nobody waits for one that is left behind when the walk stops.
         folder.listed.then(askAhead, () => {})
       }
-      const list = (folder: Folder) => listings.list(directoryOf(root, folder))
+      const list = (folder: Folder) => work.list(directoryOf(root, folder), limits.entries)
       const askAhead = () => {
         for (let folder = at; folder && asked < ASKED_AHEAD; folder = folder.next) if (!folder.listed) ask(folder, list(folder))
       }
@@ -199,8 +198,7 @@ export async function walkFolders(
       if (finished) complete.add(root.id)
     }
   } finally {
-    clearTimeout(late)
-    listings.close()
+    work.close()
   }
   return {
     files,
@@ -220,7 +218,7 @@ async function sortOut(
   depth: number,
   git: RootGitIgnore | undefined,
 ): Promise<void> {
-  if (typeof listed === 'string') {
+  if (!listed || listed === 'gone') {
     // Gone since the directory above it was listed: nothing of the walk is missing.
     folder.whole = listed === 'gone'
     return
