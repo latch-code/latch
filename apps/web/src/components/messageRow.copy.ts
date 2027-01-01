@@ -41,6 +41,7 @@ export const MESSAGE_COPY = defineCopy(
     handoff: '交给代码会话…',
     failedVoice: (voice: string) => `${voice} 没能回复：`,
     retry: '重试',
+    pickUp: '继续',
     live: '正在生成的回复',
   },
   {
@@ -85,6 +86,7 @@ export const MESSAGE_COPY = defineCopy(
     handoff: 'Hand off to a Code task…',
     failedVoice: (voice: string) => `${voice} could not reply. `,
     retry: 'Retry',
+    pickUp: 'Continue',
     live: 'Reply in progress',
   },
 )

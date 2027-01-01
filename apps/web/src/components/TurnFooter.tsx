@@ -211,6 +211,8 @@ export interface TurnRetry {
   /** The confirmation shown first when the turn may have changed something; resends at once without it. */
   warning?: string
   onResend: () => void
+  /** Goes on from what the turn already did, ahead of 重试 (`canPickUp`). */
+  onPickUp?: () => void
 }
 
 /**

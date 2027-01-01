@@ -41,6 +41,7 @@ import {
   liveTurn,
   ownTurnWords,
   resendText,
+  canPickUp,
   resendWarning,
   runEndLine,
   sameData,
@@ -124,6 +125,9 @@ const COPY = defineCopy(
     forkBegin: '从「',
     forkEnd: (turn: number) => `」第 ${formatNumber(turn)} 轮分叉`,
     retry: '重试',
+    pickUp: '继续',
+    // What 继续 sends, as the person's own message.
+    pickUpPrompt: '接着做刚才被打断的这一轮。先核对已经做完的部分，再做剩下的，不要重复已经做过的操作。',
     cleared: '清空了上下文',
     cancel: '取消',
     demo: '演示',
@@ -138,6 +142,8 @@ const COPY = defineCopy(
     forkBegin: 'Forked from “',
     forkEnd: (turn: number) => `”, turn ${formatNumber(turn)}`,
     retry: 'Retry',
+    pickUp: 'Continue',
+    pickUpPrompt: 'Pick up the turn that was cut off. First check what is already done, then do what is left, without repeating any of it.',
     cleared: 'Context cleared',
     cancel: 'Cancel',
     demo: 'Demo',
@@ -725,7 +731,8 @@ function sameTurnProps(a: TurnViewProps, b: TurnViewProps): boolean {
   if (keys.length !== Object.keys(b).length) return false
   return keys.every(key => {
     if (Object.is(a[key], b[key])) return true
-    if (key === 'retry') return a.retry !== undefined && b.retry !== undefined && a.retry.warning === b.retry.warning
+    if (key === 'retry')
+      return a.retry !== undefined && b.retry !== undefined && a.retry.warning === b.retry.warning && a.retry.onPickUp === b.retry.onPickUp
     if (key === 'chosen')
       return (
         a.chosen !== undefined && b.chosen !== undefined && a.chosen.model === b.chosen.model && a.chosen.reported === b.chosen.reported
@@ -917,8 +924,18 @@ function failureStep(
   return { kind, label: FAILURE_ACTION_LABEL[kind], run: () => onStep.take(kind) }
 }
 
-/** Why a turn did not simply finish, on a line that stays: a failed one in red with 重试, a stopped one quietly. */
-function OutcomeRecord({ turn, outcome, onRetry }: { turn: Turn; outcome: TurnOutcome; onRetry?: (() => void) | undefined }) {
+/** Why a turn did not simply finish, on a line that stays: a failed one in red with its ways on, a stopped one quietly. */
+function OutcomeRecord({
+  turn,
+  outcome,
+  onRetry,
+  onPickUp,
+}: {
+  turn: Turn
+  outcome: TurnOutcome
+  onRetry?: (() => void) | undefined
+  onPickUp?: (() => void) | undefined
+}) {
   const words = outcomeWords(turn, outcome)
   if (words.length === 0) return null
   const at = turnTimes(turn).sentAt
@@ -930,6 +947,11 @@ function OutcomeRecord({ turn, outcome, onRetry }: { turn: Turn; outcome: TurnOu
         </span>
       )}
       <span>{[...words.slice(0, 1), ...(at !== undefined ? [messageTime(at, Date.now())] : []), ...words.slice(1)].join(' · ')}</span>
+      {outcome === 'failed' && onPickUp && (
+        <Button size="xs" variant="ghost" onClick={onPickUp}>
+          {COPY.pickUp}
+        </Button>
+      )}
       {outcome === 'failed' && onRetry && (
         <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
           {COPY.retry}
@@ -1091,6 +1113,7 @@ const TurnView = memo(function TurnView({
     else retry?.onResend()
   })
   const onRetry = retry ? pressRetry : undefined
+  const onPickUp = retry?.onPickUp
   // One 重试 in the turn's reading order: on what failed last. A call the harness refused itself did not fail.
   const { lastFailed, speaksFailure } = useMemo(() => {
     const failedHere = (message: Message) =>
@@ -1241,7 +1264,7 @@ const TurnView = memo(function TurnView({
                       message={block.message}
                       coarse={rowContext.coarse}
                       {...(speaker ? { voice: speaker.name } : {})}
-                      {...(onRetry && action?.kind !== 'none' && action?.kind !== 'reseed' ? { onRetry } : {})}
+                      {...(onRetry && action?.kind !== 'none' && action?.kind !== 'reseed' ? { onRetry, onPickUp } : {})}
                       {...(action && action.kind !== 'none' ? { action } : {})}
                     />
                   )
@@ -1322,6 +1345,7 @@ const TurnView = memo(function TurnView({
               summary={summary}
               harness={endVoice}
               onRetry={onRetry}
+              onPickUp={onPickUp}
               onContinue={onContinue}
               login={login}
               shown={new Set(turn.replies.map(message => message.id))}
@@ -1329,7 +1353,7 @@ const TurnView = memo(function TurnView({
               {...(onChangesError ? { onError: onChangesError } : {})}
             />
           )}
-          {showOutcome && <OutcomeRecord turn={turn} outcome={outcome} onRetry={onRetry} />}
+          {showOutcome && <OutcomeRecord turn={turn} outcome={outcome} onRetry={onRetry} onPickUp={onPickUp} />}
           {retry?.warning && (
             <Collapse open={confirming}>
               <div
@@ -1647,10 +1671,15 @@ export const Transcript = memo(function Transcript({
   const resendLatest = useStableCallback(() => {
     if (prompt && retry) retry.onResend(resendText(prompt), prompt.teamRequest)
   })
+  const pickUpLatest = useStableCallback(() => retry?.onResend(COPY.pickUpPrompt))
   const hasRetry = Boolean(retry)
+  const pickUp = tail !== undefined && canPickUp(tail, detail.summary)
   const tailResend = useMemo(
-    () => (!active && hasRetry && tail && prompt ? { warning: resendWarning(sideEffects(tail)), onResend: resendLatest } : undefined),
-    [active, hasRetry, tail, prompt, resendLatest, locale],
+    () =>
+      !active && hasRetry && tail && prompt
+        ? { warning: resendWarning(sideEffects(tail)), onResend: resendLatest, ...(pickUp ? { onPickUp: pickUpLatest } : {}) }
+        : undefined,
+    [active, hasRetry, tail, prompt, pickUp, resendLatest, pickUpLatest, locale],
   )
   const effectiveRevealId = revealMessageId ?? contextToolMessageId
   const hydration = useMemo<TranscriptHydration>(

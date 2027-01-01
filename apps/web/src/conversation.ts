@@ -1905,6 +1905,19 @@ export function runStatus(detail: TaskDetail, opts: LivePhaseOptions & { harness
   return { tone: 'plain', text: words, inHeader: true, ...(clock ? { clock } : {}) }
 }
 
+/**
+ * Whether the latest turn was cut off or failed with something to go on from: a piece of reply, or a tool row. Where it
+ * was, 「继续」 stands before every 重试 that its end offers.
+ */
+export function canPickUp(turn: Turn, summary: TaskDetail['summary']): boolean {
+  const { runEnd, status, runOutcome = status } = summary
+  return (
+    !turn.user?.ownTurn
+    && (runEnd !== undefined || runOutcome === 'failed' || runOutcome === 'interrupted')
+    && turn.replies.some(message => message.role === 'tool' || (message.role === 'assistant' && message.text.trim() !== ''))
+  )
+}
+
 /** How a run ended when it took more than a plain answer, for the line that stays under the turn. */
 export interface RunEndLine {
   /** `plain`: nothing is left to warn of, as once the Harness says it is logged in after a turn it refused for that. */

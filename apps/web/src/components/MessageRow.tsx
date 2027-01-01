@@ -539,11 +539,13 @@ function UserMessage({
 function SystemNote({
   message,
   onRetry,
+  onPickUp,
   action,
   voice,
 }: {
   message: Message
   onRetry?: () => void
+  onPickUp?: () => void
   voice?: string | undefined
   /** The failure's own next step, when it is not 重试. */
   action?: { label: string; run: () => void }
@@ -568,11 +570,19 @@ function SystemNote({
           {action.label}
         </Button>
       ) : (
-        failed
-        && onRetry && (
-          <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
-            {COPY.retry}
-          </Button>
+        failed && (
+          <>
+            {onPickUp && (
+              <Button size="xs" variant="ghost" onClick={onPickUp}>
+                {COPY.pickUp}
+              </Button>
+            )}
+            {onRetry && (
+              <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
+                {COPY.retry}
+              </Button>
+            )}
+          </>
         )
       )}
     </article>
@@ -662,6 +672,7 @@ export const MessageRow = memo(
     voice,
     onEdit,
     onRetry,
+    onPickUp,
     action,
     onHandoff,
     personalBubble = false,
@@ -689,6 +700,8 @@ export const MessageRow = memo(
     onEdit?: (message: Message) => void
     /** Resends the turn, from a failed note. */
     onRetry?: () => void
+    /** Goes on with what the turn already did, from a failed note, ahead of 重试. */
+    onPickUp?: () => void
     /** A failed note's own next step, in place of 重试. */
     action?: { label: string; run: () => void }
     /** 交给代码任务… with this message chosen. */
@@ -712,7 +725,8 @@ export const MessageRow = memo(
           {...(onHandoff ? { onHandoff } : {})}
         />
       )
-    if (message.role === 'system') return <SystemNote message={message} onRetry={onRetry} voice={voice} {...(action ? { action } : {})} />
+    if (message.role === 'system')
+      return <SystemNote message={message} onRetry={onRetry} onPickUp={onPickUp} voice={voice} {...(action ? { action } : {})} />
     return (
       <AssistantMessage
         message={message}
@@ -736,6 +750,7 @@ export const MessageRow = memo(
     && a.voice === b.voice
     && a.onEdit === b.onEdit
     && a.onRetry === b.onRetry
+    && a.onPickUp === b.onPickUp
     && a.action?.label === b.action?.label
     && a.action?.run === b.action?.run
     && a.onHandoff === b.onHandoff
