@@ -5,7 +5,7 @@ import { cdp, server, type Locator } from 'vitest/browser'
 const protocol = (): CDPSession => cdp()
 
 /** The located HTML element (a locator may also find SVG). */
-function html(locator: Locator): HTMLElement {
+export function html(locator: Locator): HTMLElement {
   const element = locator.element()
   if (!(element instanceof HTMLElement)) throw new Error('Expected an HTML element')
   return element
