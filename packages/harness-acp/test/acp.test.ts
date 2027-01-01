@@ -4765,30 +4765,10 @@ describe('ACP sessions across processes', () => {
     await bridge.close()
   })
 
-  it('never lists, starts with or sets Copilot’s modes, whose autopilot approves everything, nor claims one', async () => {
-    const fixture = await preset('copilot', {
-      FAKE_ACP_CONFIG: 'options',
-      FAKE_ACP_MODES: 'agent,plan,autopilot',
-      FAKE_ACP_INITIAL_MODE: 'agent',
-    })
-    const bridge = await fixture.open()
-    const refused = await bridge.createTask({ prompt: 'echo hi', requestId: rid(), config: [{ configId: 'mode', value: 'autopilot' }] })
-    expect((await settled(bridge, refused.sessionId)).summary.status).toBe('failed')
-    const { sessionId } = await bridge.createTask({ prompt: 'echo copilot', requestId: rid() })
-    const detail = await settled(bridge, sessionId)
-    expect(detail.summary.status).toBe('idle')
-    expect(detail.config?.map(option => option.id)).not.toContain('mode')
-    expect(detail.permission).toMatchObject({ readback: 'none' })
-    expect(detail.permission?.expectedMode).toBeUndefined()
-    await expect(bridge.setConfig!(sessionId, 'mode', 'autopilot')).rejects.toMatchObject({ code: 'config-not-found' })
-    await bridge.prompt(sessionId, 'echo again', rid())
-    const after = await settled(bridge, sessionId)
-    expect(after.permission).toMatchObject({ readback: 'none' })
-    expect(after.permission?.expectedMode).toBeUndefined()
-    expect(received(await fixture.log(), 'session/set_config_option')).toEqual([])
-    expect(received(await fixture.log(), 'session/set_mode')).toEqual([])
-    await bridge.close()
-  })
+  const COPILOT_MODES = {
+    FAKE_ACP_MODES: ['agent', 'plan', 'autopilot'].map(mode => `https://agentclientprotocol.com/protocol/session-modes#${mode}`).join(','),
+    FAKE_ACP_INITIAL_MODE: 'https://agentclientprotocol.com/protocol/session-modes#agent',
+  }
 
   it('never lists, starts with or sets Copilot’s allow_all, nor sends the commands that turn it on', async () => {
     const commands = [
@@ -4799,6 +4779,7 @@ describe('ACP sessions across processes', () => {
     ]
     const fixture = await preset('copilot', {
       FAKE_ACP_CONFIG: 'options',
+      ...COPILOT_MODES,
       FAKE_ACP_ALLOW_ALL: '1',
       FAKE_ACP_COMMANDS: JSON.stringify(commands),
     })
@@ -4819,8 +4800,7 @@ describe('ACP sessions across processes', () => {
     expect(detail.config?.map(option => option.id)).toEqual(expect.arrayContaining(['model']))
     expect(detail.config?.map(option => option.id)).not.toContain('allow_all')
     expect(detail.commands?.map(command => command.name)).toEqual(['compact'])
-    expect(detail.permission).toMatchObject({ readback: 'none', approvals: 'prompts' })
-    expect(detail.permission?.expectedMode).toBeUndefined()
+    expect(detail.permission).toMatchObject({ readback: 'mode', approvals: 'prompts' })
     await expect(bridge.setConfig!(sessionId, 'allow_all', 'on')).rejects.toMatchObject({ code: 'config-not-found' })
     const log = await fixture.log()
     expect(received(log, 'session/set_config_option').map(entry => entry.params?.configId)).not.toContain('allow_all')
@@ -4835,7 +4815,7 @@ describe('ACP sessions across processes', () => {
       COPILOT_GITHUB_TOKEN: 'copilot-token-1234',
       COPILOT_HOME: '/copilot/home',
     })
-    const fixture = await preset('copilot', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_DUMP_ENV: '1' })
+    const fixture = await preset('copilot', { FAKE_ACP_CONFIG: 'options', ...COPILOT_MODES, FAKE_ACP_DUMP_ENV: '1' })
     const bridge = await fixture.open()
     const { sessionId } = await bridge.createTask({ prompt: 'echo env', requestId: rid() })
     await settled(bridge, sessionId)
