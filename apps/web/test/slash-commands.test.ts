@@ -34,6 +34,19 @@ describe('advertised slash commands', () => {
       { kind: 'skill', label: '/skill:notes', description: '读取公开说明' },
     ])
   })
+  it('never labels a declared /compact skill or alias as unsupported, including a duplicate command', () => {
+    const session = { session: true }
+    const skills = [{ name: 'compact', invocation: '/compact' }]
+    const command = { name: 'compact', aliases: ['shrink'], inputHint: 'Keep', description: 'Shorten' }
+    expect(slashOptions('/compact', [], [], [], { ...session, skills }).map(row => row.kind)).toEqual(['skill'])
+    expect(slashOptions('/compact', [{ name: 'shorten', aliases: ['compact'] }], [], [], session).map(row => row.label)).toEqual([
+      '/shorten',
+    ])
+    expect(slashOptions('/shrink', [command], [], [], { ...session, skills })).toMatchObject([
+      { kind: 'skill', label: '/compact', alias: 'shrink', inputHint: 'Keep', text: '/compact ' },
+    ])
+    expect(slashOptions('/compact', [], [], [], { ...session, skills }, 'command')).toEqual([])
+  })
   it('narrows a catalogue before ranking, keeping skills and offered actions out of native commands', () => {
     const commands = [
       { name: 'audit', description: 'Audit' },

@@ -18,8 +18,12 @@ const COPY = defineCopy(
 const RANDOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 
 /** How well a command answers what was typed, by its name, another name the Harness takes for it, or its description. */
-function commandMatch(command: SessionCommand, query: string): { score: number; alias?: string } {
-  let best: { score: number; alias?: string } = { score: matchSlash(command.name, query, command.description)?.score ?? Infinity }
+function commandMatch(
+  command: SessionCommand,
+  query: string,
+  direct = matchSlash(command.name, query, command.description)?.score ?? Infinity,
+): { score: number; alias?: string } {
+  let best: { score: number; alias?: string } = { score: direct }
   for (const alias of command.aliases ?? []) {
     const score = matchSlash(alias, query)?.score ?? Infinity
     if (score < best.score) best = { score, alias }
@@ -127,14 +131,18 @@ export function slashOptions(
     ...(withSkills ? skills : [])
       .filter(skill => token.initial || skill.invocation.startsWith('$'))
       .map(skill => {
-        const description = skill.description ?? byInvocation.get(skill.invocation)?.description ?? ''
+        const command = byInvocation.get(skill.invocation)
+        const description = skill.description ?? command?.description ?? ''
+        const named = score(skill.name, description)
+        const direct = skill.invocation.startsWith('/skill:') ? Math.min(named, score(skill.invocation.slice(1), description)) : named
         return {
           id: 'skill:' + skill.invocation,
           kind: 'skill' as const,
           label: skill.invocation,
           description,
           text: skill.invocation + ' ',
-          score: Math.min(score(skill.name, description), score(skill.invocation.slice(1), description)),
+          ...(command && query ? commandMatch(command, query, direct) : { score: direct }),
+          ...(command?.inputHint ? { inputHint: command.inputHint } : {}),
           ...(skill.scope ? { source: SKILL_SCOPE[skill.scope] } : {}),
         }
       }),
@@ -165,7 +173,13 @@ export function slashOptions(
       : []),
   ]
   // The unfiltered list belongs to the Harness. Explain a missing /compact only when the user asks for it.
-  if (withCommands && context.session && query === 'compact' && !commands.some(command => command.name === 'compact'))
+  if (
+    withCommands
+    && context.session
+    && query === 'compact'
+    && !skillNames.has('/compact')
+    && !commands.some(command => command.name === 'compact' || command.aliases?.includes('compact'))
+  )
     options.push({
       id: 'command:compact',
       kind: 'command',
