@@ -3,6 +3,7 @@ package codes.latch.android.model
 import androidx.compose.runtime.Immutable
 import codes.latch.core.BackgroundWork
 import codes.latch.core.SessionCommand
+import codes.latch.core.SessionConfig
 import codes.latch.core.SessionGoal
 import codes.latch.core.SlashAction
 import codes.latch.core.SlashContext
@@ -26,6 +27,7 @@ data class SessionFacts(
   val stopping: Boolean = false,
   /** How the latest turn ended, where something can lead on from it. */
   val end: TurnEnd? = null,
+  val config: SessionConfig? = null,
 ) {
   companion object {
     fun read(detail: JsonObject, messages: List<JsonObject>) = SessionFacts(
@@ -36,6 +38,7 @@ data class SessionFacts(
       background = BackgroundWork.list(detail["background"]),
       stopping = (detail["activity"] as? JsonObject)?.get("phase") == JsonPrimitive("cancelling"),
       end = TurnEnd.read(detail, messages),
+      config = SessionConfig.read(detail),
     )
   }
 }

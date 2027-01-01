@@ -49,6 +49,7 @@ import codes.latch.core.NativeTransport
 import codes.latch.core.OutboxCodec
 import codes.latch.core.PendingControlRecord
 import codes.latch.core.PendingWriteRecord
+import codes.latch.core.ConfigChange
 import codes.latch.core.PreparedNativeDevice
 import codes.latch.core.ProjectedToolCall
 import codes.latch.core.ProjectRequests
@@ -515,6 +516,7 @@ data class PendingWriteBanner(
   val fromQuestion: Boolean = false,
   val fromAgent: Boolean = false,
   val projectId: String? = null,
+  val fromConfig: Boolean = false,
 )
 
 @Immutable
@@ -585,6 +587,8 @@ data class LatchUiState(
   val promptTemplates: List<PromptTemplate> = emptyList(),
   /** Of the open conversation; null until a live record of it has come. */
   val sessionFacts: SessionFacts? = null,
+  val accountNames: Map<String, String> = emptyMap(),
+  val configFlight: ConfigChange? = null,
   /** Background work whose stop is on its way, or was taken and is not yet in the Harness's list. */
   val backgroundStops: Set<String> = emptySet(),
   /** The queued message whose interrupt is on its way. */
@@ -696,7 +700,7 @@ data class LatchUiState(
   fun hasAgentSources(): Boolean = chatOwner != null && contentWindowOpen && !privacyCurtainVisible &&
     projectAccess?.full == true && projectAccess.hostId == activeHostId && (connectionState == "direct" || connectionState == "relay")
 
-  val sendingPrompt: Boolean get() = sendingPromptId != null
+  val sendingPrompt: Boolean get() = sendingPromptId != null || configFlight != null
 
   val earlierHasMore: Boolean
     get() = earlierStartIndex > 0
@@ -741,6 +745,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private val vaultIoDispatcher = Dispatchers.IO.limitedParallelism(1)
   val projects = ProjectController(this, _uiState, { workspaceClient }, vaultStore, vaultIoDispatcher)
   private val agents = AgentWorkspace(this, _uiState, { workspaceClient }, vaultStore, vaultIoDispatcher)
+  private val settings = SessionSettings(this, _uiState, { workspaceClient }, vaultStore, vaultIoDispatcher, ::loadSessionDetail)
   internal var snapshotVersion = 0L
     private set
   private val seenSessionsCache = ConcurrentHashMap<String, SeenSessionsRecord>()
@@ -824,6 +829,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   )
 
   private fun onNetworkRouteChanged(usable: Boolean, onLocalNetwork: Boolean) {
+    if (stageHydrated) return
     val client = workspaceClient
     if (_uiState.value.privacyCurtainVisible || _uiState.value.activeDevice == null) return
     if (!usable) return
@@ -873,7 +879,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         loadingEarlier = false,
         mentionCandidates = emptyList(),
         mentionLoading = false,
-        pendingWrite = null, sendingPromptId = null,
+        pendingWrite = null, sendingPromptId = null, configFlight = null, accountNames = emptyMap(),
         queuedPrompts = emptyList(),
         projectedTurns = emptyList(),
         settledTurns = emptyList(),
@@ -901,6 +907,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   fun onAppForegrounded(activity: FragmentActivity?) {
     backgroundGraceJob?.cancel()
     _uiState.update { it.copy(privacyCurtainVisible = false) }
+    if (stageHydrated) return
     if (vaultRead.isActive) {
       // A cold start is in front before the vault is read. The computer in it is connected to once it is.
       viewModelScope.launch {
@@ -1187,6 +1194,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     _uiState.update {
       it.copy(
         activeHostId = hostId,
+        configFlight = null, accountNames = emptyMap(), sessionFacts = null,
         projectId = null, projectAccess = null, projectPins = null, projectPinBusy = false, projectDetail = null, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectRoomQuestions = emptyList(), projectReviewId = null, workProposals = emptyList(), roomDrafts = emptyMap(), projectAgents = emptyList(),
         projectDrafts = emptyMap(), projectStartDrafts = emptyMap(), unavailableProjects = emptySet(), projectBusy = false, pendingWrite = null,
         availableProjects = emptyList(), sessions = emptyList(), workItems = emptyList(), notifications = emptyList(),
@@ -1612,6 +1620,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             fromCard = it.isCardPrompt,
             fromQuestion = it.isQuestionAnswer,
             fromAgent = it.kind == AgentCommand.kind,
+            fromConfig = it.kind == ConfigChange.KIND,
             projectId = it.workspaceId?.takeIf { _ -> it.kind == "project" },
           )
         } ?: st.pendingWrite,
@@ -2158,6 +2167,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     _uiState.update { if (it.pendingWrite?.requestId == requestId) it.copy(pendingWrite = null) else it }
   }
 
+  fun chooseSessionConfig(sessionId: String, id: String, value: String) = settings.choose(sessionId, id, value)
+
   fun retryPendingWrite() {
     val pending = _uiState.value.pendingWrite ?: return
     val hostId = _uiState.value.activeHostId
@@ -2169,6 +2180,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         }
       } else null
       if (hostId != _uiState.value.activeHostId || _uiState.value.pendingWrite != pending) return@launch
+      if (pending.fromConfig || stored?.kind == ConfigChange.KIND) {
+        settings.resolve(pending, stored, abandon = false)
+        return@launch
+      }
       if (pending.fromAgent || stored?.kind == AgentCommand.kind) {
         if (stored != null && stored.kind == AgentCommand.kind) agents.retry(stored)
         else postToast(if (_uiState.value.isZh) "请重新验证后核对原操作。" else "Verify again to check the original request.", true)
@@ -2204,6 +2219,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val hostId = _uiState.value.activeHostId
     val client = workspaceClient
     viewModelScope.launch {
+      if (pending.fromConfig) {
+        val lease = client?.currentLease ?: return@launch
+        val stored = withContext(vaultIoDispatcher) {
+          vaultStore.loadPendingWrites(lease.hostId, lease).firstOrNull { it.requestId == pending.requestId }
+        }
+        if (workspaceClient === client && client.currentLease === lease) settings.resolve(pending, stored, abandon = true)
+        return@launch
+      }
       if (pending.fromAgent) {
         agents.abandon(pending)
         return@launch
@@ -3487,6 +3510,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       (el as? JsonObject)?.get("id")?.str()
     }?.ifEmpty { listOf("standard") } ?: listOf("standard")
     val slashHarnesses = SlashHarnesses.read(catalog?.get("harnesses") as? JsonArray)
+    val accountNames = (catalog?.get("harnesses") as? JsonArray).orEmpty().filterIsInstance<JsonObject>().mapNotNull { item ->
+      val id = item["id"]?.str() ?: return@mapNotNull null
+      id to (item["name"]?.str()?.takeIf { it.isNotBlank() } ?: id)
+    }.toMap()
     loadPromptTemplates(version = catalog?.get("promptTemplatesVersion")?.str())
 
     val workspaces = (catalog?.get("workspaces") as? JsonArray) ?: (snapshot["workspaces"] as? JsonArray)
@@ -3726,6 +3753,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         unavailableProjects = unavailableProjects,
         availableHarnesses = harnesses,
         slashHarnesses = slashHarnesses,
+        accountNames = if (access != null && prev.contentWindowOpen && !prev.privacyCurtainVisible) accountNames else emptyMap(),
         availableProjects = projects,
         queueResumeSupported = "queueResume" in supported,
         features = supported,

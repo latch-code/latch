@@ -471,6 +471,7 @@ private fun ConversationPane(
     onMoveToBackground = { message, settled -> viewModel.moveCommandToBackground(sessionId, message, settled) },
     onStopBackground = { work -> viewModel.stopBackground(sessionId, work) },
     onSendOnward = { text, at -> viewModel.sendOnward(sessionId, text, at) },
+    onChooseConfig = { id, value -> viewModel.chooseSessionConfig(sessionId, id, value) },
     onContinueElsewhere = { upTo, prompt, harness, workspace, worktree ->
       viewModel.continueElsewhere(sessionId, upTo, prompt, harness, workspace, worktree)
     },

@@ -197,6 +197,7 @@ fun ConversationScreen(
   onMoveToBackground: (messageId: String, settled: () -> Unit) -> Unit = { _, _ -> },
   onStopBackground: (workId: String) -> Unit = {},
   onSendOnward: (text: String, at: Long?) -> Unit = { _, _ -> },
+  onChooseConfig: (id: String, value: String) -> Unit = { _, _ -> },
   onContinueElsewhere: (upTo: String, prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) -> Unit = { _, _, _, _, _ -> },
   onNotice: (String) -> Unit = {},
   onFillCardPrompt: ((String) -> Unit)? = null,
@@ -658,7 +659,7 @@ fun ConversationScreen(
     if (marked || cleared) ClearingStrip(engineDisplayName(session?.harnessId), cleared, isZh) { onMarkClearing(false) }
 
     val slash = state.slashContext(isRunning)
-    val slashMenu = remember(composer.text, composer.caret, facts, state.promptTemplates, slash, isZh) {
+    val slashMenu = remember(composer.text, composer.caret, facts != null, facts?.commands, state.promptTemplates, slash, isZh) {
       val caret = composer.caret
       if (caret == null || facts == null) null
       else SlashMenus.menu(composer.text, caret, facts.commands, state.promptTemplates, slash, isZh)
@@ -677,6 +678,8 @@ fun ConversationScreen(
         onEndRunNow(stopping)
       }
     }
+
+    SessionConfigControls(state, answerPending, onChooseConfig)
 
     // Concentric Composer (`26.dp` outer capsule, `4.dp` outer + `4.dp` inner = `8.dp` inset -> `36.dp` / `18.dp`-radius action button)
     ConcentricPromptComposer(
@@ -2363,7 +2366,7 @@ private fun ConversationHeader(
         colors = ButtonDefaults.buttonColors(containerColor = colors.ink, contentColor = colors.canvas),
         modifier = Modifier.heightIn(min = 40.dp),
       ) {
-        Text(if (isZh) "重试原请求" else "Retry")
+        Text(if (pw.fromConfig) (if (isZh) "核对并重试" else "Check and retry") else (if (isZh) "重试原请求" else "Retry"))
       }
     }
   }

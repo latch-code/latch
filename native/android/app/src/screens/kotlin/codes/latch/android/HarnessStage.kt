@@ -2,6 +2,7 @@ package codes.latch.android
 
 import codes.latch.android.model.ApprovalOptionItem
 import codes.latch.android.model.LatchUiState
+import codes.latch.android.model.ProjectAccess
 import codes.latch.android.model.QuestionCardItem
 import codes.latch.android.model.QuestionPromptItem
 import codes.latch.android.model.SessionFacts
@@ -12,7 +13,9 @@ import codes.latch.core.QuestionLimits
 import codes.latch.core.SessionCommand
 import codes.latch.core.SessionGoal
 import codes.latch.core.TranscriptTurnProjector
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -46,6 +49,17 @@ internal object HarnessStage {
   )
 
   fun apply(scene: String, state: LatchUiState): LatchUiState = when (scene) {
+    "session-config", "session-config-readonly", "session-config-saving" -> {
+      val settings = SessionFacts.read(Json.parseToJsonElement(settingsDetail).jsonObject, emptyList())
+      val device = requireNotNull(state.activeDevice)
+      state.open("codex", settings).copy(
+        features = setOf("configReceipts", "configCheck"),
+        projectAccess = ProjectAccess(device.hostId, device.deviceId, "sample", true, true, scene != "session-config-readonly",
+          true, "codex", false, false),
+        accountNames = mapOf("work" to "工作账号"),
+        configFlight = if (scene == "session-config-saving") settings.config?.choose("model", "small") else null,
+      )
+    }
     "slash-harness" -> state.open("codex", facts, draft = "/")
     "slash-search" -> state.open("codex", facts, draft = "/re")
     "slash-unlisted" -> state.open("cursor", facts.copy(commands = null), draft = "/")
@@ -57,6 +71,20 @@ internal object HarnessStage {
     "question-limits" -> state.open("qwen-code", facts, running = true).copy(activeQuestions = listOf(limited))
     else -> state
   }
+
+  private const val settingsDetail = """{"summary":{"id":"$SESSION","harnessId":"codex","level":"L3","mode":"agent","account":"work"},
+    "config":[
+      {"category":"model","id":"model","currentValue":"large","options":[
+        {"value":"large","name":"GPT Example","group":"常用模型"},{"value":"small","name":"GPT Mini","group":"常用模型"},
+        {"value":"older","name":"Previous","group":"其他模型","unavailable":"这个账号不能使用这个模型。"}]},
+      {"category":"thought_level","id":"thinking","currentValue":"medium","source":"launch","options":[
+        {"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]},
+      {"category":"mode","id":"mode","currentValue":"ask","options":[
+        {"value":"plan","name":"Read Only"},{"value":"ask","name":"Default"},
+        {"value":"review","name":"Auto Review"},{"value":"full","name":"Full Access"},{"value":"other","name":"Custom"}]}],
+    "permission":{"knownModes":["plan","ask","review","full"],"modeTiers":{
+      "plan":{"tier":"plan","line":"只读取项目文件。"},"ask":{"tier":"ask","line":"越过项目边界前先问你。"},
+      "review":{"tier":"model","line":"由模型判断要不要批准。"},"full":{"tier":"never","line":"可修改电脑上的文件，不再询问。"}}}}"""
 
   fun LatchUiState.open(harness: String, facts: SessionFacts, draft: String = "", running: Boolean = false) = copy(
     selectedSessionId = SESSION,

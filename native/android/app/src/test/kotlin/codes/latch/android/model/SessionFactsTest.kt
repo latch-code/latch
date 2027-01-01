@@ -54,6 +54,31 @@ class SessionFactsTest {
     assertFalse(live.contextCleared)
   }
 
+  @Test fun settingsStayBoundToTheCurrentSessionDeviceAndVerificationWindow() {
+    val facts = SessionFacts.read(Json.parseToJsonElement("""{"summary":{"id":"main","harnessId":"codex","level":"L3"},
+      "config":[{"category":"model","id":"model","currentValue":"a","options":[{"value":"a"},{"value":"b"}]}]}""").jsonObject, emptyList())
+    val access = ProjectAccess("host", "device", "instance", true, true, true, true, "codex", false, false)
+    val open = state("codex", facts).copy(activeHostId = "host", projectAccess = access, contentWindowOpen = true,
+      privacyCurtainVisible = false, connectionState = "direct", features = setOf("configReceipts"))
+    val change = open.shownConfig()!!.choose("model", "b")!!
+    assertTrue(open.offers(change))
+    val reading = open.copy(projectAccess = access.copy(writable = false))
+    assertEquals("a", reading.shownConfig()!!.controls.single().current)
+    assertFalse(reading.offers(change))
+    val saving = open.copy(configFlight = change)
+    assertTrue(saving.sendingPrompt)
+    assertEquals("a", saving.shownConfig()!!.controls.single().current)
+    assertFalse(open.copy(projectAccess = null).offers(change))
+    assertFalse(open.copy(connectionState = "offline").offers(change))
+    assertFalse(open.copy(activeHostId = "other").offers(change))
+    assertFalse(open.copy(sessions = listOf(session("codex").copy(archived = true))).offers(change))
+    assertNull(open.copy(features = emptySet()).shownConfig())
+    assertNull(open.copy(contentWindowOpen = false).shownConfig())
+    assertNull(open.copy(privacyCurtainVisible = true).shownConfig())
+    assertNull(open.copy(selectedSessionId = "other").shownConfig())
+    assertNull(open.copy(sessions = listOf(session("standard"))).shownConfig())
+  }
+
   @Test fun sendsAndForksOnlyWhereThisDeviceAndItsHostCan() {
     val open = state("codex")
     assertEquals(TurnEnd.Can(send = true), open.onward())
