@@ -1,8 +1,12 @@
 import { bareVersion } from '../version-line.ts'
+import { DSH_GOAL_METHOD, dshDialect } from '../wires/dialects/dsh.ts'
 import type { HarnessProfile } from './types.ts'
-import { DSH_MODES, prepareDshMode, readDshMode } from './dsh-mode.ts'
+import { metaCallUsage } from './call-usage.ts'
+import { readDshGoal } from './dsh-activity.ts'
+import { DSH_COMMANDS, DSH_MODES, prepareDshMode, readDshMode } from './dsh-mode.ts'
 import { pairedModels } from './gateway-model.ts'
 import { routeContextTokens } from './route-window.ts'
+import { readDshSubagentCall } from './subagent-calls.ts'
 
 const GATEWAY_PROVIDER = 'latch-gateway'
 const GATEWAY_MODELS = pairedModels(GATEWAY_PROVIDER)
@@ -46,6 +50,26 @@ export const dshProfile: HarnessProfile = {
   presetId: 'dsh',
   version: 5,
   processMode: { prepare: prepareDshMode, read: readDshMode },
+  dialect: dshDialect,
+  extensions: { notifications: { [DSH_GOAL_METHOD]: readDshGoal } },
+  // Its ACP counts none: `latch-activity` tells each model call's, those of its subagents too.
+  usageScope: 'turn',
+  callUsage: metaCallUsage,
+  readSubagentCall: readDshSubagentCall,
+  commands: {
+    refused: [
+      { names: ['permission'], why: 'terminal', instead: 'permission' },
+      { names: DSH_COMMANDS, why: 'terminal' },
+    ],
+  },
+  // Its first prompt fails as an internal error (seen in a real run of 0.4.0-rc.2).
+  notSignedIn: ({ message }) => /llm-(?:deepseek|pi-ai): no (?:API key|credential) for provider route|Sign in to DeepSeek/u.test(message),
+  // Only Latch's own plugin lists commands here: dsh's own, and a person's skill under the name of one it does not run.
+  readCommand(command) {
+    const meta = command._meta
+    const scope = typeof meta === 'object' && meta !== null ? (meta as { scope?: unknown }).scope : undefined
+    return scope === 'project' || scope === 'user' ? { scope } : undefined
+  },
   // dsh has no way to delete a session, and even the empty one of a list read is written to its history.
   removesOwnSessions: true,
   // dsh-acp offers `reasoning_effort` when the exact model declares one (its README).

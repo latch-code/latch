@@ -72,7 +72,9 @@ Latch 绝不调用 `authenticate`、绝不读取钥匙串或 CLI 登录令牌文
 
 ### DeepSeek Harness 的会话日志
 
-仅当启用 `cliUsage`、满足同上官方预设与 `--dump-config` 校验、非网关且非外部接入的轮次未自报 token 时，在轮次结束 1 秒后以 `O_NOFOLLOW` 只读流式解压 `<默认或绑定 DSH_HOME>/sessions/<projectKey(cwd)>/<UUID>/session.v4.jsonl.zstd`（`apps/host/src/cli-usage.ts`，压缩 ≤ 64 MiB、解压 ≤ 256 MiB、单行 ≤ 16 MiB、≤ 10 万事件、10 秒超时）：核对首行 v4 头 ID 与 `cwd` 后，仅当全部 dsh 轮次完整落在本轮时间窗内、每条 `assistant/message` 均含 `usage` 且未建过子 Agent 时，将输入（加回缓存）与输出累加写入 `usage/turns-*.jsonl`（不写 `TurnStats`、失败静默）。
+轮次的 token 通常由 Latch 的 `latch-activity` 插件报告（[DeepSeek Harness](commands-and-turns.md#各家的命令与私有方法)）。仅当启用 `cliUsage`、满足同上官方预设与 `--dump-config` 校验、非网关且非外部接入的轮次未自报 token 时，在轮次结束 1 秒后以 `O_NOFOLLOW` 只读流式解压 `<默认或绑定 DSH_HOME>/sessions/<projectKey(cwd)>/<UUID>/session.v4.jsonl.zstd`（`apps/host/src/cli-usage.ts`，压缩 ≤ 64 MiB、解压 ≤ 256 MiB、单行 ≤ 16 MiB、≤ 10 万事件、10 秒超时）：核对首行 v4 头 ID 与 `cwd` 后，仅当全部 dsh 轮次完整落在本轮时间窗内、每条 `assistant/message` 均含 `usage` 且未建过子 Agent 时，将输入（加回缓存）与输出累加写入 `usage/turns-*.jsonl`（不写 `TurnStats`、失败静默）。
+
+DSH 自带的 `session-log-deepseek` 插件默认随发往 `deepseek.com` 的模型请求上传会话事件，`DSH_TELEMETRY_DISABLED` 对它不起作用。经 Latch 网关时关闭；使用本人登录时 Latch 不改这项设置，不想上传就在 DSH 的配置里把该插件设为 `enabled: false`。
 
 ## 经 Latch 使用模型服务
 

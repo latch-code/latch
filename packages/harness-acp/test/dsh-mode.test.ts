@@ -185,6 +185,8 @@ rl.on('line', line => {
       })
       send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
     }
+  } else if (msg.method === 'session/close') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} })
   } else if (msg.method === 'session/cancel') {
     if (activePrompt !== null) {
       const id = activePrompt
