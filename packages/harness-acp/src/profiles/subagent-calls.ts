@@ -2,11 +2,12 @@ import type { Subagent, SubagentWorkspaceMode } from '@latch-code/protocol'
 import { extractAntigravityConversationId } from '../antigravity-store.ts'
 import { blockText } from '../mapping.ts'
 import { toolContent, type ToolFields } from '../protocol.ts'
+import { launchedTask } from '../wires/dialects/qwen-agents.ts'
 import type { SessionUpdate, SubagentCallAction } from './types.ts'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-function nonEmptyString(value: unknown): string | undefined {
+export function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
@@ -15,7 +16,7 @@ function workspaceMode(value: unknown): SubagentWorkspaceMode | undefined {
   return undefined
 }
 
-function outputTextOf(fields: ToolFields): string | undefined {
+export function outputTextOf(fields: ToolFields): string | undefined {
   const parts: string[] = []
   for (const item of fields.content ?? []) {
     const parsed = toolContent.safeParse(item)
@@ -33,6 +34,39 @@ function outputTextOf(fields: ToolFields): string | undefined {
     }
   }
   return undefined
+}
+
+/** A subagent's title where its call has none: the first line of what it is to do. */
+export const firstLine = (text: string | undefined) => text?.trim().split('\n', 1)[0]
+
+type Spawn = Extract<SubagentCallAction, { kind: 'spawn' }>
+type Said = Pick<Spawn, 'title' | 'role' | 'description' | 'prompt' | 'model' | 'workspaceMode' | 'childSessionId' | 'continuationOf'>
+
+interface Ending {
+  /** It goes on after its call is done. */
+  background?: boolean | undefined
+  /** It was stopped, whatever became of the call. */
+  stopped?: boolean | undefined
+  /** What it answered, or why it failed. */
+  output?: string | undefined
+}
+
+/** What a call that starts a subagent makes of its row. */
+export function spawned(
+  fields: ToolFields,
+  said: { [Key in keyof Said]: Said[Key] | undefined },
+  { background = false, stopped = false, output = outputTextOf(fields) }: Ending = {},
+): Spawn {
+  const ended = fields.status === 'failed' ? 'failed' : fields.status === 'completed' && !background ? 'done' : 'running'
+  const status = stopped ? 'cancelled' : ended
+  return {
+    kind: 'spawn',
+    ...(Object.fromEntries(Object.entries(said).filter(([, value]) => value !== undefined)) as Said),
+    ...(background ? { async: true } : {}),
+    status,
+    ...(status === 'done' && output ? { result: output } : {}),
+    ...(status === 'failed' && output ? { error: output } : {}),
+  }
 }
 
 function antigravityToolName(fields: ToolFields): string | undefined {
@@ -259,32 +293,83 @@ export function readOpenCodeSubagentCall(fields: ToolFields): SubagentCallAction
   }
 }
 
-/** Recognizes goose's `delegate` and `summon` subagent tools. */
-export function readGooseSubagentCall(fields: ToolFields): SubagentCallAction | undefined {
-  const rawName = nonEmptyString(fields.name)
-  const bare = rawName ? /^(?:[a-z0-9_-]+(?:\s*[:/.]\s*|__))?(delegate|summon)$/iu.exec(rawName)?.[1]?.toLowerCase() : undefined
-  if (!bare) return undefined
-  const input = isRecord(fields.rawInput) ? fields.rawInput : undefined
-  const prompt = nonEmptyString(input?.instructions) ?? nonEmptyString(input?.prompt) ?? nonEmptyString(input?.task)
-  const role = nonEmptyString(input?.source) ?? nonEmptyString(input?.recipe) ?? nonEmptyString(input?.agent)
-  const description = nonEmptyString(input?.description) ?? nonEmptyString(input?.summary)
-  // On `tool_call` require recognizable subagent fields; `tool_call_update` may carry status/output alone.
-  if (fields.rawInput !== undefined && !prompt && !role && !description) return undefined
-  const background = input?.async === true
-  const output = outputTextOf(fields)
-  const status: Subagent['status'] =
-    fields.status === 'failed' ? 'failed' : fields.status === 'completed' ? (background ? 'running' : 'done') : 'running'
-  return {
-    kind: 'spawn',
-    ...(description || role ? { title: description ?? role! } : { title: bare }),
-    ...(role ? { role } : {}),
-    ...(description ? { description } : {}),
-    ...(prompt ? { prompt } : {}),
-    ...(background ? { async: true } : {}),
-    status,
-    ...(status === 'done' && output ? { result: output } : {}),
-    ...(status === 'failed' && output ? { error: output } : {}),
+/** goose's `delegate`, `summon` in older versions; its extension's name may come before, and what it is given after. */
+const GOOSE_DELEGATE = /^(?:[a-z0-9_-]+(?:\s*[:/.]\s*|__))?(?:delegate|summon)(?: · .*)?$/iu
+
+/**
+ * Recognizes goose's calls that start a subagent. Such a call is done once the subagent began, which its answer names;
+ * goose itself then waits for it.
+ */
+export function readGooseSubagentCall(fields: ToolFields, update?: SessionUpdate): SubagentCallAction | undefined {
+  if (!GOOSE_DELEGATE.test(nonEmptyString(fields.name) ?? nonEmptyString(fields.title) ?? '')) return undefined
+  const input = isRecord(fields.rawInput) ? fields.rawInput : {}
+  const first = (...keys: string[]) => keys.map(key => nonEmptyString(input[key])).find(Boolean)
+  const [prompt, role, description] = [
+    first('instructions', 'prompt', 'task'),
+    first('source', 'recipe', 'agent'),
+    first('description', 'summary'),
+  ]
+  const continuationOf = first('resume')
+  if (fields.rawInput !== undefined && !prompt && !role && !description && !continuationOf) return undefined
+  const goose = isRecord(update?._meta) ? update._meta.goose : undefined
+  const childSessionId = isRecord(goose) ? nonEmptyString(goose.subagentSessionId) : undefined
+  return spawned(
+    childSessionId && fields.status === 'completed' ? { ...fields, status: 'in_progress' } : fields,
+    { title: description ?? role ?? firstLine(prompt) ?? 'delegate', role, prompt, model: first('model'), childSessionId, continuationOf },
+    { background: input.async === true },
+  )
+}
+
+/** Recognizes Copilot's `task` and `write_agent`. Its calls are named by title alone, which is the task's own for a `task`. */
+export function readCopilotSubagentCall(fields: ToolFields): SubagentCallAction | undefined {
+  const input = isRecord(fields.rawInput) ? fields.rawInput : {}
+  const [role, prompt, title] = [input.agent_type, input.prompt, input.description].map(nonEmptyString)
+  if (role && prompt && title && nonEmptyString(input.name))
+    return spawned(fields, { title, role, prompt, model: nonEmptyString(input.model) }, { background: input.mode === 'background' })
+  const [targetId, message] = [input.agent_id, input.message].map(nonEmptyString)
+  if (fields.title !== 'write_agent' || !targetId || !message) return undefined
+  const failed = fields.status === 'failed'
+  return { kind: 'message', targetId: targetId.toLowerCase(), prompt: message, settled: failed || fields.status === 'completed', failed }
+}
+
+/**
+ * Recognizes Qwen Code's `agent` (0.27.4 `agent.ts`), which its model mostly calls through the wrapper for tools it has to
+ * look up. The call counts as done though the subagent failed, was stopped or goes on: its result says which.
+ */
+export function readQwenSubagentCall(fields: ToolFields): SubagentCallAction | undefined {
+  const input = isRecord(fields.rawInput) ? fields.rawInput : {}
+  const [description, prompt, role, model] = [input.description, input.prompt, input.subagent_type, input.model].map(nonEmptyString)
+  const title = description ?? role
+  const [targetId, message] = [input.task_id, input.message].map(nonEmptyString)
+  if (fields.name === 'send_message' && targetId && message) {
+    // One that was stopped takes none, and the call says so.
+    if (fields.status === 'failed') return undefined
+    return fields.status === 'completed'
+      ? { kind: 'message', targetId, prompt: message, settled: true, failed: false }
+      : { kind: 'undecided' }
   }
+  // Its model is still writing the call.
+  if (fields.name === 'tool_call' || (fields.name === 'agent' && !title))
+    return fields.status == null || fields.status === 'pending' ? { kind: 'undecided' } : undefined
+  if (fields.name !== 'agent') return undefined
+  const ended = fields.status === 'completed' && isRecord(fields.rawOutput) ? fields.rawOutput.status : undefined
+  const background = fields.status === 'completed' ? ended === 'background' || ended === 'running' : input.run_in_background === true
+  const workspaceMode = input.isolation === 'worktree' ? ('worktree' as const) : undefined
+  const said = { title, role, prompt, model, workspaceMode, childSessionId: launchedTask(fields) }
+  const row = spawned(ended === 'failed' ? { ...fields, status: 'failed' } : fields, said, { background })
+  return { ...row, childSessionSuffix: `/${fields.toolCallId}`, ...(ended === 'cancelled' ? { status: 'cancelled' } : {}) }
+}
+
+/**
+ * Recognizes DeepSeek Harness's `subagent` and `subagent_fork` (0.4.0-rc.2 `dsh-tool-subagent`): the call is done once the
+ * subagent began, whose session Latch's plugin names. Its ACP gives a call's name as the title.
+ */
+export function readDshSubagentCall(fields: ToolFields): SubagentCallAction | undefined {
+  const tool = nonEmptyString(fields.name) ?? nonEmptyString(fields.title)
+  const input = isRecord(fields.rawInput) ? fields.rawInput : {}
+  const [title, prompt, role, model] = [input.description, input.prompt, input.agent_preset, input.model].map(nonEmptyString)
+  if ((tool !== 'subagent' && tool !== 'subagent_fork') || !prompt) return undefined
+  return spawned(fields, { title: title ?? firstLine(prompt), role, prompt, model }, { background: true })
 }
 
 const STANDARD_AGENT_TOOLS = new Set(['Agent', 'Task', 'task', 'subagent', 'spawn_agent'])
@@ -296,7 +381,7 @@ function subagentTypeRole(value: unknown): string | undefined {
   return nonEmptyString(value.name) ?? nonEmptyString(value.kind)
 }
 
-/** Recognizes explicit `Agent` / `Task` / `task` / `subagent` delegation tools in Qwen Code, Grok Build and Cursor. */
+/** Recognizes explicit `Agent` / `Task` / `task` / `subagent` delegation tools in Grok Build and Cursor. */
 export function readStandardSubagentCall(fields: ToolFields): SubagentCallAction | undefined {
   const tool = nonEmptyString(fields.name)
   if (!tool || !STANDARD_AGENT_TOOLS.has(tool)) return undefined
@@ -309,21 +394,9 @@ export function readStandardSubagentCall(fields: ToolFields): SubagentCallAction
     ?? nonEmptyString(input?.role)
   const description = nonEmptyString(input?.description)
   if (fields.rawInput !== undefined && !prompt && !role && !description) return undefined
-  const model = nonEmptyString(input?.model)
-  const background = input?.run_in_background === true || input?.async === true
-  const output = outputTextOf(fields)
-  const status: Subagent['status'] =
-    fields.status === 'failed' ? 'failed' : fields.status === 'completed' ? (background ? 'running' : 'done') : 'running'
-  return {
-    kind: 'spawn',
-    ...(role || description ? { title: role ?? description! } : { title: tool }),
-    ...(role ? { role } : {}),
-    ...(description ? { description } : {}),
-    ...(prompt ? { prompt } : {}),
-    ...(model ? { model } : {}),
-    ...(background ? { async: true } : {}),
-    status,
-    ...(status === 'done' && output ? { result: output } : {}),
-    ...(status === 'failed' && output ? { error: output } : {}),
-  }
+  return spawned(
+    fields,
+    { title: role ?? description ?? tool, role, description, prompt, model: nonEmptyString(input?.model) },
+    { background: input?.run_in_background === true || input?.async === true },
+  )
 }

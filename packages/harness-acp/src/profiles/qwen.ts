@@ -1,40 +1,13 @@
 import type { ModelWire } from '@latch-code/protocol'
 import { z } from 'zod'
-import type { TurnTokens } from '../protocol.ts'
+import { GOAL_UPDATE } from '../protocol.ts'
+import { toolQuestionAsk } from '../questions.ts'
 import { bareVersion } from '../version-line.ts'
-import type { GatewayModelValues, HarnessProfile, SessionUpdate } from './types.ts'
-import { readStandardSubagentCall } from './subagent-calls.ts'
-
-/** A whole count a sum of them can still hold exactly; anything else is not a count. */
-const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
-/**
- * The `_meta.usage` of the empty `agent_message_chunk` Qwen Code sends after each model call, its own and its subagents'
- * (0.26.8 `createTranscriptUsageUpdate`, from `emitUsageMetadata`): input with the cached part inside it, as every one
- * of its content generators counts `promptTokenCount`.
- */
-const callMeta = z.object({
-  _meta: z.object({
-    usage: z.object({
-      inputTokens: count,
-      outputTokens: count,
-      cachedReadTokens: count.optional().catch(undefined),
-      thoughtTokens: count.optional().catch(undefined),
-    }),
-  }),
-})
-
-function qwenCallUsage(update: SessionUpdate): TurnTokens | undefined {
-  if (update.sessionUpdate !== 'agent_message_chunk') return undefined
-  const parsed = callMeta.safeParse(update)
-  if (!parsed.success) return undefined
-  const { inputTokens, outputTokens, cachedReadTokens, thoughtTokens } = parsed.data._meta.usage
-  return {
-    inputTokens,
-    outputTokens,
-    ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
-    ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
-  }
-}
+import { QWEN_GOAL_METHOD, type QwenGoal } from '../wires/dialects/qwen-work.ts'
+import { qwenDialect } from '../wires/dialects/qwen.ts'
+import type { CommandDetails, CommandPolicy, GatewayModelValues, HarnessProfile, SessionUpdate } from './types.ts'
+import { metaCallUsage } from './call-usage.ts'
+import { readQwenSubagentCall } from './subagent-calls.ts'
 
 const GATEWAY_SETTINGS = 'qwen-system-settings.json'
 
@@ -120,6 +93,154 @@ function routedSettings(baseUrl: string, wire: ModelWire, model: string, models:
   }
 }
 
+/** The call its question tool asks permission for (0.27.3 `permissionUtils.ts`): the questions are in the call's `_meta`. */
+const askedQuestions = z.object({
+  toolCallId: z.string().min(1).max(256),
+  _meta: z.object({ qwenInteractionKind: z.literal('user_question'), qwenQuestions: z.unknown() }),
+})
+
+/**
+ * Its commands over ACP (0.27.4, each command's `supportedModes`). The terminal's own are not in its list, and it answers
+ * one typed here with an error.
+ */
+const QWEN_COMMANDS: CommandPolicy = {
+  spaced: true,
+  hidden: ['auth', 'connect', 'login', 'commit', 'statusline'],
+  clears: ['clear', 'reset', 'new'],
+  refused: [
+    { names: ['config', 'import-config', 'output-style', 'language'], why: 'settings' },
+    // Alone they say what is in use. With words they write the person's own default for every session, and Qwen Code
+    // reports no change of this one.
+    { names: ['model', 'effort'], except: [''], why: 'settings', instead: 'model' },
+    // `review [focus]` asks the model that is set; any other word is a model to set, or `off`.
+    { names: ['advisor'], except: ['', 'review'], why: 'settings' },
+    { names: ['directory', 'dir'], only: ['add'], why: 'folders', instead: 'folders' },
+    { names: ['update'], why: 'program' },
+    { names: ['bug'], why: 'publish' },
+    { names: ['rename', 'tag'], why: 'terminal', instead: 'rename' },
+    { names: ['approval-mode', 'permissions', 'plan'], why: 'terminal', instead: 'permission' },
+    { names: ['branch', 'fork'], why: 'terminal', instead: 'fork' },
+    { names: ['resume', 'continue', 'history'], why: 'terminal', instead: 'history' },
+    { names: ['delete'], why: 'terminal', instead: 'delete' },
+    { names: ['copy'], why: 'terminal', instead: 'copy' },
+    { names: ['mcp'], why: 'terminal', instead: 'mcp' },
+    { names: ['logout'], why: 'terminal', instead: 'account' },
+    { names: ['cd'], why: 'terminal', instead: 'new-session' },
+    {
+      names: [
+        '?',
+        'agents',
+        'arena',
+        'editor',
+        'exit',
+        'help',
+        'ide',
+        'memory',
+        'peers',
+        'quit',
+        'recap',
+        'reload-plugins',
+        'rewind',
+        'rollback',
+        'settings',
+        'setup-github',
+        'terminal-setup',
+        'theme',
+        'tools',
+        'trust',
+        'vim',
+        'voice',
+      ],
+      why: 'terminal',
+    },
+  ],
+}
+
+const listedCommand = z.object({
+  _meta: z.object({
+    source: z.string(),
+    sourceLabel: z.string().optional().catch(undefined),
+    altNames: z.array(z.string().max(100)).max(20).optional().catch(undefined),
+  }),
+})
+/** Whose a listed command is, by its `source` (0.27.4 `services/types.ts`); what Qwen Code ships has none. */
+const COMMAND_SCOPES: ReadonlyMap<string, NonNullable<CommandDetails['scope']>> = new Map([
+  ['skill-dir-command', 'user'],
+  ['workflow-command', 'user'],
+  ['plugin-command', 'plugin'],
+  ['mcp-prompt', 'mcp'],
+])
+/** A project's skill, in the language Qwen Code speaks; a command file has one label wherever it lies. */
+const PROJECT_LABELS: ReadonlySet<string | undefined> = new Set(['Project', '项目'])
+
+function readQwenCommand(command: Readonly<Record<string, unknown>>): CommandDetails | undefined {
+  const parsed = listedCommand.safeParse(command)
+  if (!parsed.success) return undefined
+  const { source, sourceLabel, altNames } = parsed.data._meta
+  const scope = COMMAND_SCOPES.get(source)
+  return {
+    ...(altNames?.length ? { aliases: altNames } : {}),
+    ...(scope ? { scope: scope === 'user' && PROJECT_LABELS.has(sourceLabel) ? 'project' : scope } : {}),
+  }
+}
+
+const GOAL_STATUS = {
+  active: 'active',
+  paused: 'paused',
+  blocked: 'blocked',
+  usage_limited: 'limited',
+  complete: 'complete',
+} as const satisfies Record<QwenGoal['status'], string>
+const GOAL_COMMANDS = { pause: '/goal pause', resume: '/goal resume', clear: '/goal clear' }
+/**
+ * What Qwen Code itself writes as the reason of a goal's state (0.27.4 `core/src/goals/goal-protocol.ts`). The words of
+ * its model and of the check are shown as they are.
+ */
+const GOAL_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^(?:Interrupted by the user\. Run \/goal resume to continue|Paused with \/goal pause)\.$/u, ''],
+  [/^Three Goal turns in a row recorded nothing to judge\b.*$/su, '连续 3 轮没有进展'],
+  [/^The Goal turn could not finish: (.+)\. Run \/goal resume to continue\.$/su, '运行失败：$1'],
+  [/^The Goal turn could not finish\b.*$/su, '运行失败'],
+  [/^The Goal verifier could not judge the proposal: (.+)\. Run \/goal resume to continue\.$/su, '无法检查是否完成：$1'],
+  [/^The Goal verifier could not judge the proposal\b.*$/su, '无法检查是否完成'],
+  [/^The Goal spent its autonomous token budget \(([\d,]+) tokens?\)\..*$/su, '已到 $1 token 上限'],
+  [/^The Goal ran its Goal-turn budget \(([\d,]+) turns?\)\..*$/su, '已到 $1 轮上限'],
+  [/^The Goal ran its active-time budget \(([\d,]+) minutes?\)\..*$/su, '已到 $1 分钟上限'],
+  [/^The Goal ran its active-time budget \(([\d,]+) seconds?\)\..*$/su, '已到 $1 秒上限'],
+  [/^The session token limit was exceeded\b.*$/su, '会话已到 token 上限'],
+  [/^A Stop hook blocked this session too many times\b.*$/su, 'Stop hook 多次拦下结束'],
+  [/^The session started closing before the turn finished\b.*$/su, '会话已关闭'],
+  [/^The current Goal revision exceeded the\b.*$/su, '目标记录太长，请重新设定'],
+]
+const goalReport = z.object({
+  sessionId: z.string(),
+  goal: z
+    .object({
+      objective: z.string(),
+      status: z.enum(['active', 'paused', 'blocked', 'usage_limited', 'complete']),
+      lastReason: z.string().optional(),
+    })
+    .nullable(),
+})
+
+function qwenGoal(params: unknown, sessionKey: string): SessionUpdate | undefined {
+  const { data } = goalReport.safeParse(params)
+  if (!data || (JSON.parse(sessionKey) as unknown[])[1] !== data.sessionId) return undefined
+  if (!data.goal) return { sessionUpdate: GOAL_UPDATE, goal: null }
+  const { objective, status, lastReason = '' } = data.goal
+  const own = GOAL_REASONS.find(([pattern]) => pattern.test(lastReason))
+  const reason = own ? lastReason.replace(...own) : lastReason
+  return {
+    sessionUpdate: GOAL_UPDATE,
+    goal: {
+      objective,
+      status: GOAL_STATUS[status],
+      ...(reason ? { reason } : {}),
+      commands: GOAL_COMMANDS,
+    },
+  }
+}
+
 export const qwenProfile: HarnessProfile = {
   presetId: 'qwen',
   // 2: a model choice is marked as the session's alone, and a session on a model service gets private system settings
@@ -131,8 +252,33 @@ export const qwenProfile: HarnessProfile = {
   // companion does (0.27.4 `acpAgent.ts`, `SessionService.removeSession`). The folder picks the project directory.
   deleteMethod: 'deleteSession',
   deleteWithFolder: true,
+  dialect: qwenDialect,
+  extensions: { notifications: { [QWEN_GOAL_METHOD]: qwenGoal } },
+  commands: QWEN_COMMANDS,
+  readCommand: readQwenCommand,
   // Its installed entry runs a version from `<QWEN_HOME>/updates/npm/` when it updated itself (`scripts/cli-entry.js`).
   selfUpdates: true,
+  // The answers go beside the outcome, by the question's position. Cancelling any ask ends its turn, so a person who
+  // will not answer submits none instead: it then tells its model so, and the turn goes on.
+  readQuestion(toolCall, options) {
+    const parsed = askedQuestions.safeParse(toolCall)
+    const submit = options.find(option => option.kind === 'allow_once')
+    if (!parsed.success || !submit) return undefined
+    const submitted = (answers: Record<string, string>) => ({ outcome: { outcome: 'selected', optionId: submit.optionId }, answers })
+    return toolQuestionAsk(
+      parsed.data._meta.qwenQuestions,
+      {
+        answered: answers =>
+          submitted(
+            Object.fromEntries(
+              answers.map(({ index, picks, own }) => [String(index), [...picks, ...(own === undefined ? [] : [own])].join(', ')]),
+            ),
+          ),
+        unanswered: declined => (declined ? submitted({}) : { outcome: { outcome: 'cancelled' } }),
+      },
+      parsed.data.toolCallId,
+    )
+  },
   // Its `session/set_config_option` already keeps a model choice to the session; this says so wherever it reads it.
   modelSetMeta: { 'qwen.session.modelPersistDefault': false },
   // Read in the sources of 0.26.8 and 0.27.3: per-model `wireApi`, `envKey` and the session-only model choice over ACP.
@@ -191,10 +337,11 @@ export const qwenProfile: HarnessProfile = {
   // Workspace settings, commands, agents and extensions; the skills it also reads from `.agents/skills` (which may carry
   // hooks) and the project's MCP servers (0.27.4 `skill-manager.ts`, `mcpJson.ts`).
   projectConfigPaths: ['.qwen', '.agents/skills', '.mcp.json'],
-  // Its prompt answer carries no usage; each model call's arrives as an update, summed into the turn.
+  // Its prompt answer carries no usage; each model call's arrives as an update, its own and its subagents' (0.26.8
+  // `createTranscriptUsageUpdate`), summed into the turn. Every one of its content generators counts the cached part in.
   usageScope: 'turn',
-  callUsage: qwenCallUsage,
-  readSubagentCall: fields => readStandardSubagentCall(fields),
+  callUsage: metaCallUsage,
+  readSubagentCall: readQwenSubagentCall,
   // Qwen Code names the tool a call runs only in `_meta.toolName`, where ACP has `name`.
   normalizeUpdate(update) {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return update

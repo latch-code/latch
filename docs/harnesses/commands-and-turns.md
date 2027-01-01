@@ -8,6 +8,7 @@ sources:
   - packages/harness-acp/src/command-cache.ts
   - packages/harness-acp/src/wires/dialect.ts
   - packages/harness-acp/src/wires/own-work.ts
+  - packages/harness-acp/src/wires/dialects
   - packages/protocol/src/session-commands.ts
 ---
 # 会话命令、自己开始的轮次与目标

@@ -207,8 +207,8 @@ describe('property: the rows a turn leaves', () => {
     // in the background when the turn ends.
     const task = {
       toolCallId: 'call_t',
-      name: 'Task',
-      title: 'Task',
+      name: 'agent',
+      title: 'Agent: helper',
       kind: 'other',
       rawInput: { description: 'helper', prompt: 'look around', run_in_background: true },
     }
