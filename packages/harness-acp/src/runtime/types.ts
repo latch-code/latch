@@ -27,6 +27,7 @@ import type {
 import type { AntigravityParentTurnProgress, AntigravityStorePlace } from '../antigravity-store.ts'
 import type { Capture } from '../history.ts'
 import type { ToolState } from '../mapping.ts'
+import type { ReportedCommand } from './command-policy.ts'
 import type { LaunchFolders } from '../permission.ts'
 import { CARRY_METHOD, FORK_METHOD, type PermissionOption, type RpcId, type TurnTokens } from '../protocol.ts'
 import type { StoredRow } from '../rows.ts'
@@ -55,6 +56,7 @@ export type DetailStaticFields = Pick<
   | 'skills'
   | 'skillsTruncated'
   | 'plan'
+  | 'goal'
   | 'config'
   | 'startChoices'
   | 'contextCleared'
@@ -97,6 +99,13 @@ export const OUTPUT_NOTIFY_MS = 125
 export const OUTPUT_FIELDS: ReadonlySet<string> = new Set(['sessionUpdate', 'toolCallId', 'status', 'content', 'rawOutput'])
 export const UNRECOGNIZED_METHODS = 8
 export const UNRECOGNIZED_PARAMS_LIMIT = 2000
+
+/** What a process reports from the moment its agent begins a turn by itself until the runtime says whether it takes it. */
+export interface HeldTurn {
+  reports: Array<{ method: string; params: unknown; ofTurn?: true | undefined }>
+  /** Once the reports are applied, or dropped with the turn: what the agent asks meanwhile waits for it. Never rejects. */
+  answered: Promise<void>
+}
 
 /** The agent process of one session (or of a removed session being deleted) and what `initialize` reported. */
 export interface Live {
@@ -163,8 +172,16 @@ export interface Live {
     skills?: Map<string, { skills?: SessionSkill[]; skillsTruncated?: true; plugins?: HarnessPluginReport }>
     onReport?: (sessionId: string) => void
   }
+  /**
+   * By ACP session, every name its last report gave a command, aliases included, with the hidden ones and those past the
+   * display limit. A prompt that starts with one goes alone: an agent takes a command only at the start of a message.
+   */
+  commandNames?: Map<string, ReadonlyMap<string, ReportedCommand>>
   /** Reports from the process-local permission service, including sessions not yet bound by their ACP response. */
   processModes?: Map<string, string>
+  /** The last turn sent to it was a person's own (`CreateTaskInput.ownTurns`): it may begin turns by itself until one is stopped. */
+  ownTurns?: true
+  heldTurn?: HeldTurn
   /** Dedicated to exactly one text-only consultation; its successor must spawn again. */
   consultationRun?: string
   consultationExecution?: string
@@ -267,6 +284,21 @@ export interface Run {
   userText?: string
   /** Host execution-side guide for this turn only. */
   turnGuide?: string
+  /** The process may begin turns by itself after this one (`CreateTaskInput.ownTurns`). */
+  ownTurns?: true
+  /** The prompt is one of the harness's commands, sent alone. */
+  nativeCommand?: true
+  /** With it: after the command the harness's model sees none of the conversation (`CommandPolicy.clears`). */
+  clearsContext?: true
+  /** With it: by the command the person names the session (`CommandPolicy.renames`); the name, once it was reported. */
+  renames?: true | string
+  /**
+   * The person let the harness leave its plan or switch its mode, by an answer that names no mode: the next change it
+   * reports is the one they allowed (`next`), or that change was reported (`reported`).
+   */
+  modeAllowed?: 'next' | 'reported'
+  /** A turn the harness began by itself, until its record is written: what it asks waits for this. Never rejects. */
+  admission?: Promise<void>
   attachments?: AttachmentRef[]
   attachmentController?: AbortController
   sensitiveOutput?: boolean
@@ -334,7 +366,7 @@ export interface Run {
   lastWakeupKind?: 'thought' | 'tool' | 'text'
   wakeupTurnEnded?: boolean
   wakeReactiveWait?: () => void
-  /** In-flight or accepted additions sent since the last visible output. A definite refusal removes only its own ID. */
+  /** In-flight or accepted additions sent since the last visible output, without commands carried out. A definite refusal removes only its own ID. */
   steersSinceOutput?: Set<string>
   /** Active `session/prompt` handoff state for harnesses whose concurrent `session/prompt` steers the turn (`promptSteer`). */
   promptTurn?: PromptTurn
@@ -381,11 +413,15 @@ export interface Permission {
   tool: ToolState
   /** Asked by this subagent: its call is a step of the subagent's row. */
   child?: Child
+  /** The name of a subagent that `child` started, when that one asks: it has no row of the session's. */
+  nested?: string
   /** Asked after its turn ended: the session's status once nothing waits. */
   statusAfter?: TaskStatus
   /** Everything the agent offered; only `visible` options can be chosen. */
   options: PermissionOption[]
   visible: PermissionOption[]
+  /** Allowing it lets the harness switch its mode. */
+  switches?: true
   claimed: boolean
   answer(result: unknown): void
   fail(error: Error): void

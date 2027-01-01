@@ -17,7 +17,7 @@ import { clip, modelName } from '../mapping.ts'
 import type { LaunchFolders } from '../permission.ts'
 import type { ProjectConfig } from '../project-config.ts'
 import type { AcpRecord } from '../store.ts'
-import { isModeOption, modeOption, type RuntimeContext } from './context.ts'
+import { chooseMode, expectedMode, isModeOption, modeOption, type RuntimeContext } from './context.ts'
 import { message } from './errors.ts'
 import { hasUnsettledChildren } from './helpers.ts'
 import { confirmedOf, gatewayThinkingAllowed, projectConfig, restoreLaunchFlag } from './launch.ts'
@@ -337,6 +337,7 @@ export class ConfigWrites {
     if (!needsMode && !needsThinking) return undefined
     const before = {
       expectedMode: task.acp.expectedMode,
+      modeBefore: task.acp.modeBefore,
       launchMode: task.acp.launchMode,
       launchHash: task.acp.launchHash,
       accountBase: task.acp.accountBase,
@@ -352,6 +353,8 @@ export class ConfigWrites {
     return async () => {
       if (before.expectedMode !== undefined) task.acp.expectedMode = before.expectedMode
       else delete task.acp.expectedMode
+      if (before.modeBefore !== undefined) task.acp.modeBefore = before.modeBefore
+      else delete task.acp.modeBefore
       if (before.launchMode !== undefined) task.acp.launchMode = before.launchMode
       else delete task.acp.launchMode
       if (before.launchHash !== undefined) task.acp.launchHash = before.launchHash
@@ -373,7 +376,7 @@ export class ConfigWrites {
     const launch = await this.host.assertLaunch(task.acp.cwd, confirmed, mode, { preloaded: project })
     const base = task.acp.account ? this.host.currentLaunch(project, confirmed.folders, confirmed.route, mode) : undefined
     write?.authorize?.()
-    if (write) task.acp.expectedMode = mode
+    if (write) chooseMode(task, mode, expectedMode(this.context, task))
     if (launch.launchMode) task.acp.launchMode = launch.launchMode
     else delete task.acp.launchMode
     task.acp.launchHash = launch.hash
@@ -526,7 +529,7 @@ export class ConfigReads {
         && current.acp.routeThinking !== undefined
         && gatewayThinkingAllowed(this.context, current, undefined, value)
       if (modeRead || thinkingRead) {
-        if (modeRead) current.acp.expectedMode = value
+        if (modeRead) chooseMode(current, value, current.acp.modeLimit ?? expectedMode(this.context, current))
         if (thinkingRead) current.acp.routeThinking = value
         this.host.touch(current)
         this.host.mark(current.summary.id)

@@ -48,6 +48,7 @@ const bounded = (options: readonly SessionConfigOption[]): SessionConfigOption[]
         name: value.name,
         ...(value.description ? { description: clip(value.description, MAX_DESCRIPTION) } : {}),
         ...(value.unavailable ? { unavailable: clip(value.unavailable, MAX_DESCRIPTION) } : {}),
+        ...(value.group ? { group: value.group } : {}),
       })),
   }))
 
@@ -286,5 +287,5 @@ export function startChoices(
   })
 }
 
-/** The order a start sets its choices: the model first, since what else is offered can follow it; the mode last. */
-export const START_ORDER = { model: 0, other: 1, mode: 2 } as const
+/** The order a start sets its choices: whose models and then the model, since what else is offered can follow them; the mode last. */
+export const START_ORDER = { provider: 0, model: 1, other: 2, mode: 3 } as const

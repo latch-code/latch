@@ -15,7 +15,7 @@ import {
   availableCommand,
   type AvailableCommand,
   CONTEXT_STEP_UPDATE,
-  SESSION_COMMAND_LIMIT,
+  COMMAND_REPORT_LIMIT,
   FORK_METHOD,
   RPC,
   RpcError,
@@ -750,7 +750,7 @@ export class PiWire implements AgentWire {
           this.commandsWithoutContext.add(name)
         }
       }
-      if (this.commands.length === SESSION_COMMAND_LIMIT) continue
+      if (this.commands.length === COMMAND_REPORT_LIMIT) continue
       this.commands.push(parsed.data)
       this.commandsWithoutContext.add(name)
       // pi's steer expands skills/templates, but explicitly rejects extension commands.

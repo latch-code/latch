@@ -316,7 +316,12 @@ it('tags max_tokens with model-incomplete by default and runs bounded 3-step aut
 })
 
 it('supports universal in-place text recovery (~reseed) on non-accountSwitch ACP Harnesses without a model selector', async () => {
-  const fixture = await fakeAgent({ FAKE_ACP_CAPS: 'resume', FAKE_ACP_MODES: 'build' })
+  const fixture = await fakeAgent({
+    FAKE_ACP_CAPS: 'resume',
+    FAKE_ACP_MODES: 'build',
+    FAKE_ACP_COMMANDS: JSON.stringify([{ name: 'review', description: 'Review changes' }]),
+    FAKE_ACP_SETUP_COMMANDS: '1',
+  })
   const bridge = await fixture.open()
   expect(fixture.driver.capabilities?.models?.textRecovery).toBe(true)
   expect(fixture.driver.capabilities?.models?.accountSwitch).toBeUndefined()
@@ -345,6 +350,12 @@ it('supports universal in-place text recovery (~reseed) on non-accountSwitch ACP
   })
   const reseeded = await bridge.detail(sessionId)
   expect(systemText(reseeded)).toContain('账号改为 Fake · 带文字记录')
+
+  // A command goes alone, so the record waits for the next ordinary message.
+  await fixture.prompt(bridge, sessionId, '/review')
+  const command = (await settled(bridge, sessionId)).messages.findLast(message => message.role === 'user')
+  expect(command).toMatchObject({ text: '/review' })
+  expect(command?.accountSeed).toBeUndefined()
 
   await fixture.prompt(bridge, sessionId, 'echo after reseed')
   const continued = await settled(bridge, sessionId)

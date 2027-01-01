@@ -17,6 +17,7 @@ import {
   RESEED_CONFIG_ID,
   isRetiredAgentPreset,
   modelIdKey,
+  opensTurn,
   parseModelChoice,
   promptTitle,
   waitingTaskContext,
@@ -158,7 +159,7 @@ import {
   toolMessage,
   type ToolState,
 } from './mapping.ts'
-import { classifyMode, knownModes, selectProfile, type LaunchFolders, type ProfileSelection } from './permission.ts'
+import { classifyMode, knownModes, plansIn, selectProfile, type LaunchFolders, type ProfileSelection } from './permission.ts'
 import { claudeStartMode, startModeOf } from './start-mode.ts'
 import {
   DSH_CONSULTATION_GUARD_VERSION,
@@ -205,7 +206,13 @@ import {
   MCP_STATUS_UPDATE,
   toolFields,
   updateEnvelope,
+  GOAL_UPDATE,
+  MESSAGE_REPLACED_UPDATE,
+  messageReplaced,
+  SESSION_MOVED_UPDATE,
   SESSION_SKILLS_UPDATE,
+  SET_TITLE_METHOD,
+  sessionMovedUpdate,
   PERMISSION_FACTS,
   RELEASE_CLAIM,
   type RpcId,
@@ -224,11 +231,23 @@ import { AccountMoves, retireSession } from './runtime/account-move.ts'
 import { CatalogueReads } from './runtime/catalogue-reads.ts'
 import { SubagentRows } from './runtime/children.ts'
 import { CommandReads } from './runtime/commands.ts'
+import { commandCall, commandText } from './runtime/command-policy.ts'
+import { openedGoal, readGoal, restGoal, setGoal } from './runtime/goals.ts'
 import { ConfigReads, configWrite, ConfigWrites, legacySelector } from './runtime/config-writes.ts'
-import { accountName, expectedMode, hiddenConfig, isModeOption, latchMarks, modeOption, type RuntimeContext } from './runtime/context.ts'
+import {
+  accountName,
+  chooseMode,
+  expectedMode,
+  hiddenConfig,
+  isModeOption,
+  latchMarks,
+  modeOption,
+  type RuntimeContext,
+} from './runtime/context.ts'
 import {
   accountUnavailable,
   agentErrorText,
+  errorLine,
   cancelledBeforeSend,
   definitionChanged,
   describeExit,
@@ -290,11 +309,11 @@ import {
 } from './runtime/launch.ts'
 import { OwnMcpReads } from './runtime/own-mcp.ts'
 import { TEAM_STARTING } from './runtime/own-tools.ts'
+import { OwnTurns } from './runtime/own-turns.ts'
 import { Proposals } from './runtime/proposals.ts'
 import { QuotaReads } from './runtime/quota-reads.ts'
 import { rejection, Requests } from './runtime/requests.ts'
 import {
-  assertNoModeCommand,
   assertPrompt,
   assertStart,
   checkedFork,
@@ -393,7 +412,7 @@ const promptMentionsConversationReference = (prompt: string): boolean => {
 
 export class AgentRuntime implements Bridge, SizedBridge {
   state: AcpState = emptyAcpState()
-  private readonly fileTracking: RunFileTracking
+  readonly fileTracking: RunFileTracking
   readonly store: AcpStore
   readonly commandCache: CommandCache
   /** `HarnessProfile.savedRules` notes per session, read when it binds. */
@@ -459,6 +478,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   readonly changes = new Map<string, Set<ModeChange>>()
   /** Tasks whose recorded mode dates from an earlier process and has not been reported by the current one. */
   readonly unconfirmed = new Set<string>()
+  /** Tasks whose harness was let switch its mode and said nothing of it: the chosen one is set again before a prompt. */
+  private readonly unsaidModes = new Set<string>()
   /** Launch fingerprint → its definition part and folders, for launches recently previewed. */
   private readonly previews = new Map<string, Previewed>()
   /** New sessions whose agent is started, to learn whether it takes their folders, before they are recorded. */
@@ -487,6 +508,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   readonly subagentRows: SubagentRows
   readonly subagentWaits: SubagentWaits
   readonly requests: Requests
+  private readonly ownTurns: OwnTurns
   private readonly turnSteering: TurnSteering
   readonly configWrites: ConfigWrites
   private readonly configReads: ConfigReads
@@ -507,6 +529,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly markedRows = new WeakMap<StoredRow, { stopsKey: string; row: StoredRow }>()
   /** Successful publication only. A restored task rechecks the on-disk copy on its first turn. */
   private readonly publishedSkills = new WeakMap<AcpTask, string>()
+  /** The person's name for the session its harness was last told (`passTitle`). */
+  private readonly passedTitles = new WeakMap<AcpTask, string>()
   readonly detailStaticCache = new Map<string, { staticRevision: number; catalogueStamp: string; fields: DetailStaticFields }>()
 
   readonly resetQuota?: Bridge['resetQuota']
@@ -571,6 +595,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.subagentRows = new SubagentRows(this.context, this)
     this.subagentWaits = new SubagentWaits(this.context, this)
     this.requests = new Requests(this.context, this)
+    this.ownTurns = new OwnTurns(this.context, this)
     this.turnSteering = new TurnSteering(this.context, this)
     this.configWrites = new ConfigWrites(this.context, this)
     this.configReads = new ConfigReads(this.context, this)
@@ -749,6 +774,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
         for (const event of task.contextEvents ?? []) {
           if (event.status !== 'in_progress') continue
           event.status = 'unknown'
+          task.revision++
+          changed.add(task.summary.id)
+        }
+        if (restGoal(task)) {
           task.revision++
           changed.add(task.summary.id)
         }
@@ -974,6 +1003,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ...(task.skills ? { skills: task.skills } : {}),
         ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
         ...(plan?.length ? { plan } : {}),
+        ...(task.goal ? { goal: task.goal } : {}),
         ...(config?.length ? { config } : {}),
         ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
         ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
@@ -1270,25 +1300,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (task.acp.contextCleared) return
     const brief = replayBrief(task)
     task.acp.contextCleared = true
-    task.acp.contextEpoch = (task.acp.contextEpoch ?? 0) + 1
-    for (const event of task.contextEvents ?? []) if (event.status === 'in_progress') event.status = 'unknown'
-    // The old session's context window, cumulative session counters and cost say nothing about the new one; `summary.usage` stays as the task's total.
-    if (task.summary.usage) task.acp.priorContextsUsage = structuredClone(task.summary.usage)
-    delete task.acp.sessionUsage
-    delete task.acp.sessionOriginUsage
-    delete task.acp.sessionUnmeasuredOrigin
-    delete task.acp.sessionCost
-    delete task.acp.turnSessionTotals
-    delete task.usageReport
+    // Reset before attaching: the new session can read a prompt through its bridge during session/new.
+    this.leaveContext(task)
     const live = this.lives.get(task.summary.id)
     if (live?.mcp) {
       for (const lease of live.mcp) lease.close()
       delete live.mcp
     }
-    // Reset before attaching: the new session can read a prompt through its bridge during session/new.
-    delete task.acp.outsideRead
-    // A new context has seen no digest yet.
-    delete task.acp.noteSent
     const prior = task.acp.acpSessionId
     if (prior !== undefined) {
       const chosen = task.acp.startConfig ?? []
@@ -1316,6 +1334,51 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     this.touch(task)
     this.mark(task.summary.id)
+  }
+
+  /** What was read of the context the session leaves. Its window, counters and cost say nothing about the next one; `summary.usage` stays as the task's total. */
+  private leaveContext(task: AcpTask): void {
+    task.acp.contextEpoch = (task.acp.contextEpoch ?? 0) + 1
+    for (const event of task.contextEvents ?? []) if (event.status === 'in_progress') event.status = 'unknown'
+    if (task.summary.usage) task.acp.priorContextsUsage = structuredClone(task.summary.usage)
+    delete task.acp.sessionUsage
+    delete task.acp.sessionOriginUsage
+    delete task.acp.sessionUnmeasuredOrigin
+    delete task.acp.sessionCost
+    delete task.acp.turnSessionTotals
+    delete task.usageReport
+    delete task.goal
+    delete task.acp.outsideRead
+    // A new context has seen no digest yet.
+    delete task.acp.noteSent
+  }
+
+  /**
+   * The harness went on in another session of its own (`SESSION_MOVED_UPDATE`): this session follows it there, and the one
+   * left goes when this one is deleted. When the new one starts empty, the turn that emptied it shows the boundary.
+   */
+  private followSession(live: Live, task: AcpTask, run: Run | undefined, from: string, next: string, cleared: boolean): void {
+    live.sessions.delete(from)
+    live.sessions.set(next, task.summary.id)
+    const bySession: Array<Map<string, unknown> | undefined> = [live.commandNames, live.processModes, live.latchMcp]
+    for (const held of bySession) {
+      if (!held?.has(from)) continue
+      held.set(next, held.get(from))
+      held.delete(from)
+    }
+    if (live.uiSession === from) live.uiSession = next
+    task.acp.acpSessionId = next
+    retireSession(this.context, task.acp, from, task.acp.account)
+    if (run?.acpSessionId === from) run.acpSessionId = next
+    if (!cleared) return
+    const opener = run ? task.messages.findIndex(item => item.id === run.userMessageId && item.role === 'user') : -1
+    // Outside a person's turn there is no message to show it on: the next one does, in a session of its own.
+    if (!run || opener < 0) return this.clearContext(task)
+    const brief = replayBrief(task)
+    this.leaveContext(task)
+    if (brief && !task.acp.brief) task.acp.brief = brief
+    editableRow(task.messages, opener).freshContext = true
+    prepareTurnUsage(task, run)
   }
 
   async launchPreview(input: {
@@ -1572,7 +1635,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     await this.ready()
     const input = withCliStartMode(raw)
     assertStart(input)
-    assertNoModeCommand(this.context, input.prompt)
     const userText = harnessPromptSource({ method: 'create', requestId: input.requestId }, input.prompt)
     const attachments = checkedAttachments(input.attachments)
     const fileRefs = input.fileRefs ?? []
@@ -1654,6 +1716,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       await this.flush(receipt.taskId)
       return { sessionId: receipt.taskId }
     }
+    this.commandReads.assertSendable(input.prompt)
     if (
       input.firstStartGuard
       && (input.seed !== undefined || input.teamLeadWait || input.consultation || !this.options.toolGateway || !this.takesMcpServers())
@@ -1722,6 +1785,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       ...(input.seed ? { seed: input.seed, beforeSeededStart: input.beforeSeededStart } : {}),
       ...(input.firstStartGuard ? { firstStartGuard: input.firstStartGuard } : {}),
       ...(input.turnGuide ? { turnGuide: input.turnGuide } : {}),
+      ...(input.ownTurns ? { ownTurns: true as const } : {}),
       ...(input.outsideContent ? { outsideContent: true as const } : {}),
       ...(input.teamLeadWait ? { teamLeadWait: true as const } : {}),
       ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
@@ -1775,6 +1839,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     beforeSeededStart?: CreateTaskInput['beforeSeededStart']
     firstStartGuard?: CreateTaskInput['firstStartGuard']
     turnGuide?: string
+    ownTurns?: true
     outsideContent?: true
     teamLeadWait?: true
     /** The Host lets this session's agent propose for the board (`CreateTaskInput.workProposals`). */
@@ -1886,6 +1951,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const run = this.reserve(sessionId, 1, context, create.userText)
     if (create.firstStartGuard) run.needsToolGateway = true
     if (create.turnGuide) run.turnGuide = create.turnGuide
+    if (create.ownTurns) run.ownTurns = true
     if (create.authorizeConsultation) {
       run.authorizeConsultation = create.authorizeConsultation
       run.recordConsultationGuard = create.recordConsultationGuard
@@ -2074,7 +2140,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
   async prompt(sessionId: string, prompt: string, requestId: string, options: PromptOptions = {}): Promise<void> {
     await this.ready()
     assertPrompt(prompt, requestId, options.attachments)
-    assertNoModeCommand(this.context, prompt)
     const userText = harnessPromptSource({ method: 'prompt', sessionId, requestId }, prompt)
     const key = digest(['prompt', sessionId, requestId])
     const attachments = checkedAttachments(options.attachments)
@@ -2137,6 +2202,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       throw new AppError(409, 'task-running', '任务仍在运行，请等待完成或先取消')
     }
     this.assertNotChecking(sessionId)
+    // An answer is worded by Latch, so whatever it starts with is no command.
+    if (!options.questionReply) this.commandReads.assertSendable(prompt, task, this.boundNow(task))
     if (
       options.consultation
       && (!this.canReceiveConsultation(sessionId)
@@ -2162,10 +2229,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const seedFrom = seed ? task.acp.seedFrom : undefined
     const waitingLead = fresh ? undefined : task.acp.leadContext
     const leadAttachments = fresh ? undefined : task.acp.leadAttachments
-    context = seed + (waitingLead ? waitingTaskContext(waitingLead, options.waitingTask?.(waitingLead)) : '') + context
+    const carried = seed + (waitingLead ? waitingTaskContext(waitingLead, options.waitingTask?.(waitingLead)) : '')
     options.authorizeConsultation?.()
-    const run = this.reserve(sessionId, task.acp.turnSeq + 1, context, options.questionReply ? undefined : userText)
+    const run = this.reserve(sessionId, task.acp.turnSeq + 1, carried + context, options.questionReply ? undefined : userText)
     if (options.turnGuide) run.turnGuide = options.turnGuide
+    if (options.ownTurns) run.ownTurns = true
     run.authorizeConsultation = options.authorizeConsultation
     if (options.consultation) run.recordConsultationGuard = options.recordConsultationGuard
     run.attachments = leadAttachments?.length ? [...leadAttachments, ...attachments] : attachments
@@ -2239,14 +2307,28 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.assertOpen()
         const current = this.task(sessionId)
         this.assertUsable(current)
+        if (binding && !options.questionReply) this.commandReads.assertSendable(prompt, current, binding)
+        // A command goes alone: what the account before or the waiting task left goes on waiting for an ordinary message.
+        // A rebuilt session's record stays with its first message, which is where the Host shows it.
+        const held =
+          carried !== ''
+          && (!seed || seedFrom !== undefined)
+          && binding !== undefined
+          && this.commandReads.startsCommand(binding, current, prompt)
+        if (held) {
+          run.prompt = context
+          run.attachments = attachments
+        }
         current.acp.turnSeq = run.seq
         run.userMessageId = randomUUID()
         const freshContext = current.acp.contextCleared === true
         delete current.acp.contextCleared
-        delete current.acp.seed
-        delete current.acp.seedFrom
-        delete current.acp.leadContext
-        delete current.acp.leadAttachments
+        if (!held) {
+          delete current.acp.seed
+          delete current.acp.seedFrom
+          delete current.acp.leadContext
+          delete current.acp.leadAttachments
+        }
         // With the turn's own record: nothing between can clear it, and it marks no other turn.
         if (options.outsideContent) current.acp.outsideRead = true
         // Each turn owns its own checklist: preserve any legacy session-only plan on the prior turn, then clear `task.plan`.
@@ -2255,10 +2337,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
         current.messages.push({
           id: run.userMessageId,
           role: 'user',
-          text: seed + prompt,
+          text: held ? prompt : seed + prompt,
           ...(options.questionReply ? { questionReplyTo: options.questionReply.messageId } : {}),
           ...(freshContext ? { freshContext: true as const } : {}),
-          ...(seedFrom !== undefined ? { accountSeed: { from: seedFrom, prefixLength: seed.length } } : {}),
+          ...(seedFrom !== undefined && !held ? { accountSeed: { from: seedFrom, prefixLength: seed.length } } : {}),
           ...(options.teamRequest ? { teamRequest: true } : {}),
           turnId: run.id,
           requestId,
@@ -2269,9 +2351,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           ...(attachments.length ? { attachments } : {}),
         })
         let count = 0
-        const expired = current.messages.findLastIndex(
-          message => message.role === 'user' && !message.steered && ++count > CONTEXT_WINDOW_HISTORY_LIMIT,
-        )
+        const expired = current.messages.findLastIndex(message => opensTurn(message) && ++count > CONTEXT_WINDOW_HISTORY_LIMIT)
         if (current.messages[expired]?.turn?.contextWindow?.breakdown) {
           const row = editableRow(current.messages, expired)
           const { breakdown: _breakdown, ...window } = row.turn!.contextWindow!
@@ -2312,6 +2392,30 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.options.teamRoster?.(sessionId),
       this.options.teamMember?.(sessionId),
     )
+  }
+
+  async titleChanged(sessionId: string): Promise<void> {
+    await this.ready()
+    const task = this.state.tasks[sessionId]
+    if (task) await this.passTitle(task)
+  }
+
+  /**
+   * The person's name for the session, for a harness that keeps names of its own. While its process does not have the
+   * session open it waits for the end of the next turn. A harness that does not take it leaves Latch's as it is.
+   */
+  private async passTitle(task: AcpTask): Promise<void> {
+    const binding = this.boundNow(task)
+    const title = this.options.personTitle?.(task.summary.id)
+    const { wire } = binding?.live ?? {}
+    if (!binding || !wire?.renames || wire.stopping || !title || title === task.summary.title || this.passedTitles.get(task) === title)
+      return
+    this.passedTitles.set(task, title)
+    try {
+      await wire.request(SET_TITLE_METHOD, { sessionId: binding.acpSessionId, title }, this.limits.requestTimeoutMs)
+    } catch (error) {
+      this.limits.log(`${this.agent.name} 没有接受会话 ${task.summary.id} 的新名称：${clip(this.redact(message(error)), 200)}`)
+    }
   }
 
   async markOutsideContent(sessionId: string, origin: MessageOrigin = 'mcp-prompt'): Promise<void> {
@@ -2447,6 +2551,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return this.steerWithAttachments(sessionId, prompt, requestId, [], options)
   }
 
+  async checkPrompt(sessionId: string, prompt: string): Promise<void> {
+    await this.ready()
+    const task = this.task(sessionId)
+    this.commandReads.assertSendable(prompt, task, this.boundNow(task))
+  }
+
+  /** The session on the process that has it open, if one does. */
+  private boundNow(task: AcpTask): Binding | undefined {
+    const live = this.lives.get(task.summary.id)
+    const acpSessionId = task.acp.acpSessionId
+    return live && acpSessionId && live.sessions.get(acpSessionId) === task.summary.id ? { live, acpSessionId } : undefined
+  }
+
   steer(sessionId: string, prompt: string, requestId: string, options?: SteerOptions): Promise<SteerOutcome> {
     return this.steerWithAttachments(sessionId, prompt, requestId, [], options)
   }
@@ -2507,7 +2624,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.tools.delete(sessionId)
     this.updateAppliers.stray.delete(sessionId)
     this.plansById.delete(sessionId)
-    this.unconfirmed.delete(sessionId)
+    this.modeReported(sessionId)
     this.configReads.configReports.delete(sessionId)
     this.settingsNotes.delete(sessionId)
     const compactionPrefix = `${sessionId}\0`
@@ -2682,8 +2799,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const thinkingReplaced =
         option.category === 'thought_level' && task.acp.routeThinking !== undefined && task.acp.routeThinking !== value
       if (thinkingReplaced) task.acp.routeThinking = value
-      if ((mode && task.acp.expectedMode !== value) || replaced || thinkingReplaced) {
-        if (mode) task.acp.expectedMode = value
+      if ((mode && (task.acp.expectedMode !== value || task.acp.modeLimit !== undefined)) || replaced || thinkingReplaced) {
+        if (mode) chooseMode(task, value, task.acp.modeLimit ?? expectedMode(this.context, task))
         this.touch(task)
         this.mark(task.summary.id)
         this.notify(sessionId)
@@ -2699,9 +2816,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
         || task.summary.status === 'running'
         || task.summary.status === 'waiting-approval'
         || hasUnsettledChildren(activeLive, sessionId))
-    if ((run && !run.sent) || deferForCursorTurn) {
-      // While a turn is attaching/starting (or running on Cursor's SDK runner, which rejects mid-turn configure with `busy`),
-      // record the choice in `startConfig` instead of blocking or failing.
+    const waits = run !== undefined && (!run.sent || this.selection.profile?.betweenTurns?.includes(configId) === true)
+    if (waits || deferForCursorTurn) {
+      // While a turn is attaching/starting (or the agent takes this setting between turns only, as Cursor's SDK runner does
+      // every one), record the choice in `startConfig` instead of blocking or failing.
       return this.configWrites.deferChoice(
         task,
         {
@@ -2782,6 +2900,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (this.changingConfigs.get(sessionId) === configId) this.changingConfigs.delete(sessionId)
       }
       const currentTask = this.task(sessionId)
+      const had = currentTask.acp.modeLimit ?? expectedMode(this.context, currentTask) ?? modeOption(currentTask)?.currentValue
       const liveOption =
         currentTask.config?.find(item => item.id === configId)
         ?? (option.category === 'model' ? currentTask.config?.find(item => item.category === 'model') : undefined)
@@ -2851,7 +2970,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
             ?? (activeOption.category === 'model' ? current.config?.find(item => item.category === 'model') : undefined)
           if (target) target.currentValue = value
         }
-        if (mode && !current.acp.drift) current.acp.expectedMode = value
+        if (mode && !current.acp.drift) chooseMode(current, value, had)
         if (
           option.category === 'thought_level'
           && current.acp.routeThinking !== undefined
@@ -2870,7 +2989,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (answered === 'wider') this.unverifiedChange(current, value)
       }
       if (!mode) await apply()
-      else await this.changeMode(sessionId, [expectedMode(this.context, task) ?? modeOption(task)?.currentValue, value], apply)
+      else {
+        const from = expectedMode(this.context, currentTask) ?? modeOption(currentTask)?.currentValue
+        await this.changeMode(sessionId, [from, value], apply)
+      }
     } finally {
       this.leave(this.holds, sessionId)
       this.scheduleIdle(sessionId)
@@ -3034,6 +3156,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       noteSent: acp.noteSent,
       brief: acp.brief,
       plan: task.plan,
+      goal: task.goal,
     }
     // Between the harness's login and a service, one that resumes a session only where it began carries it instead; a
     // session that opens anew needs no carry.
@@ -3096,6 +3219,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           delete acp.turnSessionTotals
           delete acp.noteSent
           delete task.plan
+          delete task.goal
           const brief = replayBrief(task)
           if (brief && !acp.brief) acp.brief = brief
           if (before.acpSessionId === undefined && before.seed !== undefined && !reseed) {
@@ -3223,6 +3347,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         delete acp.turnSessionTotals
         delete acp.noteSent
         delete task.plan
+        delete task.goal
         const brief = replayBrief(task)
         if (brief && !acp.brief) acp.brief = brief
         if (before.acpSessionId === undefined && before.seed !== undefined && !reseed) {
@@ -3963,9 +4088,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.securityEvent({ type: 'permission-unverified', sessionId: taskId })
       throw new AppError(409, 'permission-unverified', `${forbidden}，未发送本轮输入。请在「权限」里换一档。`)
     }
-    if (launched && option && (option.currentValue !== expected || this.unconfirmed.has(taskId))) {
+    if (launched && option && (option.currentValue !== expected || this.unconfirmed.has(taskId) || this.unsaidModes.has(taskId))) {
       try {
         await this.applyMode(taskId, binding, option, expected, signal, remainingMs)
+        this.unsaidModes.delete(taskId)
       } catch (error) {
         if (signal.aborted) throw signal.reason
         if (error instanceof ConnectionClosed || error instanceof ConnectionStopping) throw error
@@ -3979,7 +4105,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     const current = this.state.tasks[taskId]
     if (current?.acp.drift) throw permissionDrift()
-    if (launched && current && !this.unconfirmed.has(taskId) && modeOption(current)?.currentValue === expected) return
+    const confirmed = !this.unconfirmed.has(taskId) && !this.unsaidModes.has(taskId)
+    if (launched && current && confirmed && modeOption(current)?.currentValue === expected) return
     this.securityEvent({ type: 'permission-unverified', sessionId: taskId })
     throw new AppError(409, 'permission-unverified', `无法确认 ${this.agent.name} 已进入预期的权限模式，未发送本轮输入。`)
   }
@@ -4016,20 +4143,129 @@ export class AgentRuntime implements Bridge, SizedBridge {
     })
   }
 
+  /** The agent said which mode the session is in. */
+  private modeReported(taskId: string): void {
+    this.unconfirmed.delete(taskId)
+    this.unsaidModes.delete(taskId)
+  }
+
   /**
-   * A mode the agent reported. Wider than the expected one, or while Latch changes the mode wider than
-   * both the mode left and the one requested, ends the session's input for good.
+   * A mode the agent reported. Wider than the expected one, or while Latch changes the mode wider than both the mode left
+   * and the one requested, ends the session's input for good, except by what the person did in this turn: a command of
+   * their own, or an answer that let the harness switch its mode.
    */
   private observeMode(task: AcpTask, before: string | undefined, value: string): void {
     const taskId = task.summary.id
     const changes = this.changes.get(taskId)
     for (const change of changes ?? []) change.reported = value
     if (value === before || task.acp.drift || this.quiet.has(taskId)) return
-    const expected = expectedMode(this.context, task) ?? before
+    const { modeLimit, modeBefore } = task.acp
+    const chosen = expectedMode(this.context, task)
+    const expected = chosen ?? before
+    const run = this.runs.get(taskId)
+    const answered = run?.modeAllowed === 'next'
+    if (answered) run.modeAllowed = 'reported'
+    // The mode before the plan the person let it leave: the one chosen before that if they chose the plan, and the chosen
+    // one if the harness entered it by itself.
+    const plan = plansIn(this.profile, before)
+    const back = answered && plan !== false ? { mode: modeLimit ?? (chosen === before ? modeBefore : chosen) } : undefined
+    if (!changes?.size && this.followsMode(task, before, value, answered, back)) return
     const allowed = changes?.size ? [...changes].flatMap(change => change.allowed) : [expected]
-    // A stricter mode is kept until the next prompt sets the expected one again.
-    if (allowed.some(mode => ['neutral', 'stricter'].includes(classifyMode(this.profile, mode, value)))) return
-    this.drift(task, expected, value)
+    if (allowed.every(mode => classifyMode(this.profile, mode, value) === 'wider')) {
+      // Where the profile does not say that it was a plan, the chosen mode is the only one sure to be no wider.
+      const keeps = (plan ? back?.mode : undefined) ?? chosen ?? modeLimit ?? before
+      if (changes?.size || !this.personWidens(task, keeps, value)) this.drift(task, expected, value)
+      return
+    }
+    // A stricter mode is kept until the next prompt sets the expected one again. With none to set, the mode the harness
+    // left is as far as it may go back by itself.
+    if (chosen !== undefined || before === undefined || changes?.size) return
+    task.acp.modeLimit = before
+    this.mark(taskId)
+  }
+
+  /**
+   * The person put the session in this mode, by a command of the harness's own (`/plan`) or by an answer that let it switch
+   * (`answered`): the next prompts keep it. It is never wider than the mode chosen in Latch, to which the harness may also
+   * return by itself, as some do once a plan is approved. An answer that lets it leave its plan (`back`) takes it as far as
+   * the mode before that, or where its answers say it goes on (`planAsk.upTo`). A mode a process is launched in is not
+   * followed: the next launch would not be in it.
+   */
+  private followsMode(task: AcpTask, before: string | undefined, value: string, answered: boolean, back?: { mode?: string }): boolean {
+    const chosen = expectedMode(this.context, task)
+    const limit = task.acp.modeLimit ?? chosen ?? before
+    const typed = this.runs.get(task.summary.id)?.nativeCommand === true
+    if ((!typed && !answered && task.acp.modeLimit === undefined) || this.selection.profile?.processMode) return false
+    const reaches = (mode: string | undefined) => mode !== undefined && classifyMode(this.profile, mode, value) !== 'wider'
+    if (!reaches(limit) && !(back && (reaches(back.mode) || reaches(this.profile?.planAsk?.upTo)))) return false
+    // Where nobody chose a mode, one the harness moves to by itself is not recorded as chosen.
+    if (typed || chosen !== undefined) chooseMode(task, value, before)
+    // A way back is left to a harness that entered a stricter mode, not to one that went on from its plan in it.
+    const entered = limit !== undefined && classifyMode(this.profile, limit, value) === 'stricter' && !(back && chosen !== undefined)
+    if (entered) task.acp.modeLimit = limit
+    else delete task.acp.modeLimit
+    this.mark(task.summary.id)
+    return true
+  }
+
+  /**
+   * What the person did in this turn went wider than they chose in Latch: a command of the harness's own (an `/undo` back to
+   * before the plan), or an answer that let it leave the plan. It is not the agent that did, so only this turn ends: the
+   * next prompt sets `chosen` again and reads it back. Not where that cannot be done, for a mode a process is launched in or
+   * one that is no longer reported, and not where only Latch sets the mode.
+   */
+  private personWidens(task: AcpTask, chosen: string | undefined, value: string): boolean {
+    const taskId = task.summary.id
+    const run = this.runs.get(taskId)
+    if (!(run?.nativeCommand || run?.modeAllowed) || chosen === undefined || value === UNREPORTED_MODE) return false
+    if (this.selection.profile?.processMode || this.profile?.latchModes) return false
+    const had = expectedMode(this.context, task)
+    if (had !== chosen) chooseMode(task, chosen, had)
+    const [from, to] = [clip(chosen, 64), clip(value, 64)]
+    const what = run.modeAllowed
+      ? `你允许后，${this.runAccountName(run)} 把权限换到了比 ${from} 更宽的 ${to}`
+      : `这条命令把权限从 ${from} 换到了更宽的 ${to}`
+    this.endWidened(task, run, value, `${what}，已取消本轮并拒绝挂起的询问。下一条消息会先换回 ${from}；要用 ${to}，请先在「权限」里选它。`)
+    return true
+  }
+
+  /**
+   * A call by which the harness lets its model leave the plan the person chose, for the rest of the turn and without asking
+   * or reporting it (`HarnessProfile.readModeSwitch`): the turn ends, and the next prompt sets the chosen mode again.
+   */
+  private watchPlan(task: AcpTask, run: Run, toolCallId: string): void {
+    const read = this.selection.profile?.readModeSwitch
+    const chosen = expectedMode(this.context, task)
+    if (!read || run.cancelRequested || chosen === undefined || !plansIn(this.profile, chosen)) return
+    const call = this.tools.get(task.summary.id)?.calls.get(toolCallId)
+    const value = call && call.status !== 'failed' ? read(call) : undefined
+    if (value === undefined || plansIn(this.profile, value)) return
+    this.unsaidModes.add(task.summary.id)
+    const [from, to] = [clip(chosen, 64), clip(value, 64)]
+    const what = `${this.runAccountName(run)} 的模型自己把模式从 ${from} 换到了更宽的 ${to}`
+    this.endWidened(task, run, value, `${what}，已取消本轮并拒绝挂起的询问。下一条消息仍在 ${from} 里；要用 ${to}，请先在「权限」里选它。`)
+  }
+
+  /** Ends this turn alone for going wider than the person chose: the next prompt goes out in a mode that was set again. */
+  private endWidened(task: AcpTask, run: Run, value: string, note: string): void {
+    const taskId = task.summary.id
+    this.rejectWaiting(taskId)
+    if (!run.cancelRequested) run.notes.push(note)
+    this.requestCancel(run, true)
+    this.touch(task)
+    this.mark(taskId)
+    this.notify(taskId)
+    this.securityEvent({ type: 'permission-drift', sessionId: taskId, observedHash: sha256Hex(value) })
+  }
+
+  /** Without a chosen mode a session goes on from the mode it was just opened in: a limit from before holds only below it. */
+  private opensInMode(taskId: string): void {
+    const task = this.state.tasks[taskId]
+    if (task?.acp.modeLimit === undefined || expectedMode(this.context, task) !== undefined) return
+    const mode = modeOption(task)?.currentValue
+    if (mode !== undefined && classifyMode(this.profile, task.acp.modeLimit, mode) === 'stricter') return
+    delete task.acp.modeLimit
+    this.mark(taskId)
   }
 
   /** The agent's full option list, from a notification or a set response; its mode is checked like any report. */
@@ -4071,7 +4307,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (mode && folded.legacySelectors?.includes(mode.id)) return
     const after = mode?.currentValue
     if (after !== undefined) {
-      this.unconfirmed.delete(task.summary.id)
+      this.modeReported(task.summary.id)
       this.observeMode(task, prior?.currentValue, after)
     } else if (prior) {
       // A mode the agent stops reporting could be any mode.
@@ -4091,15 +4327,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
     throw new AppError(409, 'permission-unverified', `无法确认 ${this.agent.name} 已切换到所选的权限模式。`)
   }
 
+  /** Before a cancel, which would answer them as cancelled. */
+  private rejectWaiting(taskId: string): void {
+    for (const permission of [...this.requests.permissions.values()]) {
+      if (permission.taskId === taskId) this.requests.closePermission(permission, rejection(permission.visible), this.unanswered())
+    }
+  }
+
   /** `subagent`: the name of the subagent that reported the mode, when it was not the session's own agent. */
   drift(task: AcpTask, expected: string | undefined, observed: string, subagent?: string): void {
     const taskId = task.summary.id
     task.acp.drift = { at: this.now(), observed: clip(observed, 64) }
     task.summary.permissionDrift = true
-    // Rejected before the cancel, which would answer them as cancelled.
-    for (const permission of [...this.requests.permissions.values()]) {
-      if (permission.taskId === taskId) this.requests.closePermission(permission, rejection(permission.visible), this.unanswered())
-    }
+    this.rejectWaiting(taskId)
     const change = `${clip(expected ?? '未知', 64)} → ${clip(observed, 64)}`
     const note = subagent
       ? `子 Agent「${subagent}」报告的权限模式比这个会话宽（${change}），已取消本轮并拒绝挂起的询问。该会话不再接受输入，请新建会话。`
@@ -4139,7 +4379,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   // ---- turns --------------------------------------------------------------------------------------------------
 
-  private reserve(taskId: string, seq: number, prompt: string, userText?: string): Run {
+  reserve(taskId: string, seq: number, prompt: string, userText?: string): Run {
     let resolveDone!: () => void
     const done = new Promise<void>(resolve => {
       resolveDone = resolve
@@ -4361,37 +4601,48 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       run.live = binding.live
       delete binding.live.warmOnly
+      if (run.ownTurns) binding.live.ownTurns = true
+      else delete binding.live.ownTurns
       run.acpSessionId = binding.acpSessionId
       this.holdIdle(binding.live)
       const fork = this.state.tasks[run.taskId]?.acp.fork
       // The agent forked its own record of the source: the Host's text record of it is not sent as well.
       if (fork?.native && run.seq === 1) run.prompt = (fork.instead ?? '') + run.prompt.slice(fork.prefixLength)
-      const content = await this.turnSteering.inputBlocks(run, binding.live, run.prompt, run.attachments ?? [])
-      // Native commands with no separate context input keep their prefix. Keep the brief pending for the next ordinary prompt.
-      const named = /^\/(\S+)/u.exec(run.prompt)?.[1]
-      const nativeCommand =
-        named !== undefined
-        && ((binding.live.wire.commandsWithoutContext ?? binding.live.wire.idleCommands)?.has(named)
-          || this.selection.profile?.commandsWithoutContext?.includes(named) === true)
-      const brief = nativeCommand ? undefined : this.state.tasks[run.taskId]?.acp.brief
-      const pendingNote = nativeCommand ? undefined : this.state.tasks[run.taskId]?.acp.note
+      // A new session's first message was checked before its process could list what it takes.
+      if (run.seq === 1) this.commandReads.assertSendable(run.prompt, task, binding)
+      const { commands: policy, commandsWithoutContext, keepLeadingSlashCommand } = this.selection.profile ?? {}
+      const named = commandCall(policy, run.prompt)?.name
+      const nativeCommand = this.commandReads.startsCommand(binding, task, run.prompt)
+      if (nativeCommand) run.nativeCommand = true
+      if (nativeCommand && this.commandReads.ownCommandThat('clears', binding, task, run.prompt)) run.clearsContext = true
+      if (nativeCommand && this.commandReads.ownCommandThat('renames', binding, task, run.prompt)) run.renames = true
+      // A command goes alone, so the agent reads it as one, and the brief stays pending for the next ordinary prompt. An
+      // agent that takes a command from the first block (`keepLeadingSlashCommand`) gets what Latch adds after it.
+      const contextAfter = named !== undefined && keepLeadingSlashCommand === true && !commandsWithoutContext?.includes(named)
+      const alone = nativeCommand && !contextAfter
+      const content = await this.turnSteering.inputBlocks(
+        run,
+        binding.live,
+        nativeCommand ? commandText(policy, run.prompt) : run.prompt,
+        run.attachments ?? [],
+      )
+      const brief = alone ? undefined : this.state.tasks[run.taskId]?.acp.brief
+      const pendingNote = alone ? undefined : this.state.tasks[run.taskId]?.acp.note
       const note = pendingNote && pendingNote.key !== this.state.tasks[run.taskId]?.acp.noteSent ? pendingNote : undefined
       const lead = [brief, note].flatMap(block =>
         block ? [{ type: 'text', text: block.segments.map(segment => segment.text).join('\n') }] : [],
       )
       if (
-        !nativeCommand
+        !alone
         && !run.recordConsultationGuard
         && task.acp.generativeUi
         && (binding.live.uiSession !== binding.acpSessionId || binding.live.wire.mcpDisabled)
       ) {
         lead.push({ type: 'text', text: GENERATIVE_UI_FENCE_HINT })
       }
-      if (task.acp.pluginCreation && !nativeCommand) lead.push({ type: 'text', text: PLUGIN_CREATION_GUIDE })
-      const tail = run.turnGuide && !nativeCommand ? [{ type: 'text' as const, text: `\n\n${run.turnGuide}` }] : []
-      const keepSlashFirst = named !== undefined && !nativeCommand && this.selection.profile?.keepLeadingSlashCommand === true
-      const blocks =
-        lead.length || tail.length ? (keepSlashFirst ? [...content, ...lead, ...tail] : [...lead, ...content, ...tail]) : content
+      if (task.acp.pluginCreation && !alone) lead.push({ type: 'text', text: PLUGIN_CREATION_GUIDE })
+      const tail = run.turnGuide && !alone ? [{ type: 'text' as const, text: `\n\n${run.turnGuide}` }] : []
+      const blocks = lead.length || tail.length ? (contextAfter ? [...content, ...lead, ...tail] : [...lead, ...content, ...tail]) : content
       if (run.cancelRequested) {
         status = 'cancelled'
         return
@@ -4614,7 +4865,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return accountName(this.context, run.live ? run.live.account : this.state.tasks[run.taskId]?.acp.account)
   }
 
-  private outcome(run: Run, result: unknown, notes: string[]): TaskStatus {
+  outcome(run: Run, result: unknown, notes: string[]): TaskStatus {
     const name = this.runAccountName(run)
     this.quotaReads.askQuota(run.live, true)
     this.accountTurnEnded(run)
@@ -4745,7 +4996,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       if (run.live && !this.state.tasks[run.taskId]?.acp.route)
         this.quotaReads.noteQuota(run.live, this.selection.profile?.quota?.error?.(error.data, this.clock()))
-      const said = hideOutput ? `${name} 未能处理本轮附件请求。` : `${name} 返回错误：${clip(this.redact(agentErrorText(error)), 1000)}`
+      const said = hideOutput ? `${name} 未能处理本轮附件请求。` : errorLine(name, error, clip(this.redact(agentErrorText(error)), 1000))
       // A client offers to start over with the text record (`reseed`) where in-place text recovery is supported.
       if (nativeHistoryRejected(error)) run.failure = { note: said, code: 'native-session-rejected' }
       notes.push(said)
@@ -4918,8 +5169,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
           continue
         }
         for (const state of child.tools.values())
-          if (!kept.some(permission => permission.tool === state) && settleTool(state, at))
+          if (!kept.some(permission => permission.tool === state) && settleTool(state, at) && !child.recorded)
             upsertStep(editableChildRow(task, child)!, toolMessage(state))
+        // Its record is read no further, and nothing else tells how the calls it left went.
+        if (child.recorded && unsettled(row, true)) settleSubagent(editableChildRow(task, child)!, at, true)
       }
       for (const [index, item] of task.messages.entries()) {
         // No receipt for this turn can arrive after it has been detached from its wire.
@@ -4958,6 +5211,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const promptIndex = run.userMessageId === undefined ? -1 : task.messages.findLastIndex(item => item.id === run.userMessageId)
       const prompt = task.messages[promptIndex] && editableRow(task.messages, promptIndex)
       const { failure: serviceSaid, ...routed } = (prompt && this.routedTurn(run, task)) || { failure: undefined }
+      // Many commands only act. The turn then says it ran, since nothing else in the conversation would.
+      if (
+        run.nativeCommand
+        && outcome === 'completed'
+        && promptIndex === task.messages.length - 1
+        && !notes.some(Boolean)
+        && !task.contextEvents?.some(event => event.turnId === run.userMessageId)
+      )
+        notes.push('命令已执行，没有返回内容。')
       // A harness may put its own words on a service's failure (Codex's "high demand" for any 5xx): what the service said,
       // as the gateway kept it, goes with the turn that failed on it.
       if (status === 'failed' && serviceSaid) {
@@ -4977,6 +5239,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       // From here the session says how the turn ended. A step below that throws leaves that as it is (`abandonTurn`).
       run.outcomeRecorded = true
+      if (run.modeAllowed === 'next' && expectedMode(this.context, task) !== undefined) this.unsaidModes.add(task.summary.id)
       const timing = run.clock.turn()
       this.reportTurnEnd(run, outcome, timing)
       if (prompt) {
@@ -5000,6 +5263,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
         if (!task.acp.route && run.sent) this.usageAccounting.reportTurn(task, run, prompt)
       }
+      if (run.clearsContext && status === 'idle') this.clearContext(task)
       const result = this.fileTracking.capture(run.id)
       if (result) {
         const from = Math.max(0, promptIndex)
@@ -5021,6 +5285,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId)
     this.notify(run.taskId)
+    // By now the harness has a record of the session to name, also for a name given before its first turn.
+    if (task && run.sent) void this.passTitle(task)
     this.afterRunProcess(run)
     this.fileTracking.finish(run.id, async result => {
       const current = this.state.tasks[run.taskId]
@@ -5046,6 +5312,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   requestCancel(run: Run, withGrace: boolean): void {
     if (!run.cancelRequested) {
       run.cancelRequested = true
+      // A stop is for what the agent would go on with by itself too, until the person's next message.
+      delete run.live?.ownTurns
       run.attachmentController?.abort(cancelledBeforeSend())
       run.queue = undefined
       this.phase(run, 'cancelling', run.activity.toolName)
@@ -5371,7 +5639,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
         },
         {
           request: (method, params, id) => this.requests.onRequest(live, method, params, id),
-          notification: (method, params) => this.onNotification(live, method, params),
+          notification: (method, params, ofTurn) => {
+            if (live.heldTurn) live.heldTurn.reports.push({ method, params, ofTurn })
+            else if (!ofTurn) this.onNotification(live, method, params)
+          },
+          ownTurn: (sessionId, turn) => this.ownTurns.take(live, sessionId, turn),
           exit: info => this.onExit(live, info),
         },
         {
@@ -5390,6 +5662,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
             : {}),
           ...(this.limits.claudeStore ? { claudeStore: true } : {}),
           ...(this.limits.cliStore ? { cliStore: this.limits.cliStore } : {}),
+          dialect: this.selection.profile?.dialect,
+          ofSubagent: call => this.selection.profile?.readProjectedChild?.(call) !== undefined,
+          notSignedIn: this.selection.profile?.notSignedIn,
+          unattended: this.state.tasks[key]?.acp.unattended,
         },
       )
     } catch (error) {
@@ -5510,11 +5786,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
         delete: capabilities?.sessionCapabilities?.delete != null || this.selection.profile?.deleteMethod !== undefined,
         close: capabilities?.sessionCapabilities?.close != null,
         additionalDirectories: isObject(capabilities?.sessionCapabilities?.additionalDirectories),
-        images: capabilities?.promptCapabilities?.image === true,
+        images: capabilities?.promptCapabilities?.image === true && this.selection.profile?.noImages !== true,
         embeddedContext: capabilities?.promptCapabilities?.embeddedContext === true,
-        steer: result.data._meta?.steering?.supported === true || promptSteer,
+        steer: result.data._meta?.steering?.supported === true || promptSteer || wire.steers !== undefined,
         steerAttachments:
-          (result.data._meta?.steering?.supported === true && result.data._meta.steering.attachments === true) || promptSteer,
+          (result.data._meta?.steering?.supported === true && result.data._meta.steering.attachments === true)
+          || promptSteer
+          || wire.steers === 'attachments',
         logout: capabilities?.auth?.logout != null,
         authStatus: capabilities?._meta?.authStatus != null,
         quota: isObject(capabilities?.quota),
@@ -5572,6 +5850,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (refusal) throw new AppError(409, 'model-route-unavailable', refusal)
       const exited = error instanceof ConnectionClosed || error instanceof ConnectionStopping ? info : undefined
       if (this.closed) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
+      const refused = this.selection.profile?.startRefusal?.(info.stderr ?? '')
+      if (refused) {
+        this.health.lastError = refused
+        throw new AppError(503, 'agent-start-failed', `${name} 启动失败：${refused}`)
+      }
       if (error instanceof RequestTimeout) {
         // The step that timed out: `initialize`, or a setup request after it (the gateway's `providers/*`).
         const refused =
@@ -5656,6 +5939,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
           this.mark(task.summary.id)
           this.notify(live.key)
         }
+      }
+      if (task && restGoal(task)) {
+        this.touch(task, 'soon', { preserveUpdatedAt: true, messagesUnchanged: true })
+        this.mark(task.summary.id, { keepCaches: true })
+        this.notify(live.key)
       }
       this.releaseTools(live.key)
     }
@@ -5821,7 +6109,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       throw this.publicError(error, live)
     } finally {
       if (live) delete live.openingCommands
-      if (quiet) this.leave(this.quiet, taskId)
+      if (quiet) {
+        this.leave(this.quiet, taskId)
+        this.opensInMode(taskId)
+      }
     }
   }
 
@@ -5992,7 +6283,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         return false
       }
     }
-    const names = new Set([`mcp__latch-browser__${tool}`, `latch-browser.${tool}`, `latch-browser: ${tool}`])
+    const names = new Set(['mcp__latch-browser__', 'latch-browser__', 'latch-browser.', 'latch-browser: '].map(server => server + tool))
     const matchesBrowserCall = (state: ToolState): boolean => {
       if ([state.name, state.title].some(value => typeof value === 'string' && names.has(value.trim()))) {
         return sameInput(state.rawInput)
@@ -6254,10 +6545,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const commands =
       opening?.reports.get(acpSessionId)
       ?? (parsed.success && parsed.data.availableCommands !== undefined
-        ? this.commandReads.readCommands(live, parsed.data.availableCommands)
+        ? this.commandReads.readCommands(live, parsed.data.availableCommands, acpSessionId)
         : undefined)
       ?? (configured && 'fromInitialize' in configured && isRecord(live.startMeta) && live.startMeta.availableCommands !== undefined
-        ? this.commandReads.readCommands(live, live.startMeta.availableCommands)
+        ? this.commandReads.readCommands(live, live.startMeta.availableCommands, acpSessionId)
         : undefined)
     const openingSkills = opening?.skills?.get(acpSessionId)
     if ((commands || openingSkills) && !signal.aborted && !this.closed && !wire.stopping && this.lives.get(live.key) === live) {
@@ -6278,6 +6569,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (target.acp.account) target.summary.account = target.acp.account
       else delete target.summary.account
     }
+    const goal = this.speaksForLatch() ? openedGoal(this.context, result) : undefined
+    if (goal !== undefined) setGoal(target, goal)
     target.acp.deletable = live.capabilities.delete
     if (facts) target.acp.permissionFacts = facts
     else delete target.acp.permissionFacts
@@ -6318,7 +6611,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // A restored session can come back in another mode than the previous process last reported, so the recorded
     // mode is no evidence; unless this response reports one, the mode is set and read back before the next prompt.
     if (target.config?.some(item => isModeOption(target, item)) && (folded || live.processModes?.has(acpSessionId)))
-      this.unconfirmed.delete(taskId)
+      this.modeReported(taskId)
     else if (!isNewNativeSession) this.unconfirmed.add(taskId)
     // Background warming or reattaching an idle session with no new messages must not rewrite its conversation timestamp.
     const passiveWarm = this.warming.has(taskId) && !isNewNativeSession && !carried && heldNotes.length === 0 && !this.runs.has(taskId)
@@ -6464,6 +6757,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           cwd: task.acp.cwd,
           before: point.before,
           ...(point.through ? { through: point.through } : {}),
+          ...(point.whole ? { whole: true } : {}),
           mcpServers,
           ...directories,
         })
@@ -6512,7 +6806,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     task: AcpTask,
     fork: NonNullable<AcpRecord['fork']>,
     live: Live,
-  ): { source: string; before: string; through?: string } | string {
+  ): { source: string; before: string; through?: string; whole?: true } | string {
     if (!live.wire.forks) return '它不能分叉自己的会话'
     const source = this.state.tasks[fork.taskId]
     if (!source) return '找不到来源会话'
@@ -6524,11 +6818,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (source.acp.contextCleared || later.some(message => message.role === 'user' && message.freshContext))
       return '来源会话在这一轮之后清空过上下文'
     if (!source.acp.acpSessionId) return '来源会话还没有它自己的记录'
-    const next = later.find(message => message.role === 'user' && !message.steered)
+    const next = later.find(opensTurn)
     if (next && !next.createdAt) return '来源会话没有记下下一轮开始的时间'
-    // The message that opened the last turn kept: a wire that marked its turns with Latch's messages forks after it.
-    const through = source.messages.slice(0, end + 1).findLast(message => message.role === 'user' && !message.steered)?.id
-    return { source: source.acp.acpSessionId, before: next?.createdAt ?? this.now(), ...(through ? { through } : {}) }
+    // The message that opened the last turn kept: a wire that marked its turns with Latch's messages forks after it. A turn
+    // the harness began by itself has no such mark.
+    const opener = source.messages.slice(0, end + 1).findLast(opensTurn)
+    const through = opener?.ownTurn ? undefined : opener?.id
+    return {
+      source: source.acp.acpSessionId,
+      before: next?.createdAt ?? this.now(),
+      ...(through ? { through } : {}),
+      ...(next ? {} : { whole: true as const }),
+    }
   }
 
   /**
@@ -6554,6 +6855,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const role = (choice: StartChoice): keyof typeof START_ORDER => {
       const option = live(choice.configId)
       const category = option ? (isModeOption(task, option) ? 'mode' : option.category) : choice.category
+      if (choice.configId === 'provider') return 'provider'
       return category === 'model' || category === 'mode' ? category : 'other'
     }
     const named = (choice: StartChoice) => clip(choice.label ?? choice.value, 64)
@@ -6608,7 +6910,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           retained.push(choice)
           continue
         }
-        task.acp.expectedMode = choice.value
+        chooseMode(task, choice.value, expectedMode(this.context, task) ?? option.currentValue)
         continue
       }
       if (option.source === 'launch' && option.currentValue !== choice.value) {
@@ -6720,7 +7022,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         return new AppError(409, 'agent-auth-required', this.authMessage(live))
       }
       if (error.code === RPC.notFound) return new AppError(409, 'harness-session-lost', '该 Harness 已找不到这个会话，请新建会话')
-      return new AppError(502, 'agent-error', `${name} 返回错误：${clip(this.redact(error.message), 1000)}`)
+      return new AppError(502, 'agent-error', errorLine(name, error, clip(this.redact(agentErrorText(error)), 1000)))
     }
     return new AppError(500, 'agent-error', `${name} 运行失败：${clip(this.redact(message(error)), 1000)}`)
   }
@@ -6890,8 +7192,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  busy(key: string, ownsModeWrite = false): boolean {
-    if (
+  /** Whether a turn, a start or a change of the session's settings is under way. */
+  occupied(key: string, ownsModeWrite = false): boolean {
+    return (
       this.runs.has(key)
       || this.attaching.has(key)
       || this.sessionCleanup.forgetting.has(key)
@@ -6902,9 +7205,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
       || this.processModeChanges.has(key)
       || this.launchThinkingChanges.has(key)
       || this.routeChanges.has(key)
-      || this.lives.get(key)?.wire.hasActiveCodexMember?.()
+      || this.lives.get(key)?.wire.hasActiveCodexMember?.() === true
     )
-      return true
+  }
+
+  busy(key: string, ownsModeWrite = false): boolean {
+    if (this.occupied(key, ownsModeWrite)) return true
     // A request that came after its turn waits on the person, and stopping the process would answer it.
     for (const permission of this.requests.permissions.values()) if (permission.taskId === key) return true
     return false
@@ -6949,7 +7255,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   // ---- agent messages ---------------------------------------------------------------------------------------------
 
-  private onNotification(live: Live, method: string, params: unknown): void {
+  onNotification(live: Live, method: string, params: unknown): void {
     if (method === DSH_CONSULTATION_METHOD && live.consultationSessions) {
       const session = guardedDshSession(params, live.consultationExecution)
       if (session && this.lives.get(live.key) === live && !live.wire.stopping && live.consultationSessions.size < 256)
@@ -6968,7 +7274,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const before = modeOption(task)?.currentValue
         task.config = withProcessMode(this.context, live, processMode.sessionId, task.config ?? [])
         this.configReads.configReported(task.summary.id)
-        this.unconfirmed.delete(task.summary.id)
+        this.modeReported(task.summary.id)
         this.observeMode(task, before, processMode.mode)
         this.touch(task, 'soon', { preserveUpdatedAt: !this.runs.has(task.summary.id), messagesUnchanged: true })
         this.mark(task.summary.id, { keepCaches: true })
@@ -7006,7 +7312,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (notifications && Object.hasOwn(notifications, method)) {
       const sessionId = this.state.tasks[live.key]?.acp.acpSessionId
       const update = sessionId ? notifications[method]!(params, JSON.stringify([live.key, sessionId])) : undefined
-      if (update) this.onUpdate(live, { sessionId, update })
+      if (update) this.onUpdate(live, { sessionId, update }, true)
       return
     }
     if (method === '$/cancel_request') {
@@ -7025,9 +7331,17 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  private onUpdate(live: Live, params: unknown): void {
+  /** One of Latch's own wires speaks for the harness, and what it says of a session is Latch's reading of it. */
+  private speaksForLatch(): boolean {
+    return (this.selection.profile?.wire ?? 'acp') !== 'acp'
+  }
+
+  /** `read`: the profile made the update from a report of the harness's own. */
+  private onUpdate(live: Live, params: unknown, read = false): void {
     const envelope = updateEnvelope.safeParse(params)
     if (!envelope.success) return
+    const said = envelope.data.update.sessionUpdate
+    if ((said === GOAL_UPDATE || said === SESSION_MOVED_UPDATE) && !read && !this.speaksForLatch()) return
     if (live.capture && live.capture.acpSessionId === envelope.data.sessionId && !live.sessions.has(envelope.data.sessionId)) {
       const update = this.selection.profile?.normalizeUpdate?.(envelope.data.update) ?? envelope.data.update
       captureUpdate(live.capture, update, this.now(), this.redact, this.selection.profile?.wire)
@@ -7049,7 +7363,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         && envelope.data.update.sessionUpdate === 'available_commands_update'
         && !this.selection.profile?.readProjectedChild?.(envelope.data.update)
       ) {
-        const commands = this.commandReads.readCommands(live, envelope.data.update.availableCommands)
+        const commands = this.commandReads.readCommands(live, envelope.data.update.availableCommands, envelope.data.sessionId)
         if (commands) {
           opening.reports.set(envelope.data.sessionId, commands)
           opening.onReport?.(envelope.data.sessionId)
@@ -7068,7 +7382,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const child = this.subagentRows.projectedChild(live, task, envelope.data.sessionId, projected.child)
       if (child && typeof projected.value.sessionUpdate === 'string')
         this.subagentRows.onChildUpdate(live, child, projected.value as { sessionUpdate: string })
-      return
+      if (child || projected.child.callId === undefined) return
     }
     // What the agent says and its tools print may hold a Latch MCP server's secret (a server echoing its environment):
     // masked before anything is stored or sent to a device.
@@ -7225,13 +7539,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
           this.writePump.markDraft(taskId)
           this.notify(taskId)
         }
+        const acpMessageId = parsed.data.messageId && parsed.data.messageId.length <= 200 ? parsed.data.messageId : undefined
         if (parsed.data.content.type === 'image' && update.sessionUpdate === 'agent_message_chunk') {
           if (!this.options.saveAttachment) return
           if (!run && this.subagentWaits.canBeginReactiveWakeup(task, live))
             run = this.subagentWaits.beginReactiveWakeup(task, live, 'text')
           else if (run?.reactivePhase) this.subagentWaits.reactiveOutput(run, 'text')
           else if (run) this.subagentWaits.noteParentPromptOutput(run, 'text')
-          if (!run) return
+          if (!run) {
+            // Kept with the turn that shows it, so there is only its placeholder outside one.
+            this.updateAppliers.appendStray(task, 'text', blockText(parsed.data.content), acpMessageId)
+            return
+          }
           run.sensitiveOutput = true
           const data = parsed.data.content.data,
             mime = parsed.data.content.mimeType
@@ -7270,7 +7589,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
           run = this.subagentWaits.beginReactiveWakeup(task, live, wakeupKind)
         else if (run?.reactivePhase) this.subagentWaits.reactiveOutput(run, wakeupKind)
         else if (run) this.subagentWaits.noteParentPromptOutput(run, wakeupKind)
-        const acpMessageId = parsed.data.messageId && parsed.data.messageId.length <= 200 ? parsed.data.messageId : undefined
         if (run && acpMessageId && update.latchPlanDelta === true && kind === 'text') {
           const prior = run.openCodexRows?.get(acpMessageId)
           if (prior && task.messages[prior.index]?.id === prior.id) {
@@ -7336,6 +7654,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           )
         const ended = this.selection.profile?.readChildEnd?.(update)
         if (ended) this.subagentRows.endChild(live, task, run, ended)
+        if (run && reported) this.watchPlan(task, run, reported.toolCallId)
         return
       }
       case 'plan': {
@@ -7388,6 +7707,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
           return
         }
         task.summary.title = clip(title, 200)
+        // The wire and then the Harness itself may report the one name.
+        if (run?.renames && run.renames !== task.summary.title) {
+          run.renames = task.summary.title
+          this.options.titledInHarness?.(taskId)
+        }
         messagesUnchanged = true
         staticUnchanged = true
         break
@@ -7407,7 +7731,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
             task.config = task.config?.map(item => (item === option ? projected : item))
             reported = projected.currentValue
           } else option.currentValue = reported
-          this.unconfirmed.delete(taskId)
+          this.modeReported(taskId)
         }
         this.observeMode(task, before, reported)
         messagesUnchanged = true
@@ -7491,7 +7815,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         break
       }
       case 'available_commands_update': {
-        const commands = this.commandReads.readCommands(live, update.availableCommands)
+        const commands = this.commandReads.readCommands(live, update.availableCommands, envelope.data.sessionId)
         if (!commands) return
         task.commands = commands
         this.noteCommandCatalogue(live, task)
@@ -7504,6 +7828,23 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.commandReads.applySkillsUpdate(live, task, parsedSkills)
         this.noteCommandCatalogue(live, task)
         messagesUnchanged = true
+        break
+      }
+      case MESSAGE_REPLACED_UPDATE: {
+        const parsed = messageReplaced.safeParse(update)
+        if (parsed.success) this.updateAppliers.replaceMessage(task, run, parsed.data)
+        return
+      }
+      case GOAL_UPDATE: {
+        const goal = readGoal(this.context, update.goal)
+        if (goal === undefined || !setGoal(task, goal)) return
+        messagesUnchanged = true
+        break
+      }
+      case SESSION_MOVED_UPDATE: {
+        const parsed = sessionMovedUpdate.safeParse(update)
+        if (!parsed.success || live.sessions.has(parsed.data.next)) return
+        this.followSession(live, task, run, envelope.data.sessionId, parsed.data.next, parsed.data.cleared)
         break
       }
       case 'notice': {
@@ -7591,8 +7932,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'compaction_update': {
         const parsed = compactionUpdate.safeParse(update)
         if (!parsed.success) return
-        this.updateAppliers.recordCompaction(task, run, envelope.data.sessionId, parsed.data)
-        this.updateAppliers.applyCompaction(task, run, accountName(this.context, live.account), parsed.data)
+        const status = this.updateAppliers.recordCompaction(task, run, envelope.data.sessionId, parsed.data)
+        const { status: told, summary, error } = parsed.data
+        // The row of one that ended holds all that is known of it: a patch with nothing to show leaves it.
+        if (told == null && status !== 'in_progress' && !summary && !error) return
+        this.updateAppliers.applyCompaction(task, run, accountName(this.context, live.account), { ...parsed.data, status: told ?? status })
         break
       }
       case 'compaction_summary_chunk': {
@@ -7613,8 +7957,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.notify(taskId)
   }
 
-  onPermission(live: Live, params: unknown, rpcId: RpcId): Promise<unknown> {
-    return this.requests.onPermission(live, params, rpcId)
+  onPermission(live: Live, params: unknown, rpcId: RpcId, asked?: string): Promise<unknown> {
+    return this.requests.onPermission(live, params, rpcId, asked)
   }
 
   private noteCommandCatalogue(live: Live, task: AcpTask): Promise<void> | undefined {

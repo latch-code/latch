@@ -122,13 +122,13 @@ sources:
 ## 会话分叉
 
 - **已结算轮分叉（`forkOf`）与首条重编（`editOf`）。** `POST /tasks` 需同时具备新会话 `run` 与来源会话 `view`：只允许从已结算轮次分叉（若分叉点前清空过上下文则从最近一次清空算起），由 Host 的 `forks.ts` 生成上限 20 万 UTF-16 字符的背景种子（保留用户与助手原文、工具单行状态与头尾截断摘要、改动路径与附件名，不带隐藏推理与工具入参，超长从中间截断保留首条诉求，末尾声明外部输出非指令；来源含工具输出或外部起点时新会话标 `outsideStart`，来源私有时继承私有）。
-- **Code 内旁问我的 Agent（`side-questions`）与 `/btw` 旁支提问。** `POST /tasks/:id/side-questions`（需 `view` + `run` + `all`，仅发起设备可读）按 UTF-16 偏移与文件/消息修订核对选中片段，借用所选 Standard Agent 的模型与指令作无工具、无记忆、无历史的单轮回答。`/btw` 则用 `POST /tasks` 从末轮已结算回复开一个同 Harness 只对话分叉，关闭或采纳后自动取消并归档。
-- **原生分叉与跨 Harness 接续（`moved` / `brief` / `instead`）。** 声明 `capabilities.fork: 'native'` 的驱动（pi、Codex、带 `cliStore` 的 Claude 直连）在同驱动同目录分叉时直接派生原生历史（免发文本种子，标 `nativeFork`）。跨 Harness 切换传 `moved: true`（可选先在原会话生成 ≤ 1500 字无工具六项交接说明并以 `brief: true` 仅带该说明）；若后续切回 `moved` 链（≤ 8 段，逐段核验可见性）上曾用过的支持原生分叉的驱动，Host 以 `instead` 仅补发离开该驱动后的增量对话即可无缝续接原原生会话。
+- **Code 内旁问我的 Agent（`side-questions`）与旁支提问。** `POST /tasks/:id/side-questions`（需 `view` + `run` + `all`，仅发起设备可读）按 UTF-16 偏移与文件/消息修订核对选中片段，借用所选 Standard Agent 的模型与指令作无工具、无记忆、无历史的单轮回答。旁支提问（命令面板，内置 Harness 里也可输入 `/btw`）用 `POST /tasks` 从末轮已结算回复开一个同 Harness 只对话分叉，关闭或采纳后自动取消并归档。
+- **原生分叉与跨 Harness 接续（`moved` / `brief` / `instead`）。** 声明 `capabilities.fork: 'native'` 的驱动（pi、Codex、带 `cliStore` 的 Claude 直连）在同驱动同目录分叉时直接派生原生历史（免发文本种子，标 `nativeFork`）。OpenCode 直连与[有分叉方法的 ACP Harness](../harnesses/commands-and-turns.md#各家的命令与私有方法)在开新会话时才知道能否原生分叉：能则同样免发种子，拒绝或做不到时带文字记录开始并写明原因。跨 Harness 切换传 `moved: true`（可选先在原会话生成 ≤ 1500 字无工具六项交接说明并以 `brief: true` 仅带该说明）；若后续切回 `moved` 链（≤ 8 段，逐段核验可见性）上曾用过的支持原生分叉的驱动，Host 以 `instead` 仅补发离开该驱动后的增量对话即可无缝续接原原生会话。
 
 ## 排队输入
 
 - **队列编辑、调序、一键恢复与批量清理（`queues.json`）。** 运行中 `POST /tasks/:id/prompt` 带 `queue: true` 返回 202 入队（可见上限 1,000 项，回执上限单设备 1 万 / 全局 10 万项，strict `0600` 存储）。支持按 `contentRevision` 乐观锁编辑正文与附件（本机 `host.sock` 可受控预览同会话可编辑排队项中他端上传的非敏感图片而不转移草稿所有权）、按 `{ baseRevision, baseOrder, order }` 全量核对调序（409 `queue-order`），以及用 `POST …/queue/:itemId/steer { runId, contentRevision }` 将可追加项注入指定运行轮次。声明 `catalog.features.queueResume` 的 Host 另提供 `POST …/queue/resume`（按 `{ orderRevision, items: [{ id, contentRevision }], mode: 'arm' | 'send', runId? }` 核对队首连续 `parked` 前缀并遇 `dropped`/`uncertain`/`steer-unknown` 止步，先核验全部写作方并写 `task.prompt.resumed` 审计：`arm` 在运行中挂接指定 `runId` 转为 `waiting`（该轮恰好已正常完成则衔接派发），在空闲不传 `runId` 时仅把队列恢复为正常 `waiting` 而不立即发送，待下一轮启动后自动绑定并在其正常完成时按序派发；`send` 保留显式立即派发队首并恢复其余）与 `POST …/queue/clear`（按 `{ scope: 'all' | 'dropped', orderRevision, ids }` 批量移除，写容忍失败的 `task.prompt.cleared` 审计，且不释放 `uncertain` 项的附件占用）。
-- **自动续发守卫与跨端窗口豁免。** 仅当驱动明确报告当前 `runId` 的 `runOutcome === 'completed'` 且无挂起审批时才自动派发队首；失败、取消、未知或 Host 重启一律暂停队列。派发前逐一复核原作者、最后编辑者（`editor`）、合著者（`coauthors`，决定模拟器输入授权）与附件上传者仍有效且持 `run` 及匹配档位权限（失权标 `dropped` 并暂停后续）；派发前先落盘 `sending`（超时或重启归为不可编辑的 `parked` 供原标识核对）。手机在入队与编辑时已核验过正文窗口后，后续自动或手动派发无需原作者维持在线阅读窗口。
+- **自动续发守卫与跨端窗口豁免。** 仅当驱动明确报告当前 `runId` 的 `runOutcome === 'completed'` 且无挂起审批时才自动派发队首；失败、取消、未知或 Host 重启一律暂停队列。[Harness 自己接着开始的轮次](../harnesses/commands-and-turns.md#harness-自己开始的轮次)也要等它完成。入队、编辑与追加前先经 `Bridge.checkPrompt` 核对，Harness 不接受的命令当即拒绝（409 `command-refused`）；命令可以排队，但不作追加（409 `queue-steer-unavailable`）。派发前逐一复核原作者、最后编辑者（`editor`）、合著者（`coauthors`，决定模拟器输入授权）与附件上传者仍有效且持 `run` 及匹配档位权限（失权标 `dropped` 并暂停后续）；派发前先落盘 `sending`（超时或重启归为不可编辑的 `parked` 供原标识核对）。手机在入队与编辑时已核验过正文窗口后，后续自动或手动派发无需原作者维持在线阅读窗口。
 
 ## Agent 提问
 

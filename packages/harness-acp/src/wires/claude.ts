@@ -26,7 +26,7 @@ import {
   availableCommand,
   type AvailableCommand,
   CONTEXT_STEP_UPDATE,
-  SESSION_COMMAND_LIMIT,
+  COMMAND_REPORT_LIMIT,
   FORK_METHOD,
   MCP_STATUS_METHOD,
   MCP_STATUS_UPDATE,
@@ -1149,7 +1149,7 @@ export class ClaudeWire implements AgentWire {
         ...(read.data.argumentHint ? { input: { hint: truncateUnits(redactKnownSecrets(read.data.argumentHint), 500) } } : {}),
       })
       if (parsed.success) commands.push(previous?.get(name) ?? parsed.data)
-      if (commands.length === SESSION_COMMAND_LIMIT) break
+      if (commands.length === COMMAND_REPORT_LIMIT) break
     }
     if (isDeepStrictEqual(session.commands, commands)) return
     session.commands = commands

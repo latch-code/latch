@@ -5,6 +5,7 @@
 import type { HarnessCatalogue, SessionConfigOption } from '@latch-code/protocol'
 import type { AcpRecord } from '../store.ts'
 import { accountName, type RuntimeContext } from './context.ts'
+import { restGoal } from './goals.ts'
 import { resolveAccountConfig } from './launch.ts'
 import type { AcpState, AcpTask, Live } from './types.ts'
 
@@ -114,6 +115,7 @@ export class AccountMoves {
       noteSent: AcpRecord['noteSent']
       brief: AcpRecord['brief']
       plan: AcpTask['plan']
+      goal: AcpTask['goal']
     },
     modelId: string,
   ): Promise<void> {
@@ -166,6 +168,8 @@ export class AccountMoves {
     else delete task.summary.account
     if (before.config) task.config = before.config
     if (before.plan) task.plan = before.plan
+    if (before.goal) task.goal = before.goal
+    restGoal(task)
     const previous = before.config?.find(item => item.category === 'model')
     const others = (before.startConfig ?? []).filter(item => item.configId !== modelId)
     acp.startConfig = previous

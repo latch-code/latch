@@ -699,8 +699,15 @@ export function withProcessMode(
   sessionId: string | undefined,
   options: SessionConfigOption[],
 ): SessionConfigOption[] {
-  if (!ctx.selection.profile?.processMode) return options
-  const fromMode = ctx.selection.profile.processMode.fromMode
+  const { processMode, hiddenModes } = ctx.selection.profile ?? {}
+  if (hiddenModes)
+    return options.map(option =>
+      option.category === 'mode' || option.id === 'mode'
+        ? { ...option, options: option.options.filter(item => !hiddenModes.includes(item.value)) }
+        : option,
+    )
+  if (!processMode) return options
+  const { fromMode } = processMode
   if (fromMode)
     return options.map(option => (option.category === 'mode' || option.id === 'mode' ? fromMode(option, live?.launchMode) : option))
   const value = sessionId && live?.processModes?.get(sessionId)
@@ -747,9 +754,10 @@ export function startProcessMode(ctx: RuntimeContext, config?: ReadonlyArray<{ c
  */
 export function assertAskableMode(ctx: RuntimeContext, config: ReadonlyArray<{ configId: string; value: string }>): void {
   const ladder = ctx.profile?.modeLadder
-  if (ctx.profile?.approvals !== 'none' || !ladder) return
+  // A ladder without tiers only orders the harness's own modes: it may have others, and none of them says it asks.
+  if (ctx.profile?.approvals !== 'none' || !ladder || !ctx.profile.modeTiers) return
   const asked = config.find(item => item.configId === LADDER_MODE || item.configId === 'mode')?.value
-  if (asked !== undefined && !ladder.includes(asked) && ctx.profile.modeTiers?.[asked]?.tier !== 'never')
+  if (asked !== undefined && !ladder.includes(asked) && ctx.profile.modeTiers[asked]?.tier !== 'never')
     throw new AppError(
       409,
       'permission-ask-unavailable',

@@ -32,7 +32,8 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 | [harnesses/claude-and-cursor.md](harnesses/claude-and-cursor.md) | Claude Agent SDK 直连与 `claude-agent-acp` 同 ID 恢复、短命存储进程；Cursor `@cursor/sdk` 独立运行器与 `cursor-agent acp` |
 | [harnesses/pi-and-opencode.md](harnesses/pi-and-opencode.md) | `pi --mode rpc` 私有 0600 权限扩展、`/compact` 与原生分叉；`opencode serve --stdio` 直连、配置求值顺序、旧定义自动迁移、通知与压缩用量 |
 | [harnesses/accounts-and-gateway.md](harnesses/accounts-and-gateway.md) | 同 Harness 多账号与中途换号、登录与终端认证、订阅额度与重置卡、模型网关交付与 `credentialInherited`、DSH 余额与日志、新版本提示 |
-| [harnesses/sessions-and-mapping.md](harnesses/sessions-and-mapping.md) | 权限配置与起始档、五档权限菜单、ACP v1/v2 映射与目录预取、审批与计划审批、取消、运行中追加、子 Agent、提问、存储锁与恢复、接入已有会话、会话命令、扩展、错误与测试 |
+| [harnesses/sessions-and-mapping.md](harnesses/sessions-and-mapping.md) | 权限配置与起始档、五档权限菜单、ACP v1/v2 映射与目录预取、审批与计划审批、取消、运行中追加、子 Agent、提问、存储锁与恢复、接入已有会话、扩展、错误与测试 |
+| [harnesses/commands-and-turns.md](harnesses/commands-and-turns.md) | Harness 自己的斜杠命令、命令改变权限档、自己开始的轮次、目标，以及各家标准 ACP 之外的方法对照 |
 
 整体架构与模型网关安全规则见 [各功能的安全规则](architecture/security-rules.md)。
 
@@ -41,8 +42,8 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 接入新 CLI 预设或调整既有预设的权限、环境、协议行为时，按以下四步执行，确保指纹失效、脱敏与测试闭环：
 
 1. **登记前端预设元数据（`packages/protocol/src/agent-presets.ts`）**：新增或更新 `AgentPreset`（稳定的 `id`、裸可执行文件名 `command` 与固定 `args`、许可证说明、仅作复制提示的安装命令、`login` 命令或免终端按钮的 `signIn` 文案、可选后备适配器 `fallback` 及 `helperCard`）。预设绝不使用 `npx`/`uvx` 等运行时下载器。
-2. **编写 Host Profile 并维护指纹版本（`packages/harness-acp/src/profiles/<id>.ts`）**：在 `profiles/index.ts` 注册 `HarnessProfile`，声明 `minimumVersion`（及可选 `versionRule`）、允许从用户环境继承的家目录变量 `inheritEnv`（严禁点名 `*_KEY`/`*_TOKEN` 等秘密）、会改变配置读取路径的 `configEnv`、计入指纹的项目配置路径 `projectConfigPaths`、多文件夹能力 `folders`、权限阶梯 `modeTiers` 与最严默认询问档 `expectedMode`（未经实机核对读回的 CLI 必须设 `readback: 'none'`、`catalogueRead.when: 'request'`、`usageScope: 'none'`）、可选模型网关 `gateway` 与 `historyImport`。**凡修改既有 profile 的权限规则、默认环境、参数或适配语义，必须递增 `profile.version`**，使 `launchHash` 变化并阻止旧会话在新语义下盲目续跑。
-3. **接入传输线路与跟踪脱敏（`packages/harness-acp/src/wires/`）**：说标准 ACP v1/v2 的 CLI 直接复用 `wires/acp.ts`（与 `protocol.ts`、`wires/acp-v2.ts`）；只有厂商公开了更完整的官方机器协议（如 `app-server`、`--mode rpc`、`serve --stdio`、官方 SDK）时才在 `wires/<id>.ts` 新增专用线并在 `wires/index.ts` 路由，把外部协议统一翻译为运行时内部 ACP 消息，同时在 `wires/trace.ts` 的 `SHAPES` 与 `FIELD_NAMES` 登记协议结构以防 `LATCH_HARNESS_TRACE=1` 泄漏正文或凭据。
+2. **编写 Host Profile 并维护指纹版本（`packages/harness-acp/src/profiles/<id>.ts`）**：在 `profiles/index.ts` 注册 `HarnessProfile`，声明 `minimumVersion`（及可选 `versionRule`）、允许从用户环境继承的家目录变量 `inheritEnv`（严禁点名 `*_KEY`/`*_TOKEN` 等秘密）、会改变配置读取路径的 `configEnv`、计入指纹的项目配置路径 `projectConfigPaths`、多文件夹能力 `folders`、权限阶梯 `modeTiers` 与最严默认询问档 `expectedMode`（未经实机核对读回的 CLI 必须设 `readback: 'none'` 与 `catalogueRead.when: 'request'`；用量数字的含义在源码或实测里还没弄清时设 `usageScope: 'none'`）、默认会不会先问的 `approvals`、离开计划的请求 `planAsk`（[规则](harnesses/commands-and-turns.md#命令改变权限档)）、不由 Latch 发送的自带命令 `commands`（[规则](harnesses/commands-and-turns.md#会话命令)）、子 Agent 的读法 `readSubagentCall` / `readProjectedChild` / `readChildEnd`（[规则](harnesses/sessions-and-mapping.md#子-agent)）、可选模型网关 `gateway` 与 `historyImport`。**凡修改既有 profile 的权限规则、默认环境、参数或适配语义，必须递增 `profile.version`**，使 `launchHash` 变化并阻止旧会话在新语义下盲目续跑。递增会让这个 Harness 的旧会话都不能继续，所以只收紧权限的改动、每次放宽都由人当场批准的改动，以及命令规则、提问、子 Agent 与报告的读法，都不递增。
+3. **接入传输线路与跟踪脱敏（`packages/harness-acp/src/wires/`）**：说标准 ACP v1/v2 的 CLI 直接复用 `wires/acp.ts`（与 `protocol.ts`、`wires/acp-v2.ts`），它用私有方法做的追加、分叉、改名与自己开始的轮次写成 `wires/dialects/` 里的方言；只有厂商公开了更完整的官方机器协议（如 `app-server`、`--mode rpc`、`serve --stdio`、官方 SDK）时才在 `wires/<id>.ts` 新增专用线并在 `wires/index.ts` 路由，把外部协议统一翻译为运行时内部 ACP 消息，同时在 `wires/trace.ts` 的 `SHAPES` 与 `FIELD_NAMES` 登记协议结构以防 `LATCH_HARNESS_TRACE=1` 泄漏正文或凭据。
 4. **补齐离线假夹具与契约回归（`packages/testkit/fixtures/` 与 `packages/harness-acp/test/`）**：在 `fake-acp-agent.mjs`、`fixtures/replay/` 或专用假脚本中构造离线夹具（默认单测禁止调用本机真实 CLI），覆盖 `conformance.test.ts`、`launchHash` 重算、模式设置读回与漂移拦截、`runId` 取消结算、`agentEnvironment` 过滤及密钥脱敏；最后运行 `pnpm check -- --plan` 列出并跑通全部检查与受影响文档校验（`pnpm docs:affected`）。
 
 ## 不修改原 CLI 配置
@@ -101,7 +102,7 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 | Cursor / Antigravity | `.cursor/`（排除 `.cursor/plans`）、`.cursorrules`；Antigravity 计 `.agents`、`.agent`、`_agents`、`_agent`、`.gemini/config.json` |
 | Qwen Code / goose | `.qwen/`、`.agents/skills/`、`.mcp.json`；goose 计 `.goose/`、`.agents/recipes/`、`.agents/agents/` |
 | Grok Build / Copilot | `.grok/` + 兼容读的 `.claude/`（同 Claude 排除项）、`.mcp.json`、`.cursor/`（除 `plans`）、`.agents/`；Copilot 计 `.github/{copilot,hooks,agents,skills,prompts,extensions}/`、`.github/{mcp,lsp}.json`、`.claude/`、`.agents/skills/`、`.mcp.json`、`.vscode/mcp.json` |
-| 其他预设 | DeepSeek Harness 无；Kimi/Kiro/Kilo/Cline/Auggie/Droid/Devin/CodeBuddy/Hermes/MiMo/Qoder/OMP/Mistral Vibe 各计自身点目录与 `.mcp.json`（详见 `src/profiles/`） |
+| 其他预设 | DeepSeek Harness 无；Kilo 计 `kilo.json(c)`、`.kilo`、`.kilocode`、`opencode.json(c)`、`.opencode`，MiMo 计 `mimocode.json(c)`、`.mimocode`；其余各计自身点目录与 `.mcp.json`（详见 `src/profiles/`） |
 
 ## 项目的多个文件夹
 
@@ -110,7 +111,7 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 | 预设 | 附加文件夹交付方式 | `HarnessInfo.projectFolders` |
 | --- | --- | --- |
 | Codex | 直连写入 `workspace-write` 的 `sandboxPolicy.writableRoots`；`codex-acp` 传 ACP `additionalDirectories` | `{ access: 'all' }` |
-| Antigravity | ACP `additionalDirectories`（握手未声明 `sessionCapabilities.additionalDirectories` 回 409 `agent-folders-unsupported`） | `{ access: 'all' }` |
+| Antigravity、Kimi | ACP `additionalDirectories`（握手未声明 `sessionCapabilities.additionalDirectories` 回 409 `agent-folders-unsupported`）；Kimi 只从中读取技能 | `{ access: 'all' }` |
 | Qwen Code | 启动参数逐个追加 `--include-directories <realpath>`（最多 4 个附加即总数 5，超限回 409 `harness-folder-limit`，路径含逗号回 400 `workspace-folder-chars`） | `{ access: 'all', max: 5 }` |
 | OpenCode、Claude、Copilot | 不传；访问主文件夹外路径时由 CLI 询问 | `primary-asks` |
 | pi、goose | 不传；CLI 自身不限制工具路径 | `primary-unbounded` |
@@ -125,10 +126,10 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 
 ## 进程与环境
 
-- **进程池、看护进程与空闲回收**：每会话独立进程与进程组（`cwd` 为主文件夹），同定义默认以 8 个进程为预热与空闲回收目标（仅显式设 `maxProcesses` 且无空闲可恢复进程时回 503 `agent-busy`；有未结算子 Agent 的进程不回收）。普通会话空闲 10 分钟、我的 Agent 聊天 30 分钟（定时无人值守仍 10 分钟）且支持恢复时优雅停机。每个进程配独立 POSIX `sh` 看护进程 `startLifeline`（`wires/process.ts`）：监听与 Host 的匿名管道，Host 正常收尾写 `done`，若 Host 被强杀致管道意外断开则立即向该 Agent 进程组发 SIGTERM、2 秒后 SIGKILL。
+- **进程池、看护进程与空闲回收**：每会话独立进程与进程组（`cwd` 为主文件夹），同定义默认以 8 个进程为预热与空闲回收目标（仅显式设 `maxProcesses` 且无空闲可恢复进程时回 503 `agent-busy`；有未结算子 Agent、后台任务或待触发定时器的进程不回收）。普通会话空闲 10 分钟、我的 Agent 聊天 30 分钟（定时无人值守仍 10 分钟）且支持恢复时优雅停机。每个进程配独立 POSIX `sh` 看护进程 `startLifeline`（`wires/process.ts`）：监听与 Host 的匿名管道，Host 正常收尾写 `done`，若 Host 被强杀致管道意外断开则立即向该 Agent 进程组发 SIGTERM、2 秒后 SIGKILL。
 - **终端续开、预热与崩溃保护**：空闲、无未决审批/子 Agent 且未走网关的默认账号原生会话（`claude --resume`、`codex resume`、`opencode -s`）支持 `Bridge.prepareTerminalResume`（优雅停后台进程并把续开命令填入内置终端，在人回对话发下一轮前暂停 `warm` 与自动起进程）。打开 Agent 主对话时可触发 `Bridge.warm`（需 `run` + `all`，写 `agent.warm.requested` 审计，仅在低于池目标且预检通过时恢复进程而不发提示）。意外退出标 `runEnd: 'process-exited'` / `runOutcome: 'interrupted'`，按 250 ms–5 s 指数退避，1 分钟内连崩 3 次暂停 1 分钟（503 `agent-paused`）。轮次收尾内部异常若尚未落盘结果则兜底记 `failed`/`interrupted` 并清理挂起审批，已落盘终态则保持原结果。握手时限：`initialize` 30s、建/恢复/加载/分叉会话 60s、常规设置 RPC 120s（超时杀整组回 504 `agent-handshake-timeout`），提示词轮次自身不限时。
 - **7 层子进程环境（`agentEnvironment`，后层覆盖前层，末尾强制删除 `NODE_OPTIONS`、`LATCH_*`、`npm_*`、`DYLD_*`、`LD_*`）**：① 基础白名单 `HOME`/`LANG`/`LC_*`/`TERM`/`USER`/`SHELL`；② 代理、CA 证书路径与 `__MISE_DIFF`；③ profile `inheritEnv`（Codex `CODEX_HOME`/`CODEX_SQLITE_HOME`、pi `PI_CODING_AGENT_DIR`/`PI_CODING_AGENT_SESSION_DIR`、OpenCode `XDG_*`、DSH `DSH_HOME`、Qwen `QWEN_HOME`/`QWEN_RUNTIME_DIR`、goose `GOOSE_PATH_ROOT`/`XDG_*`、Claude `CLAUDE_CONFIG_DIR`［定义禁设］、Grok `GROK_HOME`、Copilot `COPILOT_HOME`）；④ `programEnv`（如 `CODEX_PATH`）；⑤ 定义变量（保留名回 400 `agent-env-reserved`）；⑥ `defaultEnv` 加 `TMPDIR`、`NODE_TLS_REJECT_UNAUTHORIZED=1` 与禁 Git fsmonitor/hooks 变量；⑦ 模型网关变量。
-- **`clientCapabilities` 与三类 `mcpServers` 注入**：`initialize` 固定声明 `fs.* = false`、`terminal = false`（由 Agent 自管文件与命令），按需声明 `session.notices`、`session.compaction`、`subagents`、`plan`（`readPlan` 的 Claude/Cursor 不声明以保持兼容）、`elicitation.form` 与 `auth.terminal`（`signIn` 预设除外）；遇需登录回 409 `agent-auth-required`（`runEnd: 'login-required'`）并停进程。除 `skillServer: false` 的 pi 外，会话依次挂载：① `latch-skills`（技能、生成式 UI 指引、`propose_memory`/`propose_schedule`/`propose_skill`、看板 `propose_todo*`/`propose_card` 及凭 `team.json` 开启的团队派活/契约工具）；② `latch-browser`（桌面端在线时供浏览器工具，另按轮次授权供 `read_conversation_reference`、个人 Agent 主动协作、`recall_memory`、`search_own_chat`、`use_personal_skill` 与 `list_project_sessions`；首轮带会话引用时发提示前必核网关租约）；③ 会话「用在」范围内的每个 `latch-mcp` 桥（[MCP.md](MCP.md)）。DSH 0.2.2-rc.5+ 另支持无工具桥、禁用工具与审批的单轮独占进程前台文字接单。
+- **`clientCapabilities` 与三类 `mcpServers` 注入**：`initialize` 固定声明 `fs.* = false`、`terminal = false`（由 Agent 自管文件与命令），按需声明 `session.notices`、`session.compaction`、`subagents`、`plan`（`readPlan` 的 Claude/Cursor 不声明以保持兼容）、`elicitation.form` 与 `auth.terminal`（`signIn` 预设除外）；遇需登录回 409 `agent-auth-required`（`runEnd: 'login-required'`）并停进程。除 `skillServer: false` 的 pi 与 Cline 外，会话依次挂载：① `latch-skills`（技能、生成式 UI 指引、`propose_memory`/`propose_schedule`/`propose_skill`、看板 `propose_todo*`/`propose_card` 及凭 `team.json` 开启的团队派活/契约工具）；② `latch-browser`（桌面端在线时供浏览器工具，另按轮次授权供 `read_conversation_reference`、个人 Agent 主动协作、`recall_memory`、`search_own_chat`、`use_personal_skill` 与 `list_project_sessions`；首轮带会话引用时发提示前必核网关租约）；③ 会话「用在」范围内的每个 `latch-mcp` 桥（[MCP.md](MCP.md)）。DSH 0.2.2-rc.5+ 另支持无工具桥、禁用工具与审批的单轮独占进程前台文字接单。
 
 接入 `latch-browser` 的个人 Agent 可用 `recall_memory` 只读检索自己的已确认记忆。人在个人主对话直接发起的回合中，还可用 `search_own_chat` 查本人和 Agent 已结算的对话、历史话题及所属聊天室，或用 `use_personal_skill` 明确记录本轮采用的技能（`apply`）、查询历版评价（`history`）。Host 按当前回合和设备权限复核，见[我的 Agent 与定时](architecture/agents-and-teams.md#我的-agent-与定时)。
 
@@ -157,7 +158,7 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 
 ### pi 的 RPC 模式
 
-`wires/pi.ts` 驱动 `pi --mode rpc`，挂载 0600 私有权限扩展 `latch-permission.ts`，支持 `/compact`、`.jsonl` 分支原生分叉与零写入外部历史接入；同篇并列 `opencode serve --stdio` 服务接口与旧定义自动直连迁移。[详见 harnesses/pi-and-opencode.md](harnesses/pi-and-opencode.md#pi-的-rpc-模式)。
+`wires/pi.ts` 驱动 `pi --mode rpc`，挂载 0600 私有权限扩展 `latch-permission.ts`，支持 `/compact`、`/name`、`/export`、`.jsonl` 分支原生分叉与零写入外部历史接入；同篇并列 `opencode serve --stdio` 服务接口与旧定义自动直连迁移。[详见 harnesses/pi-and-opencode.md](harnesses/pi-and-opencode.md#pi-的-rpc-模式)。
 
 ### 通知与压缩
 
@@ -241,7 +242,11 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 
 ### 会话命令
 
-采集并校验会话实时 `available_commands_update`、同项目指纹的草稿命令缓存、`/compact` 控制与原生技能块渲染。[详见 harnesses/sessions-and-mapping.md](harnesses/sessions-and-mapping.md#会话命令)。
+外部会话的 `/` 只属于该 Harness：命令清单与来源、发送与拒发规则、换档跟随、名称同步与草稿缓存。[详见 harnesses/commands-and-turns.md](harnesses/commands-and-turns.md#会话命令)。
+
+### Harness 自己开始的轮次与目标
+
+定时器、后台任务与目标在没有新消息时开始的轮次怎样接受、显示与停止，以及 Harness 自己保存的目标。[详见 harnesses/commands-and-turns.md](harnesses/commands-and-turns.md#harness-自己开始的轮次)。
 
 ### 扩展
 

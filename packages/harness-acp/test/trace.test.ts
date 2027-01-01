@@ -211,10 +211,10 @@ it('keeps a string only at a position its protocol defines, as a listed word, a 
     }),
   ).toEqual({ method: '<9 chars>', params: { update: { sessionUpdate: '<65 chars>', kind: '<17 chars>', status: '<9 chars>' } } })
   // The same word where the protocol has no such field is content like any other.
-  expect(scrubbed({ kind: 'execute', status: 'pending', params: { stopReason: 'end_turn', type: 'text' } })).toEqual({
+  expect(scrubbed({ kind: 'execute', status: 'pending', params: { state: 'idle', type: 'text' } })).toEqual({
     kind: '<7 chars>',
     status: '<7 chars>',
-    params: { stopReason: '<8 chars>', type: '<4 chars>' },
+    params: { state: '<4 chars>', type: '<4 chars>' },
   })
 })
 
@@ -594,6 +594,148 @@ it('writes through no link left where its directory should be', async () => {
   await trace.settled()
   await vi.waitFor(() => expect(said).toHaveLength(1))
   expect(await readdir(elsewhere)).toEqual([])
+})
+
+it('names what ACP v2 replays, logs in with, prints and fails with, and none of its words', () => {
+  const update = (value: object) => ({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: value } })
+  const told = (value: object) => (scrubbed(value) as { params: { update: object } }).params.update
+  expect(
+    scrubbed({ jsonrpc: '2.0', id: 1, method: 'session/resume', params: { sessionId: 'sess-1', replayFrom: { type: 'start' } } }),
+  ).toMatchObject({ params: { replayFrom: { type: 'start' } } })
+  expect(scrubbed({ jsonrpc: '2.0', id: 0, result: { authMethods: [{ methodId: 'login', type: 'terminal' }] } })).toMatchObject({
+    result: { authMethods: [{ methodId: '<id s:login>', type: 'terminal' }] },
+  })
+  expect(told(update({ sessionUpdate: 'terminal_output_chunk', terminalId: 'term-1', data: 'c2VjcmV0' }))).toEqual({
+    sessionUpdate: 'terminal_output_chunk',
+    terminalId: '<id s:term-1>',
+    data: '<8 chars>',
+  })
+  expect(
+    told(update({ sessionUpdate: 'state_update', state: 'idle', stopReason: 'error', error: { code: -32000, message: 'private' } })),
+  ).toMatchObject({ stopReason: 'error', error: { code: -32000, message: '<7 chars>' } })
+})
+
+it('tells which turn and goal a Harness’s own methods are about, and none of their words', () => {
+  const read = (method: string, params: unknown) => (scrubbed({ method, params }) as { params: unknown }).params
+  const turn = { sessionId: 's1', source: 'goal', reason: 'cancelled', turnId: 't1', kind: 'my-kind' }
+  expect(read('_qwencode/end_turn', turn)).toEqual({
+    sessionId: '<id s:s1>',
+    source: 'goal',
+    reason: 'cancelled',
+    turnId: '<id s:t1>',
+    kind: '<7 chars>',
+  })
+  const holds = [{ category: 'shell', id: 'npm run secret' }]
+  expect(read('qwen/notify/channel/active-work', { sessions: [{ sessionId: 's1', holds }] })).toEqual({
+    sessions: [{ sessionId: '<id s:s1>', holds: [{ category: 'shell', id: '<14 chars>' }] }],
+  })
+  const goal = { goalId: 'g1', revision: 3, status: 'active', objective: 'ship it' }
+  const update = { sessionUpdate: 'agent_message_chunk', _meta: { source: 'other words', goalState: { goal } } }
+  expect(read('session/update', { update })).toEqual({
+    update: {
+      sessionUpdate: 'agent_message_chunk',
+      _meta: {
+        source: '<11 chars>',
+        goalState: { goal: { goalId: '<id s:g1>', revision: 3, status: 'active', '<key 1>': '<7 chars>' } },
+      },
+    },
+  })
+  const queue = { sessionId: 's1', runningPromptId: 'p1', runningText: 'my words', entries: [{ id: 'p2', text: 'and more' }] }
+  expect(read('_x.ai/queue/changed', queue)).toEqual({
+    sessionId: '<id s:s1>',
+    runningPromptId: '<id s:p1>',
+    '<key 1>': '<8 chars>',
+    entries: [{ id: '<id s:p2>', text: '<8 chars>' }],
+  })
+  const finished = { sessionUpdate: 'subagent_finished', child_session_id: 'c1', status: 'my status', will_wake: true, output: 'found' }
+  expect(read('_x.ai/session_notification', { update: finished })).toEqual({
+    update: {
+      sessionUpdate: 'subagent_finished',
+      child_session_id: '<id s:c1>',
+      status: '<9 chars>',
+      will_wake: true,
+      output: '<5 chars>',
+    },
+  })
+})
+
+it('tells which of Copilot’s events came, whose they are and what was counted, and none of their words', () => {
+  const read = (params: Record<string, unknown>) =>
+    (scrubbed({ method: 'github.com/copilot/sessionEvent', params: { sessionId: 's1', ...params } }) as { params: unknown }).params
+  const started = { toolCallId: 'c1', agentName: 'my reviewer', executionMode: 'background' }
+  expect(read({ type: 'subagent.started', agentId: 'a1', data: started })).toEqual({
+    sessionId: '<id s:s1>',
+    type: 'subagent.started',
+    agentId: '<id s:a1>',
+    data: { toolCallId: '<id s:c1>', '<key 1>': '<11 chars>', executionMode: 'background' },
+  })
+  expect(read({ type: 'session.error', data: { errorType: 'quota', message: 'no budget' } })).toEqual({
+    sessionId: '<id s:s1>',
+    type: 'session.error',
+    data: { errorType: 'quota', message: '<9 chars>' },
+  })
+  expect(read({ type: 'my.event', data: { inputTokens: 12 } })).toEqual({
+    sessionId: '<id s:s1>',
+    type: '<8 chars>',
+    data: { inputTokens: 12 },
+  })
+})
+
+it('tells what goose and Qwen Code say of a subagent, and none of their words', () => {
+  const read = (method: string, params: unknown) => (scrubbed({ method, params }) as { params: unknown }).params
+  const notice = { sessionUpdate: 'status_message', status: { type: 'notice', message: 'Subagent kid completed: found it' } }
+  expect(read('_goose/unstable/session/update', { sessionId: 's1', update: notice })).toEqual({
+    sessionId: '<id s:s1>',
+    update: { sessionUpdate: 'status_message', status: { type: 'notice', message: '<32 chars>' } },
+  })
+  const delegated = { sessionUpdate: 'tool_call_update', status: 'completed', _meta: { goose: { subagentSessionId: 'kid' } } }
+  expect(read('session/update', { update: delegated })).toEqual({
+    update: { ...delegated, _meta: { goose: { subagentSessionId: '<id s:kid>' } } },
+  })
+  expect(read('qwen/control/session/task/cancel', { sessionId: 's1', taskId: 't1', taskKind: 'agent' })).toEqual({
+    sessionId: '<id s:s1>',
+    taskId: '<id s:t1>',
+    taskKind: 'agent',
+  })
+  const meta = {
+    parentToolCallId: 'c1',
+    toolName: 'my_tool',
+    backgroundTask: { taskId: 't1', toolUseId: 'c1', status: 'completed', kind: 'agent' },
+  }
+  expect(read('session/update', { update: { sessionUpdate: 'agent_message_chunk', _meta: meta } })).toEqual({
+    update: {
+      sessionUpdate: 'agent_message_chunk',
+      _meta: {
+        parentToolCallId: '<id s:c1>',
+        toolName: '<7 chars>',
+        backgroundTask: { taskId: '<id s:t1>', toolUseId: '<id s:c1>', status: 'completed', kind: 'agent' },
+      },
+    },
+  })
+})
+
+it('tells what Latch’s plugin in DeepSeek Harness says and is asked, and none of the words', () => {
+  const read = (method: string, params: unknown) => (scrubbed({ method, params }) as { params: unknown }).params
+  const stands = { sessionId: 's1', running: false, goal: true, jobs: false, cause: 'background', stopReason: 'end_turn' }
+  expect(read('_latch/activity', stands)).toEqual({ ...stands, sessionId: '<id s:s1>' })
+  expect(read('_latch/goal', { sessionId: 's1', goal: { objective: 'Ship it', status: 'paused' } })).toEqual({
+    sessionId: '<id s:s1>',
+    goal: { '<key 1>': '<7 chars>', status: 'paused' },
+  })
+  expect(read('_latch/add', { sessionId: 's1', requestId: 3, text: 'do more' })).toEqual({
+    sessionId: '<id s:s1>',
+    requestId: 3,
+    text: '<7 chars>',
+  })
+  expect(read('_latch/answer', { sessionId: 's1', requestId: 3, outcome: 'injected' })).toEqual({
+    sessionId: '<id s:s1>',
+    requestId: 3,
+    outcome: 'injected',
+  })
+  const usage = { inputTokens: 10, outputTokens: 2, cachedReadTokens: 4 }
+  expect(read('session/update', { update: { sessionUpdate: 'agent_message_chunk', _meta: { usage } } })).toEqual({
+    update: { sessionUpdate: 'agent_message_chunk', _meta: { usage } },
+  })
 })
 
 it('scrubs ACP v2 state updates, permission subjects, boolean config writes and quota pools by position', () => {

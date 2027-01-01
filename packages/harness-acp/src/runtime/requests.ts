@@ -4,8 +4,10 @@
  * answered once.
  */
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { isoTime, maskKnownSecrets, maskKnownSecretsIn } from '@latch-code/core/node-kit'
 import {
+  looksSecret,
   rejectionNote,
   simulatorInputOptions,
   type Approval,
@@ -18,8 +20,8 @@ import {
 } from '@latch-code/protocol'
 import { AppError, type DecideOptions, type HarnessSecurityEvent } from '@latch-code/sdk'
 import { clip, mergeTool, pretty, reportedToolFields, settleAskedTool, toolDetail, toolKind, toolLabel, toolMessage } from '../mapping.ts'
-import { classifyMode, filterPermissionOptions, isVisibleOption } from '../permission.ts'
-import type { ExtensionRequest } from '../profiles/index.ts'
+import { classifyMode, filterPermissionOptions, isVisibleOption, modeAnswer } from '../permission.ts'
+import type { ExtensionRequest, ModeAnswer, PlanForm } from '../profiles/index.ts'
 import { permissionRequest, RPC, RpcError, toolFields, type PermissionOption, type RpcId } from '../protocol.ts'
 import {
   CURSOR_DECLINE_REPLY,
@@ -34,8 +36,8 @@ import {
 import { childCall, upsertStep } from '../subagents.ts'
 import type { Telemetry } from '../telemetry.ts'
 import { childBlockedByPlan, childOffer, type SubagentRows } from './children.ts'
-import { accountName, expectedMode, type RuntimeContext } from './context.ts'
-import { childRow, chosenOption, editableChildRow, isObject, selected } from './helpers.ts'
+import { accountName, chooseMode, expectedMode, modeOption, type RuntimeContext } from './context.ts'
+import { childRow, chosenOption, isObject, reportedRow, selected } from './helpers.ts'
 import {
   CANCELLED_OUTCOME,
   UNRECOGNIZED_METHOD_LIMIT,
@@ -83,6 +85,44 @@ function chooseOption(
   throw new AppError(400, 'approval-option-required', '请选择具体的审批选项')
 }
 
+/** The fields a question tool's input may hold; anything else could be the input of a call that does something. */
+const QUESTION_INPUT = new Set(['questions', 'metadata'])
+
+/**
+ * Whether the asked call can do nothing but ask: no kind that acts, no file, change or terminal shown with it, and
+ * nothing in its input besides questions. Only such a call is read as a question (`HarnessProfile.readQuestion`).
+ */
+function asksOnly(call: Record<string, unknown>): boolean {
+  if (call.kind != null && call.kind !== 'other' && call.kind !== 'think') return false
+  if (Array.isArray(call.locations) && call.locations.length) return false
+  if (Array.isArray(call.content) && call.content.some(item => !isObject(item) || (item as { type?: unknown }).type !== 'content'))
+    return false
+  const input = call.rawInput
+  return input == null || (isObject(input) && Object.keys(input).every(key => QUESTION_INPUT.has(key)))
+}
+
+/** Whether a form is the harness's own ask to approve its plan: how it begins, and exactly its choices in one field. */
+function asksPlanForm(form: PlanForm, params: unknown): boolean {
+  if (!isObject(params)) return false
+  const { message, requestedSchema } = params as {
+    message?: unknown
+    requestedSchema?: { properties?: Record<string, { enum?: unknown }> }
+  }
+  const fields = Object.values(requestedSchema?.properties ?? {})
+  return (
+    typeof message === 'string'
+    && message.startsWith(form.message)
+    && fields.length === 1
+    && isDeepStrictEqual(fields[0]!.enum, form.choices)
+  )
+}
+
+const UNSHOWN: Record<NonNullable<AgentAsk['unshown']>, string> = {
+  long: '这个提问超出 Latch 能显示的长度',
+  secret: '提问标有敏感字段，Latch 不代收这类回答',
+  form: '这个提问的形式 Latch 还不能显示',
+}
+
 /** What answering an agent uses of the runtime. `state` is replaced while the runtime starts, so it is read each time. */
 interface RequestsHost {
   readonly state: AcpState
@@ -104,7 +144,7 @@ interface RequestsHost {
   holdIdle(live: Live): void
   scheduleIdle(key: string): void
   /** Every permission request enters through the runtime's own method, those of an extension too. */
-  onPermission(live: Live, params: unknown, rpcId: RpcId): Promise<unknown>
+  onPermission(live: Live, params: unknown, rpcId: RpcId, asked?: string): Promise<unknown>
 }
 
 export class Requests {
@@ -140,7 +180,11 @@ export class Requests {
       note = checked
     }
     const via = options.via === 'this-mac' || options.via === 'other-device' ? options.via : undefined
-    if (option && decision === 'allow' && !permission.child) this.answerMovesMode(permission, option.optionId)
+    if (option && decision === 'allow' && !permission.child) {
+      const moves = modeAnswer(this.context.profile, option.optionId, permission.tool.kind)
+      if (moves) this.moveMode(permission.taskId, moves)
+      if (moves ? moves.returns : permission.switches) this.allowSwitch(permission.taskId)
+    }
     // Claim synchronously. Only the direct SDK's denial can carry text, never an ACP reply or a stored decision.
     this.closePermission(permission, option ? selected(option.optionId, note) : CANCELLED_OUTCOME, {
       outcome: decision === 'allow' ? 'allowed' : 'rejected',
@@ -150,55 +194,86 @@ export class Requests {
     return true
   }
 
+  /** Whether `optionId` may answer a plan with 「按计划执行」 (`HarnessProfile.planAnswers`). */
+  private planAnswer(optionId: string, kind: string | undefined): boolean {
+    if (!this.context.selection.profile?.planAnswers?.includes(optionId)) return false
+    const mode = modeAnswer(this.context.profile, optionId, kind)?.mode
+    return mode === undefined || classifyMode(this.context.profile, this.context.profile?.expectedMode, mode) !== 'wider'
+  }
+
   /**
    * An answer that switches the harness's mode is the person choosing that mode: it becomes the session's expected mode
    * before the answer reaches the harness, so the switch it reports next is not taken as the agent widening its own.
    */
-  /** Whether `optionId` may answer a plan with 「按计划执行」 (`HarnessProfile.planAnswers`). */
-  private planAnswer(optionId: string, kind: string | undefined): boolean {
-    if (!this.context.selection.profile?.planAnswers?.includes(optionId)) return false
-    const mode = this.context.profile?.modeAnswers?.find(
-      entry => entry.optionId === optionId && (entry.toolKind === undefined || entry.toolKind === kind),
-    )?.mode
-    return mode === undefined || classifyMode(this.context.profile, this.context.profile?.expectedMode, mode) !== 'wider'
-  }
-
-  private answerMovesMode(permission: Permission, optionId: string): void {
-    const kind = permission.tool.kind
-    const mode = this.context.profile?.modeAnswers?.find(
-      entry => entry.optionId === optionId && (entry.toolKind === undefined || entry.toolKind === kind),
-    )?.mode
-    const task = this.host.state.tasks[permission.taskId]
-    if (!mode || !task || task.acp.drift || !this.context.profile?.modeLadder?.includes(mode)) return
-    if (expectedMode(this.context, task) === mode) return
-    task.acp.expectedMode = mode
+  private moveMode(taskId: string, { mode, returns }: Pick<ModeAnswer, 'mode' | 'returns'>): void {
+    const { profile } = this.context
+    const task = this.host.state.tasks[taskId]
+    if (!task || task.acp.drift || !profile?.modeLadder?.includes(mode)) return
+    const expected = expectedMode(this.context, task)
+    const reachable = task.acp.modeLimit ?? expected
+    if (returns ? reachable !== undefined && classifyMode(profile, reachable, mode) !== 'wider' : expected === mode) return
+    chooseMode(task, mode, expected)
     this.host.touch(task)
     this.host.mark(task.summary.id)
+  }
+
+  /** An answer that lets the harness switch its mode without saying to which: the next change it reports tells. */
+  private allowSwitch(taskId: string): void {
+    const run = this.host.runs.get(taskId)
+    if (run) run.modeAllowed = 'next'
+  }
+
+  /** The form a harness asks for its plan's approval with (`AcpPermissionProfile.planForm`): approving it moves the mode. */
+  private withPlanForm(taskId: string, params: unknown, ask: AgentAsk): AgentAsk {
+    const form = this.context.profile?.planForm
+    const task = this.host.state.tasks[taskId]
+    if (!form || !task || modeOption(task)?.currentValue !== form.plan || !asksPlanForm(form, params)) return ask
+    return {
+      ...ask,
+      reply: result => {
+        const reply = ask.reply(result)
+        const { action, content } = (isObject(reply) ? reply : {}) as { action?: unknown; content?: unknown }
+        const [choice] = action === 'accept' && isObject(content) ? Object.values(content as object) : []
+        if (choice === form.choices[0]) {
+          this.moveMode(taskId, { mode: form.mode, returns: true })
+          this.allowSwitch(taskId)
+        }
+        return reply
+      },
+    }
   }
 
   openApprovals(taskId: string): Approval[] {
     const task = this.host.state.tasks[taskId]
     return [...this.permissions.values()]
       .filter(item => item.taskId === taskId && !item.claimed)
-      .map(({ approval, child }) => {
+      .map(({ approval, child, nested }) => {
         const row = task && child ? childRow(task, child) : undefined
         // The pending request names its tracked child. Equal display names can belong to different rows.
-        return row?.subagent ? { ...approval, subagent: row.subagent.title, subagentId: row.id } : approval
+        return row?.subagent ? { ...approval, subagent: nested ?? row.subagent.title, subagentId: row.id } : approval
       })
   }
 
   onRequest(live: Live, method: string, params: unknown, id: RpcId): Promise<unknown> {
+    // A turn the agent began by itself asks nothing before Latch has taken it and written its record.
+    const waits = live.heldTurn?.answered ?? this.host.runs.get(live.key)?.admission
+    return waits ? waits.then(() => this.onRequest(live, method, params, id)) : this.answer(live, method, params, id)
+  }
+
+  private answer(live: Live, method: string, params: unknown, id: RpcId): Promise<unknown> {
     if (live.consultationRun) {
       if (method === 'session/request_permission') return Promise.resolve(CANCELLED_OUTCOME)
       return Promise.reject(new RpcError(RPC.invalidParams, 'This consultation accepts a text reply only.'))
     }
     if (method === 'session/request_permission') return this.host.onPermission(live, params, id)
-    if ((method === ELICITATION_METHOD || method === CURSOR_QUESTION_METHOD) && privateQuestion(params)) {
-      this.noteUnrecognized(live, method, undefined, '提问标有敏感字段，Latch 不代收这类回答')
+    const meta = method === ELICITATION_METHOD && isObject(params) ? (params as { _meta?: unknown })._meta : undefined
+    const form = isObject(meta) ? this.context.selection.profile?.readForm?.(meta as Record<string, unknown>) : undefined
+    if (form === 'secret' || ((method === ELICITATION_METHOD || method === CURSOR_QUESTION_METHOD) && privateQuestion(params))) {
+      this.noteUnrecognized(live, method, undefined, UNSHOWN.secret)
       return Promise.resolve(method === CURSOR_QUESTION_METHOD ? CURSOR_DECLINE_REPLY : { action: 'decline' })
     }
     if (method === ELICITATION_METHOD && this.context.options.askUser) {
-      const ask = elicitationAsk(params)
+      const ask = elicitationAsk(params, form === 'own-words')
       if (ask) {
         if (
           this.context.selection.profile?.wire === 'codex'
@@ -208,19 +283,19 @@ export class Requests {
           && params.nonBlocking === true
         )
           ask.nonBlocking = true
-        return this.askPerson(live, ask, id)
+        return this.askPerson(live, this.withPlanForm(live.key, params, ask), id)
       }
       // URL mode, or a field or length Latch cannot ask: invalid params, as ACP answers a mode the client did not offer.
       // A URL-mode request's link is never written into the session.
       const url = isObject(params) && ((params as { mode?: unknown }).mode !== 'form' || 'url' in (params as object))
-      this.noteUnrecognized(live, method, url ? undefined : params, '这个提问的形式 Latch 还不能显示')
+      this.noteUnrecognized(live, method, url ? undefined : params, UNSHOWN.form)
       return Promise.reject(new RpcError(RPC.invalidParams, 'Invalid params'))
     }
     // Cursor's own question, from whichever agent sends it.
     if (method === CURSOR_QUESTION_METHOD) {
       const read = cursorAsk(params)
       if (read?.tooLong) {
-        this.noteUnrecognized(live, method, params, '这个提问超出 Latch 能显示的长度')
+        this.noteUnrecognized(live, method, params, UNSHOWN.long)
         return Promise.reject(new RpcError(RPC.invalidParams, 'Invalid params'))
       }
       if (read?.ask && this.context.options.askUser) return this.askPerson(live, read.ask, id)
@@ -228,7 +303,7 @@ export class Requests {
     }
     const requests = this.context.selection.profile?.extensions?.requests
     const extension = requests && Object.hasOwn(requests, method) ? requests[method] : undefined
-    const answered = extension && this.onExtension(live, extension, params, id)
+    const answered = extension && this.onExtension(live, method, extension, params, id)
     if (answered) return answered
     // File system and terminal are not advertised, so agents must not call them.
     this.noteUnrecognized(live, method, params)
@@ -239,8 +314,18 @@ export class Requests {
    * A request outside ACP that this harness's profile reads. These carry no session ID, and a process runs one session,
    * so they belong to the session the process was started for. Undefined: params it cannot read.
    */
-  private onExtension(live: Live, extension: ExtensionRequest, params: unknown, rpcId: RpcId): Promise<unknown> | undefined {
+  private onExtension(
+    live: Live,
+    method: string,
+    extension: ExtensionRequest,
+    params: unknown,
+    rpcId: RpcId,
+  ): Promise<unknown> | undefined {
     const task = this.host.state.tasks[live.key]
+    if ('question' in extension) {
+      const question = extension.question(params)
+      return question && this.onQuestion(live, method, question, params, rpcId)
+    }
     if ('decline' in extension) {
       const declined = extension.decline(params, this.context.agent.name)
       if (!declined) return undefined
@@ -265,9 +350,10 @@ export class Requests {
     const ask = extension.ask(params)
     if (!ask) return undefined
     const sessionId = task?.acp.acpSessionId
-    if (!sessionId) return Promise.resolve(extension.answer(undefined))
+    // The harness's reply for 「nobody chose」 may be an error.
+    if (!sessionId) return Promise.resolve().then(() => extension.answer(undefined))
     return this.host
-      .onPermission(live, { sessionId, toolCall: { ...ask.toolCall, status: 'pending' }, options: ask.options }, rpcId)
+      .onPermission(live, { sessionId, toolCall: { ...ask.toolCall, status: 'pending' }, options: ask.options }, rpcId, ask.plan)
       .then(result => {
         const chosen = chosenOption(result)
         // The call is the ask itself, so the answer settles it; the harness sends no update for it.
@@ -283,6 +369,18 @@ export class Requests {
         }
         return extension.answer(chosen)
       })
+  }
+
+  /**
+   * A question a harness's profile read. One Latch does not put to the person is said to have come, and answered as the
+   * harness reads 「nobody answered」, since an error may end its turn.
+   */
+  private onQuestion(live: Live, method: string, ask: AgentAsk, raw: unknown, rpcId: RpcId): Promise<unknown> {
+    const unshown = privateQuestion(raw) ? 'secret' : ask.unshown
+    if (!unshown && this.context.options.askUser) return this.askPerson(live, ask, rpcId)
+    if (unshown) this.noteUnrecognized(live, method, unshown === 'long' ? raw : undefined, UNSHOWN[unshown])
+    else this.noteUnrecognized(live, method, raw)
+    return Promise.resolve(ask.reply(undefined))
   }
 
   /** A question Latch cannot put to the person: written in the session, so they can answer in their next message. */
@@ -315,10 +413,12 @@ export class Requests {
     const callId = `ask-${randomUUID()}`
     const state = this.host.updateAppliers.toolState(task, callId)
     const prompt = clip(this.context.redact(ask.prompt), 2000) || `${accountName(this.context, live.account)} 的提问`
+    // The Host refuses a card that proposes a secret, and a masked one is no answer.
+    const proposable = (words: string) => !looksSecret(words) && this.context.redact(words) === words && maskKnownSecrets(words) === words
     const questions = ask.questions.map(({ initialText, ...item }) => ({
       ...item,
       label: clip(this.context.redact(item.label), 1000),
-      ...(initialText && this.context.selection.profile?.wire === 'pi' ? { initialText: this.context.redact(initialText) } : {}),
+      ...(initialText && proposable(initialText) ? { initialText } : {}),
       options: item.options.map(option => ({
         ...option,
         label: clip(this.context.redact(option.label), 500),
@@ -476,7 +576,8 @@ export class Requests {
     this.host.notify(taskId)
   }
 
-  onPermission(live: Live, params: unknown, rpcId: RpcId): Promise<unknown> {
+  /** `asked`: the plan it asks to go on with, where the request itself does not say it is one (`ExtensionAsk.plan`). */
+  onPermission(live: Live, params: unknown, rpcId: RpcId, asked?: string): Promise<unknown> {
     const parsed = permissionRequest.safeParse(params)
     if (!parsed.success) {
       // A shape Latch cannot read would otherwise leave an agent waiting on a question nobody was shown.
@@ -508,6 +609,7 @@ export class Requests {
     // The call asked about is stored and shown as its updates are (`onUpdate`): masked. The request's session and its
     // options are not, and neither is whose call it is: they say whom to answer and what to answer with.
     let toolCall = maskKnownSecretsIn(parsed.data.toolCall)
+    let nested: string | undefined
     let unresolved = false
     if (!child && task) {
       const asked: unknown = Reflect.get(params as object, 'toolCall')
@@ -515,9 +617,12 @@ export class Requests {
       const own = projected && !live.sessions.has(projected.child.sessionId) ? toolFields.safeParse(projected.value) : undefined
       if (projected && own?.success) {
         child = this.host.subagentRows.projectedChild(live, task, parsed.data.sessionId, projected.child)
-        if (child) toolCall = maskKnownSecretsIn(own.data)
+        if (child) {
+          toolCall = maskKnownSecretsIn(own.data)
+          nested = live.nestedAntigravityChildren?.get(projected.child.sessionId)?.title
+        }
       }
-      unresolved = !!projected && !child
+      unresolved = !!projected && !child && projected.child.callId === undefined
     }
     const run = taskId ? this.host.runs.get(taskId) : undefined
     const filtered = filterPermissionOptions(this.context.profile, parsed.data.options)
@@ -529,26 +634,56 @@ export class Requests {
       return Promise.resolve(CANCELLED_OUTCOME)
     // A subagent that was told to stop asks nothing more of the person, as a stopped turn does not.
     if (child?.stopping) return Promise.resolve(CANCELLED_OUTCOME)
+    // The call as the agent sent it, with the fields the parser above leaves out.
+    const sent: unknown = Reflect.get(params as object, 'toolCall')
+    // Where the harness names a tool its own way in its updates, it does so here.
+    const { normalizeUpdate } = this.context.selection.profile ?? {}
+    const named = isObject(sent)
+      ? normalizeUpdate?.({ ...(sent as Record<string, unknown>), sessionUpdate: 'tool_call_update' }).name
+      : undefined
+    if (typeof named === 'string') toolCall = { ...toolCall, name: maskKnownSecrets(named) }
+    if (!child && isObject(sent) && asksOnly(sent as Record<string, unknown>)) {
+      const question = this.context.selection.profile?.readQuestion?.(sent as Record<string, unknown>, parsed.data.options)
+      if (question) return this.onQuestion(live, 'session/request_permission', question, (sent as { rawInput?: unknown }).rawInput, rpcId)
+    }
     if (run) {
       run.lastEventAt = this.context.clock()
       if (run.segment) this.host.updateAppliers.settleSegment(run, task, 'completed')
     }
-    const row = child && editableChildRow(task, child)
+    const row = child && reportedRow(task, child)
+    // A subagent's own subagent works in the row of the first, and asks under its own name.
+    const asker = nested ?? row?.subagent?.title ?? child?.title
     const now = this.host.now()
     toolCall = reportedToolFields(toolCall, this.context.selection.profile?.wire)
+    const details = isObject(sent) ? this.context.selection.profile?.readAskDetails?.(sent as Record<string, unknown>) : undefined
+    if (details) {
+      const { rawInput } = toolCall
+      const said = isObject(rawInput) ? (rawInput as Record<string, unknown>) : rawInput == null ? {} : { input: rawInput }
+      toolCall = { ...toolCall, rawInput: { ...said, ...maskKnownSecretsIn(details) } }
+    }
     const state = child ? childCall(child, row, toolCall, now) : this.host.updateAppliers.toolState(task, toolCall.toolCallId)
     if (!child) mergeTool(state, toolCall, now)
     // A plan the harness asks to go on with is shown as a plan, answered with the harness's own options.
-    const plan = this.context.selection.profile?.readPlan?.(toolCall, parsed.data.options)
+    const plan = asked ? maskKnownSecrets(asked) : this.context.selection.profile?.readPlan?.(toolCall, parsed.data.options)
     if (plan?.trim()) {
       state.plan = plan
       // A plan's allowing answer only from the profile's own list, never by kind: an option the list does not name, or
       // one that would leave the plan for a wider mode, is not offered at all.
       filtered.visible = filtered.visible.filter(option => option.kind !== 'allow_once' || this.planAnswer(option.optionId, state.kind))
     }
+    // Not a plan its profile reads: what the answers to that one do is known (`planAnswers`).
+    const { tool, option: mark } = this.context.profile?.planAsk ?? {}
+    const switches =
+      state.kind === 'switch_mode'
+      || details?.plan !== undefined
+      || (tool !== undefined && (state.name === tool || state.title === tool))
+      || (mark !== undefined && parsed.data.options.some(option => option.optionId === mark))
     const record = (item: Message) => {
-      if (!child) upsert(task, item)
-      else if (row) upsertStep(row, item)
+      if (!child) {
+        // Asked about, a call that starts a subagent has a row of its own.
+        delete state.coalescedSubagent
+        upsert(task, item)
+      } else if (row) upsertStep(row, item)
     }
     const detail = toolDetail(state)
     const toolTitle = state.simulatorInput ? detail.title : state.title
@@ -560,7 +695,7 @@ export class Requests {
         task.messages.push({
           id: randomUUID(),
           role: 'system',
-          text: `已拒绝：子 Agent「${child.title}」请求「${clip(this.context.redact(toolTitle || toolLabel(state)), 200)}」，${
+          text: `已拒绝：子 Agent「${asker}」请求「${clip(this.context.redact(toolTitle || toolLabel(state)), 200)}」，${
             childBlockedByPlan(this.context, task, state.kind)
               ? '这个会话是「只看不改」'
               : '会把权限换得比这个会话宽，或换到 Latch 认不出的模式'
@@ -602,7 +737,7 @@ export class Requests {
       sessionId: taskId,
       toolName: toolLabel(state),
       // A subagent's call is no row of the session's own, so nothing links to it there.
-      ...(child ? { subagent: row?.subagent?.title ?? child.title } : { toolCallId: state.id.slice('tool:'.length) }),
+      ...(asker !== undefined ? { subagent: asker } : { toolCallId: state.id.slice('tool:'.length) }),
       reason: clip(toolTitle || `${accountName(this.context, live.account)} 请求执行一项操作`, 1000),
       ...(detail.input !== undefined ? { arguments: detail.input } : {}),
       requestedAt: this.host.now(),
@@ -625,10 +760,12 @@ export class Requests {
         tool: state,
         options: parsed.data.options,
         visible: filtered.visible,
+        ...(switches && !child ? { switches: true as const } : {}),
         claimed: false,
         answer: resolve,
         fail: reject,
         ...(child ? { child } : {}),
+        ...(nested !== undefined ? { nested } : {}),
         ...(statusAfter ? { statusAfter } : {}),
       })
       record(toolMessage(state))
@@ -663,13 +800,16 @@ export class Requests {
       permission.tool.decision = decision
       if (decision.outcome === 'allowed') permission.tool.approvalId = permission.approval.id
     }
-    if (permission.statusAfter && !this.host.runs.has(permission.taskId)) settleAskedTool(permission.tool, decision?.outcome === 'allowed')
+    const allowed = decision?.outcome === 'allowed'
+    // A subagent still at work says itself how an allowed call went.
+    const reports = allowed && permission.child && permission.live.wire.hasActiveSubagent?.(permission.child.acpSessionId)
+    if (permission.statusAfter && !reports && !this.host.runs.has(permission.taskId)) settleAskedTool(permission.tool, allowed)
     if (result instanceof Error) permission.fail(result)
     else permission.answer(result)
     const task = this.host.state.tasks[permission.taskId]
     this.host.runs.get(permission.taskId)?.clock.closeWait(permission.approval.id)
     if (task) {
-      const row = permission.child ? editableChildRow(task, permission.child) : undefined
+      const row = permission.child ? reportedRow(task, permission.child) : undefined
       if (row) upsertStep(row, toolMessage(permission.tool))
       else if (!permission.child) upsert(task, toolMessage(permission.tool))
       const run = this.host.runs.get(permission.taskId)

@@ -2,22 +2,36 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
+  boundSessionCommands,
   boundSessionSkills,
+  isCommandName,
   readHarnessPluginReport,
   readSessionSkills,
   type HarnessCommandCatalogue,
   type HarnessPluginReport,
   type SessionCommand,
+  type SessionCommandScope,
   type SessionSkill,
 } from '@latch-code/protocol'
 import type { Bridge } from '@latch-code/sdk'
 import { commandDirectory, commandDirectoryNow, commandScope, type CommandCache, type CommandCacheEntry } from '../command-cache.ts'
 import { runPresetProgram } from '../login.ts'
 import { truncateUnits } from '../mapping.ts'
+import type { CommandDetails } from '../profiles/types.ts'
 import type { ProjectConfig } from '../project-config.ts'
-import { availableCommand, SESSION_COMMAND_LIMIT } from '../protocol.ts'
+import { availableCommand, COMMAND_REPORT_LIMIT } from '../protocol.ts'
+import {
+  commandCall,
+  commandKey,
+  commandRefusal,
+  refusedCommand,
+  type CommandCall,
+  type ListedCommand,
+  type ReportedCommand,
+} from './command-policy.ts'
 import type { RuntimeContext } from './context.ts'
-import type { AcpState, AcpTask, Confirmed, Launch, Live } from './types.ts'
+import { isRecord } from '../wires/process.ts'
+import type { AcpState, AcpTask, Binding, Confirmed, Launch, Live } from './types.ts'
 
 /** What reading them uses of the runtime. `state` is replaced while the runtime starts, so it is read each time. */
 interface CommandReadsHost {
@@ -44,6 +58,23 @@ interface CommandReadsHost {
     options?: { preloaded?: ProjectConfig; strictProjectConfig?: boolean },
   ): Promise<Launch>
   draftLaunch(input: Parameters<NonNullable<Bridge['launchPreview']>>[0]): Promise<{ cwd: string; launch: Launch }>
+}
+
+const COMMAND_SCOPES: ReadonlySet<unknown> = new Set<SessionCommandScope>(['project', 'user', 'plugin', 'mcp'])
+
+/** What a wire of Latch's own says of a command beside ACP's fields. No other agent's word is taken for it. */
+function wireDetails(command: Record<string, unknown>): CommandDetails {
+  return {
+    ...(Array.isArray(command.aliases) ? { aliases: command.aliases.filter(isCommandName) } : {}),
+    ...(COMMAND_SCOPES.has(command.scope) ? { scope: command.scope as SessionCommandScope } : {}),
+  }
+}
+
+/** The entry a stored list has for a name. Hidden and refused commands are not in one, so a miss says nothing. */
+function storedCommand(commands: readonly SessionCommand[] | undefined, is: (name: string) => boolean): ReportedCommand | undefined {
+  const own = commands?.find(command => is(command.name))
+  const known = own ?? commands?.find(command => command.aliases?.some(is))
+  return known && { ...(own ? {} : { alias: true as const }), ...(known.scope ? { scope: known.scope } : {}) }
 }
 
 export class CommandReads {
@@ -183,36 +214,149 @@ export class CommandReads {
     return undefined
   }
 
-  readCommands(live: Live, reported: unknown): SessionCommand[] | undefined {
-    if (this.host.closed || this.host.lives.get(live.key) !== live || live.wire.stopping || !Array.isArray(reported)) return undefined
+  /**
+   * What the agent's list says of a typed command. This process's own report is whole. Until it has reported, what the
+   * session last listed stands, then the list read without a session: those show only what the menu does.
+   */
+  private listed(call: CommandCall, task: AcpTask | undefined, binding: Binding | undefined): ListedCommand {
+    const policy = this.context.selection.profile?.commands
+    const keys = [call.word, call.name].flatMap(name => (name === undefined ? [] : [commandKey(policy, name)]))
+    const names = binding?.live.commandNames?.get(binding.acpSessionId)
+    if (names) {
+      const known = keys.find(key => names.has(key))
+      return known === undefined ? 'absent' : names.get(known)!
+    }
+    const is = (name: string) => keys.includes(commandKey(policy, name))
+    const stored =
+      storedCommand(task?.commands, is) ?? (task?.commands ? undefined : storedCommand(this.ownCommandCatalogue()?.catalogue.commands, is))
+    return stored ?? (policy?.builtinOnly ? 'absent' : 'unknown')
+  }
+
+  /**
+   * Refuses a prompt that starts with a command of the harness's own that Latch does not send. Asked when a prompt
+   * arrives and again right before it goes out, when this process has listed what it takes.
+   */
+  assertSendable(prompt: string, task?: AcpTask, binding?: Binding): void {
+    const policy = this.context.selection.profile?.commands
+    const call = policy?.refused && commandCall(policy, prompt)
+    if (!call || !refusedCommand(policy, call.name, call.args, 'absent')) return
+    let listed = this.listed(call, task, binding)
+    // Before any process has said which commands a project adds, one that some project of this definition has is let
+    // through to the check before sending.
+    if (listed === 'unknown' && !binding) {
+      const definitionHash = this.host.definitionNow()
+      const is = (name: string) => commandKey(policy, name) === commandKey(policy, call.name)
+      const seen = definitionHash
+        ? this.host.commandCache.reportsOf(definitionHash).map(report => storedCommand(report.commands, is))
+        : undefined
+      listed = seen?.find(entry => entry?.scope !== undefined && !entry.alias) ?? listed
+    }
+    const rule = refusedCommand(policy, call.name, call.args, listed)
+    if (rule) throw commandRefusal(call.word ?? call.name, rule)
+  }
+
+  /**
+   * The prompt starts with a command of this session's agent: one its wire runs itself, a skill it takes by a slash, or a
+   * command it listed. A path or a word the agent never named is ordinary text.
+   */
+  startsCommand(binding: Binding, task: AcpTask, prompt: string): boolean {
     const profile = this.context.selection.profile
-    const modeCommands = profile?.modeCommands ?? []
-    const idleCommands = profile?.idleCommands
-    const fallbackHints = profile?.commandInputHints
+    const call = commandCall(profile?.commands, prompt)
+    if (!call) return false
+    const { wire } = binding.live
+    if ((wire.commandsWithoutContext ?? wire.idleCommands)?.has(call.name)) return true
+    if (profile?.commandsWithoutContext?.includes(call.name)) return true
+    if (task.skills?.some(skill => skill.invocation === `/${call.word ?? call.name}`)) return true
+    return typeof this.listed(call, task, binding) !== 'string'
+  }
+
+  /**
+   * The prompt is one of the harness's own commands the profile says does this: starts the conversation over without
+   * saying where it goes on, or names the session.
+   */
+  ownCommandThat(does: 'clears' | 'renames', binding: Binding, task: AcpTask, prompt: string): boolean {
+    const policy = this.context.selection.profile?.commands
+    const call = policy?.[does] && commandCall(policy, prompt)
+    if (!call || !policy[does]!.includes(commandKey(policy, call.name))) return false
+    const listed = this.listed(call, task, binding)
+    return typeof listed === 'string' ? listed === 'unknown' : !listed.scope || listed.alias === true
+  }
+
+  /** The wire carries the command out at once when it is added to a running turn: the model has nothing of it to read. */
+  actsInTurn(live: Live, prompt: string): boolean {
+    const name = commandCall(this.context.selection.profile?.commands, prompt)?.name
+    return name !== undefined && live.wire.steerCommands?.has(name) === true
+  }
+
+  /**
+   * Added to a running turn, a command would reach the model as words. It waits for a turn of its own, except one the
+   * wire says the running turn takes.
+   */
+  waitsForTurn(binding: Binding, task: AcpTask, prompt: string): boolean {
+    return !this.actsInTurn(binding.live, prompt) && this.startsCommand(binding, task, prompt)
+  }
+
+  readCommands(live: Live, reported: unknown, acpSessionId?: string): SessionCommand[] | undefined {
+    if (this.host.closed || this.host.lives.get(live.key) !== live || live.wire.stopping || !Array.isArray(reported)) return undefined
+    const read = this.shownCommands(reported, live.wire.idleCommands)
+    if (read && acpSessionId !== undefined) (live.commandNames ??= new Map()).set(acpSessionId, read.names)
+    return read?.commands
+  }
+
+  /** The commands of a report as the person is offered them, and every name in it, refused and left out ones too. */
+  shownCommands(
+    reported: readonly unknown[],
+    idle?: ReadonlySet<string>,
+  ): { commands: SessionCommand[]; names: Map<string, ReportedCommand> } | undefined {
+    const profile = this.context.selection.profile
+    const policy = profile?.commands
+    const direct = profile?.wire !== undefined && profile.wire !== 'acp'
+    const hints = profile?.commandInputHints
+    const names = new Map<string, ReportedCommand>()
+    const aliases = new Map<string, ReportedCommand>()
     const commands: SessionCommand[] = []
-    const seen = new Set<string>()
-    // Allow room for hidden commands while bounding the work an oversized ACP report can cause.
-    for (const candidate of reported.slice(0, SESSION_COMMAND_LIMIT * 2)) {
+    for (const candidate of reported.slice(0, COMMAND_REPORT_LIMIT)) {
       const parsed = availableCommand.safeParse(candidate)
-      if (!parsed.success || seen.has(parsed.data.name)) continue
-      const command = parsed.data
-      seen.add(command.name)
-      if (modeCommands.includes(command.name) || this.context.redact(command.name) !== command.name) continue
-      const description = command.description ? truncateUnits(this.context.redact(command.description), 1000) : ''
-      const rawHint =
-        command.input?.hint || (fallbackHints && Object.hasOwn(fallbackHints, command.name) ? fallbackHints[command.name] : '')
-      const inputHint = rawHint ? truncateUnits(this.context.redact(rawHint), 500) : ''
-      const idleOnly = live.wire.idleCommands?.has(command.name) === true || idleCommands?.includes(command.name) === true
+      if (!parsed.success || !isRecord(candidate)) continue
+      const { name, description: said, input } = parsed.data
+      const key = commandKey(policy, name)
+      if (names.has(key)) continue
+      const details = direct ? wireDetails(candidate) : profile?.readCommand?.(candidate)
+      const scope = details?.scope
+      const others = [...new Set(details?.aliases ?? [])].filter(
+        alias => isCommandName(alias) && commandKey(policy, alias) !== key && this.context.redact(alias) === alias,
+      )
+      const entry: ReportedCommand = scope ? { scope } : {}
+      names.set(key, entry)
+      for (const alias of others) {
+        const other = commandKey(policy, alias)
+        if (!aliases.has(other)) aliases.set(other, { alias: true, ...entry })
+      }
+      if (this.context.redact(name) !== name || (!scope && policy?.hidden?.includes(key))) continue
+      if (refusedCommand(policy, name, undefined, entry)) continue
+      const description = said ? truncateUnits(this.context.redact(said), 1000) : ''
+      const hint = input?.hint || (!scope && hints && Object.hasOwn(hints, name) ? hints[name] : undefined)
+      const inputHint = hint ? truncateUnits(this.context.redact(hint), 500) : ''
       commands.push({
-        name: command.name,
+        name,
         ...(description ? { description } : {}),
         ...(inputHint ? { inputHint } : {}),
-        ...(idleOnly ? { idleOnly: true as const } : {}),
+        ...(idle?.has(name) || (!scope && profile?.idleCommands?.includes(name)) ? { idleOnly: true as const } : {}),
+        ...(others.length ? { aliases: others } : {}),
+        ...(scope ? { scope } : {}),
       })
-      if (commands.length === SESSION_COMMAND_LIMIT) break
     }
     // A wholly malformed report says nothing. An actual empty list withdraws old commands.
-    return reported.length > 0 && !seen.size ? undefined : commands
+    if (reported.length > 0 && !names.size) return undefined
+    for (const { name, description } of policy?.adds ?? []) {
+      const key = commandKey(policy, name)
+      if (names.has(key)) continue
+      names.set(key, {})
+      commands.unshift({ name, description })
+    }
+    // A command's own name goes before another's alias.
+    for (const [key, entry] of aliases) if (!names.has(key)) names.set(key, entry)
+    return { commands: boundSessionCommands(commands), names }
   }
 
   readSkillsUpdate(

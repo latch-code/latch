@@ -1,4 +1,4 @@
-import { AcpWire } from './acp.ts'
+import { AcpWire, type AcpWireOptions } from './acp.ts'
 import { ClaudeWire } from './claude.ts'
 import { CODEX_APP_SERVER_ARGS, CodexWire } from './codex.ts'
 import { CursorWire, cursorRunnerArgs } from './cursor.ts'
@@ -15,7 +15,7 @@ export type WireKind = 'acp' | 'pi' | 'codex' | 'cursor' | 'opencode' | 'claude'
  * What a wire that chooses the model itself is told of a session on a route: the model it starts on and the only ones it
  * may offer, which the gateway forwards. A wire that speaks ACP leaves this to the agent.
  */
-export interface WireOptions {
+export interface WireOptions extends AcpWireOptions {
   route?: WireModelRoute
   /** Claude's direct wire may read Claude's own store (`AcpAgentOptions.claudeStore`). */
   claudeStore?: boolean
@@ -29,7 +29,7 @@ export function openWire(kind: WireKind | undefined, spec: SpawnSpec, handlers: 
   if (kind === 'cursor') return CursorWire.spawn(spec, handlers)
   if (kind === 'opencode') return OpencodeWire.spawn(spec, handlers)
   if (kind === 'claude') return ClaudeWire.spawn(spec, handlers, options.route, options.claudeStore ? { store: true } : {})
-  return AcpWire.spawn(spec, handlers)
+  return AcpWire.spawn(spec, handlers, options)
 }
 
 /** pi's gate is written into each process's own temporary directory, which a launch names in words. */

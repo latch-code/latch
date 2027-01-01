@@ -19,8 +19,8 @@ import {
   truncateUnits,
   type ToolState,
 } from '../mapping.ts'
-import { classifyMode } from '../permission.ts'
-import type { ProjectedChild, SubagentCallAction, ToolDenial } from '../profiles/index.ts'
+import { classifyMode, modeAnswer } from '../permission.ts'
+import type { ChildEnd, ProjectedChild, SubagentCallAction, ToolDenial } from '../profiles/index.ts'
 import {
   chunkUpdate,
   configUpdate,
@@ -48,7 +48,7 @@ import {
   type SubagentUpdate,
 } from '../subagents.ts'
 import { expectedMode, hiddenConfig, latchMarks, modeOption, modeTier, type RuntimeContext } from './context.ts'
-import { activeAsyncChildren, childRow, editableChildRow, outputOnly, reviewVerdict, streaming } from './helpers.ts'
+import { activeAsyncChildren, childRow, editableChildRow, outputOnly, reportedRow, reviewVerdict, streaming } from './helpers.ts'
 import { codexMemberTurnHash } from './route-check.ts'
 import { LOOKING_KINDS, type AcpState, type AcpTask, type Live, type ModeChange, type Run } from './types.ts'
 import { sessionReferences, type UpdateAppliers } from './update-appliers.ts'
@@ -133,9 +133,7 @@ export function childOffer(ctx: RuntimeContext, task: AcpTask, kind: string | un
   return visible.filter(option => {
     if (option.kind !== 'allow_once') return true
     if (blocked) return false
-    const mode = ctx.profile?.modeAnswers?.find(
-      entry => entry.optionId === option.optionId && (entry.toolKind === undefined || entry.toolKind === kind),
-    )?.mode
+    const mode = modeAnswer(ctx.profile, option.optionId, kind)?.mode
     if (mode !== undefined) return classifyMode(ctx.profile, expected, mode) !== 'wider'
     return kind !== 'switch_mode'
   })
@@ -149,7 +147,7 @@ interface SubagentRowsHost {
   readonly quiet: ReadonlyMap<string, number>
   readonly changes: ReadonlyMap<string, ReadonlySet<ModeChange>>
   readonly writePump: Pick<WritePump, 'markProgress'>
-  readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment'>
+  readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment' | 'hasCall'>
   /** `SubagentWaits` and `Requests`, spelled out: their files import this one. */
   readonly subagentWaits: { startInPromptSubagentPoll(run: Run, live: Live): void }
   readonly requests: { hasOpenInteraction(run: Run): boolean }
@@ -185,7 +183,7 @@ export class SubagentRows {
     run: Run | undefined,
     parent: Child | undefined,
     fields: ToolFields,
-    action: SubagentCallAction,
+    action: Exclude<SubagentCallAction, { kind: 'undecided' }>,
   ): boolean {
     const wave = run?.wakeupWave ?? 0
     const childrenOfParent = () =>
@@ -220,10 +218,12 @@ export class SubagentRows {
             ? cancelled
               ? { state: 'idle', stopReason: 'cancelled' }
               : { state: 'idle', ...(action.error ? { error: { message: action.error } } : { error: 'failed' }) }
-            : action.status === 'running'
-                && !(streamedAlready && (existingRow?.subagent?.status === 'waiting' || existingRow?.subagent?.status === 'cancelled'))
-              ? { state: 'running' }
-              : undefined
+            : action.status === 'cancelled'
+              ? { state: 'idle', stopReason: 'cancelled' }
+              : action.status === 'running'
+                  && !(streamedAlready && (existingRow?.subagent?.status === 'waiting' || existingRow?.subagent?.status === 'cancelled'))
+                ? { state: 'running' }
+                : undefined
 
       this.announceChild(
         live,
@@ -458,6 +458,7 @@ export class SubagentRows {
     const holder = parent && parent.depth < MAX_DEPTH ? childRow(task, parent) : undefined
     const siblings = holder?.subagent?.steps ?? task.messages
     let child = live.children.get(update.sessionId)
+    const callId = meta?.parentCallId ?? update.toolCallId
     const existingRow = memberId
       ? child
         ? childRow(task, child)
@@ -483,9 +484,11 @@ export class SubagentRows {
       )
       const incomingTitle = update.title ? subagentTitle(update.title, this.context.redact) : undefined
       const matched =
-        pending.find(item => item.expectedChildSuffix && update.sessionId.endsWith(item.expectedChildSuffix))
-        ?? (incomingTitle ? pending.find(item => item.title === incomingTitle) : undefined)
-        ?? pending[0]
+        update.toolCallId !== undefined
+          ? pending.find(item => item.parentCallId === update.toolCallId)
+          : (pending.find(item => item.expectedChildSuffix && update.sessionId.endsWith(item.expectedChildSuffix))
+            ?? (incomingTitle ? pending.find(item => item.title === incomingTitle) : undefined)
+            ?? pending[0])
       if (matched) {
         child = matched
         child.nativeSessionId = update.sessionId
@@ -497,14 +500,15 @@ export class SubagentRows {
       // A session is never re-parented, and one Latch already serves is no subagent.
       if (child.parent !== parent || child.taskId !== task.summary.id) return
       delete child.ended
-      if (meta?.parentCallId) child.parentCallId = meta.parentCallId
+      if (callId) child.parentCallId = callId
       if (meta?.expectedChildSuffix) child.expectedChildSuffix = meta.expectedChildSuffix
       if (meta?.nativeSessionId) child.nativeSessionId = meta.nativeSessionId
       if (meta?.async || update.async) child.async = true
       if (meta?.spawnWave !== undefined) child.spawnWave = meta.spawnWave
       if (update.capabilities !== undefined) child.cancellable = !!update.capabilities?.cancel
-      if (child.stopping && (update.state?.state === 'idle' || update.state?.state === 'unknown'))
-        this.childStopped(task, child, update.state.state === 'idle')
+      const idle = update.state?.state === 'idle'
+      // With no turn left to settle them, the calls it leaves end with it too.
+      if (child.stopping ? idle || update.state?.state === 'unknown' : idle && !run) this.childStopped(task, child, idle)
       const shown = editableChildRow(task, child)
       if (shown) {
         if (evidence?.recovered && shown.subagent?.status && shown.subagent.status !== 'unknown') delete update.state
@@ -531,7 +535,7 @@ export class SubagentRows {
         ...(existingRow ? { messageId: existingRow.id } : {}),
         ...(parent ? { parent } : {}),
         ...(update.capabilities?.cancel ? { cancellable: true } : {}),
-        ...(meta?.parentCallId ? { parentCallId: meta.parentCallId } : {}),
+        ...(callId ? { parentCallId: callId } : {}),
         ...(meta?.expectedChildSuffix ? { expectedChildSuffix: meta.expectedChildSuffix } : {}),
         ...(meta?.nativeSessionId ? { nativeSessionId: meta.nativeSessionId } : {}),
         ...(meta?.async || update.async ? { async: true } : {}),
@@ -578,7 +582,10 @@ export class SubagentRows {
   projectedChild(live: Live, task: AcpTask, acpSessionId: string, ref: ProjectedChild): Child | undefined {
     const candidate = this.host.runs.get(task.summary.id)
     const run = candidate?.sent && candidate.live === live ? candidate : undefined
-    const known = live.children.get(ref.sessionId)
+    // A call says whose it is, not who started them: that of a subagent's own subagent goes to the row they work under.
+    const under = ref.callId === undefined ? undefined : live.nestedAntigravityChildren?.get(ref.sessionId)?.parent
+    const known = live.children.get(ref.sessionId) ?? under
+    if (ref.callId !== undefined && (!known || this.host.updateAppliers.hasCall(task, ref.callId))) return undefined
     if (known) {
       if (known.taskId !== task.summary.id) return undefined
       if (ref.title !== undefined && subagentTitle(ref.title, this.context.redact) !== known.title)
@@ -599,30 +606,34 @@ export class SubagentRows {
    * How a subagent the session started ended, as the session's own call reports it. A call that failed while the person
    * stopped the turn failed because of the stop.
    */
-  endChild(live: Live, task: AcpTask, run: Run | undefined, ended: { sessionId: string; outcome: 'done' | 'failed' }): void {
-    const child = live.children.get(ended.sessionId)
+  endChild(live: Live, task: AcpTask, run: Run | undefined, { sessionId, outcome, text }: ChildEnd): void {
+    const child = live.children.get(sessionId)
     if (!child || child.parent || child.taskId !== task.summary.id) return
-    const cancelled = ended.outcome === 'failed' && this.host.runs.get(task.summary.id)?.cancelRequested === true
+    const stopped = outcome === 'cancelled' || (outcome === 'failed' && this.host.runs.get(task.summary.id)?.cancelRequested === true)
+    // The call's word on it shows none of its steps.
+    const observability = childRow(task, child)?.subagent?.observability
     this.announceChild(live, task, run, undefined, {
-      sessionId: ended.sessionId,
-      state:
-        ended.outcome === 'done'
+      sessionId,
+      ...(observability ? { observability } : {}),
+      ...(text && outcome === 'done' ? { result: text } : {}),
+      ...(text && !stopped && outcome === 'failed' ? { error: text } : {}),
+      state: stopped
+        ? { state: 'idle', stopReason: 'cancelled' }
+        : outcome === 'done'
           ? { state: 'idle', stopReason: 'end_turn' }
-          : cancelled
-            ? { state: 'idle', stopReason: 'cancelled' }
-            : { state: 'idle', error: 'failed' },
+          : { state: 'idle', error: 'failed' },
     })
   }
 
   /**
-   * A subagent that was sent a stop said it is no longer working, or that it cannot tell: the stop is over. When it went
-   * idle, the calls it left unfinished are settled as a stopped turn's are; a report it sends later still wins.
+   * A subagent said it is no longer working, or that it cannot tell: a stop it was sent is over. When it went idle, the
+   * calls it left unfinished are settled as a stopped turn's are; a report it sends later still wins.
    */
   private childStopped(task: AcpTask, child: Child, idle = true): void {
     delete child.stopping
     if (!idle) return
     const at = this.host.now()
-    const row = editableChildRow(task, child)
+    const row = reportedRow(task, child)
     for (const state of child.tools.values()) if (!state.awaiting && settleTool(state, at) && row) upsertStep(row, toolMessage(state))
     for (const state of child.loose.values()) if (!state.awaiting) settleTool(state, at)
   }
@@ -645,7 +656,7 @@ export class SubagentRows {
   onChildUpdate(live: Live, child: Child, raw: { sessionUpdate: string }): void {
     const task = this.host.state.tasks[child.taskId]
     if (!task) return
-    const row = editableChildRow(task, child)
+    const row = reportedRow(task, child)
     // Masked as the session's own updates are (`onUpdate`): a subagent may echo a Latch MCP server's secret too.
     const update = maskKnownSecretsIn(this.context.selection.profile?.normalizeUpdate?.(raw) ?? raw)
     const candidate = this.host.runs.get(child.taskId)
@@ -677,23 +688,31 @@ export class SubagentRows {
         if (!parsed.success) return
         const own = sessionReferences(live, task, child, reportedToolFields(parsed.data, this.context.selection.profile?.wire))
         const denial = this.context.selection.profile?.readDenial?.(update)
-        const nestedCall = !denial ? this.context.selection.profile?.readSubagentCall?.(own, update) : undefined
-        if (nestedCall && this.applySubagentCall(live, task, run, child, own, nestedCall)) {
-          urgentWrite = true
-          break
+        const said = child.delegations?.get(own.toolCallId)
+        const news = said && Object.fromEntries(Object.entries(own).filter(([, value]) => value != null))
+        const call: ToolFields = { ...said, ...(news ?? own), toolCallId: own.toolCallId }
+        const nestedCall = !denial ? this.context.selection.profile?.readSubagentCall?.(call, update) : undefined
+        const undecided = nestedCall?.kind === 'undecided'
+        const known = child.tools.has(own.toolCallId) || child.loose.has(own.toolCallId)
+        if (undecided || (nestedCall && this.applySubagentCall(live, task, run, child, call, nestedCall))) {
+          ;(child.delegations ??= new Map()).set(own.toolCallId, call)
+          urgentWrite = !undecided
+          // One the person was asked about has a step of its own.
+          if (!known) break
         }
         const prior =
           batching && !denial && !nestedCall && !child.loose.has(own.toolCallId) && outputOnly(own, update)
             ? child.tools.get(own.toolCallId)
             : undefined
         const shown = row && prior && streaming(prior) ? findStep(row, prior.id) : undefined
-        const state = childCall(child, row, own, this.host.now())
+        const state = childCall(child, row, known ? own : call, this.host.now())
         // Latch knows no mode of a subagent's own, so its calls are judged by the mode of the session that started it.
         this.judge(task, state, parsed.data.toolCallId, denial)
         if (!row) return
         const next = toolMessage(state)
         upsertStep(row, next)
-        const attention = Boolean(denial) || state.awaiting > 0 || Boolean(state.blocked) || state.judged?.outcome === 'denied'
+        const attention =
+          Boolean(nestedCall ?? denial) || state.awaiting > 0 || Boolean(state.blocked) || state.judged?.outcome === 'denied'
         if (attention) urgentWrite = true
         else if (backgroundBatch) progress = true
         else if (shown && state === prior && streaming(state)) progress = !isDeepStrictEqual(shown, next)

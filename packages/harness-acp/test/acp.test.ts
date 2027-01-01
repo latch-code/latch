@@ -1172,17 +1172,17 @@ describe('ACP agent environment', () => {
     const { sessionId } = await bridge.createTask({ prompt: 'echo active', requestId: rid() })
     await settled(bridge, sessionId)
     const runtime = bridge as unknown as {
-      lives: Map<string, { wire: AcpWire & { hasRunningExecution?: boolean } }>
+      lives: Map<string, { wire: AcpWire }>
       scheduleIdle(key: string): void
     }
     const wire = runtime.lives.get(sessionId)!.wire
-    wire.hasRunningExecution = true
+    const running = vi.spyOn(wire, 'hasRunningExecution', 'get').mockReturnValue(true)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       runtime.scheduleIdle(sessionId)
       await vi.advanceTimersByTimeAsync(4_000)
       expect(wire.stopping).toBe(false)
-      wire.hasRunningExecution = false
+      running.mockReturnValue(false)
       await vi.advanceTimersByTimeAsync(2_000)
       expect(wire.stopping).toBe(true)
     } finally {
@@ -4713,6 +4713,16 @@ describe('ACP sessions across processes', () => {
     expect((await plain.fixture.log()).filter(entry => entry.event === 'start')).toHaveLength(1)
   })
 
+  it('takes a session the agent no longer has for deleted', async () => {
+    const { fixture, bridge, sessionId } = await restart({ FAKE_ACP_CAPS: 'resume,delete' })
+    await writeFile(join(fixture.root, 'agent-state.json'), '{}')
+    await bridge.remove!(sessionId)
+    const starts = async () => (await fixture.log()).filter(entry => entry.event === 'start')
+    await vi.waitFor(async () => expect(received(await fixture.log(), 'session/delete')).toHaveLength(1), { timeout: 5_000, interval: 10 })
+    await vi.waitFor(async () => expect(alive((await starts())[1]!.pid)).toBe(false), { timeout: 5_000, interval: 20 })
+    expect(fixture.diagnostics.join('\n')).not.toContain('没有删除')
+  })
+
   it('never lists or sends Grok\u2019s /always-approve, which changes its mode without saying so over ACP', async () => {
     const commands = [
       { name: 'compact', description: 'Compress conversation history' },
@@ -4722,12 +4732,12 @@ describe('ACP sessions across processes', () => {
     const bridge = await fixture.open()
     await expect(bridge.createTask({ prompt: '/always-approve on', requestId: rid() })).rejects.toMatchObject({
       status: 409,
-      code: 'mode-command-refused',
+      code: 'command-refused',
     })
     const { sessionId } = await bridge.createTask({ prompt: 'plan', requestId: rid() })
     const detail = await settled(bridge, sessionId)
     expect(detail.commands?.map(command => command.name)).toEqual(['compact'])
-    await expect(bridge.prompt(sessionId, '  /always-approve on', rid())).rejects.toMatchObject({ code: 'mode-command-refused' })
+    await expect(bridge.prompt(sessionId, '  /always-approve on', rid())).rejects.toMatchObject({ code: 'command-refused' })
     // Only the word itself: text that merely mentions it is a prompt like any other.
     await bridge.prompt(sessionId, 'echo what does /always-approve do', rid())
     await settled(bridge, sessionId)
@@ -4802,7 +4812,7 @@ describe('ACP sessions across processes', () => {
     expect(refused.summary.status).toBe('failed')
     expect(systemText(refused)).toContain('这条消息没有发出')
     for (const prompt of ['/allow-all', '/permissions allow-all', '/autopilot'])
-      await expect(bridge.createTask({ prompt, requestId: rid() })).rejects.toMatchObject({ code: 'mode-command-refused' })
+      await expect(bridge.createTask({ prompt, requestId: rid() })).rejects.toMatchObject({ code: 'command-refused' })
     const { sessionId } = await bridge.createTask({ prompt: 'plan', requestId: rid() })
     const detail = await settled(bridge, sessionId)
     expect(detail.summary.status).toBe('idle')
@@ -5977,11 +5987,11 @@ describe('command cache from real sessions', () => {
     await vi.waitFor(async () => expect((await restored.commandCatalogue?.(context))?.catalogue.commands).toEqual([]))
   })
 
-  it('keeps the first 200 visible commands in a larger ACP report, on open and during a turn', async () => {
+  it('keeps the first 500 visible commands in a larger ACP report, on open and during a turn', async () => {
     const root = await mkdtemp(join(tmpdir(), 'latch-many-commands-'))
     cleanups.push(() => rm(root, { recursive: true, force: true }))
     const file = join(root, 'commands.json')
-    const visible = Array.from({ length: 200 }, (_, index) => ({ name: `project-${index}` }))
+    const visible = Array.from({ length: 500 }, (_, index) => ({ name: `project-${index}` }))
     const hidden = 'private-test-key'
     await writeFile(file, JSON.stringify([{ name: hidden }, ...visible]))
     const fixture = await setup({ FAKE_ACP_SETUP_COMMANDS: '1', FAKE_ACP_COMMANDS_FILE: file, FAKE_ACP_TOKEN: hidden })
@@ -5992,8 +6002,8 @@ describe('command cache from real sessions', () => {
     const revised = [{ name: 'new-first' }, ...visible]
     await writeFile(file, JSON.stringify(revised))
     await bridge.prompt(sessionId, 'plan', rid())
-    expect((await settled(bridge, sessionId)).commands).toEqual(revised.slice(0, 200))
-    await vi.waitFor(async () => expect((await bridge.commandCatalogue?.(context))?.catalogue.commands).toEqual(revised.slice(0, 200)))
+    expect((await settled(bridge, sessionId)).commands).toEqual(revised.slice(0, 500))
+    await vi.waitFor(async () => expect((await bridge.commandCatalogue?.(context))?.catalogue.commands).toEqual(revised.slice(0, 500)))
   })
 
   it('clips oversized command descriptions and hints while still ignoring malformed command names', async () => {
@@ -6017,7 +6027,7 @@ describe('command cache from real sessions', () => {
     const { sessionId } = await bridge.createTask({ cwd: fixture.workspace, prompt: 'echo hello', requestId: rid() })
     const commands = (await settled(bridge, sessionId)).commands
     expect(commands).toEqual([
-      { name: 'release-notes', description: `${'技'.repeat(999)}…`, inputHint: `${'参'.repeat(499)}…` },
+      { name: 'release-notes', description: `${'技'.repeat(299)}…`, inputHint: `${'参'.repeat(199)}…` },
       { name: 'plain' },
     ])
     await writeFile(file, JSON.stringify([{ name: 'invalid name', description: 'bad' }]))
@@ -6423,6 +6433,33 @@ describe('agent context', () => {
     })
     await settled(bridge, sessionId)
     expect((await prompts())[3]).toEqual([{ type: 'text', text: 'echo four' }])
+  })
+
+  it('sends a reported command on its own and keeps the block and the note for the next ordinary message', async () => {
+    const commands = [{ name: 'review', description: 'Review changes', input: { hint: 'focus' } }]
+    const fixture = await setup({ FAKE_ACP_COMMANDS: JSON.stringify(commands), FAKE_ACP_SETUP_COMMANDS: '1' })
+    const bridge = await fixture.open()
+    const text = '- 定时「晨报」完成'
+    const note = { key: createHash('sha256').update(text).digest('hex'), segments: [{ source: 'material' as const, text }] }
+    const agentContext = context({ note })
+    const prompts = () =>
+      fixture.log().then(log => received(log, 'session/prompt').map(entry => (entry.params as { prompt: unknown[] }).prompt))
+    const { sessionId } = await bridge.createTask({
+      prompt: '/review the parser',
+      requestId: rid(),
+      agentContext,
+      turnGuide: 'ONLY FOR THE MODEL',
+    })
+    await settled(bridge, sessionId)
+    expect((await prompts())[0]).toEqual([{ type: 'text', text: '/review the parser' }])
+    // A path, a word the agent never reported and a command further on are ordinary text: they carry the block.
+    await bridge.prompt(sessionId, '/reviews of the parser', rid(), {})
+    await settled(bridge, sessionId)
+    expect((await prompts())[1]).toEqual([
+      { type: 'text', text: '这是用户为「代码审阅」写的指令，第一轮发给 Fake。\nONLY REVIEW' },
+      { type: 'text', text },
+      { type: 'text', text: '/reviews of the parser' },
+    ])
   })
 
   it('keeps the block for the first turn that reaches the engine, across a restart, and only then records it', async () => {
@@ -9890,6 +9927,8 @@ describe('sessions on a model service through the gateway', () => {
     const detail = await settled(bridge, sessionId)
     expect(detail.summary.status).toBe('idle')
     const reported = detail.config!.find(option => option.category === 'thought_level')!
+    // With the headings of its values.
+    expect(reported.options.some(value => value.group)).toBe(true)
     const kept = [{ providerId: 'svc', model: 'fake-model', options: [reported], source: 'session' }]
     expect(bridge.serviceOptions!([service])).toEqual(kept)
     // Kept on disk with the rest of the Harness's state.

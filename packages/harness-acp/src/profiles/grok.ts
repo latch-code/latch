@@ -264,7 +264,7 @@ export const grokProfile: HarnessProfile = {
   deleteMethod: '_x.ai/session/delete',
   // `/always-approve on` turns the session to approving everything and reports nothing over ACP (1.0.89 lists it in
   // its commands; readback covers plan only).
-  modeCommands: ['always-approve'],
+  commands: { ignoreCase: true, refused: [{ names: ['always-approve', 'yolo', 'auto'], why: 'mode', instead: 'permission' }] },
   savedRules: grokSavedRules,
   // 1.0.89 reports no `agentInfo`, only `_meta.agentVersion`.
   versionInMeta: true,

@@ -13,12 +13,15 @@ const MAX_LOOSE = 200
 /** Messages between sessions one subagent's process keeps to patch; past this the oldest is forgotten, its step kept. */
 const MAX_MESSAGES = 200
 
+const longText = z.string().transform(text => text.slice(0, 64 * 1024))
 /**
  * `subagent_update` on the session that owns the child (ACP subagents RFD). Each field is a patch: absent leaves it,
  * `null` clears it. Only `sessionId` is required.
  */
 export const subagentUpdate = z.object({
   sessionId: z.string().min(1).max(512),
+  /** The parent's call that started it, where a dialect knows it. */
+  toolCallId: z.string().min(1).max(512).optional().catch(undefined),
   title: z.string().nullish(),
   description: z.string().nullish(),
   role: z.string().nullish(),
@@ -26,21 +29,9 @@ export const subagentUpdate = z.object({
   workspaceMode: z.enum(['inherit', 'branch', 'share', 'worktree']).nullish().catch(undefined),
   observability: z.enum(['streamed', 'envelope']).optional().catch(undefined),
   async: z.boolean().optional().catch(undefined),
-  prompt: z
-    .string()
-    .max(64 * 1024)
-    .nullish()
-    .catch(undefined),
-  result: z
-    .string()
-    .max(64 * 1024)
-    .nullish()
-    .catch(undefined),
-  error: z
-    .string()
-    .max(64 * 1024)
-    .nullish()
-    .catch(undefined),
+  prompt: longText.nullish().catch(undefined),
+  result: longText.nullish().catch(undefined),
+  error: longText.nullish().catch(undefined),
   continuationOf: z.string().max(512).nullish().catch(undefined),
   /** Sent by the Codex wire only; never copied as a public parent or member ID. */
   team: z
@@ -101,6 +92,10 @@ export interface Child {
   tools: Map<string, ToolState>
   /** Its calls with no row, kept for their requests and what was decided. */
   loose: Map<string, ToolState>
+  /** Its steps are read from the harness's own record of it, so what it sends adds none. */
+  recorded?: true
+  /** What it said of each call that started, messaged or stopped a subagent of its own: an update names only what changed. */
+  delegations?: Map<string, ToolFields>
   /** The step its text is being appended to, until a tool call comes between. */
   textStep?: string
   /** It said it can be stopped alone (`capabilities.cancel`). */

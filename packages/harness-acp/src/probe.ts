@@ -221,7 +221,7 @@ export async function probeAgent(
       checkedAt: new Date().toISOString(),
       launchHash: final.launchHash,
       capabilities: {
-        images: caps?.promptCapabilities?.image === true,
+        images: caps?.promptCapabilities?.image === true && profile?.noImages !== true,
         embeddedContext: caps?.promptCapabilities?.embeddedContext === true,
         resume: caps?.sessionCapabilities?.resume != null,
         load: caps?.loadSession === true,

@@ -17,7 +17,8 @@ import { accountName, type RuntimeContext } from './context.ts'
 import { cancelledBeforeSend, message, steerUnknown } from './errors.ts'
 import { digest } from './helpers.ts'
 import type { Requests } from './requests.ts'
-import { assertNoModeCommand, assertPrompt } from './route-check.ts'
+import type { CommandReads } from './commands.ts'
+import { assertPrompt } from './route-check.ts'
 import { STEER_TIMEOUT_MS, type AcpState, type AcpTask, type Live, type PromptTurn, type Run, type Settled } from './types.ts'
 import type { UpdateAppliers } from './update-appliers.ts'
 import { promptAnswerTokens, promptErrorTokens } from './usage.ts'
@@ -54,6 +55,7 @@ interface TurnSteeringHost {
   readonly inflight: ReadonlyMap<string, unknown>
   readonly writePump: Pick<WritePump, 'changeReceipt' | 'markWrite'>
   readonly catalogueReads: Pick<CatalogueReads, 'routedCapabilities'>
+  readonly commandReads: Pick<CommandReads, 'actsInTurn' | 'assertSendable' | 'ownCommandThat' | 'waitsForTurn'>
   readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment'>
   readonly requests: Pick<Requests, 'hasOpenInteraction'>
   now(): string
@@ -87,7 +89,6 @@ export class TurnSteering {
     await this.host.ready()
     const attachments = checkedAttachments(refs)
     assertPrompt(prompt, requestId, attachments)
-    assertNoModeCommand(this.context, prompt)
     const userText = harnessPromptSource({ method: 'steer', sessionId, requestId }, prompt)
     const key = digest(['steer', sessionId, requestId])
     if (options?.questionReply && attachments.length) throw new AppError(400, 'question-invalid', '请单独提交回答。')
@@ -123,9 +124,13 @@ export class TurnSteering {
     this.host.assertUsable(task)
     this.host.assertNotChecking(sessionId)
     const run = this.host.runs.get(sessionId)
+    const binding = run?.live && run.acpSessionId ? { live: run.live, acpSessionId: run.acpSessionId } : undefined
+    // An answer is worded by Latch, so whatever it starts with is no command.
+    if (!options?.questionReply) this.host.commandReads.assertSendable(prompt, task, binding)
     if (
       !run
       || !this.steerable(run)
+      || (binding && !options?.questionReply && this.host.commandReads.waitsForTurn(binding, task, prompt))
       || (attachments.length && !run.live?.capabilities.steerAttachments)
       || (queued && run.id !== queued.runId)
       || (options?.questionReply && run.id !== options.questionReply.target)
@@ -239,6 +244,7 @@ export class TurnSteering {
     const add = (result: unknown): void => {
       if (added || steerResult.safeParse(result).data?.outcome !== 'injected') return
       added = true
+      if (this.host.commandReads.actsInTurn(live, prompt)) steersSinceOutput.delete(requestId)
       finishAuthority?.(true)
       const task = this.host.state.tasks[run.taskId]
       if (!task) return
@@ -270,6 +276,13 @@ export class TurnSteering {
       this.host.writePump.markWrite()
       void this.host.flush(run.taskId).catch(() => {})
     }
+    // The name the person gives with one is reported while it is carried out, and is theirs as with a turn that begins so.
+    const names =
+      !run.renames
+      && !options?.questionReply
+      && run.acpSessionId !== undefined
+      && this.host.commandReads.ownCommandThat('renames', { live, acpSessionId: run.acpSessionId }, this.host.task(run.taskId), prompt)
+    if (names) run.renames = true
     try {
       if (attachments.length) {
         run.sensitiveOutput = true
@@ -303,6 +316,7 @@ export class TurnSteering {
           : `${this.context.agent.name} 没有接受追加：${clip(this.context.redact(message(error)), 300)}`,
       )
     } finally {
+      if (names) delete run.renames
       finishAuthority?.(added || outcome === 'unknown')
     }
     if (outcome === 'unknown') throw steerUnknown()

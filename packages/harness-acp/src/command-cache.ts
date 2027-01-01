@@ -3,21 +3,18 @@ import { lstat, open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
-import { readHarnessPluginReport, readSessionSkills, type HarnessPluginReport, type SessionSkill } from '@latch-code/protocol'
+import {
+  readHarnessPluginReport,
+  readSessionCommands,
+  readSessionSkills,
+  type HarnessPluginReport,
+  type SessionCommand,
+  type SessionSkill,
+} from '@latch-code/protocol'
 
 const MAX_BYTES = 2 * 1024 * 1024
 const MAX_ENTRIES = 64
 const hash = z.string().regex(/^[a-f0-9]{64}$/u)
-const command = z.strictObject({
-  name: z
-    .string()
-    .min(1)
-    .max(100)
-    .regex(/^[^\s\u0000-\u001f\u007f]+$/u),
-  description: z.string().max(1000).optional(),
-  inputHint: z.string().max(500).optional(),
-  idleOnly: z.literal(true).optional(),
-})
 const entry = z.strictObject({
   scope: hash,
   launchHash: hash,
@@ -25,7 +22,7 @@ const entry = z.strictObject({
   sourceSessionId: z.string().min(1).max(256),
   reportedAt: z.string().datetime(),
   order: z.number().int().positive(),
-  commands: z.array(command).max(200),
+  commands: z.custom<SessionCommand[]>(value => readSessionCommands(value) !== undefined),
   skills: z.custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined).optional(),
   skillsTruncated: z.literal(true).optional(),
   plugins: z

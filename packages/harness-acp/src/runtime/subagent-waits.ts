@@ -479,6 +479,7 @@ export class SubagentWaits {
       if (isDeepStrictEqual(subagent, next)) continue
       const row = editableChildRow(task, child)!
       row.subagent = next
+      child.recorded = true
       child.status = next.status
       if (next.status === 'running') delete child.ended
       else if (next.status === 'done' || next.status === 'failed' || next.status === 'cancelled') child.ended = true

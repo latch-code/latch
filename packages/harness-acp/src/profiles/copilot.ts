@@ -19,7 +19,10 @@ export const copilotProfile: HarnessProfile = {
   hiddenConfig: ['allow_all', 'mode'],
   // `/allow-all` and `/permissions allow-all` turn the same switch on, and `/autopilot` changes the mode; whether any
   // of them is reported over ACP is unchecked, so none is listed or sent. `--yolo` is the flag's other name.
-  modeCommands: ['allow-all', 'yolo', 'permissions', 'autopilot'],
+  commands: {
+    ignoreCase: true,
+    refused: [{ names: ['allow-all', 'yolo', 'permissions', 'autopilot', 'goal'], why: 'mode', instead: 'permission' }],
+  },
   // Its empty session/new loads the person's own MCP servers, plugins, skills and hooks; whether that runs any of them
   // is unchecked, so a draft reads its lists only when a person asks. Without a login it returns -32000 on session/new
   // (checked on 1.0.121 in a temporary COPILOT_HOME), so a successful empty read or session start confirms a login.

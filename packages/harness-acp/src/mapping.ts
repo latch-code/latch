@@ -20,6 +20,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { RowDraft, StoredRow } from './rows.ts'
 import type { WireKind } from './wires/index.ts'
+import { isRecord } from './wires/process.ts'
 import {
   configOption,
   toolContent,
@@ -143,7 +144,7 @@ export interface ToolState {
   /** Open permission requests for this call. */
   awaiting: number
   /** Latch's verdict for a call the agent left unfinished when its turn ended. */
-  final?: { state: 'cancelled' | 'failed'; note: string }
+  final?: { state: 'cancelled' | 'failed'; note?: string }
   /** How the latest permission request for this call ended. */
   decision?: ToolDecision
   /** The approval that allowed it, while the process runs; never stored. */
@@ -164,8 +165,10 @@ export interface ToolState {
   imageGeneration?: true
   /** Host-verified SEP-1865 MCP App view metadata attached to an MCP tool row. */
   mcpApp?: McpAppMeta
-  /** The picture the image tool made, kept by the Host: the row's `Message.attachments`. */
+  /** The picture the image tool made, or those of any call's result, kept by the Host: the row's `Message.attachments`. */
   attachments?: AttachmentRef[]
+  /** The pictures given to the Host to keep, by their hash, and whether it could not: later reports bring them again. */
+  pictures?: Map<string, 'given' | 'lost'>
   /** When Latch first saw the call, when the agent reported it in progress, and when it settled (ISO). */
   createdAt?: string
   startedAt?: string
@@ -193,6 +196,9 @@ export function mergeTool(state: ToolState, fields: ToolFields, at: string): voi
       if (state.kind === 'execute' && fields.exitCode !== undefined) state.exitCode = fields.exitCode
       delete state.final
       state.completedAt ??= at
+    } else if (fields.status === 'cancelled') {
+      state.final = { state: 'cancelled' }
+      if (state.startedAt) state.completedAt ??= at
     }
   }
   if (fields.rawInput !== undefined) {
@@ -308,7 +314,7 @@ export function commandName(state: ToolState): string {
  * the text with every input it is given, so the same object given again after a change is printed again.
  */
 const shownInputs = new WeakMap<ToolState, { raw: unknown; text: string }>()
-const shownContents = new WeakMap<readonly unknown[], { texts: string[]; diffs: FileDiff[] }>()
+const shownContents = new WeakMap<readonly unknown[], ReturnType<typeof parsedToolContent>>()
 const shownLocations = new WeakMap<readonly unknown[], string[]>()
 
 function shownInput(state: ToolState): string {
@@ -342,9 +348,25 @@ function fastPlainTextContent(item: unknown): string | undefined {
   return block.text
 }
 
-function parsedToolContent(items: readonly unknown[]): { texts: string[]; diffs: FileDiff[] } {
+/** A picture in a call's content: an image block, or an embedded file that is an image. */
+export function pictureIn(item: unknown): { data?: string; mime?: string } | undefined {
+  if (!isRecord(item) || item.type !== 'content' || !isRecord(item.content)) return undefined
+  const block = item.content
+  const file = block.type === 'resource' && isRecord(block.resource) ? block.resource : undefined
+  if (block.type !== 'image' && !(typeof file?.blob === 'string' && /^image\//iu.test(String(file.mimeType)))) return undefined
+  const [data, mime] = file ? [file.blob, file.mimeType] : [block.data, block.mimeType]
+  return { ...(typeof data === 'string' ? { data } : {}), ...(typeof mime === 'string' ? { mime } : {}) }
+}
+
+/** What stands in a call's content for a picture the row shows or waits for; it has no text of its own. */
+export const KEPT_PICTURE = 'picture'
+/** What stands there for one that is not kept, without its data. */
+export const LOST_PICTURE = { type: 'content', content: { type: 'image' } }
+
+function parsedToolContent(items: readonly unknown[]): { texts: string[]; diffs: FileDiff[]; pictured?: true } {
   const cached = shownContents.get(items)
   if (cached) return cached
+  let pictured: true | undefined
   const texts: string[] = []
   const diffs: FileDiff[] = []
   for (const item of items) {
@@ -367,9 +389,9 @@ function parsedToolContent(items: readonly unknown[]): { texts: string[]; diffs:
         ...(content.oldText === null ? { previous: 'none' as const } : {}),
         newText: clip(content.newText, DIFF_SIDE_LIMIT),
       })
-    }
+    } else if (content.type === KEPT_PICTURE) pictured = true
   }
-  const result = { texts, diffs }
+  const result = { texts, diffs, ...(pictured ? { pictured } : {}) }
   shownContents.set(items, result)
   return result
 }
@@ -401,16 +423,17 @@ export function toolDetail(state: ToolState): ToolDetail {
   if (state.simulatorInput)
     return simulatorInputDetail(state.simulatorInput, state.rawInput, {
       ...(kind ? { kind } : {}),
-      ...(state.final ? { output: state.final.note } : {}),
+      ...(state.final?.note ? { output: state.final.note } : {}),
       ...(state.decision ? { decision: state.decision } : {}),
       ...(state.judged ? { judged: state.judged } : {}),
       ...(state.blocked ? { blocked: state.blocked } : {}),
     })
-  const { texts, diffs } = parsedToolContent(state.content)
-  let output = texts.length ? texts.join('\n') : state.rawOutput !== undefined ? pretty(state.rawOutput) : undefined
+  const { texts, diffs, pictured } = parsedToolContent(state.content)
+  // The raw output of a result that is a picture holds the picture's data.
+  let output = texts.length ? texts.join('\n') : state.rawOutput !== undefined && !pictured ? pretty(state.rawOutput) : undefined
   let outputWithoutFiles = state.outputWithoutFiles
-  if (state.final) output = output ? `${output}\n\n${state.final.note}` : state.final.note
-  if (state.final && outputWithoutFiles !== undefined)
+  if (state.final?.note) output = output ? `${output}\n\n${state.final.note}` : state.final.note
+  if (state.final?.note && outputWithoutFiles !== undefined)
     outputWithoutFiles = outputWithoutFiles ? `${outputWithoutFiles}\n\n${state.final.note}` : state.final.note
   const locations = parsedToolLocations(state.locations)
   const ui = extractToolUi(state)
@@ -781,12 +804,15 @@ function selectConfig(item: unknown, latchMarks: boolean): SessionConfigOption[]
   if (option.type !== 'select' || typeof option.currentValue !== 'string' || !option.options) return []
   function* choices() {
     for (const entry of option.options ?? []) {
-      if ('group' in entry) yield* entry.options
-      else yield entry
+      if (!('group' in entry)) yield { ...entry, group: undefined }
+      else for (const value of entry.options) yield { ...value, group: clip(entry.name.trim(), 200) }
     }
   }
   const values = menu(choices(), 500, entry => entry.value === option.currentValue)
   if (!values.length) return []
+  // Two groups of one name read as one, and the current value of a long list may stand away from its group.
+  const groups = new Set(values.map(value => value.group))
+  const grouped = groups.size > 1 ? [...groups].flatMap(group => values.filter(value => value.group === group)) : values
   return [
     {
       id: option.id,
@@ -794,7 +820,7 @@ function selectConfig(item: unknown, latchMarks: boolean): SessionConfigOption[]
       currentValue: option.currentValue,
       ...(option.category ? { category: option.category } : {}),
       ...(option.description ? { description: clip(option.description, 1000) } : {}),
-      options: values.map(value => {
+      options: grouped.map(value => {
         // Only a wire of Latch's own speaks for Latch here: an ACP agent cannot grey out a mode the person may choose.
         const unavailable = latchMarks ? value._meta?.[UNAVAILABLE_META] : undefined
         return {
@@ -802,6 +828,7 @@ function selectConfig(item: unknown, latchMarks: boolean): SessionConfigOption[]
           name: clip(value.name, 200),
           ...(value.description ? { description: clip(value.description, 1000) } : {}),
           ...(typeof unavailable === 'string' && unavailable ? { unavailable: clip(unavailable, 200) } : {}),
+          ...(value.group ? { group: value.group } : {}),
         }
       }),
     },

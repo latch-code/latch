@@ -10,6 +10,7 @@ import {
   GATEWAY_LOSSES,
   MAX_MODEL_FALLBACKS,
   MODEL_WIRES,
+  OWN_TURN_CAUSES,
   isFileChange,
   type FileChange,
   isFileMention,
@@ -18,6 +19,7 @@ import {
   isAttachmentRef,
   isLatchUiDocument,
   isMcpAppMeta,
+  readSessionCommands,
   readSessionSkills,
   type AttachmentRef,
   type LatchUiDocument,
@@ -32,6 +34,7 @@ import type {
   ContextWindowStep,
   Message,
   SessionCommand,
+  SessionGoal,
   PlanEntry,
   SessionConfigOption,
   DriverTaskSummary,
@@ -53,6 +56,7 @@ import {
 } from '@latch-code/core/node-kit'
 import { ERROR_CODE, runEndSchema } from '@latch-code/core/run-end'
 import type { ConfigSource } from './mapping.ts'
+import { sessionGoal } from './protocol.ts'
 import { harnessQuota } from './quota.ts'
 import { contextBreakdown, contextCompaction, contextEpoch, contextSource } from './context-telemetry.ts'
 import { suggestedItemId, suggestedQuestions } from './questions.ts'
@@ -115,6 +119,13 @@ export interface AcpRecord {
   bindingHash?: string
   /** Mode the owner chose through Latch; overrides the profile's expected mode. */
   expectedMode?: string
+  /**
+   * How far the harness may go back by itself from a stricter mode: the mode chosen in Latch, once a command of the
+   * harness's own (`/plan`) set `expectedMode`, or without a chosen one the mode the harness itself left.
+   */
+  modeLimit?: string
+  /** The mode the session had until the person chose `expectedMode`: where it may go back to once they approve a plan. */
+  modeBefore?: string
   /** For each opaque Codex member, the Host's hash of its last observed work turn. */
   codexMemberTurns?: Record<string, string>
   /** Process-level permission selection included in this session's launch fingerprint. */
@@ -253,6 +264,7 @@ export interface AcpTask<Row = Message> {
   skills?: SessionSkill[]
   skillsTruncated?: true
   plan?: PlanEntry[]
+  goal?: SessionGoal
   config?: SessionConfigOption[]
   /** The agent's latest report of its context window and cost. */
   usageReport?: UsageReport
@@ -482,6 +494,7 @@ const message = z.object({
   steerDelivery: z.enum(['pending', 'consumed', 'not-delivered', 'unknown']).optional(),
   freshContext: z.literal(true).optional(),
   nativeFork: z.literal(true).optional(),
+  ownTurn: z.object({ cause: z.enum(OWN_TURN_CAUSES).catch('other'), after: z.string().max(128).optional() }).optional(),
   imported: z.literal(true).optional(),
   toolName: z.string().optional(),
   codexPhase: z.enum(['commentary', 'partial_answer', 'final_answer', 'unknown', 'unconfirmed']).optional(),
@@ -536,7 +549,13 @@ const configOption = z.object({
   source: z.literal('launch').optional(),
   currentValue: z.string(),
   options: z.array(
-    z.object({ value: z.string(), name: z.string(), description: z.string().optional(), unavailable: z.string().optional() }),
+    z.object({
+      value: z.string(),
+      name: z.string(),
+      description: z.string().optional(),
+      unavailable: z.string().optional(),
+      group: z.string().optional(),
+    }),
   ),
 })
 const hash = z.string().regex(/^[0-9a-f]{64}$/)
@@ -603,17 +622,12 @@ const storedRoute = z.object({
     )
     .optional(),
 })
-const sessionCommand = z.object({
-  name: z.string().min(1).max(100),
-  description: z.string().max(1000).optional(),
-  inputHint: z.string().max(500).optional(),
-  idleOnly: z.literal(true).optional(),
-})
+const sessionCommands = z.custom<SessionCommand[]>(value => readSessionCommands(value) !== undefined)
 const ownCommands = z.object({
   definitionHash: hash,
   configHash: hash.optional(),
   reportedAt: z.string(),
-  commands: z.array(sessionCommand).max(200).nullable(),
+  commands: sessionCommands.nullable(),
   skills: z.custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined).optional(),
   skillsTruncated: z.literal(true).optional(),
 })
@@ -653,10 +667,13 @@ const taskSchema = z.object({
   }),
   messages: z.array(message),
   plan: z.array(planEntry).optional(),
+  // The next process reports it again, like the commands below.
+  goal: sessionGoal.optional().catch(undefined),
   config: z.array(configOption).optional(),
   skills: z.custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined).optional(),
   skillsTruncated: z.literal(true).optional(),
-  commands: z.array(sessionCommand).max(200).optional(),
+  // Suggestions the next process reports again: a list this version cannot read is not worth the session.
+  commands: sessionCommands.optional().catch(undefined),
   usageReport: z
     .object({
       contextUsed: z.number().nonnegative().optional(),
@@ -735,6 +752,8 @@ const taskSchema = z.object({
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
     expectedMode: z.string().optional(),
+    modeLimit: z.string().optional(),
+    modeBefore: z.string().optional(),
     codexMemberTurns: z.record(z.string().regex(/^[0-9a-f]{64}$/u), z.string().regex(/^[0-9a-f]{64}$/u)).optional(),
     launchMode: z.string().optional(),
     launchThinking: z.object({ model: z.string(), value: z.string() }).optional(),

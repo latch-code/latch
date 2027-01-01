@@ -14,6 +14,7 @@ import { runPresetProgram } from '../login.ts'
 import { clip } from '../mapping.ts'
 import type { LaunchFolders } from '../permission.ts'
 import type { ProjectConfig } from '../project-config.ts'
+import { RPC, RpcError } from '../protocol.ts'
 import type { AccountBindingRecord, AgentRecord } from '../types.ts'
 import type { RuntimeContext } from './context.ts'
 import { message } from './errors.ts'
@@ -230,6 +231,8 @@ export class SessionCleanup {
           Math.min(this.context.limits.requestTimeoutMs, 10_000),
         )
         .catch((error: unknown) => {
+          // Gone already, which is what was asked for.
+          if (error instanceof RpcError && error.code === RPC.notFound) return
           const said = clip(this.context.redact(message(error)), 300)
           this.context.limits.log(
             `已删除 ${this.context.agent.name} 会话在 Latch 中的记录；${this.context.agent.name} 自己保存的一份会话副本没有删除：${said}`,

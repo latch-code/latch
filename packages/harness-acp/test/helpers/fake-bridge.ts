@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, vi } from 'vitest'
 import type { DriverTaskDetail } from '@latch-code/protocol'
-import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin } from '@latch-code/sdk'
+import type { Bridge, CreateTaskInput, HarnessDriver, HarnessHostOptions, HarnessPlugin, PromptOptions } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { createAcpAgentPlugin, type AcpAgentOptions, type LogEvent } from '../../src/index.ts'
+import { HARNESS_PROFILES, type HarnessProfile } from '../../src/profiles/index.ts'
+import type { AcpDialect } from '../../src/wires/dialect.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000 }
 
@@ -48,7 +50,11 @@ async function activate(plugin: HarnessPlugin): Promise<HarnessDriver> {
  * `FAKE_ACP_*` switches; `definition` makes it a preset's agent, read through that preset's profile; every bridge `open`
  * returns is closed with the test, after which the same data can be opened again as a restarted Host would.
  */
-export async function fakeAgent(env: Record<string, string> = {}, options: AcpAgentOptions = {}, definition: { presetId?: string } = {}) {
+export async function fakeAgent(
+  env: Record<string, string> = {},
+  options: AcpAgentOptions = {},
+  definition: { presetId?: string; args?: string[] } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), 'latch-acp-fake-'))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
   const workspace = join(root, 'workspace')
@@ -109,18 +115,20 @@ export async function fakeAgent(env: Record<string, string> = {}, options: AcpAg
       return bridge
     },
     /** A new session whose first turn is `prompt`. */
-    async start(bridge: Bridge, prompt: string): Promise<string> {
+    async start(bridge: Bridge, prompt: string, input: Partial<CreateTaskInput> = {}): Promise<string> {
       const { launchHash } = await bridge.launchPreview!({ cwd: workspace })
       const { sessionId } = await bridge.createTask({
         prompt,
         requestId: `fake-${++requests}`,
         cwd: workspace,
         expectedLaunchHash: launchHash,
+        ...input,
       })
       return sessionId
     },
     /** Another turn of the session. */
-    prompt: (bridge: Bridge, sessionId: string, prompt: string) => bridge.prompt(sessionId, prompt, `fake-${++requests}`),
+    prompt: (bridge: Bridge, sessionId: string, prompt: string, options?: PromptOptions) =>
+      bridge.prompt(sessionId, prompt, `fake-${++requests}`, options),
     async log(): Promise<FakeLogEntry[]> {
       const text = await readFile(logFile, 'utf8').catch(() => '')
       return text
@@ -129,6 +137,21 @@ export async function fakeAgent(env: Record<string, string> = {}, options: AcpAg
         .map(line => JSON.parse(line) as FakeLogEntry)
     },
   }
+}
+
+/** For this test the fake agent passes for the program whose own methods the preset's dialect speaks. */
+export function passesFor(presetId: string, agentInfo: { name: string; version: string }): void {
+  const profiles = HARNESS_PROFILES as Map<string, HarnessProfile>
+  const profile = profiles.get(presetId)!
+  profiles.set(presetId, {
+    ...profile,
+    dialect(io) {
+      const own = profile.dialect!(io)
+      const support: AcpDialect['support'] = answer => own.support({ ...answer, agentInfo })
+      return Object.defineProperties({} as AcpDialect, { ...Object.getOwnPropertyDescriptors(own), support: { value: support } })
+    },
+  })
+  onTestFinished(() => void profiles.set(presetId, profile))
 }
 
 export async function until(

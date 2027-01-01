@@ -53,7 +53,7 @@ sources:
 
 ### 再次旁支提问
 
-浏览器在当前窗口为每个会话至多保留一张 `/btw` 旁支卡。卡片仍在时再次发起 `/btw` 先询问是否替换：选「保留第一问」或取消时原卡、原请求与第二问草稿均保留（切换会话自动取消确认框，草稿随原会话保存；手机端返回对话仅收起卡片，可随时重开或点「关闭并归档」）。「替换并发送」仅绑定确认时刻那张卡的请求 ID：若首问仍在启动，迟到回执到达后只清理首问分叉；确认替换绝不重发首问（若首问已创建但回执丢失，其分叉仍在会话列表中可查），第二问按自身回执独立驱动旁支卡。
+浏览器在当前窗口为每个会话至多保留一张旁支卡。卡片仍在时再次发起旁支提问先询问是否替换：选「保留第一问」或取消时原卡、原请求与第二问草稿均保留（切换会话自动取消确认框，草稿随原会话保存；手机端返回对话仅收起卡片，可随时重开或点「关闭并归档」）。「替换并发送」仅绑定确认时刻那张卡的请求 ID：若首问仍在启动，迟到回执到达后只清理首问分叉；确认替换绝不重发首问（若首问已创建但回执丢失，其分叉仍在会话列表中可查），第二问按自身回执独立驱动旁支卡。
 
 ### 旁问的回复归属
 
@@ -104,7 +104,11 @@ sources:
 
 ### 追加到运行中的一轮
 
-`TaskDetail.steer` 为真时（Standard 默认支持，设 `maxSteps` 时末次请求前关闭；ACP 由 `initialize` 的 `_meta.steering.supported` 声明；点停止后立即关闭），`steer: true` 经 `Bridge.steer` 投递：Agent 接纳后作为带 `steered` 的用户消息并入当前轮，客户端不按它切新轮，并通过 `Message.steerDelivery`（`pending` → `consumed`/`not-delivered`/`unknown`）原位重绘送达状态（文本分叉仅带走 `consumed` 的追加）。轮次已结束或 Agent 答 `promptRequired` 时自动退回排队/新轮；明确拒绝回 `409 steer-failed`（确定未发出）；超时或中断回 `409 steer-unknown`（绝不自动重发，因底层 Agent 会另起消息）。若本轮非正常结束且末次追加后无任何输出，结算时插入系统消息提示 Agent 可能未读到。
+`TaskDetail.steer` 为真时（Standard 默认支持，设 `maxSteps` 时末次请求前关闭；ACP 由 `initialize` 的 `_meta.steering.supported` 声明；点停止后立即关闭），`steer: true` 经 `Bridge.steer` 投递：Agent 接纳后作为带 `steered` 的用户消息并入当前轮，客户端不按它切新轮，并通过 `Message.steerDelivery`（`pending` → `consumed`/`not-delivered`/`unknown`）原位重绘送达状态（文本分叉仅带走 `consumed` 的追加）。轮次已结束或 Agent 答 `promptRequired` 时自动退回排队/新轮；以 Harness 命令开头的文字不作追加而是排队，只有它在运行中就能执行的命令（`steerCommands`，如暂停目标）例外；目标条的按钮发出这类命令时不动输入框里的草稿。明确拒绝回 `409 steer-failed`（确定未发出）；超时或中断回 `409 steer-unknown`（绝不自动重发，因底层 Agent 会另起消息）。若本轮非正常结束且末次追加后无任何输出，结算时插入系统消息提示 Agent 可能未读到。
+
+### Harness 自己开始的轮次
+
+没有新消息时由定时器、后台任务或目标开始的一轮，以 `Message.ownTurn` 系统行开头，有自己的 `runId`，审批、停止与用量和普通轮次相同（[接受条件](../harnesses/commands-and-turns.md#harness-自己开始的轮次)）。ACP Agent 在轮次之间发来的正文与工具直接写入对话，不显示为运行中；它在轮次之间的提问则为此开一轮。等人回答这类提问时，新消息排队。同一目标的连续几轮属于一次运行。
 
 ### 子 Agent
 

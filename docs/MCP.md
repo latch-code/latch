@@ -148,7 +148,7 @@ MCP 分为两半：Latch 托管定义的服务器（调用经 Latch 记录与核
 
 ### 提示
 
-仅本机命令声明 `prompts` 时由桥转发 `prompts/list` 与 `prompts/get`（远程桥一律拒绝）。取提示前 Host 复核定义与范围、写 `mcp.prompt.got`（含提示名哈希），并令当前 Driver 持久化会话外部内容来源标记（直到清空上下文前，该会话产出的记忆与定时提议均标为外部内容，运行中用户消息标「来自 MCP 提示」；任一前置失败即拒）。提示目录不自动并入斜杠菜单，仅显示 Harness 自身报告的命令（[会话命令](harnesses/sessions-and-mapping.md#会话命令)）。
+仅本机命令声明 `prompts` 时由桥转发 `prompts/list` 与 `prompts/get`（远程桥一律拒绝）。取提示前 Host 复核定义与范围、写 `mcp.prompt.got`（含提示名哈希），并令当前 Driver 持久化会话外部内容来源标记（直到清空上下文前，该会话产出的记忆与定时提议均标为外部内容，运行中用户消息标「来自 MCP 提示」；任一前置失败即拒）。提示目录不自动并入斜杠菜单，仅显示 Harness 自身报告的命令（[会话命令](harnesses/commands-and-turns.md#会话命令)）。
 
 ## 各 Harness
 

@@ -34,6 +34,13 @@ export function expectedMode(ctx: RuntimeContext, task: AcpTask): string | undef
   return task.acp.expectedMode ?? ctx.profile?.expectedMode
 }
 
+/** The person chose this mode in Latch: every prompt from now on goes out in it. `had`: the one it takes the place of. */
+export function chooseMode(task: AcpTask, mode: string, had: string | undefined): void {
+  if (had !== undefined && had !== mode) task.acp.modeBefore = had
+  task.acp.expectedMode = mode
+  delete task.acp.modeLimit
+}
+
 export function isModeOption(task: AcpTask, option: SessionConfigOption): boolean {
   return option.category === 'mode' || (task.acp.configSource === 'legacy' && option.id === 'mode')
 }

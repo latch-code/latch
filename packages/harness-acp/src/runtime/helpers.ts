@@ -1,6 +1,6 @@
 /** Small pure helpers over rows, calls and answers. */
 import { createHash } from 'node:crypto'
-import type { DriverTaskSummary, PlanEntry } from '@latch-code/protocol'
+import { opensTurn, type DriverTaskSummary, type PlanEntry } from '@latch-code/protocol'
 import type { ToolState } from '../mapping.ts'
 import type { ToolFields } from '../protocol.ts'
 import { editableRow, type RowDraft, type StoredRow } from '../rows.ts'
@@ -111,7 +111,7 @@ export function previousTurnPlan(messages: readonly StoredRow[], beforeMessageId
       if (message.id === beforeMessageId) seenCurrent = true
       continue
     }
-    if (message.role === 'user' && !message.steered && message.turn?.plan?.length) return message.turn.plan
+    if (opensTurn(message) && message.turn?.plan?.length) return message.turn.plan
   }
   return undefined
 }
@@ -131,6 +131,11 @@ export function editableChildRow(task: AcpTask, child: Child): RowDraft | undefi
   if (!childRow(task, child)) return undefined
   const holder = child.parent && child.depth <= MAX_DEPTH ? editableChildRow(task, child.parent)! : undefined
   return editableRow(holder ? editableSteps(holder) : task.messages, child.rowIndex!)
+}
+
+/** The row that what `child` sends of its work is written to: none for one whose steps are read from a record. */
+export function reportedRow(task: AcpTask, child: Child): RowDraft | undefined {
+  return child.recorded ? undefined : editableChildRow(task, child)
 }
 
 /** Top-level index in `task.messages` containing `child`'s subagent tree, or undefined if not resolved. */
