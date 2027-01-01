@@ -422,21 +422,29 @@ export async function cleanupOutputs(input: {
   managedHome?: ManagedHomeAccess
   git?: GitReader
   beforeWrite: (plan: OutputsAuditPlan) => Promise<void>
+  /** Selected worktrees are removed as a unit against their own, still unchanged, inventory. */
+  selectedWorktrees?: readonly string[]
   recheck?: () => void
   onRemoved?: (count: number) => void
 }): Promise<OutputsCleanupResult> {
   const plan = await buildCleanupPlan(input)
   checkConfirmation(plan.planHash, input.confirm)
+  const selected = input.selectedWorktrees
+  const steps =
+    input.wanted === 'temporary' && selected?.length
+      ? plan.steps.filter(step => !selected.some(path => isInsidePath(step.root.path, path)))
+      : plan.steps
+  const skipped = plan.skipped + plan.steps.length - steps.length
   await input.beforeWrite({
     sessionId: input.sessionId,
-    remove: plan.steps.length,
-    skipped: plan.skipped,
+    remove: steps.length,
+    skipped,
     planHash: plan.planHash,
   })
   let removed = 0
   let removedBytes = 0
   const removedSteps: VerifiedStep[] = []
-  for (const step of plan.steps) {
+  for (const step of steps) {
     input.recheck?.()
     const unlinked = await removeFrom(
       step.root,
@@ -461,7 +469,7 @@ export async function cleanupOutputs(input: {
   return {
     removed,
     bytes: removedBytes,
-    skipped: plan.skipped,
+    skipped,
     notRemoved: plan.notRemoved,
   }
 }

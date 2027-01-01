@@ -16,7 +16,7 @@ const COPY = defineCopy(
     modeClean: '清理空白与已合并工作树（推荐）',
     modeCleanDesc: (clean: number, kept: number) =>
       kept > 0
-        ? `自动释放 ${formatNumber(clean)} 个无改动/已合并工作树；保留其余 ${formatNumber(kept)} 个有改动或未合并提交的仓库作为残留工作树。`
+        ? `自动释放 ${formatNumber(clean)} 个无改动/已合并工作树，其余 ${formatNumber(kept)} 个保留在项目残留中。`
         : `自动释放全部 ${formatNumber(clean)} 个无改动/已合并工作树，不留磁盘残留。`,
     modeKeep: '保留全部工作树',
     modeKeepDesc: '仅删除聊天室，成员工作树保留为项目残留项，稍后可在项目设置中沿用或清理。',
@@ -40,7 +40,7 @@ const COPY = defineCopy(
     modeClean: 'Clean up pristine & merged worktrees (Recommended)',
     modeCleanDesc: (clean: number, kept: number) =>
       kept > 0
-        ? `Automatically release ${formatNumber(clean)} clean worktrees and keep ${formatNumber(kept)} dirty or unmerged ones as project leftovers.`
+        ? `Automatically release ${formatNumber(clean)} clean worktrees and keep the remaining ${formatNumber(kept)} as project leftovers.`
         : `Automatically release all ${formatNumber(clean)} clean worktrees.`,
     modeKeep: 'Keep all worktrees',
     modeKeepDesc: 'Delete the room only; worktrees remain in project settings for reuse or later cleanup.',
@@ -232,7 +232,7 @@ export function AgentRoomDeleteDialog({
                   const key = `${slot.sessionId}\0${slot.folderId}`
                   const isPicked = selectedKeys.has(key)
                   const blocked = Boolean(slot.busy || slot.tier === 'blocked')
-                  const badge = worktreeTierBadge(slot.tier)
+                  const badge = worktreeTierBadge(slot)
                   return (
                     <div
                       key={key}

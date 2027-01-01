@@ -71,7 +71,7 @@ import { onAgentRoomLive, publishAgentRoomLive } from '../src/core/roomEvents.ts
 import { RoomAgentText, RoomPersonText } from '../src/agents/rooms/RoomMessageText.tsx'
 import { buildNotificationCenter } from '../src/core/notificationCenter.ts'
 import { projectGitFolderCount, worktreeProject } from '../src/composerChoice.ts'
-import { batchRemovalWords, worktreeTierBadge } from '../src/components/RemoveWorktreeDialog.tsx'
+import { batchRemovalWords, IgnoredWorktreeFiles, worktreeTierBadge } from '../src/components/RemoveWorktreeDialog.tsx'
 import { filterSessions, inSpace, spaceOf } from '../src/sessions.ts'
 import { needsYouIn } from '../src/core/needsYou.ts'
 import { needsYouOf } from '../src/needsYouList.ts'
@@ -1206,10 +1206,36 @@ describe('agent rooms web model', () => {
         false,
       )?.id,
     ).toBe('ws_multi')
-    expect(worktreeTierBadge('pristine').tone).toBe('neutral')
-    expect(worktreeTierBadge('merged-clean').tone).toBe('ok')
-    expect(worktreeTierBadge('blocked').tone).toBe('err')
+    expect(worktreeTierBadge({ tier: 'pristine' }).tone).toBe('neutral')
+    expect(worktreeTierBadge({ tier: 'merged-clean' }).tone).toBe('ok')
+    expect(worktreeTierBadge({ tier: 'blocked' }).tone).toBe('err')
     expect(batchRemovalWords({ removedCount: 2, keptCount: 0, branchesDeleted: 2, results: [] })).toContain('2')
+  })
+
+  it('distinguishes ignored files from uncommitted work without guessing when counts are missing', () => {
+    const ignored = { tier: 'dirty', files: 0, ignored: 2, includeIgnored: 1 } as const
+    expect(worktreeTierBadge(ignored)).toEqual({ label: '有 Git 忽略的文件', tone: 'warn' })
+    expect(worktreeTierBadge({ ...ignored, files: 1 }).label).toBe('有未提交改动')
+    expect(worktreeTierBadge({ ...ignored, ignored: 1 }).tone).toBe('neutral')
+    expect(worktreeTierBadge({ tier: 'dirty' }).tone).toBe('neutral')
+  })
+
+  it('shows folder-name totals separately from sample paths and never assigns exemptions to a specific folder', () => {
+    const sample = { ignored: 12, ignoredFolders: [{ path: 'apps/web/node_modules/', files: 8 }] }
+    const totals = renderToStaticMarkup(
+      createElement(IgnoredWorktreeFiles, { facts: { ...sample, generatedFolders: { dependencies: 11, builds: 0, tests: 1 } } }),
+    )
+    expect(totals).toContain('按目录名合计')
+    expect(totals).toContain('node_modules')
+    expect(totals).toContain('11 个')
+    expect(totals).not.toContain('apps/web')
+    expect(totals).not.toContain('dist')
+    expect(renderToStaticMarkup(createElement(IgnoredWorktreeFiles, { facts: sample }))).toContain('另有 4 个文件未列出')
+    const paths = renderToStaticMarkup(createElement(IgnoredWorktreeFiles, { facts: { ...sample, includeIgnored: 5 } }))
+    expect(paths).toContain('apps/web/node_modules/')
+    expect(paths).not.toContain('8 个')
+    const example = renderToStaticMarkup(createElement(IgnoredWorktreeFiles, { facts: { ignored: 1, ignoredExample: 'a\u202eb' } }))
+    expect(example).toContain('\\u{202E}')
   })
 
   it('classifies Variant D adaptive soft bubbles monotonically and computes IM grouping & time dividers', () => {

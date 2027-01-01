@@ -588,6 +588,29 @@ describe('gitignored turn filtering and generated outputs cleanup', () => {
     expect((await readdir(file(folder))).toSorted()).toEqual(kept)
   }, 30_000)
 
+  it('waits for the last reply’s output inventory before previewing temporary cleanup', async () => {
+    const { t, sessionId, owner } = await fixture()
+    const bridge = t.host.bridge
+    const settled = structuredClone(await bridge.detail(sessionId))
+    for (const message of settled.messages) delete message.outputsPending
+    const pending = structuredClone(settled)
+    pending.messages.at(-1)!.outputsPending = true
+    const subscribed = vi.spyOn(bridge, 'subscribe')
+    let notified = false
+    vi.spyOn(bridge, 'detail').mockImplementation(async () => {
+      const notify = subscribed.mock.calls.at(-1)?.[0]
+      if (!notify || notified) return settled
+      // Settlement can arrive even while the initial read is still in flight.
+      notified = true
+      notify(sessionId)
+      return pending
+    })
+    const result = await owner.request(`tasks/${sessionId}/outputs/cleanup/preview`, { method: 'POST', body: { scope: 'temporary' } })
+    expect(notified).toBe(true)
+    expect(result.status).toBe(200)
+    expect(await result.json()).toMatchObject({ remove: 0 })
+  })
+
   it('deletes only confirmed temporary creations before dropping the session', async () => {
     const { t, sessionId, owner, file, git } = await fixture()
     const contents = 'fixture output'
@@ -825,10 +848,34 @@ describe('gitignored turn filtering and generated outputs cleanup', () => {
     )
 
     const requestId = randomUUID()
-    const cleaned = await owner.json<OutputsCleanupResult>(`tasks/${sessionId}/outputs/cleanup`, {
-      method: 'POST',
-      body: { files: wanted, confirm: preview.planHash, requestId },
+    const cleanupPath = `tasks/${sessionId}/outputs/cleanup`
+    const body = { files: wanted, confirm: preview.planHash, requestId }
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
     })
+    const read = t.host.bridge.detail.bind(t.host.bridge)
+    const blocked = vi.spyOn(t.host.bridge, 'detail').mockImplementationOnce(async id => {
+      await gate
+      return read(id)
+    })
+    const firstCleanup = owner.json<OutputsCleanupResult>(cleanupPath, { method: 'POST', body })
+    try {
+      await vi.waitFor(() => expect(blocked).toHaveBeenCalled())
+      for (const [payload, error] of [
+        [body, 'request-in-progress'],
+        [{ ...body, files: wanted.slice(0, 1) }, 'request-conflict'],
+      ] as const) {
+        const concurrent = await owner.request(cleanupPath, { method: 'POST', body: payload })
+        expect(concurrent.status).toBe(409)
+        expect(await concurrent.json()).toMatchObject({ error })
+      }
+      expect(existsSync(join(t.workspaceRoot, 'test-results', 'shots', 'one.png'))).toBe(true)
+    } finally {
+      release()
+      blocked.mockRestore()
+    }
+    const cleaned = await firstCleanup
     expect(cleaned).toMatchObject({ removed: 1, skipped: 2 })
     expect(existsSync(join(t.workspaceRoot, 'test-results', 'shots', 'one.png'))).toBe(false)
     expect(existsSync(join(t.workspaceRoot, 'test-results', 'shots', 'edited.png'))).toBe(true)
@@ -840,6 +887,13 @@ describe('gitignored turn filtering and generated outputs cleanup', () => {
       body: { files: wanted, confirm: preview.planHash, requestId },
     })
     expect(replay).toMatchObject({ removed: 1, skipped: 2, replay: true })
+    const other = await t.enroll({ listener: 'unix' })
+    const independent = await other.request(`tasks/${sessionId}/outputs/cleanup`, {
+      method: 'POST',
+      body: { files: wanted, confirm: preview.planHash, requestId },
+    })
+    expect(independent.status).toBe(409)
+    expect(await independent.json()).toMatchObject({ error: 'change-confirm-stale' })
 
     // Delete the remaining unmodified deliverable `docs/guide.html` and verify its empty parent directory `docs/` is pruned!
     const docPreview = await owner.json<OutputsCleanupPreview>(`tasks/${sessionId}/outputs/cleanup/preview`, {

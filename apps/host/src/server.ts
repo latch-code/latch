@@ -7199,7 +7199,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           for (const slot of slots) {
             const expectedOwner = slot.sharedFrom ?? sessionId
             if ((await worktrees.sessionOf(slot.path)) !== expectedOwner) continue
-            total += (await worktrees.inventory(slot.path)).files
+            total += (await worktrees.summary(slot.path)).files
             checked += 1
           }
           return checked > 0 ? total : undefined
@@ -17684,9 +17684,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const reason = worktrees.busy(entry.path)
           ? '这个工作树正在开始会话或正在移除。'
           : await worktreeHolder(caller, entry.sessionId, entry.private)
-        let inspected: WorktreeInventory | undefined
+        let inspected: Awaited<ReturnType<Worktrees['summary']>> | undefined
         if (canInspect && !hidden && !worktrees.busy(entry.path)) {
-          inspected = await worktrees.inventory(entry.path).catch(() => undefined)
+          inspected = await worktrees.summary(entry.path).catch(() => undefined)
         }
         const effectiveIgnored = inspected ? Math.max(0, inspected.ignored - (inspected.includeIgnored ?? 0)) : undefined
         listed.push({
@@ -17726,9 +17726,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /** What removing a worktree would lose (file names among it), and what keeps it from being removed now. */
-    async function worktreeFacts(caller: Caller, path: string): Promise<WorktreeInventory> {
+    async function worktreeFacts(caller: Caller, path: string, purpose: 'review' | 'preview' = 'review'): Promise<WorktreeInventory> {
       if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
-      const facts = await worktrees.inventory(path)
+      const facts = await worktrees.inventory(path, purpose)
       const pending = worktrees.busy(path)
       const common = await worktrees.common(path)
       const busy =
@@ -17852,7 +17852,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /** Full multi-repo worktree inventory for a session (`GET /tasks/:id/worktrees`). */
-    async function sessionWorktreeBundleInventory(caller: Caller, sessionId: string): Promise<WorktreeBundleInventory> {
+    async function sessionWorktreeBundleInventory(
+      caller: Caller,
+      sessionId: string,
+      purpose: 'review' | 'preview',
+    ): Promise<WorktreeBundleInventory> {
       if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
       const stored = hub!.worktreesOf(sessionId)
       if (!stored.length || stored[0]?.sharedFrom) throw new AppError(404, 'worktree-not-found', '这个会话不在 Latch 新建的工作树里。')
@@ -17887,7 +17891,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 error: '这个工作树已不属于这个会话。',
               }
             }
-            const inventory = await worktreeFacts(caller, slot.path)
+            const inventory = await worktreeFacts(caller, slot.path, purpose)
             const enriched: WorktreeInventory = {
               ...inventory,
               folderId: slot.folderId,
@@ -24929,12 +24933,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const beforeDelete = async () => {
           recheckDeletion()
           if (temporaryOutputs) {
+            // Removing files first would invalidate the person's digest for the whole worktree.
+            const selectedWorktrees =
+              worktreeDelete?.mode === 'selected'
+                ? worktreeMeta
+                    .filter(slot => worktreeDelete.slots?.some(pick => pick.folderId === slot.folderId && pick.discard && pick.digest))
+                    .map(slot => slot.path)
+                : []
             const result = await changeRoutes.cleanupTemporary(
               caller,
               id,
               temporaryOutputs.confirm,
               temporaryOutputs.requestId,
               recheckDeletion,
+              selectedWorktrees,
             )
             removed = result.removed
             recheckDeletion()
@@ -29055,7 +29067,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!task || !storedSlots.length || storedSlots[0]?.sharedFrom)
           throw new AppError(404, 'worktree-not-found', '这个会话不在 Latch 新建的工作树里。')
         if (method === 'GET' && !sessionBundleMatch[2]) {
-          json(res, await sessionWorktreeBundleInventory(caller, sessionId))
+          const preview = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('preview') === '1'
+          const bundle = await sessionWorktreeBundleInventory(caller, sessionId, preview ? 'preview' : 'review')
+          recheck(caller, 'run')
+          checkPrivateSession(caller, sessionId)
+          if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
+          json(res, bundle)
           return
         }
         if (method === 'POST' && sessionBundleMatch[2]) {
@@ -29093,7 +29110,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (method === 'GET' && !sessionWorktreeMatch[2]) {
           if ((await worktrees.sessionOf(targetSlot.path)) !== sessionId)
             throw new AppError(409, 'worktree-owned', '这个工作树已不属于这个会话，没有改动。')
-          json(res, await worktreeFacts(caller, targetSlot.path))
+          const facts = await worktreeFacts(caller, targetSlot.path)
+          recheck(caller, 'run')
+          checkPrivateSession(caller, sessionId)
+          if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
+          json(res, facts)
           return
         }
         if (body) {

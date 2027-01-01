@@ -89,6 +89,12 @@ Host 不使用全局大锁阻塞无关操作，而是按职责划分为独立的
 
 确认文案统一由 `apps/web/src/deletionCopy.ts` 按真实行为生成：**删除会话**经 `removeSessionRecords` 清理 Latch 对话、附件与快照，对支持删除的外部 Harness 同步请求清理其本地副本（接入会话仅在当次勾选并先写审计时才删原会话；项目文件仅在显式勾选确认计划时删未跟踪临时产物；审计与用量保留）；**移除项目**仅从列表解绑，磁盘文件与会话不动；**删除 Agent** 清除定义、记忆与提议，家目录按用户选择先导出或永久删除，历史聊天保留。
 
+删除会话时，`GET /tasks/:id/worktrees?preview=1` 将未提交文件和 Git 忽略文件分开计数。扣除未改动的 `.worktreeinclude` 副本后仍有忽略文件时，工作树至少按 `dirty` 保护。仅有整目录忽略的 `node_modules`、`dist`、`test-results`，且检查未发现敏感文件名、未提交改动、待保护提交或阻断项时，可返回 `generatedFolders` 按目录名汇总。目录名不能证明内容可再生成。
+
+有忽略文件时，`previewOnly` 表示还没有核对文件版本。用户选中要丢弃的仓库后，客户端通过 `GET /tasks/:id/worktree?folderId=…` 获取完整清单，核对 `listingDigest`，再用绑定文件版本的 `digest` 提交。清单变化要重新选择，预览指纹不能授权丢弃。只要有仓库要保留，就按 `selected` 明确列出要释放的仓库，防止先清临时文件使其他仓库变空后也被释放。全部可安全释放时仍可用 `clean`。后台回收条件不变。
+
+临时产物预览在回合结束后最多等待 4 秒让文件记录结算。若同时选择清理临时产物和显式丢弃整棵工作树，Host 先核对完整的临时产物计划，再跳过已确认整树丢弃的目录，只单独清理其余文件。清理回执按设备和请求号区分，使用同一请求号改选文件或改动整树排除范围会返回 `request-conflict`。工作树释放失败时，可到项目残留中重新核对。
+
 ## 多端同步
 
 Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后台运行，重连经 HTTP 快照与 `?history=tail` / `GET /tasks/:id/history?before=` 分段补齐（详见 [STREAMING.md](../STREAMING.md)）。`GET /traffic`（或 `pnpm latch traffic --json`）在内存中统计 SSE 帧字节、排空积压、事件循环延迟归因与慢读取次数（仅含数字、枚举与会话 ID，重启清零）。
