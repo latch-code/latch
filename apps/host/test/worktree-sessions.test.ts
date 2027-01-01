@@ -924,3 +924,224 @@ it.skipIf(!git)(
   },
   45000,
 )
+
+it.skipIf(!git)(
+  'does not broadcast SSE session removal until post-delete worktree cleanup finishes on disk',
+  async () => {
+    const f = await fixture()
+    const started = await f.start(f.owner)
+    expect(started.status).toBe(201)
+    const { sessionId } = (await started.json()) as { sessionId: string }
+    await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+    const cwd = (await summaryOf(f.owner, sessionId)).cwd!
+    expect(existsSync(cwd)).toBe(true)
+
+    const streamController = new AbortController()
+    const eventsRes = await f.owner.request(`events?sessionId=${encodeURIComponent(sessionId)}`, {
+      signal: streamController.signal,
+    })
+    expect(eventsRes.status).toBe(200)
+    const reader = eventsRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let readySeen = false
+    let deleteStarted = false
+    const prematureFrames: string[] = []
+    let postDeleteEvents = 0
+
+    const readLoop = (async () => {
+      let buffer = ''
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const frames = buffer.split('\n\n')
+          buffer = frames.pop() ?? ''
+          for (const frame of frames) {
+            if (!frame.trim() || frame.startsWith(':') || !frame.includes('event:')) continue
+            if (!readySeen) {
+              if (frame.includes('event: refresh')) readySeen = true
+              continue
+            }
+            if (!deleteStarted) continue
+            postDeleteEvents += 1
+            if (existsSync(cwd)) prematureFrames.push(frame)
+          }
+        }
+      } catch {
+        /* stream aborted on cleanup */
+      }
+    })()
+
+    await vi.waitFor(() => expect(readySeen).toBe(true), SLOW)
+    deleteStarted = true
+    const delRes = await f.owner.request(`tasks/${sessionId}`, {
+      method: 'DELETE',
+      body: { worktree: { mode: 'clean', requestId: randomUUID() } },
+    })
+    expect(delRes.status).toBe(200)
+    expect(existsSync(cwd)).toBe(false)
+    await vi.waitFor(() => expect(postDeleteEvents).toBeGreaterThanOrEqual(1), SLOW)
+    streamController.abort()
+    await readLoop
+    expect(prematureFrames).toEqual([])
+  },
+  25000,
+)
+
+it.skipIf(!git)(
+  'preserves a reused worktree owned by another live session when deleting the archived original session with mode clean',
+  async () => {
+    const f = await fixture()
+    const firstRes = await f.start(f.owner)
+    expect(firstRes.status).toBe(201)
+    const { sessionId: first } = (await firstRes.json()) as { sessionId: string }
+    await vi.waitFor(async () => expect((await summaryOf(f.owner, first)).status).toBe('idle'), SLOW)
+    const cwd = (await summaryOf(f.owner, first)).cwd!
+    const name = cwd.split('/').at(-1)!
+
+    await f.owner.json(`tasks/${first}`, { method: 'PATCH', body: { archived: true } })
+    const reusedRes = await f.start(f.owner, { worktree: { from: 'reuse', name } })
+    expect(reusedRes.status).toBe(201)
+    const { sessionId: second } = (await reusedRes.json()) as { sessionId: string }
+    await vi.waitFor(async () => expect((await summaryOf(f.owner, second)).status).toBe('idle'), SLOW)
+    expect((await summaryOf(f.owner, second)).cwd).toBe(cwd)
+
+    // Deleting the archived original session with mode: 'clean' must NOT delete the live borrower's worktree!
+    const delRes = await f.owner.request(`tasks/${first}`, {
+      method: 'DELETE',
+      body: { worktree: { mode: 'clean', requestId: randomUUID() } },
+    })
+    expect(delRes.status).toBe(200)
+    const delBody = (await delRes.json()) as { deleted: boolean; worktrees?: { removedCount: number; keptCount: number } }
+    expect(delBody.deleted).toBe(true)
+    expect(delBody.worktrees).toMatchObject({ removedCount: 0, keptCount: 1 })
+    expect(existsSync(cwd)).toBe(true)
+  },
+  25000,
+)
+
+it.skipIf(!git)(
+  'keeps SSE atomic for board-linked worktree sessions and deduplicates repeated folderIds in slot removal',
+  async () => {
+    const f = await fixture()
+    const { item } = await f.owner.json<{ item: { id: string; revision: number } }>('work/items', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: 'worktree board item', prompt: 'hello', harnessId: 'qwen', projectId: f.workspaceId },
+    })
+    const started = await f.owner.confirmed(`work/items/${item.id}/start`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), mode: 'agent', baseRevision: item.revision, worktree: true },
+    })
+    expect(started.status).toBe(201)
+    const { sessionId } = (await started.json()) as { sessionId: string }
+    await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+    const summary = await summaryOf(f.owner, sessionId)
+    const cwd = summary.cwd!
+    expect(existsSync(cwd)).toBe(true)
+
+    // Subscribe to SSE before deleting the board-linked worktree session.
+    const streamController = new AbortController()
+    const eventsRes = await f.owner.request(`events?sessionId=${encodeURIComponent(sessionId)}`, {
+      signal: streamController.signal,
+    })
+    expect(eventsRes.status).toBe(200)
+    const reader = eventsRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let readySeen = false
+    let deleteStarted = false
+    const prematureFrames: string[] = []
+    let postDeleteEvents = 0
+    const readLoop = (async () => {
+      let buffer = ''
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const frames = buffer.split('\n\n')
+          buffer = frames.pop() ?? ''
+          for (const frame of frames) {
+            if (!frame.trim() || frame.startsWith(':') || !frame.includes('event:')) continue
+            if (!readySeen) {
+              if (frame.includes('event: refresh')) readySeen = true
+              continue
+            }
+            if (!deleteStarted) continue
+            postDeleteEvents += 1
+            if (existsSync(cwd)) prematureFrames.push(frame)
+          }
+        }
+      } catch {
+        /* stream aborted */
+      }
+    })()
+
+    await vi.waitFor(() => expect(readySeen).toBe(true), SLOW)
+    deleteStarted = true
+    const delRes = await f.owner.request(`tasks/${sessionId}`, {
+      method: 'DELETE',
+      body: { worktree: { mode: 'clean', requestId: randomUUID() } },
+    })
+    expect(delRes.status).toBe(200)
+    expect(existsSync(cwd)).toBe(false)
+    await vi.waitFor(() => expect(postDeleteEvents).toBeGreaterThanOrEqual(1), SLOW)
+    streamController.abort()
+    await readLoop
+    expect(prematureFrames).toEqual([])
+    const afterItem = await f.owner.json<{ item: { sessionIds: string[] } }>(`work/items/${item.id}`)
+    expect(afterItem.item.sessionIds).not.toContain(sessionId)
+
+    // Verify duplicate folderId entries in POST /tasks/:id/worktrees/remove are deduplicated cleanly.
+    const dupStart = await f.start(f.owner)
+    expect(dupStart.status).toBe(201)
+    const { sessionId: dupId } = (await dupStart.json()) as { sessionId: string }
+    await vi.waitFor(async () => expect((await summaryOf(f.owner, dupId)).status).toBe('idle'), SLOW)
+    const inv = await f.owner.json<{ slots: Array<{ folderId: string }> }>(`tasks/${dupId}/worktrees`)
+    const fid = inv.slots[0]!.folderId
+    const dupRem = await f.owner.request(`tasks/${dupId}/worktrees/remove`, {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        slots: [
+          { folderId: fid, deleteBranch: true },
+          { folderId: fid, deleteBranch: true },
+        ],
+      },
+    })
+    expect(dupRem.status).toBe(200)
+    const dupBody = (await dupRem.json()) as { removedCount: number; results: unknown[] }
+    expect(dupBody.removedCount).toBe(1)
+    expect(dupBody.results).toHaveLength(1)
+  },
+  30000,
+)
+
+it.skipIf(!git)(
+  'still deletes the session and preserves the worktree when mode clean hits a locked worktree',
+  async () => {
+    const f = await fixture()
+    const started = await f.start(f.owner)
+    expect(started.status).toBe(201)
+    const { sessionId } = (await started.json()) as { sessionId: string }
+    await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+    const cwd = (await summaryOf(f.owner, sessionId)).cwd!
+    f.run('worktree', 'lock', cwd)
+
+    const delRes = await f.owner.request(`tasks/${sessionId}`, {
+      method: 'DELETE',
+      body: { worktree: { mode: 'clean', requestId: randomUUID() } },
+    })
+    expect(delRes.status).toBe(200)
+    const delBody = (await delRes.json()) as {
+      deleted: boolean
+      worktrees?: { removedCount: number; keptCount: number; results: Array<{ removed: boolean; branch: string }> }
+    }
+    expect(delBody.deleted).toBe(true)
+    expect(delBody.worktrees).toMatchObject({ removedCount: 0, keptCount: 1 })
+    expect(delBody.worktrees?.results[0]).toMatchObject({ removed: false, branch: 'kept' })
+    expect(existsSync(cwd)).toBe(true)
+    expect((await f.owner.request(`tasks/${sessionId}`)).status).toBe(404)
+  },
+  25000,
+)

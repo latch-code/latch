@@ -547,7 +547,7 @@ export class Automations {
    * A deleted session: the cards of a run it was lose the reply, files and reason they took from it; the cards delivered
    * into a topic it was wait for the owner's next topic.
    */
-  async sessionDeleted(sessionId: string): Promise<void> {
+  async sessionDeleted(sessionId: string, options?: { notify?: () => boolean }): Promise<void> {
     // Known at once, so a card written after this (a run settling now) never takes the session's content.
     this.gone.add(sessionId)
     if (!this.results().some(item => item.sessionId === sessionId || item.topicId === sessionId)) return
@@ -562,7 +562,7 @@ export class Automations {
       this.unforgotten.add(sessionId)
       throw error
     }
-    this.options.changed()
+    if (options?.notify?.() !== false) this.options.changed()
   }
 
   /**

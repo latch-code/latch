@@ -414,16 +414,75 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
     await bundleDialog.waitFor({ state: 'detached' })
     await page.locator('.topbar-crumb-repos').getByText('1/2 仓').waitFor({ timeout: 15_000 })
 
-    // 3. Open Delete Session dialog -> verify user-controlled worktree disposition choices!
+    // 3. Open Delete Session dialog -> verify worktree status summary (including remaining repo name), manual selection,
+    //    responsive tablet/phone layouts, and smooth deletion with ZERO mid-delete UI collapse ("二次删除跳变")!
     await page.getByRole('button', { name: '会话操作' }).first().click()
     await page.getByRole('menuitem', { name: '删除' }).click()
     const delDialog = page.getByRole('dialog', { name: '删除会话' })
     await delDialog.locator('.worktree-choice-group').waitFor({ timeout: 15_000 })
+    const summaryBar = delDialog.locator('.worktree-delete-summary')
+    await summaryBar.waitFor({ timeout: 5_000 })
+    expect(await summaryBar.textContent()).toContain('repo-api')
+    await noHorizontalOverflow(page)
     await page.screenshot({ path: `${OUT}/delete-disposition--1440--light.png` })
+    // Inspect expanded manual-selection mode visually and switch back to clean mode.
+    await delDialog.getByRole('radio', { name: /自主选择释放项/u }).click()
+    await delDialog.locator('.worktree-bundle-list').waitFor({ timeout: 5_000 })
+    await noHorizontalOverflow(page)
+    await page.screenshot({ path: `${OUT}/delete-selected--1440--light.png` })
+    await delDialog.getByRole('radio', { name: /同时释放空白\/已合并工作树/u }).click()
     await page.emulateMedia({ colorScheme: 'dark' })
     await page.screenshot({ path: `${OUT}/delete-disposition--1440--dark.png` })
-    await delDialog.getByRole('button', { name: '取消' }).click()
-    await delDialog.waitFor({ state: 'detached' })
+    // Check tablet (768px) and phone (390px) viewport layouts of DeleteSessionDialog too.
+    await page.setViewportSize({ width: 768, height: 1024 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await noHorizontalOverflow(page)
+    await page.screenshot({ path: `${OUT}/delete-disposition--768--light.png` })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await noHorizontalOverflow(page)
+    await page.screenshot({ path: `${OUT}/delete-disposition--390--light.png` })
+    await page.setViewportSize({ width: 1440, height: 900 })
+
+    // Observe the open dialog DOM while deleting: the worktree section must NEVER disappear before the dialog detaches,
+    // and the primary button must NEVER flip back to bare "删除".
+    await page.evaluate(() => {
+      const w = window as unknown as { __deleteCollapse?: string }
+      w.__deleteCollapse = ''
+      const dlg = document.querySelector('[role="dialog"][aria-label="删除会话"]')
+      if (!dlg) return
+      const observer = new MutationObserver(() => {
+        if (!document.body.contains(dlg)) {
+          observer.disconnect()
+          return
+        }
+        if (!dlg.querySelector('.worktree-choice-group')) {
+          w.__deleteCollapse = 'choice-group-vanished'
+        }
+        const destroyBtn = dlg.querySelector('footer button:last-of-type')
+        if (destroyBtn?.textContent?.trim() === '删除') {
+          w.__deleteCollapse = 'button-reverted-to-delete'
+        }
+      })
+      observer.observe(dlg, { childList: true, subtree: true, characterData: true })
+    })
+    await delDialog.getByRole('button', { name: '删除并清理', exact: true }).click()
+    await delDialog.waitFor({ state: 'detached', timeout: 15_000 })
+    expect(await page.evaluate(() => (window as unknown as { __deleteCollapse?: string }).__deleteCollapse)).toBe('')
+    await page
+      .getByText(/会话已删除，已释放 1 个工作树/u)
+      .first()
+      .waitFor({ timeout: 10_000 })
+    // Confirm the specific worktree outcome toast is not overwritten by a delayed generic "会话已删除" SSE toast.
+    await page.waitForTimeout(200)
+    const toastText = await page
+      .locator('.ui-toast')
+      .first()
+      .textContent()
+      .catch(() => null)
+    if (toastText !== null) expect(toastText).toMatch(/会话已删除，已释放 1 个工作树/u)
+    // Both worktrees (repo-web released earlier + repo-api released on delete) are completely gone on disk.
+    expect(existsSync(trees[0]!)).toBe(false)
+    expect(existsSync(trees[1]!)).toBe(false)
 
     // 4. Open Settings › 数据 -> verify Worktree auto-cleanup policy section!
     await page.emulateMedia({ colorScheme: 'light' })

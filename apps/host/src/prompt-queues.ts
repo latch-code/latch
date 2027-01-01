@@ -1228,9 +1228,15 @@ export class PromptQueues {
 
   forgetSession(sessionId: string): Promise<void> {
     return this.lock(async () => {
+      let changed = false
       const next = new Map(this.entries)
-      for (const [key, item] of next) if (item.sessionId === sessionId) next.delete(key)
-      await this.commit(next)
+      for (const [key, item] of next) {
+        if (item.sessionId === sessionId) {
+          next.delete(key)
+          changed = true
+        }
+      }
+      if (changed) await this.commit(next)
     })
   }
 

@@ -1596,5 +1596,25 @@ describe.skipIf(!git)('trial merges of members’ branches', () => {
       })
       expect(existsSync(unmergedWt.path)).toBe(false)
     })
+
+    it('holds the removing lock throughout removeAutoClean so concurrent removal is refused', async () => {
+      const t = await setup()
+      const worktrees = t.service()
+      const made = await worktrees.create({ source: t.root, requestId: 'req-lock-1' })
+      await worktrees.bind(made.path, 'req-lock-1', 'ses-lock-1')
+      let busyDuringAudit: string | undefined
+      let concurrentResult: unknown
+      const outcome = await worktrees.removeAutoClean(made.path, {
+        audit: async () => {
+          busyDuringAudit = worktrees.busy(made.path)
+          concurrentResult = await worktrees.removeAutoClean(made.path, { audit: async () => {} })
+        },
+      })
+      expect(busyDuringAudit).toBe('removing')
+      expect(concurrentResult).toEqual({ removed: false })
+      expect(outcome).toMatchObject({ removed: true, branch: 'deleted' })
+      expect(worktrees.busy(made.path)).toBeUndefined()
+      expect(existsSync(made.path)).toBe(false)
+    })
   })
 })

@@ -1417,14 +1417,35 @@ export function useSessionController({
       clearTimeout(timer)
     }
   }, [toast])
+  const selfDeletingIdsRef = useRef<Set<string>>(new Set())
+  const selfDeletedAtRef = useRef<Map<string, number>>(new Map())
+  const markDeletingSession = useCallback((sessionId: string, active: boolean) => {
+    if (active) selfDeletingIdsRef.current.add(sessionId)
+    else selfDeletingIdsRef.current.delete(sessionId)
+  }, [])
+  const markSessionDeleted = useCallback((sessionId: string) => {
+    selfDeletingIdsRef.current.delete(sessionId)
+    selfDeletedAtRef.current.set(sessionId, Date.now())
+  }, [])
   useEffect(() => {
     if (harness.removed) {
-      forgetSessionMedia(harness.removed.sessionId)
-      forgetTurnChanges(harness.removed.sessionId)
-      forgetSessionCache(harness.removed.sessionId)
-      forgetKnownFiles(harness.removed.sessionId)
-      forgetPersonEdit(harness.removed.sessionId)
-      setToast({ text: harness.removed.deleted ? COPY.deleted : COPY.hidden, tone: 'ok' })
+      const removedId = harness.removed.sessionId
+      forgetSessionMedia(removedId)
+      forgetTurnChanges(removedId)
+      forgetSessionCache(removedId)
+      forgetKnownFiles(removedId)
+      forgetPersonEdit(removedId)
+      const now = Date.now()
+      for (const [id, at] of selfDeletedAtRef.current) {
+        if (now - at > 15_000) selfDeletedAtRef.current.delete(id)
+      }
+      // Suppress the generic SSE toast only when this page itself initiated or just finished deleting the session,
+      // regardless of whether HTTP 200 or SSE arrives first. Cross-device deletes still toast and close a stale dialog.
+      const deletedBySelf = selfDeletingIdsRef.current.has(removedId) || selfDeletedAtRef.current.delete(removedId)
+      if (!deletedBySelf) {
+        setDeleting(previous => (previous?.id === removedId ? null : previous))
+        setToast({ text: harness.removed.deleted ? COPY.deleted : COPY.hidden, tone: 'ok' })
+      }
     }
   }, [harness.removed])
 
@@ -3383,6 +3404,8 @@ export function useSessionController({
     boardMarks,
     deleting,
     setDeleting,
+    markDeletingSession,
+    markSessionDeleted,
     removingWorktree,
     setRemovingWorktree,
     toast,

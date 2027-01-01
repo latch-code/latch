@@ -2748,6 +2748,52 @@ button.prompt-chip {
   font-weight: 600;
   color: var(--ink-2);
 }
+.worktree-delete-skeleton-cards {
+  display: grid;
+  gap: var(--sp-8);
+}
+.worktree-delete-summary {
+  display: grid;
+  gap: var(--sp-6);
+  padding: var(--sp-8) var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--sunken);
+}
+.worktree-delete-summary-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.worktree-delete-summary-main {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--ink-2);
+}
+.worktree-delete-summary-name {
+  font-weight: 500;
+  color: var(--ink);
+}
+.worktree-delete-summary-stat {
+  color: var(--muted);
+}
+.worktree-delete-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  margin: var(--sp-4) 0 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
 .worktree-choice-group {
   display: grid;
   gap: var(--sp-8);
@@ -2771,6 +2817,14 @@ button.prompt-chip {
 .worktree-choice-card:hover:not(:disabled) {
   border-color: var(--line-strong);
   background: var(--card);
+}
+.worktree-choice-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.worktree-choice-card:disabled {
+  cursor: default;
+  opacity: 0.45;
 }
 .worktree-choice-card[aria-checked='true'] {
   border-color: var(--accent);
