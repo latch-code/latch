@@ -92,7 +92,7 @@ import { ScreenshotGroup, ToolCard } from './ToolCard.tsx'
 import { GeneratedImage } from './GeneratedImage.tsx'
 import { GenerativeUiToolRow } from '../generative-ui/GenerativeUiCard.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
-import { SubagentApprovals, SubagentGroup, SubagentInspect, SubagentRow, SubagentStop } from './SubagentRow.tsx'
+import { SubagentApprovals, SubagentGroup, SubagentInspect, SubagentInspectedId, SubagentRow, SubagentStop } from './SubagentRow.tsx'
 import { QuestionResultCard } from '../composer/QuestionDrawer.tsx'
 import { QuestionReplySources } from './QuestionReply.tsx'
 import { TurnFooter, type TurnRetry } from './TurnFooter.tsx'
@@ -1457,8 +1457,10 @@ interface TranscriptProps {
   onCopyError?: (error: unknown) => void
   /** Stops one subagent that can be stopped alone, by its row's ID; rejects when that failed, after saying so. */
   onStopSubagent?: (subagentId: string) => Promise<void>
-  /** Opens the child conversation, remembering its trigger for the return. */
-  onInspectSubagent?: (subagentId: string, opener?: HTMLElement) => void
+  /** Opens or closes the child conversation, remembering its trigger for the return. */
+  onInspectSubagent?: (subagentId: string | null, opener?: HTMLElement) => void
+  /** Currently inspected subagent ID, used to highlight its transcript row without invalidating turn history caches. */
+  inspectedSubagentId?: string | null | undefined
   /** Brings a row into view, for what the status line points at. */
   onReveal?: (messageId: string, offset?: number, hold?: boolean) => void
   contextToolMessageId?: string | undefined
@@ -1512,6 +1514,7 @@ export const Transcript = memo(function Transcript({
     onCopyError,
     onStopSubagent,
     onInspectSubagent,
+    inspectedSubagentId,
     onReveal,
     contextToolMessageId,
     changes,
@@ -1591,7 +1594,7 @@ export const Transcript = memo(function Transcript({
   useRunEnd(detailSessionId, active, () => clearPlainFileMedia(detailSessionId))
   // Stable, so the subagent rows under it do not draw again with every render of the page.
   const stopSubagent = useStableCallback((subagentId: string) => onStopSubagent!(subagentId))
-  const inspectSubagent = useStableCallback((subagentId: string, opener?: HTMLElement) => onInspectSubagent!(subagentId, opener))
+  const inspectSubagent = useStableCallback((subagentId: string | null, opener?: HTMLElement) => onInspectSubagent!(subagentId, opener))
   const lastKey = tail?.key ?? ''
   // The latest turn before the last change the page saw happen ('' for none): a different latest turn arrived live.
   const previousLast = useLivePrevious(lastKey)
@@ -1825,6 +1828,7 @@ export const Transcript = memo(function Transcript({
     onCopyError: !!onCopyError,
     onStopSubagent: !!onStopSubagent,
     onInspectSubagent: !!onInspectSubagent,
+    inspectedSubagentId: undefined,
     onReveal: !!onReveal,
     onHandoff: !!onHandoff,
     onFailureStep: !!onFailureStep,
@@ -1894,36 +1898,38 @@ export const Transcript = memo(function Transcript({
     <FileSession.Provider value={fileSession}>
       <SubagentStop.Provider value={onStopSubagent ? stopSubagent : undefined}>
         <SubagentInspect.Provider value={onInspectSubagent ? inspectSubagent : undefined}>
-          <TurnSummaryOptions.Provider value={summaryOptions}>
-            <FileReferences sessionId={sessionId} active={active}>
-              {/* A conversation that moved shows its earlier record itself, above its line: no note of a fork. */}
-              {detail.summary.forkOf && !detail.summary.forkOf.moved && (
-                <p className="fork-origin">
-                  {COPY.forkBegin}
-                  {onSource ? (
-                    <button type="button" aria-label={COPY.sourceSession} onClick={() => onSource(detail.summary.forkOf!.taskId)}>
+          <SubagentInspectedId.Provider value={inspectedSubagentId ?? null}>
+            <TurnSummaryOptions.Provider value={summaryOptions}>
+              <FileReferences sessionId={sessionId} active={active}>
+                {/* A conversation that moved shows its earlier record itself, above its line: no note of a fork. */}
+                {detail.summary.forkOf && !detail.summary.forkOf.moved && (
+                  <p className="fork-origin">
+                    {COPY.forkBegin}
+                    {onSource ? (
+                      <button type="button" aria-label={COPY.sourceSession} onClick={() => onSource(detail.summary.forkOf!.taskId)}>
+                        <VisibleText text={detail.summary.forkOf.title} />
+                      </button>
+                    ) : (
                       <VisibleText text={detail.summary.forkOf.title} />
-                    </button>
-                  ) : (
-                    <VisibleText text={detail.summary.forkOf.title} />
-                  )}
-                  {COPY.forkEnd(detail.summary.forkOf.turn)}
-                </p>
-              )}
-              {inserts?.get('')}
-              <ProjectSessionContext.Provider value={projectSessionContext}>
-                <TranscriptHydrationContext.Provider value={hydration}>
-                  <TurnSlotContext.Provider value={windowing.slot}>
-                    <LinkDeliveryKey.Provider value={deliveryScope ? `${deliveryScope}\0${sessionId}` : undefined}>
-                      <QuestionReplySources.Provider value={questionSources}>
-                        <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
-                      </QuestionReplySources.Provider>
-                    </LinkDeliveryKey.Provider>
-                  </TurnSlotContext.Provider>
-                </TranscriptHydrationContext.Provider>
-              </ProjectSessionContext.Provider>
-            </FileReferences>
-          </TurnSummaryOptions.Provider>
+                    )}
+                    {COPY.forkEnd(detail.summary.forkOf.turn)}
+                  </p>
+                )}
+                {inserts?.get('')}
+                <ProjectSessionContext.Provider value={projectSessionContext}>
+                  <TranscriptHydrationContext.Provider value={hydration}>
+                    <TurnSlotContext.Provider value={windowing.slot}>
+                      <LinkDeliveryKey.Provider value={deliveryScope ? `${deliveryScope}\0${sessionId}` : undefined}>
+                        <QuestionReplySources.Provider value={questionSources}>
+                          <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                        </QuestionReplySources.Provider>
+                      </LinkDeliveryKey.Provider>
+                    </TurnSlotContext.Provider>
+                  </TranscriptHydrationContext.Provider>
+                </ProjectSessionContext.Provider>
+              </FileReferences>
+            </TurnSummaryOptions.Provider>
+          </SubagentInspectedId.Provider>
         </SubagentInspect.Provider>
       </SubagentStop.Provider>
     </FileSession.Provider>

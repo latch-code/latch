@@ -18,6 +18,7 @@ import {
   type AppSnapshot,
   type BoardGroup,
   type ComputerDestination,
+  type Message,
   type TaskDetail,
   type TerminalTarget,
   type WorkspaceInfo,
@@ -4176,6 +4177,22 @@ export function useShellLayout({
       subagentOpener.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     setSubagentView({ sessionId: selectedId, id })
   })
+  const stepBackSubagent = useStableCallback(() => {
+    if (!inspectedSubagentId) return
+    const findParent = (rows: readonly Message[], parentId: string | null, depth = 0): string | null | undefined => {
+      for (const message of rows) {
+        if (!message.subagent) continue
+        if (message.id === inspectedSubagentId) return parentId
+        if (depth < 8) {
+          const found = findParent(message.subagent.steps, message.id, depth + 1)
+          if (found !== undefined) return found
+        }
+      }
+      return undefined
+    }
+    const parentId = current?.summary.id === selectedId ? (findParent(current.messages, null) ?? null) : null
+    inspectSubagent(parentId)
+  })
   const stopSubagent = useStableCallback(async (subagentId: string) => {
     if (!current) return
     try {
@@ -5251,7 +5268,7 @@ export function useShellLayout({
     },
   )
   useBackLayer(pageMode && panelPageOpen, closeInfoPage)
-  useBackLayer(pageMode && inspectedSubagentId !== null, () => inspectSubagent(null))
+  useBackLayer(pageMode && inspectedSubagentId !== null, stepBackSubagent)
   // Phones: the list a session is pushed over can no longer hold focus (nor the sheet a new one started from, sliding
   // away), so the page takes it at its way back, as a settings page does; focus already on the page, or in a dialog
   // still open, stays where it is.
@@ -5669,6 +5686,7 @@ export function useShellLayout({
     revealContextRow,
     inspectedSubagentId,
     inspectSubagent,
+    stepBackSubagent,
     stopSubagent,
     leaveSubagentForChat,
     contextToolMessageId: activeContextRow?.kind === 'tool' ? activeContextRow.messageId : undefined,

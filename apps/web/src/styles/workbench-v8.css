@@ -894,11 +894,59 @@
   transform: rotate(90deg);
   transition: transform var(--m-panel) var(--e-panel);
 }
+.overview-agent {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+.overview-agent-tree {
+  display: inline-flex;
+  flex: none;
+  align-self: stretch;
+  padding-inline-start: var(--sp-2);
+}
+.overview-agent-rail,
+.overview-agent-branch {
+  position: relative;
+  flex: none;
+  width: 16px;
+}
+.overview-agent-rail[data-line]::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: 7px;
+  width: 1px;
+  background: var(--line-strong);
+}
+.overview-agent-branch::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  inset-inline-start: 7px;
+  width: 8px;
+  height: 18px;
+  border-inline-start: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+  border-bottom-left-radius: var(--r-4);
+}
+.overview-agent-branch[data-more]::after {
+  content: '';
+  position: absolute;
+  top: 18px;
+  bottom: 0;
+  inset-inline-start: 7px;
+  width: 1px;
+  background: var(--line-strong);
+}
 .overview-agent-line {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto 12px;
   align-items: center;
+  flex: 1;
   width: 100%;
+  min-width: 0;
   min-height: 40px;
   gap: 0 var(--sp-8);
   padding: var(--sp-6) var(--sp-4);
@@ -910,6 +958,28 @@ button.overview-agent-line {
 button.overview-agent-line:hover {
   background: var(--hover);
 }
+button.overview-agent-line[data-active] {
+  background: var(--press);
+}
+.overview-agent-head {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.overview-agent-fork {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-4);
+  background: var(--tag);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+}
 .overview-agent-name,
 .overview-agent-task {
   overflow: hidden;
@@ -917,6 +987,7 @@ button.overview-agent-line:hover {
   white-space: nowrap;
 }
 .overview-agent-name {
+  min-width: 0;
   color: var(--ink);
   font-weight: 500;
 }
@@ -936,6 +1007,11 @@ button.overview-agent-line:hover {
 @media (pointer: coarse) {
   .overview-agents-heading,
   .overview-agent-line {
+    min-height: 44px;
+  }
+  .subagent-inspector-crumb {
+    display: inline-flex;
+    align-items: center;
     min-height: 44px;
   }
 }
@@ -992,23 +1068,56 @@ button.overview-agent-line:hover {
 .subagent-inspector-count {
   white-space: nowrap;
 }
-.subagent-inspector-parent {
-  margin: 0;
+.subagent-inspector-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  min-width: 0;
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
-.subagent-inspector-parent-link {
+.subagent-inspector-crumb {
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--accent-ink);
+  color: var(--muted);
   font: inherit;
-  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
-.subagent-inspector-parent-link:hover {
+.subagent-inspector-crumb:hover {
+  color: var(--ink);
   text-decoration: underline;
+}
+.subagent-inspector-crumb-text {
+  flex-shrink: 0;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subagent-inspector-crumb-sep {
+  flex: none;
+  color: var(--faint);
+}
+.subagent-inspector-crumb-current {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subagent-inspector-children {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
 }
 .subagent-inspector-header {
   display: flex;
@@ -1071,9 +1180,23 @@ button.overview-agent-line:hover {
 .subagent-inspector-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--sp-6);
   padding-block-start: var(--sp-8);
   border-top: 1px solid var(--line);
+}
+.subagent-inspector-readonly {
+  color: var(--faint);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.subagent-inspector-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-inline-start: auto;
 }
 .workbench-home > .work-overview {
   max-width: 1088px;

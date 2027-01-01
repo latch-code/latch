@@ -134,12 +134,43 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         ]),
     ])
     let subRow = PhoneSubagents.row(runningSubagent, requested: false, canStop: true)
+    let nestedCoordinator = NativeJSON.object([
+        "id": .string("sub_coord"),
+        "role": .string("tool"),
+        "subagent": .object([
+            "title": .string("Security UX Investigator"),
+            "role": .string("DeepInvestigator"),
+            "status": .string("running"),
+            "stats": .object(["toolCount": .number(1)]),
+            "steps": .array([
+                .object([
+                    "id": .string("sub_l0"),
+                    "role": .string("tool"),
+                    "subagent": .object([
+                        "title": .string("Improvement Worker"),
+                        "status": .string("running"),
+                        "stats": .object(["toolCount": .number(27)]),
+                        "steps": .array([
+                            .object(["id": .string("r1"), "role": .string("tool"), "state": .string("running"),
+                                     "tool": .object(["kind": .string("read"), "title": .string("server.ts:11545")])]),
+                        ]),
+                    ]),
+                ]),
+                .object(["id": .string("wait1"), "role": .string("assistant"),
+                         "text": .string("Waiting for Improvement Worker to report findings.")]),
+            ]),
+        ]),
+    ])
+    let coordRow = PhoneSubagents.row(nestedCoordinator, requested: false, canStop: false)
     let subMetaOk = subRow?.rawStatus == "running"
         && subRow?.workspaceMode == "独立分支"
         && subRow?.truncated == true
         && subRow?.durationMs == 78_000
         && subRow?.tokens == 14_200
         && subRow?.ticker?.contains("PhoneModel.swift") == true
+        && coordRow?.stepCount == 27
+        && coordRow?.ticker?.contains("Improvement Worker ·") == true
+        && coordRow?.ticker?.contains("server.ts:11545") == true
         && PhoneSubagents.formatDuration(seconds: 78) == "1m 18s"
         && PhoneSubagents.formatTokens(14_200) == "14.2k"
     let runFromLive = PhoneQueueControl.activeRunId(
