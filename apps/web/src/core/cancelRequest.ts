@@ -9,16 +9,20 @@ export function visibleRun(snapshot: Pick<AppSnapshot, 'tasks' | 'projectCoordin
   )
 }
 
-type CancelBody = { requestId: string; runId?: string }
+type CancelBody = { requestId: string; runId?: string; force?: true }
 
 /**
  * One stop request per run keeps one `requestId` until the Host has answered definitively, so a retry after a timeout
  * or a dropped connection is the same request: the Host answers it from its receipt, also after it restarted. A stop
- * aimed at a different run (the one that named it ended and another began) is a new request.
+ * aimed at a different run (the one that named it ended and another began) is a new request. A forced stop is a request
+ * beside the first one, never in its place: it has its own instance, with `force`.
  */
 export class CancelRequests {
   private readonly pending = new Map<string, { body: CancelBody; sending: boolean }>()
-  constructor(private readonly makeId: () => string = newRequestId) {}
+  constructor(
+    private readonly makeId: () => string = newRequestId,
+    private readonly force = false,
+  ) {}
 
   /** Starts one write at a time for the run, reusing its body after an unconfirmed result. */
   begin(sessionId: string, runId: string | undefined): CancelBody | undefined {
@@ -28,7 +32,11 @@ export class CancelRequests {
       previous.sending = true
       return previous.body
     }
-    const body = { requestId: this.makeId(), ...(runId === undefined ? {} : { runId }) }
+    const body: CancelBody = {
+      requestId: this.makeId(),
+      ...(runId === undefined ? {} : { runId }),
+      ...(this.force ? { force: true as const } : {}),
+    }
     this.pending.set(sessionId, { body, sending: true })
     return body
   }

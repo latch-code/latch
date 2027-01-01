@@ -57,6 +57,7 @@ import {
   fromInput,
   inlineError,
   isUncertain,
+  newRequestId,
   readPendingMap,
   storageScope,
   submissionTargetKey,
@@ -140,6 +141,7 @@ import { firstMessageReferences } from '../conversation/conversationDraft.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useReadMarkers } from '../hooks/useReadMarkers.ts'
 import { useRunStart } from '../hooks/useRunStart.ts'
+import { useStopWait } from '../hooks/useStopWait.ts'
 import { useSubmission, type StartDisplay } from '../hooks/useSubmission.ts'
 import { type RunState } from '../composer/Composer.tsx'
 import { type MenuSection } from '../components/overlays.tsx'
@@ -534,6 +536,8 @@ export function useSessionController({
   const [homeRefused, setHomeRefused] = useState<ReadonlyMap<string, string>>(new Map())
   const decisions = useRef(new DecisionRequests())
   const cancels = useRef(new CancelRequests())
+  const forcedCancels = useRef(new CancelRequests(newRequestId, true))
+  const [forcing, setForcing] = useState<ReadonlySet<string>>(new Set())
 
   const owner = access.admin
   const canQueue = catalog?.features?.queue === true
@@ -2414,6 +2418,23 @@ export function useSessionController({
     await refresh().catch(() => {})
   })
 
+  /** 立即结束: the run that already stops is ended at once. The stop before it goes on waiting for its own answer. */
+  const forceSession = async (id: string) => {
+    const runId = cancelTarget(id)?.runId
+    const body = runId === undefined ? undefined : forcedCancels.current.begin(id, runId)
+    if (!body) return
+    setForcing(previous => new Set(previous).add(id))
+    try {
+      confirmedCancel(await api<unknown>(`tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body }), id, body)
+      forcedCancels.current.settle(id, body)
+      await refresh().catch(() => {})
+    } catch (cause) {
+      if (forcedCancels.current.settle(id, body, cause) && !isUncertain(cause)) failAction(id, errorMessage(cause))
+    } finally {
+      setForcing(previous => without(previous, id))
+    }
+  }
+
   /** The Harness's own name for a value of one of the open session's options. */
   const valueName = ({ configId, value, account, reseed }: ConfigRequest) => {
     if (reseed) return RECOVERY_COPY.recoverText
@@ -3164,11 +3185,15 @@ export function useSessionController({
       : selectedId !== null && (cancelling.has(selectedId) || phase === 'cancelling')
         ? 'cancelling'
         : 'idle'
+  const runName = selectedId + ':' + (summary?.runId ?? '')
+  const mayForce = catalog?.features?.forceStop === true && active && cancelState !== 'idle' && summary?.runId !== undefined
+  const stopWaited = useStopWait(mayForce ? runName : undefined)
   const run: RunState | undefined =
     selectedId !== null && active
       ? {
-          id: selectedId + ':' + (summary?.runId ?? ''),
+          id: runName,
           cancel: cancelState,
+          ...(stopWaited ? { force: { busy: forcing.has(selectedId), onForce: () => void forceSession(selectedId) } } : {}),
           onCancel: () => {
             if (selectedId !== null) void cancelSession(selectedId).catch(() => {})
           },

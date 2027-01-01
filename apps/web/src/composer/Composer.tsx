@@ -96,6 +96,8 @@ const COPY = defineCopy(
     retryRequest: '重试同一请求',
     discardResult: '放弃这次结果',
     unconfirmed: '尚未确认',
+    stoppingStill: '正在停止',
+    endNow: '立即结束',
     retry: '重试',
     attachments: (count: number) => `${count} 个附件`,
     checkDetails: (harness: string) =>
@@ -143,6 +145,8 @@ const COPY = defineCopy(
     retryRequest: 'Retry same request',
     discardResult: 'Discard outcome',
     unconfirmed: 'Unconfirmed',
+    stoppingStill: 'Stopping',
+    endNow: 'End now',
     retry: 'Retry',
     attachments: (count: number) => plural(count, { one: '{n} attachment', other: '{n} attachments' }),
     checkDetails: (harness: string) =>
@@ -158,6 +162,8 @@ export interface RunState {
   id?: string
   cancel: 'idle' | 'cancelling' | 'uncertain'
   onCancel: () => void
+  /** Ends the run at once, offered once its stop has taken a while. */
+  force?: { busy: boolean; onForce: () => void }
 }
 
 /**
@@ -1504,9 +1510,20 @@ function VoiceRunBar({ run }: { run: RunState }) {
         <span aria-hidden="true" />
         {uncertain ? COPY.unconfirmed : cancelling ? COPY.stopping : COPY.running}
       </span>
-      <Button variant="ghost" size="sm" disabled={cancelling} aria-label={uncertain ? COPY.retryStop : COPY.stopRun} onClick={run.onCancel}>
-        {uncertain ? COPY.retry : COPY.stopRun}
-      </Button>
+      {run.force ? (
+        <Button variant="ghost" size="sm" loading={run.force.busy} onClick={run.force.onForce}>
+          {COPY.endNow}
+        </Button>
+      ) : (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={cancelling}
+          aria-label={uncertain ? COPY.retryStop : COPY.stopRun}
+          onClick={run.onCancel}>
+          {uncertain ? COPY.retry : COPY.stopRun}
+        </Button>
+      )}
     </div>
   )
 }
@@ -1566,24 +1583,45 @@ function ConfigUnknownBar({ state }: { state?: ConfigUnknownState | undefined })
 }
 
 /**
- * The bar on top of the input while a stop's outcome is unknown: 尚未确认 with 重试. With nothing to say it folds away (its
- * height animates with the disclosure, which the reading position follows as a resize).
+ * The bar on top of the input while a stop takes its time: 尚未确认 with 重试 once its outcome is unknown, and 立即结束 after
+ * a while. With nothing to say it folds away (its height animates with the disclosure, which the reading position
+ * follows as a resize).
  */
 function RunBar({ run }: { run?: RunState }) {
+  const open = run?.cancel === 'uncertain' || run?.force !== undefined
+  // Its words stay while it folds away.
+  const [last, setLast] = useState(run)
+  if (open && run !== last) setLast(run)
+  const shown = open ? run : last
+  const uncertain = shown?.cancel === 'uncertain'
   return (
-    <Collapse open={run?.cancel === 'uncertain'} className="run-bar-collapse">
+    <Collapse open={open} className="run-bar-collapse">
       <div className="run-bar">
         <span className="run-bar-what">
           <span role="status" className="run-bar-status">
-            <span className="sr-only">{COPY.stop}</span>
-            {COPY.unconfirmed}
+            {uncertain && <span className="sr-only">{COPY.stop}</span>}
+            {uncertain ? COPY.unconfirmed : COPY.stoppingStill}
           </span>
-          <span className="run-bar-dot" aria-hidden="true">
-            ·
-          </span>
-          <button type="button" className="run-bar-action" onClick={run?.onCancel}>
-            {COPY.retry}
-          </button>
+          {uncertain && (
+            <>
+              <span className="run-bar-dot" aria-hidden="true">
+                ·
+              </span>
+              <button type="button" className="run-bar-action" onClick={shown?.onCancel}>
+                {COPY.retry}
+              </button>
+            </>
+          )}
+          {shown?.force && (
+            <>
+              <span className="run-bar-dot" aria-hidden="true">
+                ·
+              </span>
+              <button type="button" className="run-bar-action" disabled={shown.force.busy} onClick={shown.force.onForce}>
+                {COPY.endNow}
+              </button>
+            </>
+          )}
         </span>
       </div>
     </Collapse>
