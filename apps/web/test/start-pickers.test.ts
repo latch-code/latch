@@ -16,6 +16,7 @@ const remoteId = 'b'.repeat(52)
 
 afterEach(() => {
   delete window.latchShell
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -101,6 +102,8 @@ describe('computers on the start page and in the computer menu', () => {
   })
 
   it('gives another computer’s row its address, version and when it was last seen', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-10T10:00:00.000Z'))
     const lastSeenAt = '2026-12-04T02:42:00.000Z'
     expect(computerDetail(computer({ origin: 'https://build.example:4317', version: '1.4.0', lastSeenAt }))).toBe(
       'build.example:4317 · 1.4.0',

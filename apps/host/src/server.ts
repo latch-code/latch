@@ -25140,7 +25140,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 )
               )
                 throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内。')
-              prior = selectedOption.currentValue
+              prior =
+                current.startChoices?.find(
+                  row => row.configId === input.configId || (changingMode && (row.configId === LADDER_MODE || row.category === 'mode')),
+                )?.value ?? selectedOption.currentValue
             }
           }
           const apply = async () => {
@@ -25154,6 +25157,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               const landed = isAutoContinue
                 ? (actual.autoContinue === true ? 'true' : 'false') === input.value
                 : actual.config?.some(row => row.id === input.configId && row.currentValue === input.value) === true
+                  || actual.startChoices?.some(choice => choice.configId === input.configId && choice.value === input.value) === true
               if (!landed) throw new AppError(503, 'config-outcome-unknown', 'Agent 尚未确认采用所选配置，请查询原请求。')
             }
           }

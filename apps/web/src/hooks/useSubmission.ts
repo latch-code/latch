@@ -323,7 +323,7 @@ export function useSubmission({
   const error = currentError?.text ?? ''
   const errorCode = currentError?.code
   const setError = useCallback(
-    (text: string, target: SubmissionTargetKey = currentTarget) => {
+    (text: string, target: SubmissionTargetKey = currentTarget, code?: string) => {
       setErrorsByTarget(previous => {
         const existing = previous.get(target)
         if (!text) {
@@ -332,8 +332,8 @@ export function useSubmission({
           next.delete(target)
           return next
         }
-        if (existing?.text === text && existing.code === undefined) return previous
-        return new Map(previous).set(target, { text })
+        if (existing?.text === text && existing.code === code) return previous
+        return new Map(previous).set(target, { text, ...(code ? { code } : {}) })
       })
     },
     [currentTarget],
@@ -459,6 +459,15 @@ export function useSubmission({
   const [clearing, setClearing] = useState<ReadonlySet<string>>(() => new Set())
 
   const updateChoice = (patch: Partial<ComposerChoice>) => {
+    if (
+      patch.harnessId !== undefined
+      || patch.model !== undefined
+      || patch.mode !== undefined
+      || patch.workspaceId !== undefined
+      || patch.config !== undefined
+    ) {
+      setError('', creating ? 'creator' : 'new')
+    }
     const target = patch.harnessId
     if (target !== undefined) {
       const account = findHarness(catalog, target)?.account
@@ -1210,12 +1219,14 @@ export function useSubmission({
         on ? (previous.has(sessionId) ? previous : new Set([...previous, sessionId])) : without(previous, sessionId),
       ),
     override: selectedId === null ? undefined : overrides[selectedId],
-    setOverride: (sessionId: string, model: ModelRef | undefined) =>
+    setOverride: (sessionId: string, model: ModelRef | undefined) => {
+      setError('', `session:${sessionId}`)
       setOverrides(previous => {
         const next = { ...previous }
         if (model) next[sessionId] = model
         else delete next[sessionId]
         return next
-      }),
+      })
+    },
   }
 }

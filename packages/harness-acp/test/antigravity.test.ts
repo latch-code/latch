@@ -3539,3 +3539,80 @@ it('recovers an already-persisted model-less unprompted session even when its st
   expect(settled.summary.status).toBe('idle')
   expect(settled.messages.some(item => item.role === 'assistant' && item.text.includes('Working.'))).toBe(true)
 })
+
+it('allows switching process-restarting turbo mode mid-turn without blocking and applies it cleanly before the next turn', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-deferred-mode-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const { bridge, workspace } = await openFakeAntigravity({ root })
+  const { launchHash } = await bridge.launchPreview!({ cwd: workspace })
+  const started = await bridge.createTask({
+    prompt: 'hold-turn active mode check',
+    requestId: 'req-deferred-mode-1',
+    cwd: workspace,
+    expectedLaunchHash: launchHash,
+  })
+  const running = await waitForDetail(
+    bridge,
+    started.sessionId,
+    detail => detail.summary.status === 'running' && detail.config?.some(option => option.category === 'mode') === true,
+  )
+  const runningMode = running.config?.find(option => option.category === 'mode')
+  expect(runningMode?.currentValue).toBe('default')
+  // Every mode remains selectable while a turn runs (never greyed out or blocked).
+  expect(runningMode?.options.find(item => item.value === 'turbo')?.unavailable).toBeUndefined()
+
+  // Switching to turbo mid-turn succeeds without interrupting the running turn and records startChoices.
+  await expect(bridge.setConfig!(started.sessionId, runningMode!.id, 'turbo')).resolves.toBeUndefined()
+  // Also switching the live model mid-turn after deferring turbo must NOT prematurely restart or trigger permission-unverified.
+  const runningModel = running.config?.find(option => option.category === 'model')
+  const altModel = runningModel?.options.find(item => item.value !== runningModel.currentValue)?.value
+  if (runningModel && altModel) {
+    await expect(bridge.setConfig!(started.sessionId, runningModel.id, altModel)).resolves.toBeUndefined()
+  }
+  const afterSwitch = await bridge.detail(started.sessionId)
+  expect(afterSwitch.summary.status).toBe('running')
+  expect(afterSwitch.summary.permissionDrift).toBeUndefined()
+  expect(afterSwitch.startChoices).toEqual(expect.arrayContaining([expect.objectContaining({ configId: runningMode!.id, value: 'turbo' })]))
+  expect(afterSwitch.config?.find(option => option.category === 'mode')?.currentValue).toBe('default')
+  if (runningModel && altModel) {
+    expect(afterSwitch.config?.find(option => option.category === 'model')?.currentValue).toBe(altModel)
+  }
+  await expect(bridge.readConfig!(started.sessionId, runningMode!.id, 'turbo')).resolves.toEqual({
+    kind: 'read',
+    currentValue: 'turbo',
+    asked: true,
+  })
+
+  // Cancelling turn 1 and sending turn 2 restarts the idle process into turbo and clears startChoices.
+  await bridge.cancel(started.sessionId)
+  await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'cancelled')
+  await bridge.prompt(started.sessionId, 'finish-now turn two in turbo', 'req-deferred-mode-2')
+  const turn2 = await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'idle')
+  expect(turn2.summary.permissionDrift).toBeUndefined()
+  expect(turn2.startChoices).toBeUndefined()
+  expect(turn2.config?.find(option => option.category === 'mode')).toMatchObject({
+    currentValue: 'turbo',
+    source: 'launch',
+  })
+
+  // Reverse direction: while running in turbo, switching to auto AND switching model mid-turn succeeds without false drift,
+  // then the next turn restarts without --dangerously-skip-permissions and lands on auto.
+  await bridge.prompt(started.sessionId, 'hold-turn turn three in turbo', 'req-deferred-mode-3')
+  await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'running')
+  await expect(bridge.setConfig!(started.sessionId, runningMode!.id, 'auto')).resolves.toBeUndefined()
+  if (runningModel && runningModel.currentValue) {
+    await expect(bridge.setConfig!(started.sessionId, runningModel.id, runningModel.currentValue)).resolves.toBeUndefined()
+  }
+  const midTurbo = await bridge.detail(started.sessionId)
+  expect(midTurbo.summary.status).toBe('running')
+  expect(midTurbo.summary.permissionDrift).toBeUndefined()
+  expect(midTurbo.startChoices).toEqual(expect.arrayContaining([expect.objectContaining({ configId: runningMode!.id, value: 'auto' })]))
+  await bridge.cancel(started.sessionId)
+  await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'cancelled')
+  await bridge.prompt(started.sessionId, 'finish-now turn four in auto', 'req-deferred-mode-4')
+  const turn4 = await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'idle')
+  expect(turn4.summary.permissionDrift).toBeUndefined()
+  expect(turn4.startChoices).toBeUndefined()
+  expect(turn4.config?.find(option => option.category === 'mode')?.currentValue).toBe('auto')
+  expect(turn4.config?.find(option => option.category === 'mode')?.source).toBeUndefined()
+})

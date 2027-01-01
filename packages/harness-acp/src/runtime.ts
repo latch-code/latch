@@ -2682,7 +2682,30 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return
     }
     const run = this.runs.get(sessionId)
-    if (run && !run.sent) throw new AppError(409, 'task-running', '会话正在启动，请稍后再修改设置')
+    const activeLive = this.lives.get(sessionId)
+    const deferForCursorTurn =
+      this.selection.profile?.wire === 'cursor'
+      && (this.busy(sessionId, mode)
+        || task.summary.status === 'running'
+        || task.summary.status === 'waiting-approval'
+        || hasUnsettledChildren(activeLive, sessionId))
+    if ((run && !run.sent) || deferForCursorTurn) {
+      // While a turn is attaching/starting (or running on Cursor's SDK runner, which rejects mid-turn configure with `busy`),
+      // record the choice in `startConfig` instead of blocking or failing.
+      return this.configWrites.deferChoice(
+        task,
+        {
+          configId,
+          value,
+          category: option.category,
+          label: option.options.find(item => item.value === value)?.name ?? value,
+          currentLive: mode || confirmedInTask ? option.currentValue : undefined,
+          isMode: mode,
+        },
+        options,
+        reach,
+      )
+    }
     await this.assertWorkspace(task)
     // Preparation can yield to a config check; reserve the write only while its process is still free.
     this.assertNotChecking(sessionId, mode)
@@ -4221,6 +4244,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
           if (size !== undefined && size > 0) run.parentLogStartOffset = size
         }
       }
+      if (!run.recordConsultationGuard && this.state.tasks[run.taskId]?.acp.startConfig?.length) {
+        const lateRefused = await this.applyStart(run.taskId, binding, this.lifetime.signal)
+        if (lateRefused) throw lateRefused
+        await this.verifyMode(run.taskId, binding, this.lifetime.signal)
+        if (run.cancelRequested) {
+          status = 'cancelled'
+          return
+        }
+      }
       run.sent = true
       if (binding.live.gateway) {
         run.gatewayMark = binding.live.gateway.requests()
@@ -4892,7 +4924,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
           && (live.configHash !== this.configHashNow(true, confirmed.account) || (task !== undefined && this.liveMissingModels(task, live)))
           && this.canReloadConfig(live)
         const toolsStale = this.toolsStaleOn(live) && this.canReloadConfig(live)
-        if (live.consultationRun === consultationId && !configStale && !toolsStale) return live
+        const processSettingsStale = this.processSettingsStaleOn(task, live) && this.canReloadConfig(live)
+        if (live.consultationRun === consultationId && !configStale && !toolsStale && !processSettingsStale) return live
         await live.wire.stop('stop', this.limits.stopGraceMs)
       }
       // A process being stopped would drop new requests; start its successor only once it is gone.
@@ -4906,6 +4939,22 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.spawning.set(key, spawn)
       return spawn
     }
+  }
+
+  /** Whether a process was launched with a different process mode or launch-level thinking than `nextMode`/stored choices require. */
+  private processSettingsStaleOn(task: AcpTask | undefined, live: Live, nextMode?: string): boolean {
+    if (!task) return false
+    const processMode = this.selection.profile?.processMode
+    if (processMode) {
+      const target = nextMode ?? this.processModeChanges.get(task.summary.id)?.value ?? task.acp.launchMode ?? this.profile?.expectedMode
+      const wanted = processMode.only ? (target === processMode.only ? processMode.only : this.profile?.expectedMode) : target
+      if (live.launchMode !== wanted) return true
+    }
+    if (nextMode === undefined && this.selection.profile?.launchThinking) {
+      const wantedThinking = this.launchThinkingChanges.get(task.summary.id)?.selected ?? task.acp.launchThinking
+      if (live.launchThinking?.model !== wantedThinking?.model || live.launchThinking?.value !== wantedThinking?.value) return true
+    }
+    return false
   }
 
   /** Reclaim only a restorable, idle process. Active turns can outgrow the warm pool. */
@@ -4988,12 +5037,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
       confirmed.route && savedModel && this.selection.profile?.gateway?.via === 'launch'
         ? { ...confirmed.route, model: savedModel }
         : confirmed.route
+    const launchThinking = this.launchThinkingChanges.get(key)?.selected ?? this.state.tasks[key]?.acp.launchThinking
     const materializedEnv = await this.selection.profile?.materialize?.({
       dataDir: this.options.dataDir,
       ...(route ? { route: { route, directory: sessionTmpDir } } : {}),
       session: {
         directory: sessionTmpDir,
-        thinking: this.launchThinkingChanges.get(key)?.selected ?? this.state.tasks[key]?.acp.launchThinking,
+        thinking: launchThinking,
       },
     })
     const processMode = this.selection.profile?.processMode
@@ -5153,6 +5203,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ? { consultationRun, consultationExecution, consultationSessions: new Set<string>() }
         : {}),
       ...(mode ? { launchMode: mode } : {}),
+      ...(launchThinking ? { launchThinking: { ...launchThinking } } : {}),
       ...(!route
         ? (() => {
             const configHash = this.configHashNow(true, confirmed.account)
@@ -5430,9 +5481,21 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (running) this.holdIdle(running)
     let live: Live | undefined
     let quiet = false
+    let rollbackDeferred: (() => Promise<void>) | undefined
     try {
       // A session's folders are checked before every start, resume or load of its agent: they change what it receives.
       if (task.summary.folders !== undefined) await this.assertWorkspace(task)
+      const currentRun = this.runs.get(taskId)
+      const canRestartProcess = !currentRun?.sent && (!running || running.wire.stopping || this.canReloadConfig(running))
+      if (
+        canRestartProcess
+        && !this.checking.has(taskId)
+        && !this.processModeChanges.has(taskId)
+        && !this.launchThinkingChanges.has(taskId)
+        && !currentRun?.recordConsultationGuard
+      ) {
+        rollbackDeferred = await this.configWrites.prepareDeferredProcessSettings(task)
+      }
       live = await abortable(this.ensureProcess(taskId, cwd, confirmedOf(task.acp)), signal)
       this.holdIdle(live)
       const current = this.task(taskId).acp.acpSessionId
@@ -5445,7 +5508,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const binding = await this.session(taskId, live, signal)
       // 核对 only reads: no start choice and no mode is set, and no turn can follow until it ends; the next turn's
       // binding sets and reads back the mode as always.
-      if (this.checking.has(taskId) || this.processModeChanges.has(taskId) || this.launchThinkingChanges.has(taskId)) return binding
+      if (this.checking.has(taskId) || this.processModeChanges.has(taskId) || this.launchThinkingChanges.has(taskId)) {
+        rollbackDeferred = undefined
+        return binding
+      }
       if (live.consultationRun) this.verifyConsultation(taskId, binding)
       const unrouted = this.routeModel(taskId)
       const refused = unrouted ?? (await this.applyStart(taskId, binding, signal))
@@ -5470,8 +5536,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
         throw refused
       }
+      rollbackDeferred = undefined
       return binding
     } catch (error) {
+      if (rollbackDeferred) {
+        if (live && live !== running) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
+        await rollbackDeferred().catch(() => {})
+      }
       if (signal.aborted) throw signal.reason
       throw this.publicError(error, live)
     } finally {
@@ -6237,7 +6308,16 @@ export class AgentRuntime implements Bridge, SizedBridge {
         continue
       }
       if (kind === 'mode') {
+        // A deferred process-mode choice added after `ensureProcess` already bound the live process stays for the next turn.
+        if (this.configWrites.changesProcessMode(task, choice.value) && this.processSettingsStaleOn(task, binding.live, choice.value)) {
+          retained.push(choice)
+          continue
+        }
         task.acp.expectedMode = choice.value
+        continue
+      }
+      if (option.source === 'launch' && option.currentValue !== choice.value) {
+        retained.push(choice)
         continue
       }
       if (option.currentValue !== choice.value) {
@@ -6273,7 +6353,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
       )
     }
     const current = this.task(taskId)
-    if (retained.length) current.acp.startConfig = retained
+    // Preserve any newer deferred choice written concurrently while `applyStart` was awaiting RPCs.
+    const added = (current.acp.startConfig ?? []).filter(
+      item => !chosen.some(applied => applied.configId === item.configId && applied.value === item.value),
+    )
+    const nextStart = [...retained, ...added.filter(item => !retained.some(kept => kept.configId === item.configId))]
+    if (nextStart.length) current.acp.startConfig = nextStart
     else delete current.acp.startConfig
     this.touch(current)
     this.mark(taskId)

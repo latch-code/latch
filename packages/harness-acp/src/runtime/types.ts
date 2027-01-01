@@ -170,6 +170,7 @@ export interface Live {
   consultationExecution?: string
   consultationSessions?: Set<string>
   launchMode?: string
+  launchThinking?: { model: string; value: string }
   /** Metadata digest of the harness CLI's user configuration when this process started. */
   configHash?: string
   /** The `session/load` of an agent's earlier session, whose replay is kept while it runs. */
