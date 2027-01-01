@@ -63,7 +63,6 @@ public struct PhoneRoomActiveSpeaker: Equatable, Sendable, Identifiable {
     public let toolCount: Int
     public let remoteHostId: String?
     public let waitingApproval: Bool
-    public let stuck: String?
     public var id: String { messageId ?? "\(agentId):\(sessionId)" }
 }
 
@@ -81,7 +80,7 @@ public struct PhoneRoomAttention: Equatable, Sendable {
         switch kind {
         case .approval: "待审批"
         case .question: "等你回答"
-        case .limit: "已暂停"
+        case .limit: "等你继续"
         case .failed: "回应失败"
         }
     }
@@ -188,6 +187,8 @@ public struct PhoneRoomSummary: Equatable, Sendable, Identifiable {
     public let consecutiveBotTurns: Int
     public let pausedReason: String?
     public let activeSpeakers: [PhoneRoomActiveSpeaker]
+    /** Stop lines the person can still continue, oldest first. Empty from a Host that does not list them. */
+    public let held: [String]
     public let attention: PhoneRoomAttention?
     public let messageCount: Int
     public let lastMessage: PhoneRoomLastMessage?
@@ -199,10 +200,13 @@ public struct PhoneRoomSummary: Equatable, Sendable, Identifiable {
     public let updatedAt: String
     public let archived: Bool
 
+    /** Stopped as a whole, as only a Host that lists no `held` line says it. */
+    public var stoppedByRelayLimit: Bool { pausedReason == "relay-limit" && held.isEmpty }
+
     /** Stable composite sync key for zero-polling delta updates driven strictly by snapshot revision/liveRevision changes. */
     public var syncStamp: String {
-        let speakersKey = activeSpeakers.map { "\($0.agentId):\($0.activity ?? ""):\($0.toolCount):\($0.waitingApproval):\($0.stuck ?? "")" }.joined(separator: ",")
-        return "\(id)|\(revision)|\(liveRevision)|\(pinnedAt ?? "")|\(lastMessage?.id ?? "")|\(speakersKey)|\(attention?.kind.rawValue ?? ""):\(attention?.count ?? 0)"
+        let speakersKey = activeSpeakers.map { "\($0.agentId):\($0.activity ?? ""):\($0.toolCount):\($0.waitingApproval)" }.joined(separator: ",")
+        return "\(id)|\(revision)|\(liveRevision)|\(pinnedAt ?? "")|\(lastMessage?.id ?? "")|\(speakersKey)|\(attention?.kind.rawValue ?? ""):\(attention?.count ?? 0)|\(held.joined(separator: ","))"
     }
 }
 
@@ -243,6 +247,15 @@ public struct PhoneRoomMessage: Equatable, Sendable, Identifiable {
     public let remote: PhoneRoomRemoteTurn?
     public let delivery: PhoneRoomDeliverySummary?
     public let durationMs: Int?
+    /** What a person's message asked of the room (`plan.mode`): a `decision` only records a conclusion. */
+    public let planMode: String?
+    /** The reply carries a card, so it says something even without words. */
+    public let hasUi: Bool
+
+    /** What it says. The Host fills a turn that failed without a word with a stand-in, and the reason says more. */
+    public var words: String {
+        status == "failed" && error?.isEmpty == false && text.hasPrefix("（本轮未完成") ? "" : text
+    }
 
     /** Its turn is still going, so its text may still grow. An unconfirmed remote receipt alone does not count. */
     public var isReplying: Bool {
@@ -253,6 +266,25 @@ public struct PhoneRoomMessage: Equatable, Sendable, Identifiable {
         if isReplying { return true }
         if let remote, remote.status.isUnsettled { return true }
         return false
+    }
+
+    /** A finished reply with words of its own, on which a decision can be recorded. */
+    public var takesDecision: Bool {
+        guard case .agent = author, status == nil || status == "completed" else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var isCancelled: Bool { status == "cancelled" || remote?.status == .cancelled }
+
+    /** A member on another computer reports through its receipt and has no status of its own. */
+    var isCompleted: Bool { !isUnsettled && !isCancelled && (remote.map { $0.status == .completed } ?? (status == "completed")) }
+
+    /** It completed and said something: words, a card or changed files. */
+    var isAnswer: Bool {
+        guard isCompleted else { return false }
+        if hasUi || (delivery?.files ?? 0) > 0 { return true }
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !words.isEmpty && !PhoneAgentRooms.wordlessReplies.contains(words)
     }
 }
 
@@ -285,41 +317,33 @@ public enum PhoneRoomTimelineBlock: Equatable, Sendable, Identifiable {
     }
 }
 
-public enum PhoneRoomFoldAttention: String, Equatable, Sendable {
-    case approval, question, failed, stuck
-
-    public var label: String {
-        switch self {
-        case .approval: "需要你审批"
-        case .question: "需要你回答"
-        case .failed: "有步骤未完成"
-        case .stuck: "可能卡住"
-        }
-    }
-}
-
-/** Single-line collapsible summary grouping intermediate Agent steps in a multi-turn round while keeping the final substantive reply prominent. */
-public struct PhoneRoomProcessFold: Equatable, Sendable, Identifiable {
+/** One round's steps that something later in the round took over. */
+public struct PhoneRoomFold: Equatable, Sendable, Identifiable {
+    /** The person's message the round began with, or `PhoneAgentRooms.headRound` for a page that starts inside one. */
     public let roundId: String
+    public let messageIds: [String]
+    /** Its messages, their members and changed files: a stopped one is folded but not counted. */
     public let stepCount: Int
-    public let participantIds: [String]
+    public let agentIds: [String]
     public let changedFiles: Int
-    public let autoExpand: Bool
-    public let attention: PhoneRoomFoldAttention?
-    public let beforeBlocks: [PhoneRoomTimelineBlock]
-    public let featuredBlocks: [PhoneRoomTimelineBlock]
-    public let afterBlocks: [PhoneRoomTimelineBlock]
     public var id: String { "f:\(roundId)" }
 }
 
-public enum PhoneRoomDisplayBlock: Equatable, Sendable, Identifiable {
-    case item(PhoneRoomTimelineBlock)
-    case fold(PhoneRoomProcessFold)
+public struct PhoneRoomFolding: Equatable, Sendable {
+    public let folds: [PhoneRoomFold]
+    /** Stop lines whose next step has begun. They are not drawn. */
+    public let hidden: [String]
+}
+
+/** One row of a room as it is drawn. A message has the same row whether its round is folded, opened or neither. */
+public enum PhoneRoomDisplayRow: Equatable, Sendable, Identifiable {
+    case block(PhoneRoomTimelineBlock, isStep: Bool)
+    case fold(PhoneRoomFold, isOpen: Bool)
 
     public var id: String {
         switch self {
-        case let .item(block): block.id
-        case let .fold(fold): fold.id
+        case let .block(block, _): block.id
+        case let .fold(fold, _): fold.id
         }
     }
 }
@@ -357,6 +381,16 @@ public enum PhoneAgentRooms {
         room["activeSpeaker"] != .null || !room["activeSpeakers"].array.isEmpty
     }
 
+    /** It stopped as a whole, as only a Host that lists no `held` line says it. */
+    static func stoppedByRelayLimit(_ room: NativeJSON) -> Bool {
+        room["pausedReason"].string == "relay-limit" && room["held"].array.isEmpty
+    }
+
+    /** A step waits for the person to continue it, whatever stopped it. */
+    static func waitsToContinue(_ room: NativeJSON) -> Bool {
+        room["attention"]["kind"].string == "limit" || stoppedByRelayLimit(room)
+    }
+
     public static func detailPath(roomId: String, limit: Int? = nil, before: String? = nil, after: String? = nil) -> String? {
         guard validRoomId(roomId) else { return nil }
         var params: [String] = []
@@ -387,6 +421,8 @@ public enum PhoneAgentRooms {
             }
     }
 
+    private static let heldLimit = 64
+
     public static func parseSummary(_ json: NativeJSON) -> PhoneRoomSummary? {
         guard let id = json["id"].string, validRoomId(id),
               let title = json["title"].string, !title.isEmpty else { return nil }
@@ -409,6 +445,7 @@ public enum PhoneAgentRooms {
             consecutiveBotTurns: Int(json["consecutiveBotTurns"].integer ?? 0),
             pausedReason: json["pausedReason"].string,
             activeSpeakers: speakers,
+            held: Array(json["held"].array.compactMap(\.string).filter(validMessageId).suffix(heldLimit)),
             attention: attention,
             messageCount: Int(json["messageCount"].integer ?? 0),
             lastMessage: parseLastMessage(json["lastMessage"]),
@@ -469,8 +506,7 @@ public enum PhoneAgentRooms {
             activity: json["activity"].string,
             toolCount: Int(json["toolCount"].integer ?? 0),
             remoteHostId: json["remoteHostId"].string,
-            waitingApproval: json["waitingApproval"].bool,
-            stuck: json["stuck"].string
+            waitingApproval: json["waitingApproval"].bool
         )
     }
 
@@ -557,7 +593,9 @@ public enum PhoneAgentRooms {
             triggerMessageId: json["triggerMessageId"].string,
             remote: parseRemote(json["remote"]),
             delivery: parseDelivery(json["delivery"]),
-            durationMs: json["durationMs"].integer.map(Int.init)
+            durationMs: json["durationMs"].integer.map(Int.init),
+            planMode: json["plan"]["mode"].string,
+            hasUi: json["hasUi"].bool
         )
     }
 
@@ -652,203 +690,166 @@ public enum PhoneAgentRooms {
         )
     }
 
-    public static let silentReplyDisplay = "（没有要补充的）"
+    public static let headRound = "head"
 
-    public static func isSubstantiveReply(_ msg: PhoneRoomMessage) -> Bool {
-        guard case .agent = msg.author, msg.status != "cancelled" else { return false }
-        let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty && trimmed != silentReplyDisplay { return true }
-        if let files = msg.delivery?.files, files > 0 { return true }
+    /** What the Host stores for a reply without words (`ROOM_NO_REPLY_TEXT` and `ROOM_EMPTY_REPLY_TEXT`). */
+    static let wordlessReplies: Set<String> = ["（没有要补充的）", "（本轮已完成，无文字输出）"]
+
+    /** The replies that share one trigger and one relay depth. */
+    private struct Batch: Hashable {
+        let trigger: String
+        let depth: Int
+
+        init?(_ message: PhoneRoomMessage) {
+            guard case .agent = message.author, let trigger = message.triggerMessageId else { return nil }
+            self.trigger = trigger
+            depth = message.relayDepth
+        }
+    }
+
+    private struct Attempt: Hashable {
+        let batch: Batch
+        let agentId: String
+    }
+
+    private static func startsRound(_ message: PhoneRoomMessage) -> Bool {
+        if case .person = message.author { return message.planMode != PhoneRoomRound.Mode.decision.rawValue }
         return false
     }
 
-    /** True when a `person-spoke` system hold line (`author == .system` with `triggerMessageId`) is still actionable. */
-    public static func isResumableSystemHold(_ messages: [PhoneRoomMessage], at index: Int) -> Bool {
-        guard messages.indices.contains(index) else { return false }
-        let msg = messages[index]
-        guard case .system = msg.author, let triggerId = msg.triggerMessageId, !triggerId.isEmpty else { return false }
-        for later in messages[(index + 1)...] {
-            if case .person = later.author { return false }
-            if case .agent = later.author, later.triggerMessageId == triggerId, later.status != "cancelled" {
-                return false
-            }
-        }
-        return true
+    /** Replies the person has answered or recorded a decision on. Each takes one. */
+    public static func decidedReplyIds(_ messages: [PhoneRoomMessage]) -> Set<String> {
+        Set(messages.compactMap { message in
+            guard case .person = message.author, message.planMode == "decision" || message.planMode == "answer" else { return nil }
+            return message.replyToId
+        })
     }
 
-    /** Collapses intermediate Agent turns in multi-step rounds while keeping the final substantive reply prominent and auto-expanding on attention. */
-    public static func foldTimelineRounds(
-        blocks: [PhoneRoomTimelineBlock],
-        approvalSessionIds: Set<String> = [],
-        questionSessionIds: Set<String> = [],
-        stuckAgentIds: Set<String> = [],
-        anchoredMessageId: String? = nil
-    ) -> [PhoneRoomDisplayBlock] {
-        guard blocks.count >= 2 else { return blocks.map(PhoneRoomDisplayBlock.item) }
-        var out: [PhoneRoomDisplayBlock] = []
-        out.reserveCapacity(blocks.count)
+    /** The round a message belongs to, or nothing when it is not in the list. */
+    public static func roundId(of messageId: String, in messages: [PhoneRoomMessage]) -> String? {
+        guard let index = messages.firstIndex(where: { $0.id == messageId }) else { return nil }
+        return messages[...index].last(where: startsRound)?.id ?? headRound
+    }
 
-        func flushRound(roundId: String, promptId: String?, roundBlocks: [PhoneRoomTimelineBlock]) {
-            guard !roundBlocks.isEmpty else { return }
-            var seenIds = Set<String>()
-            var agentMsgs: [PhoneRoomMessage] = []
-            for block in roundBlocks {
-                switch block {
-                case let .dispatch(_, list):
-                    for m in list where m.status != "cancelled" {
-                        if case .agent = m.author, seenIds.insert(m.id).inserted { agentMsgs.append(m) }
-                    }
-                case let .message(m):
-                    if case .agent = m.author, m.status != "cancelled", seenIds.insert(m.id).inserted { agentMsgs.append(m) }
-                }
-            }
-            guard agentMsgs.count >= 2 else {
-                out.append(contentsOf: roundBlocks.map(PhoneRoomDisplayBlock.item))
-                return
-            }
-
-            let hasFollowUp = agentMsgs.contains { m in
-                m.relayDepth > 0 || (promptId != nil && m.triggerMessageId != nil && m.triggerMessageId != promptId)
-            }
-            let unsettled = agentMsgs.filter(\.isUnsettled)
-            if !unsettled.isEmpty && !hasFollowUp {
-                out.append(contentsOf: roundBlocks.map(PhoneRoomDisplayBlock.item))
-                return
-            }
-
-            var featuredIds = Set<String>()
-            if let lastUnsettled = unsettled.last {
-                if let gid = lastUnsettled.dispatchGroupId {
-                    for m in unsettled where m.dispatchGroupId == gid { featuredIds.insert(m.id) }
-                } else {
-                    featuredIds.insert(lastUnsettled.id)
-                }
-            } else if let featured = agentMsgs.last(where: isSubstantiveReply) ?? agentMsgs.last {
-                featuredIds.insert(featured.id)
-            }
-
-            let foldedAgentMsgs = agentMsgs.filter { !featuredIds.contains($0.id) }
-            guard !foldedAgentMsgs.isEmpty else {
-                out.append(contentsOf: roundBlocks.map(PhoneRoomDisplayBlock.item))
-                return
-            }
-
-            var attention: PhoneRoomFoldAttention?
-            for m in agentMsgs {
-                let sid = m.sideSessionId ?? ""
-                let needsApproval = m.status == "waiting-approval"
-                    || m.remote?.status == .waitingApproval
-                    || (!sid.isEmpty && approvalSessionIds.contains(sid))
-                if needsApproval {
-                    attention = .approval
-                    break
-                }
-                if !sid.isEmpty && questionSessionIds.contains(sid) {
-                    attention = .question
-                    break
-                }
-                let hasFailed = m.status == "failed"
-                    || m.status == "unknown"
-                    || m.remote?.status == .failed
-                    || m.remote?.status == .interrupted
-                    || m.remote?.status == .offline
-                    || m.remote?.status == .unknown
-                if hasFailed && attention == nil {
-                    attention = .failed
-                } else if case let .agent(aid, _, _, _) = m.author, stuckAgentIds.contains(aid), attention == nil {
-                    attention = .stuck
-                }
-            }
-            let anchorInFold = anchoredMessageId.map { aid in foldedAgentMsgs.contains { $0.id == aid } } ?? false
-            let autoExpand = attention != nil || anchorInFold
-
-            func isFoldable(_ block: PhoneRoomTimelineBlock) -> Bool {
-                switch block {
-                case let .dispatch(_, list):
-                    return !list.contains { featuredIds.contains($0.id) && $0.isUnsettled }
-                case let .message(m):
-                    if case .agent = m.author { return !featuredIds.contains(m.id) }
-                    return false
-                }
-            }
-
-            var firstFeaturedIdx: Int?
-            var lastFeaturedIdx: Int?
-            for (idx, b) in roundBlocks.enumerated() where !isFoldable(b) {
-                let isFeaturedAgent: Bool = {
-                    switch b {
-                    case let .message(m):
-                        if case .agent = m.author { return featuredIds.contains(m.id) }
-                        return false
-                    case let .dispatch(_, list):
-                        return list.contains { featuredIds.contains($0.id) }
-                    }
-                }()
-                if isFeaturedAgent {
-                    if firstFeaturedIdx == nil { firstFeaturedIdx = idx }
-                    lastFeaturedIdx = idx
-                }
-            }
-            guard firstFeaturedIdx != nil, let lastIdx = lastFeaturedIdx else {
-                out.append(contentsOf: roundBlocks.map(PhoneRoomDisplayBlock.item))
-                return
-            }
-
-            var beforeBlocks: [PhoneRoomTimelineBlock] = []
-            var featuredBlocks: [PhoneRoomTimelineBlock] = []
-            var afterBlocks: [PhoneRoomTimelineBlock] = []
-            for (idx, b) in roundBlocks.enumerated() {
-                if isFoldable(b) {
-                    if idx > lastIdx { afterBlocks.append(b) }
-                    else { beforeBlocks.append(b) }
-                } else {
-                    featuredBlocks.append(b)
-                }
-            }
-            guard !beforeBlocks.isEmpty || !afterBlocks.isEmpty else {
-                out.append(contentsOf: roundBlocks.map(PhoneRoomDisplayBlock.item))
-                return
-            }
-
-            var participantIds: [String] = []
-            var changedFiles = 0
-            for m in foldedAgentMsgs {
-                if case let .agent(aid, _, _, _) = m.author, !participantIds.contains(aid) {
-                    participantIds.append(aid)
-                }
-                changedFiles += m.delivery?.files ?? 0
-            }
-
-            out.append(.fold(PhoneRoomProcessFold(
-                roundId: roundId,
-                stepCount: foldedAgentMsgs.count,
-                participantIds: participantIds,
-                changedFiles: changedFiles,
-                autoExpand: autoExpand,
-                attention: attention,
-                beforeBlocks: beforeBlocks,
-                featuredBlocks: featuredBlocks,
-                afterBlocks: afterBlocks
-            )))
+    /**
+     * Which messages a room folds and which stop lines it no longer shows, decided by the messages alone. Every client
+     * follows `packages/testkit/vectors/room-fold-v1.json`.
+     */
+    public static func folding(_ messages: [PhoneRoomMessage]) -> PhoneRoomFolding {
+        var folds: [PhoneRoomFold] = []
+        var start = messages.startIndex
+        for index in messages.indices where startsRound(messages[index]) {
+            if let fold = fold(messages[start..<index]) { folds.append(fold) }
+            start = index
         }
+        if let fold = fold(messages[start...]) { folds.append(fold) }
+        return PhoneRoomFolding(folds: folds, hidden: continuedStopLines(messages))
+    }
 
-        var currentRoundId = "head"
-        var currentPromptId: String?
-        var currentRound: [PhoneRoomTimelineBlock] = []
+    private static func fold(_ round: ArraySlice<PhoneRoomMessage>) -> PhoneRoomFold? {
+        // Only what happened inside the round counts, so a trigger outside it leads nowhere.
+        var batches: [String: Batch] = [:]
+        for message in round { batches[message.id] = Batch(message) }
+        guard batches.count > 1 else { return nil }
 
+        var takenOver = Set<Batch>(), retried = Set<Attempt>(), steps = Set<String>()
+        for message in round.reversed() {
+            guard case let .agent(agentId, _, _, _) = message.author, !message.isUnsettled else { continue }
+            var isStep = false
+            if let batch = batches[message.id] {
+                let attempt = Attempt(batch: batch, agentId: agentId)
+                isStep = takenOver.contains(batch) || retried.contains(attempt)
+                if !message.isCancelled { retried.insert(attempt) }
+            }
+            if isStep { steps.insert(message.id) }
+            if isStep || message.isAnswer, let trigger = message.triggerMessageId, let batch = batches[trigger] {
+                takenOver.insert(batch)
+            }
+        }
+        guard !steps.isEmpty else { return nil }
+
+        var messageIds: [String] = [], agentIds: [String] = []
+        var stepCount = 0, changedFiles = 0
+        for message in round {
+            guard case let .agent(agentId, _, _, _) = message.author,
+                  steps.contains(message.id) || message.isCompleted && !message.isAnswer else { continue }
+            messageIds.append(message.id)
+            guard !message.isCancelled else { continue }
+            stepCount += 1
+            changedFiles += message.delivery?.files ?? 0
+            if !agentIds.contains(agentId) { agentIds.append(agentId) }
+        }
+        return PhoneRoomFold(roundId: round.first.map { startsRound($0) ? $0.id : headRound } ?? headRound,
+                             messageIds: messageIds, stepCount: stepCount, agentIds: agentIds, changedFiles: changedFiles)
+    }
+
+    /** A line may be continued long after its round, so this looks at the whole page. */
+    private static func continuedStopLines(_ messages: [PhoneRoomMessage]) -> [String] {
+        guard messages.contains(where: { $0.author == .system && $0.letter == "handoff" }) else { return [] }
+        var batches: [String: Batch] = [:]
+        for message in messages { batches[message.id] = Batch(message) }
+        var triggers = Set<String>(), triggerBatches = Set<Batch>()
+        var hidden: [String] = []
+        for message in messages.reversed() {
+            guard let trigger = message.triggerMessageId else { continue }
+            switch message.author {
+            case .agent where !message.isCancelled:
+                triggers.insert(trigger)
+                if let batch = batches[trigger] { triggerBatches.insert(batch) }
+            case .system where message.letter == "handoff":
+                if triggers.contains(trigger) || batches[trigger].map(triggerBatches.contains) == true { hidden.append(message.id) }
+            default: break
+            }
+        }
+        return hidden.reversed()
+    }
+
+    /**
+     * The rows of a room, flat: a folded step is left out until its round is opened, then stands at its own place. An
+     * orchestration card is left out only when everything in it is folded.
+     */
+    public static func displayRows(_ messages: [PhoneRoomMessage], folding: PhoneRoomFolding, opened: Set<String>) -> [PhoneRoomDisplayRow] {
+        let shown = folding.hidden.isEmpty ? messages : messages.filter { !folding.hidden.contains($0.id) }
+        let blocks = groupTimeline(shown)
+        guard !folding.folds.isEmpty else { return blocks.map { .block($0, isStep: false) } }
+        var foldOf: [String: Int] = [:]
+        for (index, fold) in folding.folds.enumerated() {
+            for id in fold.messageIds { foldOf[id] = index }
+        }
+        var drawn = Set<Int>()
+        var rows: [PhoneRoomDisplayRow] = []
+        rows.reserveCapacity(blocks.count + folding.folds.count)
         for block in blocks {
-            if case let .message(m) = block, case .person = m.author {
-                flushRound(roundId: currentRoundId, promptId: currentPromptId, roundBlocks: currentRound)
-                currentRound.removeAll(keepingCapacity: true)
-                currentRoundId = m.id
-                currentPromptId = m.id
-                out.append(.item(block))
+            let index: Int? = switch block {
+            case let .message(message): foldOf[message.id]
+            case let .dispatch(_, group): group.allSatisfy { foldOf[$0.id] != nil } ? group.first.flatMap { foldOf[$0.id] } : nil
+            }
+            guard let index else {
+                rows.append(.block(block, isStep: false))
                 continue
             }
-            currentRound.append(block)
+            let fold = folding.folds[index], isOpen = opened.contains(fold.roundId)
+            if drawn.insert(index).inserted { rows.append(.fold(fold, isOpen: isOpen)) }
+            if isOpen { rows.append(.block(block, isStep: true)) }
         }
-        flushRound(roundId: currentRoundId, promptId: currentPromptId, roundBlocks: currentRound)
-        return out
+        return rows
+    }
+
+    /**
+     * Where the rows begin that a room shows until the reader asks for earlier ones: its newest rounds, whole, and at least as
+     * many rows as the first page of a room holds. `last` is the row it began with before. Its round stays until many more
+     * rows have joined and the reader is at the end, where nothing above matters.
+     */
+    public static func recentStart(_ rows: [PhoneRoomDisplayRow], after last: String?, atEnd: Bool) -> Int {
+        let starts = rows.indices.filter { index in
+            if case let .block(.message(message), _) = rows[index] { return startsRound(message) }
+            return false
+        }
+        if let last, let row = rows.firstIndex(where: { $0.id == last }) {
+            let kept = starts.last { $0 <= row } ?? rows.startIndex
+            if !atEnd || rows.count - kept <= 60 { return kept }
+        }
+        return starts.last { rows.count - $0 >= 20 } ?? rows.startIndex
     }
 
     /** Groups parallel multi-Agent or cross-computer turns sharing `dispatchGroupId` into an orchestration card. */
