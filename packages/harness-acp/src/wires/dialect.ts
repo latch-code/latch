@@ -95,6 +95,8 @@ export interface AcpDialect {
   activeSubagent?(sessionId: string): boolean
   /** The person stopped that subagent alone, which the dialect said can be. `false`: it is stopped by ACP's `session/cancel`. */
   stopSubagent?(sessionId: string): boolean
+  /** Stops one piece of the work the dialect reported as stoppable (`BACKGROUND_UPDATE`); rejects where the harness did not. */
+  stopWork?(sessionId: string, workId: string): Promise<void>
   /** A request of the agent's that is this dialect's to answer; undefined for any other, which the runtime answers. */
   answer?(method: string, params: unknown): Promise<unknown> | undefined
   /** Who such a request is from, at once or once the dialect knows, which must not reject; undefined: the session itself. */

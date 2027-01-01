@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Bridge } from '@latch-code/sdk'
 import type { DriverTaskDetail, Message } from '@latch-code/protocol'
-import { RpcError } from '../src/protocol.ts'
+import { BACKGROUND_UPDATE, RpcError } from '../src/protocol.ts'
 import type { DialectIo } from '../src/wires/dialect.ts'
 import { grokDialect } from '../src/wires/dialects/grok.ts'
 import { dialectIo } from './helpers/dialect-io.ts'
@@ -406,12 +406,15 @@ describe('what the turns of a session are to Latch', () => {
     request = async () => ({ result: { status: 'queued' } }) as unknown,
   }: { takes?: boolean; request?: DialectIo['request'] } = {}) {
     const calls: Call[] = []
+    const work: unknown[] = []
     const dialect = grokDialect(
       dialectIo({
         request,
         notify: (method, params) => void calls.push(['notify', method, params]),
-        report: (_method, params, ofTurn) =>
-          void calls.push(['report', (params as { update: { sessionUpdate: string } }).update.sessionUpdate, ofTurn]),
+        report: (method, params, ofTurn) =>
+          void (method === BACKGROUND_UPDATE
+            ? work.push((params as { work: unknown }).work)
+            : calls.push(['report', (params as { update: { sessionUpdate: string } }).update.sessionUpdate, ofTurn])),
         beginTurn: async (sessionId, cause) => {
           calls.push(['begin', sessionId, cause])
           if (!takes) dialect.cancel!({ sessionId })
@@ -440,7 +443,7 @@ describe('what the turns of a session are to Latch', () => {
     }
     const steer = (text: string, session = 's') =>
       dialect.steer!({ sessionId: session, prompt: [{ type: 'text', text }], timeoutMs: 1_000 })
-    return { dialect, calls, tell, prompt, answer, steer, tick: (ms: number) => vi.advanceTimersByTimeAsync(ms) }
+    return { work, dialect, calls, tell, prompt, answer, steer, tick: (ms: number) => vi.advanceTimersByTimeAsync(ms) }
   }
 
   it('names each prompt, and keeps what the request already says', () => {
@@ -671,6 +674,48 @@ describe('what the turns of a session are to Latch', () => {
     expect([dialect.working, dialect.activeSubagent!('child')]).toEqual([true, true])
     tell(finished('child', false))
     expect([dialect.working, dialect.activeSubagent!('child')]).toEqual([false, false])
+  })
+
+  it('lists its commands and timers in the background, and stops each by the method Grok has for it', async () => {
+    const asked: unknown[] = []
+    const outcomes: unknown[] = [{ outcome: 'killed' }, { deleted: true }, { outcome: 'not_found' }]
+    const { tell, dialect, work } = grok({
+      request: async (method, params) => {
+        asked.push([method, params])
+        return { result: outcomes.shift() }
+      },
+    })
+    const task = {
+      task_id: 't',
+      command: 'npm run dev',
+      description: 'serve',
+      kind: 'bash',
+      started_at: '2027-01-01T05:57:58.810651+00:00',
+    }
+    tell(tells({ sessionUpdate: 'task_backgrounded', tool_call_id: 'call', task_id: 't' }))
+    tell(
+      tells({
+        sessionUpdate: 'background_tasks',
+        tasks: [{ ...task, status: 'running' }, { status: 'running' }, { ...task, status: 'failed' }],
+      }),
+    )
+    tell(tells({ sessionUpdate: 'scheduled_task_created', task_id: 'timer', prompt: 'look again' }))
+    expect(work.at(-1)).toEqual([
+      { id: 't', kind: 'command', label: 'npm run dev', since: '2027-01-01T05:57:58.810Z', toolCallId: 'call', stoppable: true },
+      { id: 'unnamed-1', kind: 'task', label: '' },
+      { id: 'timer', kind: 'timer', label: 'look again', stoppable: true },
+    ])
+    await dialect.stopWork!('s', 't')
+    await dialect.stopWork!('s', 'timer')
+    await expect(dialect.stopWork!('s', 't')).rejects.toThrow()
+    expect(asked).toEqual([
+      ['_x.ai/task/kill', { sessionId: 's', taskId: 't' }],
+      ['_x.ai/scheduler/delete', { sessionId: 's', taskId: 'timer' }],
+      ['_x.ai/task/kill', { sessionId: 's', taskId: 't' }],
+    ])
+    tell(tells({ sessionUpdate: 'background_tasks', tasks: [] }))
+    tell(tells({ sessionUpdate: 'scheduled_task_deleted', task_id: 'timer' }))
+    expect(work.at(-1)).toEqual([])
   })
 
   it('waits for an addition whose answer is on its way as the turn ends, and never says it has to be sent again', async () => {

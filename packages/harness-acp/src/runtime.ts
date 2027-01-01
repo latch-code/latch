@@ -205,6 +205,7 @@ import {
   MCP_STATUS_UPDATE,
   toolFields,
   updateEnvelope,
+  BACKGROUND_UPDATE,
   GOAL_UPDATE,
   MESSAGE_REPLACED_UPDATE,
   messageReplaced,
@@ -605,7 +606,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.subagentRows = new SubagentRows(this.context, this)
     this.subagentWaits = new SubagentWaits(this.context, this)
     this.requests = new Requests(this.context, this)
-    this.background = new Background(this)
+    this.background = new Background(this.context, this)
     this.ownTurns = new OwnTurns(this.context, this)
     this.turnSteering = new TurnSteering(this.context, this)
     this.configWrites = new ConfigWrites(this.context, this)
@@ -665,12 +666,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** The stored summary with what only the live turn knows, which is never stored. */
   private projected(task: AcpTask): DriverTaskSummary {
     const run = this.runs.get(task.summary.id)
+    const count = this.background.count(task)
+    const background = count ? { background: count } : undefined
     if (run && this.preparing(task, run)) {
       // The new run's ID, so a stop that names it reaches it; the last run's outcome is no longer this one's.
       const { runOutcome: _outcome, runEnd: _end, ...summary } = task.summary
-      return { ...summary, status: 'running', runId: run.id, live: this.liveOf(run) }
+      return { ...summary, status: 'running', runId: run.id, live: this.liveOf(run), ...background }
     }
-    return run && isActive(task.summary) ? { ...task.summary, live: this.liveOf(run) } : task.summary
+    if (run && isActive(task.summary)) return { ...task.summary, live: this.liveOf(run), ...background }
+    return background ? { ...task.summary, ...background } : task.summary
   }
 
   /**
@@ -1240,12 +1244,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const wire = this.lives.get(sessionId)?.wire
     const codexTeam = this.selection.profile?.wire === 'codex' && !wire?.stopping ? wire?.codexTeam : undefined
     const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
+    const background = this.background.list(task)
     return structuredClone({
       summary: this.projected(task),
       approvals: this.requests.openApprovals(sessionId),
       liveText: segment?.text ?? '',
       cursor: task.revision,
       ...(fileChanges ? { fileChanges } : {}),
+      ...(background.length ? { background: [...background] } : {}),
       ...(segment ? { liveMessageId: segment.id } : {}),
       ...(segment?.reasoning ? { liveReasoning: segment.reasoning, ...segment.reasoningTimer.live() } : {}),
       ...(active && run ? { activity: run.activity, ...run.clock.live() } : {}),
@@ -1334,6 +1340,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         live.sessions.delete(prior)
         live.nestedAntigravityChildren?.clear()
         live.standingBackgroundTasks?.clear()
+        delete live.backgroundWork
         if (live.capabilities.close && !live.wire.stopping)
           void live.wire.request('session/close', { sessionId: prior }, this.limits.requestTimeoutMs).catch(() => {})
       }
@@ -2530,6 +2537,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.mark(task.summary.id)
     this.notify(sessionId)
     return true
+  }
+
+  /** Stops one piece of the work in the background alone (`BackgroundWork.id`); the session's turn goes on. */
+  async stopBackground(sessionId: string, workId: string): Promise<boolean> {
+    await this.ready()
+    return this.background.stop(this.task(sessionId), workId)
   }
 
   /** Compact key describing live subagent stoppability for `sessionId`, so unchanged rows are shown as they were. */
@@ -5243,6 +5256,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (child.taskId !== run.taskId) continue
         if (isLiveChild(child)) {
           activeChildren.add(child)
+          child.async = true
           const row = childRow(task, child)
           if (row) stillWorking.add(row.id)
         }
@@ -6046,6 +6060,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.notify(live.key)
       }
       this.releaseTools(live.key)
+      if (live.backgroundWork?.length || live.standingBackgroundTasks?.size) this.notify(live.key)
     }
     live.tools?.close()
     const authChanged = this.auth.forget(live)
@@ -7271,7 +7286,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     )
       throw new AppError(409, 'task-running', '这一轮结束后才能在终端中续开')
     const live = this.lives.get(sessionId)
-    if (live && (live.wire.hasRunningExecution || hasUnsettledChildren(live, sessionId)))
+    if (live && (live.wire.hasRunningExecution || live.standingBackgroundTasks?.size || hasUnsettledChildren(live, sessionId)))
       throw new AppError(409, 'task-running', '后台的工作结束后才能在终端中续开')
     const command = terminalResumeCommand(this.agent, task.acp.acpSessionId)
     if (!command) throw new AppError(409, 'terminal-resume-unstarted', '发送第一轮后再在终端中续开')
@@ -7415,6 +7430,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return
     }
     if (method === 'session/update') return this.onUpdate(live, params)
+    // From an ACP wire, which reads it out of what its agent reports and takes none from the agent itself.
+    if (method === BACKGROUND_UPDATE && isRecord(params))
+      return this.onUpdate(live, { sessionId: params.sessionId, update: { sessionUpdate: BACKGROUND_UPDATE, work: params.work } }, true)
     if (method === QUOTA_STATUS_UPDATE) {
       if (live.account !== undefined || live.gateway) return
       const report = acpQuota(params, this.clock())
@@ -7466,7 +7484,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const envelope = updateEnvelope.safeParse(params)
     if (!envelope.success) return
     const said = envelope.data.update.sessionUpdate
-    if ((said === GOAL_UPDATE || said === SESSION_MOVED_UPDATE) && !read && !this.speaksForLatch()) return
+    if ((said === GOAL_UPDATE || said === BACKGROUND_UPDATE || said === SESSION_MOVED_UPDATE) && !read && !this.speaksForLatch()) return
     if (live.capture && live.capture.acpSessionId === envelope.data.sessionId && !live.sessions.has(envelope.data.sessionId)) {
       const update = this.selection.profile?.normalizeUpdate?.(envelope.data.update) ?? envelope.data.update
       captureUpdate(live.capture, update, this.now(), this.redact, this.selection.profile?.wire)
@@ -7636,6 +7654,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (report?.success) this.quotaReads.noteQuota(live, report.data as QuotaReport)
       return
     }
+    // No output of a turn: it starts none, and says nothing of the one that runs.
+    if (update.sessionUpdate === BACKGROUND_UPDATE) return this.background.reported(task, live, update.work)
     const candidate = this.runs.get(taskId)
     let run = candidate?.sent && candidate.live === live ? candidate : undefined
     if (run) run.lastEventAt = this.clock()

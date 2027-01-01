@@ -52,6 +52,21 @@ sources:
 - **轮次之间的报告**：没有轮次时发来的正文与工具更新直接写入对话，不显示为运行中。
 - **与排队的关系**：`ownTurn.after` 记下它接在哪一轮之后。已排队的消息等这串轮次都正常完成再发；发送时恰好撞上新开始的一轮，则改为等那一轮。
 
+## 后台工作
+
+`TaskDetail.background` 列出一轮结束后还在进行的工作（最多 64 项，只在内存里），`DriverTaskSummary.background` 是其中任务与命令的数目，定时器不计。来源有三处：线路每次变化时以 `_latch/background_update` 报告的完整清单（ACP 线以同名通知转交自己从 Agent 的报告里读出的内容，Agent 直接发来的一律丢弃），还在后台工作的子 Agent 行，以及 Antigravity 的常驻任务。这份清单不属于任何一轮，不会开始新的一轮。
+
+`Bridge.stopBackground` 单独停止其中一项：子 Agent 与 `cancelSubagent` 相同，其余交给线路；Harness 拒绝时答 `false`，接受后仍标为 `stopping`，直到 Harness 不再报告它。
+
+| Harness | 列出什么 | 单独停止 |
+| --- | --- | --- |
+| Codex | 后台命令 | `thread/backgroundTerminals/terminate` |
+| Claude | 后台命令与任务、定时器 | SDK 的 `stopTask`；定时器不能 |
+| ACP v2 | `state_update.background` | Agent 声明 `capabilities.cancel` 时用 `terminal/cancel`、`tool_call/cancel` |
+| Grok | 后台命令、定时器 | `_x.ai/task/kill`、`_x.ai/scheduler/delete` |
+| DeepSeek Harness | 只说有没有，显示为一项「后台任务」 | 不能 |
+| Antigravity | 常驻命令与定时任务 | 不能，只有模型能结束 |
+
 ## 目标
 
 `TaskDetail.goal`（`objective`、`status`、`reason`、`commands`）是 Harness 自己保存并持续推进的目标，由线路以 `_latch/goal_update` 或开会话回答里的 `_meta['latch/goal']` 上报，Latch 不另设目标。同一目标的连续轮次合为一轮运行，停止时先让 Harness 暂停目标再中断。`commands` 是 Harness 自己的暂停、继续与清除命令，点击按钮等于由人发出这条命令。进程退出或换账号后，进行中的目标显示为已暂停，直到 Harness 再次报告；清空上下文后不再显示。

@@ -501,7 +501,8 @@ async function foreground(sessionId, work) {
       error: { code: error?.code ?? -32603, message: error?.message ?? 'v2 turn failed', ...(error?.data ? { data: error.data } : {}) },
     }),
   )
-  update(sessionId, { sessionUpdate: 'state_update', state: 'idle', ...end })
+  const background = env.FAKE_ACP_V2_BACKGROUND ? { background: JSON.parse(env.FAKE_ACP_V2_BACKGROUND) } : {}
+  update(sessionId, { sessionUpdate: 'state_update', state: 'idle', ...end, ...background })
 }
 
 /** The client's next call of a method, for a `steps` step that waits on it. */

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '@latch-code/protocol'
-import { GOAL_UPDATE, RPC, RpcError } from '../src/protocol.ts'
+import { BACKGROUND_UPDATE, GOAL_UPDATE, RPC, RpcError } from '../src/protocol.ts'
 import { HARNESS_PROFILES } from '../src/profiles/index.ts'
 import { readDshGoal } from '../src/profiles/dsh-activity.ts'
 import { DSH_LINE_BYTES, dshDialect } from '../src/wires/dialects/dsh.ts'
@@ -24,6 +24,7 @@ describe('what Latch’s plugin tells of DeepSeek Harness', () => {
   /** The dialect between a DeepSeek Harness that tells this and a Latch that takes its turns or does not. */
   function speaking({ takes = true, close = async () => ({}) as unknown } = {}) {
     const calls: unknown[][] = []
+    const work: unknown[] = []
     const dialect = dshDialect(
       dialectIo({
         request: async method => {
@@ -31,7 +32,8 @@ describe('what Latch’s plugin tells of DeepSeek Harness', () => {
           return close()
         },
         notify: (method, params) => void calls.push([method, params]),
-        report: (_method, params, ofTurn) => void calls.push(['report', (params as { update: unknown }).update, ofTurn]),
+        report: (method, params, ofTurn) =>
+          void (method === BACKGROUND_UPDATE ? work.push(params) : calls.push(['report', (params as { update: unknown }).update, ofTurn])),
         beginTurn: async (_sessionId, cause) => {
           calls.push(['begin', cause])
           return takes
@@ -60,8 +62,20 @@ describe('what Latch’s plugin tells of DeepSeek Harness', () => {
       else dialect.ended!('s')
       return rest && became
     }
-    return { dialect, tell, update, prompt, seen, answered }
+    return { dialect, tell, update, prompt, seen, answered, work }
   }
+
+  it('says that something goes on in the background, each time that begins or ends', () => {
+    const { tell, work } = speaking()
+    tell({})
+    tell({ jobs: true })
+    tell({ jobs: true, running: false })
+    tell({ jobs: false, running: false })
+    expect(work).toEqual([
+      { sessionId: 's', work: [{ id: 'jobs', kind: 'task', label: '' }] },
+      { sessionId: 's', work: [] },
+    ])
+  })
 
   it('ends a turn with its answer, though what was said last of it came later', async () => {
     const { prompt, answered, tell, seen } = speaking()

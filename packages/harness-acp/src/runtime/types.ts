@@ -11,6 +11,7 @@ import type {
   SessionSkill,
   TaskStatus,
   TokenUsage,
+  BackgroundWork,
   UnrecognizedRequests,
 } from '@latch-code/protocol'
 import type {
@@ -198,8 +199,10 @@ export interface Live {
   children: Map<string, Child>
   /** Nested Antigravity subagent UUIDs observed in child transcripts, mapped to their top-level parent `Child` and title. */
   nestedAntigravityChildren?: Map<string, { parent: Child; title: string }>
-  /** Active standing background tasks (e.g. Antigravity `/schedule` cron jobs or daemons) that keep `live` from passive eviction. */
-  standingBackgroundTasks?: Set<string>
+  /** Active standing background tasks (e.g. Antigravity `/schedule` cron jobs or daemons) that keep `live` from passive eviction, by their ID. */
+  standingBackgroundTasks?: Map<string, BackgroundWork>
+  /** What the harness last reported to go on with in the background (`BACKGROUND_UPDATE`), without its subagents that have rows. */
+  backgroundWork?: readonly BackgroundWork[]
   /** The MCP servers of Latch's each session was given, by ACP session, for a profile that removes them (`mcpRemoval`). */
   latchMcp?: Map<string, string[]>
   idleTimer?: NodeJS.Timeout

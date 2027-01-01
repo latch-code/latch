@@ -2004,6 +2004,23 @@ describe('Codex over its app-server', () => {
       expect(sent(await t.log(), 'turn/start')).toHaveLength(2)
     })
 
+    it('is listed while it goes on, and stopped alone', async () => {
+      const { t, bridge, id, detail } = await left('hold leave')
+      const [row] = rows(detail)
+      const work = { kind: 'command', label: 'sleep 40', since: expect.any(String), messageId: row!.id, stoppable: true }
+      expect(detail.background).toMatchObject([work])
+      expect(await bridge.stopBackground!(id, detail.background![0]!.id)).toBe(true)
+      const ended = await until(bridge, id, now => now.background === undefined)
+      expect(rows(ended)).toMatchObject([{ id: row!.id, state: 'failed' }])
+      expect(sent(await t.log(), 'turn/start')).toHaveLength(1)
+    })
+
+    it('stays listed where Codex does not end it', async () => {
+      const { bridge, id, detail } = await left('hold leave', { FAKE_CODEX_TERMINALS: 'ignore' })
+      expect(await bridge.stopBackground!(id, detail.background![0]!.id)).toBe(false)
+      expect((await bridge.detail(id)).background).toEqual(detail.background)
+    })
+
     it('reads every page of the list, once for a turn', async () => {
       const { t, again, detail } = await left('hold leave', { FAKE_CODEX_TERMINALS_LIMIT: '1' })
       expect(rows(detail)).toMatchObject([{ state: 'running' }])

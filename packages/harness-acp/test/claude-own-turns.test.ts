@@ -1,6 +1,7 @@
 // Turns Claude begins by itself on the SDK wire, in the frame orders of Claude Code 2.1.358.
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BACKGROUND_UPDATE } from '../src/protocol.ts'
 import { harness, tick, updates, type FakeQuery, type Harness } from './helpers/claude-query.ts'
 
 afterEach(() => void vi.useRealTimers())
@@ -207,6 +208,48 @@ describe('a turn Claude begins by itself', () => {
     q.out.push({ type: 'system', subtype: 'init', session_id: sessionId })
     await tick()
     expect(h.own).toEqual([])
+  })
+})
+
+describe('what Claude goes on with in the background', () => {
+  it('is listed but for what it runs for itself, and a command names the call that began it', async () => {
+    const { h, q, sessionId, cancel } = await open()
+    const listed = () => updates(h, BACKGROUND_UPDATE).at(-1)!.work
+    const start_time = Date.parse('2027-01-01T00:00:00.000Z')
+    const tasks = [
+      { task_id: 'b1', task_type: 'local_bash', description: 'Serve the site', start_time },
+      { task_id: 'a1', task_type: 'local_agent', description: 'No call of it is known' },
+      { task_id: 'm1', task_type: 'monitor', description: 'Watch the log' },
+      { task_id: 'x1', task_type: 'local_bash', description: 'its own', ambient: true },
+    ]
+    q.out.push({ type: 'system', subtype: 'background_tasks_changed', tasks })
+    q.out.push({ type: 'system', subtype: 'task_started', task_id: 'b1', tool_use_id: 'toolu_1', task_type: 'local_bash' })
+    await tick()
+    const command = {
+      id: 'b1',
+      kind: 'command',
+      label: 'Serve the site',
+      since: '2027-01-01T00:00:00.000Z',
+      toolCallId: 'toolu_1',
+      stoppable: true,
+    }
+    const monitor = { id: 'm1', kind: 'task', label: 'Watch the log', stoppable: true }
+    expect(listed()).toEqual([command, monitor])
+    q.out.push({ type: 'system', subtype: 'task_started', task_id: 'a1', task_type: 'local_agent' })
+    await tick()
+    expect(listed()).toEqual([command, { id: 'a1', kind: 'agent', label: 'No call of it is known', stoppable: true }, monitor])
+
+    await h.wire.stopBackground!(sessionId, 'b1')
+    expect(q.calls).toContainEqual(['stopTask', 'b1'])
+    vi.spyOn(q, 'stopTask').mockRejectedValue(new Error('no such task'))
+    await expect(h.wire.stopBackground!(sessionId, 'm1')).rejects.toThrow('no such task')
+
+    // A stop of the turn leaves Claude's timers set.
+    await crons(q, { id: 'b', recurring: true, prompt: 'look again' })
+    cancel()
+    q.out.push({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
+    await tick()
+    expect(listed()).toEqual([{ id: 'timer:b', kind: 'timer', label: 'look again' }])
   })
 })
 

@@ -15,6 +15,7 @@ import {
   type DriverTaskDetail,
   type Message,
   type PlanEntry,
+  BACKGROUND_LIMIT,
 } from '@latch-code/protocol'
 import type { z } from 'zod'
 import { compactionStatus } from '../context-telemetry.ts'
@@ -50,6 +51,7 @@ import {
 } from '../protocol.ts'
 import { editableRow, type RowDraft, type StoredRow } from '../rows.ts'
 import { namedSessionReferences, type Child } from '../subagents.ts'
+import { workLabel } from './background.ts'
 import type { RuntimeContext } from './context.ts'
 import { digest, isSettledPlanStep, outputOnly, previousTurnPlan, streaming } from './helpers.ts'
 import { boardTool } from './own-tools.ts'
@@ -745,14 +747,20 @@ export class UpdateAppliers {
     if (this.context.selection.profile?.reactiveSubagentWakeup && live && !state.blocked && !subCall && state.status === 'completed') {
       const standing = antigravityStandingTaskChange(mergedFields)
       if (standing?.kind === 'start') {
-        const set = (live.standingBackgroundTasks ??= new Set())
+        const set = (live.standingBackgroundTasks ??= new Map())
         set.delete(standing.taskId)
-        set.add(standing.taskId)
-        while (set.size > 64) set.delete(set.values().next().value!)
+        set.set(standing.taskId, {
+          id: standing.taskId,
+          kind: standing.work,
+          label: workLabel(standing.label, this.context.redact),
+          since: this.host.now(),
+          messageId: state.id,
+        })
+        while (set.size > BACKGROUND_LIMIT) set.delete(set.keys().next().value!)
       } else if (standing?.kind === 'stop' && live.standingBackgroundTasks) {
         if (!live.standingBackgroundTasks.delete(standing.taskId)) {
           // If the initial `schedule` output omitted the native task ID, clear the oldest synthetic `call:` placeholder.
-          const placeholder = [...live.standingBackgroundTasks].find(id => id.startsWith('call:'))
+          const placeholder = [...live.standingBackgroundTasks.keys()].find(id => id.startsWith('call:'))
           if (placeholder) live.standingBackgroundTasks.delete(placeholder)
         }
       }

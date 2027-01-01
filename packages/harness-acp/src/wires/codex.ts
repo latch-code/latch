@@ -53,6 +53,7 @@ import {
   QUOTA_READ_METHOD,
   QUOTA_RESET_METHOD,
   GOAL_META,
+  BACKGROUND_UPDATE,
   GOAL_UPDATE,
   MCP_STATUS_UPDATE,
   RPC,
@@ -771,7 +772,10 @@ export class CodexWire implements AgentWire {
   /** A repeated completion or a trailing delta must never open another reply for the same item. */
   private readonly completedMessages = new Set<string>()
   /** Commands of earlier turns that Codex goes on with. */
-  private readonly left = new LeftCommands((method, params, timeoutMs) => this.send(method, params, timeoutMs))
+  private readonly left = new LeftCommands(
+    (method, params, timeoutMs) => this.send(method, params, timeoutMs),
+    work => this.update({ sessionUpdate: BACKGROUND_UPDATE, work }, true),
+  )
   /** Command output so far, per item. */
   private readonly output = new Map<
     string,
@@ -1303,6 +1307,10 @@ export class CodexWire implements AgentWire {
 
   recheckCalls(): Promise<void> {
     return this.left.recheck(stopLimits.commandMs)
+  }
+
+  stopBackground(_sessionId: string, workId: string): Promise<void> {
+    return this.left.terminate(workId, stopLimits.commandMs)
   }
 
   get codexTeam(): AgentWire['codexTeam'] {
@@ -2592,10 +2600,10 @@ export class CodexWire implements AgentWire {
     if (!turn.commands.size && turn.memberInterruptions)
       for (const [child, childTurnId] of turn.memberInterruptions) this.team?.finish(child, childTurnId, 'interrupted')
     if (turn.id !== undefined) this.previousNativeTurnId = turn.id
-    for (const command of Array.isArray(turn.listed) ? turn.listed : []) {
-      const key = commandKey(command.thread, command.itemId)
-      if (turn.commands.has(key)) this.left.keep(key, command)
-    }
+    const listed = Array.isArray(turn.listed) ? turn.listed : []
+    this.left.keep(
+      listed.map(command => [commandKey(command.thread, command.itemId), command] as const).filter(([key]) => turn.commands.has(key)),
+    )
     this.resetTurnState(turn)
     answer()
     this.releaseWaits()

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { FORK_METHOD, MESSAGE_REPLACED_UPDATE, PROTOCOL_VERSION, RpcError } from '../src/protocol.ts'
+import { BACKGROUND_UPDATE, FORK_METHOD, MESSAGE_REPLACED_UPDATE, PROTOCOL_VERSION, RpcError } from '../src/protocol.ts'
 import { AcpV2Adapter } from '../src/wires/acp-v2.ts'
 import { AcpWire } from '../src/wires/acp.ts'
 import { OwnWork } from '../src/wires/own-work.ts'
@@ -185,6 +185,59 @@ describe('an ACP v2 turn that ends with an error', () => {
     }
     expect(await ends(error)).toMatchObject(error)
     expect(await ends(null)).toMatchObject({ code: -32603 })
+  })
+})
+
+describe('what an ACP v2 agent goes on with in the background', () => {
+  it('is listed by what it said of each, and stopped alone while it says that can be', async () => {
+    const wire = adapter()
+    const work = (update: Step) =>
+      wire.translateInboundNotification('session/update', { sessionId: 's1', update }).find(({ method }) => method === BACKGROUND_UPDATE)
+        ?.params
+    const state = (background?: unknown) => work({ sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn', background })
+    const cancel = { capabilities: { cancel: {} } }
+    expect(work({ sessionUpdate: 'terminal_update', terminalId: 't1', command: 'npm run dev', ...cancel })).toBeUndefined()
+    told(wire, { sessionUpdate: 'tool_call_update', toolCallId: 'c1', title: 'Serve', content: [{ type: 'terminal', terminalId: 't1' }] })
+    told(wire, { sessionUpdate: 'tool_call_update', toolCallId: 'c2', title: 'Look again tomorrow', status: 'paused' })
+    const listed = [
+      { type: 'terminal', terminalId: 't1' },
+      { type: 'tool_call', toolCallId: 'c2' },
+      { type: 'subagent', sessionId: 'child' },
+      { type: 'later' },
+    ]
+    const terminal = { id: 'terminal:t1', kind: 'command', label: 'npm run dev', toolCallId: 'c1' }
+    const others = [
+      { id: 'tool_call:c2', kind: 'timer', label: 'Look again tomorrow', toolCallId: 'c2' },
+      { id: 'unknown:3', kind: 'task', label: '' },
+    ]
+    expect(state(listed)).toEqual({ sessionId: 's1', work: [{ ...terminal, stoppable: true }, ...others] })
+    expect(wire.cancelWork('s1', 'terminal:t1')).toEqual({ method: 'terminal/cancel', params: { sessionId: 's1', terminalId: 't1' } })
+    expect(wire.cancelWork('s2', 'terminal:t1')).toBeUndefined()
+    expect(wire.cancelWork('s1', 'tool_call:c2')).toBeUndefined()
+    expect(work({ sessionUpdate: 'tool_call_update', toolCallId: 'c2', ...cancel })).toMatchObject({ work: [{}, { stoppable: true }, {}] })
+    expect(wire.cancelWork('s1', 'tool_call:c2')).toEqual({ method: 'tool_call/cancel', params: { sessionId: 's1', toolCallId: 'c2' } })
+    expect(work({ sessionUpdate: 'terminal_update', terminalId: 't1', capabilities: null })).toMatchObject({ work: [terminal, {}, {}] })
+    expect(wire.cancelWork('s1', 'terminal:t1')).toBeUndefined()
+    expect(state()).toEqual({ sessionId: 's1', work: [] })
+    expect(state()).toBeUndefined()
+  })
+
+  it('shows in the session with the call that began it, and is stopped there', async () => {
+    const { fixture, bridge, id, detail, tools } = await turn(
+      [
+        terminal({ command: 'npm run dev', capabilities: { cancel: {} } }),
+        call({ title: 'Serve', status: 'completed', content: [{ type: 'terminal', terminalId: 't1' }] }),
+      ],
+      {
+        FAKE_ACP_ANSWERS: JSON.stringify({ 'terminal/cancel': { result: {} } }),
+        FAKE_ACP_V2_BACKGROUND: JSON.stringify([{ type: 'terminal', terminalId: 't1' }]),
+      },
+    )
+    const work = { id: 'terminal:t1', kind: 'command', label: 'npm run dev', messageId: tools[0]!.id, stoppable: true }
+    expect(detail.background).toMatchObject([work])
+    expect(await bridge.stopBackground!(id, 'terminal:t1')).toBe(true)
+    expect((await bridge.detail(id)).background).toMatchObject([{ ...work, stopping: true }])
+    expect((await fixture.log()).map(entry => entry.method)).toContain('terminal/cancel')
   })
 })
 

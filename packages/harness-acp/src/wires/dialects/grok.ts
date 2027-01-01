@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import type { OwnTurnCause } from '@latch-code/protocol'
 import { z } from 'zod'
-import { RPC, RpcError } from '../../protocol.ts'
+import { BACKGROUND_UPDATE, RPC, RpcError, type ReportedWork } from '../../protocol.ts'
 import { compareVersions } from '../../semver.ts'
 import { isRecord } from '../process.ts'
 import { ForkRefused } from '../types.ts'
@@ -57,6 +57,16 @@ const answer = z.looseObject({
 
 /** Its notifications about a session beside ACP's. What it replays of a session it opens comes by other methods. */
 const said = z.object({ sessionId: ID, update: z.looseObject({}) })
+const backgroundTask = z.looseObject({
+  status: z.string().optional(),
+  task_id: ID.optional().catch(undefined),
+  kind: z.string().optional().catch(undefined),
+  command: z.string().optional().catch(undefined),
+  description: z.string().optional().catch(undefined),
+  started_at: z.string().optional().catch(undefined),
+})
+const killed = z.object({ result: z.object({ outcome: z.literal('killed') }) })
+const deleted = z.object({ result: z.object({ deleted: z.literal(true) }) })
 const updates = z.discriminatedUnion('sessionUpdate', [
   z.object({
     sessionUpdate: z.literal('turn_completed'),
@@ -74,9 +84,9 @@ const updates = z.discriminatedUnion('sessionUpdate', [
     child_session_id: ID,
     will_wake: z.boolean().catch(false),
   }),
-  z.object({ sessionUpdate: z.literal('background_tasks'), tasks: z.array(z.looseObject({ status: z.string().optional() })) }),
-  z.object({ sessionUpdate: z.literal('task_backgrounded'), tool_call_id: ID }),
-  z.object({ sessionUpdate: z.literal('scheduled_task_created'), task_id: ID }),
+  z.object({ sessionUpdate: z.literal('background_tasks'), tasks: z.array(backgroundTask) }),
+  z.object({ sessionUpdate: z.literal('task_backgrounded'), tool_call_id: ID, task_id: ID.optional().catch(undefined) }),
+  z.object({ sessionUpdate: z.literal('scheduled_task_created'), task_id: ID, prompt: z.string().catch('') }),
   z.object({ sessionUpdate: z.literal('scheduled_task_deleted'), task_id: ID }),
   z.object({
     sessionUpdate: z.literal('scheduled_task_fired'),
@@ -114,6 +124,19 @@ const NEXT_TURN_MS = 2_000
 const LATE_ADDITION_MS = 500
 /** What it can have of one kind in a session at once, so that its reports do not fill the memory. */
 const MOST = 1_000
+
+const STOP_MS = 10_000
+
+function reportedTask(task: z.infer<typeof backgroundTask>, index: number): ReportedWork {
+  const { task_id, kind, command, description = '', started_at = '' } = task
+  const since = Date.parse(started_at)
+  return {
+    id: task_id ?? `unnamed-${index}`,
+    ...(kind === 'bash' && command !== undefined ? { kind: 'command', label: command } : { kind: 'task', label: description }),
+    ...(Number.isNaN(since) ? {} : { since: new Date(since).toISOString() }),
+    ...(task_id === undefined ? {} : { stoppable: true }),
+  }
+}
 
 function remember(known: Set<string>, id: string): void {
   if (known.size < MOST) known.add(id)
@@ -154,13 +177,14 @@ interface Session {
   /** Its commands sent as prompts of their own into a run, and what tells that Grok has them. */
   readonly commands: Map<string, () => void>
   goal: boolean
-  /** Timers that are set. */
-  readonly timers: Set<string>
+  /** Timers that are set, each with its prompt. */
+  readonly timers: Map<string, string>
   /** Subagents that do a timer's work, and those done whose result is about to begin a turn. */
   readonly timed: Set<string>
   readonly woken: Set<string>
-  /** Commands go on in the background. */
-  tasks: boolean
+  /** Commands that go on in the background, and the calls that began such, by the command's ID. */
+  tasks: ReportedWork[]
+  readonly calls: Map<string, string>
   /** How many runs it had, and in which one a call left its command in the background. */
   runs: number
   readonly left: Map<string, number>
@@ -186,7 +210,7 @@ class GrokTurns {
 
   get working(): boolean {
     const own = new Set([...this.children.values()].map(child => child.session))
-    return [...this.sessions.values()].some(s => s.prompted && !s.stopped && (s.tasks || s.timers.size > 0 || own.has(s.id)))
+    return [...this.sessions.values()].some(s => s.prompted && !s.stopped && (s.tasks.length > 0 || s.timers.size > 0 || own.has(s.id)))
   }
 
   prompt(params: Record<string, unknown>): Record<string, unknown> {
@@ -298,10 +322,11 @@ class GrokTurns {
         id,
         commands: new Map(),
         goal: false,
-        timers: new Set(),
+        timers: new Map(),
         timed: new Set(),
         woken: new Set(),
-        tasks: false,
+        tasks: [],
+        calls: new Map(),
         runs: 0,
         left: new Map(),
         adding: 0,
@@ -348,6 +373,21 @@ class GrokTurns {
     else this.close(s)
   }
 
+  private report(s: Session): void {
+    const work: ReportedWork[] = [
+      ...s.tasks.map(task => ({ ...task, toolCallId: s.calls.get(task.id) })),
+      ...[...s.timers].map(([id, label]) => ({ id, kind: 'timer' as const, label, stoppable: true as const })),
+    ]
+    this.io.report(BACKGROUND_UPDATE, { sessionId: s.id, work })
+  }
+
+  /** Its next report of the list says whether it ended. */
+  async stopWork(sessionId: string, taskId: string): Promise<void> {
+    const timer = this.sessions.get(sessionId)?.timers.has(taskId)
+    const answer = await this.io.request(timer ? '_x.ai/scheduler/delete' : '_x.ai/task/kill', { sessionId, taskId }, STOP_MS)
+    if (!(timer ? deleted : killed).safeParse(answer).success) throw new RpcError(RPC.internal, 'Grok did not stop it')
+  }
+
   private update(sessionId: string, update: Update, report: (ofTurn: true) => void): boolean {
     const parent = this.children.get(sessionId)
     const s = parent ? undefined : this.session(sessionId)
@@ -376,22 +416,29 @@ class GrokTurns {
         return told
       }
       case 'background_tasks':
-        if (s) s.tasks = update.tasks.some(task => task.status === 'running')
+        if (!s) break
+        s.tasks = update.tasks.filter(task => task.status === 'running').map(reportedTask)
+        this.report(s)
         break
       case 'task_backgrounded':
         if (!s) break
         if (s.left.size >= MOST) s.left.delete(s.left.keys().next().value!)
         s.left.set(update.tool_call_id, s.runs)
+        if (update.task_id === undefined) break
+        if (s.calls.size >= MOST) s.calls.delete(s.calls.keys().next().value!)
+        s.calls.set(update.task_id, update.tool_call_id)
         break
       case 'scheduled_task_created':
-        if (s) remember(s.timers, update.task_id)
+        if (!s || (s.timers.size >= MOST && !s.timers.has(update.task_id))) break
+        s.timers.set(update.task_id, update.prompt)
+        this.report(s)
         break
       case 'scheduled_task_deleted':
-        s?.timers.delete(update.task_id)
+        if (s?.timers.delete(update.task_id)) this.report(s)
         break
       case 'scheduled_task_fired':
         if (!s) break
-        if (update.next_fire_at === null) s.timers.delete(update.task_id)
+        if (update.next_fire_at === null && s.timers.delete(update.task_id)) this.report(s)
         if (update.subagent_id === undefined) break
         remember(s.timed, update.subagent_id)
         s.stopped = false
@@ -634,6 +681,7 @@ export const grokDialect: AcpDialectFactory = io => {
       return turns?.working ?? false
     },
     activeSubagent: sessionId => turns?.children.has(sessionId) ?? false,
+    stopWork: async (sessionId, workId) => turns?.stopWork(sessionId, workId),
     steerCommands: new Set(['goal']),
     prompt: params => turns?.prompt(params) ?? params,
     cancel: params => turns?.cancel(params) ?? params,

@@ -6,7 +6,7 @@
  */
 import { OWN_TURN_CAUSES } from '@latch-code/protocol'
 import { z } from 'zod'
-import { RPC, RpcError } from '../../protocol.ts'
+import { BACKGROUND_UPDATE, RPC, RpcError } from '../../protocol.ts'
 import type { AcpDialectFactory, SteerOutcomeWord } from '../dialect.ts'
 import { isRecord, RequestTimeout } from '../process.ts'
 
@@ -159,6 +159,9 @@ export const dshDialect: AcpDialectFactory = io => {
   }
 
   const onActivity = (session: Session, said: Activity) => {
+    // It says that something goes on in the background, and nothing of what.
+    if (said.jobs !== (session.said?.jobs ?? false))
+      io.report(BACKGROUND_UPDATE, { sessionId: session.id, work: said.jobs ? [{ id: 'jobs', kind: 'task', label: '' }] : [] })
     session.said = said
     if (said.cause !== undefined && !session.run) {
       const run: Run = { own: true, shown: undefined }

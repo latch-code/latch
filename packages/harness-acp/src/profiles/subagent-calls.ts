@@ -188,7 +188,9 @@ export function isAntigravityBackgroundToolCall(fields: ToolFields): boolean {
  * Recognizes standing Antigravity background tasks (`schedule` recurring cron / `IsDaemon: true`, daemon `run_command`,
  * and `manage_task` `kill`) that must outlive passive idle-process eviction so recurring `/schedule` triggers still fire.
  */
-export function antigravityStandingTaskChange(fields: ToolFields): { kind: 'start' | 'stop'; taskId: string } | undefined {
+export function antigravityStandingTaskChange(
+  fields: ToolFields,
+): { kind: 'start'; taskId: string; work: 'timer' | 'command'; label: string } | { kind: 'stop'; taskId: string } | undefined {
   if (fields.status === 'failed') return undefined
   const tool = antigravityToolName(fields)
   if (!tool) return undefined
@@ -199,14 +201,20 @@ export function antigravityStandingTaskChange(fields: ToolFields): { kind: 'star
   if (tool === 'schedule') {
     const hasCron = typeof input?.CronExpression === 'string' && input.CronExpression.trim().length > 0
     if (hasCron || input?.IsDaemon === true) {
-      return { kind: 'start', taskId: extractedId ?? `call:${fields.toolCallId}` }
+      return {
+        kind: 'start',
+        taskId: extractedId ?? `call:${fields.toolCallId}`,
+        work: 'timer',
+        label: nonEmptyString(input?.Prompt) ?? tool,
+      }
     }
     return undefined
   }
 
   if (tool === 'run_command') {
     if (input?.IsDaemon === true && output && !COMMAND_EXITED_RE.test(output) && BACKGROUND_OUTPUT_RE.test(output)) {
-      return { kind: 'start', taskId: extractedId ?? `call:${fields.toolCallId}` }
+      const label = nonEmptyString(input.CommandLine) ?? tool
+      return { kind: 'start', taskId: extractedId ?? `call:${fields.toolCallId}`, work: 'command', label }
     }
     return undefined
   }

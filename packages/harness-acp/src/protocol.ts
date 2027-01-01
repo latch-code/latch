@@ -19,7 +19,7 @@ export const GOAL_UPDATE = '_latch/goal_update'
 /**
  * What the harness goes on with in the background: `{ sessionUpdate, work }`, each time the whole list, oldest first, and
  * `[]` once there is none (`backgroundWork`). Trusted as `GOAL_UPDATE` is. Subagents with rows are not in it: the runtime
- * adds those from their rows.
+ * adds those from their rows. An ACP wire sends it as a notification of this name instead, `{ sessionId, work }`.
  */
 export const BACKGROUND_UPDATE = '_latch/background_update'
 /** One piece of it as a wire or profile reports it; `toolCallId` is the call that started it. */

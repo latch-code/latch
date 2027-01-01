@@ -844,10 +844,19 @@ describe('the Claude Agent SDK wire under the runtime', () => {
     const failed = await settled(bridge, sessionId)
     expect(failed.summary.status).toBe('failed')
     expect(subagent(failed).status).toBe('running')
+    const row = failed.messages.find(message => message.subagent)!
+    const entry = { id: row.id, kind: 'agent', label: 'Explore', since: row.createdAt, messageId: row.id, stoppable: true }
+    expect(failed.background).toEqual([entry])
+    expect(failed.summary.background).toEqual({ tasks: 1, commands: 0 })
+    const stopTask = vi.spyOn(query, 'stopTask')
+    expect(await bridge.stopBackground!(sessionId, row.id)).toBe(true)
+    expect(stopTask).toHaveBeenCalledWith('task-1')
+    expect((await bridge.detail(sessionId)).background).toEqual([{ ...entry, stopping: true }])
 
     query.send(task('task_notification', '01', { status: 'completed', summary: 'first' }))
     const done = await until(bridge, sessionId, detail => subagent(detail).status === 'done')
     expect(subagent(done)).toMatchObject({ result: 'first', stats: { completedAt: expect.any(String) } })
+    expect(done.background).toBeUndefined()
     query.send(task('task_started', '01', {}))
     query.send(task('task_started', '02', { tool_use_id: 'toolu_message', is_backgrounded: true }))
     query.send(task('task_updated', '01', { patch: { status: 'completed' } }))

@@ -17,7 +17,7 @@ import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
-import { GENERATIVE_UI_PROMPT_HINT, type OwnTurnCause } from '@latch-code/protocol'
+import { BACKGROUND_LIMIT, GENERATIVE_UI_PROMPT_HINT, type OwnTurnCause } from '@latch-code/protocol'
 import { clip } from '../mapping.ts'
 import { ClaudeStore, type ClaudeSettings } from '../claude-store.ts'
 import { CAPTURE_BYTES } from '../history.ts'
@@ -28,6 +28,7 @@ import {
   CONTEXT_STEP_UPDATE,
   FORK_METHOD,
   GOAL_META,
+  BACKGROUND_UPDATE,
   GOAL_UPDATE,
   MCP_STATUS_METHOD,
   MCP_STATUS_UPDATE,
@@ -39,6 +40,7 @@ import {
   STEER_METHOD,
   TOKENS_UPDATE,
   addTurnTokens,
+  type ReportedWork,
   type TurnTokens,
 } from '../protocol.ts'
 import { ELICITATION_METHOD, privateQuestion } from '../questions.ts'
@@ -572,13 +574,30 @@ function askUsage(session: Session): Promise<unknown> {
 interface Timer {
   once: boolean
   until?: number
+  work: ReportedWork
+}
+
+function readTask(id: string, { task_type, description, start_time }: Record<string, unknown>): ReportedWork {
+  return {
+    id,
+    kind: task_type === 'local_bash' ? 'command' : task_type === 'local_agent' ? 'agent' : 'task',
+    label: typeof description === 'string' ? description : '',
+    ...(typeof start_time === 'number' && start_time > 0 && start_time < 8.64e15 ? { since: new Date(start_time).toISOString() } : {}),
+    stoppable: true,
+  }
 }
 
 function readTimers(crons: readonly unknown[]): Timer[] {
-  return crons.slice(0, MAX_TIMERS).map(cron => {
-    if (!isRecord(cron) || cron.recurring !== false) return { once: false }
+  return crons.slice(0, MAX_TIMERS).map((given, index) => {
+    const cron = isRecord(given) ? given : {}
+    const work: ReportedWork = {
+      id: `timer:${typeof cron.id === 'string' ? clip(cron.id, 200) : index}`,
+      kind: 'timer',
+      label: typeof cron.prompt === 'string' ? cron.prompt : '',
+    }
+    if (cron.recurring !== false) return { once: false, work }
     const at = cron.next_fire_at
-    return { once: true, ...(typeof at === 'number' && Number.isFinite(at) ? { until: at + TIMER_GRACE_MS } : {}) }
+    return { once: true, work, ...(typeof at === 'number' && Number.isFinite(at) ? { until: at + TIMER_GRACE_MS } : {}) }
   })
 }
 
@@ -615,6 +634,9 @@ interface Session {
   tasksById: Map<string, Child>
   /** Active non-ambient background task IDs reported by Claude Code (`task_started`, `task_updated`, `background_tasks_changed`). */
   backgroundTasks: Set<string>
+  /** What it last said goes on in the background, and the calls that began tasks, by the task's ID. */
+  background: ReportedWork[]
+  taskCalls: Map<string, string | undefined>
   /** Claude's task list (Task* tools), sent whole as the session's plan. */
   tasks: TaskList
   /** The last rate limit Claude reported, which a turn refused for the limit carries. */
@@ -646,8 +668,10 @@ interface Session {
   stampsInit?: boolean
   /** Background work reported an end since the last turn. */
   notified?: boolean
-  /** Timers Claude will wake the session with, as of the last turn it ended by itself; none after a stop. */
+  /** Timers Claude will wake the session with, as of the last turn it ended by itself. */
   timers: Timer[]
+  /** The person stopped it since: its timers no longer keep the process. */
+  timersLeft?: boolean
   /** `/clear` took the conversation away: the next message with another session ID says where it goes on. */
   leaving?: boolean
   /** The session's name as either side said it last. */
@@ -748,7 +772,8 @@ export class ClaudeWire implements AgentWire {
       && (this.turn !== undefined
         || this.hasActiveSubagent()
         || (this.session !== undefined
-          && (this.session.backgroundTasks.size > 0 || this.session.timers.some(({ until = Infinity }) => until > Date.now()))))
+          && (this.session.backgroundTasks.size > 0
+            || (!this.session.timersLeft && this.session.timers.some(({ until = Infinity }) => until > Date.now())))))
     )
   }
   hasActiveSubagent(sessionId?: string): boolean {
@@ -842,7 +867,7 @@ export class ClaudeWire implements AgentWire {
       return
     }
     // Claude keeps its timers through an interrupt. One that fires is a turn of its own again, offered as such.
-    session.timers = []
+    session.timersLeft = true
     if (this.waiting) {
       this.waiting.cancelled = true
       this.waiting.release()
@@ -1160,6 +1185,8 @@ export class ClaudeWire implements AgentWire {
       children: new Map<string, Child>(),
       tasksById: new Map<string, Child>(),
       backgroundTasks: new Set<string>(),
+      background: [],
+      taskCalls: new Map(),
       tasks: new Map() as TaskList,
       closing: false,
       opened: false,
@@ -1266,7 +1293,9 @@ export class ClaudeWire implements AgentWire {
   private async closeSession(session: Session): Promise<void> {
     session.closing = true
     session.backgroundTasks.clear()
+    session.background = []
     session.timers = []
+    this.reportWork(session)
     this.clearIdleTimer(this.turn)
     if (this.session === session) {
       this.session = undefined
@@ -1482,7 +1511,7 @@ export class ClaudeWire implements AgentWire {
     const refuse = () => {
       if (this.turn !== turn || this.session !== session || !turn.own) return
       turn.own.refused = true
-      session.timers = []
+      session.timersLeft = true
       this.interrupt(session, turn)
       const timer = setTimeout(() => {
         if (this.turn === turn) void this.stop('kill', 0)
@@ -1519,8 +1548,27 @@ export class ClaudeWire implements AgentWire {
   }
 
   private async onStopHook(session: Session, input: unknown): Promise<Record<string, never>> {
-    if (this.session === session && isRecord(input) && Array.isArray(input.session_crons)) session.timers = readTimers(input.session_crons)
+    if (this.session === session && isRecord(input) && Array.isArray(input.session_crons)) {
+      session.timers = readTimers(input.session_crons)
+      session.timersLeft = false
+      this.reportWork(session)
+    }
     return {}
+  }
+
+  /** What goes on beside its subagents, whose rows tell of them. */
+  private reportWork(session: Session): void {
+    const tasks = session.background.flatMap(task => {
+      // A subagent Claude names here first is about to say which call of it has the row.
+      if (session.tasksById.has(task.id) || (task.kind === 'agent' && !session.taskCalls.has(task.id))) return []
+      const toolCallId = session.taskCalls.get(task.id)
+      return [{ ...task, ...(toolCallId ? { toolCallId } : {}) }]
+    })
+    this.update(session, { sessionUpdate: BACKGROUND_UPDATE, work: [...tasks, ...session.timers.map(({ work }) => work)] })
+  }
+
+  stopBackground(_sessionId: string, workId: string): Promise<void> {
+    return this.session?.query.stopTask(workId) ?? Promise.reject(new Error('no session'))
   }
 
   /**
@@ -2133,7 +2181,10 @@ export class ClaudeWire implements AgentWire {
     if (message.subtype === 'task_started' && typeof message.task_id === 'string') {
       // Claude's ID for the subagent, which stops it alone: from now on its row can be stopped.
       const child = this.findChild(session, message.tool_use_id, message.task_id)
-      if (!child) return
+      if (!child) {
+        remember(session.taskCalls, message.task_id, typeof message.tool_use_id === 'string' ? message.tool_use_id : undefined)
+        return this.reportWork(session)
+      }
       const again = child.ended === true
       const runId = typeof message.run_id === 'string' ? message.run_id : undefined
       // Ended, only a later run of it is at work again.
@@ -2239,12 +2290,15 @@ export class ClaudeWire implements AgentWire {
     }
     if (message.subtype === 'background_tasks_changed' && Array.isArray(message.tasks)) {
       session.backgroundTasks.clear()
+      session.background = []
       for (const entry of message.tasks) {
         if (!isRecord(entry) || typeof entry.task_id !== 'string' || !entry.task_id || entry.ambient === true) continue
         session.backgroundTasks.add(entry.task_id)
         const child = session.tasksById.get(entry.task_id)
         if (child) child.backgrounded = true
+        if (session.background.length < BACKGROUND_LIMIT) session.background.push(readTask(entry.task_id, entry))
       }
+      this.reportWork(session)
       return
     }
     if (message.subtype === 'command_lifecycle') return this.onCommandLifecycle(session, message)
@@ -2527,6 +2581,7 @@ export class ClaudeWire implements AgentWire {
         // A turn that fails ends without the hook that lists the timers, so the ones that fire once go as they fire.
         const later = Date.now() + TIMER_GRACE_MS
         session.timers = session.timers.filter(({ once, until = 0 }) => !once || until > later)
+        this.reportWork(session)
         this.onOwnCycle(session, 'timer')
       } else if (this.turn && typeof message.command_uuid === 'string' && this.turn.uuids.has(message.command_uuid))
         this.onStarted(session, this.turn)

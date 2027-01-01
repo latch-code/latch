@@ -2,6 +2,7 @@ import type { OwnTurnCause } from '@latch-code/protocol'
 import {
   ACP_V2_VERSION,
   FORK_METHOD,
+  BACKGROUND_UPDATE,
   MESSAGE_REPLACED_UPDATE,
   RPC,
   RpcError,
@@ -66,9 +67,14 @@ function rpcError(error: unknown): { code: number; message: string; data?: unkno
   return { code: RPC.internal, message: 'Internal error' }
 }
 
-/** `MESSAGE_REPLACED_UPDATE` is what the v2 adapter makes of an agent's words, and no word of an agent itself. */
-const saysReplaced = (params: unknown) =>
-  isRecord(params) && isRecord(params.update) && params.update.sessionUpdate === MESSAGE_REPLACED_UPDATE
+/**
+ * `MESSAGE_REPLACED_UPDATE` and the notification `BACKGROUND_UPDATE` are what Latch's own reading makes of an agent's
+ * words, and no word of an agent itself.
+ */
+const saysForLatch = (method: string, params: unknown) =>
+  method === BACKGROUND_UPDATE || (isRecord(params) && isRecord(params.update) && params.update.sessionUpdate === MESSAGE_REPLACED_UPDATE)
+
+const WORK_STOP_MS = 10_000
 
 /** One agent process speaking newline-delimited JSON-RPC 2.0 over stdio: ACP, or the app-server Codex lists models with. */
 export class AcpWire implements AgentWire {
@@ -391,6 +397,13 @@ export class AcpWire implements AgentWire {
     })
   }
 
+  async stopBackground(sessionId: string, workId: string): Promise<void> {
+    const cancel = this.v2?.cancelWork(sessionId, workId)
+    if (cancel) await this.send(cancel.method, cancel.params, WORK_STOP_MS)
+    else if (this.dialect?.stopWork) await this.dialect.stopWork(sessionId, workId)
+    else throw new Error('it cannot be stopped alone')
+  }
+
   notify(method: string, params: unknown): void {
     if (method !== 'session/cancel' || !isRecord(params)) return this.write(method, params)
     const sessionId = String(params.sessionId)
@@ -505,7 +518,7 @@ export class AcpWire implements AgentWire {
       const method = message.method
       if (id === undefined || id === null) {
         if (this.loads.size && method === 'session/update' && isRecord(message.params)) this.loads.get(String(message.params.sessionId))?.()
-        if (this.observe(method, message.params) || saysReplaced(message.params)) return
+        if (this.observe(method, message.params) || saysForLatch(method, message.params)) return
         try {
           const said = this.v2?.translateInboundNotification(method, message.params) ?? [{ method, params: message.params }]
           for (const item of said) {

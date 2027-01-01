@@ -5,8 +5,11 @@ afterEach(() => void vi.useRealTimers())
 
 it('keeps the process for a command in the background for seven days at most', () => {
   vi.useFakeTimers()
-  const left = new LeftCommands(async () => ({ data: [] }))
-  left.keep('key', { thread: 'thread', itemId: 'item', processId: '1' })
+  const left = new LeftCommands(
+    async () => ({ data: [] }),
+    () => {},
+  )
+  left.keep([['key', { thread: 'thread', itemId: 'item', processId: '1', command: 'x' }]])
   vi.advanceTimersByTime(6 * 24 * 60 * 60_000)
   expect(left.working).toBe(true)
   vi.advanceTimersByTime(25 * 60 * 60_000)
@@ -16,9 +19,15 @@ it('keeps the process for a command in the background for seven days at most', (
 
 it('lets go of what is no longer listed, and of nothing where Codex does not answer', async () => {
   let answer: () => unknown = () => ({ data: [{ itemId: 'a', processId: '1' }], nextCursor: null })
-  const left = new LeftCommands(async () => answer())
-  left.keep('a', { thread: 'thread', itemId: 'a', processId: '1' })
-  left.keep('b', { thread: 'thread', itemId: 'b', processId: '2' })
+  const left = new LeftCommands(
+    async () => answer(),
+    () => {},
+  )
+  const command = { thread: 'thread', command: 'x' }
+  left.keep([
+    ['a', { ...command, itemId: 'a', processId: '1' }],
+    ['b', { ...command, itemId: 'b', processId: '2' }],
+  ])
   await left.recheck(50)
   expect([left.has('a'), left.has('b')]).toEqual([true, false])
   answer = () => {

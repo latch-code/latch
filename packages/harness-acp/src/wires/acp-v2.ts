@@ -8,7 +8,8 @@
  */
 import { createHash, type Hash } from 'node:crypto'
 import { blockText } from '../mapping.ts'
-import { contentBlock, MESSAGE_REPLACED_UPDATE, RPC, RpcError, STEER_METHOD, type RpcId } from '../protocol.ts'
+import { BACKGROUND_LIMIT } from '@latch-code/protocol'
+import { BACKGROUND_UPDATE, contentBlock, MESSAGE_REPLACED_UPDATE, RPC, RpcError, STEER_METHOD, type RpcId } from '../protocol.ts'
 import { remember, V2Tools } from './acp-v2-tools.ts'
 import type { OwnWork } from './own-work.ts'
 import { isRecord } from './process.ts'
@@ -176,8 +177,8 @@ export class AcpV2Adapter {
   private readonly said = new Map<string, Said>()
   /** Sessions Latch has prompted here. A subagent's session reports its states too, and those are not Latch's to stop. */
   private readonly prompted = new Set<string>()
-  /** Sessions whose last state lists work that goes on beside the foreground. */
-  private readonly background = new Set<string>()
+  /** Sessions whose last state lists work that goes on beside the foreground, each with that list. */
+  private readonly background = new Map<string, unknown[]>()
 
   constructor(
     private readonly own: OwnWork,
@@ -356,7 +357,8 @@ export class AcpV2Adapter {
   }
 
   private onState(sessionId: string, update: Record<string, unknown>): void {
-    if (Array.isArray(update.background) && update.background.length) this.background.add(sessionId)
+    if (Array.isArray(update.background) && update.background.length)
+      this.background.set(sessionId, update.background.slice(0, BACKGROUND_LIMIT))
     else this.background.delete(sessionId)
     const pending = this.prompts.get(sessionId)
     if (update.state !== 'idle') {
@@ -383,10 +385,22 @@ export class AcpV2Adapter {
     }
     const sessionId = params.sessionId
     if (params.update.sessionUpdate === 'state_update') {
+      const listed = this.background.has(sessionId)
       this.onState(sessionId, params.update)
-      return []
+      return listed || this.background.has(sessionId) ? [this.work(sessionId)] : []
     }
-    return this.translateUpdate(sessionId, params.update).map(update => ({ method, params: { ...params, update } }))
+    const updates = this.translateUpdate(sessionId, params.update).map(update => ({ method, params: { ...params, update } }))
+    // What a listed call or terminal is called, and whether it can be stopped.
+    const named = params.update.sessionUpdate === 'terminal_update' || params.update.sessionUpdate === 'tool_call_update'
+    return named && this.background.has(sessionId) ? [...updates, this.work(sessionId)] : updates
+  }
+
+  private work(sessionId: string): { method: string; params: unknown } {
+    return { method: BACKGROUND_UPDATE, params: { sessionId, work: this.tools.work(sessionId, this.background.get(sessionId) ?? []) } }
+  }
+
+  cancelWork(sessionId: string, workId: string): { method: string; params: unknown } | undefined {
+    return this.tools.cancelRequest(sessionId, workId)
   }
 
   /** One v2 update as the v1 updates that say the same. */

@@ -3381,6 +3381,11 @@ it('supports all Antigravity slash commands: inputHints, idleOnly, /usage withou
   await bridge.prompt(sessionId, '/schedule standing-schedule-flow', 'req-slash-schedule')
   const afterSchedule = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
   expect(afterSchedule.messages.findLast(m => m.role === 'user')?.agentBrief).toBeDefined()
+  const cron = afterSchedule.messages.findLast(m => m.role === 'tool')!
+  // Antigravity has no way for a client to end one.
+  expect(afterSchedule.background).toEqual([
+    { id: expect.stringMatching(/cron-1$/u), kind: 'timer', label: 'Check build status', since: expect.any(String), messageId: cron.id },
+  ])
   await new Promise(resolve => setTimeout(resolve, 220))
   await writeFile(cronGate, '1')
   const afterCronWake = await waitForDetail(
@@ -3425,7 +3430,8 @@ it('supports all Antigravity slash commands: inputHints, idleOnly, /usage withou
 
   // 5. Turn 5: Cancel the standing schedule via `manage_task` `kill` and verify wire order on Turn 3 (`/schedule` ahead of brief).
   await bridge.prompt(sessionId, 'kill-standing-schedule', 'req-kill-schedule')
-  await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  const afterKill = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(afterKill.background).toBeUndefined()
   const rpcs = (await readFile(logFile, 'utf8'))
     .trim()
     .split('\n')

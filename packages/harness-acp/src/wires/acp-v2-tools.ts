@@ -5,6 +5,7 @@
 import { StringDecoder } from 'node:string_decoder'
 import { stripTerminalEscapes } from '@latch-code/protocol'
 import { patchDiff } from '../mapping.ts'
+import type { ReportedWork } from '../protocol.ts'
 import { isRecord } from './process.ts'
 
 type Update = Record<string, unknown>
@@ -29,6 +30,11 @@ interface Call {
   status?: string
   /** It said what it was called with. */
   input?: true
+  title?: string
+  /** Nothing of it runs until it is due or goes on. */
+  waits?: boolean
+  /** It can be stopped alone now. */
+  cancel?: boolean
 }
 
 interface Terminal {
@@ -40,6 +46,8 @@ interface Terminal {
   /** Earlier output was dropped. */
   cut?: true
   exitCode?: number
+  /** It can be stopped alone now. */
+  cancel?: boolean
 }
 
 const textItem = (text: string) => ({ type: 'content', content: { type: 'text', text } })
@@ -91,6 +99,9 @@ function fileChanges(item: Update): unknown[] {
   const named = others.length > CHANGES_NAMED ? [...others.slice(0, CHANGES_NAMED), `另有 ${others.length - CHANGES_NAMED} 个文件`] : others
   return [...diffs, ...(named.length ? [textItem(named.join('\n'))] : [])]
 }
+
+/** A patch of `capabilities`: an object replaces what was said before, and `null` takes it back. */
+const cancels = (capabilities: unknown): boolean => isRecord(capabilities) && isRecord(capabilities.cancel)
 
 export class V2Tools {
   private readonly calls = new Map<string, Call>()
@@ -144,8 +155,11 @@ export class V2Tools {
     if (update.locations === null) fields.locations = []
     for (const key of ['rawInput', 'rawOutput']) if (update[key] === null) delete fields[key]
     if (update.rawInput != null) call.input = true
+    if (typeof update.title === 'string') call.title = update.title
+    if (update.capabilities !== undefined) call.cancel = cancels(update.capabilities)
     if (update.status !== undefined) {
       const status = update.status ?? 'pending'
+      call.waits = status === 'pending' || status === 'paused'
       fields.status = call.status = STATUSES.has(status) ? String(status) : 'in_progress'
     }
     if (update.content !== undefined) call.content = Array.isArray(update.content) ? update.content.slice(0, CONTENT_ITEMS) : []
@@ -174,6 +188,7 @@ export class V2Tools {
         if (typeof value === 'string') terminal[field] = value
         else if (value === null) delete terminal[field]
       }
+      if (update.capabilities !== undefined) terminal.cancel = cancels(update.capabilities)
       if (update.output !== undefined) {
         Object.assign(terminal, { decoder: new StringDecoder(), text: '' })
         delete terminal.cut
@@ -200,6 +215,46 @@ export class V2Tools {
       // From the start of a line where one is near, so that no line and no escape sequence begins in its middle.
       terminal.text = text.slice(line >= 0 && line < from + 2_000 ? line + 1 : from)
     } else terminal.text = text
+  }
+
+  /** The entries of `state_update.background` but for subagents, which have rows. One of a kind not known still goes on. */
+  work(sessionId: string, listed: readonly unknown[]): ReportedWork[] {
+    return listed.flatMap((item, index): ReportedWork[] => {
+      const { type, terminalId, toolCallId } = isRecord(item) ? item : {}
+      if (type === 'subagent') return []
+      if (type === 'terminal' && typeof terminalId === 'string') {
+        const terminal = this.terminals.get(`${sessionId}\0${terminalId}`)
+        const call = [...this.calls.values()].find(
+          known => known.sessionId === sessionId && known.content.some(shown => isRecord(shown) && shown.terminalId === terminalId),
+        )
+        return [
+          {
+            id: `${type}:${terminalId}`,
+            kind: 'command',
+            label: terminal?.command ?? '',
+            toolCallId: call?.toolCallId,
+            stoppable: terminal?.cancel || undefined,
+          },
+        ]
+      }
+      if (type === 'tool_call' && typeof toolCallId === 'string') {
+        const call = this.calls.get(`${sessionId}\0${toolCallId}`)
+        const kind = call?.waits ? 'timer' : 'task'
+        return [{ id: `${type}:${toolCallId}`, kind, label: call?.title ?? '', toolCallId, stoppable: call?.cancel || undefined }]
+      }
+      return [{ id: `unknown:${index}`, kind: 'task', label: '' }]
+    })
+  }
+
+  /** The request that stops one of them alone, while the agent says it can be. */
+  cancelRequest(sessionId: string, id: string): { method: string; params: unknown } | undefined {
+    const [type] = id.split(':', 1)
+    const named = id.slice(type!.length + 1)
+    const key = `${sessionId}\0${named}`
+    if (type === 'terminal' && this.terminals.get(key)?.cancel)
+      return { method: 'terminal/cancel', params: { sessionId, terminalId: named } }
+    if (type === 'tool_call' && this.calls.get(key)?.cancel) return { method: 'tool_call/cancel', params: { sessionId, toolCallId: named } }
+    return undefined
   }
 
   /** A new turn of the session: what its ended calls held is not added to any more. */
