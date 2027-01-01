@@ -2,7 +2,7 @@
 // harness alike. A line says who asked, which service was asked for which model, how it ended, how long it took, the
 // tokens the service reported and what it cost when that is known. It never holds a request, a reply, a header or a key.
 // It is usage metadata, not audit: nothing here grants or records a permission.
-import { mkdir, readFile, stat } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import {
@@ -14,7 +14,7 @@ import {
   type TokenUsage,
   type UsageGroup,
 } from '@latch-code/protocol'
-import { redactKnownSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { ledgerEntry, summarizeEntries } from './usage-stats.ts'
 import { appendLine, closeLastLine, DAY_MS, monthOf, pruneMonths, readMonths, scanLines } from './usage-log.ts'
 
@@ -258,8 +258,10 @@ export class UsageLedger {
     return use
   }
 
+  /** In place and not synced, as every request writes it: a sums file cut short only means counting the ledger again. */
   private async writeTotals(month: string, use: Map<string, MonthUse>, bytes: number): Promise<void> {
-    await writeFileAtomic(this.totalsPath(month), JSON.stringify({ version: TOTALS_VERSION, month, bytes, use: Object.fromEntries(use) }))
+    const text = JSON.stringify({ version: TOTALS_VERSION, month, bytes, use: Object.fromEntries(use) })
+    await writeFile(this.totalsPath(month), text, { mode: 0o600 })
   }
 
   private closeLastLine(path: string): Promise<void> {
