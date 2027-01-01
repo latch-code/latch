@@ -5,7 +5,7 @@ import { DeliveredMarkdown, MessageContent, MessageInlineTextContext, plainTextN
 import { PlanText } from '../src/composer/ApprovalDrawer.tsx'
 import { DraftExcerpt } from '../src/shell/WorkbenchDecision.tsx'
 import { ErrorBoundary } from '../src/components/ErrorBoundary.tsx'
-import { exceedsMarkdownNesting, MAX_LINE_CONTAINERS, MAX_OPEN_DELIMITERS, MAX_TREE_DEPTH } from '../src/markdownNesting.ts'
+import { exceedsMarkdownLimits, MAX_LINE_CONTAINERS, MAX_OPEN_DELIMITERS, MAX_ROWS, MAX_TREE_DEPTH } from '../src/markdownNesting.ts'
 import { nonIconHrefs } from './file-icon-markup.ts'
 
 const markText = (chunk: string) => createElement('mark', null, chunk)
@@ -348,15 +348,38 @@ describe('message markdown', () => {
     expect(quote).toContain('<strong>e</strong>')
     expect(quote).not.toContain('message-plain')
     const code = '```c\n' + Array.from({ length: 400 }, (_, i) => `char* p${i} = *q${i}; int **r = a*b;`).join('\n') + '\n```'
-    expect(exceedsMarkdownNesting(code)).toBe(false)
+    expect(exceedsMarkdownLimits(code)).toBe(false)
     expect(render(code)).toContain('class="message-code is-collapsed"')
     const long = Array.from({ length: 200 }, () => '**粗体** 和 *斜体* 与 ~~删除~~').join('\n')
     expect(render(long)).toContain('<strong>粗体</strong>')
   })
 
+  it('shows a reply of more than 10,000 list items or table rows, or more than 1 MB, as plain text', () => {
+    const lines = (count: number, line: string) => Array.from({ length: count }, () => line).join('\n')
+    expect(MAX_ROWS).toBe(10_000)
+    for (const [head, line] of [
+      ['', '- a'],
+      ['', '1. a'],
+      ['> ', '> * a'],
+      ['| a | b |\n| --- | :-: |\n', '| 1 | 2 |'],
+      ['a | b\n--- | ---\n', '1 | 2'],
+    ] as const) {
+      expect(exceedsMarkdownLimits(head + lines(9_990, line))).toBe(false)
+      expect(exceedsMarkdownLimits(head + lines(10_001, line))).toBe(true)
+    }
+    expect(render(lines(10_001, '- a'), true)).toContain(`<p class="message-plain-note">${plainTextNote()}</p>`)
+    // What looks like an item inside fenced code is code, however the fence is opened, and prose has no rows.
+    expect(exceedsMarkdownLimits('```diff\n' + lines(20_000, '- a') + '\n```')).toBe(false)
+    expect(exceedsMarkdownLimits('1. 日志：\n   ~~~~\n' + lines(20_000, '   - a') + '\n   ~~~\n- a\n   ~~~~')).toBe(false)
+    expect(exceedsMarkdownLimits('```\n```\n' + lines(10_001, '- a'))).toBe(true)
+    expect(exceedsMarkdownLimits(lines(20_000, '一行 | 文字'))).toBe(false)
+    expect(exceedsMarkdownLimits('a'.repeat(1024 * 1024))).toBe(false)
+    expect(exceedsMarkdownLimits('a'.repeat(1024 * 1024 + 1))).toBe(true)
+  })
+
   it('checks the parsed depth after the cheap estimate and fails closed when the pipeline throws', () => {
     expect(MAX_TREE_DEPTH).toBeLessThan(MAX_LINE_CONTAINERS * 2)
-    expect(exceedsMarkdownNesting('*'.repeat(MAX_OPEN_DELIMITERS + 1) + 'a' + '*'.repeat(MAX_OPEN_DELIMITERS + 1))).toBe(true)
+    expect(exceedsMarkdownLimits('*'.repeat(MAX_OPEN_DELIMITERS + 1) + 'a' + '*'.repeat(MAX_OPEN_DELIMITERS + 1))).toBe(true)
     expect(renderMarkdown({ children: '>'.repeat(MAX_TREE_DEPTH + 1) + ' a' })).toBeNull()
     expect(
       renderMarkdown({

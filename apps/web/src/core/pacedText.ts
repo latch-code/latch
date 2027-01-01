@@ -4,6 +4,11 @@ export const REVEAL_MS = 180
 export const CATCH_UP_CHARS = 1200
 /** A frame that came late (a busy page, a throttled tab) counts as this long at most, so the reveal never lurches. */
 const MAX_FRAME_MS = 50
+/** Text that is expensive to draw still moves this often. */
+const LONGEST_PAUSE_MS = 120
+
+/** How long to leave the page alone after a paint of growing text that took `cost`: three times as long, for typing and scrolling. */
+export const paintPause = (cost: number): number => Math.min(3 * cost, LONGEST_PAUSE_MS)
 
 /** How fast to show what is waiting, in characters per millisecond; `undefined` when it should all show now. */
 export function revealRate(shown: number, target: number): number | undefined {

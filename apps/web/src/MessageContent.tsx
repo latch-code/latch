@@ -45,7 +45,7 @@ import { KnownFilesContext, ReplySettled, useKnownFiles } from './components/Fil
 import { ReplyFileIcon } from './components/ReplyFileIcon.tsx'
 import { hasHiddenCharacters, VisibleText } from './components/VisibleText.tsx'
 import { codePathCandidate, linkTarget, namesPath, referenceName, referenceText, urlScheme } from './fileReference.ts'
-import { exceedsMarkdownNesting, MAX_TREE_DEPTH, treeDepth } from './markdownNesting.ts'
+import { exceedsMarkdownLimits, MAX_TREE_DEPTH, treeDepth } from './markdownNesting.ts'
 import { createStreamingMarkdown, useStreamingMarkdown } from './markdown/renderBlocks.tsx'
 import { codexDirectives } from './markdown/codexDirectives.ts'
 import { plainBlock } from './markdown/plainBlocks.ts'
@@ -96,7 +96,7 @@ const COPY = defineCopy(
     imagePrefix: '图片：',
     table: '表格，可横向滚动',
     footnotes: '注释',
-    plainText: '结构过深，按纯文本显示',
+    plainText: '按纯文本显示',
     alertNote: '说明',
     alertTip: '建议',
     alertImportant: '重点',
@@ -123,7 +123,7 @@ const COPY = defineCopy(
     imagePrefix: 'Image: ',
     table: 'Table, scrolls sideways',
     footnotes: 'Footnotes',
-    plainText: 'Nested too deep, shown as plain text',
+    plainText: 'Shown as plain text',
     alertNote: 'Note',
     alertTip: 'Tip',
     alertImportant: 'Important',
@@ -1596,8 +1596,8 @@ export const MessageContent = memo(function MessageContent({
       ),
     [path, remarkRehypeOptions, messageComponents, onOpenFile, footnoteLabel],
   )
-  const tooDeep = useMemo(() => exceedsMarkdownNesting(normalized), [normalized])
-  const rendered = useStreamingMarkdown(renderer, normalized, streaming && path === undefined, tooDeep)
+  const plainOnly = useMemo(() => exceedsMarkdownLimits(normalized), [normalized])
+  const rendered = useStreamingMarkdown(renderer, normalized, streaming && path === undefined, plainOnly)
   const files = useMemo(
     () => ({
       path,
@@ -1714,12 +1714,12 @@ const reasoningChild = (source: string, child: ReactNode, index: number) => (
 /**
  * A stretch of reported reasoning: the reply's Markdown pipeline (the same parser, depth limit, URL rule and, while it
  * arrives, the same block reuse and display-only closing of unfinished marks) restricted to paragraphs, lists,
- * emphasis and inline code. Text with hidden characters, or that nests too deeply, is shown plain with every
+ * emphasis and inline code. Text with hidden characters, or that nests too deeply or is too long, is shown plain with every
  * character visible.
  */
 export const ReasoningContent = memo(function ReasoningContent({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const renderer = useMemo(() => createStreamingMarkdown(drawReasoning, reasoningChild), [])
-  const plain = useMemo(() => hasHiddenCharacters(text) || exceedsMarkdownNesting(text), [text])
+  const plain = useMemo(() => hasHiddenCharacters(text) || exceedsMarkdownLimits(text), [text])
   const rendered = useStreamingMarkdown(renderer, text, streaming, plain)
   if (rendered === null)
     return (
@@ -1748,9 +1748,9 @@ function PlainText({ text }: { text: string }) {
   )
 }
 
-/** Markdown elements, or null when the text nests too deeply (or the pipeline fails) and must be shown plain. */
+/** Markdown elements, or null when the text nests too deeply or is too long (or the pipeline fails) and must be shown plain. */
 export function renderMarkdown(options: Options): ReactNode | null {
-  if (exceedsMarkdownNesting(options.children ?? '')) return null
+  if (exceedsMarkdownLimits(options.children ?? '')) return null
   // `Markdown` is synchronous and uses no hooks, so its parse and conversion errors can be caught here.
   try {
     return Markdown(options)
