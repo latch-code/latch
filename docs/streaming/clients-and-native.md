@@ -136,6 +136,7 @@ Host 同时声明 `workItems` 与 `workItemTurns` 时启用「会话 | 看板」
 ### Android 的命令、目标与提问
 
 - **规则与 iPhone 一致。** `:core` 的 `SessionCommands.kt`、`SessionGoal.kt` 与 `QuestionLimits.kt` 判断 `/` 归谁、目标条有哪些按钮、提问的答案能否提交，已回答的提问由 `ConversationProjection.kt` 按同样的规则折叠。会话的命令、目标与能否清空只取自已打开窗口里的实时详情，缓存的正文不带这些。Harness 自己开始的一轮单独成行，以起因为标题。
+- **工具行。** `ToolRows.kt` 按消息的 `state`、`startedAt` 与 `completedAt` 给出状态和用时，规则同网页的 `shownToolState`；运行中的用时按手机时钟。输出预览是前 2 行与后 6 行，点开显示 Host 发来的全部内容。
 - **清空上下文。** 「＋」菜单在能清空的会话里都提供，内置 Harness 还可用 `/clear`。标记只在内存里，由下一条空闲时发出的消息带上 `freshContext`；排队、追加与目标条的按钮不带。会话开始运行、上下文已经清空或换电脑时取消标记。
 - **尚未实现。** 旁支提问；模型、思考与权限的控件（Host 拒发命令时的原话可能会提到它们）；真正的分叉，「从这里分叉」只用这一轮的文字新建会话；下载附件与工具图片，只显示名称、格式与大小。
 

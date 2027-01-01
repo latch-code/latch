@@ -141,6 +141,7 @@ object EditionHooks : EditionBridge {
       if (language == "en") viewModel.updateAppearance(language = LanguageChoice.EN)
       if (!scene.isNullOrBlank()) {
         ScreensStage.applyCannedScene(scene, viewModel)
+        if (scene == "reply-written") TextStage.write(viewModel)
         if (scene == "project-desk-reading") {
           repeat(30) { step ->
             delay(1_200)
@@ -665,7 +666,7 @@ object ScreensStage {
         },
       )
     }
-    viewModel.hydrateStageState { HarnessStage.apply(scene, it) }
+    viewModel.hydrateStageState { TextStage.apply(scene, HarnessStage.apply(scene, it)) }
   }
 }
 

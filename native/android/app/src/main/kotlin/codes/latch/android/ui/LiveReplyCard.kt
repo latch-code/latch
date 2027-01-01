@@ -48,6 +48,7 @@ internal fun LiveStreamingTailObserver(
   isZh: Boolean,
   onKeepPinnedToBottom: () -> Unit,
   onLiveComposed: ((parseMs: Double) -> Unit)?,
+  onOpened: () -> Unit,
 ) {
   val live by liveStreamFlow.collectAsState()
   if (!live.isRunning && live.text.isEmpty() && live.reasoning.isEmpty()) return
@@ -62,6 +63,7 @@ internal fun LiveStreamingTailObserver(
     isZh = isZh,
     onKeepPinnedToBottom = onKeepPinnedToBottom,
     onLiveComposed = onLiveComposed,
+    onOpened = onOpened,
   )
 }
 
@@ -76,6 +78,7 @@ private fun LiveStreamingReplyCard(
   isZh: Boolean,
   onKeepPinnedToBottom: () -> Unit,
   onLiveComposed: ((parseMs: Double) -> Unit)?,
+  onOpened: () -> Unit,
 ) {
   val colors = LocalLatchColors.current
   val reducedMotion = LocalReducedMotion.current
@@ -127,7 +130,7 @@ private fun LiveStreamingReplyCard(
     }
 
     if (blocks.isNotEmpty()) {
-      RichMarkdownBlocksView(blocks, isZh = isZh)
+      RichMarkdownBlocksView(blocks, isZh = isZh, onOpened = onOpened)
     } else if (isRunning && liveText.isEmpty()) {
       Text(
         text = if (isZh) "Agent 正在执行…" else "Agent is working…",

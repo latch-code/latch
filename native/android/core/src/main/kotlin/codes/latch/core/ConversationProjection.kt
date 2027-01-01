@@ -489,11 +489,19 @@ object SyntaxHighlighter {
  */
 object AnsiParser {
   private val cache = BoundedLruCache<Int, List<AnsiSegment>>(256)
-  private val CSI_REGEX = Regex("\u001B\\[([0-9;]*)([A-Za-z])")
+  private val CSI_REGEX = Regex("\u001B\\[([0-?]*)[ -/]*([@-~])|\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)?|\u001B[ -/]*[0-~]?|\u009B[0-?]*[ -/]*[@-~]")
 
-  fun parse(raw: String): List<AnsiSegment> {
-    if (raw.isEmpty()) return emptyList()
-    if (!raw.contains('\u001B')) return listOf(AnsiSegment(SecurityText.escapeSecurityText(raw)))
+  /** What breaks and sets in a line belongs to the output; every other control character is spelled out. */
+  private val PRINTED = Regex("[^\\n\\t]+")
+  private fun visible(text: String) = PRINTED.replace(text) { SecurityText.escapeSecurityText(it.value) }
+
+  /** A terminal shows what was written last over a line: a progress bar is one line. */
+  fun lastWrite(line: String): String = line.removeSuffix("\r").substringAfterLast('\r')
+
+  fun parse(output: String): List<AnsiSegment> {
+    if (output.isEmpty()) return emptyList()
+    val raw = if ('\r' in output) output.split('\n').joinToString("\n", transform = ::lastWrite) else output
+    if (!raw.contains('\u001B') && !raw.contains('\u009B')) return listOf(AnsiSegment(visible(raw)))
     val cacheKey = 31 * raw.hashCode() + raw.length
     if (raw.length <= 16_384) {
       cache.get(cacheKey)?.let { return it }
@@ -507,7 +515,7 @@ object AnsiParser {
 
     for (match in CSI_REGEX.findAll(raw)) {
       if (match.range.first > lastEnd) {
-        val slice = SecurityText.escapeSecurityText(raw.substring(lastEnd, match.range.first))
+        val slice = visible(raw.substring(lastEnd, match.range.first))
         if (slice.isNotEmpty()) out.add(AnsiSegment(slice, curColor, bold, dim))
       }
       lastEnd = match.range.last + 1
@@ -540,7 +548,7 @@ object AnsiParser {
       }
     }
     if (lastEnd < raw.length) {
-      val tail = SecurityText.escapeSecurityText(raw.substring(lastEnd))
+      val tail = visible(raw.substring(lastEnd))
       if (tail.isNotEmpty()) out.add(AnsiSegment(tail, curColor, bold, dim))
     }
     if (raw.length <= 16_384) cache.put(cacheKey, out)
@@ -925,9 +933,10 @@ data class ProjectedToolCall(
   val displayCommand: String,
   val commandSpans: List<SyntaxSpan>,
   val shellWrapper: String?,
-  val status: String,
-  val outputPreview: String,
-  val ansiOutput: List<AnsiSegment>,
+  val state: ToolState,
+  /** All the Host sent of it, without the runtime's codes. */
+  val output: String,
+  val time: ToolTime? = null,
   val filePath: String? = null,
   val additions: Int = 0,
   val deletions: Int = 0,
@@ -1134,11 +1143,6 @@ object TranscriptTurnProjector {
     return result
   }
 
-  /** The runtime's codes are part of a stored output and not for a person. */
-  private val codes = Regex("(^|\\n\\n)(?:TOOL_[A-Z_]+|QUESTION_CLOSED):[^\\S\\n]*")
-
-  private fun withoutCode(text: String): String = if ("TOOL_" in text || "QUESTION_CLOSED" in text) text.replace(codes, "$1") else text
-
   private fun buildTurn(
     bucket: List<JsonObject>,
     prevById: Map<String, ProjectedTurn>,
@@ -1212,7 +1216,6 @@ object TranscriptTurnProjector {
           val tid = to["id"]?.strOrNull() ?: "$mid:${toolCalls.size}"
           val rawCmd = to["command"]?.strOrNull() ?: to["title"]?.strOrNull() ?: tname
           val unwrapped = ShellUnwrap.unwrap(rawCmd)
-          val outPreview = (to["output"]?.strOrNull() ?: to["result"]?.strOrNull() ?: "").take(2400)
           val path = to["path"]?.strOrNull()
           if (path != null) changedFiles.add(path)
           toolCalls.add(
@@ -1222,9 +1225,8 @@ object TranscriptTurnProjector {
               displayCommand = unwrapped.command,
               commandSpans = SyntaxHighlighter.tokenizeShell(unwrapped.command),
               shellWrapper = unwrapped.shell,
-              status = to["status"]?.strOrNull() ?: "done",
-              outputPreview = outPreview,
-              ansiOutput = AnsiParser.parse(outPreview.take(800)),
+              state = ToolState.reported(to["status"]?.strOrNull()),
+              output = to["output"]?.strOrNull() ?: to["result"]?.strOrNull() ?: "",
               filePath = path,
               additions = (to["additions"] as? JsonPrimitive)?.intOrNull ?: 0,
               deletions = (to["deletions"] as? JsonPrimitive)?.intOrNull ?: 0,
@@ -1256,7 +1258,8 @@ object TranscriptTurnProjector {
         if (tname != "ask_user" || answered == null && msgState in setOf("cancelled", "failed")) {
           val rawCmd = singleToolObj?.get("command")?.strOrNull() ?: singleToolObj?.get("title")?.strOrNull() ?: tname
           val unwrapped = ShellUnwrap.unwrap(rawCmd)
-          val outPreview = withoutCode(singleToolObj?.get("output")?.strOrNull() ?: rawText).take(2400)
+          val report = ToolState.report(m, rawText)
+          val state = ToolState.of(m, report)
           val path = singleToolObj?.get("path")?.strOrNull()
           if (path != null) changedFiles.add(path)
           (singleToolObj?.get("diffs") as? JsonArray)?.forEach { dEl ->
@@ -1269,9 +1272,9 @@ object TranscriptTurnProjector {
               displayCommand = unwrapped.command,
               commandSpans = SyntaxHighlighter.tokenizeShell(unwrapped.command),
               shellWrapper = unwrapped.shell,
-              status = singleToolObj?.get("status")?.strOrNull() ?: "done",
-              outputPreview = outPreview,
-              ansiOutput = AnsiParser.parse(outPreview.take(800)),
+              state = state,
+              output = ToolState.withoutCode(report),
+              time = ToolTime.of(m, state),
               filePath = path,
             ),
           )
@@ -1312,7 +1315,7 @@ object TranscriptTurnProjector {
 
     val evidence = SessionEvidence.collect(bucket)
     val toolFp = toolCalls.fold(1) { acc, tc ->
-      31 * acc + tc.id.hashCode() + tc.status.hashCode() + tc.outputPreview.length + tc.displayCommand.hashCode()
+      31 * acc + tc.id.hashCode() + tc.state.hashCode() + tc.time.hashCode() + tc.output.hashCode() + tc.displayCommand.hashCode()
     }
     val uiFp = uiCards.fold(1) { acc, card -> 31 * acc + card.hashCode() }
     val fp = TurnFingerprint(

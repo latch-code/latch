@@ -150,12 +150,12 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 
 | 命令 / 用例 | 验证范围 |
 | --- | --- |
-| `cd native/android && ./gradlew :core:test` | JUnit 4 校验全部共享向量、`EncryptedVault`、`PacedTextReveal`、Markdown 解析、`/` 的归属与提问限制 |
+| `cd native/android && ./gradlew :core:test` | JUnit 4 校验全部共享向量、`EncryptedVault`、`PacedTextReveal`、Markdown 解析（含边写边读）、工具行的状态与输出预览、`/` 的归属与提问限制 |
 | `cd native/android && ./gradlew :app:testScreensDebugUnitTest :app:testProductDebugUnitTest` | 核对两个构建变体的 Agent 投影、主对话归属、待核对命令与失效处理，以及会话命令、清空标记与提问限制 |
 | `pnpm test --project @latch-code/host-android` | `apps/host/test/native-android.test.ts`（需 JDK 21 `JAVA_HOME`）：TLS 1.3 mTLS、六位核对码、`outer-pad-v2` 中继、304 ETag、`delta-v2` SSE、看板、个人 Agent、窗口续期与撤销墓碑 |
 | `e2e/android-app.e2e.ts` | 构建 `assembleProductDebug`，核对开源与品牌许可声明，并扫描全部 `classes*.dex` 确认不含 `ScreensStage`、`LiveSoftwareKeys`、`RenderProbe` 等测试符号 |
 
-模拟器交互验收仅使用 `codes.latch.android.screens` 变体与本次新建、用毕即删的 AVD，连接 `startTestHost`（端口 `0`）或通过 `--es latch_scene <prompt-queue|question|question-form|question-async|question-async-finished|agent-home|agent-first|agent-starting|agent-unconfirmed|agent-retry|agent-chat|agent-sources|project-desk|project-desk-result|project-desk-room|slash-harness|slash-search|slash-unlisted|slash-built-in|goal|goal-blocked|context-clearing|context-cleared|question-limits>`、`--es latch_theme <light|dark>` 与 `--es latch_language en` 验收布局与运行时字节码。
+模拟器交互验收仅使用 `codes.latch.android.screens` 变体与本次新建、用毕即删的 AVD，连接 `startTestHost`（端口 `0`）或通过 `--es latch_scene <prompt-queue|question|question-form|question-async|question-async-finished|agent-home|agent-first|agent-starting|agent-unconfirmed|agent-retry|agent-chat|agent-sources|project-desk|project-desk-result|project-desk-room|slash-harness|slash-search|slash-unlisted|slash-built-in|goal|goal-blocked|context-clearing|context-cleared|question-limits|reply-written|tool-rows>`、`--es latch_theme <light|dark>` 与 `--es latch_language en` 验收布局与运行时字节码。
 
 ## 性能测量
 

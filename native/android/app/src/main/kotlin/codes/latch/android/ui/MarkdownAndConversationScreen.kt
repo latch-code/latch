@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.SystemClock
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -84,6 +85,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,13 +116,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import codes.latch.android.model.ApprovalCardItem
@@ -140,9 +138,7 @@ import codes.latch.android.model.mayRun
 import codes.latch.android.model.slashContext
 import codes.latch.android.theme.LatchColors
 import codes.latch.android.theme.LocalLatchColors
-import codes.latch.core.AnsiSegment
 import codes.latch.core.AttachmentLabel
-import codes.latch.core.ProjectedToolCall
 import codes.latch.core.ProjectedTurn
 import codes.latch.core.QuestionRecord
 import codes.latch.core.SessionEvidence
@@ -280,6 +276,9 @@ fun ConversationScreen(
   val initialSaved = remember(sessionId) { ConversationScrollMemory.restore(sessionId) }
   var isFollowingBottom by remember(sessionId) { mutableStateOf(initialSaved == null) }
   var prePrependAnchor by remember(sessionId) { mutableStateOf<Pair<String, Int>?>(null) }
+  // What a reader has just opened stays where it is, also when it pushes the end out of view.
+  var openedAt by remember { mutableLongStateOf(0L) }
+  val onOpened = { openedAt = SystemClock.uptimeMillis() }
 
   val scrollEscapeConnection = remember(sessionId) {
     object : NestedScrollConnection {
@@ -349,14 +348,7 @@ fun ConversationScreen(
       onAbandonPendingWrite = onAbandonPendingWrite,
     )
 
-    val visibleTurns = remember(state.projectedTurns, findQuery) {
-      val q = findQuery.trim().lowercase()
-      if (q.isEmpty()) state.projectedTurns
-      else state.projectedTurns.filter {
-        it.userText.lowercase().contains(q) || it.assistantText.lowercase().contains(q) ||
-          it.ownTurn?.words(isZh)?.lowercase()?.contains(q) == true
-      }
-    }
+    val visibleTurns = rememberFoundTurns(sessionId, state.projectedTurns, findQuery, isZh)
     val totalListCount = visibleTurns.size + 1 // +1 for leaf-isolated `live_streaming_tail` slot
 
     // Restore saved anchor or jump to latest on initial session open
@@ -386,7 +378,9 @@ fun ConversationScreen(
       snapshotFlow { listState.layoutInfo.viewportSize.height to listState.canScrollForward }
         .distinctUntilChanged()
         .collect { (_, hidden) ->
-          if (hidden && isFollowingBottom && !listState.isScrollInProgress && findQuery.isBlank()) {
+          if (hidden && SystemClock.uptimeMillis() - openedAt < 1_000) {
+            isFollowingBottom = false
+          } else if (hidden && isFollowingBottom && !listState.isScrollInProgress && findQuery.isBlank()) {
             listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0), Int.MAX_VALUE / 4)
           }
         }
@@ -482,6 +476,7 @@ fun ConversationScreen(
               { onForkFromTurn(turn.userText.ifBlank { turn.assistantText.take(200) }) }
             },
             onComposed = onSettledTurnComposed,
+            onOpened = onOpened,
           )
           if (evidenceEnabled && turn.sessionEvidence.isNotEmpty()) {
             AgentSources(turn.sessionEvidence, sourceIndex, isZh) { source ->
@@ -504,6 +499,7 @@ fun ConversationScreen(
               }
             },
             onLiveComposed = onLiveTailComposed,
+            onOpened = onOpened,
           )
         }
       }
@@ -1752,6 +1748,7 @@ private fun ProjectedTurnRow(
   onOpenTurnChanges: () -> Unit,
   onForkTurn: (() -> Unit)?,
   onComposed: (() -> Unit)?,
+  onOpened: () -> Unit,
 ) {
   SideEffect { onComposed?.invoke() }
   val colors = LocalLatchColors.current
@@ -1885,7 +1882,7 @@ private fun ProjectedTurnRow(
 
     // 5. Grouped Tool Steps with 14-Role Shell Highlighting + 7-Color ANSI Output
     if (turn.toolCalls.isNotEmpty()) {
-      ToolWorkSegmentCard(steps = turn.toolCalls, isZh = isZh, onOpenFile = onOpenFile)
+      ToolWorkSegmentCard(steps = turn.toolCalls, isZh = isZh, onOpenFile = onOpenFile, onOpened = onOpened)
     }
 
     for (record in turn.questionRecords) if (record.waited) key(record.messageId) { QuestionRecordView(record, isZh) }
@@ -1932,6 +1929,7 @@ private fun ProjectedTurnRow(
         onOpenFile = onOpenFile,
         onFillPrompt = onFillPrompt,
         onSendPrompt = onSendPrompt,
+        onOpened = onOpened,
       )
     }
 
@@ -2056,95 +2054,6 @@ private fun AttachmentLabels(attachments: List<AttachmentLabel>, isZh: Boolean) 
   }
 }
 
-@Composable
-private fun ToolWorkSegmentCard(
-  steps: List<ProjectedToolCall>,
-  isZh: Boolean,
-  onOpenFile: (String) -> Unit,
-) {
-  val colors = LocalLatchColors.current
-  var expanded by rememberSaveable { mutableStateOf(false) }
-
-  Column(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(10.dp))
-      .background(colors.sunken)
-      .border(1.dp, colors.line, RoundedCornerShape(10.dp))
-      .padding(10.dp),
-  ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .clickable { expanded = !expanded },
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text(
-        text = if (isZh) "执行了 ${steps.size} 步工具调用" else "${steps.size} tool steps",
-        style = MaterialTheme.typography.labelMedium,
-        color = colors.ink2,
-        modifier = Modifier.weight(1f),
-      )
-      Text(
-        text = if (expanded) (if (isZh) "收起 ▴" else "Hide ▴") else (if (isZh) "展开 ▾" else "Show ▾"),
-        style = MaterialTheme.typography.labelMedium,
-        color = colors.muted,
-      )
-    }
-    if (expanded) {
-      steps.forEach { st ->
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          val cmdAnnotated = remember(st.displayCommand, colors.isDark) {
-            buildSyntaxAnnotatedString(st.displayCommand, st.commandSpans, colors)
-          }
-          Text(
-            text = cmdAnnotated,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp,
-            modifier = Modifier.weight(1f),
-          )
-          st.filePath?.let { fp ->
-            Text(
-              text = fp.substringAfterLast('/'),
-              style = MaterialTheme.typography.labelSmall,
-              color = colors.contentPathInk,
-              modifier = Modifier
-                .padding(start = 6.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(colors.contentChipWash)
-                .clickable { onOpenFile(fp) }
-                .padding(horizontal = 5.dp, vertical = 2.dp),
-            )
-          }
-          st.shellWrapper?.let { sh ->
-            Text(
-              text = sh,
-              style = MaterialTheme.typography.labelSmall,
-              color = colors.faint,
-              modifier = Modifier.padding(start = 6.dp),
-            )
-          }
-        }
-        if (st.ansiOutput.isNotEmpty()) {
-          Spacer(Modifier.height(4.dp))
-          val ansiAnnotated = remember(st.id, st.outputPreview.length, colors.isDark) {
-            buildAnsiAnnotatedString(st.ansiOutput, colors)
-          }
-          Text(
-            text = ansiAnnotated,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            lineHeight = 16.sp,
-            maxLines = 8,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
-    }
-  }
-}
-
 /**
  * Multi-rank layered DAG Mermaid diagram renderer (`flowchart TD` / `flowchart LR` / `sequenceDiagram` / `stateDiagram`)
  * with horizontal & vertical rank support, edge labels, and source toggle.
@@ -2257,24 +2166,6 @@ private fun MermaidNodeBox(label: String, colors: LatchColors) {
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
     )
-  }
-}
-
-private fun buildAnsiAnnotatedString(
-  segments: List<AnsiSegment>,
-  colors: LatchColors,
-): AnnotatedString = buildAnnotatedString {
-  for (seg in segments) {
-    val base = seg.color?.let { colors.ansiColor(it) } ?: colors.ink2
-    val fg = if (seg.dim) base.copy(alpha = 0.65f) else base
-    withStyle(
-      SpanStyle(
-        color = fg,
-        fontWeight = if (seg.bold) FontWeight.SemiBold else FontWeight.Normal,
-      ),
-    ) {
-      append(seg.text)
-    }
   }
 }
 
@@ -2994,71 +2885,6 @@ private fun QuestionLimitLine(words: String, broken: Boolean, colors: LatchColor
 }
 
 // --- In-Conversation Search & User-Prompt Index Sheet (`ConversationFindSheet.swift`) ---
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ConversationFindAndIndexSheet(
-  turns: List<ProjectedTurn>,
-  query: String,
-  isZh: Boolean,
-  onQueryChange: (String) -> Unit,
-  onJumpToTurn: (String) -> Unit,
-  onDismiss: () -> Unit,
-) {
-  val colors = LocalLatchColors.current
-  ModalBottomSheet(
-    onDismissRequest = onDismiss,
-    containerColor = colors.raised,
-    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-  ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-      Text(if (isZh) "会话内查找与提问目录" else "Find & Turn Index", style = MaterialTheme.typography.titleMedium, color = colors.ink)
-      Spacer(Modifier.height(8.dp))
-      OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        placeholder = { Text(if (isZh) "筛选消息关键词…" else "Filter messages…") },
-        singleLine = true,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
-      )
-      Spacer(Modifier.height(10.dp))
-      Text(
-        text = if (isZh) "轮次目录 (${turns.size})" else "Turns (${turns.size})",
-        style = MaterialTheme.typography.labelMedium,
-        color = colors.muted,
-      )
-      Spacer(Modifier.height(6.dp))
-      LazyColumn(modifier = Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        itemsIndexed(turns, key = { _, t -> t.id }) { idx, t ->
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(10.dp))
-              .background(colors.sunken)
-              .clickable { onJumpToTurn(t.id) }
-              .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text("#${idx + 1}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.muted)
-            Spacer(Modifier.width(10.dp))
-            Text(
-              text = t.userText.ifBlank {
-                listOfNotNull(t.ownTurn?.words(isZh), t.assistantText.lineSequence().firstOrNull()?.ifBlank { null }).joinToString(" · ")
-              }.ifBlank { if (isZh) "附件消息" else "Attachments" },
-              style = MaterialTheme.typography.bodyMedium,
-              color = colors.ink,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f),
-            )
-          }
-        }
-      }
-      Spacer(Modifier.height(16.dp))
-    }
-  }
-}
 
 // --- Multi-Scope `/changes` Review Sheet (`turn | session | uncommitted | base`) & Turn Undo/Redo ---
 

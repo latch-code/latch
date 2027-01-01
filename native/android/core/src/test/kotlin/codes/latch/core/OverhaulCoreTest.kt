@@ -118,7 +118,7 @@ class OverhaulCoreTest {
     assertTrue("Its card stands below the conversation", open.questionRecords.isEmpty() && open.toolCalls.isEmpty())
     val closed = turn("cancelled", "QUESTION_CLOSED: 提问已结束，没有回答。")
     assertTrue(closed.questionRecords.isEmpty())
-    assertEquals("Pick a strategy" to "提问已结束，没有回答。", closed.toolCalls.single().let { it.displayCommand to it.outputPreview })
+    assertEquals("Pick a strategy" to "提问已结束，没有回答。", closed.toolCalls.single().let { it.displayCommand to it.output })
   }
 
   @Test
@@ -132,7 +132,7 @@ class OverhaulCoreTest {
     })).single().toolCalls.single()
     assertEquals("read_file", step.name)
     assertEquals("read_file", step.displayCommand)
-    assertEquals("No such file\n\n1\nsee TOOL_LOG: kept", step.outputPreview)
+    assertEquals("No such file\n\n1\nsee TOOL_LOG: kept", step.output)
   }
 
   @Test
@@ -193,7 +193,7 @@ class OverhaulCoreTest {
     assertEquals("顺便加上 14 色代码高亮", turn0.steeredNotes[0].text)
     assertEquals(1, turn0.toolCalls.size)
     assertEquals("./gradlew :core:test", turn0.toolCalls[0].displayCommand)
-    assertEquals(AnsiColorKind.GREEN, turn0.toolCalls[0].ansiOutput.first().color)
+    assertEquals(AnsiColorKind.GREEN, AnsiParser.parse(turn0.toolCalls[0].output).first().color)
     assertTrue(turn0.assistantFileCandidates.contains("native/android/core/ConversationProjection.kt"))
 
     // Append a second turn; Turn 0 MUST preserve exact object identity & contentVersion!

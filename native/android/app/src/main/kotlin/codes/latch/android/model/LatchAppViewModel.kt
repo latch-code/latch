@@ -3335,9 +3335,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
                 displayCommand = ts.displayCommand,
                 commandSpans = codes.latch.core.SyntaxHighlighter.tokenizeShell(ts.displayCommand),
                 shellWrapper = ts.shellWrapper,
-                status = ts.status,
-                outputPreview = ts.outputPreview,
-                ansiOutput = codes.latch.core.AnsiParser.parse(ts.outputPreview),
+                state = codes.latch.core.ToolState.reported(ts.status),
+                output = ts.outputPreview,
                 filePath = ts.filePath,
               )
             },
