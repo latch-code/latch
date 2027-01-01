@@ -1511,12 +1511,14 @@ class LatchWorkspaceClient(
     freshContext: Boolean = false,
     attachmentIds: List<String>? = null,
     fileRefs: JsonArray? = null,
+    sendAt: String? = null,
     requestId: String = UUID.randomUUID().toString(),
   ): JsonObject {
     val body = buildJsonObject {
       put("requestId", requestId)
       put("prompt", prompt)
       if (queue) put("queue", true)
+      sendAt?.let { put("sendAt", it) }
       if (steer) put("steer", true)
       if (freshContext) put("freshContext", true)
       fileRefs?.let { put("fileRefs", it) }

@@ -949,6 +949,9 @@ data class SteeredPromptNote(
   val delivery: String? = null,
 )
 
+/** A failure the Host noted in the turn. */
+data class FailureNote(val text: String, val resetsAt: Long?)
+
 /** Questions of an agent's, as one line that opens to them: those beside a reply, or the one its turn `waited` for, which stands before the reply it led to. */
 data class QuestionRecord(val messageId: String, val state: State, val rows: List<Row>, val waited: Boolean = false) {
   enum class State { OPEN, ANSWERED, SKIPPED }
@@ -1040,13 +1043,14 @@ class ProjectedTurn internal constructor(
   val ownTurn: OwnTurnCause? = null,
   /** The person's message started on an empty context. */
   val freshContext: Boolean = false,
+  val failures: List<FailureNote> = emptyList(),
   val subagentLinks: List<Pair<String, String>>, // sessionId to title
   val assistantText: String,
   val assistantBlocks: List<RichBlock>,
   val assistantFileCandidates: List<String>,
   val assistantAttachments: List<AttachmentLabel>,
   val changedFilePaths: List<String>,
-  val outcome: String, // "completed" | "failed" | "stopped" | "running"
+  val outcome: String, // "completed" | "failed" | "stopped" | "interrupted"
   internal val fingerprint: TurnFingerprint,
 ) {
   override fun equals(other: Any?): Boolean =
@@ -1070,6 +1074,7 @@ internal data class TurnFingerprint(
   val proposedPlan: Boolean = false,
   val ownTurn: OwnTurnCause? = null,
   val freshContext: Boolean = false,
+  val failures: List<FailureNote> = emptyList(),
   val subagentLinks: List<Pair<String, String>>,
   val assistantText: String,
   val assistantAttachments: List<AttachmentLabel>,
@@ -1091,6 +1096,7 @@ class ConversationProjectionGate {
       detail["messages"] ?: detail["rows"], detail["messageWindow"],
       detail["approvals"], detail["questions"], detail["queue"], detail["queueRevision"],
       detail["commands"], detail["goal"], detail["clearContext"], detail["contextCleared"],
+      summary?.get("runEnd"), summary?.get("runOutcome"), summary?.get("board"),
     )
     if (!force && current?.cached == cached && current?.fields == fields) return null
     return Ticket(fields, cached).also { current = it }
@@ -1170,6 +1176,7 @@ object TranscriptTurnProjector {
     var proposedPlan = false
     val subagents = ArrayList<Pair<String, String>>()
     val proseParts = ArrayList<String>()
+    val failures = ArrayList<FailureNote>()
     val assistantAttachments = ArrayList<AttachmentLabel>()
     val changedFiles = LinkedHashSet<String>()
     var outcome = "completed"
@@ -1190,8 +1197,17 @@ object TranscriptTurnProjector {
             rawText == record.rows.joinToString("\n\n") { it.title + it.options.joinToString("") { option -> "\n- $option" } }
         }
       }
-      if (msgState == "failed") outcome = "failed"
-      else if (msgState == "cancelled" || msgState == "stopped") outcome = "stopped"
+      // A tool that failed is a step of the turn, not its end.
+      if (rawRole == "assistant" || rawRole == "system") outcome = when {
+        outcome == "interrupted" || (m["interrupted"] as? JsonPrimitive)?.booleanOrNull == true -> "interrupted"
+        outcome == "stopped" || rawRole == "assistant" && msgState == "cancelled" -> "stopped"
+        msgState == "failed" -> "failed"
+        else -> outcome
+      }
+      if (TurnEnd.isFailureNote(m)) {
+        failures.add(FailureNote(SecurityText.escapeSecurityText(rawText.trim()), FastTime.parseIsoEpochMs(m["resetsAt"]?.strOrNull())))
+        continue
+      }
 
       if (rawRole == "user" && steered) {
         steeredNotes.add(SteeredPromptNote(mid, rawText, AttachmentLabel.fromMessage(m), m["steerDelivery"]?.strOrNull()))
@@ -1307,6 +1323,7 @@ object TranscriptTurnProjector {
       uiCards.isEmpty() &&
       questions.isEmpty() &&
       steeredNotes.isEmpty() &&
+      failures.isEmpty() &&
       assistantAttachments.isEmpty() &&
       subagents.isEmpty()
     ) {
@@ -1333,6 +1350,7 @@ object TranscriptTurnProjector {
       proposedPlan = proposedPlan,
       ownTurn = ownTurn,
       freshContext = freshContext,
+      failures = failures,
       subagentLinks = subagents,
       assistantText = combinedProse,
       assistantAttachments = assistantAttachments,
@@ -1364,6 +1382,7 @@ object TranscriptTurnProjector {
       proposedPlan = proposedPlan,
       ownTurn = ownTurn,
       freshContext = freshContext,
+      failures = failures,
       subagentLinks = subagents,
       assistantText = combinedProse,
       assistantBlocks = blocks,

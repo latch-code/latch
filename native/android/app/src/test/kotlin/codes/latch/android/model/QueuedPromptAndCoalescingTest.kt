@@ -87,6 +87,17 @@ class QueuedPromptAndCoalescingTest {
     assertEquals(QueueStatus.UNCERTAIN, uncertain!!.status)
     assertEquals("steer-unknown", uncertain.delivery)
     assertTrue(uncertain.status > paused.status)
+
+    val timed = QueuedPromptItem.fromJson(
+      buildJsonObject {
+        put("id", "q-3")
+        put("text", "Go on")
+        put("state", "waiting")
+        put("sendAt", "2027-01-01T14:31:00.000Z")
+      },
+    )
+    assertEquals(QueueStatus.WAITING, timed!!.status)
+    assertEquals(1_798_813_860_000, timed.sendAt)
   }
 
   @Test

@@ -135,10 +135,12 @@ import codes.latch.android.model.QueueStatus
 import codes.latch.android.model.QueuedPromptItem
 import codes.latch.android.model.clearRefusal
 import codes.latch.android.model.mayRun
+import codes.latch.android.model.onward
 import codes.latch.android.model.slashContext
 import codes.latch.android.theme.LatchColors
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.core.AttachmentLabel
+import codes.latch.core.LimitTime
 import codes.latch.core.ProjectedTurn
 import codes.latch.core.QuestionRecord
 import codes.latch.core.SessionEvidence
@@ -186,6 +188,8 @@ fun ConversationScreen(
   onMarkClearing: (Boolean) -> Unit = {},
   onGoalCommand: (String) -> Unit = {},
   onStartBeside: (prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) -> Unit = { _, _, _, _ -> },
+  onSendOnward: (text: String, at: Long?) -> Unit = { _, _ -> },
+  onContinueElsewhere: (upTo: String, prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) -> Unit = { _, _, _, _, _ -> },
   onNotice: (String) -> Unit = {},
   onFillCardPrompt: ((String) -> Unit)? = null,
   onSendCardPrompt: ((String) -> Unit)? = null,
@@ -248,6 +252,7 @@ fun ConversationScreen(
   val answerPending = state.sendingAnswerId != null || state.pendingWrite != null || state.sendingPrompt || state.agentRequest != null || state.projectBusy
   val canSendCard = canEditCard && !isRunning && state.pendingWrite == null && !state.sendingPrompt && !answerPending
   val attachments = state.composerAttachments[sessionId].orEmpty()
+  val onward = state.onward()
 
   val effectiveLiveFlow = liveStreamFlow ?: remember(sessionId, state.liveMessageId, state.liveText, state.liveReasoning, isRunning) {
     MutableStateFlow(
@@ -266,6 +271,7 @@ fun ConversationScreen(
   var changesSheetOpen by rememberSaveable { mutableStateOf(false) }
   var filesSheetOpen by rememberSaveable { mutableStateOf(false) }
   var newSessionPrompt by remember(sessionId) { mutableStateOf<String?>(null) }
+  var continuedUpTo by remember(sessionId) { mutableStateOf<String?>(null) }
   var referenceSessionSheetOpen by rememberSaveable { mutableStateOf(false) }
   var editingQueueItem by remember { mutableStateOf<QueuedPromptItem?>(null) }
 
@@ -477,6 +483,19 @@ fun ConversationScreen(
             },
             onComposed = onSettledTurnComposed,
             onOpened = onOpened,
+          )
+          TurnEndView(
+            turn = turn,
+            end = state.sessionFacts?.end?.takeIf { it.turn == turn.id },
+            can = onward,
+            ready = !answerPending,
+            harness = engineDisplayName(session?.harnessId),
+            isZh = isZh,
+            onSend = { text, at ->
+              isFollowingBottom = true
+              onSendOnward(text, at)
+            },
+            onNewSession = { continuedUpTo = it },
           )
           if (evidenceEnabled && turn.sessionEvidence.isNotEmpty()) {
             AgentSources(turn.sessionEvidence, sourceIndex, isZh) { source ->
@@ -849,6 +868,20 @@ fun ConversationScreen(
       onCreate = { prompt, harness, workspace, worktree, _ ->
         newSessionPrompt = null
         onStartBeside(prompt, harness, workspace, worktree)
+      },
+    )
+  }
+
+  continuedUpTo?.let { upTo ->
+    NewSessionBottomSheet(
+      state = state,
+      seedWorkItem = null,
+      near = session,
+      initialPrompt = if (isZh) "请接着这个会话继续。" else "Continue from this session.",
+      onDismiss = { continuedUpTo = null },
+      onCreate = { prompt, harness, workspace, worktree, _ ->
+        continuedUpTo = null
+        onContinueElsewhere(upTo, prompt, harness, workspace, worktree)
       },
     )
   }
@@ -1325,7 +1358,11 @@ private fun PromptQueue(
   val resumable = analysis.resumable
   val resumableIds = analysis.resumableIds
   val queueHealthy = parkedTotal == 0 && droppedItems.isEmpty() && allFreeOfDelivery
-  val canOrderRows = canAct && allFreeOfDelivery && rows.size > 1
+  // The one that waits for a time stands last and has no place in the order.
+  val orderedCount = rows.count { it.sendAt == null }
+  val canOrderRows = canAct && allFreeOfDelivery && orderedCount > 1
+  val timed = rows.firstNotNullOfOrNull { it.sendAt }
+  val now = minuteClock(listOfNotNull(timed))
   val canConfirm = canAct && supportsResume && resumable.isNotEmpty() && (!isRunning || hasRunId)
   val sharedPauseRaw = resumable.firstOrNull()?.reason ?: analysis.firstParkedReason
   val sharedCause = trimQueueConfirmSuffix(sharedPauseRaw)
@@ -1405,7 +1442,7 @@ private fun PromptQueue(
       )
       Text(
         text = if (status == QueueStatus.WAITING) {
-          if (isRunning) "" else (if (isZh) "下一轮后发送" else "After next turn")
+          if (timed != null) LimitTime.sends(timed, now, isZh) else if (isRunning) "" else (if (isZh) "下一轮后发送" else "After next turn")
         } else {
           status.label(isZh)
         },
@@ -1538,10 +1575,11 @@ private fun PromptQueue(
           val coveredByBar = barSummary != null && item.id in resumableIds &&
             (item.reason == null || item.reason == sharedPauseRaw || item.reason == "发送第一条后，后续消息将依次发送")
           val repeated = !coveredByBar && item.status == QueueStatus.PAUSED && previous?.status == item.status && previous.reason == item.reason
-          val canSteerRow = canAct && isRunning && hasRunId && item.canSteer && item.delivery == null && item.status != QueueStatus.DROPPED
+          val canSteerRow = canAct && isRunning && hasRunId && item.canSteer && item.delivery == null && item.status != QueueStatus.DROPPED &&
+            item.sendAt == null
           val canRetryRow = canAct && !isRunning && index == 0 && item.delivery == "uncertain"
-          val canSendNowRow = canAct && !isRunning && index == 0 && item.delivery == null &&
-            ((queueHealthy && item.status == QueueStatus.WAITING) || (!supportsResume && item.status == QueueStatus.PAUSED))
+          val canSendNowRow = canAct && !isRunning && item.delivery == null && (item.sendAt != null || index == 0 &&
+            ((queueHealthy && item.status == QueueStatus.WAITING) || (!supportsResume && item.status == QueueStatus.PAUSED)))
           val editable = canAct && item.status != QueueStatus.DROPPED && item.delivery == null
           if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), color = colors.line)
           Row(
@@ -1564,6 +1602,7 @@ private fun PromptQueue(
                 val label = if (isZh) "$count 个附件" else if (count == 1) "1 attachment" else "$count attachments"
                 Text(label, style = MaterialTheme.typography.bodySmall, color = colors.muted)
               }
+              item.sendAt?.let { Text(LimitTime.sends(it, now, isZh), style = MaterialTheme.typography.bodySmall, color = colors.muted) }
               if (item.status != QueueStatus.WAITING && !coveredByBar && !repeated) {
                 val reason = if (item.status == QueueStatus.SENDING) null else item.reason
                 val color = when (item.status) {
@@ -1632,7 +1671,7 @@ private fun PromptQueue(
                       },
                     )
                   }
-                  if (canOrderRows && index > 0) {
+                  if (canOrderRows && item.sendAt == null && index > 0) {
                     DropdownMenuItem(
                       text = { Text(if (isZh) "上移" else "Move Up") },
                       onClick = {
@@ -1641,7 +1680,7 @@ private fun PromptQueue(
                       },
                     )
                   }
-                  if (canOrderRows && index < rows.lastIndex) {
+                  if (canOrderRows && index < orderedCount - 1) {
                     DropdownMenuItem(
                       text = { Text(if (isZh) "下移" else "Move Down") },
                       onClick = {
@@ -1957,12 +1996,6 @@ private fun ProjectedTurnRow(
         )
         Text(if (isZh) "审阅 →" else "Review →", style = MaterialTheme.typography.labelSmall, color = colors.accentInk)
       }
-    }
-
-    if (turn.outcome == "failed") {
-      Text(if (isZh) "执行失败" else "Failed", style = MaterialTheme.typography.labelMedium, color = colors.red)
-    } else if (turn.outcome == "stopped") {
-      Text(if (isZh) "已停止" else "Stopped", style = MaterialTheme.typography.labelMedium, color = colors.muted)
     }
 
     // 10. Turn Action Bar (revealed on tapping author header)

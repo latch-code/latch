@@ -465,6 +465,10 @@ private fun ConversationPane(
     onMarkClearing = { on -> viewModel.markClearing(sessionId, on) },
     onGoalCommand = { command -> viewModel.sendGoalCommand(sessionId, command) },
     onStartBeside = { prompt, harness, workspace, worktree -> viewModel.startBeside(sessionId, prompt, harness, workspace, worktree) },
+    onSendOnward = { text, at -> viewModel.sendOnward(sessionId, text, at) },
+    onContinueElsewhere = { upTo, prompt, harness, workspace, worktree ->
+      viewModel.continueElsewhere(sessionId, upTo, prompt, harness, workspace, worktree)
+    },
     onNotice = { words -> viewModel.postToast(words, isError = true) },
     onFillCardPrompt = { text -> viewModel.appendCardPrompt(sessionId, text) },
     onSendCardPrompt = { text -> viewModel.sendSessionPrompt(sessionId, text, fromCard = true) },

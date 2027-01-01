@@ -358,7 +358,8 @@ class ProjectController internal constructor(
     if (record != null) deliver(read, record, false)
   }
 
-  fun start(id: String, prompt: String, harness: String, tree: Boolean, itemId: String?, fromList: Boolean = false) {
+  fun start(id: String, prompt: String, harness: String, tree: Boolean, itemId: String?, fromList: Boolean = false,
+            forkOf: Pair<String, String>? = null) {
     val read = read(id, allowDefault = fromList)?.takeIf { fromList || it.visible() } ?: run {
       model.postToast(if (state.value.isZh) "请先恢复连接并解锁。" else "Reconnect and unlock first.", true)
       return
@@ -369,7 +370,7 @@ class ProjectController internal constructor(
     val item = itemId?.let { key -> current.workItems.firstOrNull { it.id == key } ?: return }
     if (!fromList && item != null && (if (item.sessionIds.isEmpty()) item.projectId != id
       else current.sessions.none { it.workspaceId == id && it.id in item.sessionIds })) return
-    val attachments = if (fromList) current.composerAttachments["new"].orEmpty() else emptyList()
+    val attachments = if (fromList && forkOf == null) current.composerAttachments["new"].orEmpty() else emptyList()
     val ids = attachments.mapNotNull { it.uploadedAttachmentId }
     if (attachments.size != ids.size) {
       model.postToast(if (current.isZh) "附件还未上传完成。" else "Finish uploading attachments first.", true)
@@ -384,6 +385,7 @@ class ProjectController internal constructor(
       put("workspaceId", id)
       if (tree || item?.newWorktree == true) put("worktree", tree)
       if (item != null) put("baseRevision", item.revision)
+      forkOf?.let { (session, upTo) -> put("forkOf", buildJsonObject { put("taskId", session); put("upToMessageId", upTo) }) }
     }
     val record = try {
       ProjectRequests.start(id, itemId, body, if (current.isZh) "新建项目会话的结果待确认" else "Session start unconfirmed")

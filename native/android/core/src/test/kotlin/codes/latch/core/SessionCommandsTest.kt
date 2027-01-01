@@ -205,6 +205,8 @@ class SessionCommandsTest {
     for (more in listOf(
       ""","commands":[{"name":"compact"}]""", ""","goal":{"objective":"Ship","status":"active"}""", ""","clearContext":true""", ""","contextCleared":true""",
     )) assertNotNull(more, gate.begin(detail(more)))
+    for (more in listOf(""""runEnd":{"reason":"process-exited"}""", """"runOutcome":"failed"""", """"board":{"reason":"done"}"""))
+      assertNotNull(more, gate.begin(json("""{"summary":{"id":"s1","status":"completed",$more},"messages":[]}""").jsonObject))
   }
 
   @Test

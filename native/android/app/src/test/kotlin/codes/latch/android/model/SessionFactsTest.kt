@@ -8,6 +8,7 @@ import codes.latch.core.PromptTemplate
 import codes.latch.core.QuestionLimits
 import codes.latch.core.SessionCommand
 import codes.latch.core.SessionSend
+import codes.latch.core.TurnEnd
 import codes.latch.core.SlashAction
 import codes.latch.core.SlashDecision
 import codes.latch.core.SlashMenus
@@ -39,7 +40,7 @@ class SessionFactsTest {
   private fun LatchUiState.press(draft: String, running: Boolean = false) = SlashMenus.decide(draft, slashContext(running), isZh = true)
 
   @Test fun readsWhatTheHarnessOffersAndKeepsNoListApartFromAnEmptyOne() {
-    fun read(text: String) = SessionFacts.read(Json.parseToJsonElement(text).jsonObject)
+    fun read(text: String) = SessionFacts.read(Json.parseToJsonElement(text).jsonObject, emptyList())
     assertEquals(SessionFacts(), read("{}"))
     assertEquals(emptyList<SessionCommand>(), read("""{"commands":[]}""").commands)
     val live = read("""{"commands":[{"name":"review"}],"goal":{"objective":"Ship","status":"active"},"clearContext":true,"contextCleared":"yes"}""")
@@ -47,6 +48,17 @@ class SessionFactsTest {
     assertEquals("Ship", live.goal?.objective)
     assertTrue(live.clearContext)
     assertFalse(live.contextCleared)
+  }
+
+  @Test fun sendsAndForksOnlyWhereThisDeviceAndItsHostCan() {
+    val open = state("codex")
+    assertEquals(TurnEnd.Can(send = true), open.onward())
+    val able = open.copy(features = setOf("fork", "sendLater"))
+    assertEquals(TurnEnd.Can(send = true, fork = true, later = true), able.onward())
+    assertFalse("One waits already", able.copy(queuedPrompts = listOf(QueuedPromptItem("q", "Later", sendAt = 1))).onward().later)
+    assertFalse("It has no project", state("codex", project = null).copy(features = able.features).onward().fork)
+    val closed = able.copy(sessions = able.sessions.map { it.copy(archived = true) }).onward()
+    assertFalse(closed.send || closed.fork)
   }
 
   @Test fun onlyTheHarnessWhosePermissionsLatchEnforcesHasItsActions() {

@@ -5,6 +5,7 @@ import codes.latch.core.SessionCommand
 import codes.latch.core.SessionGoal
 import codes.latch.core.SlashAction
 import codes.latch.core.SlashContext
+import codes.latch.core.TurnEnd
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -19,13 +20,16 @@ data class SessionFacts(
   val clearContext: Boolean = false,
   /** The earlier context is gone already: the next message starts a new one whether or not it asks. */
   val contextCleared: Boolean = false,
+  /** How the latest turn ended, where something can lead on from it. */
+  val end: TurnEnd? = null,
 ) {
   companion object {
-    fun read(detail: JsonObject) = SessionFacts(
+    fun read(detail: JsonObject, messages: List<JsonObject>) = SessionFacts(
       commands = SessionCommand.list(detail["commands"]),
       goal = SessionGoal.read(detail["goal"]),
       clearContext = detail["clearContext"] == JsonPrimitive(true),
       contextCleared = detail["contextCleared"] == JsonPrimitive(true),
+      end = TurnEnd.read(detail, messages),
     )
   }
 }
@@ -65,6 +69,17 @@ internal fun LatchUiState.clearRefusal(): String? {
     !facts.clearContext -> if (isZh) "这个 Harness 尚不支持" else "This Harness does not support it yet"
     else -> null
   }
+}
+
+/** What may follow on a turn that ended, here and now. */
+internal fun LatchUiState.onward(): TurnEnd.Can {
+  val session = selectedSession
+  val send = session?.archived == false && mayRun
+  return TurnEnd.Can(
+    send = send,
+    fork = send && "fork" in features && chatOwner == null && session.workspaceId != null,
+    later = "sendLater" in features && queuedPrompts.none { it.sendAt != null },
+  )
 }
 
 /** What `/` means in the open conversation. */

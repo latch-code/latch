@@ -285,6 +285,8 @@ data class QueuedPromptItem(
   val reason: String? = null,
   val attachmentCount: Int = 0,
   val truncated: Boolean = false,
+  /** It waits for this time, not for a turn, and has no place in the order. */
+  val sendAt: Long? = null,
 ) {
   companion object {
     fun fromJson(row: JsonObject): QueuedPromptItem? {
@@ -307,6 +309,7 @@ data class QueuedPromptItem(
         reason = row["reason"]?.str()?.takeIf { it.isNotBlank() }?.let { SecurityText.escapeSecurityText(it) },
         attachmentCount = row["attachmentCount"]?.int()?.coerceAtLeast(0) ?: 0,
         truncated = row["truncated"]?.bool() == true,
+        sendAt = FastTime.parseIsoEpochMs(row["sendAt"]?.str()),
       )
     }
   }
@@ -583,6 +586,8 @@ data class LatchUiState(
   val prependGeneration: Int = 0,
   val queueRevision: Int = 0,
   val queueResumeSupported: Boolean = false,
+  /** What this computer's Host can do, by the names of `catalog.features`. */
+  val features: Set<String> = emptySet(),
   val liveMessageId: String? = null,
   val liveText: String = "",
   val liveReasoning: String = "",
@@ -2012,6 +2017,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     createNewSession(prompt, harnessId, workspaceId, worktree)
   }
 
+  /** A new session that takes this conversation along, up to one of its messages. */
+  fun continueElsewhere(sessionId: String, upTo: String, prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) {
+    if (prompt.isNotBlank())
+      projects.start(workspaceId ?: "default", prompt, harnessId, worktree, null, fromList = true, forkOf = sessionId to upTo)
+  }
+
   internal fun completeStarter(body: JsonObject) {
     val state = _uiState.value
     if (state.drafts["new"]?.trim() == body["prompt"]?.str()) updateDraft("new", "")
@@ -2027,11 +2038,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     steer: Boolean = false,
     freshContext: Boolean = !queue && !steer && sessionId in _uiState.value.clearingSessions,
     fromCard: Boolean = false,
+    sendAt: Long? = null,
   ) {
     val now = _uiState.value
     if (now.conversationId != sessionId || now.pendingWrite != null) return
     val uploaded = now.composerAttachments[sessionId].orEmpty().mapNotNull { it.uploadedAttachmentId }
-    val send = SessionSend.capture(sessionId, fromCard, queue, steer, freshContext, uploaded)
+    val send = SessionSend.capture(sessionId, fromCard, queue, steer, freshContext, uploaded, sendAt?.let { Instant.ofEpochMilli(it).toString() })
     if (prompt.isBlank() && send.attachments.isEmpty()) return
     sendSessionRecord(send.pending(prompt.trim(),
       if (now.isZh) "消息待确认，请先核对原会话。" else "Message unconfirmed. Check the original session."), false)
@@ -2053,6 +2065,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     // Into the run when there is one: the Host queues what has to wait for its end.
     sendSessionPrompt(sessionId, command, steer = running, freshContext = false, fromCard = true)
   }
+
+  /** A way on from the turn that ended: now, or at a time. The draft and a marked next message are left alone. */
+  fun sendOnward(sessionId: String, text: String, at: Long?) =
+    sendSessionPrompt(sessionId, text, queue = at != null, freshContext = false, fromCard = true, sendAt = at)
 
   private fun sendSessionRecord(record: PendingWriteRecord, retry: Boolean) {
     val now = _uiState.value
@@ -2087,13 +2103,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
           dispatched = true
           client.sendPrompt(sessionId = send.session, prompt = text, queue = send.queue, steer = send.steer,
-            freshContext = send.freshContext, attachmentIds = send.attachments.ifEmpty { null }, requestId = send.request)
+            freshContext = send.freshContext, attachmentIds = send.attachments.ifEmpty { null },
+            sendAt = send.sendAt, requestId = send.request)
         }
         if (!send.confirms(response)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
         withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, send.request) }
         if (!active()) return@launch
         _uiState.update { it.afterSessionSend(send, text) }
-        if (send.card) postToast(if (now.isZh) "已发送" else "Sent")
+        if (send.card && send.sendAt == null) postToast(if (now.isZh) "已发送" else "Sent")
         clearPendingWrite(send.request)
         if (_uiState.value.conversationId == send.session) loadSessionDetail(send.session)
       } catch (cancelled: CancellationException) {
@@ -3416,7 +3433,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
     val features = catalog?.get("features") as? JsonObject
     val lookup = features?.get("projectSessionLookup")?.bool() == true
-    val queueResumeSupported = features?.get("queueResume")?.bool() == true
+    val supported = features?.filterValues { it.bool() == true }?.keys.orEmpty()
     val rawTasks = (snapshot["tasks"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
     val memberCountByLead = HashMap<String, Int>()
     for (t in rawTasks) {
@@ -3619,7 +3636,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         availableHarnesses = harnesses,
         slashHarnesses = slashHarnesses,
         availableProjects = projects,
-        queueResumeSupported = queueResumeSupported,
+        queueResumeSupported = "queueResume" in supported,
+        features = supported,
         sessions = tasks,
         notifications = notifications,
         workItems = workItems,
@@ -3792,7 +3810,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         val tailObjs = rawMessagesArr.mapNotNull { it as? JsonObject }
         val allMessages = if (earlier.isEmpty()) tailObjs else earlier + tailObjs
         TranscriptTurnProjector.projectMessages(allMessages, previousTurns = prevProjected) to
-          if (cached) null else SessionFacts.read(detail)
+          if (cached) null else SessionFacts.read(detail, allMessages)
       }
     } catch (error: CancellationException) {
       if (projectionGate.isCurrent(ticket)) projectionGate.clear()
