@@ -80,6 +80,7 @@ sources:
 | `LATCH_CLAUDE_STORE_LIVE`（已登录 `claude`） | `packages/harness-acp/test/claude-store.live.test.ts`：临时项目短提示、原生分叉、列表隔离、重放与转录真删除（仅输出数量与布尔值） |
 | `LATCH_OPENCODE_GATEWAY_BINARY`、`LATCH_DSH_GATEWAY_BINARY`、`LATCH_PI_GATEWAY_BINARY` | `opencode-{gateway,direct}.live.test.ts`、`packages/harness-acp/test/opencode-direct.live.test.ts`（跨 `acp` 与 `serve --stdio` 恢复、强杀 claim 释放、口令不泄露）、`direct-migrate.live.test.ts`、`dsh-gateway*.live.test.ts`、`pi-gateway.live.test.ts`、`gateway-fallback.live.test.ts`、`e2e/harness-model-gateway.e2e.ts` |
 | `LATCH_CLAUDE_DIRECT_BINARY` / `LATCH_OPENCODE_GATEWAY_BINARY` / `LATCH_AGY_BINARY` | `packages/harness-acp/test/steering.live.test.ts`：运行中轮次追加（Claude `now`/`later`、OpenCode 工具期追加、Antigravity 同轮分段追加与合并计费）；`LATCH_AGY_BINARY` 另跑 `antigravity.live.test.ts` |
+| `LATCH_CODEX_GATEWAY_BINARY` / `LATCH_CLAUDE_GATEWAY_BINARY` | `harness-background.live.test.ts`：一轮结束后留在后台的命令（会话列出、停止后一轮时保留、单独停止） |
 | 上述任一网关 CLI 路径 | `gateway-efficiency.live.test.ts`（四轮前缀稳定性、缓存提示、逐层用量、首字节/分块延迟、97% 窗口压缩、429/500/断流/熔断上限）；`attachment-path.live.test.ts`（无视觉服务下按路径交付 PDF 与图片） |
 | 上述路径任选 2 个 / 3 个以上 | 2 个以上跑 `harness-move.live.test.ts`（跨引擎往返接力，`LATCH_RELAY_REAL=1` 走真实登录暗号，`LATCH_RELAY_PAIRS` 筛组合）；3 个以上跑 `teams.live.test.ts`（轮流带队并行交回，`LATCH_TEAM_REAL=1` 走真实登录，`LATCH_TEAM_LEADS` 筛带队） |
 | `LATCH_TEAM_REAL=1` + `LATCH_TEAM_FLOW=<带队>,<成员1>,<成员2>,<成员3>` | `team-flow.live.test.ts` 与 `e2e/team-real.e2e.ts`：临时 Git 仓库四角色独立工作树、先后依赖、跨范围同行冲突的合并检查、带队验收与主工作区零污染 |
