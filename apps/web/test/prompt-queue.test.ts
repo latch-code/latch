@@ -8,7 +8,8 @@ import { Composer } from '../src/composer/Composer.tsx'
 import { promptInputOf } from '../src/composer/PromptEditor.tsx'
 import { QueueDrawer } from '../src/composer/QueueDrawer.tsx'
 import { MessageRow } from '../src/components/MessageRow.tsx'
-import { submissionRequest } from '../src/core/api.ts'
+import { ApiError, submissionRequest } from '../src/core/api.ts'
+import { describeFailure } from '../src/core/securityCopy.ts'
 import { HostScope } from '../src/core/hostScope.tsx'
 import { shortcutBindings } from '../src/core/shortcutBindings.ts'
 import { followUpKeyLabels } from '../src/workbenchShortcuts.ts'
@@ -375,6 +376,63 @@ describe('queued follow-up presentation', () => {
     expect(html).not.toContain('aria-label="编辑"')
     expect(html).not.toContain('确认恢复')
     expect(html).not.toContain('确认全部恢复')
+  })
+  it('interrupts the run for the first waiting item the run cannot take, and says in its row why it was not sent', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const calls: Array<[string, unknown]> = []
+    let answer!: (error: Error) => void
+    const api = vi.fn((path: string, options?: { body?: unknown }) => {
+      calls.push([path, options?.body])
+      return new Promise((_, reject) => (answer = reject))
+    }) as unknown as ComponentProps<typeof HostScope>['api']
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const first: PromptQueueItem = { ...item, id: 'w1', contentRevision: 3 }
+    const queue: PromptQueueItem[] = [
+      { ...item, id: 'p0', state: 'parked', reason: '请确认' },
+      first,
+      { ...item, id: 'w2', contentRevision: 1 },
+    ]
+    const mount = (items: PromptQueueItem[], options: Partial<ComponentProps<typeof QueueDrawer>> = {}) =>
+      act(() =>
+        root.render(
+          createElement(HostScope, {
+            api,
+            children: drawer(items, true, { running: true, runId: 'run-1', interruptRunId: 'run-1', ...options }),
+          }),
+        ),
+      )
+    const buttons = (name: string) => [...host.querySelectorAll('button')].filter(button => button.textContent?.trim() === name)
+    const rowsWith = (name: string) => buttons(name).map(button => button.closest('.prompt-queue-row')!)
+    try {
+      mount(queue)
+      act(() => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!.click())
+      const rows = [...host.querySelectorAll('.prompt-queue-row')]
+      expect(rowsWith('打断并发送')).toEqual([rows[1]])
+      // A Host without it, a run that already stops, and one that takes the item.
+      mount(queue, { interruptRunId: undefined })
+      expect(buttons('打断并发送')).toEqual([])
+      mount([{ ...first, canSteer: true }], { steerRunId: 'run-1' })
+      expect(buttons('打断并发送')).toEqual([])
+      expect(buttons('引导')).toHaveLength(1)
+      mount(queue)
+      act(() => buttons('打断并发送')[0]!.click())
+      expect(calls).toEqual([['tasks/task/queue/w1/interrupt', { runId: 'run-1', contentRevision: 3 }]])
+      // Its own request stops the run: the button keeps its place meanwhile, and nothing is asked twice.
+      mount(queue, { interruptRunId: undefined })
+      expect(buttons('打断并发送')).toHaveLength(1)
+      act(() => buttons('打断并发送')[0]!.click())
+      expect(calls).toHaveLength(1)
+      await act(async () => answer(new ApiError(409, 'queue-run-unsettled', describeFailure(409, 'queue-run-unsettled'))))
+      const held = [...host.querySelectorAll('.prompt-queue-row')].filter(row => row.textContent?.includes('没有正常结束'))
+      expect(held.map(row => row.textContent)).toEqual([expect.stringContaining('这条消息没有发出')])
+      expect(host.querySelector('.ui-notice')).toBeNull()
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
   })
   it('restores a paused queue to normal without sending (both running and idle), cleans dropped items first, and confirms clearing all', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

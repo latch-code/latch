@@ -20,7 +20,7 @@ import {
   TrashGlyph,
   type MenuSection,
 } from '@latch-code/ui'
-import { inlineError } from '../core/api.ts'
+import { ApiError, errorMessage, inlineError } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { useLasting } from '../hooks/useMounted.ts'
@@ -79,6 +79,7 @@ const COPY = defineCopy(
     cancel: '取消',
     steerHint: '追加到正在运行的这一轮',
     steer: '引导',
+    interrupt: '打断并发送',
     steerUnavailable: '本轮暂不能从队列引导',
     steerAttachmentsUnavailable: '本轮不能接收附件',
     steerItemUnavailable: '本轮不能接收这条消息',
@@ -132,6 +133,7 @@ const COPY = defineCopy(
     cancel: 'Cancel',
     steerHint: 'Add to the running turn',
     steer: 'Steer',
+    interrupt: 'Interrupt and send',
     steerUnavailable: 'Queue steering unavailable for this turn',
     steerAttachmentsUnavailable: 'This turn cannot receive attachments',
     steerItemUnavailable: 'This turn cannot receive this message',
@@ -264,6 +266,8 @@ interface QueueDrawerProps {
   runId?: string | undefined
   steerRunId?: string | undefined
   steerAttachments?: boolean | undefined
+  /** The run that can be stopped for the first waiting item, where the Host does that. */
+  interruptRunId?: string | undefined
   running: boolean
   hasApprovals?: boolean | undefined
   onEdit: ((id: string, content: QueuedPromptContent) => void) | undefined
@@ -271,6 +275,9 @@ interface QueueDrawerProps {
   onRemovedUnknown(message: string): void
   onChanged(): Promise<void>
 }
+
+/** The Host answers once the run has really ended; its own stop gives up after half a minute. */
+const INTERRUPT_TIMEOUT_MS = 60_000
 
 /** The open panel belongs to one non-empty queue. Switching sessions or draining it also ends in-flight reads. */
 export function QueueDrawer(props: QueueDrawerProps) {
@@ -367,6 +374,7 @@ function SessionQueue({
   runId,
   steerRunId,
   steerAttachments,
+  interruptRunId,
   running,
   hasApprovals,
   onEdit,
@@ -396,6 +404,8 @@ function SessionQueue({
   const summaryId = useId()
   const [busy, setBusy] = useState<string | null>(null),
     [notice, setNotice] = useState<{ cause: unknown }>()
+  // An item that was to go after an interrupt, and why it did not.
+  const [unsent, setUnsent] = useState<{ id: string; text: string }>()
   const [confirmClearKey, setConfirmClearKey] = useState<string | null>(null)
   const changing = useRef(false)
   const [drag, setDrag] = useState<QueueDrag | null>(null)
@@ -453,7 +463,20 @@ function SessionQueue({
   const canResumeApi = queueResume ?? queueControl
   const activeRunId = runId ?? steerRunId
   const canSteerRun = running && queueControl && !!steerRunId
-  const showSteerUnavailable = canSend && running && !canSteerRun && hasWaitingFree
+  const steerable = (item: PromptQueueItem) =>
+    canSteerRun
+    && item.canSteer === true
+    && (!item.attachmentCount || steerAttachments === true)
+    && !item.delivery
+    && item.state !== 'dropped'
+  const firstWaiting = items.find(item => item.state === 'waiting' && !item.delivery)
+  // The button stays in its place while its own request stops the run.
+  const interrupting = items.find(item => busy === item.id + '/interrupt')
+  const interruptId = (
+    interrupting
+    ?? (canSend && running && interruptRunId !== undefined && firstWaiting && !steerable(firstWaiting) ? firstWaiting : undefined)
+  )?.id
+  const showSteerUnavailable = canSend && running && !canSteerRun && hasWaitingFree && interruptId === undefined
   const canConfirm = canSend && canResumeApi && resumable.length > 0 && (!running || !!activeRunId)
   const sharedPauseRaw = resumable[0]?.reason ?? parked?.reason
   const sharedCause = trimConfirmSuffix(sharedPauseRaw)
@@ -505,6 +528,7 @@ function SessionQueue({
     restoreFocusToToggle.current = Boolean(barRef.current && document.activeElement && barRef.current.contains(document.activeElement))
     setBusy(id)
     setNotice(undefined)
+    setUnsent(undefined)
     setConfirmClearKey(null)
     try {
       await write()
@@ -545,6 +569,20 @@ function SessionQueue({
         },
       }),
     )
+  }
+  const interrupt = (item: PromptQueueItem, itemPath: string) => {
+    void change(item.id + '/interrupt', async () => {
+      try {
+        await api(itemPath + '/interrupt', {
+          method: 'POST',
+          body: { runId: interruptRunId, contentRevision: item.contentRevision ?? 0 },
+          timeoutMs: INTERRUPT_TIMEOUT_MS,
+        })
+      } catch (cause) {
+        if (!(cause instanceof ApiError && cause.code === 'queue-run-unsettled')) throw cause
+        setUnsent({ id: item.id, text: errorMessage(cause) })
+      }
+    })
   }
   const clearItems = (scope: 'all' | 'dropped', target: readonly PromptQueueItem[]) => {
     if (!canRemove || !idle || !target.length) return
@@ -675,7 +713,8 @@ function SessionQueue({
               && !previous.delivery
               && previous.reason === item.reason
             const steerAttachmentsBlocked = !!item.attachmentCount && !steerAttachments
-            const canSteer = canSteerRun && item.canSteer && !steerAttachmentsBlocked && !item.delivery && item.state !== 'dropped'
+            const canSteer = steerable(item)
+            const canInterrupt = item.id === interruptId
             const canRetry = !running && index === 0 && item.delivery === 'uncertain'
             const canSendNow =
               !running
@@ -804,7 +843,8 @@ function SessionQueue({
                     ) : (
                       <QueueText reason text={item.reason} />
                     ))}
-                  {canSend && canSteerRun && !canSteer && item.state === 'waiting' && !item.delivery && (
+                  {unsent?.id === item.id && <QueueText reason text={unsent.text} />}
+                  {canSend && canSteerRun && !canSteer && !canInterrupt && item.state === 'waiting' && !item.delivery && (
                     <QueueText reason text={steerAttachmentsBlocked ? COPY.steerAttachmentsUnavailable : COPY.steerItemUnavailable} />
                   )}
                 </div>
@@ -812,7 +852,19 @@ function SessionQueue({
                   <span className="prompt-queue-editing">{COPY.editing}</span>
                 ) : (
                   <span className="prompt-queue-actions">
-                    {(canSteer || canSendNow || canRetry) && canSend && (
+                    {canInterrupt && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        icon={SendGlyph}
+                        tooltip={deliveryBlocked}
+                        loading={item === interrupting}
+                        disabled={!!deliveryBlocked || !idle}
+                        onClick={() => interrupt(item, itemPath)}>
+                        {COPY.interrupt}
+                      </Button>
+                    )}
+                    {(canSteer || canSendNow || canRetry) && canSend && !canInterrupt && (
                       <Button
                         size="xs"
                         variant={canSteer || canSendNow ? 'ghost' : hasApprovals ? 'outline' : 'primary'}

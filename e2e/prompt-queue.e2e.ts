@@ -402,10 +402,10 @@ describe('queued follow-ups', () => {
       const queue = page.getByRole('region', { name: '排队发送', exact: true })
       const edit = queue.getByRole('button', { name: '编辑', exact: true })
       await expectCollapsed(queue)
-      expect(await queue.getByText('本轮不能接收附件', { exact: true }).isVisible()).toBe(false)
       await expand(queue).click()
       await queue.getByText('2 个附件').waitFor()
-      await queue.getByText('本轮不能接收附件', { exact: true }).waitFor()
+      // The turn takes no attachments: the message can only go when it ends.
+      await queue.getByRole('button', { name: '打断并发送', exact: true }).waitFor()
       expect(await queue.getByRole('button', { name: '引导', exact: true }).count()).toBe(0)
       await page.reload()
       await expectCollapsed(queue)
@@ -710,7 +710,7 @@ describe('queued follow-ups', () => {
     }
   })
 
-  it('explains why steering is unavailable with an ACP turn that does not offer it', async () => {
+  it('ends an ACP turn that takes no message while it runs, and sends the queued one next', async () => {
     const host = await startTestHost()
     const browser = await chromium.launch(browserLaunchOptions())
     try {
@@ -720,7 +720,7 @@ describe('queued follow-ups', () => {
         body: { id: 'queue-agent', name: 'Queue fixture', command: process.execPath, args: [FAKE_ACP_AGENT] },
       })
       const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
-      await enrollBrowser(page, host, { name: '暂不可引导' })
+      await enrollBrowser(page, host, { name: '打断并发送' })
       const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
         method: 'POST',
         body: { harnessId: 'queue-agent', prompt: 'steerable hold', requestId: randomUUID() },
@@ -732,14 +732,25 @@ describe('queued follow-ups', () => {
       await input.fill(queued)
       await page.getByRole('button', { name: '排队发送', exact: true }).click()
       await expectCollapsed(tray)
-      expect(await tray.getByText('本轮暂不能从队列引导', { exact: true }).isVisible()).toBe(false)
       await expand(tray).click()
       await tray.locator('.prompt-queue-text', { hasText: queued }).waitFor()
-      await tray.getByText('本轮暂不能从队列引导', { exact: true }).waitFor()
+      const interrupt = tray.getByRole('button', { name: '打断并发送', exact: true })
+      await interrupt.waitFor()
       expect(await tray.getByRole('button', { name: '引导', exact: true }).count()).toBe(0)
-      const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`)
-      expect(detail.queue?.map(item => item.text)).toEqual([queued])
-      expect(detail.messages.filter(message => message.steered)).toEqual([])
+      const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+      const before = await detail()
+      expect(before.queue?.map(item => item.text)).toEqual([queued])
+      await interrupt.click()
+      await tray.waitFor({ state: 'detached' })
+      // Stopped, the first turn leaves the session cancelled; the second one, done, leaves it idle.
+      await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+      const after = await detail()
+      expect(after.summary.runId).not.toBe(before.summary.runId)
+      expect(after.messages.filter(message => message.role === 'user').map(message => [message.text, message.steered])).toEqual([
+        ['steerable hold', undefined],
+        [queued, undefined],
+      ])
+      await page.locator('.transcript .user-bubble').filter({ hasText: queued }).waitFor()
     } finally {
       await browser.close()
       await host.close()

@@ -1165,6 +1165,7 @@ export function SessionComposer({
         runId={current.summary.runId ?? current.summary.live?.runId}
         steerRunId={steer ? current.summary.runId : undefined}
         steerAttachments={current.steerAttachments}
+        interruptRunId={catalog?.features?.queueInterrupt && shell.cancelState === 'idle' ? current.summary.runId : undefined}
         running={shell.active || current.approvals.length > 0}
         hasApprovals={current.approvals.length > 0}
         editingId={editing?.id}
