@@ -294,7 +294,10 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise
-  if (signal.aborted) return Promise.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
+  if (signal.aborted) {
+    promise.catch(() => {})
+    return Promise.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
+  }
   return new Promise<T>((resolvePromise, rejectPromise) => {
     const onAbort = () => rejectPromise(new RpcError(RPC.cancelled, 'Request cancelled'))
     signal.addEventListener('abort', onAbort, { once: true })

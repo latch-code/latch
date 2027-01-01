@@ -61,7 +61,11 @@ export function isObject(value: unknown): boolean {
 
 /** Stops waiting on `promise` once `signal` aborts; the work itself continues for other waiters. */
 export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason)
+  if (signal.aborted) {
+    // Nobody waits for it any more, and it mostly fails for the same reason: not an error nobody handled.
+    promise.catch(() => {})
+    return Promise.reject(signal.reason)
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(signal.reason)
     signal.addEventListener('abort', onAbort, { once: true })
