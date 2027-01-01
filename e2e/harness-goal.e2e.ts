@@ -13,7 +13,8 @@ import { promptValue } from './helpers/prompt.ts'
 
 const OUT = 'test-results/harness-goal'
 
-it('shows why a command was refused, and drives a goal by its buttons beside an unsent draft', async () => {
+/** A Host whose Codex is the fake one, and the device that added it. */
+async function codexHost() {
   const root = await mkdtemp(join(tmpdir(), 'latch-e2e-goal-'))
   const bin = join(root, 'bin')
   const command = join(bin, 'codex')
@@ -26,20 +27,29 @@ it('shows why a command was refused, and drives a goal by its buttons beside an 
     commandDirectories: () => [bin],
     loginPrograms: name => (name === 'codex' ? command : undefined),
   })
+  const owner = await host.enroll({ listener: 'unix' })
+  await owner.confirmedJson('agents', {
+    body: {
+      id: 'codex',
+      presetId: 'codex',
+      name: 'Codex',
+      command: 'codex',
+      args: [],
+      env: { FAKE_CODEX_STATE: join(root, 'threads.json') },
+    },
+  })
+  const close = async () => {
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+  return { host, owner, close }
+}
+
+it('shows why a command was refused, and drives a goal by its buttons beside an unsent draft', async () => {
+  const { host, owner, close } = await codexHost()
   const browser = await chromium.launch(browserLaunchOptions())
   await mkdir(OUT, { recursive: true })
   try {
-    const owner = await host.enroll({ listener: 'unix' })
-    await owner.confirmedJson('agents', {
-      body: {
-        id: 'codex',
-        presetId: 'codex',
-        name: 'Codex',
-        command: 'codex',
-        args: [],
-        env: { FAKE_CODEX_STATE: join(root, 'threads.json') },
-      },
-    })
     for (const [width, colorScheme] of [
       [1440, 'light'],
       [390, 'dark'],
@@ -119,7 +129,43 @@ it('shows why a command was refused, and drives a goal by its buttons beside an 
     }
   } finally {
     await browser.close()
-    await host.close()
-    await rm(root, { recursive: true, force: true })
+    await close()
+  }
+})
+
+// Skipped until the Host declares `backgroundWork` and the fake Codex leaves a command running after its turn.
+it.skip('shows a command that outlives its turn, and its stop takes it away without moving anything else', async () => {
+  const { host, owner, close } = await codexHost()
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: 'hold leave', requestId: randomUUID(), harnessId: 'codex', mode: 'agent', workspaceId: 'default' },
+    })
+    const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+    await expect.poll(async () => (await detail()).approvals.length).toBe(1)
+    await owner.json(`approvals/${(await detail()).approvals[0]!.id}`, { method: 'POST', body: { decision: 'allow' } })
+    await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', locale: 'zh-CN' })
+    page.setDefaultTimeout(15_000)
+    await enrollBrowser(page, host)
+    await connected(page)
+    await openSession(page, sessionId)
+    const strip = page.getByRole('region', { name: '后台', exact: true })
+    const mark = page.locator(`#session-navigation [data-task-id="${sessionId}"] .session-background`)
+    await strip.waitFor()
+    await mark.waitFor()
+    const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+    const places = async () => [await input.boundingBox(), await page.locator('.message').first().boundingBox()]
+    const before = await places()
+    await strip.getByRole('button', { name: /^停止 / }).click()
+    await strip.waitFor({ state: 'detached' })
+    await mark.waitFor({ state: 'detached' })
+    expect(await places()).toEqual(before)
+    expect((await detail()).background).toBeUndefined()
+    expect((await detail()).summary.status).toBe('idle')
+  } finally {
+    await browser.close()
+    await close()
   }
 })
