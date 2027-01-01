@@ -65,6 +65,8 @@ const COPY = defineCopy(
 
 /** Lines rendered before "显示全部"; long rewrites stay cheap until asked for. */
 const VISIBLE_LINES = 400
+/** Rows laid out together: in a diff that is opened fully, the browser leaves out the groups off the screen. */
+const GROUP_ROWS = 400
 
 /** A band of unchanged lines opens this many at a time. */
 const GAP_STEP = 20
@@ -184,6 +186,12 @@ const lineTokens = (line: DiffLine, { before, after }: Pick<RowTools, 'before' |
 
 type SplitRows = ReturnType<typeof sideBySideLines>
 
+const RowGroup = ({ rows, children }: { rows: number; children: ReactNode }) => (
+  <div className="diff-group" style={{ '--diff-rows': rows } as CSSProperties}>
+    {children}
+  </div>
+)
+
 /** A line's own indent, for the hanging indent when lines wrap. */
 const indentOf = (text: string) => ({ '--diff-indent': `${/^[ \t]*/u.exec(text)![0].length}ch` }) as CSSProperties
 
@@ -231,7 +239,10 @@ function SplitSides({ rows, tools, titled }: { rows: SplitRows; tools: RowTools;
   )
 }
 
-/** A note on a line runs under both sides: each stretch between notes is its own pair of columns, so their rows stay in line. */
+/**
+ * A note on a line runs under both sides: each stretch between notes is its own pair of columns, so their rows stay in
+ * line. Long stretches are cut after the rows are paired, so a removed line stays beside the one that replaced it.
+ */
 function SplitHunk({ lines, tools, titled = true }: { lines: DiffLine[]; tools: RowTools; titled?: boolean }) {
   const rows = useMemo(() => sideBySideLines(lines), [lines])
   const { annotation, diff } = tools
@@ -241,26 +252,26 @@ function SplitHunk({ lines, tools, titled = true }: { lines: DiffLine[]; tools: 
     stretch.push(row)
     const noted = row.before === row.after ? [row.after] : [row.before, row.after]
     const notes = annotation ? noted.flatMap(line => (line ? annotation(line, diff) || [] : [])) : []
-    if (notes.length > 0) {
+    if (notes.length > 0 || stretch.length === GROUP_ROWS) {
       stretches.push({ rows: stretch, notes })
       stretch = []
     }
   }
   if (stretch.length > 0) stretches.push({ rows: stretch, notes: [] })
   return stretches.map((part, index) => (
-    <Fragment key={index}>
+    <RowGroup key={index} rows={part.rows.length}>
       <SplitSides rows={part.rows} tools={tools} titled={titled && index === 0} />
       {part.notes.map((note, at) => (
         <div className="diff-annotation" key={at}>
           {note}
         </div>
       ))}
-    </Fragment>
+    </RowGroup>
   ))
 }
 
 function UnifiedRows({ lines, tools }: { lines: DiffLine[]; tools?: RowTools }) {
-  return lines.map((line, row) => (
+  const rows = lines.map((line, row) => (
     <Fragment key={row}>
       <div
         className={`diff-line diff-${line.kind}`}
@@ -288,6 +299,16 @@ function UnifiedRows({ lines, tools }: { lines: DiffLine[]; tools?: RowTools }) 
       {tools?.annotation?.(line, tools.diff) && <div className="diff-annotation">{tools.annotation(line, tools.diff)}</div>}
     </Fragment>
   ))
+  const groups: ReactNode[] = []
+  for (let from = 0; from < rows.length; from += GROUP_ROWS) {
+    const part = rows.slice(from, from + GROUP_ROWS)
+    groups.push(
+      <RowGroup key={from} rows={part.length}>
+        {part}
+      </RowGroup>,
+    )
+  }
+  return groups
 }
 
 /** Unified hunks supplied by the Host, without the rest of either file. */
@@ -687,7 +708,7 @@ function DiffFile({
             ) : view.hunks.length === 0 ? (
               <p className="diff-empty">{COPY.noChange}</p>
             ) : (
-              <div className="diff-table">
+              <div className="diff-table" data-all={all ? '' : undefined}>
                 {view.hunks.map((hunk, index) => {
                   if (budget <= 0) return null
                   if (!full) budget--
@@ -811,7 +832,7 @@ export function DiffLines({
   }
   return (
     <div className="diff-lines" ref={sourceRef} data-layout={layout} data-whole={whole}>
-      <div className="diff-table">
+      <div className="diff-table" data-all={all ? '' : undefined}>
         {windows}
         {trailing && shown === lineCount && <GapBand gap={trailing} hunks={view.hunks.length} tools={tools} layout={layout} />}
       </div>

@@ -435,6 +435,8 @@ type CopyResult = { status: 'copied' | 'failed'; value: string } | null
 /** Lines a long block shows: its first ones once closed, its newest ones while they arrive, with a line saying so. */
 const COLLAPSED_LINES = 18
 const TAIL_LINES = COLLAPSED_LINES - 1
+/** Characters from which the browser lays out a block's code alone. */
+const LONG_CODE = 10_000
 
 /** A picture the turn's Harness generated, as its stored copy measures: bytes and pixels. */
 export interface TurnPicture {
@@ -510,7 +512,8 @@ const CodeBlock = memo(function CodeBlock({
   return (
     <div
       className={`message-code${collapsed ? ' is-collapsed' : ''}${closed ? '' : ' is-open'}${tail ? ' is-tail' : ''}`}
-      data-diff={isDiff ? '' : undefined}>
+      data-diff={isDiff ? '' : undefined}
+      data-long={code.length >= LONG_CODE ? '' : undefined}>
       <div className="message-code-toolbar">
         <span className="message-code-language">{language || COPY.code}</span>
         {note && <span className="message-code-note">{note}</span>}

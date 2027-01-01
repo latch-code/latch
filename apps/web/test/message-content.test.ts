@@ -118,6 +118,11 @@ describe('message markdown', () => {
     expect(html).not.toMatch(/<(div class="x"|section|table)/)
   })
 
+  it('makes the code of a block of 10,000 characters or more a block of its own', () => {
+    expect(render(`\`\`\`\n${'x'.repeat(10_000)}\n\`\`\``)).toContain('<div class="message-code" data-long="">')
+    expect(render(`\`\`\`\n${'x'.repeat(9_998)}\n\`\`\``)).not.toContain('data-long')
+  })
+
   it('reads a line break as one and a comment as nothing, and never takes a look-alike for them', () => {
     const table = render('| 名 |\n| --- |\n| 第一行<br>第二行<BR />第三行 |')
     expect(table).toMatch(/<td>第一行<br\/>\s*第二行<br\/>\s*第三行<\/td>/)
