@@ -407,7 +407,7 @@ function PhoneGroup({
 
 /**
  * The phone's root page: 会话 with 新建会话, the search, then 需要你 while something waits and a section per project,
- * with 已归档 at the end. A row is 64 high: the title and its status slot, then the engine's mark, the Agent and one more
+ * with 已归档 at the end. A row has the title and its status slot, then the engine's mark, the Agent and one more
  * fact. Opening a row pushes the session over this page; holding it opens its menu as a sheet. Elsewhere than the Latch
  * app on that computer, the computer's name heads the page.
  */

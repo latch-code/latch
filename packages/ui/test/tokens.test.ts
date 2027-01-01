@@ -438,6 +438,45 @@ describe('design tokens', () => {
     }
   })
 
+  it('keeps menu labels, secondary text and destructive actions readable through both tints', () => {
+    const root = document.documentElement
+    const { theme, palette } = root.dataset
+    const sample = document.createElement('span')
+    const pixel = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true })!
+    document.body.append(sample)
+    try {
+      for (const mode of ['light', 'dark']) {
+        root.dataset.theme = mode
+        for (const name of ['mono', 'graphite', 'cool', 'warm']) {
+          root.dataset.palette = name
+          for (const material of ['frosted', 'clear']) {
+            const clear = material === 'clear'
+            for (const base of ['--work-canvas', '--work-rail', '--work-composer']) {
+              // Resolve color-mix and composite as the browser does, including the backdrop's contribution.
+              for (const fill of [base, clear ? '--work-float-clear-tint' : '--work-float-tint']) {
+                sample.style.backgroundColor = `var(${fill})`
+                pixel.fillStyle = getComputedStyle(sample).backgroundColor
+                pixel.fillRect(0, 0, 1, 1)
+              }
+              const [r, g, b] = pixel.getImageData(0, 0, 1, 1).data
+              for (const ink of ['--work-ink', clear ? '--work-ink-2' : '--work-muted', '--red']) {
+                sample.style.color = `var(${ink})`
+                const ratio = contrast(colour(getComputedStyle(sample).color), [r, g, b, 1])
+                expect.soft(ratio, `${mode} ${name} ${material} ${ink} over ${base}`).toBeGreaterThanOrEqual(4.5)
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      sample.remove()
+      if (theme === undefined) delete root.dataset.theme
+      else root.dataset.theme = theme
+      if (palette === undefined) delete root.dataset.palette
+      else root.dataset.palette = palette
+    }
+  })
+
   it('uses three neutral ink levels on the entire monochrome workbench', () => {
     const preview = document.createElement('span')
     preview.dataset.palette = 'mono'

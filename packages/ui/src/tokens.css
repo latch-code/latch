@@ -57,10 +57,11 @@
     --work-rail: var(--work-sunken);
     --work-seg-track: var(--work-sunken);
     --work-float: var(--work-raised);
-    --work-float-tint: color-mix(in srgb, var(--work-float) 82%, transparent);
+    /* Equal parts panel and canvas at 82% opacity. The clearer tint uses the rail's deeper palette colour. */
+    --work-float-tint: color-mix(in srgb, var(--work-float) 41%, var(--work-canvas) 41%);
     --work-float-filter: blur(18px) saturate(1.14);
-    --work-float-clear-tint: color-mix(in srgb, var(--work-float) 70%, transparent);
-    --work-float-clear-filter: blur(22px) saturate(1.14);
+    --work-float-clear-tint: color-mix(in srgb, var(--work-rail) 70%, transparent);
+    --work-float-clear-filter: blur(8px) saturate(1.14);
     --work-ink: #1c2026;
     --work-ink-2: #404954;
     --work-muted: #555f6b;
@@ -908,6 +909,9 @@
       --seg-on: var(--work-raised);
       --work-raised: light-dark(#ffffff, #1e1e1e);
       --work-float: var(--work-raised);
+      /* The monochrome canvas and panel are almost identical. Mix in ink without changing the two opacities. */
+      --work-float-tint: color-mix(in srgb, var(--work-float) 77%, var(--work-ink) 5%);
+      --work-float-clear-tint: color-mix(in srgb, var(--work-float) 61%, var(--work-ink) 9%);
       --work-ink: light-dark(#141414, #f2f2f2);
       --work-ink-2: light-dark(#3d3d3d, #c7c7c7);
       --work-muted: light-dark(#5c5c5c, #949494);
@@ -919,7 +923,7 @@
         inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.05)), 0 0 0 1px var(--work-line),
         0 2px 6px light-dark(rgba(0, 0, 0, 0.03), rgba(0, 0, 0, 0.12)),
         0 12px 24px -16px light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.45));
-      --work-sheen: inset 0 12px 20px -12px light-dark(rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.012));
+      --work-sheen: inset 0 16px 20px -12px light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.065));
       --hover: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.05));
       --press: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
       --selected: light-dark(#ffffff, rgba(255, 255, 255, 0.08));
@@ -928,6 +932,9 @@
       --bubble: light-dark(#f0f0f0, #222222);
       --glass: color-mix(in srgb, var(--work-float) 88%, transparent);
       --tip-bg: light-dark(#141414, var(--work-float));
+    }
+    :root[data-palette='mono'][data-floating-material='clear'] {
+      --work-sheen: inset 0 1px 0 var(--work-float-highlight), inset 0 9px 12px -10px var(--work-float-highlight);
     }
     :root[data-palette='graphite'],
     [data-palette='graphite'] {
@@ -1011,10 +1018,10 @@
     --work-rail: var(--work-sunken) !important;
     --work-seg-track: var(--work-sunken) !important;
     --work-float: var(--work-raised) !important;
-    --work-float-tint: color-mix(in srgb, var(--work-float) 82%, transparent) !important;
+    --work-float-tint: color-mix(in srgb, var(--work-float) 41%, var(--work-canvas) 41%) !important;
     --work-float-filter: blur(18px) saturate(1.14) !important;
-    --work-float-clear-tint: color-mix(in srgb, var(--work-float) 70%, transparent) !important;
-    --work-float-clear-filter: blur(22px) saturate(1.14) !important;
+    --work-float-clear-tint: color-mix(in srgb, var(--work-rail) 70%, transparent) !important;
+    --work-float-clear-filter: blur(8px) saturate(1.14) !important;
     --work-ink: #1c2026 !important;
     --work-ink-2: #404954 !important;
     --work-muted: #555f6b !important;

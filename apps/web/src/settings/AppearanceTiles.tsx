@@ -37,6 +37,9 @@ const COPY = defineCopy(
     palette: '工作台配色',
     accent: '设备主色',
     floatingMaterial: '浮层材质',
+    solidHere: '当前窗口使用实色',
+    materialHint: '用于模型选择、会话操作菜单和会话内查找。手机底部面板和权限界面始终使用实色。',
+    densityHint: '调整项目、会话和 Agent 列表的行距，正文大小不变。',
     send: '发送',
     backdrop: '背景效果',
     backdropStyle: '背景样式',
@@ -49,6 +52,9 @@ const COPY = defineCopy(
     palette: 'Workbench palette',
     accent: 'Device accent',
     floatingMaterial: 'Floating panel material',
+    solidHere: 'This window uses solid panels',
+    materialHint: 'Applies to model pickers, session menus and in-session search. Phone sheets and permission controls stay solid.',
+    densityHint: 'Adjusts spacing in project, session and agent lists. Text size stays the same.',
     send: 'Send',
     backdrop: 'Background effects',
     backdropStyle: 'Background style',
@@ -112,15 +118,37 @@ export function FloatingMaterialChoice({
   onValueChange: (value: FloatingMaterialPreference) => void
 }) {
   return (
-    <div className="appearance-material">
-      <div className="layout-choice-head">{COPY.floatingMaterial}</div>
-      <SegmentedControl<FloatingMaterialPreference>
+    <>
+      <div className="layout-choice-head appearance-material-head">
+        {COPY.floatingMaterial}
+        <span className="appearance-material-status">{COPY.solidHere}</span>
+      </div>
+      <TileChoice
+        className="appearance-tiles appearance-material"
         label={COPY.floatingMaterial}
         value={value}
-        options={FLOATING_MATERIAL_CHOICES}
+        options={FLOATING_MATERIAL_CHOICES.map(option => ({
+          ...option,
+          description: COPY.materialHint,
+          tile: (
+            <span className="appearance-preview appearance-material-scene" aria-hidden="true">
+              <span className="appearance-material-list">
+                <i />
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="ui-popover" data-frosted="" data-floating-material={option.value}>
+                <i />
+                <i />
+                <i />
+              </span>
+            </span>
+          ),
+        }))}
         onValueChange={onValueChange}
       />
-    </div>
+    </>
   )
 }
 
@@ -247,11 +275,11 @@ export function BackdropTiles({
   )
 }
 
-/** 密度 as rows at their real padding: the tile carries the density, so both are drawn whichever the page uses. */
+/** One more row fits in the same space at the compact density, independent of the page's choice. */
 function DensityPreview({ density }: { density: DensityPreference }) {
   return (
     <span className="appearance-preview appearance-density" data-density={density} aria-hidden="true">
-      {[0, 1, 2, 3].map(row => (
+      {Array.from({ length: density === 'compact' ? 5 : 4 }, (_, row) => (
         <span key={row} className="appearance-density-row">
           <i />
           <i />
@@ -268,7 +296,11 @@ export function DensityTiles({ value, onValueChange }: { value: DensityPreferenc
       label={COPY.density}
       value={value}
       onValueChange={onValueChange}
-      options={DENSITY_CHOICES.map(option => ({ ...option, tile: <DensityPreview density={option.value} /> }))}
+      options={DENSITY_CHOICES.map(option => ({
+        ...option,
+        description: COPY.densityHint,
+        tile: <DensityPreview density={option.value} />,
+      }))}
     />
   )
 }

@@ -195,7 +195,7 @@ button.phone-list-host:focus-visible {
 }
 
 /*
- * A row (64): the title with its status slot, then the engine's mark (16) with the Agent and one more fact in muted. The
+ * A row (64, compact 56): the title with its status slot, then the engine's mark (16) with the Agent and one more fact in muted. The
  * title is ink at 500 when the row asks for attention and ink-2 otherwise. A press darkens it; the session it opened
  * keeps the neutral selection while its page covers the list and lets it go as the list returns.
  */
@@ -206,7 +206,7 @@ button.phone-list-host:focus-visible {
   gap: var(--sp-2);
   min-width: 0;
   min-height: 0;
-  height: 64px;
+  height: calc(var(--sp-40) + 2 * var(--density-row));
   padding: 0;
   overflow: hidden;
   border: 0;

@@ -781,8 +781,8 @@ function Pickers() {
         </div>
       </Row>
       <Row label="菜单">
-        <Cell caption="选值菜单">
-          <div className="ui-popover">
+        <Cell caption="选值菜单 · 磨砂">
+          <div className="ui-popover" data-frosted="" data-floating-material="frosted">
             <MenuPanel
               label="模型"
               selection
@@ -828,8 +828,8 @@ function Pickers() {
             />
           </div>
         </Cell>
-        <Cell caption="长标签">
-          <div className="ui-popover">
+        <Cell caption="长标签 · 通透">
+          <div className="ui-popover" data-frosted="" data-floating-material="clear">
             <MenuPanel
               label="分支"
               selection

@@ -29,6 +29,7 @@ import {
   phoneStartScreen,
   permissionControl,
   reachable,
+  showSidebarSpace,
 } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/customization'
@@ -136,6 +137,22 @@ const floatingLook = (locator: Locator) =>
 const FROSTED = { filter: 'blur(18px) saturate(1.14)', alpha: 209 }
 const SOLID = { filter: 'none', alpha: 255 }
 
+/** The median grey of the monochrome picker, after compositing. A different alpha alone can leave the same pixels. */
+async function pickerGrey(picker: Locator, file: string) {
+  const png = await picker.screenshot({ path: `${OUTPUT}/${file}.png`, animations: 'disabled' })
+  return picker.page().evaluate(async base64 => {
+    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
+    const { width, height } = bitmap
+    const canvas = new OffscreenCanvas(width, height).getContext('2d')!
+    canvas.drawImage(bitmap, 0, 0)
+    bitmap.close()
+    const pixels = canvas.getImageData(0, 0, width, height).data
+    const greys = pixels.filter((_, i) => i % 4 === 0).toSorted()
+    return greys[Math.floor(greys.length / 2)]
+  }, png.toString('base64'))
+}
+
 async function transparency(context: BrowserContext, page: Page, theme: 'light' | 'dark') {
   const cdp = await context.newCDPSession(page)
   return (value: 'no-preference' | 'reduce') =>
@@ -215,6 +232,103 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
     await enrollBrowser(page, host, { name, scopes })
     return { context, page }
   }
+
+  it.each([
+    [1440, 34, 28],
+    [768, 44, 44],
+    [390, 64, 56],
+    [320, 64, 56],
+  ] as const)('changes the actual session rows with density and preserves touch targets at %s', async (width, standard, compact) => {
+    const context = await browser.newContext({
+      viewport: { width, height: 900 },
+      hasTouch: width < 1024,
+      isMobile: width < 1024,
+      reducedMotion: 'reduce',
+      locale: 'zh-CN',
+    })
+    const page = await context.newPage()
+    page.setDefaultTimeout(10_000)
+    try {
+      await enrollBrowser(page, host, { name: `列表密度 ${width}` })
+      const list = page.locator(width < 768 ? '.phone-list:not([inert])' : '#session-navigation')
+      const row = list.locator(`[data-task-id="${waiting}"]`)
+      for (const [name, expected] of [
+        ['标准', standard],
+        ['紧凑', compact],
+      ] as const) {
+        if (name === '紧凑') {
+          const settings = await openSettings(page)
+          await openSection(settings, '外观')
+          const density = settings.getByRole('radiogroup', { name: '密度' })
+          await density.getByRole('radio', { name }).click()
+          await openAppearanceFold(settings)
+          const material = settings.getByRole('radiogroup', { name: '浮层材质' })
+          await material.getByRole('radio', { name: '磨砂' }).scrollIntoViewIfNeeded()
+          await noHorizontalOverflow(page, material)
+          if (width < 768) {
+            await settings.getByText('当前窗口使用实色').waitFor()
+            expect(await material.locator('.ui-popover:visible').count()).toBe(0)
+          }
+          await page.screenshot({ path: `${OUTPUT}/appearance-${width}.png`, animations: 'disabled' })
+          await closeSettings(settings)
+        }
+        if (width === 768) await page.getByRole('button', { name: '打开会话列表' }).click()
+        await row.waitFor()
+        await motionEnded(page)
+        expect(await row.evaluate(el => el.getBoundingClientRect().height)).toBe(expected)
+        if (width >= 768)
+          expect(
+            await list
+              .locator('.shelf-head:not(.shelf-heading)')
+              .first()
+              .evaluate(el => el.clientHeight),
+          ).toBe(expected)
+        await reachable(row)
+        await page.screenshot({ path: `${OUTPUT}/density-${width}-${name}.png`, animations: 'disabled' })
+        if (width === 768) await page.keyboard.press('Escape')
+      }
+    } finally {
+      await context.close()
+    }
+  })
+
+  it('keeps the agent preview and menu in reach when tightening the roster and all chats', async () => {
+    const name = '对话密度'
+    const agent = await owner.json<{ id: string }>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: '文档助手', harnessId: 'standard', mode: 'agent' },
+    })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: '整理最近改动', customAgentId: agent.id },
+    })
+    const { context, page } = await open(1440, 'dark', name)
+    try {
+      const device = host.host.security.devices.list().find(item => item.name === name)!
+      expect((await owner.confirmed(`devices/${device.id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
+      await page.reload()
+      await connected(page)
+      await showSidebarSpace(page, 'Agent 与聊天室')
+      await page.getByRole('button', { name: '全部对话', exact: true }).filter({ visible: true }).click()
+      const chat = page.locator(`.agent-topic-row[data-task-id="${sessionId}"]`)
+      const row = page.locator(`.agent-roster [data-agent-id="${agent.id}"]`)
+      await chat.waitFor()
+      const height = await row.evaluate(el => el.clientHeight)
+      expect(await chat.evaluate(el => el.clientHeight)).toBe(44)
+      const settings = await openSettings(page)
+      await openSection(settings, '外观')
+      const density = settings.getByRole('radiogroup', { name: '密度' })
+      await density.getByRole('radio', { name: '标准' }).press('ArrowRight')
+      await closeSettings(settings)
+      expect(await row.evaluate(el => el.clientHeight)).toBe(height - 8)
+      expect(await chat.evaluate(el => el.clientHeight)).toBe(36)
+      await row.hover()
+      await reachable(page.getByRole('button', { name: '更多操作：文档助手', exact: true }))
+      await page.screenshot({ path: `${OUTPUT}/compact-chats.png`, animations: 'disabled' })
+    } finally {
+      await context.close()
+    }
+  })
 
   it('previews and saves a workbench palette on one device while preserving Host settings and the approval', async () => {
     const shared = await apply(EXTREME)
@@ -403,12 +517,12 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
     }
   })
 
-  it('saves the floating panel material and honours reduced transparency', async () => {
-    const { context, page } = await open(1440, 'dark')
+  it.each(['light', 'dark'] as const)('saves the floating panel material and honours reduced transparency (%s)', async theme => {
+    const { context, page } = await open(1440, theme)
     try {
       const model = page.locator('.workbench-home').getByRole('button', { name: /^模型：/u })
       const picker = page.locator('.ui-popover:popover-open', { has: page.locator('.model-board') })
-      const setTransparency = await transparency(context, page, 'dark')
+      const setTransparency = await transparency(context, page, theme)
       await setTransparency('no-preference')
       const openModel = async () => {
         await model.click()
@@ -420,26 +534,46 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
         const settings = await openSettings(page)
         await openSection(settings, '外观')
         await openAppearanceFold(settings)
-        await settings.getByRole('radiogroup', { name: '浮层材质' }).getByRole('radio', { name, exact: true }).click()
+        const material = settings.getByRole('radiogroup', { name: '浮层材质' })
+        const choice = material.getByRole('radio', { name, exact: true })
+        await choice.click()
+        const sample = await floatingLook(choice.locator('.ui-popover'))
+        if (name === '通透') {
+          await material.getByRole('radio', { name: '磨砂' }).scrollIntoViewIfNeeded()
+          await page.mouse.move(0, 0)
+          await page.screenshot({ path: `${OUTPUT}/material-${theme}.png`, animations: 'disabled' })
+          await setTransparency('reduce')
+          await settings.getByText('当前窗口使用实色').waitFor()
+          expect(await choice.getAttribute('aria-checked')).toBe('true')
+          expect(await floatingLook(choice.locator('.ui-popover'))).toEqual(SOLID)
+          await setTransparency('no-preference')
+        }
         await closeSettings(settings)
         await openModel()
+        expect(await floatingLook(picker)).toEqual(sample)
       }
       await openModel()
       const frosted = await floatingLook(picker)
       expect(frosted.alpha).toBeLessThan(255)
       expect(frosted.filter).not.toBe('none')
+      const grey = (name: string) => pickerGrey(picker, `picker-${theme}-${name}`)
+      const frostedGrey = await grey('frosted')
       await choose('通透')
       const clear = await floatingLook(picker)
       expect(clear.alpha).toBeGreaterThan(0)
       expect(clear.alpha).toBeLessThan(frosted.alpha)
       expect(clear.filter).not.toBe('none')
-      await page.screenshot({ path: `${OUTPUT}/model-material-clear-1440-dark.png`, animations: 'disabled' })
+      const clearGrey = await grey('clear')
+      await page.screenshot({ path: `${OUTPUT}/model-material-clear-1440-${theme}.png`, animations: 'disabled' })
       await setTransparency('reduce')
       expect(await floatingLook(picker)).toEqual(SOLID)
       await setTransparency('no-preference')
       await choose('实色')
       expect(await floatingLook(picker)).toEqual(SOLID)
-      expect(await background(picker)).toBe('rgb(30, 30, 30)')
+      expect(await background(picker)).toBe(theme === 'dark' ? 'rgb(30, 30, 30)' : 'rgb(255, 255, 255)')
+      const shades = [await grey('solid'), frostedGrey, clearGrey].toSorted((a, b) => a - b)
+      expect(shades[1] - shades[0], shades.join(', ')).toBeGreaterThanOrEqual(6)
+      expect(shades[2] - shades[1], shades.join(', ')).toBeGreaterThanOrEqual(6)
       await page.reload()
       await connected(page)
       expect(await page.locator('html').getAttribute('data-floating-material')).toBe('solid')
@@ -503,7 +637,7 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
               document.documentElement.dataset.floatingMaterial = 'clear'
             })
             const clear = await floatingLook(surface)
-            expect(clear.filter).toBe('blur(22px) saturate(1.14)')
+            expect(clear.filter).toBe('blur(8px) saturate(1.14)')
             // A 70% tint falls halfway between two 8-bit alpha values.
             expect(clear.alpha / 255).toBeCloseTo(0.7, 2)
             await page.screenshot({ path: `${OUTPUT}/choice-${label}-clear-${width}-${theme}.png`, animations: 'disabled' })
