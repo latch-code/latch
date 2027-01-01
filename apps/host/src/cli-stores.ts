@@ -564,6 +564,26 @@ function cliConfigPaths(input: {
       const dir = accountDirectory ?? (env.DSH_HOME || join(home, '.dsh'))
       return { files: [join(dir, '.env'), join(dir, 'profiles', 'acp', '.env')] }
     }
+    // None of the next five can be bound to an account directory.
+    case 'kimi':
+      return { files: [join(env.KIMI_CODE_HOME || join(home, '.kimi-code'), 'config.toml')] }
+    case 'omp': {
+      const dir = env.PI_CODING_AGENT_DIR || join(home, '.omp', 'agent')
+      return { files: ['config.yml', 'config.yaml', 'models.yml', 'models.yaml', 'models.json'].map(name => join(dir, name)) }
+    }
+    case 'kilo': {
+      const dir = join(xdgConfig(), 'kilo')
+      return { files: ['kilo.jsonc', 'kilo.json', 'opencode.jsonc', 'opencode.json', 'config.json'].map(name => join(dir, name)) }
+    }
+    case 'mimo': {
+      const dir = env.MIMOCODE_HOME ? join(env.MIMOCODE_HOME, 'config') : join(xdgConfig(), 'mimocode')
+      return { files: ['config.json', 'mimocode.json', 'mimocode.jsonc'].map(name => join(dir, name)) }
+    }
+    case 'hermes': {
+      // Its `.env` holds the keys that decide which services it offers; like every file here, it is never opened.
+      const dir = env.HERMES_HOME || join(home, '.hermes')
+      return { files: [join(dir, 'config.yaml'), join(dir, '.env')] }
+    }
     case 'antigravity': {
       const geminiDir = join(home, '.gemini')
       return {

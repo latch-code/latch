@@ -254,7 +254,7 @@ describe('run silence', () => {
   const iso = (ms: number) => new Date(T0 + ms).toISOString()
   const thresholds = { model: 120_000, command: 600_000 }
 
-  async function silence(activity: RunLive['activity'], options: { runs?: boolean } = {}) {
+  async function silence(activity: RunLive['activity'], options: { runs?: boolean; asleepSince?: (at: number) => number } = {}) {
     let time = T0
     const live: { current?: RunLive } = { current: { runId: RUN, activity, since: iso(0), lastEventAt: iso(0), commandName: 'pnpm test' } }
     const tasks = [summary('s1', 'running')]
@@ -276,6 +276,7 @@ describe('run silence', () => {
       log: vi.fn(),
       now: () => time,
       silenceThresholds: thresholds,
+      ...(options.asleepSince ? { asleepSince: options.asleepSince } : {}),
     })
     cleanups.push(() => value.close())
     await value.attach(driver('ext'), mount(source.bridge))
@@ -310,6 +311,34 @@ describe('run silence', () => {
       // Anything from the engine ends the silence.
       f.live.current = { ...f.live.current!, lastEventAt: iso(120_000) }
       expect((await f.hub.summary('s1')).live?.silent).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not count the time the computer slept', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let slept = 0
+      const f = await silence('model', { asleepSince: () => slept })
+      f.source.notify('s1')
+      f.changes.length = 0
+      // Three hours of sleep after one minute of silence: the timer comes due at once, and there is nothing to tell.
+      slept = 3 * 3_600_000
+      f.advance(60_000 + slept)
+      await vi.advanceTimersByTimeAsync(119_999)
+      expect((await f.hub.summary('s1')).live?.silent).toBeUndefined()
+      await expect(f.hub.keepWaiting('s1', { runId: RUN, thresholdMs: 120_000 })).resolves.toMatchObject({ outcome: 'not-silent' })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(f.changes).toEqual([])
+
+      // The second minute awake completes the silence.
+      f.advance(60_000)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(f.changes).toEqual(['s1'])
+      expect((await f.hub.summary('s1')).live?.silent).toBe(true)
+      // Twice the threshold is enough: the sleep is not silence to outlast here either.
+      await expect(f.hub.keepWaiting('s1', { runId: RUN, thresholdMs: 120_000 })).resolves.toMatchObject({ thresholdMs: 240_000 })
     } finally {
       vi.useRealTimers()
     }

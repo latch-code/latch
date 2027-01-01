@@ -182,6 +182,8 @@ export interface HubOptions {
   onSessionActive?: (sessionId: string) => void
   /** A committed pin or archive transition can move a row even if the next write puts it back. */
   onSessionPlacementChanged?: (sessionId: string) => void
+  /** How long the computer slept since a moment, which is no silence of a run. */
+  asleepSince?: (at: number) => number
   /** Silence thresholds other than the defaults, for tests. */
   silenceThresholds?: typeof SILENCE_THRESHOLDS
   /** A saved model service as 设置 › 模型 has it, turned on or off; undefined once it is deleted. */
@@ -449,6 +451,7 @@ export class HarnessHub implements Bridge {
     })
     this.silence = new RunSilence({
       now: options.now ?? Date.now,
+      ...(options.asleepSince ? { asleepSince: options.asleepSince } : {}),
       ...(options.silenceThresholds ? { thresholds: options.silenceThresholds } : {}),
       runs: () => this.members().flatMap(member => this.liveOf(member)),
       reportsRuns: sessionId => {

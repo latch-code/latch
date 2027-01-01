@@ -4550,6 +4550,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let notificationHub: HostNotificationHub | undefined
     const movedSessions = new Set<string>()
     const harnessHub = await HarnessHub.open({
+      asleepSince: at => computer.asleepSince(at),
       withNextPrompt: (id, requestId, submit) => {
         const owner = sessionOwner(id)
         return agentMentions && owner ? agentMentions.withNextPrompt(owner, id, requestId, submit) : submit()
@@ -21468,7 +21469,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const elapsed = currentWall - lastWakeTick
       lastWakeTick = currentWall
       // A >20 s jump on a 5 s real-clock timer signals macOS sleep/wake even when Electron Desktop is not attached.
-      if (!closing && elapsed > 20_000) nativeRoutes.wake()
+      if (closing || elapsed <= 20_000) return
+      void computer.noticedWake()
+      nativeRoutes.wake()
     }, 5_000)
     sleepWatchdog.unref()
     const heartbeat = setInterval(() => {

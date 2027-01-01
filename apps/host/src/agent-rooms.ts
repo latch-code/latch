@@ -39,6 +39,7 @@ import {
   type TaskSummary,
 } from '@latch-code/protocol'
 import { redactKnownSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
+import { truncateUnits } from '@latch-code/harness-acp'
 
 // Neutral stored reply text lives in `@latch-code/protocol` so clients recognize silent completions without duplicating copy.
 export {
@@ -328,7 +329,7 @@ function formatTranscriptBlock(
         : msg.author.kind === 'system'
           ? '系统'
           : `${agentNames.get(msg.author.agentId) ?? msg.author.agentName ?? 'Agent'}${msg.remote ? '（其他电脑）' : ''}`
-    const snippet = msg.text.length > excerpt ? `${msg.text.slice(0, excerpt)}…` : msg.text
+    const snippet = truncateUnits(msg.text, excerpt)
     const filesNote = msg.attachments?.length ? `[附件: ${msg.attachments.map(a => a.name).join(', ')}]` : ''
     const body = snippet && filesNote ? `${snippet} ${filesNote}` : snippet || filesNote
     const line = `[${speaker}] ${body}`
@@ -509,8 +510,7 @@ export function buildRoomTurnPrompt(input: {
   }
 
   if (replyTo) {
-    const excerpt = replyTo.text.length > 240 ? `${replyTo.text.slice(0, 240)}…` : replyTo.text
-    lines.push(`引用自 [${replyTo.speaker}]：${excerpt}`)
+    lines.push(`引用自 [${replyTo.speaker}]：${truncateUnits(replyTo.text, 240)}`)
   }
 
   if (fileRefs?.length) {
@@ -1437,8 +1437,7 @@ export class AgentRoomStore {
 
 export function cleanRoomReply(raw: string): string {
   const redacted = stripRoomEnterWorktreeMarker(redactKnownSecrets(raw)).replace(CTRL_BODY, '').trim()
-  if (redacted.length <= AGENT_ROOM_LIMITS.replyChars) return redacted
-  return `${redacted.slice(0, AGENT_ROOM_LIMITS.replyChars - 1)}…`
+  return truncateUnits(redacted, AGENT_ROOM_LIMITS.replyChars)
 }
 
 /**
@@ -1478,7 +1477,7 @@ export function formatRemoteRoomPrompt(input: {
     ? (() => {
         const speaker = redactKnownSecrets(input.replyTo.speaker).replace(CTRL_TITLE, '').trim() || '成员'
         const excerpt = sanitize(input.replyTo.text)
-        const clipped = excerpt.length > 400 ? `${excerpt.slice(0, 399)}…` : excerpt
+        const clipped = truncateUnits(excerpt, 400)
         return clipped ? `[引用 ${speaker}]: ${clipped}` : ''
       })()
     : ''
@@ -1488,7 +1487,7 @@ export function formatRemoteRoomPrompt(input: {
   if (baseWithHeader.length > limit) {
     // Never overflow or drop the user's message: fall back to quote + latest, or latest alone.
     if (latestSection.length <= limit) return latestSection
-    return latest.length <= limit ? latest : `${latest.slice(0, limit - 1).trimEnd()}…`
+    return truncateUnits(latest, limit)
   }
 
   const contextIntro = '最近的聊天室发言（仅供参考，以最新消息为准）：\n'
@@ -1514,7 +1513,7 @@ export function formatRemoteRoomPrompt(input: {
     const safeSpeaker = redactKnownSecrets(speaker).replace(CTRL_TITLE, '').trim() || '成员'
     const cleaned = sanitize(msg.text)
     if (!cleaned) continue
-    const snippet = cleaned.length > 400 ? `${cleaned.slice(0, 399)}…` : cleaned
+    const snippet = truncateUnits(cleaned, 400)
     const line = `[${safeSpeaker}] ${snippet}`
     const extra = contextLines.length > 0 ? line.length + 1 : line.length
     if (used + extra > contextBudget) break
@@ -1545,7 +1544,5 @@ export function formatRemoteHandoffPrompt(input: {
     .replace(/\[conversation-ref:[\da-f-]{36}\]/gu, '[已省略会话引用]')
     .replace(CTRL_BODY, '')
     .trim()
-  const budget = Math.max(64, limit - header.length)
-  const body = cleaned.length > budget ? `${cleaned.slice(0, budget - 1).trimEnd()}…` : cleaned
-  return `${header}${body}`
+  return `${header}${truncateUnits(cleaned, Math.max(64, limit - header.length))}`
 }

@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -453,5 +453,26 @@ describe('CLI user configuration metadata digest', () => {
     expect(agyA).toMatch(/^[0-9a-f]{64}$/u)
     await writeFile(join(home, '.gemini', 'antigravity-cli', 'settings.json'), '{"toolPermission":"always-proceed","customModels":[]}')
     expect(cliConfigDigest({ home, presetId: 'antigravity', env: {} })).not.toBe(agyA)
+  })
+
+  it.each([
+    ['kimi', '.kimi-code/config.toml', { KIMI_CODE_HOME: 'moved' }, 'moved/config.toml'],
+    ['omp', '.omp/agent/models.yml', { PI_CODING_AGENT_DIR: 'moved' }, 'moved/models.yml'],
+    ['kilo', '.config/kilo/kilo.jsonc', { XDG_CONFIG_HOME: 'moved' }, 'moved/kilo/kilo.jsonc'],
+    ['mimo', '.config/mimocode/mimocode.json', { MIMOCODE_HOME: 'moved' }, 'moved/config/mimocode.json'],
+    ['hermes', '.hermes/config.yaml', { HERMES_HOME: 'moved' }, 'moved/config.yaml'],
+  ])('follows the configuration file of %s, also where its variable puts it', async (presetId, usual, variable, elsewhere) => {
+    const home = await temp('latch-cli-presets-')
+    const env = Object.fromEntries(Object.entries(variable).map(([name, path]) => [name, join(home, path)]))
+    for (const [file, used] of [[usual, {}] as const, [elsewhere, env] as const]) {
+      const digest = () => cliConfigDigest({ home, presetId, env: used })
+      expect(digest()).toBeUndefined()
+      await mkdir(dirname(join(home, file)), { recursive: true })
+      await writeFile(join(home, file), 'one')
+      const before = digest()
+      await writeFile(join(home, file), 'another')
+      expect(before).toBeDefined()
+      expect(digest()).not.toBe(before)
+    }
   })
 })

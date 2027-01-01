@@ -19,6 +19,8 @@ export interface LiveRun {
 
 interface RunSilenceOptions {
   now: () => number
+  /** How long the computer slept since a moment: nothing could come then. */
+  asleepSince?: (at: number) => number
   thresholds?: Thresholds
   /** The runs live now, from memory: this runs on every change of a session. */
   runs: () => LiveRun[]
@@ -49,17 +51,22 @@ export class RunSilence {
     return (extended?.runId === runId ? extended.thresholds : (this.options.thresholds ?? SILENCE_THRESHOLDS))[family]
   }
 
+  private quietFor(live: RunLive): number {
+    const since = Date.parse(live.lastEventAt)
+    return this.options.now() - since - (this.options.asleepSince?.(since) ?? 0)
+  }
+
   /** The run as a reader sees it: whatever a driver claims about silence is replaced by the Host's own reading. */
   evaluate(sessionId: string, live: RunLive): RunLive {
     const { silenceThresholdMs: _threshold, silent: _silent, ...rest } = live
     const family = FAMILY[live.activity]
-    const quietSince = Date.parse(live.lastEventAt)
-    if (!family || !Number.isFinite(quietSince)) return rest
+    const quiet = this.quietFor(live)
+    if (!family || !Number.isFinite(quiet)) return rest
     const thresholdMs = this.thresholdOf(sessionId, live.runId, family)
     return {
       ...rest,
       silenceThresholdMs: thresholdMs,
-      ...(this.options.now() - quietSince >= thresholdMs ? { silent: true as const } : {}),
+      ...(quiet >= thresholdMs ? { silent: true as const } : {}),
     }
   }
 
@@ -88,7 +95,9 @@ export class RunSilence {
         this.options.changed(sessionId)
       } else {
         if (this.announced.delete(sessionId) && tellRecovered) this.options.changed(sessionId)
-        if (seen.silenceThresholdMs !== undefined) soonest(Date.parse(run.lastEventAt) + seen.silenceThresholdMs)
+        // At least a second: silence does not grow while a reported sleep has not ended, and the timer would spin.
+        if (seen.silenceThresholdMs !== undefined)
+          soonest(this.options.now() + Math.max(1_000, seen.silenceThresholdMs - this.quietFor(run)))
       }
     }
     for (const sessionId of this.extended.keys())
@@ -134,7 +143,7 @@ export class RunSilence {
     if (thresholdMs !== seenThresholdMs) return { outcome: 'unchanged', thresholdMs }
     if (!seen.silent) return { outcome: 'not-silent', thresholdMs }
     const base = (this.options.thresholds ?? SILENCE_THRESHOLDS)[family]
-    const quiet = this.options.now() - Date.parse(run.live.lastEventAt)
+    const quiet = this.quietFor(run.live)
     let next = thresholdMs * 2
     while (next - quiet < base / 2) next *= 2
     const current = this.extended.get(run.sessionId)

@@ -136,6 +136,11 @@ export class HostComputer {
     })
   }
 
+  /** The Host's own clock jumped: a sleep still open has ended, also when the desktop app never says so. */
+  async noticedWake(): Promise<void> {
+    if (this.state.sleeping !== undefined) await this.awake()
+  }
+
   /** The desktop app's report of what it keeps awake; it comes on every change and at least every half minute. */
   report(input: DesktopReport): void {
     const before = JSON.stringify(this.view())
@@ -160,6 +165,19 @@ export class HostComputer {
       desktop,
       ...(desktop && this.desktop?.keepAwake ? { keepAwake: this.desktop.keepAwake } : {}),
     }
+  }
+
+  /** How many milliseconds since `at` the computer slept, as far as it was reported; an open sleep lasts until now. */
+  asleepSince(at: number): number {
+    const { sleeping, sleeps } = this.state
+    let asleep = sleeping === undefined ? 0 : Math.max(0, this.now() - Math.max(at, Date.parse(sleeping)))
+    for (let index = sleeps.length - 1; index >= 0; index--) {
+      const { from, to } = sleeps[index]!
+      const end = Date.parse(to)
+      if (end <= at) break
+      asleep += end - Math.max(at, Date.parse(from))
+    }
+    return asleep
   }
 
   /**

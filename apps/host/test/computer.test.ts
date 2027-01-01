@@ -51,6 +51,46 @@ test('says sleep only inside a closed sleep, and unknown while one is open or no
   expect(computer.cause(iso('2026-11-13T08:00:00Z'))).toBe('unknown')
 })
 
+test('adds up the sleep after a moment, an open one up to now', async () => {
+  const { f, computer } = await fixture()
+  const at = (time: string) => {
+    f.clock = Date.parse(time)
+  }
+  at('2026-11-12T22:00:00Z')
+  await computer.sleeping()
+  at('2026-11-12T23:00:00Z')
+  await computer.awake()
+  at('2026-11-13T01:00:00Z')
+  await computer.sleeping()
+  at('2026-11-13T01:30:00Z')
+  const minutes = (since: string) => computer.asleepSince(Date.parse(since)) / 60_000
+  expect(minutes('2026-11-12T21:00:00Z')).toBe(90)
+  expect(minutes('2026-11-12T22:45:00Z')).toBe(45)
+  expect(minutes('2026-11-13T00:00:00Z')).toBe(30)
+  expect(minutes('2026-11-13T01:20:00Z')).toBe(10)
+  await computer.awake()
+  at('2026-11-13T02:00:00Z')
+  expect(minutes('2026-11-13T00:00:00Z')).toBe(30)
+  expect(minutes('2026-11-13T01:30:00Z')).toBe(0)
+})
+
+test('a sleep whose wake is never reported ends when the Host itself notices the wake', async () => {
+  const { f, computer } = await fixture()
+  const slept = f.clock
+  await computer.sleeping()
+  f.clock += 3 * 3_600_000
+  await computer.noticedWake()
+  f.clock += 3_600_000
+  expect(computer.asleepSince(slept)).toBe(3 * 3_600_000)
+  // With no sleep open there is nothing to end: the jump may have been any pause.
+  const { wokeAt } = computer.view()
+  await computer.noticedWake()
+  expect(computer.view().wokeAt).toBe(wokeAt)
+  // A driver's clock ahead of the Host's makes no negative sleep.
+  await computer.sleeping()
+  expect(computer.asleepSince(f.clock + 60_000)).toBe(0)
+})
+
 test('a repeated sleep report ends the open sleep there and starts another', async () => {
   const { f, computer } = await fixture()
   await computer.sleeping()

@@ -57,6 +57,7 @@ export { accountEnvironment } from './environment.ts'
 export { loadLoginShell, loginShellValues } from './login-shell.ts'
 export { compareVersions, onVersionChange } from './version.ts'
 export { claudeConfigDir } from './claude-store.ts'
+export { truncateUnits } from './mapping.ts'
 export {
   cachedResolveCommand,
   canonicalMultishellCommand,
