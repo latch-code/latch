@@ -13,6 +13,8 @@ export function didSomething(run: Run, task: AcpTask): boolean {
 
 /** An approval of this turn was refused or ran out, which some agents answer by giving the whole turn up. */
 export function approvalRefused(run: Run, calls: Iterable<ToolState>): boolean {
-  const asked = (states: Iterable<ToolState>) => [...states].some(({ decision }) => decision && decision.outcome !== 'allowed')
+  // A subagent's calls stay known past the turn they were made in.
+  const asked = (states: Iterable<ToolState>) =>
+    [...states].some(({ decision }) => decision && decision.outcome !== 'allowed' && Date.parse(decision.at) >= run.clock.startedAt)
   return asked(calls) || [...(run.live?.children.values() ?? [])].some(child => asked(child.tools.values()))
 }

@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { DriverTaskDetail } from '@latch-code/protocol'
+import type { ToolState } from '../src/mapping.ts'
 import { claudeProfile } from '../src/profiles/claude-agent.ts'
 import { RETRY_META, RPC, RpcError } from '../src/protocol.ts'
 import { sendWhenFree } from '../src/runtime/busy-retry.ts'
-import { didSomething } from '../src/runtime/endings.ts'
+import { approvalRefused, didSomething } from '../src/runtime/endings.ts'
 import type { AcpTask, Run } from '../src/runtime/types.ts'
 import { retryText } from '../src/runtime/update-appliers.ts'
 import { fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
@@ -61,7 +62,34 @@ describe('a turn that ends as cancelled', () => {
   })
 })
 
+describe('a refused approval', () => {
+  it('of a subagent, which outlives turns, counts in the turn it was refused in only', () => {
+    const refused = (at: number) => ({ decision: { outcome: 'rejected', at: new Date(at).toISOString() } }) as ToolState
+    const run = { clock: { startedAt: 2_000 }, live: { children: new Map([['c', { tools: new Map([['t', refused(1_000)]]) }]]) } }
+    expect(approvalRefused(run as unknown as Run, [])).toBe(false)
+    run.live.children.get('c')!.tools.set('u', refused(2_000))
+    expect(approvalRefused(run as unknown as Run, [])).toBe(true)
+  })
+})
+
 describe('a turn with nothing in it', () => {
+  it('is told from the turns before it, whatever those held or how they went', async () => {
+    const fixture = await fakeAgent()
+    const bridge = await fixture.open()
+    const plan = update('plan', { entries: [{ content: 'Look', status: 'pending', priority: 'medium' }] })
+    const toolCall = { toolCallId: 'c', title: 'Run ls', kind: 'execute', status: 'pending' }
+    const options = ['allow_once', 'reject_once'].map(kind => ({ optionId: kind, name: kind, kind }))
+    const ask = { request: { method: 'session/request_permission', params: { sessionId: '$SESSION', toolCall, options } }, quiet: true }
+    const id = await fixture.start(bridge, steps(plan, ask, { say: 'Fine.' }))
+    const [approval] = (await until(bridge, id, detail => detail.approvals.length === 1)).approvals
+    await bridge.decide(approval!.id, 'reject')
+    await settled(bridge, id)
+    await fixture.prompt(bridge, id, steps())
+    expect((await settled(bridge, id)).messages.at(-1)).toMatchObject({ role: 'system', text: '没有返回内容' })
+    await fixture.prompt(bridge, id, steps({ stop: 'cancelled' }))
+    expect((await settled(bridge, id)).messages.at(-1)).toMatchObject({ role: 'system', text: 'Fake 自己取消了这一轮' })
+  })
+
   it('says so, and stays completed', async () => {
     const detail = await turn(
       steps(update('session_info_update', { title: 'A name' }), update('agent_message_chunk', { content: { type: 'text', text: '' } })),
