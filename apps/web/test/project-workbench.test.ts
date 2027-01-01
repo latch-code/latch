@@ -12,6 +12,7 @@ import {
   type ComputerSummary,
   type ProjectCoordinatorDetail,
   type ProjectCoordinatorProgress,
+  type ProjectCoordinatorSummary,
   type TaskSummary,
   type WorkItemSummary,
   type WorkspaceInfo,
@@ -23,7 +24,7 @@ import { snapshotAuthority } from '../src/core/useHarness.ts'
 import { confirmedCancel, visibleRun } from '../src/core/cancelRequest.ts'
 import { reviewChecklist } from '../src/shell/ReviewChecklist.tsx'
 import { reviewResult } from '../src/shell/ReviewResult.tsx'
-import { resolveProjectRead } from '../src/shell/useProjectController.ts'
+import { projectAnswerState, resolveProjectRead } from '../src/shell/useProjectController.ts'
 import { listedSessions, projectForCoordinator } from '../src/sessions.ts'
 import { sessionTargets } from '../src/handoffs/model.ts'
 import { projectSessionCount } from '../src/projects.tsx'
@@ -875,6 +876,33 @@ it('replaces a provisional reply in place and rejects a tail from a previous rol
     { messages: old.messages },
   ])
     expect(resolveProjectRead(old, { ...next, ...other })).toBeUndefined()
+})
+
+it('keeps what was read of a project while its next revision is read, and lets go of another lead, conversation or milestone', () => {
+  const coordinator = {
+    sessionId: 's',
+    agentId: 'ag',
+    canDispatch: true,
+    name: '工程',
+    sharePersonalMemory: false,
+    dispatchMode: 'always' as const,
+  }
+  const summary: ProjectCoordinatorSummary = { projectId: 'web', revision: 2, milestone: 1, memoryCount: 0, coordinator }
+  const answer: ProjectCoordinatorDetail = { ...summary, memories: [], history: [], messages: [] }
+  expect(projectAnswerState(answer, summary)).toBe('current')
+  expect(projectAnswerState(answer, { ...summary, revision: 3, memoryCount: 1 })).toBe('outdated')
+  // The list can lag behind this page's own read.
+  expect(projectAnswerState({ ...answer, revision: 3 }, summary)).toBe('current')
+  for (const other of [
+    { coordinator: undefined },
+    { coordinator: { ...coordinator, agentId: 'next' } },
+    { coordinator: { ...coordinator, sessionId: 'next' } },
+    { milestone: 2 },
+  ])
+    for (const revision of [2, 3]) expect(projectAnswerState(answer, { ...summary, ...other, revision })).toBe('gone')
+  // A project that nobody has set up has no entry in the list.
+  expect(projectAnswerState({ ...answer, revision: 0, coordinator: undefined }, undefined)).toBe('current')
+  expect(projectAnswerState(answer, undefined)).toBe('gone')
 })
 
 it('marks only visible changes since a previous project visit, counting a task with two sessions once', () => {

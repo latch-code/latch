@@ -51,6 +51,7 @@ export interface ModelPreview {
 export class ModelPicks {
   private readonly pending = new Map<string, string>()
   private readonly sent = new Map<string, string | null>()
+  private confirmed: ModelPreview | undefined
 
   constructor(
     first: ModelPick,
@@ -78,11 +79,21 @@ export class ModelPicks {
   }
 
   preview(): ModelPreview {
-    return { values: new Map([...this.sent, ...this.pending]), ...(this.account ? { account: this.account } : {}) }
+    return this.shown([...this.sent, ...this.pending])
+  }
+
+  private shown(values: Iterable<readonly [string, string | null]>): ModelPreview {
+    return { values: new Map(values), ...(this.account ? { account: this.account } : {}) }
+  }
+
+  /** What holds after a later request failed: the choices the Host confirmed before it, if any. */
+  settled(): ModelPreview | undefined {
+    return this.confirmed
   }
 
   /** Called only after the Host confirmed the preceding request. */
   next(): ModelPick | undefined {
+    this.confirmed = this.shown(this.sent)
     const entry = this.pending.entries().next().value
     if (!entry) return undefined
     const [configId, value] = entry

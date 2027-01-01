@@ -169,8 +169,21 @@ describe('opening a session on a short newest page', () => {
         },
         { times: 1 },
       )
+      // The page waits 120 ms for the earlier turns, then shows the ones it has. Two slow paints alone can take that
+      // long, so the deadline is held: this case is about a read that arrives before it.
+      const restoreTimers = await page.evaluateHandle(() => {
+        const original = window.setTimeout
+        window.setTimeout = new Proxy(original, {
+          apply(run, context, args: [TimerHandler, number?, ...unknown[]]) {
+            if (args[1] === 120) args[1] = 60_000
+            return Reflect.apply(run, context, args)
+          },
+        })
+        return () => (window.setTimeout = original)
+      })
       await open()
       await filled()
+      await restoreTimers.evaluate(restore => restore())
       const quick = await frames()
       aligned(quick)
 

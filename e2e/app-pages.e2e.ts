@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AppSnapshot, PluginPackageBundle, PluginPackageDetail, ProviderSettings } from '@latch-code/protocol'
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { checkPhoneTabs, openSection, openSettings } from './helpers/layout.ts'
+import { checkPhoneTabs, openSection, openSettings, settleShell } from './helpers/layout.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const OUTPUT = 'test-results/app-pages'
@@ -822,6 +822,8 @@ export default defineApp({ page: PanelPage })
         )
         .toBe(PANEL_TITLE)
 
+      // The page is drawn while the sidebar still slides in with it, and a click needs the frame to stand still.
+      await settleShell(page)
       await panelFrame!.getByRole('button', { name: '刷新指标', exact: true }).click()
       await expect.poll(() => panelFrame!.locator('#panel-clicks').textContent()).toBe('点击次数：1')
       await page.screenshot({ path: `${OUTPUT}/panel-page-1440-light.png`, animations: 'disabled' })

@@ -331,6 +331,8 @@ test("answers Codex's question after a reload, and the second device's stale ans
     }
     const longLinks = longReply(first).getByRole('button', { name: /查看原提问/u })
     await longLinks.first().press('Tab')
+    // The folded reply opens around the focus. Once it has, the page is still where the focus went.
+    await settleShell(first)
     await expect
       .poll(() =>
         longLinks.last().evaluate(node => {

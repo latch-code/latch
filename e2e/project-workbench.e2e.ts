@@ -14,6 +14,7 @@ import {
   openSession,
   openSettings,
   reachable,
+  resize,
   settleShell,
   showSidebarSpace,
 } from './helpers/layout.ts'
@@ -58,6 +59,8 @@ async function capture(page: Page, label: string) {
 }
 const button = (page: Page | Locator, label: string) => page.getByRole('button', { name: label, exact: true })
 const focused = (node: Locator) => expect.poll(() => node.evaluate(element => document.activeElement === element)).toBe(true)
+/** The lead's input takes text before the project's own read has answered. Until then its button is off and Enter does nothing. */
+const sendable = (page: Page) => button(page, '发送给统筹').click({ trial: true })
 
 function projectStep() {
   let resolve!: () => void
@@ -291,6 +294,8 @@ it('previews the rail without moving the stage and keeps navigation, focus and p
     await page.locator('.work-peek-title').waitFor()
     expect(await project.boundingBox()).toEqual(origin)
     await capture(page, 'v3-peek')
+    // The capture moved the pointer off the rail, which closes that peek. The pointer opens the next one only after it has gone.
+    await page.locator('.work-peek-title').waitFor({ state: 'hidden' })
     await agent.hover()
     await button(page, '固定展开侧栏').focus()
     await page.keyboard.press('Escape')
@@ -467,7 +472,7 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
     await button(page, '返回工作台').click()
     await expect.poll(() => field.inputValue()).toBe(draft)
     for (const width of [1440, 1280, 1024, 900, 768, 390, 320]) {
-      await page.setViewportSize({ width, height: width < 768 ? 812 : 900 })
+      await resize(page, { width, height: width < 768 ? 812 : 900 })
       await field.waitFor()
       await noHorizontalOverflow(page, current)
       await reachable(field)
@@ -619,7 +624,7 @@ it('uses the project, keeps drafts and selection, and decides an actual Code req
       await field.waitFor()
       expect(await field.inputValue()).toBe(draft)
     }
-    await page.setViewportSize({ width: 1440, height: 900 })
+    await resize(page, { width: 1440, height: 900 })
     await button(page, '打开项目 ' + other).click()
     await current.locator('.composer .cm-content:visible').waitFor()
     await open.click()
@@ -717,7 +722,7 @@ it('creates a discussion and schedule in the chosen project without leaving a dr
     expect(previewSchedule.automations).toEqual(beforeSchedule.automations)
     expect(previewSchedule.tasks.map(t => t.id)).toEqual(beforeSchedule.tasks.map(t => t.id))
     await capture(page, 'project-schedule-preview')
-    await page.setViewportSize({ width: 320, height: 568 })
+    await resize(page, { width: 320, height: 568 })
     await expect.poll(() => form.getByLabel('名称', { exact: true }).inputValue()).toBe('每周交接')
     expect(await form.getByLabel('每次的输入', { exact: true }).inputValue()).toContain('近七天')
     expect(await form.locator('input[type="time"]').inputValue()).toBe('17:00')
@@ -727,7 +732,7 @@ it('creates a discussion and schedule in the chosen project without leaving a dr
     await capture(page, 'project-schedule-preview-320')
     await button(form, '撤回示例').click()
     expect(await form.getByLabel('每次的输入', { exact: true }).inputValue()).toBe('')
-    await page.setViewportSize({ width: 1440, height: 900 })
+    await resize(page, { width: 1440, height: 900 })
     await form.getByLabel('名称', { exact: true }).fill('工作台例行检查')
     expect(await button(form, '每周交接').count()).toBe(0)
     await form.getByLabel('每次的输入', { exact: true }).fill('核对当前测试和工作区状态并列出未完成项。')
@@ -950,8 +955,7 @@ it('keeps results in the inbox when the badge reaches zero and does not steal se
       [900, 900],
       [390, 844],
     ] as const) {
-      await page.setViewportSize({ width, height })
-      await settleShell(page)
+      await resize(page, { width, height })
       if (width < 768 && !(await list.isVisible())) await button(page, '返回「需要你」列表').click()
       await list.waitFor()
       for (const colorScheme of ['light', 'dark'] as const) {
@@ -961,7 +965,7 @@ it('keeps results in the inbox when the badge reaches zero and does not steal se
         await capture(page, `inbox-groups-${width}-${colorScheme}`)
       }
     }
-    await page.setViewportSize({ width: 1440, height: 900 })
+    await resize(page, { width: 1440, height: 900 })
     await page.emulateMedia({ colorScheme: 'light' })
     await settleShell(page)
     await decision.click()
@@ -1076,8 +1080,10 @@ it.skipIf(!MAC_HOST).each([1440, 768, 390].flatMap(width => ['files', 'all'].map
       const original = page.getByRole('textbox', { name: '继续对话', exact: true })
       await original.fill('原会话独立草稿')
       await button(page, '打开项目 ' + other).click()
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+      await resize(page, { width, height: width === 390 ? 844 : 900 })
       const input = homeInput(page)
+      // The start screen focuses its input a frame after it opens. Text set into the editor before that can be dropped.
+      await focused(input)
       await input.fill('本项目草稿')
       if (width === 390) await button(page.locator('.project-workspace'), '文件').click()
       else await page.keyboard.press('Alt+Shift+e')
@@ -1130,7 +1136,7 @@ it.skipIf(!MAC_HOST).each([1440, 768, 390].flatMap(width => ['files', 'all'].map
           await files.waitFor({ state: 'hidden' })
         }
       }
-      await page.setViewportSize({ width: 1440, height: 900 })
+      await resize(page, { width: 1440, height: 900 })
       await openSession(page, complete)
       expect(await promptValue(original)).toBe('原会话独立草稿')
       await button(page, '打开项目 ' + other).click()
@@ -1217,7 +1223,7 @@ it.each([1440, 390, 320])('keeps a removed project’s direct draft out of a rep
     const words = '仅在重新选好工作目录后发送'
     await input.fill(words)
     if (width === 320) await page.emulateMedia({ colorScheme: 'dark' })
-    await page.setViewportSize({ width, height: width === 320 ? 600 : width === 390 ? 844 : 900 })
+    await resize(page, { width, height: width === 320 ? 600 : width === 390 ? 844 : 900 })
     const sends: string[] = []
     page.on('request', request => {
       if (request.method() === 'POST' && request.url().endsWith('/tasks')) sends.push(request.postDataJSON()?.workspaceId)
@@ -1521,6 +1527,7 @@ it('recovers the same project request after the Host answers and the browser los
         await route.fulfill({ json: { ...(await reply.json()), requestId: randomUUID() } })
       } else await route.continue()
     })
+    await sendable(page)
     await field.press('Enter')
     const retry = button(page, '原号重试')
     await retry.waitFor()
@@ -1971,7 +1978,7 @@ it('keeps running cards and the focused stop button in place as other sessions u
     await focused(stop)
     expect(await stop.boundingBox()).toEqual(before)
     for (const width of [1440, 820, 390]) {
-      await page.setViewportSize({ width, height: 900 })
+      await resize(page, { width, height: 900 })
       if (width === 820) await button(page, '显示侧边面板').click()
       if (width === 390) await button(page.locator('.project-workspace'), '任务').click()
       await expect.poll(order).toEqual(ids)
@@ -2052,7 +2059,7 @@ it.each(['sender', 'observer', 'task'])(
       await owner.json('work/items', { method: 'POST', body: { requestId: randomUUID(), projectId: id, title: another } })
       await project.locator('.pj-card').filter({ hasText: another }).waitFor({ state: 'attached' })
       if (mode === 'sender') {
-        await page.setViewportSize({ width: 320, height: 620 })
+        await resize(page, { width: 320, height: 620 })
         await reachable(retry)
         await noHorizontalOverflow(page)
       }
@@ -2111,6 +2118,7 @@ it('keeps a single live response when switching lenses and mobile project tabs, 
     page.on('response', response => {
       if (response.url().endsWith(progress)) events.push(response.status())
     })
+    await sendable(page)
     await field.press('Enter')
     await timeline.getByText('已核对工作区', { exact: true }).waitFor()
     await expect.poll(() => events).toContain(304)
@@ -2123,7 +2131,7 @@ it('keeps a single live response when switching lenses and mobile project tabs, 
     expect(events.length).toBe(covered)
     await page.getByRole('radio', { name: '项目与代码', exact: true }).click()
     await expect.poll(() => events.length).toBeGreaterThan(covered)
-    await page.setViewportSize({ width: 390, height: 844 })
+    await resize(page, { width: 390, height: 844 })
     await current.getByRole('button', { name: '任务', exact: true }).click()
     await page.locator('.pj-panel:visible').waitFor()
     const changed = page.waitForResponse(response => response.url().endsWith(progress) && response.status() === 200)
@@ -2165,9 +2173,10 @@ it('follows new project text after revealing the conversation and preserves a re
     const reveal = button(current, '查看最新消息')
     const segment = (label: string) => button(current, label)
     await input.fill('长回复检查')
+    await sendable(page)
     await input.press('Enter')
     await feed.getByText('开始分段检查。', { exact: true }).waitFor()
-    await page.setViewportSize({ width: 390, height: 844 })
+    await resize(page, { width: 390, height: 844 })
     await segment('任务').click()
     await feed.waitFor({ state: 'hidden' })
     advance()
@@ -2178,7 +2187,7 @@ it('follows new project text after revealing the conversation and preserves a re
     await capture(page, 'progress-long-latest')
     expect(await feed.evaluate(el => el.scrollHeight)).toBeGreaterThan(900)
     await expect.poll(gap).toBeLessThan(4)
-    await page.setViewportSize({ width: 390, height: 564 })
+    await resize(page, { width: 390, height: 564 })
     await expect.poll(gap).toBeLessThan(4)
     await feed.evaluate(el => {
       el.scrollTop = 0
@@ -2277,7 +2286,7 @@ it.each([false, true])(
       await expect.poll(() => held).toBe(true)
       await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
       expect(await read(update.eventId)).toBe(false)
-      await page.setViewportSize({ width: 390, height: 844 })
+      await resize(page, { width: 390, height: 844 })
       await button(page.locator('.project-workspace'), '任务').click()
       showNext()
       await page.locator('.pj-message').filter({ hasText: prompt }).waitFor({ state: 'attached' })
@@ -2367,7 +2376,7 @@ it('names the dispatch level in the coordinator settings alone and keeps the cur
     const head = page.locator('.pj-head:visible')
     await mkdir(output, { recursive: true })
     for (const width of [1440, 1024, 800, 390, 320]) {
-      await page.setViewportSize({ width, height: width < 768 ? 740 : 830 })
+      await resize(page, { width, height: width < 768 ? 740 : 830 })
       const lead = button(head, '项目统筹与记忆')
       await reachable(lead)
       expect((await lead.innerText()).trim()).toBe(agent.name)
@@ -2434,7 +2443,7 @@ it('keeps the coordinator and its settings readable on a narrow English project'
     const lead = button(page.locator('.pj-head:visible'), 'Project coordinator and memory')
     await mkdir(output, { recursive: true })
     for (const width of [1280, 768, 390, 320]) {
-      await page.setViewportSize({ width, height: width >= 768 ? 820 : 690 })
+      await resize(page, { width, height: width >= 768 ? 820 : 690 })
       await lead.waitFor()
       await noHorizontalOverflow(page, panel)
       await reachable(field)
@@ -2506,10 +2515,10 @@ it('keeps the composer and quick chat in place when project tasks need a sheet',
         .toBe(true)
     }
     await checkEdge('open')
-    await page.setViewportSize({ width: 1024, height: 800 })
+    await resize(page, { width: 1024, height: 800 })
     await checkEdge('sheet')
     await capture(page, 'inspector-sheet-1024')
-    await page.setViewportSize({ width: 1080, height: 800 })
+    await resize(page, { width: 1080, height: 800 })
     await checkEdge('open')
     await inspector.click()
 
@@ -2606,7 +2615,7 @@ it('resizes and hides the project panel independently of the session inspector',
     await expect.poll(width).toBe(360)
     await dragHandle(-600)
     await expect.poll(width).toBe(726)
-    await page.setViewportSize({ width: 1280, height: 900 })
+    await resize(page, { width: 1280, height: 900 })
     await expect.poll(width).toBe(494)
     await handle.click()
     // Opening space under a stationary pointer must not turn a press into a resize.
@@ -2618,7 +2627,7 @@ it('resizes and hides the project panel independently of the session inspector',
     await expect.poll(width).toBe(726)
     await page.keyboard.press('Alt+b')
     await expect.poll(width).toBe(494)
-    await page.setViewportSize({ width: 1512, height: 950 })
+    await resize(page, { width: 1512, height: 950 })
     await expect.poll(width).toBe(726)
     await handle.dblclick()
     await expect.poll(width).toBe(400)
@@ -2693,7 +2702,7 @@ it('keeps keyboard focus on the active project, including a new or hidden side p
     await focused(editor)
     await page.keyboard.press('Escape')
     await page.getByRole('dialog').waitFor({ state: 'hidden' })
-    await page.setViewportSize({ width: 800, height: 760 })
+    await resize(page, { width: 800, height: 760 })
     await panel.waitFor({ state: 'hidden' })
     for (let i = 0; i < 3; i++) {
       await page.keyboard.press('Alt+Shift+b')
@@ -2762,7 +2771,7 @@ it.each([false, true])(
           { width: 320, height: 390 },
           { width: 768, height: 462 },
         ]) {
-          await page.setViewportSize(size)
+          await resize(page, size)
           await input.focus()
           await capture(page, 'typing-' + size.width)
           await noHorizontalOverflow(page)
@@ -2782,7 +2791,7 @@ it.each([false, true])(
         }
         // Some mobile browsers resize only the visual viewport for the keyboard. Exercise that signal
         // without presenting it as proof of behavior on a physical device.
-        await page.setViewportSize({ width: 390, height: 844 })
+        await resize(page, { width: 390, height: 844 })
         await input.focus()
         const fit = page.locator('.app-shell[data-project]')
         const visual = (visibleHeight: number, top: number, zoom: number) =>
@@ -2870,7 +2879,7 @@ it('resumes from a complete project visit without hiding pending requests and re
     await back.waitFor()
     await back.press('Enter')
     await expect.poll(() => row.evaluate(node => document.activeElement === node)).toBe(true)
-    await page.setViewportSize({ width: 320, height: 812 })
+    await resize(page, { width: 320, height: 812 })
     // The phone's own tabs, once the page has taken the new width: the wide page has a 任务 in its head and in its panel.
     await button(page.locator('.pj-phone-tabs'), '任务').click()
     await noHorizontalOverflow(page, panel)
@@ -2922,6 +2931,7 @@ it('confirms a dispatch, follows one background worker and opens the returned it
     const current = page.locator('.project-workspace')
     const field = page.getByRole('textbox', { name: '发给项目统筹' })
     await field.fill(dispatch)
+    await sendable(page)
     await field.press('Enter')
     const confirm = current.getByRole('button', { name: '确认派活', exact: true })
     await confirm.waitFor()
@@ -2935,7 +2945,7 @@ it('confirms a dispatch, follows one background worker and opens the returned it
       { width: 320, height: 568 },
       { width: 360, height: 780 },
     ]) {
-      await page.setViewportSize(viewport)
+      await resize(page, viewport)
       await noHorizontalOverflow(page, current)
       if (viewport.width === 320) {
         await capture(page, 'dispatch-narrow-start')
@@ -2989,7 +2999,7 @@ it('confirms a dispatch, follows one background worker and opens the returned it
     await current.locator('.pj-detail h3').filter({ hasText: reviewGoal }).waitFor()
     await button(page, '统筹').click()
     expect(await field.inputValue()).toBe(draft)
-    await page.setViewportSize({ width: 1440, height: 900 })
+    await resize(page, { width: 1440, height: 900 })
     const group = page.locator('.project-workers').first()
     await expect.poll(() => group.getAttribute('aria-expanded')).toBe('false')
     await group.click()
@@ -3063,6 +3073,7 @@ it('leads from a session to its task in the project, and from a task to the Agen
     await button(page, '打开项目 ' + name).click()
     const lead = page.getByRole('textbox', { name: '发给项目统筹' })
     await lead.fill(dispatch)
+    await sendable(page)
     await lead.press('Enter')
     await handed(2)
     const { handoffs = [], items = [] } = await snapshot()
@@ -3153,7 +3164,7 @@ it('leads from a session to its task in the project, and from a task to the Agen
     }
 
     // A docked chat turns the panel into a sheet over it. A name on the sheet still brings its chat in front.
-    await page.setViewportSize({ width: 1080, height: 800 })
+    await resize(page, { width: 1080, height: 800 })
     await button(page, '返回任务').click()
     await button(page, '隐藏侧边面板').click()
     await button(page, '同事快聊').click()
@@ -3174,7 +3185,7 @@ it('leads from a session to its task in the project, and from a task to the Agen
     await reachable(peer)
 
     // Where the panel is always a sheet, closing the chat gives the task back, and the coordinator's name shuts the sheet.
-    await page.setViewportSize({ width: 768, height: 800 })
+    await resize(page, { width: 768, height: 800 })
     await button(page, '显示侧边面板').click()
     await sheet.waitFor()
     await peer.click()
@@ -3192,7 +3203,7 @@ it('leads from a session to its task in the project, and from a task to the Agen
 
     // On a phone the name takes a finger's 44px without covering the way back to the list.
     for (const width of [390, 320]) {
-      await page.setViewportSize({ width, height: 780 })
+      await resize(page, { width, height: 780 })
       await button(project.locator('.pj-phone-tabs'), '任务').click()
       await openTask(own)
       await reachable(peer)
@@ -3218,7 +3229,7 @@ it('leads from a session to its task in the project, and from a task to the Agen
     }
 
     // A device that cannot write to the coordinator keeps the name as words. The colleague's chat can still be read.
-    await page.setViewportSize({ width: 1760, height: 900 })
+    await resize(page, { width: 1760, height: 900 })
     expect((await owner.confirmed('devices/' + device, { method: 'PATCH', body: { scopes: ['view'] } })).ok).toBe(true)
     await page.reload()
     await connected(page)
@@ -3372,8 +3383,19 @@ it('preserves an edited goal across a concurrent update and asks before overwrit
     const text = dialog.getByRole('textbox', { name: '项目记忆' })
     const save = button(page, '保存目标')
     await input.fill(goal)
-    await text.fill(note)
+    await text.fill(note.slice(0, 4))
+    // The change arrives while the note is being typed. The field takes the rest before the project has been read again.
+    const { promise: answered, resolve: answer } = projectStep()
+    await page.route('**/' + path, async route => {
+      if (route.request().method() === 'GET') await answered
+      await route.fallback()
+    })
+    const read = page.waitForRequest(request => request.method() === 'GET' && request.url().endsWith(path))
     await update(1, { goal: theirs })
+    await read
+    await page.keyboard.insertText(note.slice(4))
+    expect(await button(page, '加入记忆').isDisabled()).toBe(true)
+    answer()
     await dialog.getByText(theirs, { exact: true }).waitFor()
     expect(await input.inputValue()).toBe(goal)
     expect(await text.inputValue()).toBe(note)
@@ -3387,7 +3409,7 @@ it('preserves an edited goal across a concurrent update and asks before overwrit
     await expect.poll(() => input.inputValue()).toBe(goal)
     expect(await text.inputValue()).toBe(note)
     await input.fill('这次放弃我的编辑')
-    await page.setViewportSize({ width: 390, height: 844 })
+    await resize(page, { width: 390, height: 844 })
     await update(3, { goal: latest })
     await dialog.getByText(latest, { exact: true }).waitFor()
     for (const target of [
@@ -3644,7 +3666,7 @@ it('moves an edited excerpt into a project and reviews a room proposal without d
     await dialog.locator('[data-proposal]').waitFor()
     await records.fill('')
     for (const width of [1440, 820, 390]) {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 920 })
+      await resize(page, { width, height: width === 390 ? 844 : 920 })
       for (const theme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme: theme })
         await noHorizontalOverflow(page, dialog)
@@ -3654,7 +3676,7 @@ it('moves an edited excerpt into a project and reviews a room proposal without d
     await page.keyboard.press('Escape')
     await page.locator('.pl-primary').waitFor()
     await capture(page, 'v2-overview-390')
-    await page.setViewportSize({ width: 1440, height: 920 })
+    await resize(page, { width: 1440, height: 920 })
     await page.emulateMedia({ colorScheme: 'light' })
     await page
       .locator('.pj-facets')
@@ -3722,7 +3744,7 @@ it('reviews a project patch with an inline note', async () => {
     await button(diff.locator('.pj-annotation').filter({ hasText: '仅供核对' }), '移除批注').click()
     await expect.poll(() => diff.locator('.pj-annotation').count()).toBe(1)
     for (const width of [1440, 820, 390]) {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 })
+      await resize(page, { width, height: width === 390 ? 844 : 960 })
       for (const theme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme: theme })
         await diff.scrollIntoViewIfNeeded()
@@ -4302,12 +4324,12 @@ it('draws a project page where it was left, at its normal place from elsewhere, 
     await list.waitFor()
 
     // A sheet on a narrower window, and a phone's own back control.
-    await page.setViewportSize({ width: 820, height: 1180 })
+    await resize(page, { width: 820, height: 1180 })
     await project.waitFor()
     const task = page.locator('.pj-card-main').filter({ hasText: finished }).first()
     const opened = page.locator('.pj-detail:visible')
     for (const width of [820, 390]) {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 1180 })
+      await resize(page, { width, height: width === 390 ? 844 : 1180 })
       if (width === 820) await button(page, '显示侧边面板').click()
       else
         await page

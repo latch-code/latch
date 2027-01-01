@@ -22,6 +22,8 @@
   border-radius: var(--layer-radius);
   background: var(--pop);
   color: var(--ink);
+  /* The trigger may stand on a line that does not wrap. */
+  white-space: normal;
   box-shadow: var(--sh-pop);
   opacity: 0;
   transform: scale(0.98);

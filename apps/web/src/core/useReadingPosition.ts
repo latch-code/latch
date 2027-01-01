@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, MouseEvent, PointerEvent, TouchEvent, WheelEvent } from 'react'
+import type { FocusEvent, KeyboardEvent, MouseEvent, PointerEvent, TouchEvent, WheelEvent } from 'react'
 import { isLayoutMoving, isWidthDragging, isWidthResizing, watchLayoutMoving, watchSecureArrival } from './layoutMotion.ts'
 import { usePageVisible } from './attend.ts'
 
@@ -52,6 +52,8 @@ const DISCLOSURE_TOP_MARGIN = 16
 const TRAILING_DISCLOSURE_MARGIN = 96
 /** How much of the viewport one page moves: the rest stays in view, as a browser's own PageUp and PageDown keep it. */
 const PAGE_SHARE = 0.875
+/** How long after a wheel, a scroll key or a focus move by key a scroll still counts as the reader's own. */
+const INPUT_MS = 700
 
 /** Input intent and session positions, independent of React and DOM measurement. */
 export class ReadingPositionController {
@@ -262,7 +264,7 @@ export class ReadingPositionController {
 
   input(direction: -1 | 0 | 1, viewport: ReadingViewport): void {
     if (!this.ready || !this.position) return
-    this.inputUntil = this.now() + 700
+    this.inputUntil = this.now() + INPUT_MS
     this.position.heldFromFollow = false
     this.position.closingFromFollow = false
     this.position.openingUntil = 0
@@ -272,6 +274,11 @@ export class ReadingPositionController {
       this.position.mode = 'read'
       this.capture(viewport)
     }
+  }
+
+  /** The browser scrolls a place that takes the focus by key into view. The reader went there, so it is not put back. */
+  focus(): void {
+    if (this.ready && this.position) this.inputUntil = this.now() + INPUT_MS
   }
 
   /** Prepending history holds the row even mid-scroll. Resizing starts a new gesture and can rewrap that row itself. */
@@ -873,6 +880,9 @@ export function useReadingPosition({
       },
       onPointerUp: () => controller.pointer(false),
       onPointerCancel: () => controller.pointer(false),
+      onFocus: (event: FocusEvent<HTMLDivElement>) => {
+        if (event.target.matches(':focus-visible')) controller.focus()
+      },
       onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
         if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
         const target = event.target

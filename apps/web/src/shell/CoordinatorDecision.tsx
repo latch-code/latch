@@ -42,7 +42,7 @@ export function CoordinatorDecision({
   const [draft, edit] = useState<{ id: string; step: number; text: string }>()
   const approvals = detail?.approvals ?? []
   const enabled = shell.connection === 'connected' && shell.onStage
-  const canAnswer = enabled && control.canWrite
+  const canAnswer = control.canAnswer
   const asked = useQuestionDrawer(
     detail?.questions?.find(item => !item.asyncReply),
     coordinator?.sessionId ?? '',

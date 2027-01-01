@@ -713,6 +713,23 @@ describe('menu rows', () => {
     expect(getComputedStyle(danger).color).toBe('rgb(180, 35, 31)')
   })
 
+  it('wraps a long footer note although its trigger stands on a line that does not wrap', async () => {
+    const screen = await render(
+      <h2 style={{ whiteSpace: 'nowrap' }}>
+        <ValuePicker
+          label="项目"
+          value="L0"
+          options={SHORT_LEVELS}
+          onValueChange={() => {}}
+          footer={<MenuFooterNote>在开发机上运行 pnpm latch project add 加上文件夹的路径，就能在这里选到它</MenuFooterNote>}
+        />
+      </h2>,
+    )
+    await screen.getByRole('button', { name: /项目/u }).click()
+    const layer = screen.container.querySelector<HTMLElement>('.ui-popover:popover-open')!
+    expect(layer.scrollWidth).toBe(layer.clientWidth)
+  })
+
   it('draws a footer note with the lock unless it is no restriction, which keeps its own glyph in the same slot', async () => {
     const screen = await render(
       <div>
