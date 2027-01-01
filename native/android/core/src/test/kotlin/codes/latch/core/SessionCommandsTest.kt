@@ -239,6 +239,22 @@ class SessionCommandsTest {
   }
 
   @Test
+  fun anOpenQuestionStandsOnlyInItsCard() {
+    fun turn(state: String, text: String) = TranscriptTurnProjector.projectMessages(listOf(
+      json("""{"id":"u1","role":"user","text":"Set it up"}"""),
+      json("""{"id":"tool:q","role":"tool","toolName":"AskUserQuestion","state":"$state","tool":{"id":"q","title":"Ask the user","kind":"other"}}"""),
+      json("""{"id":"tool:ask-1","role":"tool","toolName":"ask_user","state":"$state","text":$text,
+        "tool":{"id":"ask-1","title":"Which fruit?","input":"{\"forCall\":\"q\"}"}}"""),
+    ).map { it.jsonObject }).single()
+
+    val open = turn("running", "\"\"")
+    assertEquals("The Harness's own call names no question", listOf("Ask the user"), open.toolCalls.map { it.displayCommand })
+    assertTrue(open.questionRecords.isEmpty() && "fruit" !in open.assistantText)
+    val answered = turn("completed", """"{\"kind\":\"latch.question-result\",\"answers\":[{\"questionId\":\"q0\",\"label\":\"Which fruit?\",\"choices\":[\"Apple\"]}]}"""")
+    assertEquals(listOf("Apple"), answered.questionRecords.single().rows.map { it.answer })
+  }
+
+  @Test
   fun aRefusalIsSaidInTheLanguageOfTheScreen() {
     assertEquals("它已经结束，或者不能单独停止。", NativeHostRefusal.spoken("background-not-stoppable", isZh = true))
     assertEquals("It has already ended, or cannot be stopped by itself.", NativeHostRefusal.spoken("background-not-stoppable", isZh = false))
