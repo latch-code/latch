@@ -276,6 +276,63 @@ describe('what Claude says beside its answer', () => {
     expect(updates(h, 'agent_message_chunk')).toEqual([])
   })
 
+  it('opens one record as a compaction begins and closes the same one as it ends, or with the turn', async () => {
+    const { h, sessionId, q } = await open()
+    const at = (subtype: string, more: Record<string, unknown>) => q.out.push({ type: 'system', subtype, session_id: sessionId, ...more })
+    const turn = async (text: string, during: () => void) => {
+      const sent = send(h, sessionId, text)
+      await tick()
+      at('status', { status: 'compacting' })
+      at('status', { status: 'compacting' })
+      during()
+      answered(q, sessionId, '')
+      await sent
+      const rows = updates(h, 'compaction_update').splice(-2)
+      expect(new Set(rows.map(row => row.compactionId)).size).toBe(1)
+      return rows.map(row => row.status)
+    }
+    expect(
+      await turn('one', () => {
+        at('status', { status: null, compact_result: 'success' })
+        at('compact_boundary', { uuid: NEXT, compact_metadata: { trigger: 'auto' } })
+      }),
+    ).toEqual(['in_progress', 'completed'])
+    expect(await turn('two', () => at('status', { status: null, compact_result: 'failed' }))).toEqual(['in_progress', 'failed'])
+    expect(await turn('three', () => {})).toEqual(['in_progress', 'unknown'])
+    expect(updates(h, 'compaction_update')).toHaveLength(6)
+  })
+
+  it('says what its terminal shows as pressing, once, and nothing else of it', async () => {
+    const { h, sessionId, q } = await open()
+    const said = (key: string, priority: string, text: string) =>
+      q.out.push({ type: 'system', subtype: 'notification', session_id: sessionId, key, priority, text })
+    said('a', 'high', `No sandbox ${TOKEN}`)
+    said('a', 'high', 'No sandbox again')
+    said('b', 'low', 'A tip')
+    said('c', 'immediate', 'Key refused')
+    await tick()
+    expect(updates(h, 'notice').map(notice => notice.title)).toEqual(['No sandbox [redacted]', 'Key refused'])
+  })
+
+  it('reads the model back that an organisation put in the place of the chosen one, not of another', async () => {
+    const { h, sessionId, q } = await open()
+    const restricted = (requested_model: string, effective_model: string) =>
+      q.out.push({
+        type: 'system',
+        subtype: 'informational',
+        level: 'warning',
+        content: 'Restricted',
+        session_id: sessionId,
+        model_restriction: { requested_model, effective_model, at: 'start' },
+      })
+    restricted('claude-haiku-5', 'claude-sonnet-5')
+    await tick()
+    expect(updates(h, 'config_option_update')).toEqual([])
+    restricted('claude-opus-5', 'claude-sonnet-5')
+    await tick()
+    expect(optionValue(updates(h, 'config_option_update').at(-1)!.configOptions, 'model')).toBe('sonnet')
+  })
+
   it('shows a failed compaction, except where the person typed /compact and Claude answers it', async () => {
     const { h, sessionId, q } = await open()
     const failed = {
@@ -291,16 +348,14 @@ describe('what Claude says beside its answer', () => {
     q.out.push(failed)
     answered(q, sessionId, 'compact')
     await typed
-    expect(updates(h, 'notice')).toEqual([])
+    expect(updates(h, 'compaction_update')).toEqual([])
     const plain = send(h, sessionId, 'go on')
     await tick()
     q.out.push({ ...failed, compact_result: 'success', compact_error: undefined })
     q.out.push(failed)
     answered(q, sessionId, '')
     await plain
-    expect(updates(h, 'notice')).toEqual([
-      { sessionUpdate: 'notice', severity: 'warning', title: '上下文压缩失败', description: 'no room' },
-    ])
+    expect(updates(h, 'compaction_update')).toMatchObject([{ status: 'failed', error: 'no room' }])
   })
 
   it('shows a plugin that did not load once, though every turn repeats it', async () => {

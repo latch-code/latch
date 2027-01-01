@@ -2106,6 +2106,12 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
           },
           { type: 'mcp_tool_use', id: 'mcp_1', name: 'list_issues', server_name: 'github', input: { repo: 'a/b' } },
           { type: 'mcp_tool_result', tool_use_id: 'mcp_1', is_error: false, content: [{ type: 'text', text: '#1 open' }] },
+          { type: 'server_tool_use', id: 'adv_1', name: 'advisor', input: {} },
+          {
+            type: 'advisor_tool_result',
+            tool_use_id: 'adv_1',
+            content: { type: 'advisor_redacted_result', encrypted_content: 'c2VjcmV0' },
+          },
         ],
       },
     })
@@ -2123,6 +2129,7 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
       ['srv_1', 'web_search', 'fetch'],
       ['srv_2', 'web_fetch', 'fetch'],
       ['mcp_1', 'list_issues', 'other'],
+      ['adv_1', 'advisor', 'other'],
     ])
     expect(updates(h, 'tool_call_update')).toEqual([
       expect.objectContaining({
@@ -2140,6 +2147,8 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
         status: 'completed',
         content: [{ type: 'content', content: { type: 'text', text: '#1 open' } }],
       }),
+      // Encrypted, it has nothing to show.
+      { sessionUpdate: 'tool_call_update', toolCallId: 'adv_1', status: 'completed', _meta: { claudeCode: { toolName: 'advisor' } } },
     ])
 
     // Turn 2: zero assistant text emitted -> settle() surfaces message.result (redacted) as agent_message_chunk.

@@ -150,6 +150,7 @@ const MAX_TIMERS = 1_000
 const MAX_TITLE = 200
 /** Different plugin errors said in one session. */
 const MAX_PLUGIN_ERRORS = 20
+const MAX_NOTICES = 100
 /** `command_lifecycle` terminal states indicating a queued steer will never execute. */
 const TERMINAL_STEER_FAILURES = new Set(['cancelled', 'canceled', 'discarded', 'refused', 'dropped'])
 /** Content block types that start a tool call (client tools, server tools, and MCP connector tools). */
@@ -161,6 +162,7 @@ const TOOL_RESULT_BLOCKS = new Set([
   'web_fetch_tool_result',
   'tool_search_tool_result',
   'mcp_tool_result',
+  'advisor_tool_result',
 ])
 const LOCAL_COMMAND_TAG = /<local-command-std(?:out|err)>([\s\S]*?)<\/local-command-std(?:out|err)>/gu
 /** What the SDK adds to the environment it is given, kept on the child; anything else not in the runtime's is dropped. */
@@ -277,6 +279,8 @@ const mcpServer = z.union([
     env: nameValue.optional(),
   }),
 ])
+/** The organisation allows another model than the chosen one; the SDK's types leave it out. */
+const modelRestriction = z.object({ requested_model: text, effective_model: text.max(200) })
 const sessionParams = z.object({
   sessionId: text.optional(),
   cwd: text,
@@ -664,6 +668,8 @@ interface Session {
   owedIdles: number
   contextReads?: number
   contextReported?: number
+  /** The compaction Claude said it is at, by the ID Latch gave it. */
+  compacting?: string
   /** A query spanning a compaction cannot be attributed to either side of that boundary. */
   contextGeneration?: number
   /** Claude's last word on whether it works. */
@@ -681,6 +687,8 @@ interface Session {
   /** The session's name as either side said it last. */
   title?: string
   pluginErrors: Set<string>
+  /** Claude's notifications said already, by their keys. */
+  notices: Set<string>
   goalRecord?: GoalRecord
   goal?: ClaudeGoal | null
   /** What was last said of the goal. */
@@ -954,7 +962,7 @@ export class ClaudeWire implements AgentWire {
     const closed = new ConnectionClosed(info)
     const turn = this.turn
     this.clearIdleTimer(turn)
-    if (turn) this.unconfirmedSteers(turn)
+    if (turn) this.closeTurn(turn)
     this.turn = undefined
     turn?.reject(closed)
     turn?.own?.ended()
@@ -1181,6 +1189,7 @@ export class ClaudeWire implements AgentWire {
       terminalCommands: new Set<string>(),
       timers: [],
       pluginErrors: new Set<string>(),
+      notices: new Set<string>(),
       ...(this.store && !probe ? { goalRecord: new GoalRecord(ClaudeStore.place(this.spec.env), id) } : {}),
       ...(probe ? { probe } : {}),
       prompted: false,
@@ -1621,7 +1630,9 @@ export class ClaudeWire implements AgentWire {
     return true
   }
 
-  private unconfirmedSteers(turn: Turn): void {
+  /** A turn is over: nothing of it is left open. */
+  private closeTurn(turn: Turn): void {
+    if (this.session?.compacting) this.compaction(this.session, turn.cancelled ? 'cancelled' : 'unknown')
     for (const id of turn.pendingSteers?.keys() ?? []) this.steerSettled(turn, id, 'unknown')
   }
 
@@ -1631,7 +1642,7 @@ export class ClaudeWire implements AgentWire {
     turn.withdrawn = isRecord(receipt) && Array.isArray(receipt.cancelled) && receipt.cancelled.includes(turn.uuid)
     if (turn.withdrawn && !turn.foreign && !turn.started && !turn.ended) {
       this.clearIdleTimer(turn)
-      this.unconfirmedSteers(turn)
+      this.closeTurn(turn)
       this.turn = undefined
       turn.resolve({ stopReason: 'cancelled' })
       return
@@ -2146,23 +2157,30 @@ export class ClaudeWire implements AgentWire {
         this.onInformational(session, message)
         return
       }
-      if (message.subtype === 'status' && message.compact_result === 'failed' && this.turn?.command?.name !== 'compact') {
+      if (message.subtype === 'notification') {
+        this.onNotification(session, message)
+        return
+      }
+      // Repeated every half minute while it lasts.
+      if (message.subtype === 'status' && message.status === 'compacting' && !session.compacting) {
+        session.compacting = randomUUID()
+        this.compaction(session, 'in_progress', { latchClaudeCompaction: { turnId: this.turn?.messageId } })
+      }
+      // Claude answers a `/compact` that failed itself.
+      if (
+        message.subtype === 'status'
+        && message.compact_result === 'failed'
+        && (session.compacting || this.turn?.command?.name !== 'compact')
+      ) {
         const why = typeof message.compact_error === 'string' ? this.redactAndClip(message.compact_error.trim(), 1000) : ''
-        this.update(session, {
-          sessionUpdate: 'notice',
-          severity: 'warning',
-          title: '上下文压缩失败',
-          ...(why ? { description: why } : {}),
-        })
+        this.compaction(session, 'failed', why ? { error: why } : {})
       }
     }
     if (message.subtype === 'compact_boundary') {
       if (message.parent_tool_use_id != null || typeof message.uuid !== 'string' || !UUID.test(message.uuid)) return
       session.contextGeneration = (session.contextGeneration ?? 0) + 1
-      this.update(session, {
-        sessionUpdate: 'compaction_update',
-        compactionId: message.uuid,
-        status: 'completed',
+      session.compacting ??= message.uuid
+      this.compaction(session, 'completed', {
         latchClaudeCompaction: { ...claudeCompactionMetrics(message.compact_metadata), turnId: this.turn?.messageId },
       })
       return
@@ -2357,13 +2375,7 @@ export class ClaudeWire implements AgentWire {
         title: this.redactAndClip(title, 300),
         ...(description ? { description } : {}),
       })
-      if (fallback && message.scope !== 'local') {
-        const nextModel = rowFor(session.models, fallback) ?? fallback
-        if (nextModel !== session.model) {
-          session.model = nextModel
-          this.update(session, { sessionUpdate: 'config_option_update', configOptions: this.options(session) })
-        }
-      }
+      if (fallback && message.scope !== 'local') this.modelIs(session, fallback)
       return
     }
     if (message.subtype === 'model_refusal_no_fallback') {
@@ -2461,6 +2473,12 @@ export class ClaudeWire implements AgentWire {
 
   /** What Claude says beside its answer. Its terminal shows the `info` ones only in passing. */
   private onInformational(session: Session, message: Record<string, unknown>): void {
+    const restricted = modelRestriction.safeParse(message.model_restriction).data
+    if (restricted) {
+      const resolved = (name: string) => session.models.find(item => item.value === name)?.resolvedModel ?? name
+      // It may be said of a subagent's model too.
+      if (resolved(restricted.requested_model) === resolved(session.model)) this.modelIs(session, restricted.effective_model)
+    }
     const said = typeof message.content === 'string' ? message.content.trim() : ''
     if (!said || message.level === 'info') return
     if (this.turn) this.turn.said = said
@@ -2472,6 +2490,27 @@ export class ClaudeWire implements AgentWire {
       title: clip(title, 300),
       ...(description ? { description: clip(description, 2000) } : {}),
     })
+  }
+
+  private compaction(session: Session, status: string, more: Record<string, unknown> = {}): void {
+    this.update(session, { sessionUpdate: 'compaction_update', compactionId: session.compacting ?? randomUUID(), status, ...more })
+    if (status !== 'in_progress') session.compacting = undefined
+  }
+
+  /** What Claude's terminal shows in passing: only what it calls pressing is a line, and once. */
+  private onNotification(session: Session, message: Record<string, unknown>): void {
+    const { key, text: said, priority } = message
+    if ((priority !== 'high' && priority !== 'immediate') || typeof key !== 'string' || typeof said !== 'string') return
+    if (!said.trim() || session.notices.has(key) || session.notices.size >= MAX_NOTICES) return
+    session.notices.add(key)
+    this.update(session, { sessionUpdate: 'notice', severity: 'warning', title: this.redactAndClip(said.trim(), 300) })
+  }
+
+  private modelIs(session: Session, reported: string): void {
+    const model = rowFor(session.models, reported) ?? reported
+    if (model === session.model) return
+    session.model = model
+    this.update(session, { sessionUpdate: 'config_option_update', configOptions: this.options(session) })
   }
 
   private titleIs(session: Session, reported: string): void {
@@ -2673,7 +2712,7 @@ export class ClaudeWire implements AgentWire {
       return
     }
     if (turn.cancelled && !turn.interrupted) return
-    this.unconfirmedSteers(turn)
+    this.closeTurn(turn)
     this.turn = undefined
     turn.own?.ended()
     this.reportGoal(session)
@@ -2785,7 +2824,7 @@ export class ClaudeWire implements AgentWire {
   private async settle(turn: Turn, message: Record<string, unknown>, fromIdle = false): Promise<void> {
     if (this.turn !== turn) return
     this.clearIdleTimer(turn)
-    this.unconfirmedSteers(turn)
+    this.closeTurn(turn)
     this.turn = undefined
     const session = this.session
     if (!fromIdle && session && this.session === session && !queuedCount(message)) session.owedIdles++
