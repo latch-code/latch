@@ -1120,11 +1120,12 @@ describe('the login command', () => {
     const directory = await root()
     const bin = join(directory, 'bin')
     await mkdir(bin)
-    for (const name of ['copilot', 'qwen', 'goose', 'opencode', 'pi']) {
+    for (const name of ['copilot', 'qwen', 'goose', 'opencode', 'pi', 'cline']) {
       await writeFile(join(bin, name), '#!/bin/sh\n', { mode: 0o755 })
     }
     useOnly(bin)
     expect(harnessLogin(presetRecord('copilot')!)).toEqual({ command: 'copilot login', verifyByRead: true })
+    expect(harnessLogin(presetRecord('cline')!)).toMatchObject({ verifyByRead: true })
     expect(harnessLogin(presetRecord('qwen')!)).toEqual({
       command: 'qwen',
       note: expect.stringContaining('/auth'),

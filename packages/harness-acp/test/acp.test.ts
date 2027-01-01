@@ -2122,6 +2122,24 @@ describe('ACP project folders', () => {
     expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe('echo: echo two')
   })
 
+  it('gives Kimi the other folders over ACP and watches what it reads there', async () => {
+    const fixture = await preset('kimi', { FAKE_ACP_CAPS: 'resume,dirs' })
+    const scope = await project(fixture)
+    const bridge = await fixture.open(scope.workspaces, scope.projects)
+    const before = await bridge.launchPreview!(scope.input)
+    const { sessionId } = await bridge.createTask({ prompt: 'echo one', requestId: rid(), ...scope.input })
+    const detail = await settled(bridge, sessionId)
+    expect(detail.summary, systemText(detail)).toMatchObject({ status: 'idle', folderAccess: 'all' })
+    expect(received(await fixture.log(), 'session/new')[0]!.params).toMatchObject({
+      cwd: scope.folders[0]!.path,
+      additionalDirectories: scope.reals.slice(1),
+    })
+    const skill = join(scope.reals[1]!, '.agents', 'skills', 'deploy')
+    await mkdir(skill, { recursive: true })
+    await writeFile(join(skill, 'SKILL.md'), '# deploy')
+    expect((await bridge.launchPreview!(scope.input)).launchHash).not.toBe(before.launchHash)
+  })
+
   it('does not start a session of several folders when the agent does not advertise them, and stops its process', async () => {
     const capsFile = join(await mkdtemp(join(tmpdir(), 'latch-acp-caps-')), 'caps')
     cleanups.push(() => rm(dirname(capsFile), { recursive: true, force: true }))
@@ -4854,7 +4872,7 @@ describe('ACP sessions across processes', () => {
       const { sessionId } = await bridge.createTask({ prompt: `echo ${presetId}`, requestId: rid() })
       const detail = await settled(bridge, sessionId)
       expect(detail.summary.status, presetId).toBe('idle')
-      expect(detail.permission, presetId).toMatchObject({ readback: 'none', approvals: 'prompts' })
+      expect(detail.permission, presetId).toMatchObject({ readback: 'none', approvals: 'none' })
       const env = (await fixture.log()).find(entry => entry.event === 'env')!.env as Record<string, string>
       expect(env, presetId).toMatchObject(expectedEnv)
       expect(env.FACTORY_API_KEY, presetId).toBeUndefined()

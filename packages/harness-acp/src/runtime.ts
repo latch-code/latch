@@ -6872,12 +6872,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // instead of erasing them on a degraded response.
     const modelOptionMissing =
       !task.acp.route && !this.hasModelOption(this.state.tasks[taskId]?.config) && chosen.some(choice => role(choice) === 'model')
+    // Another setting may be written while a turn runs, which would break off over these: they stay for the next one.
+    const waiting = this.runs.get(taskId)?.sent ? this.selection.profile?.betweenTurns : undefined
     // The first refusal is the one the turn reports.
     let refused: AppError | undefined
     const retained: StartChoice[] = []
     for (const choice of chosen.toSorted((a, b) => START_ORDER[role(a)] - START_ORDER[role(b)])) {
       const kind = role(choice)
       const option = live(choice.configId)
+      if (option && waiting?.includes(option.id)) {
+        retained.push(choice)
+        continue
+      }
       if (
         !option
         || !(option.options.some(item => item.value === choice.value) || this.accountMoves.isCustomModel(task, option, choice.value))

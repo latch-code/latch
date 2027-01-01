@@ -92,6 +92,6 @@ sources:
 - **Kilo、MiMo Code**：没有 `session/delete`，删除会话时另起进程执行 `session delete <ses_…>`（限时 15 秒）。Kilo 能执行 `/compact` 却不列出，由 `CommandPolicy.adds` 补进菜单；它的 ACP 服务会丢掉子 Agent 的权限请求，Latch 收不到。MiMo 的 `actor` 默认在后台运行子 Agent，它的 `send` 与 `cancel` 归到对应的行。
 - **CodeBuddy**：后台任务完成后自己开始的轮次以 `unsolicitedTurn` 标记，`session_end` 结束；30 分钟没有新消息则取消并记为失败，等人回答期间不计时。团队成员显示为子 Agent 行，它们的话不进入主对话，仍在工作的成员使进程不被回收。`/clear`、`/new` 清空上下文。运行中追加（`session/steer`，仅文字）只在它认得这个方法时提供。它的 Artifact 工具可以把文件发布成公开链接，权限面板会提示。
 - **Kiro**：`/compact`（`_kiro/session/compact`，不接受说明与附件）与运行中追加（`_session/steer`，仅文字）只在它声明这两个方法时提供，需要它的第三版引擎；该引擎启动时会升级旧的 Agent 配置，权限面板会提示。它报告的「模式」选的是 Agent，不是权限档位。
-- **Cline**：没有命令清单，不接受图片，也不接收 Latch 的 MCP 服务器；会改计费组织或关掉全部询问的两个选项不显示。模式与 provider 只在它建立会话时生效，所以只能在两轮之间更换（`betweenTurns`）：方言重新选择一次 provider，使它带着原对话重建会话。
+- **Cline**：没有命令清单，不接受图片，也不接收 Latch 的 MCP 服务器；会改计费组织或关掉全部询问的两个选项不显示。模式与 provider 只在它建立会话时生效，所以只能在两轮之间更换（`betweenTurns`），一轮进行中选的留到下一条消息发出前：方言重新选择一次 provider，使它带着原对话重建会话。
 - **Devin**：`plan_bypass` 会放行之后的全部操作，不提供；换档命令一律拒发。提问可以填写自己的答案；云端配置的表单会索要项目的秘密，一律不代收。
 - **Auggie、Droid、Qoder**：命令规则来自文档。Auggie 可能不加载 Latch 交给它的 MCP 服务器，Droid 默认把会话同步到 Factory 网页，权限面板都会提示。
