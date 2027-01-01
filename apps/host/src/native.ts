@@ -26,7 +26,7 @@ export interface NativeOpening {
   windowHash?: string
   controlUsed?: boolean
   bulkAttempted?: boolean
-  bulk?: { handle: string; etag: string; requestId: string; windowHash: string; expiresAt: number }
+  bulk?: { handle: string; etag: string; requestId: string; windowHash: string; expiresAt: number; attachment?: boolean }
   /** The bulk upload role: this connection carries only this upload's parts and progress. */
   bulkUpload?: { uploadId: string; requestId: string; windowHash: string; expiresAt: number }
   /** Part body bytes this connection's bulk upload received: its progress, not the phone's PINGs or padding. */
@@ -41,6 +41,7 @@ export interface NativeOpening {
   closing?(reason: NativeCloseReason): void
   signal?: AbortSignal
   guardTransportWrites?(check: () => boolean): void
+  hasActiveControl?(): boolean
   padding?: {
     activity(key: object, active: boolean): void
     protect(): void
@@ -48,6 +49,9 @@ export interface NativeOpening {
     guard(check: () => boolean): void
     setMode(mode: PaddingMode): void
     setStandby(standby: boolean): void
+    queuedBytes?(): number
+    onLowWater?(listener: () => void): () => void
+    onPayloadActivity?(listener: () => void): void
   }
 }
 export interface NativeHostOptions {
@@ -226,30 +230,43 @@ export async function startNativeHost(options: NativeHostOptions) {
             while (total >= 4) evict(oldestFirst)
           } else {
             const now = Date.now()
-            const staleEstablished = related
+            const evictableEstablished = related
               .filter(([, item]) => {
                 if (item.id !== id || item.bulk) return false
-                const staleIp = !item.relayId && bind !== undefined && item.localAddress !== bind.host
-                // Adaptive relay connections ping every 35-70 s plus up to 30 s silent iOS background standby
-                // (140 s threshold avoids evicting healthy held relays); direct LAN pings every 2 s (10 s threshold).
-                const silentHalfOpen = now - item.lastActive >= (item.relayId ? 140_000 : 10_000)
-                return staleIp || silentHalfOpen
+                // Authenticated same-device knocks immediately reclaim relay session slots instead of waiting 140 s;
+                // direct same-IP connections keep their 10 s active pool bound unless failing over to relay or changing IP.
+                if (item.relayId) return true
+                const staleIp = bind !== undefined && item.localAddress !== bind.host
+                return staleIp || binding.path === 'relay' || now - item.lastActive >= 10_000
               })
               .sort((a, b) => {
-                // Evict stale direct-IP sockets first, then oldest silent/half-open non-bulk sockets of this authenticated device.
-                const staleA = !a[1].relayId && bind && a[1].localAddress !== bind.host ? 0 : 1
-                const staleB = !b[1].relayId && bind && b[1].localAddress !== bind.host ? 0 : 1
-                return staleA - staleB || a[1].lastActive - b[1].lastActive
+                // Evict stale direct-IP sockets first, then silent sockets (>= 1 s), then oldest non-bulk sockets of this authenticated device.
+                const staleA = !a[1].relayId && bind !== undefined && a[1].localAddress !== bind.host ? 0 : 1
+                const staleB = !b[1].relayId && bind !== undefined && b[1].localAddress !== bind.host ? 0 : 1
+                if (staleA !== staleB) return staleA - staleB
+                const silentA = now - a[1].lastActive >= 1_000 ? 0 : 1
+                const silentB = now - b[1].lastActive >= 1_000 ? 0 : 1
+                return silentA - silentB || a[1].lastActive - b[1].lastActive
               })
             while (pending.length >= 2 || total >= 4) {
-              // When the pool is full but pending handshakes are within limit, reclaim dead stale sockets first so an
-              // in-flight racing handshake is never killed ahead of a silent/stale-IP ghost.
-              const victim = pending.length >= 2 ? pending.shift() : (staleEstablished.shift() ?? pending.shift())
+              // Reclaim stale-IP or >= 1 s silent established sockets before touching an in-flight < 1 s racing handshake;
+              // when all 4 slots are non-bulk established sockets of this same authenticated device, evict the oldest immediately.
+              const headEstablished = evictableEstablished[0]
+              const preferEstablished =
+                headEstablished !== undefined
+                && ((!headEstablished[1].relayId && bind !== undefined && headEstablished[1].localAddress !== bind.host)
+                  || now - headEstablished[1].lastActive >= 1_000)
+              const victim =
+                pending.length >= 2
+                  ? pending.shift()
+                  : preferEstablished
+                    ? evictableEstablished.shift()
+                    : (pending.shift() ?? evictableEstablished.shift())
               if (!victim) {
                 ending(state, 'device-limit')
                 throw new Error('Native device connection limit')
               }
-              // The same device knocked again: its unfinished, silent or stale-address socket gives way to the new one.
+              // The same device knocked again: its unfinished, silent or oldest non-bulk socket gives way to the new one.
               ending(victim[1], 'superseded')
               victim[0].destroy()
               total--
@@ -277,14 +294,22 @@ export async function startNativeHost(options: NativeHostOptions) {
       const disconnected = new AbortController()
       stream.once('close', () => disconnected.abort())
       accepted.socket.once('close', () => disconnected.abort())
+      accepted.socket.on('data', () => {
+        state.lastActive = Date.now()
+      })
+      accepted.padding?.onPayloadActivity?.(() => {
+        state.lastActive = Date.now()
+      })
       if (stream.destroyed || accepted.socket.destroyed) disconnected.abort()
       for (const [id, deadline] of cooldowns) if (deadline <= performance.now()) cooldowns.delete(id)
       state.padding = accepted.padding
       const cooldown = cooldowns.get(accepted.deviceId)
       if (cooldown !== undefined) accepted.padding?.protectUntil(cooldown)
       let session: ServerHttp2Session | undefined
+      let activeControlRequests = 0
       const opening: NativeOpening = {
         signal: disconnected.signal,
+        hasActiveControl: () => activeControlRequests > 0,
         ...(stream instanceof RelayTunnel ? { guardTransportWrites: (check: () => boolean) => stream.guardWrites(check) } : {}),
         closing: reason => ending(state, reason),
         async close() {
@@ -364,6 +389,19 @@ export async function startNativeHost(options: NativeHostOptions) {
         },
         (request, response) => {
           state.lastActive = Date.now()
+          const isEventStream =
+            (request.method === 'GET' || request.method === 'HEAD') && (request.url ?? '').startsWith('/link/api/events')
+          if (!isEventStream) {
+            activeControlRequests++
+            let released = false
+            const releaseControl = () => {
+              if (released) return
+              released = true
+              activeControlRequests = Math.max(0, activeControlRequests - 1)
+            }
+            response.once('finish', releaseControl)
+            response.once('close', releaseControl)
+          }
           if (request.method === 'GET' || request.method === 'HEAD') {
             // Node otherwise resets unread request streams after finishing a response, racing queued END_STREAM frames.
             request.on('data', () => {
@@ -384,10 +422,12 @@ export async function startNativeHost(options: NativeHostOptions) {
           const handled = Promise.resolve().then(() =>
             options.handler(request as unknown as IncomingMessage, response as unknown as ServerResponse, opening),
           )
-          // File readers own descriptors after socket teardown; execution requests settle with the Harness shutdown instead.
+          // File and attachment readers own descriptors after socket teardown; execution requests settle with the Harness shutdown instead.
           if (
             (request.method === 'GET' || request.method === 'HEAD')
-            && /^\/link\/api\/files\/[A-Za-z0-9_-]{22}(?:\/meta)?(?:\?|$)/u.test(request.url ?? '')
+            && /^(?:\/link\/api\/files\/[A-Za-z0-9_-]{22}(?:\/meta)?|\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content)(?:\?|$)/u.test(
+              request.url ?? '',
+            )
           )
             requests.add(handled)
           void handled

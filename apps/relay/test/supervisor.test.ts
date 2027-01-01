@@ -215,3 +215,59 @@ it('runs the actual CLI worker with private TLS, independent admin, graceful emp
   await vi.waitFor(() => expect(child.exitCode, errors).toBe(0), { timeout: 5000, interval: 50 })
   expect(errors).toBe('')
 })
+
+it('accepts full 17-key production status heartbeats including pushBridge without killing the worker', async () => {
+  const dataDir = await mkdtemp('/tmp/latch-relay-supervisor-push-')
+  roots.push(dataDir)
+  const script = join(dataDir, 'worker-push.mjs')
+  await writeFile(
+    script,
+    `import fs from 'node:fs';import http from 'node:http';
+const root=${JSON.stringify(dataDir)};
+const socket=root+'/worker-admin.sock';try{fs.unlinkSync(socket)}catch{};
+const status={
+  connections:2,routes:2,pending:0,withoutAlternate:0,controls:2,draining:false,ready:true,
+  runtime:{node:process.version,protocol:2},
+  pushBridge:true,
+  certificate:{daysRemaining:360,renewalWarning:false},
+  denials:{healthy:true,routes:0,tags:0},
+  memory:{healthy:true,rssBytes:67108864,limitBytes:536870912,includesSockets:true},
+  quota:{healthy:true,admission:true,monthlyUsed:1024,monthlyBytes:536870912000},
+  forwarding:{active:1},
+  gateway:{healthy:true,connections:2,handshakes:4,rejected:0,forwardedBytes:2048},
+  registrationWork:{active:0,accepted:2,rejected:0},
+  webSockets:{receivedBytes:1024,writtenBytes:1024,paddingReceivedBytes:0,paddingWrittenBytes:0,coverBatches:0},
+};
+const server=http.createServer((_req,res)=>res.end(JSON.stringify(status)));
+const emit=type=>process.stdout.write(JSON.stringify({type,...(type==='ready'?{port:12345,adminPort:0,adminSocket:socket}:{}),status})+'\\n');
+server.listen(socket,()=>{fs.chmodSync(socket,0o600);emit('ready')});
+setInterval(()=>emit('heartbeat'),200);
+process.stdin.on('data',()=>process.exit(0));process.stdin.on('end',()=>process.exit(0));process.stdin.resume();
+`,
+    { mode: 0o600 },
+  )
+  const events: Array<Record<string, unknown>> = []
+  const child = spawn(binary, ['supervise'], { env: {}, stdio: ['pipe', 'pipe', 'pipe'] })
+  children.push(child)
+  let text = ''
+  child.stdout.on('data', (chunk: Buffer) => {
+    text += chunk.toString()
+    for (;;) {
+      const end = text.indexOf('\n')
+      if (end < 0) break
+      events.push(JSON.parse(text.slice(0, end)))
+      text = text.slice(end + 1)
+    }
+  })
+  child.stderr.resume()
+  child.stdin.on('error', () => {})
+  child.stdin.write(`${JSON.stringify({ dataDir, node: process.execPath, args: ['--disable-sigusr1', script], adminPort: 0 })}\n`)
+  await vi.waitFor(() => expect(events.some(event => event.started)).toBe(true), { timeout: 5000, interval: 50 })
+  await new Promise(resolve => setTimeout(resolve, 600))
+  expect(events.some(event => event.alert)).toBe(false)
+  const admin = `http://127.0.0.1:${events.find(event => event.started)!.adminPort}`
+  expect((await fetch(`${admin}/healthz`)).status).toBe(200)
+  const reported = await (await fetch(`${admin}/status`)).json()
+  expect(reported.pushBridge).toBe(true)
+  expect(reported.supervisor.restarts).toBe(0)
+})

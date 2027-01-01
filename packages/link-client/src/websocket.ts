@@ -15,6 +15,7 @@ import {
   RELAY_TEXT_PONG,
   relayWireVersion,
   WebSocketParser,
+  type PaddingMode,
   type RelayMessage,
   type RelayTransportProfile,
   type RelayWireVersion,
@@ -49,6 +50,8 @@ interface RelaySocketPolicy {
   version?: RelayWireVersion
   outerPadding?: boolean
   outerPaddingStartedAt?: number
+  supportsDataStandby?: boolean
+  outerCoverSkipped?: boolean
   permitted?(): boolean
   beforeReceive?(bytes: number): Promise<boolean>
   beforeWrite?(bytes: number): Promise<boolean>
@@ -79,6 +82,9 @@ interface ReceivedFrame {
 }
 export class RelaySocket {
   readonly closed: Promise<void>
+  readonly supportsDataStandby: boolean
+  readonly outerCoverSkipped: boolean
+  readonly usesOuterPadding: boolean
   private readonly stream: Duplex
   private readonly outgoingMask: boolean
   private readonly parser: WebSocketParser
@@ -99,6 +105,9 @@ export class RelaySocket {
   private probeTimer?: ReturnType<typeof setTimeout>
   private readonly policy: RelaySocketPolicy
   private sends: Promise<void> = Promise.resolve()
+  private readonly writeBatch: Array<{ frame: Uint8Array; resolve(): void; reject(error: Error): void }> = []
+  private batchScheduled = false
+  private flushing = false
   private queuedSendBytes = 0
   private writtenBytes = 0
   private readonly actualWrites = new Set<Promise<void>>()
@@ -122,6 +131,9 @@ export class RelaySocket {
       else stream.once('close', settled)
     })
     this.policy = policy
+    this.supportsDataStandby = Boolean(policy.supportsDataStandby)
+    this.outerCoverSkipped = Boolean(policy.outerCoverSkipped)
+    this.usesOuterPadding = Boolean(policy.outerPadding)
     this.outgoingMask = client
     this.parser = new WebSocketParser(!client, { allowTextPing: Boolean(policy.textPing) })
     if (policy.outerPadding) {
@@ -248,7 +260,7 @@ export class RelaySocket {
           this.queue.push(incoming)
           if (this.queue.length >= 8 || this.bytes >= (this.policy.receiveHighWaterMark?.() ?? 131_072)) {
             this.stream.pause()
-            if (this.spliced) return false
+            if (this.spliced || Boolean(this.policy.outerPadding) || message.type === 'pad') return false
           }
         }
         return true
@@ -343,73 +355,103 @@ export class RelaySocket {
       return Promise.reject(codedError('Relay send limit', 'RELAY_SEND_LIMIT'))
     }
     this.queuedSendBytes += frame.length
-    const work = this.sends
-      .then(async () => {
-        if (this.failure || !this.canWrite()) {
-          this.close(4302, 'RELAY_WRITE_GUARD')
-          throw this.failure ?? codedError('Relay write unavailable', 'RELAY_WRITE_GUARD')
+    return new Promise<void>((resolve, reject) => {
+      this.writeBatch.push({ frame, resolve, reject })
+      if (!this.flushing && !this.batchScheduled) {
+        this.batchScheduled = true
+        this.sends = this.sends.then(() => this.flushWriteBatch()).catch(() => {})
+      }
+    })
+  }
+  private async flushWriteBatch(): Promise<void> {
+    this.batchScheduled = false
+    this.flushing = true
+    try {
+      while (this.writeBatch.length > 0) {
+        let count = 1
+        let totalBytes = this.writeBatch[0]!.frame.length
+        while (count < this.writeBatch.length && totalBytes + this.writeBatch[count]!.frame.length <= 16_384) {
+          totalBytes += this.writeBatch[count]!.frame.length
+          count++
         }
-        if (this.policy.beforeWrite && !(await this.policy.beforeWrite(frame.length))) {
-          this.close(4302, 'RELAY_TRAFFIC_LIMIT')
-          throw codedError('Relay traffic unavailable', 'RELAY_TRAFFIC_LIMIT')
-        }
-        if (this.failure || !this.canWrite()) {
-          this.close(4302, 'RELAY_WRITE_GUARD')
-          throw this.failure ?? codedError('Relay write unavailable', 'RELAY_WRITE_GUARD')
-        }
-        await new Promise<void>((resolve, reject) => {
-          let completed!: () => void
-          const actual = new Promise<void>(done => {
-            completed = done
-          })
-          this.actualWrites.add(actual)
-          this.actualWriteBytes += frame.length
-          void actual.then(() => {
-            this.actualWrites.delete(actual)
-            this.actualWriteBytes -= frame.length
-          })
-          const timer = setTimeout(() => {
-            this.stream.off('drain', onDrain)
-            this.close(4302, 'RELAY_SEND_STALLED')
-            reject(codedError('Relay send stalled', 'RELAY_SEND_STALLED'))
-          }, this.policy.sendTimeoutMs ?? 3000)
-          let writeDone = false
-          let waitingDrain = false
-          const finish = () => {
-            clearTimeout(timer)
-            this.stream.off('drain', onDrain)
-            completed()
-            this.writtenBytes += frame.length
-            resolve()
+        const entries = this.writeBatch.splice(0, count)
+        const combined = entries.length === 1 ? entries[0]!.frame : Buffer.concat(entries.map(item => item.frame))
+        try {
+          if (this.failure || !this.canWrite()) {
+            this.close(4302, 'RELAY_WRITE_GUARD')
+            throw this.failure ?? codedError('Relay write unavailable', 'RELAY_WRITE_GUARD')
           }
-          const onDrain = () => {
-            waitingDrain = false
-            if (writeDone) finish()
+          if (this.policy.beforeWrite && !(await this.policy.beforeWrite(combined.length))) {
+            this.close(4302, 'RELAY_TRAFFIC_LIMIT')
+            throw codedError('Relay traffic unavailable', 'RELAY_TRAFFIC_LIMIT')
           }
-          const ok = this.stream.write(frame, error => {
-            writeDone = true
-            if (error) {
+          if (this.failure || !this.canWrite()) {
+            this.close(4302, 'RELAY_WRITE_GUARD')
+            throw this.failure ?? codedError('Relay write unavailable', 'RELAY_WRITE_GUARD')
+          }
+          await new Promise<void>((resolve, reject) => {
+            let completed!: () => void
+            const actual = new Promise<void>(done => {
+              completed = done
+            })
+            this.actualWrites.add(actual)
+            this.actualWriteBytes += combined.length
+            void actual.then(() => {
+              this.actualWrites.delete(actual)
+              this.actualWriteBytes -= combined.length
+            })
+            const timer = setTimeout(() => {
+              this.stream.off('drain', onDrain)
+              this.close(4302, 'RELAY_SEND_STALLED')
+              reject(codedError('Relay send stalled', 'RELAY_SEND_STALLED'))
+            }, this.policy.sendTimeoutMs ?? 3000)
+            let writeDone = false
+            let waitingDrain = false
+            const finish = () => {
               clearTimeout(timer)
               this.stream.off('drain', onDrain)
               completed()
-              reject(codedError('Relay send failed', safeErrorCode(error) ?? 'RELAY_SEND_FAILED'))
-              return
+              this.writtenBytes += combined.length
+              resolve()
             }
-            if (!waitingDrain || this.failure || this.stream.destroyed || this.stream.writableLength === 0) {
-              finish()
+            const onDrain = () => {
+              waitingDrain = false
+              if (writeDone) finish()
+            }
+            const ok = this.stream.write(combined, error => {
+              writeDone = true
+              if (error) {
+                clearTimeout(timer)
+                this.stream.off('drain', onDrain)
+                completed()
+                reject(codedError('Relay send failed', safeErrorCode(error) ?? 'RELAY_SEND_FAILED'))
+                return
+              }
+              if (!waitingDrain || this.failure || this.stream.destroyed || this.stream.writableLength === 0) {
+                finish()
+              }
+            })
+            if (!ok && !writeDone && !this.failure && !this.stream.destroyed) {
+              waitingDrain = true
+              this.stream.once('drain', onDrain)
             }
           })
-          if (!ok && !writeDone && !this.failure && !this.stream.destroyed) {
-            waitingDrain = true
-            this.stream.once('drain', onDrain)
+          this.queuedSendBytes -= combined.length
+          for (const entry of entries) entry.resolve()
+        } catch (error) {
+          this.queuedSendBytes -= combined.length
+          const err = error instanceof Error ? error : new Error('Relay send failed')
+          for (const entry of entries) entry.reject(err)
+          for (const pending of this.writeBatch.splice(0)) {
+            this.queuedSendBytes -= pending.frame.length
+            pending.reject(err)
           }
-        })
-      })
-      .finally(() => {
-        this.queuedSendBytes -= frame.length
-      })
-    this.sends = work.catch(() => {})
-    return work
+          throw err
+        }
+      }
+    } finally {
+      this.flushing = false
+    }
   }
   metrics(): {
     bufferedBytes: number
@@ -664,6 +706,8 @@ export async function connectRelay(options: {
   address?: string
   lease?: RelayDialLease
   profile?: RelayTransportProfile
+  coverMode?: PaddingMode
+  openId?: string
 }): Promise<RelaySocket> {
   const { url, lease } = options
   const permitted = () => lease === undefined || (!lease.revoked.aborted && lease.permitted())
@@ -702,12 +746,18 @@ export async function connectRelay(options: {
         }
       }
     : undefined
-  const deadline = performance.now() + (options.timeoutMs ?? 5000)
+  const deadline = performance.now() + (options.timeoutMs ?? 10_000)
   const remainingMs = () => {
     const remaining = Math.ceil(deadline - performance.now())
     if (remaining <= 0) throw new Error('Relay upgrade timed out')
     return remaining
   }
+  const isControlPath = url.pathname.startsWith('/v1/h')
+  const requestAdaptiveCover = version === 2 && !isControlPath && options.coverMode === 'adaptive'
+  const openIdHeader =
+    requestAdaptiveCover && url.pathname.startsWith('/v1/d') && options.openId && /^[a-f0-9]{16}$/u.test(options.openId)
+      ? options.openId
+      : undefined
   const dialOnce = (ca?: string | Buffer): Promise<RelaySocket> =>
     new Promise((resolve, reject) => {
       const timeoutMs = remainingMs()
@@ -735,6 +785,8 @@ export async function connectRelay(options: {
           'Sec-WebSocket-Key': key,
           'Sec-WebSocket-Version': '13',
           'Sec-WebSocket-Protocol': protocol,
+          ...(requestAdaptiveCover ? { 'X-Latch-Cover': 'adaptive' } : {}),
+          ...(openIdHeader ? { 'X-Latch-Open': openIdHeader } : {}),
         },
       })
       let upgradeSentAt: number | undefined
@@ -777,8 +829,10 @@ export async function connectRelay(options: {
           lease.revoked.addEventListener('abort', revoke, { once: true })
           socket.once('close', () => lease.revoked.removeEventListener('abort', revoke))
         }
-        const isControlPath = url.pathname.startsWith('/v1/h')
         const textPing = Boolean(options.edge) && isControlPath && response.headers['x-latch-keepalive'] === 'text-ping'
+        const outerCoverSkipped = requestAdaptiveCover && response.headers['x-latch-cover'] === 'adaptive'
+        const supportsDataStandby = isControlPath && version === 2 && response.headers['x-latch-data-standby'] === '1'
+        const outerPadding = version === 2 && !isControlPath && !outerCoverSkipped
         resolve(
           new RelaySocket(socket, true, head, {
             ...(lease ? { permitted } : {}),
@@ -790,8 +844,10 @@ export async function connectRelay(options: {
             applicationPing: Boolean(options.edge),
             textPing,
             version,
-            outerPadding: version === 2 && !isControlPath,
-            ...(version === 2 && !isControlPath && upgradeSentAt !== undefined ? { outerPaddingStartedAt: upgradeSentAt } : {}),
+            outerPadding,
+            outerCoverSkipped,
+            supportsDataStandby,
+            ...(outerPadding && upgradeSentAt !== undefined ? { outerPaddingStartedAt: upgradeSentAt } : {}),
           }),
         )
       })

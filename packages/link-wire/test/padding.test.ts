@@ -222,3 +222,28 @@ it('steps idle pacing down exponentially in adaptive mode, wakes instantly on tr
   const strict = simulate({ mode: 'strict', durationMs: 45_000, standbyAt: 2_000 })
   expect(strict.filter(([at]) => at >= 10_000).length).toBe(140)
 })
+
+it('promotes adaptive backlogs > 1021 B immediately without 1s boundary or 15s hold waits while respecting active outer cover', () => {
+  const fast = new PaddingClock('host', 0, 'adaptive', false)
+  // Immediate promotion on the first 40ms slot, without waiting for 1000ms, and immediate return to small cells once drained.
+  expect(fast.next(240, 20_000).size).toBe(PADDING.large)
+  expect(fast.next(280, 3_619).size).toBe(PADDING.large)
+  expect(fast.next(320, 0).size).toBe(PADDING.small)
+  // Even inside a 15s post-approval protect() window, adaptive mode does not throttle large payloads to 24.9 KiB/s.
+  fast.protect(1400)
+  expect(fast.next(1440, 0).size).toBe(PADDING.small)
+  expect(fast.next(1520, 30_000).size).toBe(PADDING.large)
+  expect(fast.next(1560, 13_619).size).toBe(PADDING.large)
+  expect(fast.next(1600, 0).size).toBe(PADDING.small)
+
+  // When outer 3s cover is active (e.g. strict mode or legacy/Workers relay), both adaptive and strict suppress 16 KiB cells for 3.5s.
+  const coveredAdaptive = new PaddingClock('host', 0, 'adaptive', true)
+  expect(coveredAdaptive.next(240, 50_000).size).toBe(PADDING.small)
+  expect(coveredAdaptive.next(3480, 50_000).size).toBe(PADDING.small)
+  expect(coveredAdaptive.next(3520, 50_000).size).toBe(PADDING.large)
+
+  const coveredStrict = new PaddingClock('host', 0, 'strict', true)
+  expect(coveredStrict.next(1000, 50_000).size).toBe(PADDING.small)
+  expect(coveredStrict.next(3000, 50_000).size).toBe(PADDING.small)
+  expect(coveredStrict.next(4000, 50_000).size).toBe(PADDING.large)
+})

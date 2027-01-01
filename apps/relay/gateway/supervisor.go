@@ -53,6 +53,7 @@ type supervisor struct {
 	adminPort      int
 	adminSocket    string
 	heartbeat      time.Time
+	readyAt        time.Time
 	status         map[string]json.RawMessage
 	draining       bool
 	state          string
@@ -238,6 +239,7 @@ func (s *supervisor) start(lock *os.File) (<-chan error, error) {
 	s.worker = command
 	s.input = input
 	s.heartbeat = time.Now()
+	s.readyAt = time.Time{}
 	s.status = nil
 	s.adminPort = 0
 	s.adminSocket = ""
@@ -268,13 +270,13 @@ func (s *supervisor) start(lock *os.File) (<-chan error, error) {
 				return
 			}
 			var status map[string]json.RawMessage
-			if json.Unmarshal(message.Status, &status) != nil || len(status) > 16 {
+			if json.Unmarshal(message.Status, &status) != nil || len(status) > 24 {
 				_ = command.Process.Kill()
 				return
 			}
 			for key := range status {
 				switch key {
-				case "connections", "routes", "pending", "controls", "withoutAlternate", "certificate", "runtime", "draining", "ready", "denials", "memory", "quota", "forwarding", "gateway", "registrationWork", "webSockets":
+				case "connections", "routes", "pending", "controls", "withoutAlternate", "certificate", "runtime", "draining", "ready", "denials", "memory", "quota", "forwarding", "gateway", "registrationWork", "webSockets", "pushBridge":
 				default:
 					_ = command.Process.Kill()
 					return
@@ -320,6 +322,7 @@ func (s *supervisor) start(lock *os.File) (<-chan error, error) {
 				s.adminPort = message.AdminPort
 				s.adminSocket = message.AdminSocket
 				s.state = "running"
+				s.readyAt = time.Now()
 			}
 			s.mu.Unlock()
 			if message.Type == "ready" {
@@ -540,8 +543,10 @@ func runSupervisor() {
 			<-finished
 		}
 		s.mu.Lock()
+		wasStable := !s.readyAt.IsZero() && time.Since(s.readyAt) >= 30*time.Second
 		s.worker = nil
 		s.input = nil
+		s.readyAt = time.Time{}
 		s.status = nil
 		s.adminPort = 0
 		s.adminSocket = ""
@@ -553,6 +558,9 @@ func runSupervisor() {
 				s.waitDrained(signals)
 			}
 			return
+		}
+		if wasStable {
+			failures = 0
 		}
 		failures++
 		s.mu.Lock()

@@ -1025,7 +1025,7 @@ struct PhoneWindowKey: Equatable {
         guard let host else { return false }
         guard let book = host.device.currentAddressBook() else { return true }
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
-        return book.expiresAt <= nowMs + 86_400_000
+        return book.expiresAt <= nowMs + 7 * 86_400_000
     }
     /** Relay inner cell padding mode (`adaptive` low-power default vs `strict` constant cover). */
     private static let paddingModeKey = "LatchRelayPaddingMode"
@@ -1444,6 +1444,7 @@ struct PhoneWindowKey: Equatable {
     private(set) var store: PhoneStore?
     private(set) var workspace: NativeWorkspace?
     private let storageOpening = NativeStorageOpening()
+    private var retiringHostClosings: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     private var protectedDataLocked = false
     private var offlineCacheBlocked: Set<String> = []
     @Published private(set) var installedTransport: NativeTransportEpoch?
@@ -1520,7 +1521,7 @@ struct PhoneWindowKey: Equatable {
     private var proximityTask: Task<Void, Never>?
     private var bookRefresher: NativeBookRefresher?
 
-    private var storageAvailable: Bool {
+    var storageAvailable: Bool {
         !protectedDataLocked && UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
     }
     func protectedDataChanged(available: Bool) {
@@ -2046,9 +2047,10 @@ struct PhoneWindowKey: Equatable {
         discovery.stop(); networkGeneration = UUID(); directHints.removeAll()
         let previous = workspace, link = pairingConnection, previousStore = store, previousHost = selectedHost?.id
         let pendingVault = preopenedHostVault?.vault; preopenedHostVault = nil
-        if previous != nil || link != nil || previousStore != nil || pendingVault != nil {
+        if previous != nil || link != nil || previousStore != nil || pendingVault != nil || !retiringHostClosings.isEmpty {
             storageOpening.close {
                 await savingDrafts?.value
+                await self.drainRetiringHostClosings()
                 await pendingVault?.lock()
                 await self.closeConnection(previous, hostId: previousHost)
                 await link?.close()
@@ -2065,6 +2067,26 @@ struct PhoneWindowKey: Equatable {
     private func closeConnection(_ previous: NativeWorkspace?, hostId: String?) async {
         await paths.close()
         if let previous, !(await previous.closeOpening()), let hostId { offlineCacheBlocked.insert(hostId) }
+    }
+    private func drainRetiringHostClosings(for hostId: String? = nil) async {
+        if let hostId {
+            while let entry = retiringHostClosings[hostId] {
+                await entry.task.value
+                if retiringHostClosings[hostId]?.id == entry.id {
+                    retiringHostClosings.removeValue(forKey: hostId)
+                }
+            }
+            return
+        }
+        while !retiringHostClosings.isEmpty {
+            let snapshot = retiringHostClosings
+            for (key, entry) in snapshot {
+                await entry.task.value
+                if retiringHostClosings[key]?.id == entry.id {
+                    retiringHostClosings.removeValue(forKey: key)
+                }
+            }
+        }
     }
     func connect(_ host: RegisteredHost, resumePreviousSession: Bool = true, requested: NativeDirectHints? = nil, modeOverride: NativeConnectionMode? = nil) async {
         guard let store, !busy, storageAvailable, !forgettingComputers.contains(host.id),
@@ -2099,8 +2121,38 @@ struct PhoneWindowKey: Equatable {
             resumeRoomId = nil
             manualRelayOverrideHostId = nil
             pendingAttendTargets.removeAll()
+            await paths.close()
+            if let watcher {
+                let previousWatch = watchTail
+                let dropTask = Task { await previousWatch?.value; await watcher.drop(id: host.id) }
+                watchTail = dropTask
+                await dropTask.value
+            }
+            if let previousHost, (previous != nil || savingDrafts != nil) {
+                let prior = retiringHostClosings[previousHost]?.task
+                let closeId = UUID()
+                let task = Task { @MainActor [weak self] in
+                    await prior?.value
+                    await savingDrafts?.value
+                    if let previous, !(await previous.closeOpening()) {
+                        self?.offlineCacheBlocked.insert(previousHost)
+                    }
+                    if self?.retiringHostClosings[previousHost]?.id == closeId {
+                        self?.retiringHostClosings.removeValue(forKey: previousHost)
+                    }
+                }
+                retiringHostClosings[previousHost] = (closeId, task)
+            } else {
+                await savingDrafts?.value
+                _ = await previous?.closeOpening()
+            }
+        } else {
+            storageOpening.close {
+                await self.drainRetiringHostClosings(for: host.id)
+                await savingDrafts?.value
+                await self.closeConnection(previous, hostId: previousHost)
+            }
         }
-        storageOpening.close { await savingDrafts?.value; await self.closeConnection(previous, hostId: previousHost) }
         workspace = nil; installedTransport = nil; lastLiveTransportId = nil; activePathKind = nil; installedCandidateId = nil; installedPathAt = nil; upgradeStabilizeUntil = nil; pendingLoadedLease = nil; usageWarmupLease = nil; deferredPostOpenWork = false
         reopenContentTask?.cancel(); reopenContentTask = nil; reopeningContent = false
         clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); sessionId = nil; newSessionDraft = nil; agentPath = []; selectedRoomId = nil; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false; retryingFromOffline = false; awaitingReturnSnapshot = false
@@ -2123,6 +2175,7 @@ struct PhoneWindowKey: Equatable {
         // contend with cold-start connect bandwidth or mobile radio setup.
         // A preference-write failure should still let the reader open the workspace.
         try? await store.rememberSelection(host.id)
+        await drainRetiringHostClosings(for: host.id)
         guard await storageOpening.waitForClose(), generation == current, self.store === store, storageAvailable else {
             if let preopened { await preopened.vault.lock() }
             return
@@ -2167,7 +2220,17 @@ struct PhoneWindowKey: Equatable {
                     if manual { await self.paths.forgetFailures() }
                     guard self.generation == current, self.storageAvailable, !Task.isCancelled else { throw CancellationError() }
                     if self.transportReady { return }
-                    try await self.dialRound(host, workspace: next, current: current, requested: requested, modeOverride: mode, manualRetry: manual)
+                    do {
+                        try await self.dialRound(host, workspace: next, current: current, requested: requested, modeOverride: mode, manualRetry: manual)
+                    } catch {
+                        let latest = self.hosts.first { $0.id == host.id } ?? host
+                        let hasRelay = !NativeRelayOrder.available(latest.device.currentAddressBook()).isEmpty
+                        guard !manual, hasRelay, Self.outOfReach(error), !Task.isCancelled,
+                              self.generation == current, self.storageAvailable, !self.hold.holding,
+                              self.currentNetworkPath?.status != .unsatisfied else { throw error }
+                        if self.transportReady { return }
+                        try await self.dialRound(host, workspace: next, current: current, recovering: true, requested: requested, modeOverride: mode, manualRetry: false)
+                    }
                 }
             }
             guard generation == current, storageAvailable else { return }
@@ -2263,7 +2326,7 @@ struct PhoneWindowKey: Equatable {
             watchTransport(workspace, transport: path.epoch, current: current)
             startEvents()
             recoverInitialList()
-            if wasReturningFromPark { scheduleWatchOthersAfterConnect(current: current) }
+            if wasReturningFromPark || wasRestoring { scheduleWatchOthersAfterConnect(current: current) }
             let notificationPending = PhonePush.shared.hasPendingTarget(for: selectedHost?.id, in: hosts)
             // A cached tap or pending notification has its own navigation path. Let it take over without first reopening
             // an unrelated prior session. Guard on `reopenContentTask == nil` so `prepareForeground` cannot wedge reopen.
@@ -3356,7 +3419,8 @@ struct PhoneWindowKey: Equatable {
                             scheduleBookRefresh(
                                 hint: payload["discoveryEpoch"].string,
                                 directoryHint: payload["directoryEpoch"].string,
-                                relayHint: payload["relayEpoch"].string
+                                relayHint: payload["relayEpoch"].string,
+                                force: shouldForceBookRefresh(for: selectedHost)
                             )
                             // Skip a duplicate HTTP snapshot round-trip when the stream's opening `refresh` matches a live,
                             // complete, window-consistent checkpoint we already displayed.
@@ -3389,7 +3453,7 @@ struct PhoneWindowKey: Equatable {
                 if (error as? NativeReadFailure) == .bodyAccessChanged, let selectedBody {
                     await recoverBodyAccess(selectedBody, stream: streamId); return
                 }
-                if selectedBody?.repaired == true, [NativeFailure.invalidRecord, .eventOverflow].contains(error as? NativeFailure) {
+                if selectedBody?.repaired == true, (error as? NativeFailure) == .invalidRecord {
                     report(error); return
                 }
 #if LATCH_SCREENS
@@ -3405,10 +3469,20 @@ struct PhoneWindowKey: Equatable {
                     await workspace.hasActiveConnection()
                 }, readCheckpoint: { try await workspace.listCheckpoint() }) else { return }
                 if recovery.action == .eventOverflow {
-                    // The selected reader already spent its one full repair; a new event task must not reset it.
-                    if selectedBody?.repaired == true { report(error); return }
                     try? await workspace.forgetCursor(sessionId: selected)
-                    if await refresh() { startEvents(forceRestart: true) }
+                    if selectedBody?.repaired == true {
+                        eventRetryAttempt = min(eventRetryAttempt + 1, 6)
+                        let delay = min(15.0, 0.5 * pow(2, Double(eventRetryAttempt - 1)))
+                        do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                        guard !Task.isCancelled, generation == current, streamGeneration == streamId,
+                              installedTransport === transport, transport.valid else { return }
+                    }
+                    if await refresh() {
+                        if let selected, bodyLease?.valid == true, selectedBody?.repaired == true {
+                            _ = try? await readSelectedBody(selected, workspace: workspace)
+                        }
+                        startEvents(forceRestart: true)
+                    }
                     return
                 }
                 if recovery.action == .contentExpired, let streamLease {
@@ -3474,7 +3548,8 @@ struct PhoneWindowKey: Equatable {
                         scheduleBookRefresh(
                             hint: payload["discoveryEpoch"].string,
                             directoryHint: payload["directoryEpoch"].string,
-                            relayHint: payload["relayEpoch"].string
+                            relayHint: payload["relayEpoch"].string,
+                            force: shouldForceBookRefresh(for: selectedHost)
                         )
                         queueBodyNotice(notice, context: context)
                     case let .hostState(value): hostNotice = value.decoded.flatMap(PhoneHostNotice.parse) ?? PhoneHostNotice.parse(value.data)
@@ -3581,7 +3656,7 @@ struct PhoneWindowKey: Equatable {
            let candidateId = installedCandidateId, let kind = activePathKind {
             let prematureWindow: Duration = kind == .direct ? .seconds(60) : .seconds(20)
             if installedAt.duration(to: .now) < prematureWindow {
-                if kind == .direct { winners.record(.relay, gateway: currentGateway()) }
+                if kind == .direct { winners.record(.relay, gateway: currentGateway(), hostId: selectedHost?.id ?? "") }
                 premature = (candidateId, kind)
             }
         }
@@ -3759,6 +3834,7 @@ struct PhoneWindowKey: Equatable {
                     await refreshControlPending()
                     guard current == generation, !Task.isCancelled else { return }
                     if !transportReady || reconnectBookChanged { continue }
+                    resumeWatchingOthersIfDeferred()
                     scheduleProximity(workspace); return
                 } catch {
                     if Task.isCancelled || current != generation { return }
@@ -3840,7 +3916,7 @@ struct PhoneWindowKey: Equatable {
             self.manualRelayOverrideHostId = nil
             self.networkGeneration = UUID(); self.directHints.removeAll(); self.discovery.stop()
             if path.status == .satisfied, let host = self.selectedHost { try? self.startDiscovery(host) }
-            self.othersNetworkChanged()
+            self.othersNetworkChanged(deferUntilPrimaryReady: !self.transportReady, networkSatisfied: path.status == .satisfied)
             let network = self.networkGeneration
             if self.transportReady {
                 await self.paths.forgetFailures()
@@ -4001,7 +4077,7 @@ struct PhoneWindowKey: Equatable {
             manualRetry: manualRetry,
             onLocalNetwork: isOnLocalNetwork(),
             directKnown: known,
-            lastWinner: winners.winner(gateway: gateway),
+            lastWinner: winners.winner(gateway: gateway, hostId: latest.id),
             notificationPending: PhonePush.shared.hasPendingTarget(for: latest.id, in: hosts)
         )
         let directDelay = requested != nil ? .zero : NativeReconnectPolicy.directDelay(mode: mode, hasRelay: hasRelay)
@@ -4016,7 +4092,7 @@ struct PhoneWindowKey: Equatable {
         let kind = await workspace.installedPathKind()
         guard generation == current else { return }
         if activePathKind != kind { activePathKind = kind }
-        if networkGeneration == network, mode == .auto { winners.record(kind, gateway: gateway) }
+        if networkGeneration == network, mode == .auto { winners.record(kind, gateway: gateway, hostId: latest.id) }
         // Wait calmly before attempting a background Relay -> LAN upgrade so a freshly recovered Relay stabilizes first.
         // Never silently bounce a user back to LAN after they explicitly asked to use Relay.
         if kind == .relay, modeOverride != .relayOnly, manualRelayOverrideHostId != latest.id {
@@ -4090,7 +4166,7 @@ struct PhoneWindowKey: Equatable {
                     guard self.generation == current, self.workspace === workspace else { return }
                     let kind = await workspace.installedPathKind() ?? .direct
                     self.activePathKind = kind
-                    if mode == .auto { self.winners.record(kind, gateway: self.currentGateway()) }
+                    if mode == .auto { self.winners.record(kind, gateway: self.currentGateway(), hostId: latest.id) }
                     await self.bookRefresher?.connectionChanged()
                     guard self.generation == current else { return }
                     if let selected = self.sessionId, self.bodyLease?.valid == true, !self.waitingForSessionList,
@@ -4108,10 +4184,18 @@ struct PhoneWindowKey: Equatable {
         }, false)
     }
     private func warmRelays() {
-        guard let host = selectedHost ?? defaultHost else { return }
-        let book = try? AddressBookCodec.verify(host.device.signedAddressBook, rootSpki: host.device.rootSpki, deviceId: host.device.deviceId,
-            nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)), priorGeneration: host.device.bookGeneration, priorHash: host.device.bookHash)
-        NativeRelayWarmup.warm(book)
+        var targets: [RegisteredHost] = []
+        if let primary = selectedHost ?? defaultHost { targets.append(primary) }
+        for other in otherHosts.prefix(3) where !targets.contains(where: { $0.id == other.id }) {
+            targets.append(other)
+        }
+        guard !targets.isEmpty else { return }
+        let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+        let books: [NativeAddressBook?] = targets.map { host in
+            try? AddressBookCodec.verify(host.device.signedAddressBook, rootSpki: host.device.rootSpki, deviceId: host.device.deviceId,
+                nowMs: nowMs, priorGeneration: host.device.bookGeneration, priorHash: host.device.bookHash)
+        }
+        NativeRelayWarmup.warm(books)
     }
     func candidates(_ host: RegisteredHost, requested: NativeDirectHints? = nil, mode: NativeConnectionMode? = nil, book: NativeAddressBook? = nil) async throws -> [NativePathCandidate] {
         let host = hosts.first { $0.id == host.id } ?? host
@@ -4363,11 +4447,13 @@ struct PhoneWindowKey: Equatable {
         }
         if isCurrent {
             storageOpening.close {
+                await self.drainRetiringHostClosings(for: host.id)
                 await self.closeConnection(old, hostId: host.id)
                 await finish()
             }
             guard await storageOpening.waitForClose() else { return false }
         } else {
+            await drainRetiringHostClosings(for: host.id)
             await watchTail?.value
             await finish()
         }
@@ -4639,7 +4725,8 @@ struct PhoneWindowKey: Equatable {
         scheduleBookRefresh(
             hint: value["host"]["native"]["discoveryEpoch"].string,
             directoryHint: value["host"]["native"]["directoryEpoch"].string,
-            relayHint: value["host"]["native"]["relayEpoch"].string
+            relayHint: value["host"]["native"]["relayEpoch"].string,
+            force: live && shouldForceBookRefresh(for: selectedHost)
         )
         return true
     }

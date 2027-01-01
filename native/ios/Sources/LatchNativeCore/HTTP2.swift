@@ -130,7 +130,9 @@ public actor NativeHTTPConnection {
             guard !Task.isCancelled else { throw CancellationError() }
             try NativeTLS.validate(state)
             try await completion.futureResult.get()
-            let padding = NativeTLS.applicationProtocol(state) == "latch-pad/1" ? NativePaddingHandler(mode: defaultPaddingMode) : nil
+            let padding = NativeTLS.applicationProtocol(state) == "latch-pad/1"
+                ? NativePaddingHandler(mode: defaultPaddingMode, outerCovered: !state.skippedOuterCover())
+                : nil
             if let padding { try await channel.pipeline.addHandler(padding, position: .after(gate)).get() }
             let streams = try await channel.configureHTTP2Pipeline(mode: .client, initialLocalSettings: [
                 HTTP2Setting(parameter: .headerTableSize, value: 0), HTTP2Setting(parameter: .enablePush, value: 0),
@@ -158,7 +160,7 @@ public actor NativeHTTPConnection {
         let read = method == .get || method == .head
         let probing = method == .post && (path == "/link/api/native/verification/resume" || path == "/link/api/native/verification/recover")
         let interruptible = read || probing
-        let effectiveTimeout = timeoutSeconds ?? (usesRelay && read ? 30 : 15)
+        let effectiveTimeout = timeoutSeconds ?? (usesRelay ? 30 : 15)
         guard !closed, channel.isActive else { throw NativeFailure.unavailable }
         guard requests < 16, path.hasPrefix("/link/api/"), path.utf8.count <= 4096, path.utf8.allSatisfy({ $0 >= 33 && $0 < 127 }),
               (body?.count ?? 0) <= 1_048_576, (0...1_048_576).contains(maximum), headers.count <= 8,
@@ -216,7 +218,7 @@ public actor NativeHTTPConnection {
         }
         closeTask = task; await task.value
     }
-    func fileRange(handle: String, etag: String, offset: Int, count: Int, total: Int, lease: BodyLease,
+    func fileRange(handle: String, etag: String, offset: Int, count: Int, total: Int, lease: BodyLease, attachment: Bool = false,
         progress: (@Sendable (Int, Int) -> Void)?) async throws -> Data {
         guard !closed, channel.isActive, usesRelay, requests < 16, LinkBytes.matches(handle, "[A-Za-z0-9_-]{22}"),
               LinkBytes.matches(etag, "\"[a-f0-9]{32}\""), offset >= 0, count > 0, count <= 1_048_576,
@@ -243,7 +245,8 @@ public actor NativeHTTPConnection {
                 try permit.requireValid()
                 let fields = HTTPHeaders([("host", "native.latch.invalid"), ("accept", "application/octet-stream"),
                     ("if-match", etag), ("range", "bytes=\(offset)-\(offset + count - 1)")])
-                stream.write(HTTPClientRequestPart.head(HTTPRequestHead(version: .http2, method: .GET, uri: "/link/api/files/" + handle, headers: fields)), promise: nil)
+                let uri = attachment ? "/link/api/attachments/\(handle)/content" : "/link/api/files/\(handle)"
+                stream.write(HTTPClientRequestPart.head(HTTPRequestHead(version: .http2, method: .GET, uri: uri, headers: fields)), promise: nil)
                 try await stream.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
                 let bytes = try await response.futureResult.get()
                 try permit.requireValid(); return bytes

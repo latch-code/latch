@@ -81,18 +81,21 @@ public struct NativePaddingPacer: Sendable {
     }
     private let opened: UInt64
     public private(set) var mode: NativePaddingMode
+    private var outerCovered: Bool
     public private(set) var standby = false
     private var holdUntil: UInt64 = 0, largeUntil: UInt64 = 0, activeUntil: UInt64 = 0, modeBucket: UInt64, lastSlot: UInt64
     public private(set) var bulk = false
     private var tokens = 0.0, refilled: UInt64 = 0, busyAt: UInt64 = 0
     public private(set) var bulkBytes = 0
-    public init(openedMs: UInt64, mode: NativePaddingMode = .strict) {
+    public init(openedMs: UInt64, mode: NativePaddingMode = .strict, outerCovered: Bool? = nil) {
         opened = openedMs
         self.mode = mode
+        self.outerCovered = outerCovered ?? (mode == .strict)
         modeBucket = openedMs / Self.modeMs
         lastSlot = openedMs / Self.activeGridMs * Self.activeGridMs
     }
     public mutating func setMode(_ mode: NativePaddingMode) { self.mode = mode }
+    public mutating func setOuterCovered(_ outerCovered: Bool) { self.outerCovered = outerCovered }
     public mutating func setStandby(_ standby: Bool) { self.standby = standby }
     public mutating func protect(nowMs: UInt64) { holdUntil = max(holdUntil, nowMs + 15_000) }
     public mutating func enableBulk(nowMs: UInt64) {
@@ -109,20 +112,23 @@ public struct NativePaddingPacer: Sendable {
     public mutating func clocked(nowMs: UInt64, queued: Int) -> (size: Int, waitMs: UInt64) {
         if queued > 0 { activeUntil = max(activeUntil, nowMs + Self.activeHoldMs) }
         if bulk, queued > 0 { busyAt = nowMs }
+        let covered = outerCovered && nowMs < opened + Self.bulkDelayMs
+        let adaptiveLarge = mode == .adaptive && !covered && queued > Self.small - 3
         let current = nowMs / Self.modeMs
         if current > modeBucket {
             modeBucket = current
-            if nowMs >= holdUntil && nowMs >= opened + Self.bulkDelayMs && queued > 4096 {
+            if mode == .strict && !covered && nowMs >= holdUntil && queued > 4096 {
                 largeUntil = (current + 1) * Self.modeMs
                 activeUntil = max(activeUntil, largeUntil + Self.activeHoldMs)
             }
         }
-        let isActive = active(nowMs: nowMs)
+        let isActive = adaptiveLarge || active(nowMs: nowMs)
         if !isActive, mode == .adaptive, standby {
             return (0, Self.idleStandbyMs)
         }
         let interval = intervalFor(nowMs: nowMs, active: isActive), slot = nowMs / interval * interval
-        let size = slot > lastSlot ? (nowMs < largeUntil ? Self.large : Self.small) : 0
+        let useLarge = adaptiveLarge || (mode == .strict && !covered && nowMs < largeUntil)
+        let size = slot > lastSlot ? (useLarge ? Self.large : Self.small) : 0
         if size > 0 { lastSlot = slot }
         return (size, max(1, (nowMs / interval + 1) * interval - nowMs))
     }
@@ -183,9 +189,9 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     private var inboundAt: UInt64
     private var stopped = false
     private weak var context: ChannelHandlerContext?
-    init(mode: NativePaddingMode = .adaptive) {
+    init(mode: NativePaddingMode = .adaptive, outerCovered: Bool? = nil) {
         let now = NIODeadline.now().uptimeNanoseconds / 1_000_000
-        pacer = NativePaddingPacer(openedMs: now, mode: mode)
+        pacer = NativePaddingPacer(openedMs: now, mode: mode, outerCovered: outerCovered)
         inboundAt = now
     }
     func setMode(_ mode: NativePaddingMode) {

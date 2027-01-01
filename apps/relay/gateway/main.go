@@ -118,6 +118,10 @@ func (g *gateway) fraction(prefix netip.Prefix) float64 {
 	}
 	return g.cfg.PrefixFraction
 }
+func (g *gateway) prefixBurst(fraction float64) float64 {
+	floor := min(16.0, float64(g.cfg.MaxHandshakes)*fraction, g.cfg.HandshakeBurst)
+	return max(1.0, floor, g.cfg.HandshakeBurst*fraction)
+}
 func (g *gateway) admit(raw net.Conn, now time.Time) ([]netip.Prefix, bool) {
 	tcp, ok := raw.RemoteAddr().(*net.TCPAddr)
 	if !ok {
@@ -148,7 +152,7 @@ func (g *gateway) admit(raw net.Conn, now time.Time) ([]netip.Prefix, bool) {
 			continue
 		}
 		fraction := g.fraction(p)
-		credit(b, g.cfg.HandshakesPerSecond*fraction, max(1, g.cfg.HandshakeBurst*fraction), now)
+		credit(b, g.cfg.HandshakesPerSecond*fraction, g.prefixBurst(fraction), now)
 		if b.idle != nil {
 			g.idle.MoveToBack(b.idle)
 			idle--
@@ -180,7 +184,7 @@ func (g *gateway) admit(raw net.Conn, now time.Time) ([]netip.Prefix, bool) {
 				g.idle.Remove(old)
 				delete(g.groups, prefix)
 			}
-			g.groups[p] = &bucket{tokens: max(1, g.cfg.HandshakeBurst*g.fraction(p)) - 1, at: now, active: 1, pending: 1}
+			g.groups[p] = &bucket{tokens: g.prefixBurst(g.fraction(p)) - 1, at: now, active: 1, pending: 1}
 		}
 	}
 	g.global.tokens--
@@ -281,7 +285,7 @@ func (g *gateway) serve(raw net.Conn, groups []netip.Prefix, cfg *tls.Config) {
 		return
 	}
 	secure := tls.Server(raw, cfg)
-	_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = raw.SetDeadline(time.Now().Add(10 * time.Second))
 	err := secure.Handshake()
 	g.handshakeFinished(groups)
 	if err != nil || secure.ConnectionState().DidResume {

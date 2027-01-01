@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Duplex } from 'node:stream'
 import { z } from 'zod'
-import { ascii, CLOSE, hex, holder, routeId, routeKey, UTC_DAY, type KnockBinding } from '@latch-code/link-wire'
+import { ascii, CLOSE, hex, holder, routeId, routeKey, UTC_DAY, type KnockBinding, type PaddingMode } from '@latch-code/link-wire'
 import { nodeCrypto, RelayClosed, RelayControl, type RelayDialLease, type RelaySetup } from '@latch-code/link-client'
 import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
@@ -45,6 +45,8 @@ interface NodeState {
   abort: AbortController
   done: Promise<void>
   control?: RelayControl
+  activeRouteId?: Uint8Array
+  readonly activeTunnels: Set<Duplex>
   tokens: Map<string, Uint8Array>
   status: 'connecting' | 'connected' | 'waiting' | 'attention' | 'refused' | 'mismatch'
   retryAt?: number
@@ -215,6 +217,7 @@ export class HostRelayController {
     // the person has turned the official relay off.
     const reachable = this.options.devices.nativeReachable()
     const snapshot = this.options.profiles.snapshot()
+    const paddingMode: PaddingMode = snapshot.paddingMode ?? 'adaptive'
     const profiles = snapshot.profiles.filter(
       profile => relayUsable(profile) && !profile.disabled && (!profile.builtIn || (reachable && !snapshot.officialOff)),
     )
@@ -246,6 +249,7 @@ export class HostRelayController {
           .catch(() => {})
       }
     }
+    for (const state of this.nodes.values()) this.syncNodeStandby(state)
     for (const profile of profiles) {
       if (this.nodes.has(profile.relayId) || this.retiring.has(profile.relayId) || this.retiring.size >= 16) continue
       const fingerprint = profileFingerprint(profile),
@@ -260,6 +264,7 @@ export class HostRelayController {
         fingerprint,
         abort: new AbortController(),
         done: Promise.resolve(),
+        activeTunnels: new Set(),
         tokens: retained.tokens,
         status: 'connecting',
         ...(profile.region ? { region: profile.region } : {}),
@@ -403,6 +408,7 @@ export class HostRelayController {
     const control = await RelayControl.connect({
       ...relayEndpointOf(profile),
       profile: 'outer-pad-v2',
+      coverMode: this.options.profiles.snapshot().paddingMode ?? 'adaptive',
       resolveAddress: (url, attemptSignal) => {
         check()
         return this.resolve(attemptSignal ?? signal, url)
@@ -474,11 +480,13 @@ export class HostRelayController {
     this.checking?.abort.abort()
   }
   private async connect(profile: RelayProfile, state: NodeState): Promise<RelayControl> {
+    const coverMode: PaddingMode = this.options.profiles.snapshot().paddingMode ?? 'adaptive'
     const create = (url: string, fixed?: { address: string; permitted(): boolean }) =>
       RelayControl.connect({
         ...relayEndpointOf(profile),
         url: new URL(url),
         profile: 'outer-pad-v2',
+        coverMode,
         // Each origin of an edge node is resolved and checked against the outbound policy on its own.
         resolveAddress: (target, signal) =>
           this.resolve(signal ? AbortSignal.any([state.abort.signal, signal]) : state.abort.signal, target, fixed, state.abort.signal),
@@ -521,8 +529,10 @@ export class HostRelayController {
     const retained = this.resumeTokens.get(profile.relayId)
     for (const date of [day, day + 1, day - 1]) {
       const key = await routeKey(nodeCrypto, seed, relayId, date),
-        id = hex(await routeId(nodeCrypto, await nodeCrypto.publicKey(key)))
+        rawId = await routeId(nodeCrypto, await nodeCrypto.publicKey(key)),
+        id = hex(rawId)
       const result = await control.register({ routeKey: key, day: date, previous: state.tokens.get(id), alternate: false })
+      if (date === day) state.activeRouteId = rawId
       state.tokens.set(id, result.token)
       retained?.days.set(id, date)
       members.set(id, { day: date, seed })
@@ -575,6 +585,16 @@ export class HostRelayController {
     this.holderTags.set(cacheKey, tag)
     return tag
   }
+  private syncNodeStandby(state: NodeState): void {
+    if (!state.control || state.control.isClosed()) return
+    const paddingMode: PaddingMode = this.options.profiles.snapshot().paddingMode ?? 'adaptive'
+    state.control.setCoverMode?.(paddingMode)
+    state.control.setStandbyRoute?.(
+      this.options.devices.nativeReachable() && paddingMode === 'adaptive' && state.activeTunnels.size > 0
+        ? state.activeRouteId
+        : undefined,
+    )
+  }
   private async serve(
     profile: RelayProfile,
     state: NodeState,
@@ -615,6 +635,16 @@ export class HostRelayController {
           continue
         }
         await this.options.accept(setup.stream, { path: 'relay', relayId, routeId: setup.routeId, profile: setup.profile }, expected)
+        if (!setup.stream.destroyed && !setup.stream.closed && !state.abort.signal.aborted) {
+          const tunnel = setup.stream
+          state.activeTunnels.add(tunnel)
+          this.syncNodeStandby(state)
+          const onTunnelClose = () => {
+            if (state.activeTunnels.delete(tunnel)) this.syncNodeStandby(state)
+          }
+          tunnel.once('close', onTunnelClose)
+          if (tunnel.destroyed || tunnel.closed) onTunnelClose()
+        }
       } catch {
         setup.stream.destroy()
       } finally {
@@ -644,6 +674,7 @@ export class HostRelayController {
         state.status = 'connected'
         state.connectedAt = Date.now()
         attempts = 0
+        this.syncNodeStandby(state)
         // A relay added with the Host stopped enters address books only now that the node has proved its key.
         if (profile.unverified)
           await this.options.profiles
@@ -654,8 +685,12 @@ export class HostRelayController {
         const workers = Array.from({ length: 4 }, () => this.serve(profile, state, control, members).catch(() => control.close()))
         const date = Math.floor(Date.now() / 1000 / UTC_DAY)
         let syncing = false
+        let rotatingDay = false
         const renewal = setInterval(() => {
-          if (Math.floor(Date.now() / 1000 / UTC_DAY) !== date) control.close()
+          if (Math.floor(Date.now() / 1000 / UTC_DAY) !== date) {
+            rotatingDay = true
+            control.close()
+          }
           if (!syncing && !control.isClosed()) {
             syncing = true
             void this.synchronizeDenials(profile, control, members, delivered)
@@ -668,10 +703,14 @@ export class HostRelayController {
         renewal.unref()
         try {
           const error = await control.closed
-          if (!state.abort.signal.aborted) throw error
+          if (!state.abort.signal.aborted && !rotatingDay) throw error
         } finally {
           clearInterval(renewal)
           control.close()
+          if (state.control === control) {
+            state.control = undefined
+            state.activeRouteId = undefined
+          }
           await Promise.allSettled(workers)
         }
       } catch (error) {
@@ -679,6 +718,7 @@ export class HostRelayController {
           canRetryColdRoute && state.control !== undefined && error instanceof RelayClosed && error.closeCode === CLOSE.conflict
         state.control?.close()
         state.control = undefined
+        state.activeRouteId = undefined
         if (state.abort.signal.aborted) return
         if (retryColdRoute) canRetryColdRoute = false
         else if (routeConflict(error)) {

@@ -217,7 +217,7 @@ public actor NativeWorkspace {
     private var paddingMode: NativePaddingMode = .adaptive
     private var paddingStandby = false
     private let prefetchChallenge: @Sendable () -> Bool
-    private var bulk: (connection: NativeHTTPConnection, handle: String, etag: String, size: Int, until: Date)?
+    private var bulk: (connection: NativeHTTPConnection, handle: String, etag: String, attachment: Bool, size: Int, until: Date)?
     private var bulkBusy = false
     private var bulkCover: Task<Void, Never>?
     private var bulkClosing: Task<Void, Never>?
@@ -1214,9 +1214,12 @@ public actor NativeWorkspace {
         try access?.check(installedTransport, window: lease)
         // The device has one bulk slot on the Host: while an upload or another bulk read holds it, fall back to the control connection.
         // Reuse an already-open companion for tail slices smaller than 128 KiB instead of falling back to the 40 ms control lane.
-        let reuseCompanion = bulk?.handle == handle && bulk?.etag == etag && (bulk?.until.timeIntervalSinceNow ?? 0) > 2
-        let useBulk = !attachment && explicitOpen && primary.usesRelay && (count >= 131_072 || reuseCompanion)
-            && metadata["catalog"]["features"]["nativeBulk"].bool
+        let reuseCompanion = bulk?.handle == handle && bulk?.etag == etag && bulk?.attachment == attachment && (bulk?.until.timeIntervalSinceNow ?? 0) > 2
+        let bulkFeatureSupported = attachment
+            ? (metadata["catalog"]["features"]["nativeBulk"].bool && metadata["catalog"]["features"]["nativeBulkAttachment"].bool)
+            : metadata["catalog"]["features"]["nativeBulk"].bool
+        let useBulk = explicitOpen && primary.usesRelay && (count >= 131_072 || reuseCompanion)
+            && bulkFeatureSupported
             && uploadLane == nil && uploadRun == nil && !bulkBusy
         if !useBulk {
             return try await readFile(connection: primary, handle: handle, etag: etag, offset: offset, count: count,
@@ -1224,46 +1227,51 @@ public actor NativeWorkspace {
         }
         bulkBusy = true
         let operation = Task { try await self.readBulk(handle: handle, etag: etag, offset: offset, count: count,
-            epoch: current, lease: lease, progress: progress) }
+            epoch: current, lease: lease, attachment: attachment, progress: progress) }
         bulkRun = operation
         defer { bulkRun = nil; bulkBusy = false }
         return try await withTaskCancellationHandler { try await operation.value } onCancel: { operation.cancel() }
     }
-    private func readBulk(handle: String, etag: String, offset: Int, count: Int, epoch current: UUID, lease: BodyLease,
+    private func readBulk(handle: String, etag: String, offset: Int, count: Int, epoch current: UUID, lease: BodyLease, attachment: Bool = false,
         progress: (@Sendable (Int, Int) -> Void)?) async throws -> Data {
         do {
-            let connection = try await companion(handle: handle, etag: etag, minimum: offset + count, epoch: current, lease: lease)
+            let connection = try await companion(handle: handle, etag: etag, minimum: offset + count, epoch: current, lease: lease, attachment: attachment)
             let result: Data
             if metadata["catalog"]["features"]["nativeBulkStream"].bool, let bulk, bulk.connection === connection {
-                result = try await connection.fileRange(handle: handle, etag: etag, offset: offset, count: count, total: bulk.size, lease: lease, progress: progress)
+                result = try await connection.fileRange(handle: handle, etag: etag, offset: offset, count: count, total: bulk.size, lease: lease, attachment: attachment, progress: progress)
                 try Task.checkCancellation(); try lease.requireValid()
                 guard epoch == current else { throw NativeFailure.unavailable }
             } else {
                 result = try await readFile(connection: connection, handle: handle, etag: etag, offset: offset, count: count,
-                    epoch: current, lease: lease, progress: progress)
+                    epoch: current, lease: lease, attachment: attachment, progress: progress)
             }
             coverCompanion()
             return result
         } catch { await closeCompanion(); if Task.isCancelled { throw CancellationError() }; throw error }
     }
-    private func companion(handle: String, etag: String, minimum: Int, epoch current: UUID, lease: BodyLease) async throws -> NativeHTTPConnection {
+    private func companion(handle: String, etag: String, minimum: Int, epoch current: UUID, lease: BodyLease, attachment: Bool = false) async throws -> NativeHTTPConnection {
         await bulkClosing?.value
         bulkCover?.cancel(); bulkCover = nil
         // The Host ends a companion at its content window, after 15 s without progress, or after 10 minutes.
-        if let bulk, bulk.handle == handle, bulk.etag == etag, bulk.until.timeIntervalSinceNow > 2, !(await bulk.connection.isClosed()) {
+        if let bulk, bulk.handle == handle, bulk.etag == etag, bulk.attachment == attachment, bulk.until.timeIntervalSinceNow > 2, !(await bulk.connection.isClosed()) {
             try lease.requireValid(); guard epoch == current else { throw NativeFailure.unavailable }; return bulk.connection
         }
         await closeCompanion()
         guard let reopen else { throw NativeFailure.unavailable }
-        let next = try await NativeHTTPConnection.$fileTransferBuffer.withValue(true) { try await reopen() }
+        let desiredPaddingMode = paddingMode
+        let next = try await NativeHTTPConnection.$defaultPaddingMode.withValue(desiredPaddingMode) {
+            try await NativeHTTPConnection.$fileTransferBuffer.withValue(true) { try await reopen() }
+        }
         do {
             guard next.usesRelay, epoch == current, !Task.isCancelled else { throw NativeFailure.unavailable }
             let original = try await verification.attachCompanion(on: next)
             try original.requireValid(); try lease.requireValid()
             guard epoch == current else { throw NativeFailure.unavailable }
-            let response = try await next.request(.post, path: "/link/api/native/bulk", body: NativeJSON.object([
+            var bodyFields: [String: NativeJSON] = [
                 "handle": .string(handle), "etag": .string(etag), "requestId": .string(UUID().uuidString),
-            ]).encoded())
+            ]
+            if attachment { bodyFields["attachment"] = .bool(true) }
+            let response = try await next.request(.post, path: "/link/api/native/bulk", body: NativeJSON.object(bodyFields).encoded())
             guard response.status == 200, epoch == current, !Task.isCancelled else { throw NativeFailure.unavailable }
             try lease.requireValid()
             let value = try NativeJSON.decode(response.body)
@@ -1273,7 +1281,7 @@ public actor NativeWorkspace {
                   until <= lease.verifiedUntil, until.timeIntervalSinceNow <= 600 else { throw NativeFailure.invalidRecord }
             guard size <= 8_388_608 else { throw NativeFailure.invalidRecord }
             try await next.enableBulk { lease.valid }
-            bulk = (next, handle, etag, Int(size), until)
+            bulk = (next, handle, etag, attachment, Int(size), until)
             return next
         } catch { await next.close(); throw error }
     }
@@ -1353,10 +1361,10 @@ public actor NativeWorkspace {
             report?(min(totalDone, size), size)
         }
     }
-    private func readBulkWhole(handle: String, etag: String, size: Int, epoch current: UUID, lease: BodyLease,
+    private func readBulkWhole(handle: String, etag: String, size: Int, epoch current: UUID, lease: BodyLease, attachment: Bool = false,
         progress: (@Sendable (Int, Int) -> Void)?) async throws -> Data {
         do {
-            let connection = try await companion(handle: handle, etag: etag, minimum: size, epoch: current, lease: lease)
+            let connection = try await companion(handle: handle, etag: etag, minimum: size, epoch: current, lease: lease, attachment: attachment)
             guard let activeBulk = bulk, activeBulk.connection === connection else { throw NativeFailure.unavailable }
             var slices: [(Int, Int)] = [], at = 0
             while at < size { let amount = min(1_048_576, size - at); slices.append((at, amount)); at += amount }
@@ -1368,7 +1376,7 @@ public actor NativeWorkspace {
                     let slice = slices[idx]
                     group.addTask {
                         let bytes = try await connection.fileRange(handle: handle, etag: etag, offset: slice.0, count: slice.1,
-                            total: activeBulk.size, lease: lease) { done, _ in
+                            total: activeBulk.size, lease: lease, attachment: attachment) { done, _ in
                             tracker.update(slice: idx, done: done)
                         }
                         return (idx, bytes)
@@ -1399,14 +1407,17 @@ public actor NativeWorkspace {
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }; try lease.requireValid()
         try access?.check(installedTransport, window: lease)
         if primary.usesRelay {
-            let canPipelineBulk = !attachment && explicitOpen && size > 1_048_576
-                && metadata["catalog"]["features"]["nativeBulk"].bool
+            let bulkFeatureSupported = attachment
+                ? (metadata["catalog"]["features"]["nativeBulk"].bool && metadata["catalog"]["features"]["nativeBulkAttachment"].bool)
+                : metadata["catalog"]["features"]["nativeBulk"].bool
+            let canPipelineBulk = explicitOpen && size > 1_048_576
+                && bulkFeatureSupported
                 && metadata["catalog"]["features"]["nativeBulkStream"].bool
                 && uploadLane == nil && uploadRun == nil && !bulkBusy
             if canPipelineBulk {
                 bulkBusy = true
                 let operation = Task { try await self.readBulkWhole(handle: handle, etag: etag, size: size,
-                    epoch: current, lease: lease, progress: progress) }
+                    epoch: current, lease: lease, attachment: attachment, progress: progress) }
                 bulkRun = operation
                 defer { bulkRun = nil; bulkBusy = false }
                 return try await withTaskCancellationHandler { try await operation.value } onCancel: { operation.cancel() }
@@ -1526,11 +1537,12 @@ public actor NativeWorkspace {
               (1...PhoneAttachments.largestFile).contains(draft.size) else { throw NativeFailure.invalidRecord }
         if let sessionId { guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}") else { throw NativeFailure.invalidRecord } }
         guard let file = draft.file, file.size == draft.size else { throw NativeFailure.invalidRecord }
-        if draft.size > PhoneAttachments.streamBytes {
+        let (connection, current) = try transport()
+        if draft.size > PhoneAttachments.streamBytes
+            || (connection.usesRelay && draft.size >= 131_072 && metadata["catalog"]["features"]["nativeBulkUpload"].bool) {
             return try await uploadInParts(draft, selection: selection, sessionId: sessionId, progress: progress, started: started)
         }
         let header = try PhoneAttachments.header(draft, selection: selection, sessionId: sessionId)
-        let (connection, current) = try transport()
         guard !uploading else { throw NativeFailure.busy }
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }; try lease.requireValid()
         uploading = true; defer { uploading = false }
@@ -1726,7 +1738,12 @@ public actor NativeWorkspace {
         // One slot per device: a download companion still in its cover goes first.
         await closeCompanion()
         let next: NativeHTTPConnection
-        do { next = try await NativeHTTPConnection.$fileTransferBuffer.withValue(true) { try await reopen() } }
+        let desiredPaddingMode = paddingMode
+        do {
+            next = try await NativeHTTPConnection.$defaultPaddingMode.withValue(desiredPaddingMode) {
+                try await NativeHTTPConnection.$fileTransferBuffer.withValue(true) { try await reopen() }
+            }
+        }
         catch { try Task.checkCancellation(); return nil }
         do {
             guard next.usesRelay, epoch == current, !Task.isCancelled else { throw NativeFailure.unavailable }

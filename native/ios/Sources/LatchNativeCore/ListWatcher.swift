@@ -78,10 +78,10 @@ public actor NativeListWatcher {
     private var sent: [String] = []
     private var dials: [String: Int] = [:]
     public init(limit: Int = 3, interval: Duration = .seconds(15), relayInterval: Duration? = nil, rotation: Duration = .seconds(60), backoffCap: Duration = .seconds(300),
-        dialTimeout: Duration = .seconds(6), requestTimeout: Int64 = 8, publish: @escaping @Sendable (NativeWatchReading) -> Void) {
+        dialTimeout: Duration = .seconds(16), requestTimeout: Int64 = 8, publish: @escaping @Sendable (NativeWatchReading) -> Void) {
         self.limit = max(1, min(limit, 3)); self.interval = interval; self.relayInterval = relayInterval ?? max(interval, .seconds(45))
         self.rotation = rotation; self.backoffCap = backoffCap
-        self.dialTimeout = dialTimeout; self.requestTimeout = max(1, min(requestTimeout, 15)); self.publish = publish
+        self.dialTimeout = dialTimeout; self.requestTimeout = max(1, min(requestTimeout, 30)); self.publish = publish
     }
     /** Updates the relay padding mode for active and future watched computer connections. */
     public func setPaddingMode(_ mode: NativePaddingMode) async {
@@ -102,11 +102,28 @@ public actor NativeListWatcher {
         targets = Array(next.prefix(16)); start = 0
         restart()
     }
+    /** Immediately drops and closes one computer's watcher connection before switching primary focus to it. */
+    public func drop(id: String) async {
+        targets.removeAll { $0.id == id }
+        known.removeValue(forKey: id)
+        if let connection = connections.removeValue(forKey: id) {
+            await connection.close()
+        }
+    }
     /** The network changed: every connection closes, back-offs reset, and the same computers are read again on the new path. */
-    public func networkChanged() {
+    public func networkChanged(deferRestart: Bool = false) {
         for connection in connections.values { Task { await connection.close() } }
         connections = [:]
         for id in known.keys { known[id]?.failures = 0; known[id]?.due = .now }
+        if deferRestart {
+            loop?.cancel(); loop = nil
+        } else {
+            restart()
+        }
+    }
+    /** Resumes polling after a deferred network-change stagger once the primary computer has settled. */
+    public func resumeAfterNetworkChange() {
+        guard !targets.isEmpty, loop == nil else { return }
         restart()
     }
     /** Background or a lock: every connection closes and nothing more is published until the next `watch`. */
@@ -188,7 +205,12 @@ public actor NativeListWatcher {
                 start = (start + limit) % max(1, targets.count); moved = .now
                 continue
             }
-            try? await Task.sleep(for: interval)
+            let now = ContinuousClock.now
+            let fastRetry = active.compactMap { target -> Duration? in
+                guard let entry = known[target.id], entry.failures == 1, entry.state != .revoked, entry.state != .wrongHost else { return nil }
+                return entry.due > now ? now.duration(to: entry.due) : .milliseconds(10)
+            }.min()
+            try? await Task.sleep(for: min(interval, fastRetry ?? interval))
         }
     }
     private func window() -> [NativeWatchTarget] {
@@ -208,87 +230,118 @@ public actor NativeListWatcher {
         }
         if let entry = known[target.id], ContinuousClock.now < entry.due { return }
         if known[target.id] == nil { known[target.id] = Known(state: .connecting); emit(target.id, value) }
-        do {
-            let connection = try await connection(target, value)
-            let existing = known[target.id]
-            let candidateTag: String? = {
-                guard let existing, existing.instance != nil, existing.list != .null,
-                      let tag = existing.etag, LinkBytes.matches(tag, "\"snap-[a-f0-9]{32}\"") else { return nil }
-                return tag
-            }()
-            var response = try await get(connection, "/link/api/snapshot", target.id, value,
-                headers: candidateTag.map { ["if-none-match": $0] } ?? [:])
-            // Removed while connected: the same connection still reads the removal, so it is known without dialling again.
-            if [401, 403].contains(response.status) { try await readRevocation(connection, target, value) }
-            if response.status == 304 {
-                if let candidateTag, let existing, let cachedInstance = existing.instance,
-                   response.headers["etag"] == candidateTag,
-                   response.headers["x-latch-instance"] == cachedInstance,
-                   response.headers["x-latch-window"] == "0",
-                   let revText = response.headers["x-latch-revision"],
-                   let rev = UInt64(revText), rev <= LinkBytes.maximumInteger,
-                   rev >= existing.revision,
-                   current(target.id, value), connections[target.id] === connection {
-                    var entry = existing
-                    entry.failures = 0
-                    entry.due = connection.usesRelay && paddingMode == .adaptive
-                        ? ContinuousClock.now.advanced(by: relayInterval)
-                        : .now
-                    entry.state = .online
-                    entry.lastSeen = Date()
-                    entry.revision = rev
-                    var listObject = entry.list.object
-                    listObject["revision"] = .number(Double(rev))
-                    if let hostTime = response.headers["x-latch-host-time"], !hostTime.isEmpty, hostTime.utf8.count <= 64 {
-                        listObject["hostTime"] = .string(hostTime)
+        var reusedOpenConnection = connections[target.id] != nil
+        for attempt in 0..<2 {
+            do {
+                let connection = try await connection(target, value)
+                let existing = known[target.id]
+                let candidateTag: String? = {
+                    guard let existing, existing.instance != nil, existing.list != .null,
+                          let tag = existing.etag, LinkBytes.matches(tag, "\"snap-[a-f0-9]{32}\"") else { return nil }
+                    return tag
+                }()
+                let snapTimeout: Int64 = connection.usesRelay ? max(requestTimeout, 20) : requestTimeout
+                var response = try await get(connection, "/link/api/snapshot", target.id, value,
+                    headers: candidateTag.map { ["if-none-match": $0] } ?? [:], timeoutSeconds: snapTimeout)
+                // Removed while connected: the same connection still reads the removal, so it is known without dialling again.
+                if [401, 403].contains(response.status) { try await readRevocation(connection, target, value) }
+                if response.status == 304 {
+                    if let candidateTag, let existing, let cachedInstance = existing.instance,
+                       response.headers["etag"] == candidateTag,
+                       response.headers["x-latch-instance"] == cachedInstance,
+                       response.headers["x-latch-window"] == "0",
+                       let revText = response.headers["x-latch-revision"],
+                       let rev = UInt64(revText), rev <= LinkBytes.maximumInteger,
+                       rev >= existing.revision,
+                       current(target.id, value), connections[target.id] === connection {
+                        var entry = existing
+                        entry.failures = 0
+                        entry.due = connection.usesRelay && paddingMode == .adaptive
+                            ? ContinuousClock.now.advanced(by: relayInterval)
+                            : ContinuousClock.now.advanced(by: interval)
+                        entry.state = .online
+                        entry.lastSeen = Date()
+                        entry.revision = rev
+                        var listObject = entry.list.object
+                        listObject["revision"] = .number(Double(rev))
+                        if let hostTime = response.headers["x-latch-host-time"], !hostTime.isEmpty, hostTime.utf8.count <= 64 {
+                            listObject["hostTime"] = .string(hostTime)
+                        }
+                        entry.list = .object(listObject)
+                        known[target.id] = entry; emit(target.id, value)
+                        return
                     }
-                    entry.list = .object(listObject)
+                    // Any header drift falls back to an unconditional snapshot read without reusing the stale tag.
+                    known[target.id]?.etag = nil
+                    response = try await get(connection, "/link/api/snapshot", target.id, value, timeoutSeconds: snapTimeout)
+                    if [401, 403].contains(response.status) { try await readRevocation(connection, target, value) }
+                }
+                guard response.status == 200 else { throw NativeFailure.unavailable }
+                let snapshot = try NativeJSON.decode(response.body)
+                guard current(target.id, value), connections[target.id] === connection else { return }
+                // The connection is pinned to this computer's Root and this device's credential; the snapshot names the same device.
+                guard snapshot["device"]["id"].string == target.device.deviceId else { throw NotThatComputer() }
+                guard let instance = snapshot["instanceId"].string, LinkBytes.matches(instance, "[A-Za-z0-9_-]{1,128}"),
+                      let revision = snapshot["revision"].integer else { throw NativeFailure.invalidRecord }
+                var entry = known[target.id] ?? Known(state: .online)
+                entry.failures = 0
+                // Space relay watcher polls out past the 30 s adaptive idle tier so background computers do not wake relays every 15 s.
+                entry.due = connection.usesRelay && paddingMode == .adaptive
+                    ? ContinuousClock.now.advanced(by: relayInterval)
+                    : ContinuousClock.now.advanced(by: interval)
+                if entry.instance == instance, revision < entry.revision { known[target.id] = entry; return }
+                let tag = response.headers["etag"].flatMap { LinkBytes.matches($0, "\"snap-[a-f0-9]{32}\"") ? $0 : nil }
+                entry.state = .online; entry.list = Self.rows(snapshot); entry.lastSeen = Date(); entry.instance = instance; entry.revision = revision; entry.etag = tag
+                known[target.id] = entry; emit(target.id, value)
+                return
+            } catch {
+                guard current(target.id, value) else { return }
+                if let connection = connections.removeValue(forKey: target.id) { Task { await connection.close() } }
+                if attempt == 0, reusedOpenConnection, !(error is Revoked), !(error is NotThatComputer) {
+                    reusedOpenConnection = false
+                    continue
+                }
+                var entry = known[target.id] ?? Known(state: .offline)
+                if let proof = (error as? Revoked)?.proof {
+                    entry.state = .revoked; entry.list = .null; entry.etag = nil; entry.revocation = proof; entry.reported = value
+                    entry.failures += 1
+                    entry.due = ContinuousClock.now.advanced(by: min(backoffCap, interval * (1 << min(entry.failures - 1, 10))))
+                    known[target.id] = entry; emit(target.id, value)
+                    return
+                } else if error is NotThatComputer {
+                    // Nothing it said is shown as that computer's; it is looked at again after the back-off.
+                    entry.state = .wrongHost; entry.list = .null; entry.etag = nil
+                    entry.failures += 1
+                    entry.due = ContinuousClock.now.advanced(by: min(backoffCap, interval * (1 << min(entry.failures - 1, 10))))
                     known[target.id] = entry; emit(target.id, value)
                     return
                 }
-                // Any header drift falls back to an unconditional snapshot read without reusing the stale tag.
-                known[target.id]?.etag = nil
-                response = try await get(connection, "/link/api/snapshot", target.id, value)
-                if [401, 403].contains(response.status) { try await readRevocation(connection, target, value) }
+                entry.failures += 1
+                if entry.failures == 1 {
+                    // Retry once quickly (<= 3 s) before exponential backoff, and keep an already-online secondary
+                    // computer `.online` across a single transient glitch instead of flash-disconnecting it.
+                    entry.due = ContinuousClock.now.advanced(by: min(backoffCap, min(interval, .seconds(3))))
+                    if entry.state != .online {
+                        entry.state = .offline
+                        known[target.id] = entry; emit(target.id, value)
+                    } else {
+                        known[target.id] = entry
+                    }
+                    return
+                }
+                entry.state = .offline
+                let delay = min(backoffCap, interval * (1 << min(entry.failures - 2, 10)))
+                entry.due = ContinuousClock.now.advanced(by: delay)
+                known[target.id] = entry; emit(target.id, value)
+                return
             }
-            guard response.status == 200 else { throw NativeFailure.unavailable }
-            let snapshot = try NativeJSON.decode(response.body)
-            guard current(target.id, value), connections[target.id] === connection else { return }
-            // The connection is pinned to this computer's Root and this device's credential; the snapshot names the same device.
-            guard snapshot["device"]["id"].string == target.device.deviceId else { throw NotThatComputer() }
-            guard let instance = snapshot["instanceId"].string, LinkBytes.matches(instance, "[A-Za-z0-9_-]{1,128}"),
-                  let revision = snapshot["revision"].integer else { throw NativeFailure.invalidRecord }
-            var entry = known[target.id] ?? Known(state: .online)
-            entry.failures = 0
-            // Space relay watcher polls out past the 30 s adaptive idle tier so background computers do not wake relays every 15 s.
-            entry.due = connection.usesRelay && paddingMode == .adaptive
-                ? ContinuousClock.now.advanced(by: relayInterval)
-                : .now
-            if entry.instance == instance, revision < entry.revision { known[target.id] = entry; return }
-            let tag = response.headers["etag"].flatMap { LinkBytes.matches($0, "\"snap-[a-f0-9]{32}\"") ? $0 : nil }
-            entry.state = .online; entry.list = Self.rows(snapshot); entry.lastSeen = Date(); entry.instance = instance; entry.revision = revision; entry.etag = tag
-            known[target.id] = entry; emit(target.id, value)
-        } catch {
-            guard current(target.id, value) else { return }
-            if let connection = connections.removeValue(forKey: target.id) { Task { await connection.close() } }
-            var entry = known[target.id] ?? Known(state: .offline)
-            if let proof = (error as? Revoked)?.proof {
-                entry.state = .revoked; entry.list = .null; entry.etag = nil; entry.revocation = proof; entry.reported = value
-            } else if error is NotThatComputer {
-                // Nothing it said is shown as that computer's; it is looked at again after the back-off.
-                entry.state = .wrongHost; entry.list = .null; entry.etag = nil
-            } else { entry.state = .offline }
-            entry.failures += 1
-            // As the desktop's: the interval, doubling on each failure up to the cap.
-            entry.due = ContinuousClock.now.advanced(by: min(backoffCap, interval * (1 << min(entry.failures - 1, 10))))
-            known[target.id] = entry; emit(target.id, value)
         }
     }
     private struct Revoked: Error { let proof: VerifiedNativeRevocation }
-    private func get(_ connection: NativeHTTPConnection, _ path: String, _ id: String, _ value: UUID, headers: [String: String] = [:]) async throws -> NativeHTTPResponse {
+    private func get(_ connection: NativeHTTPConnection, _ path: String, _ id: String, _ value: UUID, headers: [String: String] = [:], timeoutSeconds: Int64? = nil) async throws -> NativeHTTPResponse {
         guard Self.paths.contains(path) else { throw NativeFailure.invalidRecord }
         sent.append("GET " + path); if sent.count > 64 { sent.removeFirst(sent.count - 64) }
-        let response = try await connection.request(.get, path: path, headers: headers, timeoutSeconds: requestTimeout)
+        let response = try await connection.request(.get, path: path, headers: headers, timeoutSeconds: timeoutSeconds ?? requestTimeout)
         guard current(id, value) else { throw CancellationError() }
         return response
     }
@@ -324,6 +377,26 @@ public actor NativeListWatcher {
         guard let opened else { throw NativeFailure.unavailable }
         return opened
     }
+    private func recordDial(_ id: String) {
+        dials[id, default: 0] += 1
+    }
+    private func dialVerified(_ candidate: NativePathCandidate, until limitDeadline: ContinuousClock.Instant,
+        target: NativeWatchTarget, value: UUID) async throws -> NativeHTTPConnection? {
+        guard current(target.id, value) else { throw CancellationError() }
+        recordDial(target.id)
+        guard let opened = try? await dial(candidate, until: limitDeadline) else { return nil }
+        guard current(target.id, value), connections[target.id] == nil else {
+            await opened.close()
+            throw CancellationError()
+        }
+        do {
+            try await readRevocation(opened, target, value)
+            return opened
+        } catch {
+            await opened.close()
+            throw error
+        }
+    }
     private func connection(_ target: NativeWatchTarget, _ value: UUID) async throws -> NativeHTTPConnection {
         if let open = connections[target.id] { return open }
         var candidates = try await target.candidates()
@@ -334,20 +407,91 @@ public actor NativeListWatcher {
             candidates = try await target.candidates()
         }
         let ordered = Self.orderedCandidates(candidates, mode: target.mode)
-        // Preserve the old three-attempt budget (18 s by default). Reserve time for the last route, even after stalls.
-        let deadline = ContinuousClock.now.advanced(by: dialTimeout * 3)
+        let roundBudget = max(dialTimeout + .seconds(8), .seconds(24))
+        let deadline = ContinuousClock.now.advanced(by: roundBudget)
+        let directs = ordered.filter { $0.kind == .direct }
+        let relays = ordered.filter { $0.kind == .relay }
+        if target.mode == .auto, !directs.isEmpty, !relays.isEmpty {
+            // Give direct LAN a 500 ms head-start, then dial relay concurrently so unreachable saved LAN IPs never stall relay by 3-6 s.
+            return try await withThrowingTaskGroup(of: NativeHTTPConnection?.self) { group in
+                group.addTask {
+                    for (index, candidate) in directs.enumerated() {
+                        let now = ContinuousClock.now
+                        guard now < deadline, !Task.isCancelled else { break }
+                        let share = now.duration(to: deadline) / max(1, directs.count - index)
+                        let limit = min(.seconds(3), min(self.dialTimeout, share))
+                        if let opened = try await self.dialVerified(candidate, until: now.advanced(by: limit), target: target, value: value) {
+                            return opened
+                        }
+                    }
+                    return nil
+                }
+                group.addTask {
+                    do { try await Task.sleep(for: .milliseconds(500)) } catch { return nil }
+                    for (index, candidate) in relays.enumerated() {
+                        let now = ContinuousClock.now
+                        guard now < deadline, !Task.isCancelled else { break }
+                        let remaining = now.duration(to: deadline)
+                        let share = remaining / max(1, relays.count - index)
+                        let limit = min(self.dialTimeout, max(share, min(remaining, self.dialTimeout)))
+                        if let opened = try await self.dialVerified(candidate, until: now.advanced(by: limit), target: target, value: value) {
+                            return opened
+                        }
+                    }
+                    return nil
+                }
+                var winner: NativeHTTPConnection?
+                var terminalError: (any Error)?
+                while let outcome = await group.nextResult() {
+                    switch outcome {
+                    case let .success(opened):
+                        if let opened {
+                            if winner == nil, terminalError == nil {
+                                winner = opened
+                                group.cancelAll()
+                            } else {
+                                await opened.close()
+                            }
+                        }
+                    case let .failure(error):
+                        if error is Revoked || error is NotThatComputer {
+                            terminalError = error
+                            group.cancelAll()
+                        }
+                    }
+                }
+                if let terminalError {
+                    if let winner { await winner.close() }
+                    throw terminalError
+                }
+                if let winner {
+                    guard self.current(target.id, value), self.connections[target.id] == nil else {
+                        await winner.close()
+                        throw CancellationError()
+                    }
+                    self.connections[target.id] = winner
+                    return winner
+                }
+                throw NativeFailure.unavailable
+            }
+        }
+        let hasRelayFallback = !relays.isEmpty
         for (index, candidate) in ordered.enumerated() {
             guard current(target.id, value) else { throw CancellationError() }
             let now = ContinuousClock.now
             guard now < deadline else { break }
-            let limit = min(dialTimeout, now.duration(to: deadline) / (ordered.count - index))
-            dials[target.id, default: 0] += 1
-            // Like the workspace's own dial: a way in that fails (the transport reports every failure alike) is only unavailable.
-            guard let opened = try? await dial(candidate, until: now.advanced(by: limit)) else { continue }
-            guard current(target.id, value), connections[target.id] == nil else { await opened.close(); throw CancellationError() }
-            do { try await readRevocation(opened, target, value) } catch { await opened.close(); throw error }
-            connections[target.id] = opened
-            return opened
+            let remaining = now.duration(to: deadline)
+            let share = remaining / (ordered.count - index)
+            let limit: Duration
+            if candidate.kind == .direct, hasRelayFallback, ordered[(index + 1)...].contains(where: { $0.kind == .relay }) {
+                limit = min(.seconds(3), min(dialTimeout, share))
+            } else {
+                limit = min(dialTimeout, max(share, min(remaining, dialTimeout)))
+            }
+            if let opened = try await dialVerified(candidate, until: now.advanced(by: limit), target: target, value: value) {
+                connections[target.id] = opened
+                return opened
+            }
         }
         throw NativeFailure.unavailable
     }

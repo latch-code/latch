@@ -384,6 +384,7 @@ export class NativeSettings {
       })
       const result = await this.options.profiles.setPaddingMode(mode, authorize, detail => this.recordLowering(entry(detail), auditFailed))
       this.options.native.setPaddingMode(mode)
+      this.options.controller.reconcile()
       this.options.changed?.()
       return result
     })

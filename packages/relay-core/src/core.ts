@@ -35,6 +35,8 @@ export interface RelayPeer {
   id: number
   prefix: string
   profile?: RelayTransportProfile
+  /** True when `X-Latch-Cover: adaptive` was negotiated on upgrade so no 3 s outer cover ran on this leg. */
+  outerCoverSkipped?: boolean
   /** Overrides `edgeIdentity` per socket when a single Linux node serves both `/v1/{h,d,c}/0` and legacy `/v1/{h,d,c}`. */
   edge?: boolean
   send(message: RelayMessage): Promise<void>
@@ -54,7 +56,7 @@ type WorkChallenge = {
 type Connection = {
   peer: RelayPeer
   role: Role
-  phase: 'new' | 'challenge' | 'registered' | 'pending' | 'spliced'
+  phase: 'new' | 'challenge' | 'registered' | 'pending' | 'standby' | 'spliced'
   challenge?: Uint8Array
   route?: string
   controlRoutes?: Set<string>
@@ -63,6 +65,7 @@ type Connection = {
   pendingKey?: string
   partner?: number
   opened: number
+  lastActive: number
   work?: WorkChallenge
 }
 type Route = {
@@ -77,7 +80,11 @@ type Route = {
   since: number
   deny: Set<string>
   denialBlocked?: boolean
+  standbyData?: number[]
+  standbyNonces?: Set<string>
 }
+const ZERO_8 = new Uint8Array(8)
+const HOLDER_EVICT_IDLE_MS = 1_000
 type Pending = { client: number; route: string; nonce: Set<string>; opened: number }
 
 /** Compact JSON-serializable state attached to a hibernated Host control WebSocket (fits easily within DO's 16 KiB limit). */
@@ -215,6 +222,7 @@ export class RelayCore {
       role: 'host',
       phase: 'registered',
       opened: now,
+      lastActive: now,
       controlRoutes: new Set(),
     }
     this.connections.set(peer.id, connection)
@@ -316,7 +324,8 @@ export class RelayCore {
       }
       this.close(oldest, 4302)
     }
-    const connection: Connection = { peer, role, phase: 'new', opened: this.options.now() }
+    const now = this.options.now()
+    const connection: Connection = { peer, role, phase: 'new', opened: now, lastActive: now }
     this.connections.set(peer.id, connection)
     this.prefixConnections.set(peer.prefix, (this.prefixConnections.get(peer.prefix) ?? 0) + 1)
     this.preauth.set(peer.id, connection)
@@ -330,6 +339,7 @@ export class RelayCore {
     if (!connection) return
     try {
       if (message.type === 'pad' && connection.peer.profile === 'outer-pad-v2' && connection.role !== 'host') return
+      if (connection.role === 'client') connection.lastActive = this.options.now()
       if (connection.phase === 'spliced') {
         if (message.type !== 'data') throw new RangeError('Expected DATA')
         const partner = this.connections.get(connection.partner!)
@@ -614,6 +624,7 @@ export class RelayCore {
           return
         }
         const token = crypto.random(32)
+        if (latest) this.clearRouteStandby(latest, 1000)
         this.denialTags += deny.size - (latest?.deny.size ?? 0)
         this.routes.set(key, {
           control: connection.peer.id,
@@ -646,6 +657,7 @@ export class RelayCore {
       if (added.length + route.deny.size > 8192 || added.length > this.denialCapacity()) {
         if (this.options.maxDenialTags !== undefined) {
           route.denialBlocked = true
+          this.clearRouteStandby(route, 4100)
           for (const active of this.connections.values()) if (active.route === routeKey) this.close(active.peer.id, 4100)
         }
         throw new RangeError('DENY limit')
@@ -665,6 +677,7 @@ export class RelayCore {
       for (const key of connection.controlRoutes ?? []) {
         const route = this.routes.get(key)
         if (!route || route.control !== connection.peer.id) continue
+        this.clearRouteStandby(route, 1000)
         route.departed = message.state
         route.since = this.options.now()
         route.control = undefined
@@ -676,6 +689,7 @@ export class RelayCore {
       const key = hex(message.routeId),
         route = this.routes.get(key)
       if (!route || route.control !== connection.peer.id || !connection.controlRoutes?.has(key)) throw new RangeError('Invalid DROP')
+      this.clearRouteStandby(route, 1000)
       connection.controlRoutes.delete(key)
       route.control = undefined
       route.since = this.options.now()
@@ -729,9 +743,7 @@ export class RelayCore {
       ?? (this.options.stateStore?.hasHolder(holderKey) ? { day: pass.day, route: routeDay, prefixes: [] } : undefined)
     const prefixes = [...new Set([route?.prefix ?? connection.peer.prefix, connection.peer.prefix])]
     const prefixLimit = Math.max(1, Math.floor(16_384 * (this.options.maxPrefixFraction ?? 1)))
-    const activity = this.holderActivity.get(holderPublic) ?? { active: 0, pending: 0 }
-    const active = activity.active,
-      unspliced = activity.pending
+    const currentActivity = () => this.holderActivity.get(holderPublic) ?? { active: 0, pending: 0 }
     const seenReplay = this.replay.has(nonce) || Boolean(this.options.stateStore?.hasReplay(nonce, now))
     const routeHolderCount = Math.max(this.routeHolders.get(routeDay) ?? 0, this.options.stateStore?.countRouteHolders(routeDay) ?? 0)
     if (
@@ -749,7 +761,38 @@ export class RelayCore {
       this.close(connection.peer.id, 4100)
       return
     }
-    if (active >= 4 || unspliced >= 2 || (!holder && routeHolderCount >= 32)) {
+    if (!holder && routeHolderCount >= 32) {
+      this.close(connection.peer.id, 4102)
+      return
+    }
+    while (currentActivity().pending >= 2) {
+      let victim: Connection | undefined
+      for (const item of this.connections.values()) {
+        if (item.role !== 'client' || item.holder !== holderPublic || item.phase !== 'pending') continue
+        if (now - item.opened < HOLDER_EVICT_IDLE_MS) continue
+        if (!victim || item.opened < victim.opened) victim = item
+      }
+      if (!victim) break
+      this.close(victim.peer.id, 4201)
+    }
+    while (currentActivity().active >= 4) {
+      let victim: Connection | undefined
+      for (const item of this.connections.values()) {
+        if (item.role !== 'client' || item.holder !== holderPublic || (item.phase !== 'pending' && item.phase !== 'spliced')) continue
+        if (now - item.lastActive < HOLDER_EVICT_IDLE_MS) continue
+        if (
+          !victim
+          || (item.phase === 'pending' && victim.phase !== 'pending')
+          || (item.phase === victim.phase && item.lastActive < victim.lastActive)
+        ) {
+          victim = item
+        }
+      }
+      if (!victim) break
+      this.close(victim.peer.id, 4201)
+    }
+    const activity = currentActivity()
+    if (activity.active >= 4 || activity.pending >= 2) {
       this.close(connection.peer.id, 4102)
       return
     }
@@ -776,8 +819,9 @@ export class RelayCore {
       this.close(connection.peer.id, 4300)
       return
     }
-    const request = this.options.crypto.random(8),
-      requestKey = hex(request)
+    const request = this.options.crypto.random(8)
+    if (equal(request, ZERO_8)) request[0] = 1
+    const requestKey = hex(request)
     if (this.pending.has(requestKey)) {
       this.close(connection.peer.id, 4302)
       return
@@ -787,12 +831,58 @@ export class RelayCore {
       this.close(connection.peer.id, 4101)
       return
     }
+    let standby: Connection | undefined
+    while (route.standbyData?.length) {
+      const candidateId = route.standbyData[0]!
+      const candidate = this.connections.get(candidateId)
+      if (!candidate || candidate.role !== 'data' || candidate.phase !== 'standby' || candidate.route !== key) {
+        route.standbyData.shift()
+        continue
+      }
+      const clientCovered =
+        connection.peer.outerCoverSkipped !== undefined
+          ? !connection.peer.outerCoverSkipped
+          : Boolean(connection.peer.metrics?.()?.coverActive)
+      const standbyCovered =
+        candidate.peer.outerCoverSkipped !== undefined
+          ? !candidate.peer.outerCoverSkipped
+          : Boolean(candidate.peer.metrics?.()?.coverActive)
+      if (candidate.peer.profile === connection.peer.profile && clientCovered === standbyCovered) {
+        route.standbyData.shift()
+        standby = candidate
+      }
+      break
+    }
+    if (standby) {
+      this.authenticated(connection)
+      connection.phase = 'spliced'
+      connection.route = key
+      connection.tag = tag
+      connection.holder = holderPublic
+      connection.partner = standby.peer.id
+      connection.lastActive = now
+      standby.phase = 'spliced'
+      standby.tag = tag
+      standby.partner = connection.peer.id
+      standby.lastActive = now
+      this.holderActivity.set(holderPublic, { active: activity.active + 1, pending: activity.pending })
+      standby.peer.markSpliced?.()
+      connection.peer.markSpliced?.()
+      const passTag = pass.tag.slice()
+      await Promise.all([
+        connection.peer.send({ type: 'admitted' }),
+        connection.peer.send({ type: 'spliced', connection: request, passTag }),
+        standby.peer.send({ type: 'spliced', connection: request, passTag }),
+      ])
+      return
+    }
     this.authenticated(connection)
     connection.phase = 'pending'
     connection.route = key
     connection.tag = tag
     connection.holder = holderPublic
     connection.pendingKey = requestKey
+    connection.lastActive = now
     this.holderActivity.set(holderPublic, { active: activity.active + 1, pending: activity.pending + 1 })
     this.pending.set(requestKey, { client: connection.peer.id, route: key, nonce: new Set(), opened: this.options.now() })
     // Send ADMITTED (padded phone leg) and OPEN (unpadded Host control leg) concurrently so Host dials immediately.
@@ -806,17 +896,80 @@ export class RelayCore {
       }),
     ])
   }
+  /**
+   * Returns whether a `/v1/d` upgrade requesting `X-Latch-Cover: adaptive` may skip the 3 s outer cover window.
+   * Standby sockets omit `openId` and only splice onto adaptive clients; cold `OPEN` dials carry `X-Latch-Open`
+   * and only skip outer cover when the waiting client leg also skipped outer cover.
+   */
+  canSkipDataOuterCover(openId?: string): boolean {
+    if (openId === undefined) return true
+    if (!/^[a-f0-9]{16}$/u.test(openId)) return false
+    const pending = this.pending.get(openId)
+    if (!pending) return false
+    const client = this.connections.get(pending.client)
+    if (!client || client.phase !== 'pending') return false
+    return client.peer.outerCoverSkipped !== undefined ? client.peer.outerCoverSkipped : !client.peer.metrics?.()?.coverActive
+  }
+  private clearRouteStandby(route: Route, code = 1000): void {
+    const ids = route.standbyData?.splice(0)
+    if (!ids) return
+    for (const id of ids) {
+      if (this.connections.get(id)?.phase === 'standby') this.close(id, code)
+    }
+  }
   private async attach(connection: Connection, message: Extract<RelayMessage, { type: 'attach' }>): Promise<void> {
     const key = hex(message.routeId),
       route = this.routes.get(key),
-      requestKey = hex(message.connection),
+      expected = this.options.edgeIdentity !== undefined && connection.peer.edge !== false ? 'challenge' : 'new'
+    if (equal(message.connection, ZERO_8)) {
+      const nonceHex = hex(message.nonce)
+      if (!route || route.control === undefined || route.departed || this.draining || route.standbyNonces?.has(nonceHex)) {
+        this.close(connection.peer.id, 4100)
+        return
+      }
+      const valid = equal(
+        await attachMac(this.options.crypto, route.token, message.routeId, message.connection, message.nonce),
+        message.mac,
+      )
+      if (this.connections.get(connection.peer.id) !== connection || connection.phase !== expected) return
+      if (
+        !valid
+        || this.routes.get(key) !== route
+        || route.control === undefined
+        || route.departed
+        || this.draining
+        || route.standbyNonces?.has(nonceHex)
+      ) {
+        this.close(connection.peer.id, 4100)
+        return
+      }
+      const nonces = (route.standbyNonces ??= new Set())
+      while (nonces.size >= 256) {
+        const oldestNonce = nonces.values().next().value
+        if (oldestNonce === undefined) break
+        nonces.delete(oldestNonce)
+      }
+      nonces.add(nonceHex)
+      this.authenticated(connection)
+      connection.phase = 'standby'
+      connection.route = key
+      connection.lastActive = this.options.now()
+      const pool = (route.standbyData ??= [])
+      pool.push(connection.peer.id)
+      while (pool.length > 2) {
+        const oldest = pool.shift()!
+        if (oldest !== connection.peer.id && this.connections.get(oldest)?.phase === 'standby') this.close(oldest, 1000)
+      }
+      await connection.peer.send({ type: 'attached' })
+      return
+    }
+    const requestKey = hex(message.connection),
       pending = this.pending.get(requestKey)
     if (!route || !pending || pending.route !== key) {
       this.close(connection.peer.id, 4100)
       return
     }
     const valid = equal(await attachMac(this.options.crypto, route.token, message.routeId, message.connection, message.nonce), message.mac)
-    const expected = this.options.edgeIdentity !== undefined && connection.peer.edge !== false ? 'challenge' : 'new'
     if (this.connections.get(connection.peer.id) !== connection || connection.phase !== expected) return
     if (!valid || this.routes.get(key) !== route || this.pending.get(requestKey) !== pending) {
       this.close(connection.peer.id, 4100)
@@ -834,10 +987,12 @@ export class RelayCore {
     }
     this.pending.delete(requestKey)
     this.authenticated(connection)
+    const now = this.options.now()
     connection.phase = 'spliced'
     connection.route = key
     connection.tag = client.tag
     connection.partner = client.peer.id
+    connection.lastActive = now
     client.pendingKey = undefined
     if (client.holder) {
       const activity = this.holderActivity.get(client.holder)
@@ -845,6 +1000,7 @@ export class RelayCore {
     }
     client.phase = 'spliced'
     client.partner = connection.peer.id
+    client.lastActive = now
     connection.peer.markSpliced?.()
     client.peer.markSpliced?.()
     const tag = Uint8Array.from(client.tag!.match(/../gu)!, byte => Number.parseInt(byte, 16))
@@ -872,11 +1028,19 @@ export class RelayCore {
         if (activity.active <= 0) this.holderActivity.delete(connection.holder)
       }
     }
+    if (connection.role === 'data' && connection.phase === 'standby' && connection.route) {
+      const pool = this.routes.get(connection.route)?.standbyData
+      if (pool) {
+        const at = pool.indexOf(id)
+        if (at >= 0) pool.splice(at, 1)
+      }
+    }
     this.options.cancelWait?.(id)
     if (connection.partner !== undefined) this.close(connection.partner, 1000)
     for (const key of connection.controlRoutes ?? []) {
       const route = this.routes.get(key)
       if (route?.control !== id) continue
+      this.clearRouteStandby(route, 1000)
       route.control = undefined
       route.since = this.options.now()
     }
@@ -927,6 +1091,7 @@ export class RelayCore {
   drain(): void {
     if (this.draining) return
     this.draining = true
+    for (const route of this.routes.values()) this.clearRouteStandby(route, 4300)
     this.notify(1, 30_000)
   }
   notify(reason: 1 | 2 | 3, retryAfterMs: number): void {

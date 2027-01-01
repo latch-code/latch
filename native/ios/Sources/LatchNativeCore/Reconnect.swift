@@ -464,19 +464,19 @@ public enum PhoneReconnectCopy {
     }
 }
 
-/** The last winning path kind per gateway hash, in memory only. It never holds an address and is never dialed. */
+/** The last winning path kind per (hostId, gateway hash), in memory only. It never holds an address and is never dialed. */
 public struct NativeWinningPaths: Sendable {
-    private var entries: [(gateway: Data, kind: NativePathCandidate.Kind)] = []
+    private var entries: [(hostId: String, gateway: Data, kind: NativePathCandidate.Kind)] = []
     public init() {}
-    public func winner(gateway: Data?) -> NativePathCandidate.Kind? {
+    public func winner(gateway: Data?, hostId: String = "") -> NativePathCandidate.Kind? {
         guard let gateway else { return nil }
-        return entries.last { $0.gateway == gateway }?.kind
+        return entries.last { $0.hostId == hostId && $0.gateway == gateway }?.kind
     }
-    public mutating func record(_ kind: NativePathCandidate.Kind?, gateway: Data?) {
+    public mutating func record(_ kind: NativePathCandidate.Kind?, gateway: Data?, hostId: String = "") {
         guard let kind, let gateway, gateway.count == 32 else { return }
-        entries.removeAll { $0.gateway == gateway }
-        entries.append((gateway, kind))
-        if entries.count > 8 { entries.removeFirst(entries.count - 8) }
+        entries.removeAll { $0.hostId == hostId && $0.gateway == gateway }
+        entries.append((hostId, gateway, kind))
+        if entries.count > 16 { entries.removeFirst(entries.count - 16) }
     }
 }
 
@@ -506,6 +506,9 @@ public struct NativeNetworkSignature: Sendable, Equatable {
     public func samePrimaryRoute(as other: Self) -> Bool {
         guard usable == other.usable && interfaces.first == other.interfaces.first else { return false }
         if gateways.first == other.gateways.first { return true }
+        // On wake, NWPathMonitor often emits the active interface with `gateways: []` first and fills `[gw]` a few
+        // milliseconds later on the exact same active interface; treat that deferred gateway population as the same route.
+        if usable, interfaces.first != nil, gateways.isEmpty, !other.gateways.isEmpty { return true }
         guard !gateways.isEmpty, !other.gateways.isEmpty else { return false }
         let v4Self = gateways.filter { !Self.isIPv6Gateway($0) }
         let v4Other = other.gateways.filter { !Self.isIPv6Gateway($0) }
@@ -668,12 +671,17 @@ package final class NativeRelayLookups: @unchecked Sendable {
 public enum NativeRelayWarmup {
     private static let lookups = NativeRelayLookups()
     public static func warm(_ book: NativeAddressBook?) {
+        warm([book])
+    }
+    public static func warm(_ books: [NativeAddressBook?]) {
         var names: [String] = []
-        for relay in NativeRelayOrder.available(book).prefix(2) {
-            for url in NativeEdgeOrigins.ordered(relay) {
-                guard let host = url.host, !AddressBookCodec.isIP(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))),
-                      !names.contains(host) else { continue }
-                names.append(host)
+        for book in books {
+            for relay in NativeRelayOrder.available(book).prefix(2) {
+                for url in NativeEdgeOrigins.ordered(relay) {
+                    guard let host = url.host, !AddressBookCodec.isIP(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))),
+                          !names.contains(host) else { continue }
+                    names.append(host)
+                }
             }
         }
         // getaddrinfo blocks; it runs on a dispatch queue, never on the Swift concurrency pool.

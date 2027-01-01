@@ -3789,4 +3789,223 @@ describe('native Host entry with existing authorization', () => {
       registered.client.request('GET', '/link/api/snapshot', undefined, { 'if-none-match': scopedEtag }).then(r => r.status),
     ).rejects.toThrow()
   })
+
+  it('evicts the oldest non-bulk relay session immediately on same-device 5th knock while preserving active bulk attachment downloads', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, demo: true })
+    cleanup.push(() => host.close())
+    const native = nativeHosts.at(-1)!
+    const registered = await pair(host)
+    // Close the initial direct pairing-era session so all 4 slots belong to relay sessions.
+    registered.client.close()
+    await vi.waitFor(() => expect(registered.client.isClosed()).toBe(true))
+
+    const binding = { path: 'relay' as const, relayId: new Uint8Array(16).fill(3), routeId: new Uint8Array(16).fill(4) }
+    const relayServer = createServer(socket => {
+      socket.on('error', () => {})
+      void native.acceptRelay(socket, binding as never).catch(() => {})
+    })
+    relayServer.listen(0, '127.0.0.1')
+    await new Promise(done => relayServer.once('listening', done))
+    cleanup.push(() => new Promise<void>(done => relayServer.close(() => done())))
+    const viaRelay = async () => {
+      const raw = connect((relayServer.address() as AddressInfo).port, '127.0.0.1')
+      raw.on('error', () => {})
+      const client = new NativeHttpClient(await connectNative(raw, binding, registered.clientOptions))
+      cleanup.push(() => client.close())
+      return client
+    }
+
+    // Slot 1: primary relay control connection; verify body window and confirm nativeBulkAttachment feature flag.
+    const relay1 = await viaRelay()
+    const verified = await verifyDevice(host, relay1, registered.deviceId, registered.verification.privateKey)
+    const snap = body<AppSnapshot>(await relay1.request('GET', '/link/api/snapshot'))
+    expect(snap.catalog?.features?.nativeBulkAttachment).toBe(true)
+
+    // Upload a 200 KiB file attachment (>= 128 KiB bulk threshold) and resolve its preview handle + ETag.
+    const fileBytes = Buffer.alloc(200 * 1024, 0x5a)
+    const sha256 = createHash('sha256').update(fileBytes).digest('hex')
+    const started = body<{ upload: { id: string; requestId: string } }>(
+      await relay1.request('POST', '/link/api/attachments/uploads', {
+        requestId: randomUUID(),
+        name: 'trace.bin',
+        kind: 'file',
+        size: fileBytes.length,
+        sha256,
+        selection: { harnessId: 'standard' },
+      }),
+      201,
+    ).upload
+    const putPart = await new Promise<number>((done, reject) => {
+      const session = Reflect.get(relay1, 'session') as ClientHttp2Session
+      const stream = session.request({
+        ':method': 'PUT',
+        ':path': `/link/api/attachments/uploads/${started.id}/parts/0`,
+        'content-type': 'application/octet-stream',
+        'content-length': String(fileBytes.length),
+      })
+      let status = 0
+      stream.once('response', headers => (status = Number(headers[':status'])))
+      stream.resume()
+      stream.once('error', reject)
+      stream.once('close', () => done(status))
+      stream.end(fileBytes)
+    })
+    expect(putPart).toBe(200)
+    const completed = body<{ attachment: { id: string } }>(
+      await relay1.request('POST', `/link/api/attachments/uploads/${started.id}/complete`, {}),
+      201,
+    ).attachment
+    const resolved = body<{ file: { handle: string; etag: string } }>(
+      await relay1.request('POST', `/link/api/attachments/${completed.id}/resolve`, {}),
+    ).file
+
+    // Slot 2: activate a dedicated bulk attachment companion via verification/resume + { attachment: true }.
+    const relayBulk = await viaRelay()
+    expect(
+      (
+        await relayBulk.request('POST', '/link/api/native/verification/resume', {
+          windowToken: verified.windowToken,
+          appOpenId: verified.appOpenId,
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await relayBulk.request('POST', '/link/api/native/bulk', {
+          handle: resolved.handle,
+          etag: resolved.etag,
+          requestId: randomUUID(),
+          attachment: true,
+        })
+      ).status,
+    ).toBe(200)
+    const readAttachment = async (client: NativeHttpClient) =>
+      new Promise<{ status: number; bytes: Buffer }>((done, reject) => {
+        const session = Reflect.get(client, 'session') as ClientHttp2Session
+        const stream = session.request({
+          ':method': 'GET',
+          ':path': `/link/api/attachments/${resolved.handle}/content`,
+          'if-match': resolved.etag,
+          range: `bytes=0-${fileBytes.length - 1}`,
+        })
+        let status = 0
+        const chunks: Buffer[] = []
+        stream.once('response', headers => (status = Number(headers[':status'])))
+        stream.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)))
+        stream.once('error', reject)
+        stream.once('close', () => done({ status, bytes: Buffer.concat(chunks) }))
+        stream.end()
+      })
+    const firstRead = await readAttachment(relayBulk)
+    expect(firstRead.status).toBe(206)
+    expect(firstRead.bytes.equals(fileBytes)).toBe(true)
+
+    // Slots 3 and 4: two more relay session connections (now all 4 device slots are full, all < 140 s old).
+    const relay2 = await viaRelay()
+    const relay3 = await viaRelay()
+    expect((await relay2.request('GET', '/link/api/snapshot')).status).toBe(200)
+    expect((await relay3.request('GET', '/link/api/snapshot')).status).toBe(200)
+
+    // 5th authenticated relay connection immediately evicts the oldest non-bulk relay session (relay1) without waiting 140 s,
+    // while keeping relayBulk (active bulk transfer), relay2 and relay3 alive!
+    const relay5 = await viaRelay()
+    expect((await relay5.request('GET', '/link/api/snapshot')).status).toBe(200)
+    await vi.waitFor(() => expect(relay1.isClosed()).toBe(true), { timeout: 5_000, interval: 25 })
+    expect(relayBulk.isClosed()).toBe(false)
+    expect(relay2.isClosed()).toBe(false)
+    expect(relay3.isClosed()).toBe(false)
+    const secondRead = await readAttachment(relayBulk)
+    expect(secondRead.status).toBe(206)
+    expect(secondRead.bytes.length).toBe(fileBytes.length)
+  }, 30_000)
+
+  it('interleaves control requests during large >= 200 KiB relay SSE frames and filters cross-session phase invalidations', async () => {
+    let emitLargeReply!: () => void
+    let emitOtherPhase!: () => void
+    const provider: ModelProvider = {
+      id: 'relay-sse-slice-fixture',
+      name: 'Relay SSE Slice Fixture',
+      model: 'fake',
+      async *stream({ messages }) {
+        const prompt = messages.findLast(m => m.role === 'user')?.content ?? ''
+        if (prompt === 'watch-session') {
+          await new Promise<void>(resolve => {
+            emitLargeReply = resolve
+          })
+          yield { type: 'text', text: 'X'.repeat(220_000) }
+          yield { type: 'finish', reason: 'stop' }
+          return
+        }
+        yield { type: 'text', text: 'step-1 ' }
+        await new Promise<void>(resolve => {
+          emitOtherPhase = resolve
+        })
+        yield { type: 'reasoning', text: 'thinking-phase-change' }
+        yield { type: 'text', text: 'done' }
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      providerId: provider.id,
+      plugins: [
+        {
+          id: provider.id,
+          name: provider.name,
+          version: '1',
+          description: '',
+          activate(ctx) {
+            ctx.registerProvider(provider)
+          },
+        },
+      ],
+    })
+    cleanup.push(() => host.close())
+    const native = nativeHosts.at(-1)!
+    const registered = await pair(host)
+    const binding = { path: 'relay' as const, relayId: new Uint8Array(16).fill(9), routeId: new Uint8Array(16).fill(10) }
+    const relayServer = createServer(socket => {
+      socket.on('error', () => {})
+      void native.acceptRelay(socket, binding as never).catch(() => {})
+    })
+    relayServer.listen(0, '127.0.0.1')
+    await new Promise(done => relayServer.once('listening', done))
+    cleanup.push(() => new Promise<void>(done => relayServer.close(() => done())))
+    const raw = connect((relayServer.address() as AddressInfo).port, '127.0.0.1')
+    raw.on('error', () => {})
+    const relayClient = new NativeHttpClient(await connectNative(raw, binding, registered.clientOptions))
+    cleanup.push(() => relayClient.close())
+    await verifyDevice(host, relayClient, registered.deviceId, registered.verification.privateKey)
+
+    const watched = await host.host.bridge.createTask({ prompt: 'watch-session', requestId: randomUUID(), mode: 'chat' })
+    const background = await host.host.bridge.createTask({ prompt: 'other-session', requestId: randomUUID(), mode: 'chat' })
+    cleanup.push(() => {
+      emitOtherPhase?.()
+      emitLargeReply?.()
+    })
+    await vi.waitFor(() => expect(typeof emitLargeReply === 'function' && typeof emitOtherPhase === 'function').toBe(true))
+
+    const sessionStream = relayClient.events(`/link/api/events?sessionId=${watched.sessionId}`)
+    sessionStream.on('error', () => {})
+    cleanup.push(() => sessionStream.close())
+    let sessionEvents = ''
+    sessionStream.setEncoding('utf8')
+    sessionStream.on('data', (chunk: string) => {
+      sessionEvents += chunk
+    })
+    await vi.waitFor(() => expect(sessionEvents).toContain('"type":"refresh"'))
+    const baselineEvents = sessionEvents
+
+    // Trigger phase/completion churn on background session; sessionStream for watched.sessionId must stay clean of phase-only noise,
+    // and concurrent control requests during watched.sessionId's 220 KiB SSE frame must answer promptly!
+    emitOtherPhase()
+    emitLargeReply()
+    const controlDuringLargeSse = await relayClient.request('GET', '/link/api/snapshot')
+    expect(controlDuringLargeSse.status).toBe(200)
+    await vi.waitFor(() => expect(sessionEvents.length - baselineEvents.length).toBeGreaterThan(200_000), {
+      timeout: 10_000,
+      interval: 25,
+    })
+    expect(background.sessionId).not.toBe(watched.sessionId)
+  }, 30_000)
 })

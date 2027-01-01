@@ -30,14 +30,19 @@ public actor NativeBookRefresher {
                 directory: directory ?? pending?.directory,
                 relay: relay ?? pending?.relay
             )
-        } else if !force { return }
+        } else if !force, pending == nil { return }
         forced = forced || force
         guard flight == nil else { return }
         let current = generation
         flight = Task { await self.refresh(current) }
     }
     /** A new installed connection can retry a hint whose earlier request failed. No verification is requested here. */
-    public func connectionChanged() { attempted = nil }
+    public func connectionChanged() {
+        attempted = nil
+        guard !closed, flight == nil, pending != nil || forced else { return }
+        let current = generation
+        flight = Task { await self.refresh(current) }
+    }
     public func close() async {
         closed = true; generation = UUID(); pending = nil; attempted = nil; forced = false
         let previous = flight; flight = nil; previous?.cancel(); await previous?.value
@@ -45,9 +50,11 @@ public actor NativeBookRefresher {
     private func refresh(_ current: UUID) async {
         defer { if generation == current { flight = nil } }
         while !closed, !Task.isCancelled, generation == current {
+            // Retain queued hints and forced pass renewals while locked on the Face ID list screen (no BodyLease yet)
+            // so unlocking immediately refreshes the signed address book instead of dropping the hint.
+            guard let lease = await workspace.lease(), lease.valid else { return }
             let hint = pending, force = forced
             pending = nil; forced = false
-            guard let lease = await workspace.lease(), lease.valid else { return }
             let verifiedEpoch = try? await workspace.discoveryEpoch()
             let directoryEpoch = try? await workspace.directoryEpoch()
             let relayEpoch = try? await workspace.relayEpoch()

@@ -208,6 +208,8 @@ private final class RelaySetup: @unchecked Sendable {
     let endpoint: NativeRelayAddress
     let admission: NativeRelayPass
     let deadline: NativeRelayHandshakeDeadline
+    let state: HandshakeState
+    let paddingMode: NativePaddingMode
     /** The origin this connection dials: the node's URL or, on an edge node, one of its further origins. */
     let origin: URL
     let key: String
@@ -216,8 +218,10 @@ private final class RelaySetup: @unchecked Sendable {
     let clientNonce: Data
     /** Edge kind: the origins of one node race only up to the signature check; one winner then sends the proof. */
     let race: NativeEdgeRace?
-    init(endpoint: NativeRelayAddress, admission: NativeRelayPass, origin: URL, race: NativeEdgeRace?, deadline: NativeRelayHandshakeDeadline) throws {
+    init(endpoint: NativeRelayAddress, admission: NativeRelayPass, origin: URL, race: NativeEdgeRace?, deadline: NativeRelayHandshakeDeadline, state: HandshakeState, paddingMode: NativePaddingMode) throws {
         self.deadline = deadline
+        self.state = state
+        self.paddingMode = paddingMode
         self.endpoint = endpoint; self.admission = admission; self.origin = origin; self.race = race
         outerSlot = try endpoint.profile == .outerPadV2 ? RelayOuterSlot() : nil
         key = try LinkBytes.random(16).base64EncodedString()
@@ -259,7 +263,8 @@ private final class RelayFramer: NWProtocolFramerImplementation {
         guard let setup, let host = setup.origin.host else { framer.markFailed(error: .posix(.EAUTH)); return .willMarkReady }
         let authority = host + (setup.origin.port.map { ":\($0)" } ?? "")
         let protocolName = setup.endpoint.profile == .outerPadV2 ? "latch-relay.2" : "latch-relay.1"
-        let request = "GET \(setup.path) HTTP/1.1\r\nHost: \(authority)\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: \(setup.key)\r\nSec-WebSocket-Protocol: \(protocolName)\r\n\r\n"
+        let coverHeader = (setup.endpoint.profile == .outerPadV2 && setup.paddingMode == .adaptive) ? "X-Latch-Cover: adaptive\r\n" : ""
+        let request = "GET \(setup.path) HTTP/1.1\r\nHost: \(authority)\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: \(setup.key)\r\nSec-WebSocket-Protocol: \(protocolName)\r\n\(coverHeader)\r\n"
         // Anchor outer-padding cover to when the HTTP Upgrade enters the wire so asymmetric/high RTT cancels out
         // against the relay's socket.opened deadline (final PAD arrives at socket.opened + 3000 ms).
         upgradeSentAt = .now
@@ -278,9 +283,10 @@ private final class RelayFramer: NWProtocolFramerImplementation {
         let frame = try RelayWire.frame(opcode: opcode, payload: payload, mask: LinkBytes.random(4))
         if outer != nil {
             try outer!.enqueue(frame)
-            if elapsedMs > NativeRelayOuterPadding.durationMs {
-                while let batch = try outer!.batch(elapsedMs: elapsedMs) { try write(batch, framer: framer) }
+            if elapsedMs >= NativeRelayOuterPadding.durationMs {
+                while let batch = try outer!.batch(elapsedMs: NativeRelayOuterPadding.durationMs + 1) { try write(batch, framer: framer) }
                 outer = nil
+                setup?.outerSlot?.release()
             }
         } else { try write(frame, framer: framer) }
     }
@@ -293,6 +299,8 @@ private final class RelayFramer: NWProtocolFramerImplementation {
         guard !stopped else { return }
         if outer != nil, elapsedMs < NativeRelayOuterPadding.durationMs {
             framer.scheduleWakeup(wakeupTime: .milliseconds(NativeRelayOuterPadding.tickMs - elapsedMs % NativeRelayOuterPadding.tickMs))
+        } else if phase == .spliced {
+            framer.scheduleWakeup(wakeupTime: .milliseconds(20))
         } else { framer.scheduleWakeup(wakeupTime: .forever) }
     }
     func handleInput(framer: NWProtocolFramer.Instance) -> Int {
@@ -341,9 +349,14 @@ private final class RelayFramer: NWProtocolFramerImplementation {
                 remaining = Data(header[end.upperBound...]); header.removeAll(keepingCapacity: false)
                 phase = .challenge; setup.deadline.advanced()
                 if setup.endpoint.profile == .outerPadV2 {
-                    outer = NativeRelayOuterPadding()
-                    outerStart = upgradeSentAt ?? .now
-                    schedule(framer: framer)
+                    if setup.paddingMode == .adaptive, fields["x-latch-cover"] == "adaptive" {
+                        setup.state.markOuterCoverSkipped()
+                        setup.outerSlot?.release()
+                    } else {
+                        outer = NativeRelayOuterPadding()
+                        outerStart = upgradeSentAt ?? .now
+                        schedule(framer: framer)
+                    }
                 }
                 // Edge: EDGE-HELLO with this connection's nonce; self-hosted: the frozen HELLO.
                 try send(setup.endpoint.edge == nil ? Data([0x20, 1]) : Data([0x27]) + setup.clientNonce, framer: framer)
@@ -390,7 +403,7 @@ private final class RelayFramer: NWProtocolFramerImplementation {
                 phase = .admitted; setup.deadline.advanced()
             case .admitted:
                 guard frame.payload == Data([0x60]) else { throw NativeFailure.unavailable }
-                phase = .spliced; setup.deadline.advanced()
+                phase = .spliced; setup.deadline.advanced(); schedule(framer: framer)
             case .spliced:
                 let pass = try AdmissionPass.decode(setup.admission.bytes)
                 guard frame.payload.count == 25, frame.payload.first == 0x51,
@@ -427,14 +440,21 @@ private final class RelayFramer: NWProtocolFramerImplementation {
                 if elapsedMs >= NativeRelayOuterPadding.durationMs {
                     while let batch = try outer!.batch(elapsedMs: NativeRelayOuterPadding.durationMs + 1) { try write(batch, framer: framer) }
                     outer = nil
+                    setup?.outerSlot?.release()
                 }
+                if phase == .spliced { _ = handleInput(framer: framer) }
                 schedule(framer: framer); return
+            }
+            if phase == .spliced {
+                _ = handleInput(framer: framer)
+                schedule(framer: framer)
+                return
             }
             framer.scheduleWakeup(wakeupTime: .forever)
         }
         catch { framer.markFailed(error: .posix(.EAUTH)) }
     }
-    func stop(framer: NWProtocolFramer.Instance) -> Bool { stopped = true; outer?.clear(); outer = nil; return true }
+    func stop(framer: NWProtocolFramer.Instance) -> Bool { stopped = true; outer?.clear(); outer = nil; setup?.outerSlot?.release(); return true }
     func cleanup(framer: NWProtocolFramer.Instance) {
         stopped = true; outer?.clear(); outer = nil; setup?.outerSlot?.release()
         // The connection is gone: an unfinished race may let another origin of the node try.
@@ -522,8 +542,8 @@ extension NativeHTTPConnection {
         let state = try HandshakeState(root: rootSpki, knockKey: knockKey, binding: binding, relayDeadline: deadline)
         let inner = try NativeTLS.options(state: state, identity: identity)
         let knock = NWProtocolFramer.Options(definition: KnockFramer.definition); knock["latch.state"] = state
-        let relay = NWProtocolFramer.Options(definition: RelayFramer.definition); relay["latch.relay"] = try RelaySetup(endpoint: endpoint, admission: admission, origin: origin, race: race, deadline: deadline)
-        let tcp = NWProtocolTCP.Options(); tcp.noDelay = true; tcp.connectionTimeout = 5
+        let relay = NWProtocolFramer.Options(definition: RelayFramer.definition); relay["latch.relay"] = try RelaySetup(endpoint: endpoint, admission: admission, origin: origin, race: race, deadline: deadline, state: state, paddingMode: defaultPaddingMode)
+        let tcp = NWProtocolTCP.Options(); tcp.noDelay = true; tcp.connectionTimeout = 8
         // Mobile carrier NAT mappings often drop idle TCP flows after 30-45 s; keep them warm.
         tcp.enableKeepalive = true; tcp.keepaliveIdle = 30; tcp.keepaliveInterval = 10; tcp.keepaliveCount = 3
         let parameters = NWParameters(tls: outer, tcp: tcp)

@@ -147,3 +147,42 @@ it('cuts idle dummy traffic in adaptive mode while allowing live switching to st
   expect(cells.length - afterTail).toBeGreaterThanOrEqual(18)
   socket.destroy()
 })
+
+it('promotes adaptive payloads to 16 KiB cells immediately when outer cover is skipped, buffers up to 256 KiB, and notifies onLowWater', async () => {
+  vi.useFakeTimers(fakeClock)
+  const { transport, cells } = recordingTransport()
+  const socket = new PaddedStream(transport, 'host', { mode: 'adaptive', outerCovered: false })
+  socket.on('error', () => {})
+  const activity = {}
+  socket.activity(activity, true)
+  socket.protect()
+
+  let lowWaterFired = 0
+  socket.onLowWater(() => {
+    lowWaterFired++
+  })
+
+  // Queue 160 KiB (> old 128 KiB limit, <= new 256 KiB limit): must not throw 'Padded write limit'.
+  socket.write(Buffer.alloc(160_000, 9))
+  expect(socket.queuedBytes()).toBe(160_000)
+
+  // First 40 ms active slot immediately emits a 16 KiB cell despite protect() and < 1 s elapsed.
+  await vi.advanceTimersByTimeAsync(40)
+  expect(cells[0]?.bytes.length).toBe(16_384)
+
+  // Drain below 32 KiB and confirm onLowWater wakes SSE frame pumpers.
+  await vi.advanceTimersByTimeAsync(500)
+  expect(socket.queuedBytes()).toBeLessThanOrEqual(16_384)
+  expect(lowWaterFired).toBeGreaterThanOrEqual(1)
+  socket.destroy()
+
+  // With outerCovered: true, the initial 3.5 s window stays on 1 KiB small cells so outer 4 KiB buckets never fragment.
+  const coveredTransport = recordingTransport()
+  const coveredSocket = new PaddedStream(coveredTransport.transport, 'host', { mode: 'adaptive', outerCovered: true })
+  coveredSocket.on('error', () => {})
+  coveredSocket.activity(activity, true)
+  coveredSocket.write(Buffer.alloc(8_192, 3))
+  await vi.advanceTimersByTimeAsync(40)
+  expect(coveredTransport.cells[0]?.bytes.length).toBe(1_024)
+  coveredSocket.destroy()
+})

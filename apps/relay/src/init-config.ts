@@ -49,8 +49,8 @@ export const PUBLIC_DEFAULTS = Object.freeze({
     stopRatio: 0.9 as const,
   },
   fairness: { prefixDailyShare: 0.5, overageFactor: 0.1 },
-  memory: { bufferBytes: 16 * 1024 * 1024, limitBytes: 256 * 1024 * 1024 },
-  gateway: { maxHandshakes: 64, handshakesPerSecond: 20, handshakeBurst: 32, prefixFraction: 0.25 },
+  memory: { bufferBytes: 16 * 1024 * 1024, limitBytes: 512 * 1024 * 1024 },
+  gateway: { maxHandshakes: 64, handshakesPerSecond: 20, handshakeBurst: 64, prefixFraction: 0.25 },
 })
 
 /** The address the form gives must be one a phone's address book accepts, or the exported relay file is useless. */

@@ -42,6 +42,7 @@ final class HandshakeState: @unchecked Sendable {
     private let lock = NSLock()
     private var peer: PreflightCertificate?
     private var tlsAccepted = false
+    private var outerCoverSkipped = false
     init(root: Data, knockKey: Data, binding: LinkBinding, relayDeadline: NativeRelayHandshakeDeadline? = nil) throws {
         self.relayDeadline = relayDeadline
         let parsedRoot = try P256.Signing.PublicKey(derRepresentation: root)
@@ -55,6 +56,8 @@ final class HandshakeState: @unchecked Sendable {
     func certificate() -> PreflightCertificate? { lock.lock(); defer { lock.unlock() }; return peer }
     func acceptTLS() { lock.lock(); defer { lock.unlock() }; tlsAccepted = true }
     func verifiedTLS() -> Bool { lock.lock(); defer { lock.unlock() }; return tlsAccepted }
+    func markOuterCoverSkipped() { lock.lock(); defer { lock.unlock() }; outerCoverSkipped = true }
+    func skippedOuterCover() -> Bool { lock.lock(); defer { lock.unlock() }; return outerCoverSkipped }
     func accept(_ record: Data) throws {
         var reader = try LinkReader(record, maximum: 8192)
         let der = try reader.field(4096), mac = try reader.take(32)

@@ -570,6 +570,8 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
             res.end()
             return true
           }
+          if (req.headers['if-match'] && req.headers['if-match'] !== tag)
+            throw new AppError(412, 'attachment-changed', '附件内容已变化，请重新打开。')
           const range =
               req.headers['if-range'] && req.headers['if-range'] !== tag ? undefined : byteRange(req.headers.range, entry.ref.size),
             start = range?.start ?? 0,
@@ -675,6 +677,24 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
         return true
       }
       return false
+    },
+    async authorizeBulk(caller: Caller, handleId: string, etag: string): Promise<{ size: number }> {
+      const device = caller.device
+      if (!device) throw new AppError(401, 'unauthorized', '请先连接设备。')
+      options.authorize(caller, 'view')
+      const handle = handles.get(handleId)
+      if (!handle || handle.device !== device.id || handle.until <= options.now())
+        throw new AppError(404, 'attachment-missing', '附件预览已过期，请重新打开。')
+      const entry = await readHandle(caller, handle)
+      if (entry.secret) throw new AppError(403, 'file-secret', '这个文件只在执行端电脑确认后显示')
+      if (entry.ref.size < 128 * 1024) throw new AppError(409, 'file-bulk-small', '这个文件可直接读取')
+      if (entry.ref.size > ATTACHMENT_FILE_BYTES) throw new AppError(413, 'file-too-large', '文件超过这台设备的预览上限')
+      const tag = `"${entry.ref.sha256.slice(0, 32)}"`
+      if (tag !== etag) throw new AppError(412, 'attachment-changed', '附件内容已变化，请重新打开。')
+      const reader = await options.store.reader(entry.ref)
+      await reader.close()
+      options.recheck(caller, 'view')
+      return { size: entry.ref.size }
     },
   }
 }

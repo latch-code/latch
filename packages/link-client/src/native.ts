@@ -22,6 +22,7 @@ import { nodeCrypto } from './crypto.ts'
 import { createDeviceTrustAnchor } from './certificate.ts'
 import { acceptNativeTls, type NativeTlsConnection } from './native-helper.ts'
 import { PaddedStream } from './padding.ts'
+import { RelayTunnel } from './tunnel.ts'
 
 function rootInput(spki: Uint8Array, nonce: Uint8Array, notBefore: number, notAfter: number): Uint8Array {
   return concat(ascii('latch-host-proof-v1\0'), field(spki), fixed(nonce, 16), uint(notBefore, 8), uint(notAfter, 8))
@@ -130,7 +131,9 @@ export async function acceptNative(
     const signature = options.identity.sign(input)
     await writeRecord(secure, concat(field(root), uint(before, 8), uint(after, 8), fixed(signature, 64)))
     if (!options.isActive(device.id)) throw new Error('Native authentication failed')
-    const padding = binding.path === 'relay' ? new PaddedStream(secure, 'host', { mode: options.paddingMode ?? 'adaptive' }) : undefined
+    const outerCovered = stream instanceof RelayTunnel ? stream.outerCoverActive() : false
+    const padding =
+      binding.path === 'relay' ? new PaddedStream(secure, 'host', { mode: options.paddingMode ?? 'adaptive', outerCovered }) : undefined
     return {
       socket: padding ?? secure,
       ...(padding ? { padding } : {}),
@@ -203,7 +206,8 @@ export async function connectNative(
       )
     )
       throw new Error('Native Host identity mismatch')
-    return binding.path === 'relay' ? new PaddedStream(secure, 'client', { mode: options.paddingMode ?? 'adaptive' }) : secure
+    const outerCovered = stream instanceof RelayTunnel ? stream.outerCoverActive() : false
+    return binding.path === 'relay' ? new PaddedStream(secure, 'client', { mode: options.paddingMode ?? 'adaptive', outerCovered }) : secure
   } catch {
     secure?.destroy()
     stream.destroy()

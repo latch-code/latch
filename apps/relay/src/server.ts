@@ -276,8 +276,8 @@ export async function startRelay(
           },
           respond,
         )
-  server.headersTimeout = 5000
-  server.requestTimeout = 5000
+  server.headersTimeout = 10_000
+  server.requestTimeout = 10_000
   server.maxRequestsPerSocket = 1
   server.on('connection', socket => {
     raw.add(socket)
@@ -371,6 +371,13 @@ export async function startRelay(
       )
     )
       return
+    const rawOpenHeader = headers['x-latch-open']
+    const openHeader = typeof rawOpenHeader === 'string' ? rawOpenHeader : undefined
+    const skipOuterCover =
+      version === 2
+      && role !== 'host'
+      && headers['x-latch-cover'] === 'adaptive'
+      && (role !== 'data' || core.canSkipDataOuterCover(openHeader))
     const peer = new RelaySocket(socket, false, head, {
       sendHighWaterMark: () => memory.highWaterMark(),
       receiveHighWaterMark: () => memory.highWaterMark(),
@@ -379,7 +386,8 @@ export async function startRelay(
       deadAfterMs: isEdgePath ? EDGE_RELAY.nodeDeadAfterMs : 90_000,
       applicationPing: isEdgePath,
       version,
-      outerPadding: version === 2 && role !== 'host',
+      outerPadding: version === 2 && role !== 'host' && !skipOuterCover,
+      outerCoverSkipped: skipOuterCover,
       ...(version === 2 && role !== 'host'
         ? {
             beforeReceive: (bytes: number) => core.reserveWire(id, bytes, 'in'),
@@ -393,8 +401,12 @@ export async function startRelay(
       addTraffic(closedTraffic, peer)
       peers.delete(peer)
     })
+    const extraUpgradeHeaders = [
+      ...(skipOuterCover ? ['X-Latch-Cover: adaptive\r\n'] : []),
+      ...(version === 2 && role === 'host' ? ['X-Latch-Data-Standby: 1\r\n'] : []),
+    ].join('')
     socket.write(
-      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\nSec-WebSocket-Protocol: latch-relay.${version}\r\n\r\n`,
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\nSec-WebSocket-Protocol: latch-relay.${version}\r\n${extraUpgradeHeaders}\r\n`,
     )
     void (async () => {
       let lastPing = 0
