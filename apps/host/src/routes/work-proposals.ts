@@ -821,7 +821,7 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
    * A session was deleted: what it proposed and has not been decided goes (there is nothing left to link it to), and so
    * does any change waiting for its card. Decided rows stay, stripped, for their receipts.
    */
-  async function sessionDeleted(sessionId: string): Promise<void> {
+  async function sessionDeleted(sessionId: string, options?: { notify?: () => boolean }): Promise<void> {
     const gone = (row: WorkProposalRecord) =>
       proposalPending(row)
       && (row.from.sessionId === sessionId
@@ -839,7 +839,7 @@ export function createWorkProposalRoutes(context: RouteContext, deps: WorkPropos
       draft.proposals = draft.proposals.filter(row => !gone(row) || decidedPart(row))
       return { result: touched, changed: touched.length > 0 }
     })
-    for (const row of removed) deps.changed(row)
+    if (options?.notify?.() !== false) for (const row of removed) deps.changed(row)
   }
 
   /** A 待办 was deleted: a change waiting for its card goes with it. */

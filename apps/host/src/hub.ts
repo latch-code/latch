@@ -407,6 +407,10 @@ export class HarnessHub implements Bridge {
   /** Approvals seen only through `detail()`, for drivers that do not list them in `approvals()`. */
   private readonly detailApprovals = new Map<string, string>()
   private readonly listeners = new Set<(sessionId?: string) => void>()
+  /** Session IDs whose bridge-level removal notification is deferred to the caller's post-delete refresh. */
+  private readonly quietRemovals = new Map<string, { suppressed: boolean }>()
+  /** Drivers currently running a quiet removal whose global `notify()` should wait for the caller's refresh. */
+  private readonly quietGlobalDrivers = new Map<string, { count: number; suppressed: boolean; anySucceeded: boolean }>()
   private readonly collisions = new Set<string>()
   /** Sessions with a coalesced read of their announced run under way; `again`: another change arrived since it began. */
   private readonly runReads = new Map<string, { again: boolean }>()
@@ -482,6 +486,20 @@ export class HarnessHub implements Bridge {
       entry.unsubscribe = bridge.subscribe(sessionId => {
         if (this.entries.get(driver.id) !== entry) return
         if (sessionId && !this.claim(driver.id, sessionId, 'notice')) return
+        if (sessionId) {
+          const quietSession = this.quietRemovals.get(sessionId)
+          if (quietSession) {
+            quietSession.suppressed = true
+            return
+          }
+        }
+        if (!sessionId) {
+          const quiet = this.quietGlobalDrivers.get(driver.id)
+          if (quiet) {
+            quiet.suppressed = true
+            return
+          }
+        }
         this.emit(sessionId)
         if (sessionId && entry.bridge) this.readRun(entry.bridge, sessionId)
         if (sessionId) this.silence.check()
@@ -1873,7 +1891,7 @@ export class HarnessHub implements Bridge {
    * Marks a session's worktree (or a specific slot `folderId` within a multi-repo bundle) as removed, along with any
    * session sharing it. When all slots are removed (or no `folderId` is given), legacy `worktree.removed` is set too.
    */
-  async worktreeRemoved(sessionId: string, folderId?: string): Promise<void> {
+  async worktreeRemoved(sessionId: string, folderId?: string, options?: { quiet?: boolean }): Promise<string[]> {
     const affected = [
       ...new Set([
         sessionId,
@@ -1911,8 +1929,9 @@ export class HarnessHub implements Bridge {
           ...(nextSlots ? { worktrees: nextSlots } : {}),
         }
       })
-      this.emit(id)
+      if (!options?.quiet) this.emit(id)
     }
+    return affected
   }
 
   /** The person's markers on the session's latest marked settlement (`attend`). */
@@ -2325,7 +2344,10 @@ export class HarnessHub implements Bridge {
     return member.driver.historyImport === true && member.driver.historyDelete === true
   }
 
-  async remove(sessionId: string, options: { original?: boolean; beforeDelete?: () => Promise<void> } = {}): Promise<void> {
+  async remove(
+    sessionId: string,
+    options: { original?: boolean; beforeDelete?: () => Promise<void>; quiet?: boolean } = {},
+  ): Promise<void> {
     const member = await this.route(sessionId)
     if (!member.bridge.remove) throw new AppError(409, 'delete-unsupported', `${member.driver.name} 不支持删除会话`)
     if (options.original && !(member.driver.historyImport && member.driver.historyDelete))
@@ -2336,7 +2358,43 @@ export class HarnessHub implements Bridge {
     await this.options.beforeRemove?.(sessionId, this.agentPrivate(sessionId))
     // Finish the cleanup the person confirmed while the driver's output records are still available.
     await options.beforeDelete?.()
-    await member.bridge.remove(sessionId, options.original ? { original: true } : undefined)
+    let sessionQuiet: { suppressed: boolean } | undefined
+    let driverQuiet: { count: number; suppressed: boolean; anySucceeded: boolean } | undefined
+    let removed = false
+    if (options.quiet) {
+      sessionQuiet = { suppressed: false }
+      this.quietRemovals.set(sessionId, sessionQuiet)
+      driverQuiet = this.quietGlobalDrivers.get(member.driver.id)
+      if (driverQuiet) driverQuiet.count += 1
+      else {
+        driverQuiet = { count: 1, suppressed: false, anySucceeded: false }
+        this.quietGlobalDrivers.set(member.driver.id, driverQuiet)
+      }
+    }
+    try {
+      await member.bridge.remove(sessionId, options.original ? { original: true } : undefined)
+      removed = true
+      if (driverQuiet) driverQuiet.anySucceeded = true
+    } finally {
+      if (options.quiet) {
+        if (this.quietRemovals.get(sessionId) === sessionQuiet) this.quietRemovals.delete(sessionId)
+        if (!removed && sessionQuiet?.suppressed) {
+          this.emit(sessionId)
+          const current = this.entries.get(member.driver.id)
+          if (current?.bridge) this.readRun(current.bridge, sessionId)
+          this.silence.check()
+        }
+        if (driverQuiet) {
+          driverQuiet.count -= 1
+          if (driverQuiet.count <= 0) {
+            this.quietGlobalDrivers.delete(member.driver.id)
+            // Only flush a suppressed global notice when every concurrent quiet removal failed; if any succeeded,
+            // its caller (`removeSessionRecords`) emits the single post-cleanup `refresh()`.
+            if (!driverQuiet.anySucceeded && driverQuiet.suppressed) this.emit(undefined)
+          }
+        }
+      }
+    }
     this.routes.delete(sessionId)
     this.reviewMembers.delete(sessionId)
     this.roomMembers.delete(sessionId)

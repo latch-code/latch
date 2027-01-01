@@ -730,9 +730,15 @@ export class Questions {
 
   async forgetSession(sessionId: string): Promise<void> {
     await this.lock(async () => {
+      let changed = false
       const next = new Map(this.items)
-      for (const item of next.values()) if (item.sessionId === sessionId) next.delete(item.id)
-      await this.commit(next)
+      for (const item of next.values()) {
+        if (item.sessionId === sessionId) {
+          next.delete(item.id)
+          changed = true
+        }
+      }
+      if (changed) await this.commit(next)
     })
   }
 
