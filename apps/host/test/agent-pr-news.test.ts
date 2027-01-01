@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, test, vi } from 'vitest'
-import type { CustomAgent, CustomAgentPatch, HandoffList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import type { CustomAgent, CustomAgentPatch, Handoff, HandoffList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import { AppError, type ModelProvider } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, installFakeGh, type FakeGh } from '@latch-code/testkit'
 import { newsRequestId } from '../src/agent-code-returns.ts'
@@ -201,6 +201,12 @@ async function newsState(host: TestHost, handoffId: string) {
   return saved.handoffs.find(item => item.id === handoffId)?.prNews?.state
 }
 
+/** Until the news is in that state on disk, and for the Host too: it takes a change over once the folder is synced. */
+async function newsReaches({ host, user }: { host: TestHost; user: TestUser }, handoff: Handoff, state: string) {
+  await expect.poll(() => newsState(host, handoff.id), { timeout: 20_000 }).toBe(state)
+  await user.json(`handoffs?sessionId=${encodeURIComponent(handoff.sourceSessionId)}`)
+}
+
 test("news of a followed PR reaches the dispatching Agent's chat as an unattended turn, on record first; it cannot dispatch and github_read in it asks", async () => {
   const setupResult = await setup()
   const { host, user, gh, agent, newsTurnTools } = setupResult
@@ -295,7 +301,7 @@ test("news the chat cannot take now rides with the person's next turn as facts o
   await comment(gh, COMMENT, '2026-12-06T10:00:00Z', 'test')
   await setupResult.poll()
   // The ACP Harness is L3, above the unattended ceiling: no turn; it waits for the person.
-  await expect.poll(() => newsState(host, handoff.id), { timeout: 20_000 }).toBe('carry')
+  await newsReaches(setupResult, handoff, 'carry')
 
   await user.confirmedJson(`tasks/${chat.sessionId}/prompt`, { body: { requestId: randomUUID(), prompt: 'echo first' } })
   await settled(user, chat.sessionId)
@@ -313,9 +319,9 @@ test("news the chat cannot take now rides with the person's next turn as facts o
   // A newer notice waits again; the Agent loses GitHub; nothing of it goes, and nothing fails.
   await comment(gh, 'Another remark', '2026-12-06T11:00:00Z')
   await setupResult.poll()
-  await expect.poll(() => newsState(host, handoff.id), { timeout: 20_000 }).toBe('carry')
+  await newsReaches(setupResult, handoff, 'carry')
   await patch(user, agent.id, { canUseGitHub: false })
-  await expect.poll(() => newsState(host, handoff.id), { timeout: 20_000 }).toBe('dropped')
+  await newsReaches(setupResult, handoff, 'dropped')
   await user.confirmedJson(`tasks/${chat.sessionId}/prompt`, { body: { requestId: randomUUID(), prompt: 'echo second' } })
   await settled(user, chat.sessionId)
   expect((await user.json<TaskDetail>(`tasks/${chat.sessionId}`)).messages.at(-1)!.text).not.toContain(CARRIED_NEWS)
@@ -324,10 +330,10 @@ test("news the chat cannot take now rides with the person's next turn as facts o
   await patch(user, agent.id, { canUseGitHub: true, githubRepos: ['octo-org/example'] })
   await comment(gh, 'A third remark', '2026-12-06T12:00:00Z')
   await setupResult.poll()
-  await expect.poll(() => newsState(host, handoff.id), { timeout: 20_000 }).toBe('carry')
+  await newsReaches(setupResult, handoff, 'carry')
   const path = `tasks/${handoff.targetSessionId!}/git/pr/follow`
   const { follow } = await user.json<{ follow: { revision: string } }>(path)
   await user.json(path, { method: 'POST', body: { requestId: randomUUID(), revision: follow.revision, number: 1, enabled: false } })
-  await expect.poll(() => newsState(host, handoff.id), { timeout: 20_000 }).toBe('dropped')
+  await newsReaches(setupResult, handoff, 'dropped')
   expect((await audit(host)).filter(record => record.action === 'handoff.pr-news')).toHaveLength(1)
 }, 90_000)
