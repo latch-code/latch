@@ -22,4 +22,19 @@ final class PhoneFoldedWorkTests: XCTestCase {
         guard case let .work(_, items) = try XCTUnwrap(folded.first) else { return XCTFail("Expected the step with the picture") }
         XCTAssertEqual(items.map(\.key), ["tool:t2"])
     }
+
+    func testAnOpenQuestionStandsOnlyInItsCard() throws {
+        func turn(_ state: String, _ text: String) throws -> PhoneTurn {
+            let question = NativeJSON.object(["id": .string("tool:ask-1"), "role": .string("tool"), "toolName": .string("ask_user"), "state": .string(state), "text": .string(text)])
+            let step = try JSONDecoder().decode(NativeJSON.self, from: Data(#"{"id":"t1","role":"tool","state":"completed","tool":{"kind":"read"}}"#.utf8))
+            return PhoneTurn(id: "u1", user: nil, replies: [step, question])
+        }
+        func found(_ turn: PhoneTurn, _ words: String) -> Int { var finder = PhoneConversationFinder(); return finder.find(words, in: [turn], includeWork: true).count }
+        let open = try turn("running", "Which fruit?")
+        XCTAssertEqual(PhoneConversation.blocks(open, settled: false).map(\.key), ["work:t1"])
+        XCTAssertEqual(found(open, "fruit"), 0)
+        let closed = try turn("cancelled", "QUESTION_CLOSED: No fruit chosen")
+        XCTAssertEqual(PhoneConversation.blocks(closed, settled: true).count, 2)
+        XCTAssertEqual(found(closed, "fruit"), 1)
+    }
 }

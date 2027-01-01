@@ -43,7 +43,7 @@ public struct PhoneConversationFinder: Sendable {
                 let role = message["role"].string
                 let prompt = role == "user"
                 let isTool = role == "tool"
-                guard prompt || role == "assistant" || (includeWork && isTool) else { continue }
+                guard prompt || role == "assistant" || (includeWork && isTool && !PhoneConversation.openQuestion(message)) else { continue }
                 let body: String
                 if isTool, let record = PhoneQuestionRecord(asked: message) {
                     body = record.text

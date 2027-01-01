@@ -868,6 +868,10 @@ public enum PhoneConversation {
         return "other"
     }
     private static func isQuestion(_ message: NativeJSON) -> Bool { message["toolName"].string == "ask_user" }
+    /** A question that is still open stands in its card above the input; its row has nothing to say before it is answered. */
+    static func openQuestion(_ message: NativeJSON) -> Bool {
+        isQuestion(message) && ["queued", "running"].contains(message["state"].string ?? "")
+    }
     private static func hasProse(_ message: NativeJSON) -> Bool {
         !(message["text"].string ?? "").isEmpty || !message["attachments"].array.isEmpty || !message["suggestedQuestions"].array.isEmpty
     }
@@ -919,7 +923,8 @@ public enum PhoneConversation {
                 if !hasProse(message) { continue }
                 flush(); blocks.append(.prose(message)); continue
             }
-            flush(); blocks.append(.note(message))
+            flush()
+            if !openQuestion(message) { blocks.append(.note(message)) }
         }
         flush()
         return blocks
