@@ -1590,6 +1590,7 @@ describe('visual capture of the real product', () => {
         await expectUnmovedByInjectedStyles(target, [
           '[data-approval-id] .approval-title',
           '[data-approval-id] .approval-object',
+          '[data-approval-id] .diff-group',
           '[data-approval-id] .diff-line',
           '[data-approval-id] .diff-text',
           '[data-approval-id] .ui-button',

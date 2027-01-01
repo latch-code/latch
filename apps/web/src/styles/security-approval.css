@@ -675,8 +675,8 @@
 .approval-panel[data-secure] .approval-preview .diff-line > .diff-ln.diff-ln-one {
   display: block !important;
 }
-/* Every cell of a line reads at the line's code size and in its font. */
-.approval-preview :is(.diff-table, .diff-hunk, .diff-hunk-header, .diff-line, .diff-ln, .diff-sign, .diff-text) {
+/* Every container between the diff body and the text must carry the protected code type through. */
+.approval-preview :is(.diff-table, .diff-hunk, .diff-hunk-header, .diff-group, .diff-line, .diff-ln, .diff-sign, .diff-text) {
   font-family: inherit !important;
   font-size: inherit !important;
   line-height: inherit !important;
@@ -687,7 +687,7 @@
 .approval-preview .diff-remove {
   background: var(--diff-del) !important;
 }
-.approval-preview .diff-text {
+.approval-preview :is(.diff-group, .diff-text) {
   color: var(--ink) !important;
 }
 .approval-preview .diff-add .diff-sign {

@@ -124,10 +124,6 @@
 .diff-file[data-layout='split'] .diff-table {
   min-width: 0;
 }
-/* Pinned on a security surface, as the other boxes of a diff are in security.css. */
-[data-secure] .diff-group {
-  display: block !important;
-}
 /* Each group sets its own rows. A width once drawn stays, so a group of shorter lines does not pull back a diff that is scrolled sideways. */
 .diff-table[data-all] .diff-group {
   --diff-rows: 1;

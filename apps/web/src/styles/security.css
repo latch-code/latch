@@ -156,7 +156,7 @@
 [data-secure] :is(.argument-list > div) {
   display: grid !important;
 }
-[data-secure] :is(.argument-list dd, .diff-table, .diff-hunk, .diff-hunk-header, .diff-text, .diff-sign, .diff-ln) {
+[data-secure] :is(.argument-list dd, .diff-table, .diff-hunk, .diff-hunk-header, .diff-group, .diff-text, .diff-sign, .diff-ln) {
   display: block !important;
 }
 [data-secure] :is(.diff-file-header, .diff-stat, .ui-notice-action) {
