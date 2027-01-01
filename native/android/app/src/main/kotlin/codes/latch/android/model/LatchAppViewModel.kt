@@ -738,8 +738,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private val backgroundGate = Semaphore(2)
   private val projectionGate = ConversationProjectionGate()
 
+  /** Reads the vault once. Before that no computer is known. */
+  private val vaultRead: Job
+
   init {
-    viewModelScope.launch {
+    vaultRead = viewModelScope.launch {
       val bootstrap = withContext(vaultIoDispatcher) {
         val prefs = vaultStore.loadPreferences()
         val devices = vaultStore.loadDevices().filterNot { it.prepared }
@@ -873,6 +876,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   fun onAppForegrounded(activity: FragmentActivity?) {
     backgroundGraceJob?.cancel()
     _uiState.update { it.copy(privacyCurtainVisible = false) }
+    if (vaultRead.isActive) {
+      // A cold start is in front before the vault is read. The computer in it is connected to once it is.
+      viewModelScope.launch {
+        vaultRead.join()
+        if (!stageHydrated && workspaceClient == null && !_uiState.value.privacyCurtainVisible) connectToActiveComputer(activity)
+      }
+      return
+    }
     if (_uiState.value.activeDevice == null) return
     val client = workspaceClient
     client?.transport?.setPaddingStandby(false)
