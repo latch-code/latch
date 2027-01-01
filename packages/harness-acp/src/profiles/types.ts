@@ -573,8 +573,15 @@ export interface HarnessProfile {
   readonly dialect?: AcpDialectFactory
   /** Which of the failures a client has a next step for this turn's error was, by the kind the harness names in it. */
   failureCode?(error: RpcError): FailureCode | undefined
-  /** Over ACP: whether an error says that nobody is signed in, where the harness gives it another code than ACP's. */
-  notSignedIn?(error: { message: string; data?: unknown }): boolean
+  /**
+   * Over ACP: whether an error says that nobody is signed in, where the harness gives it another code than ACP's; false
+   * where it gives ACP's code to an error that is none. Undefined: the code says it.
+   */
+  notSignedIn?(error: RpcError): boolean | undefined
+  /** Whether it refused a prompt, none of it taken, because a turn of its own still runs: it is sent again for a while. */
+  promptBusy?(error: RpcError): boolean
+  /** Why it cancelled a turn that nobody stopped, as its answer to the prompt says. */
+  cancelReason?(answer: unknown): string | undefined
   /**
    * Whether a value the agent reports for `configId` is the one asked for though written differently (OpenCode 1.4 to
    * 1.14 reads a model back with its level appended). 核对 counts only such a match, or the same value, as applied.

@@ -1,4 +1,5 @@
 import { readOmpSubagentCall } from './long-tail-subagents.ts'
+import { isRecord } from '../wires/process.ts'
 import type { HarnessProfile } from './types.ts'
 
 /**
@@ -24,6 +25,7 @@ export const ompProfile: HarnessProfile = {
   usageScope: 'turn',
   inputExcludesCache: true,
   readSubagentCall: readOmpSubagentCall,
+  promptBusy: ({ code, data }) => code === -32003 && isRecord(data) && data.reason === 'session_busy',
   commands: {
     separators: ':',
     renames: ['rename'],

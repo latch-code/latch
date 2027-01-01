@@ -63,7 +63,8 @@ export const dshProfile: HarnessProfile = {
     ],
   },
   // Its first prompt fails as an internal error (seen in a real run of 0.4.0-rc.2).
-  notSignedIn: ({ message }) => /llm-(?:deepseek|pi-ai): no (?:API key|credential) for provider route|Sign in to DeepSeek/u.test(message),
+  notSignedIn: ({ message }) =>
+    /llm-(?:deepseek|pi-ai): no (?:API key|credential) for provider route|Sign in to DeepSeek/u.test(message) || undefined,
   // Only Latch's own plugin lists commands here: dsh's own, and a person's skill under the name of one it does not run.
   readCommand(command) {
     const meta = command._meta

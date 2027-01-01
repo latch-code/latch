@@ -534,7 +534,7 @@ async function run(steps, sessionId, say) {
     }
     if (cancelled.has(sessionId)) return { stopReason: 'cancelled' }
     if (step.error) throw rpcError(step.error.code, step.error.message, step.error.data)
-    if (step.stop) return { stopReason: step.stop }
+    if (step.stop) return { stopReason: step.stop, ...(step._meta ? { _meta: step._meta } : {}) }
   }
   return { stopReason: 'end_turn' }
 }
@@ -1711,6 +1711,7 @@ function queuedEdit(session, tool) {
  * or until it is cancelled; `error` fails the turn with that message, as an agent that is not signed in does; with `code`
  * -32603 as an internal error after saying `text`, as Claude's adapter does when the model service refuses a request.
  * `run` names a scenario the turn goes through before `text`, as asking a question.
+ * A refusal rejects the prompt before the scenario runs and carries the supplied RPC error.
  */
 function queuedReply() {
   if (!env.FAKE_ACP_REPLY_QUEUE || !existsSync(env.FAKE_ACP_REPLY_QUEUE)) return undefined
@@ -1720,8 +1721,9 @@ function queuedReply() {
   return typeof entry === 'string' ? { text: entry } : entry
 }
 
-function replying({ text, until, error, code, ui, run }) {
+function replying({ text, until, error, code, ui, run, refuse }) {
   return async turn => {
+    if (refuse) throw rpcError(refuse.code, refuse.message, refuse.data)
     const { say, tool, sessionId } = turn
     while (until && !existsSync(until)) {
       if (cancelled.has(sessionId)) return { stopReason: 'cancelled' }
@@ -1812,7 +1814,7 @@ const scenarios = {
    * `steps <JSON>`: what any harness sends in a turn, message by message, so that a harness's own requests and
    * updates need no scenario of their own. A step is `{ say }`, `{ update }` (one `session/update`), `{ notify: { method,
    * params } }`, `{ request: { method, params } }` (then says the answer as JSON, unless `quiet`), `{ await: '<method>' }` (until the client
-   * calls it, then says its params), `{ wait: ms }`, `{ stop: '<stopReason>' }`, `{ error: { code, message, data? } }` or `{ later: [steps], after: ms }`: that
+   * calls it, then says its params), `{ wait: ms }`, `{ stop: '<stopReason>', _meta? }`, `{ error: { code, message, data? } }` or `{ later: [steps], after: ms }`: that
    * long from now the agent does those by itself, over v2 as a turn no prompt began.
    */
   steps: ({ sessionId, input, say }) => run(inSession(JSON.parse(input.trim().slice('steps'.length)), sessionId), sessionId, say),

@@ -22,8 +22,8 @@ export interface AcpWireOptions {
   dialect?: AcpDialectFactory | undefined
   /** Whether a call it asks about on the session is a subagent's (`HarnessProfile.readProjectedChild`). */
   ofSubagent?: ((toolCall: Record<string, unknown>) => boolean) | undefined
-  /** Whether an error says that nobody is signed in, where the harness gives it another code (`HarnessProfile.notSignedIn`). */
-  notSignedIn?: ((error: { message: string; data?: unknown }) => boolean) | undefined
+  /** `HarnessProfile.notSignedIn`. */
+  notSignedIn?: ((error: RpcError) => boolean | undefined) | undefined
   /** An unattended run of Latch's began the session the process is for. */
   unattended?: boolean | undefined
 }
@@ -582,10 +582,12 @@ export class AcpWire implements AgentWire {
     if (id !== undefined) this.settle(id, result instanceof Error ? { error: rpcError(result) } : { result })
   }
 
-  /** The error by the code ACP has for it, where the harness gives a missing login another. */
+  /** The error by the code ACP has for it, where the harness gives a missing login another, or gives its code to others. */
   private known(error: RpcError): RpcError {
-    const { message, data } = error
-    return this.options.notSignedIn?.({ message, data }) ? new RpcError(RPC.authRequired, message, data) : error
+    const { code, message, data } = error
+    const signedOut = this.options.notSignedIn?.(error)
+    if (signedOut) return new RpcError(RPC.authRequired, message, data)
+    return signedOut === false && code === RPC.authRequired ? new RpcError(RPC.internal, message, data) : error
   }
 
   private settle(id: RpcId, message: Record<string, unknown>): void {

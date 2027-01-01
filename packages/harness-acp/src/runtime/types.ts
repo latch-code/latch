@@ -337,6 +337,10 @@ export interface Run {
   asking?: Set<{ controller: AbortController; rpcId?: RpcId; nonBlocking?: boolean }>
   /** The note that says why the turn failed, and the error's code, so a client offers the next step that fits; `Message.resetsAt`. */
   failure?: { note: string; code: string; resetsAt?: string }
+  /** The session's goal and mode when the prompt went out. */
+  before?: { goal: AcpTask['goal']; mode: string | undefined }
+  /** Notices that came while a reply was being written: they go after that piece. */
+  heldNotices?: Message[]
   unrecognized?: UnrecognizedRequests
   /** Methods already recorded in the transcript for this turn. */
   unrecognizedMethods?: Set<string>
@@ -539,6 +543,8 @@ export const LOOKING_KINDS = new Set(['read', 'search', 'think', 'fetch'])
 export const TOOL_SETTLE_MS = 7_000
 /** How long after the person asked for a stop they may end the process instead (`CancelOptions.force`). */
 export const FORCE_STOP_AFTER_MS = 2_000
+/** Past this many, a notice no longer waits for the reply being written. */
+export const HELD_NOTICES = 20
 
 /** Recently previewed launch fingerprints kept to tell, at start, which part of a refused one changed. */
 export const PREVIEWS = 64

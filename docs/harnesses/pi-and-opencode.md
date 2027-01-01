@@ -72,7 +72,7 @@ Claude Agent 与 OpenCode 早期预设保存为适配器命令（`claude-agent-a
 
 时间线内的系统通知、压缩、重试与轮次错误均以**实际上报进程的执行账号**署名（中途换号后新行用新账号名，历史行保留原署名）：
 
-- **通知（`notice`）、重试（`readRetry`）与更新归一化（`normalizeUpdate`）**：`notice` 按 `severity` 生成独立系统提示行且不改轮次状态；`readRetry` 将重试记录为脱敏（≤ 300 字）系统行，若回复中途重生成则保留已有思考、清空半截正文并在原消息 ID 上续接；`normalizeUpdate` 仅做无损对齐（提取 Qwen `_meta.toolName`、剥离 OpenCode 推理分片独立 ID 使思考归入所属回复、`kind: 'other'` 用标题命名）。
+- **通知（`notice`）、重试（`readRetry`）与更新归一化（`normalizeUpdate`）**：`notice` 按 `severity` 生成独立系统提示行且不改轮次状态，正文还在写时等这一段写完再放，错误立即显示；`readRetry` 将重试记录为脱敏（≤ 300 字）系统行，若回复中途重生成则保留已有思考、清空半截正文并在原消息 ID 上续接；`normalizeUpdate` 仅做无损对齐（提取 Qwen `_meta.toolName`、剥离 OpenCode 推理分片独立 ID 使思考归入所属回复、`kind: 'other'` 用标题命名）。
 - **压缩行折叠与 32 条窗口分段记录**：`compaction_update` / `compaction_summary_chunk` 按 `compactionId` 原位更新状态与摘要（压缩失败不令轮次失败；Codex 因上下文仍超阈值而在连续多轮开头重复触发的无摘要自动成功压缩经 `collapseCompactions` 折叠为带次数的一行，`TaskDetail` 另保留最近 32 条结构化窗口与压缩分段事件供上下文统计面板计算跨轮 `delta`）。
 
 ### 用量

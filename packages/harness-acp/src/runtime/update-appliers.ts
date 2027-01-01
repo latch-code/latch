@@ -411,7 +411,11 @@ export class UpdateAppliers {
         run.openCodexRows ??= new Map()
         run.openCodexRows.set(segment.acpMessageId, { index: task.messages.length - 1, id: segment.id })
       }
-    } else if (!run.retry?.pending) return
+    } else if (!run.retry?.pending && !run.heldNotices) return
+    if (run.heldNotices) {
+      task.messages.push(...run.heldNotices)
+      delete run.heldNotices
+    }
     if (run.retry?.pending) {
       run.retry.pending = false
       task.messages.push({

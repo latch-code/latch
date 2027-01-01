@@ -337,6 +337,8 @@ import { retryStart } from './runtime/start-retry.ts'
 import { attachmentsReach, awaitPromptTurn, TurnSteering } from './runtime/steer.ts'
 import { ensureSubagentPlace, promptWaitsSubagents, stopInPromptSubagentPoll, SubagentWaits } from './runtime/subagent-waits.ts'
 import { TERMINATED, terminatedReply } from './runtime/terminated.ts'
+import { sendWhenFree } from './runtime/busy-retry.ts'
+import { approvalRefused, beforeTurn, didSomething } from './runtime/endings.ts'
 import { makeTemporaryDirectory, prepareTmpDir, removeTemporaryDirectory, tmpDirFor, tmpRoot } from './runtime/tmp-dirs.ts'
 import { addCallTokens, tokenUsage } from './runtime/tokens.ts'
 import {
@@ -345,6 +347,7 @@ import {
   CLIENT_VERSION,
   COMMAND_NAME_LIMIT,
   DEFINITION_LOOKUP_MS,
+  HELD_NOTICES,
   IMAGE_BACKLOG,
   MCP_FAILURE_TEXT,
   OUTPUT_NOTIFY_MS,
@@ -4759,6 +4762,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
           return
         }
       }
+      run.before = beforeTurn(task)
+      const busy = this.selection.profile?.promptBusy
       const send = (): Promise<unknown> => {
         run.sent = true
         if (binding.live.gateway) {
@@ -4769,17 +4774,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.phase(run, 'model')
         this.notify(run.taskId)
         const promptTurn = this.selection.profile?.promptSteer ? ({} as PromptTurn) : undefined
-        const answer: Promise<unknown> = binding.live.wire.request(
-          'session/prompt',
-          { sessionId: binding.acpSessionId, prompt: blocks },
-          undefined,
-          undefined,
-          promptTurn || this.selection.profile?.reactiveSubagentWakeup ? result => this.onPromptResult(run, answer, result) : undefined,
-          {
-            ...(run.userText === undefined ? {} : { userText: run.userText }),
-            ...(run.userMessageId ? { messageId: run.userMessageId } : {}),
-          },
-        )
+        const ask = (): Promise<unknown> =>
+          binding.live.wire.request(
+            'session/prompt',
+            { sessionId: binding.acpSessionId, prompt: blocks },
+            undefined,
+            undefined,
+            promptTurn || this.selection.profile?.reactiveSubagentWakeup ? result => this.onPromptResult(run, answer, result) : undefined,
+            {
+              ...(run.userText === undefined ? {} : { userText: run.userText }),
+              ...(run.userMessageId ? { messageId: run.userMessageId } : {}),
+            },
+          )
+        const answer: Promise<unknown> = busy ? sendWhenFree(run, busy, ask) : ask()
         if (!promptTurn) return answer
         promptTurn.current = answer
         run.promptTurn = promptTurn
@@ -4996,6 +5003,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'authenticated')
         return 'idle'
       case 'cancelled':
+        this.cancelledItself(run, notes, this.selection.profile?.cancelReason?.(result))
         return 'cancelled'
       case 'max_tokens': {
         const note = '模型输出达到长度上限，回复可能不完整。'
@@ -5035,6 +5043,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (end.endsProcess) this.forgetProcessAfterAuth(run.live)
     }
     return true
+  }
+
+  /**
+   * Every stop of Latch's asks for the cancel first, so this one is the agent's own, unless the person led to it: by
+   * refusing an approval, or with a command carried out in the turn, as one that clears the goal it works towards.
+   */
+  private cancelledItself(run: Run, notes: string[], reason?: string): void {
+    const messages = this.state.tasks[run.taskId]?.messages ?? []
+    const added = messages.slice(messages.findLastIndex(opensTurn) + 1).filter(row => row.steered)
+    if (added.some(({ text }) => run.live && this.commandReads.actsInTurn(run.live, text))) return
+    if (approvalRefused(run, this.tools.get(run.taskId)?.calls.values() ?? [])) return
+    const why = reason && !run.sensitiveOutput ? `：${clip(this.redact(reason), 300)}` : ''
+    notes.push(`${this.runAccountName(run)} 自己取消了这一轮${why}`)
   }
 
   private loginRefused(run: Run, notes: string[]): void {
@@ -5083,7 +5104,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return 'failed'
     }
     if (error instanceof RpcError) {
-      if (error.code === RPC.cancelled) return 'cancelled'
+      if (error.code === RPC.cancelled) {
+        if (run.sent) this.cancelledItself(run, notes)
+        return 'cancelled'
+      }
       if (error.code === RPC.authRequired) {
         this.loginRefused(run, notes)
         return 'failed'
@@ -5333,15 +5357,17 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const promptIndex = run.userMessageId === undefined ? -1 : task.messages.findLastIndex(item => item.id === run.userMessageId)
       const prompt = task.messages[promptIndex] && editableRow(task.messages, promptIndex)
       const { failure: serviceSaid, ...routed } = (prompt && this.routedTurn(run, task)) || { failure: undefined }
-      // Many commands only act. The turn then says it ran, since nothing else in the conversation would.
+      // Many commands only act. The turn then says it ran, since nothing else in the conversation would; so does a
+      // message that got no answer.
       if (
-        run.nativeCommand
-        && outcome === 'completed'
+        outcome === 'completed'
         && promptIndex === task.messages.length - 1
         && !notes.some(Boolean)
         && !task.contextEvents?.some(event => event.turnId === run.userMessageId)
-      )
-        notes.push('命令已执行，没有返回内容。')
+      ) {
+        if (run.nativeCommand) notes.push('命令已执行，没有返回内容。')
+        else if (prompt?.role === 'user' && !didSomething(run, task)) notes.push('没有返回内容')
+      }
       // A harness may put its own words on a service's failure (Codex's "high demand" for any 5xx): what the service said,
       // as the gateway kept it, goes with the turn that failed on it.
       if (status === 'failed' && serviceSaid) {
@@ -8015,15 +8041,21 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'notice': {
         const parsed = noticeUpdate.safeParse(update)
         if (!parsed.success) return
-        if (run?.segment) this.updateAppliers.settleSegment(run, task, 'completed')
         const { severity, title, description } = parsed.data
         const said = severity === 'error' ? '报告错误' : severity === 'warning' ? '警告' : '提示'
-        task.messages.push({
+        const row: Message = {
           id: randomUUID(),
           role: 'system',
           text: `${accountName(this.context, live.account)} ${said}：${clip(this.redact(title), 300)}${description ? `\n${clip(this.redact(description), 2000)}` : ''}`,
           createdAt: this.now(),
-        })
+        }
+        // In the middle of a reply it would cut a table or a code block in two.
+        if (run?.segment && severity !== 'error' && (run.heldNotices?.length ?? 0) < HELD_NOTICES) {
+          ;(run.heldNotices ??= []).push(row)
+          return
+        }
+        if (run?.segment) this.updateAppliers.settleSegment(run, task, 'completed')
+        task.messages.push(row)
         staticUnchanged = true
         break
       }

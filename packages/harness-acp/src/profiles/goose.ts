@@ -59,7 +59,8 @@ export const gooseProfile: HarnessProfile = {
   loadResumesTurn: true,
   dialect: gooseDialect,
   // Without a provider `session/new` fails as an internal error (seen in a real run of 1.57.0).
-  notSignedIn: ({ data }) => typeof data === 'string' && /Configuration value not found: GOOSE_(?:PROVIDER|MODEL)\b/u.test(data),
+  notSignedIn: ({ data }) =>
+    (typeof data === 'string' && /Configuration value not found: GOOSE_(?:PROVIDER|MODEL)\b/u.test(data)) || undefined,
   commands: GOOSE_COMMANDS,
   readCommand: readGooseCommand,
   // `summon` keeps a subagent as a session of its own (`parent_session_id`), which `session/delete` leaves.

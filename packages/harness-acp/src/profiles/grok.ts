@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { GOAL_UPDATE, RPC, RpcError, type ToolFields, type TurnTokens } from '../protocol.ts'
 import { elicitationAsk, toolQuestionAsk } from '../questions.ts'
 import { grokDialect } from '../wires/dialects/grok.ts'
+import { isRecord } from '../wires/process.ts'
 import { CLAUDE_PROJECT_SKIP } from './claude-agent.ts'
 import { CURSOR_PROJECT_SKIP } from './cursor.ts'
 import { grokFailure } from './failure-codes.ts'
@@ -496,8 +497,24 @@ export function grokUpdate(update: SessionUpdate): SessionUpdate {
     : update
 }
 
+/** What Grok 1.0.100 says of a login that ran out, as its binary has it: as an internal error when it happens in a turn. */
+const LOGIN_RAN_OUT: ReadonlySet<unknown> = new Set([
+  'Session expired, re-authentication required',
+  'Session expired. Run `grok login` to re-authenticate.',
+  'Your session has expired. Run `grok login` to sign in again.',
+  'Your session expired and your sign-in helper could not renew it in the background. Run /login to sign in again.',
+])
+
+/** A hook that refused the message: the answer is a cancelled turn with this beside it (seen in 1.0.100). */
+const hookDenied = z.object({
+  _meta: z.object({ cancellationCategory: z.literal('HookDenied'), cancellationContext: z.object({ reason: z.string().min(1) }) }),
+})
+
 export const grokProfile: HarnessProfile = {
   failureCode: grokFailure,
+  cancelReason: answer => hookDenied.safeParse(answer).data?._meta.cancellationContext.reason,
+  notSignedIn: ({ message, data }) =>
+    [message, data, isRecord(data) ? data.message : undefined].some(said => LOGIN_RAN_OUT.has(said)) || undefined,
   presetId: 'grok',
   // 2: a session on a model service runs in a home of its own that holds its custom models.
   // 3: that home reads no other tool's MCP servers or hooks; Claude's, Cursor's and agents' project files count.

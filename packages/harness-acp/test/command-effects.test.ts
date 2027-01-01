@@ -47,9 +47,9 @@ describe('a command that says nothing', () => {
     expect(systemText(await send(fixture, bridge, id, '/quiet'))).toBe('命令已执行，没有返回内容。')
     const after = await send(fixture, bridge, id, '/loud')
     expect(after.messages.at(-1)).toMatchObject({ role: 'assistant', text: 'listed three things' })
-    // Text that starts with a slash is no command unless the harness listed it: an empty answer to it is left as it is.
-    const path = await send(fixture, bridge, id, `steps []`)
-    expect(path.messages.at(-1)).toMatchObject({ role: 'user' })
+    // Nothing ran for a message that is no command.
+    const message = await send(fixture, bridge, id, `steps []`)
+    expect(message.messages.at(-1)).toMatchObject({ role: 'system', text: '没有返回内容' })
   })
 })
 

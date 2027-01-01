@@ -1,4 +1,5 @@
 import { kiroDialect } from '../wires/dialects/kiro.ts'
+import { isRecord } from '../wires/process.ts'
 import type { HarnessProfile } from './types.ts'
 
 /**
@@ -24,6 +25,11 @@ export const kiroProfile: HarnessProfile = {
   projectConfigPaths: ['.kiro', '.mcp.json'],
   usageScope: 'none',
   dialect: kiroDialect,
+  // Every error of its model service has ACP's code for a missing login; `errorType` tells which is one.
+  notSignedIn: ({ data }) =>
+    isRecord(data) && (data.errorType !== undefined || data.retryErrorType !== undefined)
+      ? data.errorType === 'ModelRegistryUnauthenticatedError'
+      : undefined,
   commands: {
     refused: [
       { names: ['permissions', 'autonomous', 'sandbox', 'acceptall'], why: 'mode' },
