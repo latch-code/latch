@@ -775,11 +775,13 @@ describe('menu rows', () => {
       </div>,
     )
     const rename = screen.getByRole('menuitem', { name: '重命名' })
+    const danger = screen.getByRole('menuitem', { name: '删除…' })
     const glyph = () => getComputedStyle(rename.element().querySelector('.latch-glyph-edit')!).color
-    expect(glyph()).toBe('rgb(86, 86, 95)')
+    // The case before may have left the pointer where this menu is drawn.
+    await userEvent.hover(danger)
+    await expect.poll(glyph).toBe('rgb(86, 86, 95)')
     await userEvent.hover(rename)
     await expect.poll(glyph).toBe(getComputedStyle(document.documentElement).color)
-    const danger = screen.getByRole('menuitem', { name: '删除…' })
     await userEvent.hover(danger)
     expect(getComputedStyle(danger.element().querySelector('.latch-glyph-trash')!).color).toBe('rgb(180, 35, 31)')
   })
