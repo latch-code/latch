@@ -116,7 +116,7 @@ import {
   type AgentTurnItem,
   type CarriedItem,
 } from './agent-code-returns.ts'
-import { UnattendedRuns } from './unattended-runs.ts'
+import { openedRun, UnattendedRuns } from './unattended-runs.ts'
 import { HistoryImports, HistoryReceipts } from './history-import.ts'
 import { QuotaResetReceipts, quotaResetIdempotencyKey, type QuotaResetRecord } from './quota-resets.ts'
 import { ReviewNotes } from './review-notes.ts'
@@ -9912,7 +9912,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function watchUnattendedRun(id: string, requestId: string, release?: () => void): Promise<void> {
       const runId = await hub!
         .detailRows(id, { requestId })
-        .then(({ summary, messages }) => (ACTIVE_STATUSES.has(summary.status) ? summary.runId : undefined) ?? messages[0]?.turnId)
+        .then(({ summary, messages }) => openedRun(summary, messages[0]))
         .catch(() => undefined)
       unattendedRuns.watch(id, release, runId)
     }

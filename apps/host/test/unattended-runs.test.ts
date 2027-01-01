@@ -1,7 +1,7 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { TaskSummary } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { UnattendedRuns } from '../src/unattended-runs.ts'
+import { openedRun, UnattendedRuns } from '../src/unattended-runs.ts'
 
 type Seen = Pick<TaskSummary, 'status' | 'runId' | 'harnessId'>
 
@@ -52,6 +52,32 @@ test('cancels the run once its approval has waited as long as an unattended one 
   await watcher.tick()
   expect(watcher.has('chat')).toBe(false)
   expect(released).toBe(1)
+  watcher.close()
+})
+
+test('watches the run its own message opened, not one a person has begun since', () => {
+  const row = { id: 'row', role: 'user', text: '', createdAt: '' } as const
+  expect(openedRun({ status: 'running', runId: 'run-2' }, { ...row, turnId: 'run-1' })).toBe('run-1')
+  expect(openedRun({ status: 'running', runId: 'run-2' }, row)).toBe('run-2')
+  expect(openedRun({ status: 'idle', runId: 'run-2' }, undefined)).toBeUndefined()
+})
+
+test('a run that ended before it could be watched is let go at once, not at the next look', async () => {
+  const { state, watcher } = runs({ status: 'idle', runId: 'run-1', harnessId: 'acp' })
+  let released = 0
+  watcher.watch('chat', () => released++, 'run-1')
+  await vi.waitFor(() => expect(watcher.has('chat')).toBe(false))
+  // A person's turn has begun meanwhile.
+  state.summary = { status: 'running', runId: 'run-2', harnessId: 'acp' }
+  watcher.watch('chat', () => released++, 'run-1')
+  await vi.waitFor(() => expect(watcher.has('chat')).toBe(false))
+  expect(released).toBe(2)
+  expect(state.cancels).toEqual([])
+  // One that is not known yet may still have to begin.
+  state.summary = { status: 'idle', runId: 'run-2', harnessId: 'acp' }
+  watcher.watch('chat')
+  await new Promise(resolve => setImmediate(resolve))
+  expect(watcher.has('chat')).toBe(true)
   watcher.close()
 })
 
