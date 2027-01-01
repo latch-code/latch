@@ -369,6 +369,14 @@ describe('queued follow-up presentation', () => {
       body: { prompt: 'Next', requestId: 'same', queue: true },
     })
   })
+  it('says what waiting items wait for: the next turn, or the end of a goal', () => {
+    const state = (items: PromptQueueItem[], options: Partial<ComponentProps<typeof QueueDrawer>>) =>
+      new DOMParser().parseFromString(tray(items, true, options), 'text/html').querySelector('.prompt-queue-state')?.textContent
+    expect(state([item], { running: false })).toBe('下一轮完成后自动发送')
+    expect(state([item], { running: true })).toBeUndefined()
+    expect(state([item], { running: true, goalActive: true })).toBe('目标结束后发送')
+    expect(state([{ ...item, state: 'parked', reason: '请确认' }], { running: true, goalActive: true })).toBe('已暂停 · 请确认队列')
+  })
   it('keeps the time of a message for later in an exact retry body, also after a reload', () => {
     const at = '2027-01-01T06:31:00.000Z'
     const later = { sessionId: 'task', prompt: 'Go on', requestId: 'same', queue: true as const, sendAt: at }

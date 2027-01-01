@@ -1168,6 +1168,7 @@ export function SessionComposer({
         interruptRunId={catalog?.features?.queueInterrupt ? current.summary.runId : undefined}
         stopping={shell.cancelState !== 'idle'}
         running={shell.active || current.approvals.length > 0}
+        goalActive={current.goal?.status === 'active'}
         hasApprovals={current.approvals.length > 0}
         editingId={editing?.id}
         onEdit={

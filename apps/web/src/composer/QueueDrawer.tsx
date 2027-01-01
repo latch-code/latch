@@ -43,6 +43,7 @@ const COPY = defineCopy(
     attachments: (count: number) => `${formatNumber(count)} 个附件`,
     paused: '已暂停 · 请确认队列',
     awaitingNextTurn: '下一轮完成后自动发送',
+    awaitingGoal: '目标结束后发送',
     sendsAt: (time: string) => `${time} 发送`,
     deliveryUnknown: '发送结果未确认',
     checkQueue: '未发送 · 请检查排队内容',
@@ -98,6 +99,7 @@ const COPY = defineCopy(
     attachments: (count: number) => (count === 1 ? '1 attachment' : `${formatNumber(count)} attachments`),
     paused: 'Paused · Confirm queue',
     awaitingNextTurn: 'Sends after next turn',
+    awaitingGoal: 'Sends after the goal ends',
     sendsAt: (time: string) => `Sends ${time}`,
     deliveryUnknown: 'Delivery unconfirmed',
     checkQueue: 'Unsent · Review the queue',
@@ -275,6 +277,8 @@ interface QueueDrawerProps {
   /** The run was asked to stop: it takes nothing more, and nothing says so here. */
   stopping?: boolean | undefined
   running: boolean
+  /** The running turn is a goal's: it ends only with the goal. */
+  goalActive?: boolean | undefined
   hasApprovals?: boolean | undefined
   onEdit: ((id: string, content: QueuedPromptContent) => void) | undefined
   editingId?: string | undefined
@@ -396,6 +400,7 @@ function SessionQueue({
   interruptRunId,
   stopping = false,
   running,
+  goalActive = false,
   hasApprovals,
   onEdit,
   editingId,
@@ -537,9 +542,13 @@ function SessionQueue({
           ? COPY.sending
           : timed
             ? COPY.sendsAt(due)
-            : !running && hasWaitingFree
-              ? COPY.awaitingNextTurn
-              : undefined
+            : !hasWaitingFree
+              ? undefined
+              : !running
+                ? COPY.awaitingNextTurn
+                : goalActive
+                  ? COPY.awaitingGoal
+                  : undefined
   const tone = unknown ? 'warn' : dropped ? 'error' : parked ? 'warn' : undefined
   const queueHealthy = !parked && !dropped && allFreeOfDelivery
   const error = notice && inlineError(notice.cause)
