@@ -1,5 +1,7 @@
 import { escapeSecurityText, looksSecret } from '@latch-code/protocol'
 
+export const WEB_LINK_BOUNDARY = /[\s<>"'`，。；！？：、（）【】《》“”‘’「」『』]/u
+
 /** UTF-16 ranges of explicit web addresses in plain prose, preserving the spelling the person typed. */
 export function webLinks(text: string): Array<{ start: number; end: number }> {
   const links: Array<{ start: number; end: number }> = []
@@ -9,7 +11,7 @@ export function webLinks(text: string): Array<{ start: number; end: number }> {
     const closers: string[] = []
     for (; end < text.length; end++) {
       const char = text.charAt(end)
-      if (/[\s<>"'`，。；！？：、（）【】《》“”‘’「」『』]/u.test(char)) break
+      if (WEB_LINK_BOUNDARY.test(char)) break
       // Keep balanced parentheses in paths and brackets in IPv6 addresses. An outer closer belongs to the prose.
       if (char === '(') closers.push(')')
       if (char === '[') closers.push(']')
