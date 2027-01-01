@@ -10,6 +10,8 @@ import { Eraser, GitFork } from 'lucide-react'
 import {
   AUTO_CONTINUE_CONFIG_ID,
   NOT_ACCEPTED_5XX,
+  type HarnessInfo,
+  type HostCatalog,
   type ModelRef,
   type QueuedPromptContent,
   type SessionConfigOption,
@@ -389,6 +391,24 @@ export function composerFailure(
 /** The failure steps a device takes: anyone may pick another model; only the owner changes 设置. */
 export const OWNER_FAILURE_STEPS: readonly FailureStep[] = ['harness', 'model', 'providers']
 export const DEVICE_FAILURE_STEPS: readonly FailureStep[] = ['model']
+
+/**
+ * The accounts the model panel offers a session. An Agent's own chat stays on one session store, so it moves only between
+ * the accounts that share it.
+ */
+export function panelAccounts(
+  catalog: HostCatalog | undefined,
+  owner: HarnessInfo | undefined,
+  running: HarnessInfo | undefined,
+  personal: boolean,
+): HarnessInfo[] {
+  const accounts = sessionAccounts(catalog, owner, running)
+  if (!personal) return accounts
+  const shared = accounts.filter(
+    account => account.id === running?.id || (account.sessionStore !== undefined && account.sessionStore === running?.sessionStore),
+  )
+  return shared.length > 1 ? shared : []
+}
 
 /** Takes a failure's next step: the composer's model menu, or the section of 设置 its fix is in. */
 export function takeFailureStep(
@@ -883,15 +903,7 @@ export function SessionComposer({
   const hostCleared = current?.contextCleared === true && current.summary.id === selectedId
   const showControls =
     (speaker === undefined && (selectedId === null || (!!summary && !summary.personal && gate.kind !== 'stopped'))) || personalAgentChat
-  const rawAccounts = sessionAccounts(catalog, harnessInfo, activeRunning)
-  const filteredAccounts =
-    personalAgentChat && activeRunning
-      ? rawAccounts.filter(
-          account =>
-            account.id === activeRunning.id || (account.sessionStore !== undefined && account.sessionStore === activeRunning.sessionStore),
-        )
-      : rawAccounts
-  const composerAccounts = filteredAccounts.length > 1 ? filteredAccounts : []
+  const composerAccounts = panelAccounts(catalog, harnessInfo, activeRunning, personalAgentChat)
   // After the start receipt the first summary can still be in flight. Only the submitted controls may be drawn then.
   const awaitingSummary = (!!startingChoice || !!delegationStart) && !summary && gate.kind === 'open'
   // What only the session's detail tells (its mode, what it used) is drawn with the conversation, never guessed before it.

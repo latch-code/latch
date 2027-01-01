@@ -471,6 +471,11 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.message-system .message-reset {
+  flex-shrink: 0;
+  padding-block: calc((24px - var(--lh-ui-para)) / 2);
+  margin-left: var(--sp-8);
+}
 .message-system .ui-button,
 .turn-record .ui-button {
   flex-shrink: 0;

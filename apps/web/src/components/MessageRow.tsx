@@ -13,6 +13,7 @@ import { CodeSideTextQuestion } from '../conversation/CodeSideQuestions.tsx'
 import { ownTextStart, reasoningSections, type ReasoningSection } from '../conversation.ts'
 import { parseDuration, parseTime, useHostNow, useMinuteValue, useTicker } from '../core/hostClock.ts'
 import { useLocale } from '../core/i18n.ts'
+import { resetWords } from '../usage/limits.ts'
 import { absoluteTime, formatDuration, messageTime } from '../format.ts'
 import { useHeightTransition } from '../hooks/useHeightTransition.ts'
 import { useTallBubble } from '../hooks/useTallBubble.ts'
@@ -532,6 +533,12 @@ function UserMessage({
   )
 }
 
+/** When a used-up limit ends, for as long as that lies ahead. */
+function ResetTime({ at }: { at: string }) {
+  const words = useMinuteValue(now => (Date.parse(at) > now ? (resetWords(at, now) ?? '') : ''))
+  return words && <span className="message-reset">{words}</span>
+}
+
 /**
  * A note: a quiet record line (「已停止」, a model switch). One that reports a failure (a model-service error, an interrupted
  * run) is a failed row: a red ✕, its reason, and 重试 when this device may resend the turn.
@@ -547,7 +554,7 @@ function SystemNote({
   onRetry?: () => void
   onPickUp?: () => void
   voice?: string | undefined
-  /** The failure's own next step, when it is not 重试. */
+  /** The failure's own next step, ahead of 重试 where both are offered. */
   action?: { label: string; run: () => void }
 }) {
   const failed = message.state === 'failed'
@@ -565,25 +572,21 @@ function SystemNote({
         {failed && voice && <VisibleText text={COPY.failedVoice(voice)} />}
         {message.text}
       </p>
-      {failed && action ? (
+      {failed && message.resetsAt && <ResetTime at={message.resetsAt} />}
+      {failed && action && (
         <Button size="xs" variant="ghost" onClick={action.run}>
           {action.label}
         </Button>
-      ) : (
-        failed && (
-          <>
-            {onPickUp && (
-              <Button size="xs" variant="ghost" onClick={onPickUp}>
-                {COPY.pickUp}
-              </Button>
-            )}
-            {onRetry && (
-              <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
-                {COPY.retry}
-              </Button>
-            )}
-          </>
-        )
+      )}
+      {failed && onPickUp && (
+        <Button size="xs" variant="ghost" onClick={onPickUp}>
+          {COPY.pickUp}
+        </Button>
+      )}
+      {failed && onRetry && (
+        <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
+          {COPY.retry}
+        </Button>
       )}
     </article>
   )
@@ -702,7 +705,7 @@ export const MessageRow = memo(
     onRetry?: () => void
     /** Goes on with what the turn already did, from a failed note, ahead of 重试. */
     onPickUp?: () => void
-    /** A failed note's own next step, in place of 重试. */
+    /** A failed note's own next step, ahead of 重试 where both are offered. */
     action?: { label: string; run: () => void }
     /** 交给代码任务… with this message chosen. */
     onHandoff?: (messageIds: string[]) => void
@@ -758,6 +761,7 @@ export const MessageRow = memo(
     && a.message.id === b.message.id
     && a.message.interrupted === b.message.interrupted
     && a.message.errorCode === b.message.errorCode
+    && a.message.resetsAt === b.message.resetsAt
     && a.message.text === b.message.text
     && a.message.forkContext === b.message.forkContext
     && a.message.importContext === b.message.importContext

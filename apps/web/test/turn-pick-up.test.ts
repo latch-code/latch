@@ -27,17 +27,20 @@ interface Scene {
   summary?: Partial<TaskDetail['summary']>
   /** No access to send: a read-only session. */
   readOnly?: boolean
+  otherAccount?: boolean
+  canFork?: boolean
 }
 
 /** The transcript of a session at rest, what its buttons say under the turn, and what they send. */
 function show(
-  { messages, summary, readOnly }: Scene,
-  run: (view: { labels: string[]; press: (label: string) => void; sent: string[] }) => void,
+  { messages, summary, readOnly, otherAccount, canFork }: Scene,
+  run: (view: { labels: string[]; text: string; press: (label: string) => void; sent: string[]; steps: string[] }) => void,
 ) {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
   const sent: string[] = []
+  const steps: string[] = []
   const detail: TaskDetail = {
     summary: { harnessId: 'codex', id: 's', title: 't', status: 'failed', updatedAt: AT, ...summary },
     messages,
@@ -55,6 +58,10 @@ function show(
           detail,
           approvals: [],
           harnessName: 'Codex',
+          failureSteps: ['model'],
+          onFailureStep: (step: string) => steps.push(step),
+          ...(canFork ? { onFork: () => steps.push('fork') } : {}),
+          ...(otherAccount ? { otherAccount } : {}),
           ...(readOnly ? {} : { retry: { onResend: (prompt: string) => sent.push(prompt) } }),
         }),
       ),
@@ -68,6 +75,8 @@ function show(
             .click(),
         ),
       sent,
+      steps,
+      text: host.textContent!,
     })
   } finally {
     act(() => root.unmount())
@@ -115,4 +124,36 @@ it('offers only 重试 where nothing came, and neither for a turn nobody wrote o
   const own: Message = { ...asked, text: '', ownTurn: { cause: 'background' } }
   show({ messages: [own, piece], summary: { runEnd: exited } }, ({ labels }) => expect(labels).toEqual([]))
   show({ messages: [asked, piece], summary: { runEnd: exited }, readOnly: true }, ({ labels }) => expect(labels).toEqual([]))
+})
+
+it('leaves a used-up account by another account or else another model, and can still go on or try again there', () => {
+  const limited = failure({ errorCode: 'usage-limited' })
+  show({ messages: [asked, piece, limited], otherAccount: true }, ({ labels, press, steps, sent }) => {
+    expect(labels).toEqual(['换账号', '继续'])
+    press('换账号')
+    expect(steps).toEqual(['model'])
+    press('继续')
+    expect(sent).toEqual([PICK_UP])
+  })
+  show({ messages: [asked, limited] }, ({ labels }) => expect(labels).toEqual(['换个模型', '重试']))
+  show({ messages: [asked, piece, limited], readOnly: true }, ({ labels }) => expect(labels).toEqual(['换个模型']))
+})
+
+it('says when a limit ends only when the Harness said it and it lies ahead', () => {
+  const said = (resetsAt?: string) => ({ messages: [asked, failure({ errorCode: 'usage-limited', ...(resetsAt ? { resetsAt } : {}) })] })
+  const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
+  show(said(inMinutes(150.5)), ({ text }) => expect(text).toContain('2 小时 30 分钟后重置'))
+  show(said(inMinutes(-5)), ({ text }) => expect(text).not.toContain('重置'))
+  show(said(), ({ text }) => expect(text).not.toContain('重置'))
+})
+
+it('continues a full conversation in a new session, and tries a busy service again', () => {
+  show({ messages: [asked, piece, failure({ errorCode: 'context-full' })], canFork: true }, ({ labels, press, steps }) => {
+    expect(labels).toEqual(['在新会话中继续'])
+    press('在新会话中继续')
+    expect(steps).toEqual(['fork'])
+  })
+  show({ messages: [asked, failure({ errorCode: 'service-busy' })] }, ({ labels }) => expect(labels).toEqual(['重试']))
+  // Another model's own step stays the only one, as before.
+  show({ messages: [asked, piece, failure({ errorCode: 'model-unavailable' })] }, ({ labels }) => expect(labels).toEqual(['换个模型']))
 })

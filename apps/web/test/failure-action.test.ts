@@ -16,6 +16,8 @@ it('offers the one next step a failure code names, and 重试 for any other', ()
   expect(failureAction('http-401')).toBe('providers')
   expect(failureAction('egress-denied')).toBe('providers')
   expect(failureAction('harness-session-lost')).toBe('continue')
+  expect(failureAction('context-full')).toBe('continue')
+  expect(failureAction('service-busy')).toBe('retry')
   expect(failureAction('native-session-rejected')).toBe('reseed')
   expect(failureAction('model-incomplete')).toBe('continue-turn')
   expect(FAILURE_ACTION_LABEL['continue-turn']).toBe('继续生成')
@@ -28,7 +30,7 @@ it('offers the one next step a failure code names, and 重试 for any other', ()
 it('shows a failed note with its reason and its own step, and an interrupted note as no failure', () => {
   const failed: Message = { id: 'n', role: 'system', text: '模型 x 未在此服务中启用。', state: 'failed', errorCode: 'model-unavailable' }
   const html = renderToStaticMarkup(
-    createElement(MessageRow, { message: failed, onRetry: () => {}, action: { label: FAILURE_ACTION_LABEL.model, run: () => {} } }),
+    createElement(MessageRow, { message: failed, action: { label: FAILURE_ACTION_LABEL.model, run: () => {} } }),
   )
   expect(html).toContain('模型 x 未在此服务中启用。')
   expect(html).toContain('换个模型')

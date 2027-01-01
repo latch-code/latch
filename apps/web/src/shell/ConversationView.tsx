@@ -47,7 +47,14 @@ import {
 } from '@latch-code/ui'
 import { PrFollowNotice, usePrFollowNotice } from '../panel/delivery/PrFollow.tsx'
 import { ConnectionBanners } from './ConnectionBanners.tsx'
-import { DEVICE_FAILURE_STEPS, OWNER_FAILURE_STEPS, SendingBubble, SessionComposer, takeFailureStep } from './SessionComposers.tsx'
+import {
+  DEVICE_FAILURE_STEPS,
+  OWNER_FAILURE_STEPS,
+  panelAccounts,
+  SendingBubble,
+  SessionComposer,
+  takeFailureStep,
+} from './SessionComposers.tsx'
 import { FAILURE_ACTION_LABEL, type FailureStep } from '../conversation/failureAction.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { SourceHandoffDock, type HandoffRequest } from '../handoffs/SourceHandoff.tsx'
@@ -528,6 +535,8 @@ export function ConversationView({
     const extra: FailureStep[] = [...(canReseed ? (['reseed'] as const) : []), ...(canContinueTurn ? (['continue-turn'] as const) : [])]
     return extra.length ? [...(baseSteps ?? []), ...extra] : baseSteps
   }, [canReseed, canContinueTurn, baseSteps])
+  const otherAccount =
+    current !== null && panelAccounts(catalog, harnessInfo, runningInfo ?? harnessInfo, current.summary.personal !== undefined).length > 0
   const placeOwnTeams = useMemo(
     () => (current && ownTeams.length ? placeTeams(ownTeams, current, { name: harnessName, harness: harnessInfo }) : undefined),
     [current, ownTeams, harnessName, harnessInfo],
@@ -1387,6 +1396,7 @@ export function ConversationView({
                                                           getReadingMessageId={reading.getReadingMessageId}
                                                           onSource={choose}
                                                           failureSteps={failureSteps}
+                                                          otherAccount={otherAccount}
                                                           checkUnknown={access.scopes.has('run')}
                                                           onFailureStep={handleFailureStep}
                                                           onCopyError={handleCopyError}

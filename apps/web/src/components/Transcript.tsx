@@ -67,7 +67,7 @@ import { PictureGroup } from './PictureViewer.tsx'
 import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { TurnCards } from '../conversation/TurnCards.tsx'
 import { RunEndNote, StatusLine, type StatusLineProps } from '../conversation/StatusLine.tsx'
-import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
+import { FAILURE_ACTION_LABEL, failureAction, limitStepLabel, type FailureStep } from '../conversation/failureAction.ts'
 import { ChatHistorySources, isChatHistoryResult } from '../conversation/ChatHistorySources.tsx'
 import { ProjectSessionContext, ProjectSessionSources, type ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
 import { isProjectSessionResult } from '../conversation/projectSessionResults.ts'
@@ -867,13 +867,19 @@ function TimelineDivider({ icon: Glyph, text, messageId }: { icon?: typeof Erase
  * from this one's record. `none`: no button at all (the project recovery panel already offers the way on).
  */
 interface FailureSteps {
+  /** The session can go on as another account, chosen in the model panel. */
+  otherAccount: boolean
   has(step: FailureStep): boolean
   take(step: FailureStep): void
 }
 
 // Row actions outlive the render that made them. Keep their closures out of the scope holding the transcript.
-function stepsFor(available: readonly FailureStep[] | undefined, take: FailureSteps['take']): FailureSteps | undefined {
-  return available?.length ? { has: step => available.includes(step), take } : undefined
+function stepsFor(
+  available: readonly FailureStep[] | undefined,
+  otherAccount: boolean,
+  take: FailureSteps['take'],
+): FailureSteps | undefined {
+  return available?.length ? { has: step => available.includes(step), otherAccount, take } : undefined
 }
 
 /** Deliver changes in run state and undo eligibility directly to the file cards. */
@@ -915,6 +921,8 @@ function failureStep(
   latest: boolean,
 ): { kind: string; label: string; run: () => void } | undefined {
   if (message.role !== 'system' || message.state !== 'failed') return undefined
+  if (message.errorCode === 'usage-limited')
+    return onStep?.has('model') ? { kind: 'limit', label: limitStepLabel(onStep.otherAccount), run: () => onStep.take('model') } : undefined
   const kind = failureAction(message.errorCode)
   if (kind === 'none') return { kind, label: '', run: () => {} }
   // A new native session or in-place continuation goes on from the session as it is now: only the latest turn offers it.
@@ -1258,13 +1266,16 @@ const TurnView = memo(function TurnView({
                     onContinue,
                     latest && turn.replies.at(-1)?.id === block.message.id,
                   )
+                  // A used-up account can wait instead: what sends again follows, as 继续 or else 重试.
+                  const again = action === undefined || action.kind === 'limit'
                   node = (
                     <MessageRow
                       key={block.message.id}
                       message={block.message}
                       coarse={rowContext.coarse}
                       {...(speaker ? { voice: speaker.name } : {})}
-                      {...(onRetry && action?.kind !== 'none' && action?.kind !== 'reseed' ? { onRetry, onPickUp } : {})}
+                      {...(again && onPickUp ? { onPickUp } : {})}
+                      {...(again && onRetry && !(action && onPickUp) ? { onRetry } : {})}
                       {...(action && action.kind !== 'none' ? { action } : {})}
                     />
                   )
@@ -1495,6 +1506,8 @@ interface TranscriptProps {
   /** Takes a failure's next step: 设置 › Harness or 模型服务 (only where this device can change them), or the model menu. */
   failureSteps?: readonly FailureStep[]
   onFailureStep?: (step: FailureStep) => void
+  /** Another account can take the session over in the model panel: what a used-up one offers first. */
+  otherAccount?: boolean
   /** Opens the session a fork came from. */
   onSource?: (sessionId: string) => void
   onCopyError?: (error: unknown) => void
@@ -1567,6 +1580,7 @@ export const Transcript = memo(function Transcript({
     codeReturns,
     failureSteps,
     onFailureStep,
+    otherAccount = false,
     checkUnknown,
     findOpen = false,
     revealMessageId,
@@ -1616,7 +1630,7 @@ export const Transcript = memo(function Transcript({
   const changesError = useStableCallback((error: unknown) => onCopyError?.(error))
   // Stable, so a settled turn does not draw again when the shell hands down a new function.
   const failureStepTaken = useStableCallback((step: FailureStep) => onFailureStep?.(step))
-  const steps = useMemo(() => stepsFor(failureSteps, failureStepTaken), [failureSteps, failureStepTaken])
+  const steps = useMemo(() => stepsFor(failureSteps, otherAccount, failureStepTaken), [failureSteps, otherAccount, failureStepTaken])
   const handoff = useStableCallback((messageIds: string[]) => onHandoff?.(messageIds))
   const leadKey = projection.turns.length ? undefined : tail?.key
   const turnIndex = useMemo(() => (leadKey ? [{ key: leadKey, at: undefined }] : projection.index), [projection, leadKey])
