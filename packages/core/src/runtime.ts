@@ -118,6 +118,7 @@ import { blockingSection, timedSync } from './node-kit/blocking.ts'
 import { deepFreeze, freezeLoadedRows, frozenRows, RowSnapshots } from './node-kit/frozen.ts'
 import { largestSessions, type SessionSize, type SizedBridge } from './node-kit/session-sizes.ts'
 import { isoTime, ReasoningTimer, RunClock } from './node-kit/timing.ts'
+import { unsavedMessage, WRITE_ATTEMPTS, writeRetryDelay } from './node-kit/write-retries.ts'
 import { SessionNotifications } from './node-kit/notifications.ts'
 import { redactKnownSecrets } from './node-kit/redact.ts'
 import { RECALL_LIMITS, recallText } from './node-kit/recall.ts'
@@ -824,10 +825,12 @@ class HarnessRuntime implements Bridge, SizedBridge {
   private starting?: Promise<void>
   private closing?: Promise<void>
   private closed = false
-  private storageFailure?: unknown
-  /** Sessions holding `changeSoon` updates not yet persisted to disk. */
+  /** Sessions whose last write failed for good, and `undefined` when that of the index did. */
+  private readonly unsaved = new Set<string | undefined>()
+  /** Sessions whose state in memory is ahead of the disk. */
   private readonly unwrittenSessions = new Set<string>()
   private writeTimer?: ReturnType<typeof setTimeout>
+  private retryTimer?: ReturnType<typeof setTimeout>
 
   constructor(options: RuntimeOptions) {
     this.options = options
@@ -970,8 +973,17 @@ class HarnessRuntime implements Bridge, SizedBridge {
       scanned(() => Object.values(this.state.tasks).reduce((rows, task) => rows + task.messages.length, 0))
       if (changed) {
         // Recovery copied each session it changed, so the others are written as they are: not at all.
-        await this.store.commit(recovered, { immutableTasks: true })
+        const before = this.state.tasks
         this.state = recovered
+        await this.store.commit(recovered, { immutableTasks: true }).catch(() => {
+          // They can be read, and are written when they can be.
+          for (const [id, task] of Object.entries(recovered.tasks))
+            if (task !== before[id]) {
+              this.unwrittenSessions.add(id)
+              this.unsaved.add(id)
+            }
+          this.retryLater()
+        })
       }
       await freezeLoadedRows(Object.values(this.state.tasks))
     })())
@@ -985,7 +997,9 @@ class HarnessRuntime implements Bridge, SizedBridge {
       for (const run of this.runs.values()) run.controller.abort(new Error('Runtime closed'))
       await Promise.all([...this.runs.values()].map(run => run.done))
       await this.fileTracking.close()
-      await this.flushSoon().catch(() => {})
+      clearTimeout(this.writeTimer)
+      clearTimeout(this.retryTimer)
+      await Promise.all([this.flushSoon(false), this.flushSoon(true)])
       await Promise.all([this.globalQueue, ...this.sessionQueues.values()])
       await this.store.close()
       this.notifications.clear()
@@ -995,7 +1009,6 @@ class HarnessRuntime implements Bridge, SizedBridge {
   private async ready(): Promise<void> {
     await this.start()
     if (this.closed) throw new AppError(503, 'runtime-closed', 'Latch 服务已关闭')
-    if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '持久化失败，Latch 服务已停止接收新操作。请检查数据存储。')
   }
 
   private enqueueSession<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
@@ -1021,11 +1034,32 @@ class HarnessRuntime implements Bridge, SizedBridge {
     return result
   }
 
-  private onWriteFailure(error: unknown): never {
-    this.storageFailure = error
-    this.fileTracking.dispose()
-    for (const run of this.runs.values()) run.controller.abort(error)
-    throw error
+  /**
+   * Writes, and again after a while when that fails. Once the last attempt has failed the change is refused, and the
+   * session's run stops, since nothing may be done that is not on record. Until a write succeeds each further one is a
+   * single attempt; other sessions go on. Without `sessionId`: the index.
+   */
+  private async attempt<T>(sessionId: string | undefined, write: () => Promise<T>): Promise<T> {
+    for (let failures = this.unsaved.has(sessionId) ? WRITE_ATTEMPTS : 1; ; failures++) {
+      try {
+        const value = await write()
+        this.unsaved.delete(sessionId)
+        return value
+      } catch (error) {
+        if (failures < WRITE_ATTEMPTS) {
+          await new Promise(resolve => setTimeout(resolve, writeRetryDelay(failures)))
+          continue
+        }
+        this.unsaved.add(sessionId)
+        this.retryLater()
+        const refused = new AppError(503, 'storage-unavailable', unsavedMessage(error))
+        if (sessionId !== undefined) {
+          this.fileTracking.dispose(sessionId)
+          this.runs.get(sessionId)?.controller.abort(refused)
+        }
+        throw refused
+      }
+    }
   }
 
   private clearUnwritten(sessionId?: string): void {
@@ -1045,7 +1079,12 @@ class HarnessRuntime implements Bridge, SizedBridge {
     }
   }
 
-  private commit<T>(operation: (draft: RuntimeState) => T | Promise<T>, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
+  private commit<T>(
+    operation: (draft: RuntimeState) => T | Promise<T>,
+    sessionId?: string,
+    authorize?: () => Promise<void>,
+    when?: 'kept',
+  ): Promise<T> {
     if (sessionId !== undefined) {
       return this.persistSession<T>(
         sessionId,
@@ -1079,11 +1118,10 @@ class HarnessRuntime implements Bridge, SizedBridge {
           return { ...collect(), value }
         },
         authorize,
-        'now',
+        when,
       )
     }
     return this.enqueueGlobal(async () => {
-      if (this.storageFailure) throw this.storageFailure
       if (authorize) await authorize()
       const baseTasks = this.state.tasks
       const baseReceipts = this.state.receipts
@@ -1115,11 +1153,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
       ) {
         const [receiptKey, receipt] = addedReceipts[0]!
         const newTask = addedTaskId ? draft.tasks[addedTaskId] : undefined
-        try {
-          await this.committer.commitCreate(addedTaskId, newTask, receiptKey, receipt)
-        } catch (error) {
-          this.onWriteFailure(error)
-        }
+        await this.attempt(undefined, () => this.committer!.commitCreate(addedTaskId, newTask, receiptKey, receipt))
         this.state = {
           ...this.state,
           ...(addedTaskId && newTask ? { tasks: { ...this.state.tasks, [addedTaskId]: newTask } } : {}),
@@ -1144,7 +1178,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
         receipts: nextReceipts,
         ...(draft.tombstones ? { tombstones: { ...this.state.tombstones, ...draft.tombstones } } : {}),
       }
-      await this.write(merged)
+      await this.write(merged, undefined)
       this.state = merged
       this.notify(addedTaskId)
       return value
@@ -1154,7 +1188,8 @@ class HarnessRuntime implements Bridge, SizedBridge {
   /**
    * Serializes state commits per session (never blocking unrelated sessions' model dispatches, tools, or writes).
    * A change made `soon` updates in-memory state at once and is flushed with the session's next durable write, or after
-   * `SOON_WRITE_MS`.
+   * `SOON_WRITE_MS`. One that cannot be written is refused and leaves nothing, except when it is `kept`: that says what
+   * has happened already, so it stays in memory and is written once it can be.
    */
   private persistSession<T>(
     sessionId: string,
@@ -1162,10 +1197,9 @@ class HarnessRuntime implements Bridge, SizedBridge {
       | { task?: StoredTask; addedReceipts?: Record<string, RequestReceipt>; value: T; deferredPatch?: false }
       | { value: Promise<{ resolved: T; task?: StoredTask; addedReceipts?: Record<string, RequestReceipt> }>; deferredPatch: true },
     authorize?: () => Promise<void>,
-    when: 'now' | 'soon' = 'now',
+    when: 'now' | 'soon' | 'kept' = 'now',
   ): Promise<T> {
     return this.enqueueSession(sessionId, async () => {
-      if (this.storageFailure) throw this.storageFailure
       if (authorize) await authorize()
       const result = update()
       let task: StoredTask | undefined
@@ -1190,47 +1224,38 @@ class HarnessRuntime implements Bridge, SizedBridge {
         this.notify(sessionId)
         return value
       }
-      if (this.committer) {
-        let committed: boolean
-        try {
-          committed = await this.committer.commitSession(sessionId, nextTask, addedReceipts)
-        } catch (error) {
-          this.onWriteFailure(error)
-        }
-        if (committed) {
-          this.applySessionPatch(sessionId, nextTask, addedReceipts)
-          this.clearUnwritten(sessionId)
-          this.notify(sessionId)
-          return value
-        }
+      try {
+        await this.writeSession(sessionId, nextTask, addedReceipts)
+      } catch (error) {
+        if (when !== 'kept') throw error
+        this.applySessionPatch(sessionId, nextTask, addedReceipts)
+        this.unwrittenSessions.add(sessionId)
       }
-      // Custom/wrapped store or legacy misplaced-receipt migration: serialize through `globalQueue` using live `this.state`.
-      await this.enqueueGlobal(async () => {
-        if (this.storageFailure) throw this.storageFailure
-        const draft: RuntimeState = {
-          ...this.state,
-          tasks: { ...this.state.tasks, [sessionId]: nextTask },
-          ...(addedReceipts && Object.keys(addedReceipts).length ? { receipts: { ...this.state.receipts, ...addedReceipts } } : {}),
-        }
-        await this.write(draft)
-        this.state = draft
-      })
       this.notify(sessionId)
       return value
     })
   }
 
-  /** Writes `state`, which holds whatever `changeSoon` left in memory; a failed write stops every run. */
-  private async write(state: RuntimeState): Promise<void> {
-    if (this.writeTimer !== undefined) {
-      clearTimeout(this.writeTimer)
-      this.writeTimer = undefined
+  /** Writes one session and then has it in memory. A store that cannot write one alone, or not this one yet, writes all. */
+  private async writeSession(sessionId: string, task: StoredTask, addedReceipts?: Record<string, RequestReceipt>): Promise<void> {
+    if (this.committer && (await this.attempt(sessionId, () => this.committer!.commitSession(sessionId, task, addedReceipts)))) {
+      this.applySessionPatch(sessionId, task, addedReceipts)
+      return this.clearUnwritten(sessionId)
     }
-    try {
-      await this.store.commit(state, { immutableTasks: true })
-    } catch (error) {
-      this.onWriteFailure(error)
-    }
+    await this.enqueueGlobal(async () => {
+      const draft: RuntimeState = {
+        ...this.state,
+        tasks: { ...this.state.tasks, [sessionId]: task },
+        ...(addedReceipts ? { receipts: { ...this.state.receipts, ...addedReceipts } } : {}),
+      }
+      await this.write(draft, sessionId)
+      this.state = draft
+    })
+  }
+
+  /** Writes `state`, which holds whatever `changeSoon` left in memory. */
+  private async write(state: RuntimeState, sessionId: string | undefined): Promise<void> {
+    await this.attempt(sessionId, () => this.store.commit(state, { immutableTasks: true }))
     this.clearUnwritten()
   }
 
@@ -1238,48 +1263,35 @@ class HarnessRuntime implements Bridge, SizedBridge {
     if (this.writeTimer !== undefined) return
     this.writeTimer = setTimeout(() => {
       this.writeTimer = undefined
-      this.flushSoon().catch(() => {})
+      void this.flushSoon(false)
     }, SOON_WRITE_MS)
     this.writeTimer.unref()
   }
 
-  /** Flushes all sessions holding `changeSoon` updates, each on its own per-session queue in parallel. */
-  private async flushSoon(): Promise<void> {
-    const pending = [...this.unwrittenSessions]
-    if (!pending.length) return
-    if (this.committer) {
-      await Promise.all(
-        pending.map(id =>
+  /** Tries what could not be written again, ever more rarely, until all of it is. */
+  private retryLater(failures = WRITE_ATTEMPTS): void {
+    if (this.retryTimer !== undefined || this.closed) return
+    this.retryTimer = setTimeout(async () => {
+      await this.flushSoon(true)
+      this.retryTimer = undefined
+      if ([...this.unwrittenSessions].some(id => this.unsaved.has(id))) this.retryLater(failures + 1)
+    }, writeRetryDelay(failures))
+    this.retryTimer.unref()
+  }
+
+  /** Writes the sessions memory is ahead with, each on its own queue: those that could not be written, or the others. */
+  private async flushSoon(unsaved: boolean): Promise<void> {
+    await Promise.all(
+      [...this.unwrittenSessions]
+        .filter(id => this.unsaved.has(id) === unsaved)
+        .map(id =>
           this.enqueueSession(id, async () => {
-            if (this.storageFailure || !this.unwrittenSessions.has(id)) return
-            const task = Object.hasOwn(this.state.tasks, id) ? this.state.tasks[id] : undefined
-            if (!task) {
-              this.clearUnwritten(id)
-              return
-            }
-            let committed: boolean
-            try {
-              committed = await this.committer!.commitSession(id, task)
-            } catch (error) {
-              this.onWriteFailure(error)
-            }
-            if (committed) {
-              this.clearUnwritten(id)
-              return
-            }
-            await this.enqueueGlobal(async () => {
-              if (this.storageFailure || !this.unwrittenSessions.has(id)) return
-              await this.write(this.state)
-            })
-          }),
+            if (!this.unwrittenSessions.has(id)) return
+            if (!Object.hasOwn(this.state.tasks, id)) return this.clearUnwritten(id)
+            await this.writeSession(id, this.state.tasks[id]!)
+          }).catch(() => {}),
         ),
-      )
-      return
-    }
-    await this.enqueueGlobal(async () => {
-      if (this.storageFailure || !this.unwrittenSessions.size) return
-      await this.write(this.state)
-    })
+    )
   }
 
   private task(state: RuntimeState, id: string): StoredTask {
@@ -1292,7 +1304,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
     id: string,
     operation: (task: StoredTask) => void,
     needed?: (current: StoredTask) => boolean,
-    when: 'now' | 'soon' = 'now',
+    when: 'now' | 'soon' | 'kept' = 'now',
   ): Promise<void> {
     return this.persistSession(
       id,
@@ -1313,6 +1325,11 @@ class HarnessRuntime implements Bridge, SizedBridge {
   /** `change`, for a record that the run's next one is written with before anything acts on it (`persist`). */
   private changeSoon(id: string, operation: (task: StoredTask) => void): Promise<void> {
     return this.change(id, operation, undefined, 'soon')
+  }
+
+  /** `change`, for a record of what has happened already: it stands even while it cannot be written. */
+  private changeKept(id: string, operation: (task: StoredTask) => void): Promise<void> {
+    return this.change(id, operation, undefined, 'kept')
   }
 
   /** The listed workspace that `cwd` resolves to, or undefined when it is not an allowed workspace. */
@@ -2108,18 +2125,13 @@ class HarnessRuntime implements Bridge, SizedBridge {
     await this.ready()
     await this.enqueueSession(sessionId, () =>
       this.enqueueGlobal(async () => {
-        if (this.storageFailure) throw this.storageFailure
         const task = this.task(this.state, sessionId)
         if (this.runs.has(sessionId) || task.summary.status === 'running' || task.summary.status === 'waiting-approval') {
           throw new AppError(409, 'task-running', '任务仍在运行，请先取消或等待完成后再删除')
         }
         const deletedAt = this.now()
         if (this.committer) {
-          try {
-            await this.committer.commitRemove(sessionId, deletedAt)
-          } catch (error) {
-            this.onWriteFailure(error)
-          }
+          await this.attempt(undefined, () => this.committer!.commitRemove(sessionId, deletedAt))
           const nextTasks = { ...this.state.tasks }
           delete nextTasks[sessionId]
           this.state = {
@@ -2139,7 +2151,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
           receipts: { ...this.state.receipts },
           tombstones: { ...this.state.tombstones, [sessionId]: { deletedAt } },
         }
-        await this.write(draft)
+        await this.write(draft, undefined)
         this.state = draft
         this.notify()
       }),
@@ -2311,7 +2323,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
         this.releaseRun(run)
         this.notify(run.sessionId)
       })
-      .catch(() => {}) // drive records execution errors; storage failure remains fail-closed.
+      .catch(() => {}) // drive records execution errors.
   }
 
   /** A run reads the roster when it starts (`teamRoster`): nothing is kept here to bring up to date. */
@@ -2353,7 +2365,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
     run.controller.abort(new Error(hostStopping ? 'Host stopping' : 'User cancelled'))
     // The result is acknowledged only after the provider/tool actually settles.
     await run.done
-    if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
+    if (this.unsaved.has(sessionId)) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
     return true
   }
 
@@ -3233,7 +3245,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
           unfinished.status = stopped ? 'interrupted' : signal.aborted ? 'cancelled' : 'failed'
           unfinished.durationMs = Math.max(0, Math.round(this.clock() - Date.parse(unfinished.at)))
         }
-        await this.change(run.sessionId, task => {
+        await this.changeKept(run.sessionId, task => {
           if (unfinished) recordContextStep(task, unfinished)
           else delete task.pendingContextStep
           const unknown = [...(stopped ? (run.interrupted ?? []) : []), ...closeBatch(task, signal.aborted && !stopped, at, stopped)]
@@ -3304,14 +3316,19 @@ class HarnessRuntime implements Bridge, SizedBridge {
         this.live.delete(run.sessionId)
         delete run.activity
         this.fileTracking.finish(run.id, async result => {
-          await this.commit(next => {
-            const task = next.tasks[run.sessionId]
-            const index = task?.messages.findIndex(item => item.id === outputMessageId) ?? -1
-            if (task && index >= 0) {
-              recordFileOutputs(editableMessage(task, index), result)
-              task.revision++
-            }
-          }, run.sessionId).catch(() => {})
+          await this.commit(
+            next => {
+              const task = next.tasks[run.sessionId]
+              const index = task?.messages.findIndex(item => item.id === outputMessageId) ?? -1
+              if (task && index >= 0) {
+                recordFileOutputs(editableMessage(task, index), result)
+                task.revision++
+              }
+            },
+            run.sessionId,
+            undefined,
+            'kept',
+          ).catch(() => {})
           this.notify(run.sessionId)
         })
       }
