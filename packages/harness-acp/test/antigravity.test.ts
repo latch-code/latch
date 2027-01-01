@@ -22,7 +22,14 @@ import {
   readAntigravityParentTurnState,
   readAntigravitySubagent,
 } from '../src/antigravity-store.ts'
-import { antigravitySavedRules } from '../src/profiles/antigravity.ts'
+import { agentEnvironment } from '../src/environment.ts'
+import {
+  antigravityAdcProfile,
+  antigravityFixedPermissions,
+  antigravityProfile,
+  antigravitySavedRules,
+  antigravitySshProfile,
+} from '../src/profiles/antigravity.ts'
 import { readAntigravityMcpList, readAntigravityPluginList } from '../src/profiles/antigravity-extensions.ts'
 import {
   isAntigravityBackgroundToolCall,
@@ -3665,4 +3672,16 @@ it('unescapes truncated JSON string arguments in compact subagent transcripts wi
   expect(nested?.prompt).toBe('<original_task>\n**Task**:\n/boost 盘点安全与体验冲突\n\n**Additional Context**:\n前序对话背景:\n中文')
   expect(nested?.prompt).not.toContain('\\n')
   expect(nested?.prompt?.startsWith('"')).toBe(false)
+})
+
+it('disables CLI auto-update on main Antigravity ACP launches across personal, SSH, ADC, and fixed-permission profiles', () => {
+  for (const profile of [antigravityProfile, antigravityAdcProfile, antigravitySshProfile({}), antigravityFixedPermissions]) {
+    const env = agentEnvironment({
+      resolvedCommand: '/usr/local/bin/agy',
+      profile: profile.permission,
+      definitionEnv: {},
+      sessionTmpDir: '/tmp',
+    })
+    expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true')
+  }
 })

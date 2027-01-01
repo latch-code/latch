@@ -243,4 +243,16 @@ describe('the page language', () => {
     )
     expect(auditActionLabel({ action: 'new.action', label: '新操作' })).toBe('new.action')
   })
+
+  it('keeps Host-authored Chinese reasons for harness status refusals in zh-CN and provides clear English fallbacks in en', () => {
+    const host = 'Antigravity 60 秒内没有完成建立会话（session/new），已停止它。'
+    expect(describeFailure(504, 'agent-handshake-timeout', { host })).toBe(host)
+    expect(describeFailure(503, 'agent-paused', { host: '已暂停自动重启' })).toBe('已暂停自动重启')
+    expect(describeFailure(409, 'harness-unavailable', { host: '原文' })).toBe('原文')
+
+    setLocale('en')
+    expect(describeFailure(504, 'agent-handshake-timeout', { host })).toContain('timed out')
+    expect(describeFailure(503, 'agent-paused', { host: '已暂停自动重启' })).toContain('paused automatic restarts')
+    expect(describeFailure(409, 'harness-unavailable', { host: '原文' })).toBe('This Harness is currently unavailable.')
+  })
 })

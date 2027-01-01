@@ -25,6 +25,7 @@ export class AcpWire implements AgentWire {
   private readonly process: AgentProcess
   private nextId = 0
   private readonly pending = new Map<RpcId, Pending>()
+  private readonly withdrawnIds = new Set<RpcId>()
   private v2?: AcpV2Adapter
   beforeStop?: ((send: (method: string, params: unknown) => Promise<unknown>) => Promise<void>) | undefined
   /** A graceful stop running `beforeStop`: nothing else is taken meanwhile. */
@@ -51,6 +52,9 @@ export class AcpWire implements AgentWire {
   }
   get stopping(): boolean {
     return this.draining !== undefined || this.process.stopping
+  }
+  get hasUnansweredCancel(): boolean {
+    return this.withdrawnIds.size > 0
   }
 
   /** A timeout or an aborted `signal` withdraws the request with `$/cancel_request`; a late reply is dropped. */
@@ -147,7 +151,10 @@ export class AcpWire implements AgentWire {
         this.notify('$/cancel_request', { requestId: id })
         reject(error)
       }
-      const onAbort = (): void => withdraw(new RpcError(RPC.cancelled, 'Request cancelled'))
+      const onAbort = (): void => {
+        this.withdrawnIds.add(id)
+        withdraw(new RpcError(RPC.cancelled, 'Request cancelled'))
+      }
       const cleanup = (): void => {
         clearTimeout(timer)
         signal?.removeEventListener('abort', onAbort)
@@ -235,6 +242,7 @@ export class AcpWire implements AgentWire {
       this.process.noise++
       return
     }
+    this.withdrawnIds.delete(id)
     const entry = this.pending.get(id)
     if (!entry) return
     this.pending.delete(id)
@@ -266,6 +274,7 @@ export class AcpWire implements AgentWire {
       entry.reject(closed)
     }
     this.pending.clear()
+    this.withdrawnIds.clear()
     this.handlers.exit(info)
   }
 }

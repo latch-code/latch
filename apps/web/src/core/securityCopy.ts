@@ -2786,8 +2786,18 @@ export function describeFailure(status: number, code: string, words: FailureWord
     return FAILURE_COPY.codexSessionInUse
   const reason = isSecurityErrorCode(code) || currentLocale() !== 'zh-CN' ? undefined : hostReason(words.host)
   if (reason !== undefined) return reason
+  if (currentLocale() !== 'zh-CN' && Object.hasOwn(ENGLISH_HARNESS_FALLBACKS, code)) return ENGLISH_HARNESS_FALLBACKS[code]!
   if (status <= 0 || refusedBeforeAccepting(status, code)) return FAILURE_COPY.refused
   return FAILURE_COPY.unknown
+}
+
+const ENGLISH_HARNESS_FALLBACKS: Readonly<Record<string, string>> = {
+  'harness-unavailable': 'This Harness is currently unavailable.',
+  'agent-paused': 'This Harness crashed repeatedly and paused automatic restarts. Try again in a moment.',
+  'agent-handshake-timeout':
+    'The Harness timed out while starting or opening the session. Check your network and MCP setup, then try again.',
+  'agent-busy': 'Too many sessions of this Harness are running. Close one and try again.',
+  'agent-exited': 'The Harness process exited unexpectedly. Try again.',
 }
 
 /** An add's failure as a row shows it: a short label in place, and what to do behind hover. */
