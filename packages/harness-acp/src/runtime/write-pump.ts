@@ -272,6 +272,9 @@ export class WritePump {
     if (lane.later) this.takeLater(lane)
     const { version, onlyOutput } = lane
     if (lane.durable >= version) return
+    // Once a lane is failing, each new caller requests a fresh attempt. A late error belongs only to
+    // those already waiting when this attempt began, even if the next caller needs the same version.
+    const retryWaiters = lane.error ? lane.waiters.length : undefined
     lane.onlyOutput = true
     try {
       if (lane.id === undefined) await this.host.store.commitIndex(this.host.state)
@@ -281,7 +284,7 @@ export class WritePump {
       }
     } catch (error) {
       lane.onlyOutput &&= onlyOutput
-      this.failed(lane, error)
+      this.failed(lane, error, retryWaiters)
       return
     }
     lane.durable = version
@@ -343,7 +346,7 @@ export class WritePump {
   }
 
   /** Nothing is done that is not on record: a run that cannot be recorded any more is stopped. Other sessions go on. */
-  private failed(lane: Lane, error: unknown): void {
+  private failed(lane: Lane, error: unknown, retryWaiters: number | undefined): void {
     lane.failures++
     clearTimeout(lane.timer)
     lane.timer = setTimeout(() => this.request(lane), writeRetryDelay(lane.failures))
@@ -355,7 +358,7 @@ export class WritePump {
         `${lane.id === undefined ? 'Harness 会话索引' : `Harness 会话 ${lane.id}`} 没能保存，会继续重试：${String(error)}`,
       )
     lane.error = new AppError(503, 'storage-unavailable', unsavedMessage(error))
-    for (const waiter of lane.waiters.splice(0)) waiter.reject(lane.error)
+    for (const waiter of lane.waiters.splice(0, retryWaiters ?? lane.waiters.length)) waiter.reject(lane.error)
     const run = lane.id === undefined ? undefined : this.host.runs.get(lane.id)
     if (run) this.host.requestCancel(run, true)
   }

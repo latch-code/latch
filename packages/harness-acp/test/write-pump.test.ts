@@ -310,6 +310,55 @@ describe('the lanes of the write pump', () => {
     expect(pump.failing('one')).toBe(false)
   })
 
+  it('gives a retry after space was freed its own write even if the previous failure is still in flight', async () => {
+    const { pump, writes, receiptsOf } = fixture(['one'])
+    writes.failing.set('one', full)
+    pump.mark('one')
+    const refused = expect(pump.flush('one')).rejects.toMatchObject({ code: 'storage-unavailable' })
+    await vi.advanceTimersByTimeAsync(1_250)
+    await refused
+    expect(writes.take()).toEqual(['one', 'one', 'one'])
+
+    writes.failing.clear()
+    writes.held.add('one')
+    const previous = expect(pump.flush('one')).rejects.toMatchObject({ code: 'storage-unavailable' })
+    expect(writes.take()).toEqual(['one'])
+    // The earlier write ran out of space before either caller asked. Only its error comes back late.
+    const retry = pump.flush('one')
+    pump.changeReceipt('prompt', receipt('one'))
+    const withReceipt = pump.flush('one')
+    writes.finish('one', full)
+    await Promise.all([previous, retry, withReceipt])
+    expect(writes.take()).toEqual(['one'])
+    expect(receiptsOf.at(-1)).toEqual(['prompt'])
+    expect(pump.failing('one')).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('reports the current index failure to a caller that overtook a background retry', async () => {
+    const { pump, writes } = fixture([])
+    writes.failing.set('index', full)
+    pump.markMeta()
+    const refused = expect(pump.flushMeta()).rejects.toMatchObject({ code: 'storage-unavailable' })
+    await vi.advanceTimersByTimeAsync(1_250)
+    await refused
+    writes.failing.clear()
+    writes.held.add('index')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(writes.take()).toEqual(['index', 'index', 'index', 'index'])
+    writes.failing.set('index', new Error('EIO'))
+    const retry = expect(pump.flushMeta()).rejects.toMatchObject({
+      code: 'storage-unavailable',
+      message: expect.not.stringContaining('磁盘已满'),
+    })
+    writes.finish('index', full)
+    await retry
+    expect(writes.take()).toEqual(['index'])
+    writes.failing.clear()
+    await pump.flushMeta()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('refuses what needs the index while that cannot be written, and nothing else', async () => {
     const { pump, writes, runs, requestCancel, listed } = fixture(['new', 'known'], { listed: ['known'] })
     runs.set('known', {})

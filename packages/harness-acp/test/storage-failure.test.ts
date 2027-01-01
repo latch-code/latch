@@ -159,6 +159,8 @@ it('adds nothing to a turn that it could not record, and the same request may ad
   t.disk.clear()
   // The turn is over by now, which is what the same request hears: not that its outcome is unknown.
   expect(await bridge.steer!(id, 'finish', 'request-steer')).toBe('prompt-required')
+  expect(await bridge.steer!(id, 'finish', 'request-steer')).toBe('prompt-required')
+  expect(await t.sent('_session/steering')).toBe(0)
 })
 
 it('starts, and can be read, while what the last stop left cannot be written', async () => {
