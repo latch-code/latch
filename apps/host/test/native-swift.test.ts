@@ -1517,6 +1517,69 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
     })
   })
+  it('compares lines as the shared vectors say, and knows when its comparison is not complete', async () => {
+    type Run = [string] | [string, number, number]
+    const { cases } = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/line-diff-v1.json'), 'utf8')) as {
+      cases: Array<{
+        name: string
+        old: Run[]
+        new: Run[]
+        oldFinalNewline?: false
+        newFinalNewline?: false
+        added: number
+        removed: number
+        hunks: number[][]
+      }>
+    }
+    const write = (runs: Run[], finalNewline = true) => {
+      const text = runs
+        .flatMap(([line, from = 0, to = from]) =>
+          Array.from({ length: to - from + 1 }, (_, index) => line.replace('#', String(from + index)) + '\n'),
+        )
+        .join('')
+      return finalNewline ? text : text.slice(0, -1)
+    }
+    /** The ranges of the changes with three lines around them, from one sign per line. */
+    const hunksOf = (kinds: string) => {
+      const hunks: number[][] = []
+      const shown = (at: number) => /[+-]/u.test(kinds.slice(Math.max(0, at - 3), at + 4))
+      let [before, after, open] = [0, 0, false]
+      for (let at = 0; at < kinds.length; at++) {
+        const old = Number(kinds[at] !== '+')
+        const now = Number(kinds[at] !== '-')
+        if (shown(at)) {
+          if (!open) hunks.push([before + 1, 0, after + 1, 0])
+          const hunk = hunks.at(-1)!
+          hunk[1]! += old
+          hunk[3]! += now
+        }
+        open = shown(at)
+        before += old
+        after += now
+      }
+      // A side without a line starts at zero.
+      return hunks.map(([a, b, c, d]) => [b ? a : 0, b, d ? c : 0, d])
+    }
+    const result = (await invoke({
+      operation: 'phoneLineDiff',
+      cases: cases.map(item => ({ old: write(item.old, item.oldFinalNewline), new: write(item.new, item.newFinalNewline) })),
+    })) as { cases: Array<{ kinds: string; complete: boolean }> }
+    expect(
+      result.cases.map(({ kinds }, index) => ({
+        name: cases[index]!.name,
+        added: kinds.split('+').length - 1,
+        removed: kinds.split('-').length - 1,
+        hunks: hunksOf(kinds),
+      })),
+    ).toEqual(cases.map(({ name, added, removed, hunks }) => ({ name, added, removed, hunks })))
+    // The last one is refused for its newline, which no line shows, and not for the comparison.
+    expect(cases.filter((_, index) => !result.cases[index]!.complete).map(item => item.name)).toEqual([
+      '1,002 edits replace everything',
+      'only the last newline differs',
+    ])
+    const looksAlike = (await invoke({ operation: 'phoneLineDiff', cases: [{ old: 'caf\u00e9\n', new: 'cafe\u0301\n' }] })) as typeof result
+    expect(looksAlike.cases).toEqual([{ kinds: '-+', complete: true }])
+  })
   it('matches the shared slash vectors and keeps native command completion scoped, editable and separate from actions', async () => {
     const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/slash-match-v1.json'), 'utf8')) as {
       cases: Array<{ score: number | null; positions: number[] | null }>

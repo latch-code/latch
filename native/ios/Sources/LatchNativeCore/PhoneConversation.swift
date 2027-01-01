@@ -1170,11 +1170,11 @@ public enum PhoneConversation {
         }()
     }
     private static let diffCache = DiffCacheStore()
-    /** Line diff. Above a million LCS cells the changed middle reads as a full replacement, as the desktop draws it. */
+    /** The shortest line diff. Beyond the limit of `PhoneLineDiff` the changed middle reads as replaced, as on the web. */
     public static func diffLines(old: String?, new: String) -> [PhoneDiffLine] {
         lineDiff(old: old, new: new, requireComplete: false) ?? []
     }
-    /** Pre-warms `diffCache` off the main thread for every edit diff in a turn so `TurnView` renders without LCS stalls. */
+    /** Pre-warms `diffCache` off the main thread for every edit diff in a turn so `TurnView` renders without waiting for one. */
     public static func warmDiffs(for turn: PhoneTurn) {
         for message in turn.replies where message["role"].string == "tool" {
             for diff in applied(message) where diff["path"].string != nil {
@@ -1197,36 +1197,16 @@ public enum PhoneConversation {
            hit.new.utf8.elementsEqual(new.utf8) {
             return hit.lines
         }
-        let a = lines(oldText), b = lines(new)
-        var start = 0
-        while start < a.count, start < b.count, a[start] == b[start] { start += 1 }
-        var endA = a.count, endB = b.count
-        while endA > start, endB > start, a[endA - 1] == b[endB - 1] { endA -= 1; endB -= 1 }
-        let replaceMiddle = (endA - start) * (endB - start) > 1_000_000
-        if requireComplete && replaceMiddle { return nil }
-        var result = a[0..<start].map { PhoneDiffLine(kind: .context, text: $0) }
-        let midA = Array(a[start..<endA]), midB = Array(b[start..<endB]), m = midA.count, n = midB.count
-        if replaceMiddle {
-            result += midA.map { PhoneDiffLine(kind: .remove, text: $0) } + midB.map { PhoneDiffLine(kind: .add, text: $0) }
-        } else {
-            let width = n + 1
-            var table = [UInt32](repeating: 0, count: (m + 1) * width)
-            if m > 0, n > 0 {
-                for i in stride(from: m - 1, through: 0, by: -1) {
-                    for j in stride(from: n - 1, through: 0, by: -1) {
-                        table[i * width + j] = midA[i] == midB[j] ? table[(i + 1) * width + j + 1] + 1 : max(table[(i + 1) * width + j], table[i * width + j + 1])
-                    }
-                }
-            }
-            var i = 0, j = 0
-            while i < m, j < n {
-                if midA[i] == midB[j] { result.append(PhoneDiffLine(kind: .context, text: midA[i])); i += 1; j += 1 }
-                else if table[(i + 1) * width + j] >= table[i * width + j + 1] { result.append(PhoneDiffLine(kind: .remove, text: midA[i])); i += 1 }
-                else { result.append(PhoneDiffLine(kind: .add, text: midB[j])); j += 1 }
-            }
-            result += midA[i...].map { PhoneDiffLine(kind: .remove, text: $0) } + midB[j...].map { PhoneDiffLine(kind: .add, text: $0) }
+        let a = lines(oldText), b = lines(new), (runs, complete) = PhoneLineDiff.commonRuns(a, b)
+        if requireComplete && !complete { return nil }
+        var result: [PhoneDiffLine] = [], i = 0, j = 0
+        // Each changed stretch lists what it removes first.
+        for run in runs {
+            result += a[i..<run.old].map { PhoneDiffLine(kind: .remove, text: $0) }
+            result += b[j..<run.new].map { PhoneDiffLine(kind: .add, text: $0) }
+            i = run.old + run.length; j = run.new + run.length
+            result += a[run.old..<i].map { PhoneDiffLine(kind: .context, text: $0) }
         }
-        result += a[endA...].map { PhoneDiffLine(kind: .context, text: $0) }
         if oldText.utf8.count + new.utf8.count <= 262_144 {
             diffCache.cache.setObject(DiffCacheEntry(old: oldText, new: new, requireComplete: requireComplete, lines: result), forKey: cacheKey)
         }

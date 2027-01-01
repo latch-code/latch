@@ -544,3 +544,13 @@ private func earlierMessagesFixture(_ script: [String: Any]) throws -> [String: 
         "contiguous": ids == (0..<ids.count).map { "m\($0)" }, "turns": turns.turns.count,
         "matches": matches, "reused": reused, "more": PhoneEarlierMessages.next(detail: tail, held: held)?.before ?? -1]
 }
+
+/** Each case's line kinds, and whether the comparison is complete. */
+func phoneLineDiffFixture(_ data: Data) throws -> [String: Any] {
+    ["cases": try NativeJSON.decode(data)["cases"].array.map { item -> [String: Any] in
+        let old = item["old"].string ?? "", new = item["new"].string ?? ""
+        let tool = NativeJSON.object(["diffs": .array([.object(["path": .string("a.ts"), "oldText": .string(old), "newText": .string(new)])])])
+        return ["kinds": PhoneConversation.diffLines(old: old, new: new).map { switch $0.kind { case .context: " "; case .add: "+"; case .remove: "-" } }.joined(),
+                "complete": PhoneConversation.diffStat(tool, requireComplete: true) != nil]
+    }]
+}
