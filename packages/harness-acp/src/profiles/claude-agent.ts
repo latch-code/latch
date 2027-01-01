@@ -1,7 +1,7 @@
 import { QUOTA_READ_METHOD } from '../protocol.ts'
 import { claudeErrorQuota, claudeUsageQuota, claudeUsageRead } from '../quota.ts'
 import type { ModelRoute } from '@latch-code/sdk'
-import type { GatewayPlace, HarnessProfile, LoginCheck, SessionUpdate, ToolDenial } from './types.ts'
+import type { CommandPolicy, GatewayPlace, HarnessProfile, LoginCheck, SessionUpdate, ToolDenial } from './types.ts'
 import { routeContextTokens } from './route-window.ts'
 import { readClaudeSubagentCall } from './subagent-calls.ts'
 
@@ -196,6 +196,108 @@ export const CLAUDE_PROJECT_SKIP = [
   '.claude/.gitignore',
 ] as const
 
+/** Only in Claude's terminal (2.1.358), and with no control of Latch's: Claude refuses most, the rest reach the model as words. */
+const TERMINAL_COMMANDS = [
+  'access',
+  'artifacts',
+  'background',
+  'bashes',
+  'bg',
+  'buddy',
+  'changelog',
+  'checkpoint',
+  'chrome',
+  'design',
+  'desktop',
+  'help',
+  'hooks',
+  'ide',
+  'keybindings',
+  'memory',
+  'mobile',
+  'motion',
+  'notifications',
+  'passes',
+  'powerup',
+  'pr-comments',
+  'privacy-settings',
+  'project',
+  'radio',
+  'rate-limit-options',
+  'release-notes',
+  'remote-control',
+  'rc',
+  'remote-env',
+  'reset-limits',
+  'rewind',
+  'sandbox',
+  'scroll-speed',
+  'ship',
+  'skills',
+  'slides',
+  'status',
+  'statusline',
+  'steward',
+  'stickers',
+  'subtask',
+  'tags',
+  'tasks',
+  'teleport',
+  'terminal-setup',
+  'theme',
+  'tui',
+  'undo',
+  'upgrade',
+  'vim',
+  'voice',
+  'web-setup',
+  'whiteboard',
+  'workflows',
+]
+
+/** Claude Code's own commands, read from its list (2.1.358) and tried on it. Everything else goes as typed. */
+const CLAUDE_COMMANDS: CommandPolicy = {
+  hidden: [
+    'advisor',
+    'agents',
+    'color',
+    'doctor',
+    'extra-usage',
+    'focus',
+    'list-agents',
+    'reload-plugins',
+    'usage-credits',
+    'workflow-launch-exec',
+  ],
+  renames: ['rename', 'name'],
+  refused: [
+    { names: ['permissions', 'allowed-tools', 'auto-mode-setup'], why: 'mode', instead: 'permission' },
+    { names: ['add-dir', 'cd'], why: 'folders', instead: 'folders' },
+    { names: ['login', 'logout', 'design-login', 'setup-bedrock', 'setup-vertex'], why: 'login', instead: 'account' },
+    { names: ['plugin', 'plugins', 'marketplace', 'install-github-app', 'install-slack-app'], why: 'extensions' },
+    { names: ['send-to-project', 'design-sync', 'team-onboarding', 'share', 'feedback', 'bug'], why: 'publish' },
+    // The process's memory, the conversation and its credentials with it.
+    { names: ['heapdump'], why: 'secrets' },
+    { names: ['code-review', 'review'], why: 'publish', anywhere: ['--comment'], instead: 'review' },
+    { names: ['code-review', 'review'], why: 'cloud', only: ['ultra'], instead: 'review' },
+    { names: ['ultrareview'], why: 'cloud', instead: 'review' },
+    // `/big-bets` starts a session in the cloud.
+    { names: ['schedule', 'routines', 'big-bets', 'ultraplan', 'autofix-pr'], why: 'cloud' },
+    // Alone, `/config` only shows them.
+    { names: ['config', 'settings'], why: 'settings', except: [''] },
+    { names: ['import'], why: 'settings', except: ['--dry-run'] },
+    { names: ['exit', 'quit', 'restart'], why: 'program', instead: 'stop' },
+    { names: ['resume', 'continue'], why: 'terminal', instead: 'history' },
+    { names: ['plan'], why: 'terminal', instead: 'permission' },
+    { names: ['fork', 'branch'], why: 'terminal', instead: 'fork' },
+    { names: ['btw'], why: 'terminal', instead: 'ask' },
+    { names: ['diff'], why: 'terminal', instead: 'changes' },
+    { names: ['copy', 'export'], why: 'terminal', instead: 'copy' },
+    { names: ['stop'], why: 'terminal', instead: 'stop' },
+    { names: TERMINAL_COMMANDS, why: 'terminal' },
+  ],
+}
+
 /** What Claude's profiles share besides permissions: the session directory, its project files and the plan it proposes. */
 const CLAUDE_SHARED = {
   // Claude asks before it reads or writes outside the session directory.
@@ -205,6 +307,7 @@ const CLAUDE_SHARED = {
   // Worktrees Claude creates for its own subagents, and local dev-server preview / lock metadata that do not alter permissions.
   projectConfigManaged: { skip: CLAUDE_PROJECT_SKIP },
   readDenial: readClaudeDenial,
+  commands: CLAUDE_COMMANDS,
   readSubagentCall: readClaudeSubagentCall,
   // ExitPlanMode: asked with the `exit-plan-*` options and the plan in the call's input. Leaving the plan to ask before
   // each edit; the other exits widen the mode or swap the context, so they are never offered.
