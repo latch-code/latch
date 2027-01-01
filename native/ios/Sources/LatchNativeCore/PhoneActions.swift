@@ -418,7 +418,7 @@ public struct PhoneTurnActions: Equatable, Sendable {
 
 /** Queue writes are bound to the order and running turn shown by the Host. */
 public enum PhoneQueueControl {
-    case reorder, steer, edit, remove, send, resume, clear
+    case reorder, steer, interrupt, edit, remove, send, resume, clear
 
     public init?(_ write: NativePendingWrite) {
         guard let method = NativeHTTPMethod(rawValue: write.method), let action = Self.action(method, write.path) else { return nil }
@@ -435,6 +435,7 @@ public enum PhoneQueueControl {
         if method == .delete, LinkBytes.matches(path, item) { return .remove }
         if method == .post, LinkBytes.matches(path, item + "/send") { return .send }
         if method == .post, LinkBytes.matches(path, item + "/steer") { return .steer }
+        if method == .post, LinkBytes.matches(path, item + "/interrupt") { return .interrupt }
         return nil
     }
 
@@ -489,8 +490,15 @@ public enum PhoneQueueControl {
     }
 
     public static func steer(session: String, item: String, run: String, contentRevision: UInt64) throws -> NativePendingWrite {
-        let path = "/link/api/tasks/\(session)/queue/\(item)/steer"
-        guard action(.post, path) == .steer, contentRevision <= LinkBytes.maximumInteger,
+        try named(.steer, "steer", session, item, run, contentRevision)
+    }
+    /** Stops the named run and sends this item next. The Host answers once the run has settled. */
+    public static func interrupt(session: String, item: String, run: String, contentRevision: UInt64) throws -> NativePendingWrite {
+        try named(.interrupt, "interrupt", session, item, run, contentRevision)
+    }
+    private static func named(_ control: Self, _ action: String, _ session: String, _ item: String, _ run: String, _ contentRevision: UInt64) throws -> NativePendingWrite {
+        let path = "/link/api/tasks/\(session)/queue/\(item)/\(action)"
+        guard Self.action(.post, path) == control, contentRevision <= LinkBytes.maximumInteger,
               LinkBytes.matches(run, "[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}") else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .post, path: path, fields: [
             "runId": .string(run), "contentRevision": .number(Double(contentRevision)),
@@ -517,7 +525,7 @@ public enum PhoneQueueControl {
         case .steer: "追加结果待确认"
         case .edit: "排队消息的修改结果待确认"
         case .remove: "排队消息的移除结果待确认"
-        case .send: "排队消息的发送结果待确认"
+        case .send, .interrupt: "排队消息的发送结果待确认"
         case .resume: "排队确认结果待核对"
         case .clear: "清空队列结果待确认"
         }
@@ -529,7 +537,7 @@ public enum PhoneQueueControl {
         case .steer: "steered"
         case .edit: "edited"
         case .remove, .clear: "removed"
-        case .send: "accepted"
+        case .send, .interrupt: "accepted"
         case .resume: "resumed"
         }
         return answer[key] == .bool(true)
@@ -538,9 +546,10 @@ public enum PhoneQueueControl {
 
 /** A tap follows the item across edits, never across turns or between steering and starting a turn. */
 public enum PhoneQueueDelivery: Sendable, Equatable {
-    case steer(String), send, retry
+    case steer(String), interrupt(String), send, retry
 
-    public init?(item: NativeJSON, detail: NativeJSON, summary: NativeJSON, control: Bool, stopping: Bool, resumeSupported: Bool = false) {
+    /** `interrupts`: the Host can stop the run for the first waiting item, offered where the run cannot take that item in. */
+    public init?(item: NativeJSON, detail: NativeJSON, summary: NativeJSON, control: Bool, stopping: Bool, resumeSupported: Bool = false, interrupts: Bool = false) {
         guard !stopping, let id = item["id"].string, let state = item["state"].string,
               state == "waiting" || state == "parked" else { return nil }
         if item["sendAt"] != .null {
@@ -549,10 +558,16 @@ public enum PhoneQueueDelivery: Sendable, Equatable {
                   item["delivery"] == .null, detail["approvals"].array.isEmpty else { return nil }
             self = .send
         } else if PhoneSessionMenu.active(summary) || PhoneSessionMenu.active(detail["summary"]) {
-            guard item["delivery"] == .null, control, detail["steer"].bool, item["canSteer"].bool,
-                  (item["attachmentCount"].integer ?? 0) == 0 || detail["steerAttachments"].bool,
-                  let run = PhoneFollowUp.attachmentSteerRun(summary: summary, detail: detail) else { return nil }
-            self = .steer(run)
+            if item["delivery"] == .null, control, detail["steer"].bool, item["canSteer"].bool,
+               (item["attachmentCount"].integer ?? 0) == 0 || detail["steerAttachments"].bool,
+               let run = PhoneFollowUp.attachmentSteerRun(summary: summary, detail: detail) {
+                self = .steer(run)
+            } else {
+                let first = detail["queue"].array.first { $0["state"].string == "waiting" && $0["delivery"] == .null }
+                guard interrupts, first?["id"].string == id, let run = detail["summary"]["runId"].string, summary["runId"] == .null || summary["runId"].string == run
+                else { return nil }
+                self = .interrupt(run)
+            }
         } else {
             let queue = detail["queue"].array
             guard queue.first?["id"].string == id,
@@ -572,6 +587,8 @@ public enum PhoneQueueDelivery: Sendable, Equatable {
         switch self {
         case .steer(let run):
             try PhoneQueueControl.steer(session: session, item: row.id, run: run, contentRevision: row.contentRevision)
+        case .interrupt(let run):
+            try PhoneQueueControl.interrupt(session: session, item: row.id, run: run, contentRevision: row.contentRevision)
         case .send, .retry: try row.send()
         }
     }

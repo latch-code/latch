@@ -2155,17 +2155,34 @@ public actor NativeWorkspace {
             throw response.status >= 500 || response.status == 408 ? NativeFailure.resultUnknown : NativeFailure.unavailable
         }
         let value = try NativeJSON.decode(response.body)
-        if cancel {
-            // Prior Hosts returned only accepted. An unrelated receipt cannot release this pending stop.
-            guard value["accepted"].bool else { throw NativeFailure.resultUnknown }
-            if let receipt = value.object["receipt"] {
-                guard let session = receipt["sessionId"].string, path == "/link/api/tasks/" + session + "/cancel",
-                      receipt["requestId"].string == id, receipt.object["runId"] == fields["runId"],
-                      ["stopped", "ended"].contains(receipt["outcome"].string ?? "") else { throw NativeFailure.resultUnknown }
-            }
-        }
+        if cancel { try Self.checkStopped(value, path: path, fields: fields) }
         try? await vault.remove(name: "control-pending", body: false)
         return value
+    }
+    /** Prior Hosts returned only accepted. An unrelated receipt cannot release a pending stop. */
+    private static func checkStopped(_ value: NativeJSON, path: String, fields: [String: NativeJSON]) throws {
+        guard value["accepted"].bool else { throw NativeFailure.resultUnknown }
+        guard let receipt = value.object["receipt"] else { return }
+        guard let session = receipt["sessionId"].string, path == "/link/api/tasks/" + session + "/cancel",
+              receipt.object["requestId"] == fields["requestId"], receipt.object["runId"] == fields["runId"],
+              ["stopped", "ended"].contains(receipt["outcome"].string ?? "") else { throw NativeFailure.resultUnknown }
+    }
+    /**
+     * Ends a run that was asked to stop and goes on. The stop's own request is kept and may still be waited for, so this one
+     * goes beside it and keeps nothing: asked again with the same ID, it ends no other run.
+     */
+    public func forceStop(sessionId: String, runId: String, requestId: String) async throws {
+        guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), LinkBytes.matches(runId, "[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}"),
+              LinkBytes.matches(requestId, "[A-Fa-f0-9-]{36}") else { throw NativeFailure.invalidRecord }
+        let path = "/link/api/tasks/\(sessionId)/cancel"
+        let fields: [String: NativeJSON] = ["requestId": .string(requestId), "runId": .string(runId), "force": .bool(true)]
+        let (connection, current) = try transport()
+        let response: NativeHTTPResponse
+        do { response = try await connection.request(.post, path: path, body: NativeJSON.object(fields).encoded(), timeoutSeconds: 45) }
+        catch { throw NativeFailure.resultUnknown }
+        guard epoch == current, response.status != 408, response.status < 500 else { throw NativeFailure.resultUnknown }
+        guard response.status == 200 else { throw NativeFailure.unavailable }
+        try Self.checkStopped(NativeJSON.decode(response.body), path: path, fields: fields)
     }
     /**
      * Stops one subagent alone. It narrows like a cancel and the Host's schema takes no requestId, so nothing is kept to
@@ -2268,15 +2285,17 @@ public actor NativeWorkspace {
     }
     /** Best-effort background warm-up of an Agent's process when opening its personal chat (`POST /link/api/custom-agents/<owner>/warm`). */
     public func warmAgent(_ owner: String) async {
-        guard LinkBytes.matches(owner, "(general|agt_[a-f0-9-]{36})"),
-              let (connection, current) = try? transport() else { return }
-        _ = try? await connection.request(
-            .post,
-            path: "/link/api/custom-agents/\(owner)/warm",
-            body: Data("{}".utf8),
-            timeoutSeconds: 8
-        )
-        _ = current
+        guard LinkBytes.matches(owner, "(general|agt_[a-f0-9-]{36})") else { return }
+        await warm("/link/api/custom-agents/\(owner)/warm")
+    }
+    /** Lets the Harness of a session at rest start while the person writes (`PhoneSessionWarmth`). */
+    public func warmSession(_ id: String) async {
+        guard LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}") else { return }
+        await warm("/link/api/tasks/\(id)/warm")
+    }
+    private func warm(_ path: String) async {
+        guard let (connection, _) = try? transport() else { return }
+        _ = try? await connection.request(.post, path: path, body: Data("{}".utf8), timeoutSeconds: 8)
     }
     /** The Host's full-text search. Its hits are content: read inside a window, returned, never stored. */
     public func search(_ query: String) async throws -> NativeJSON {

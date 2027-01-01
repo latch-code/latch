@@ -274,6 +274,8 @@ const SCENES = [
   'background-one',
   'background-many',
   'background-list',
+  'stop-now',
+  'queue-interrupt',
   'question-limits',
   'question-email',
   'question-date',

@@ -676,6 +676,9 @@ struct QueueChips: View {
     @State private var expanded = false
     @State private var feedback: String?
     @State private var confirmClearKey: String?
+    /** The item whose own request stops the run, which keeps its button meanwhile; and one that did not go after all. */
+    @State private var interrupting: (id: String, action: PhoneQueueDelivery)?
+    @State private var unsent: (id: String, words: String)?
     @ScaledMetric(relativeTo: .footnote) private var rowHeight: CGFloat = 56
     private var minimumRowHeight: CGFloat { max(48, rowHeight) }
     private var order: [String] { items.compactMap { $0["id"].string } }
@@ -816,6 +819,7 @@ struct QueueChips: View {
     private var steerHint: String? {
         guard running, !model.stoppingCurrent else { return nil }
         if control && model.detail["steer"].bool && activeRun != nil { return nil }
+        if items.contains(where: { if case .interrupt? = delivery(for: $0) { true } else { false } }) { return nil }
         return "本轮暂不能从队列引导"
     }
     private var writing: Bool { model.busy || !model.pending.isEmpty }
@@ -834,7 +838,8 @@ struct QueueChips: View {
             summary: activeSummary,
             control: control,
             stopping: model.stoppingCurrent,
-            resumeSupported: supportsResume
+            resumeSupported: supportsResume,
+            interrupts: model.snapshot["catalog"]["features"]["queueInterrupt"].bool
         )
     }
     var body: some View {
@@ -869,7 +874,7 @@ struct QueueChips: View {
         .sheet(item: $editing) { edit in
             QueueEditor(itemId: edit.id, sessionId: sessionId, canSend: canSend)
         }
-        .onChange(of: model.contentGeneration) { _, _ in editing = nil; feedback = nil; confirmClearKey = nil }
+        .onChange(of: model.contentGeneration) { _, _ in editing = nil; feedback = nil; unsent = nil; confirmClearKey = nil }
         .onChange(of: model.selectedHost?.id) { _, _ in editing = nil; feedback = nil; confirmClearKey = nil; expanded = false }
         .task(id: feedback) {
             guard feedback != nil, !voiceOver else { return }
@@ -976,7 +981,7 @@ struct QueueChips: View {
         let caption = item["text"].string ?? ""
         let preview = String(caption.prefix(240))
         let attachments = item["attachmentCount"].integer ?? 0
-        let action = self.delivery(for: item)
+        let action = interrupting?.id == id ? interrupting?.action : self.delivery(for: item)
         let previous = index > 0 ? items[index - 1] : .null
         let rawReason = item["reason"].string
         let coveredByBar = hasBar && resumableIds.contains(id)
@@ -986,6 +991,8 @@ struct QueueChips: View {
         let due = PhoneQueueControl.due(item, now: model.hostNow())
         let warningText: String? = if let due {
             due
+        } else if let unsent, unsent.id == id {
+            unsent.words
         } else if coveredByBar || repeated {
             nil
         } else if let reason = rawReason, !reason.isEmpty {
@@ -1023,7 +1030,7 @@ struct QueueChips: View {
                             Text(warningText)
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(due != nil ? PhoneTheme.muted : state == "dropped" ? PhoneTheme.red : PhoneTheme.amber)
-                                .lineLimit(state == "parked" ? 2 : 1)
+                                .lineLimit(state == "parked" || unsent?.id == id ? 2 : 1)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -1048,6 +1055,8 @@ struct QueueChips: View {
                             switch action {
                             case .steer:
                                 Button("引导本轮", systemImage: "arrow.up") { deliver(action, id: id) }
+                            case .interrupt:
+                                Button("打断并发送", systemImage: "arrow.up") { deliver(action, id: id) }
                             case .send:
                                 Button("立即发送", systemImage: "paperplane") { deliver(action, id: id) }
                             case .retry:
@@ -1091,16 +1100,18 @@ struct QueueChips: View {
         }
         Task {
             guard !writing, var row = current() else { return }
-            feedback = nil
+            feedback = nil; unsent = nil
+            if case .interrupt = action { interrupting = (id, action) }
+            defer { interrupting = nil }
             do {
                 for attempt in 0...1 {
                     let request = try action.request(session: sessionId, row: row)
-                    var changed = false
+                    var changed = false, unsettled = false
                     var issue: String?
                     let done = await model.submit(request, whileCurrent: {
                         current() != nil && model.pending.isEmpty
                     }, queueIssue: { message, code in
-                        changed = code == "queue-content-changed"
+                        changed = code == "queue-content-changed"; unsettled = code == "queue-run-unsettled"
                         issue = message
                     })
                     guard !done, model.contentGeneration == generation, model.sessionId == sessionId else { return }
@@ -1108,7 +1119,7 @@ struct QueueChips: View {
                     // recreate a pending request, cross turns, or turn a steer into a send.
                     guard attempt == 0, changed, action != .retry, !writing, let next = current(),
                           next.contentRevision > row.contentRevision else {
-                        feedback = issue
+                        if let issue, unsettled { unsent = (id, issue) } else { feedback = issue }
                         return
                     }
                     row = next
@@ -1250,14 +1261,15 @@ struct QueueChips: View {
 
 private extension PhoneQueueDelivery {
     var label: String {
-        switch self { case .steer: "引导"; case .send: "发送"; case .retry: "重试" }
+        switch self { case .steer: "引导"; case .interrupt: "打断并发送"; case .send: "发送"; case .retry: "重试" }
     }
     var identifier: String {
-        switch self { case .steer: "steer"; case .send: "send"; case .retry: "retry" }
+        switch self { case .steer: "steer"; case .interrupt: "interrupt"; case .send: "send"; case .retry: "retry" }
     }
     var hint: String {
         switch self {
         case .steer: "追加到正在运行的这一轮"
+        case .interrupt: "停止正在运行的这一轮，然后发送这条消息"
         case .send: "现在发送这条消息，其余的继续排队"
         case .retry: "重试上次发送"
         }

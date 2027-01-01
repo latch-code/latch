@@ -36,6 +36,14 @@ struct PromptComposer: View {
         return Binding(get: { drafts.text(for: id, visible: visible()) },
             set: { drafts.set($0, for: id, opening: opening, permitted: visible()) })
     }
+    /** What the editor itself writes, apart from text put into the draft for the person. */
+    private var typedDraft: Binding<String> {
+        let raw = rawDraft
+        return Binding(get: { raw.wrappedValue }, set: { next in
+            if gate == nil, raw.wrappedValue.isEmpty, !next.isEmpty { model.warmSession() }
+            raw.wrappedValue = next
+        })
+    }
     private var draftSnapshot: DraftDisplayMemo.Snapshot {
         draftMemo.resolve(rawDraft.wrappedValue)
     }
@@ -78,6 +86,8 @@ struct PromptComposer: View {
     /** Felt as a light tap; a decision or failure is felt only once the Host has answered (`PhoneModel.actionFeedback`). */
     @State private var sendTaps = 0
     @State private var stopTaps = 0
+    /** The run whose stop has taken long enough to offer 立即结束. */
+    @State private var waitedRun: String?
     private var slashCommands: [NativeJSON]? {
         guard model.detail["summary"]["id"].string == draftId, case let .array(commands) = model.detail["commands"] else { return nil }
         return commands
@@ -311,6 +321,11 @@ struct PromptComposer: View {
         .onChange(of: focusRequest) { _, _ in
             if canReturnToDraft { focused = true }
         }
+        .task(id: model.forceableRun) {
+            waitedRun = nil
+            guard let run = model.forceableRun, (try? await Task.sleep(for: PhoneForcedStop.patience)) != nil else { return }
+            waitedRun = run
+        }
         .onChange(of: model.choosingModel) { _, id in
             guard let id else { return }
             model.choosingModel = nil
@@ -424,6 +439,16 @@ struct PromptComposer: View {
                         .accessibilityLabel("Agent 运行中").accessibilityIdentifier("dictation.agent-status")
                     Spacer(minLength: 8)
                     stopButton(quiet: drawerOpen, named: true)
+                }.padding(.horizontal, 16)
+            }
+            if let run = waitedRun, run == model.forceableRun {
+                HStack(spacing: 8) {
+                    Text("正在停止").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    Spacer(minLength: 4)
+                    Button("立即结束") { Task { await model.forceStop(run) } }
+                        .buttonStyle(PhoneChipStyle())
+                        .disabled(model.forcedStop.busy || !model.transportReady)
+                        .accessibilityIdentifier("conversation.stop.force")
                 }.padding(.horizontal, 16)
             }
             if running && !dictation.isActive && gate == nil && !frame.showsStop
@@ -553,7 +578,7 @@ struct PromptComposer: View {
             selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
             mentionMarkers: frame.mentions.markers, commandKeys: slashKeys(frame), onCommand: slashKey,
             suffixHint: slash.hint(display, commands: slashCommands ?? [], harness: harness, enabled: context.bodyOpen && context.canRun && !context.pending),
-            onPasteImages: imagePasteHandler, referenceDraft: rawDraft)
+            onPasteImages: imagePasteHandler, referenceDraft: typedDraft)
         return DictationEditor(state: dictation, empty: display.isEmpty, placeholder: hint) {
             // UIKit's undo history belongs to a single session and unlocked window.
             input.id(draftId).id(model.privateSnapshot.epoch)

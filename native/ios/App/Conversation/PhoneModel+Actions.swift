@@ -4,7 +4,7 @@ import LatchNativeCore
 /** The web's session actions, each through the Host's own route and the workspace's receipts. */
 extension PhoneModel {
     func resetSessionActions() {
-        clearing = []; subagentStops = PhoneSubagentStops(); forkDraft = nil; choosingModel = nil; renaming = nil; deleting = nil
+        clearing = []; subagentStops = PhoneSubagentStops(); forcedStop = PhoneForcedStop(); sessionWarmth = PhoneSessionWarmth(); forkDraft = nil; choosingModel = nil; renaming = nil; deleting = nil
         sessionActionsInFlight = [:]; configInFlight = nil; contentSearch = PhoneContentSearch(); showArchived = false
     }
     var canFork: Bool { canRun && snapshot["catalog"]["features"]["fork"].bool }

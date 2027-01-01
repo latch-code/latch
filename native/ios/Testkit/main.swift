@@ -172,6 +172,9 @@ do {
     case "nativeActions":
         stage = "actions"
         result = try await runNativeActions(input)
+    case "nativeRunControls":
+        stage = "run controls"
+        result = try await runNativeRunControls(input)
     case "nativeAgents":
         stage = "agents"
         result = try await runNativeAgents(input)

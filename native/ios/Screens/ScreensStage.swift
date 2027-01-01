@@ -642,7 +642,7 @@ import UIKit
             stageInboxNotifications(model, base: value, urgent: name != "inbox-notifications", openSheet: name == "notification-center")
         case "goal", "goal-details", "goal-paused", "goal-blocked", "goal-limited", "goal-complete", "goal-queue", "goal-cycle",
              "question-limits", "question-email", "question-date", "option-headings", "tool-pictures", "slash-many", "start-headings",
-             "turn-limit", "turn-timed", "turn-cut-off", "background-one", "background-many", "background-list":
+             "turn-limit", "turn-timed", "turn-cut-off", "background-one", "background-many", "background-list", "stop-now", "queue-interrupt":
             stageHarness(model, name)
         case "question-reminder":
             stageQuestionReminder(model)

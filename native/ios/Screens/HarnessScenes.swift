@@ -23,7 +23,9 @@ extension ScreensStage {
         }
         model.sessionId = harnessSession
         if name.hasPrefix("turn-") { stageCutOffCatalog(model) }
-        let running = ["goal", "goal-details", "goal-queue", "background-many", "background-list"].contains(name)
+        if name == "stop-now" { offer(model, "forceStop") }
+        if name == "queue-interrupt" { offer(model, "queueInterrupt") }
+        let running = ["goal", "goal-details", "goal-queue", "background-many", "background-list", "stop-now", "queue-interrupt"].contains(name)
         model.detail = patched(harnessDetail(running: running)) { detail in
             switch name {
             case "goal", "goal-details": detail["goal"] = goal("active")
@@ -44,6 +46,11 @@ extension ScreensStage {
             case "background-many", "background-list":
                 detail["goal"] = goal("active")
                 detail["background"] = backgroundWork
+            case "stop-now": detail["summary"] = patched(detail["summary"]!) { $0["runId"] = .string("run-1"); $0["live"] = json(#"{"activity":"cancelling","runStartedAt":"{{-95}}"}"#) }
+            case "queue-interrupt":
+                detail["summary"] = patched(detail["summary"]!) { $0["runId"] = .string("run-1") }
+                detail["steer"] = .bool(false)
+                detail["queue"] = json(#"[{"id":"q1","text":"先别公证，构建号写错了","state":"waiting"},{"id":"q2","text":"顺便更新发布说明","state":"waiting"}]"#)
             case "turn-limit", "turn-timed":
                 detail["summary"] = patched(detail["summary"]!) { $0["status"] = .string("failed") }
                 detail["messages"] = cutOff(note: #"{"id":"c4","role":"system","state":"failed","errorCode":"usage-limited","text":"Codex 的使用额度已用完。","resetsAt":"{{8040}}","createdAt":"{{-30}}"}"#)
@@ -73,6 +80,14 @@ extension ScreensStage {
          {"id":"b3","kind":"timer","label":"十分钟后检查公证结果"},
          {"id":"b4","kind":"task","label":"等待上传完成","since":"{{-4210}}"}]
         """#)
+    }
+
+    private static func offer(_ model: PhoneModel, _ feature: String) {
+        model.snapshot = patched(model.snapshot) { root in
+            root["catalog"] = patched(root["catalog"]!) { catalog in
+                catalog["features"] = patched(catalog["features"]!) { $0[feature] = .bool(true) }
+            }
+        }
     }
 
     /** A second account of the Harness, and a Host that can send at a time. */

@@ -42,6 +42,7 @@ import {
   PaddingClock,
   paddingBucket,
 } from '@latch-code/link-wire'
+import { createRuntime } from '@latch-code/core'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
 import { FAKE_ACP_AGENT, fakeConversation, seedLegacyAgents, swiftFixturePath, testHarness, writeFakeHistory } from '@latch-code/testkit'
 import {
@@ -54,6 +55,7 @@ import {
   rejectionNote,
   type AgentQuestion,
   type AppSnapshot,
+  type BackgroundWork,
   type TaskDetail,
   type CustomAgent,
   type FileChangeDetail,
@@ -63,6 +65,7 @@ import {
   type QuestionResult,
   type SideQuestionList,
 } from '@latch-code/protocol'
+import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
 import { startTestHost } from './helpers/host.ts'
 import { mixedProjectProposal } from './helpers/project-proposal.ts'
 import { nativeJsonFits, nativeJsonGrowth } from '../src/native-json.ts'
@@ -7957,6 +7960,97 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         menu: true,
       })
       expect((await owner.json<{ tasks: unknown[] }>('snapshot')).tasks).toEqual([])
+    } finally {
+      await host.close()
+    }
+  }, 60_000)
+  it('reaches what a session does in the background, its stop and its queue from the actual Swift workspace', async () => {
+    const calls: unknown[] = []
+    const provider: ModelProvider = {
+      id: 'run-model',
+      name: 'Run fixture',
+      model: 'fake',
+      async *stream({ messages, signal }) {
+        if (messages.at(-1)?.content === 'hold')
+          await new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+        yield { type: 'text', text: 'Done' }
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }
+    const plugin: HarnessPlugin = {
+      id: 'run-fixture',
+      name: 'Run fixture',
+      version: '1',
+      description: '',
+      activate(ctx) {
+        ctx.registerProvider(provider)
+        ctx.registerHarness({
+          id: 'run-driver',
+          name: 'Run driver',
+          version: '1',
+          capabilities: { models: { owner: 'latch' }, modes: ['chat'] },
+          create(options) {
+            const bridge = createRuntime(options)
+            const detail = bridge.detail.bind(bridge)
+            const cancel = bridge.cancel.bind(bridge)
+            const background: BackgroundWork[] = [{ id: 'command-1', kind: 'command', label: 'pnpm dev', stoppable: true }]
+            return Object.assign(bridge, {
+              detail: async (id: string) => ({ ...(await detail(id)), steer: false, background }),
+              cancel: (...args: Parameters<typeof cancel>) => (calls.push(['cancel', ...args]), cancel(...args)),
+              warm: async (id: string) => calls.push(['warm', id]) > 0,
+              moveToBackground: async (id: string, messageId: string) => messageId === 'waits' && calls.push(['move', id]) > 0,
+              stopBackground: async (id: string, workId: string) => workId === 'command-1' && calls.push(['stop', id]) > 0,
+            })
+          },
+        })
+      },
+    }
+    const host = await startTestHost({ plugins: [plugin], providerId: provider.id, native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const start = async (prompt: string) => {
+        const body = {
+          prompt,
+          requestId: randomUUID(),
+          harnessId: 'run-driver',
+          mode: 'chat',
+          model: { providerId: provider.id, model: 'fake' },
+        }
+        const { sessionId } = await owner.json<{ sessionId: string }>('tasks', { body })
+        const summary = async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary
+        await expect.poll(async () => (await summary()).status).toBe(prompt === 'hold' ? 'running' : 'idle')
+        return { id: sessionId, runId: (await summary()).runId }
+      }
+      const rest = await start('hello')
+      const held = await start('hold')
+      const queued = await start('hold')
+      await owner.json(`tasks/${queued.id}/prompt`, { body: { queue: true, prompt: 'Now', requestId: randomUUID() } })
+      const response = await owner.request('native/pairings', { method: 'POST', body: {} })
+      const { invitation } = (await response.json()) as { invitation: { payload: string } }
+      const result = await invoke({
+        operation: 'nativeRunControls',
+        payload: invitation.payload,
+        port: host.host.nativePort,
+        rest: rest.id,
+        held: held.id,
+        queued: queued.id,
+      })
+      expect(result).toEqual({
+        closed: 'expired',
+        work: ['command-1|pnpm dev|stop'],
+        stopped: true,
+        stopGone: 'workNotStoppable',
+        moved: true,
+        moveLate: 'commandNotMovable',
+        interrupted: true,
+      })
+      expect(calls).toEqual([
+        ['stop', rest.id],
+        ['move', rest.id],
+        ['warm', rest.id],
+        ['cancel', held.id, { runId: held.runId, force: true }],
+        ['cancel', queued.id, expect.objectContaining({ runId: queued.runId })],
+      ])
     } finally {
       await host.close()
     }
