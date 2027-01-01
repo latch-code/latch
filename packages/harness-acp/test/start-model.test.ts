@@ -12,22 +12,12 @@ it('sets the model a person chose for a new Copilot session even where it report
       { presetId },
     )
     const bridge = await fixture.open()
-    const { launchHash } = await bridge.launchPreview!({ cwd: fixture.workspace })
-    const start = (requestId: string, config?: Array<{ configId: string; value: string }>) =>
-      bridge.createTask({
-        prompt: 'echo one',
-        requestId,
-        cwd: fixture.workspace,
-        expectedLaunchHash: launchHash,
-        ...(config ? { config } : {}),
-      })
     const written = async () =>
       (await fixture.log()).filter(entry => entry.event === 'config-taken' && entry.configId === 'model').map(entry => entry.value)
-    const { sessionId } = await start('unchosen')
-    const detail = await settled(bridge, sessionId)
+    const detail = await settled(bridge, await fixture.start(bridge, 'echo one'))
     expect(detail.config?.find(option => option.category === 'model')?.currentValue).toBe('small')
     expect(await written()).toEqual([])
-    await settled(bridge, (await start('chosen', [{ configId: 'model', value: 'small' }])).sessionId)
+    await settled(bridge, await fixture.start(bridge, 'echo one', { config: [{ configId: 'model', value: 'small' }] }))
     expect(await written()).toEqual(writes)
   }
 })

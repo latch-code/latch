@@ -486,7 +486,7 @@ function modelRef(value: unknown): ModelRef | undefined {
 
 const advertised = (model: { providerID: string; id: string }): string => `${model.providerID}/${model.id}`
 
-function sameDirectory(a: string, b: string): boolean {
+export function sameDirectory(a: string, b: string): boolean {
   const real = (path: string) => {
     try {
       return realpathSync(path)

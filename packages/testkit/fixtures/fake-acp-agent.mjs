@@ -777,6 +777,13 @@ function existing(sessionId) {
   return session
 }
 
+/** FAKE_ACP_OWN_FOLDER: as OpenCode, a session opens only in its own folder; the code another folder is refused with. */
+function inItsFolder({ sessionId, cwd }) {
+  const folder = readDisk()[sessionId]?.cwd
+  if (env.FAKE_ACP_OWN_FOLDER && folder !== undefined && folder !== cwd)
+    throw rpcError(Number(env.FAKE_ACP_OWN_FOLDER), `session ${sessionId} does not belong to cwd`)
+}
+
 function configOptions(session, shape = 'full') {
   const toWireOption = item => {
     if (!protocolV2) return item
@@ -1233,6 +1240,7 @@ async function handle(method, params) {
       const earlier = historySession(params.sessionId)
       if (earlier && (earlier.busy || env.FAKE_ACP_LOAD_BUSY === '1'))
         throw rpcError(-32603, `Session ${params.sessionId} is locked by another process`)
+      inItsFolder(params)
       const session = restored(params.sessionId)
       if (earlier) for (const value of earlier.updates ?? []) update(params.sessionId, value)
       for (const entry of session.history) {
@@ -1255,6 +1263,7 @@ async function handle(method, params) {
       if (!protocolV2 && !caps.has('resume')) throw rpcError(-32601, 'Method not found')
       // FAKE_ACP_RESUME_DELAY: milliseconds before a resume answers.
       if (env.FAKE_ACP_RESUME_DELAY) await delay(Number(env.FAKE_ACP_RESUME_DELAY))
+      inItsFolder(params)
       const session = restored(params.sessionId)
       await mountMcp(params.sessionId, params.mcpServers ?? [], params.cwd)
       processCreated(params.sessionId, session)

@@ -16,6 +16,18 @@ export const itemText = (item: unknown) =>
     ? item.content.text
     : undefined
 
+/**
+ * The profile's `readAskDetails` for a harness whose call to leave its plan carries no plan: the request to approve it has
+ * the text as its content, which the call's result replaces. Read as a detail, it stays with the call's arguments.
+ */
+export const planInRequest =
+  (title: string) =>
+  (call: Record<string, unknown>): { plan: string } | undefined => {
+    if (call.title !== title || !Array.isArray(call.content)) return undefined
+    const plan = call.content.flatMap(item => itemText(item) ?? []).join('\n')
+    return plan.trim() ? { plan } : undefined
+  }
+
 /** The profile's `normalizeUpdate` that shows a call that ended as its result says. */
 export const withToolResult =
   (read: ReadToolResult) =>

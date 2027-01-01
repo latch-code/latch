@@ -22,15 +22,13 @@ it('reaches what Latch adds to a prompt of Antigravity’s, never the person’s
     const env = { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: modes, FAKE_ACP_INITIAL_MODE: 'default' }
     const fixture = await fakeAgent(env, {}, { presetId })
     const bridge = await fixture.open()
-    const { launchHash } = await bridge.launchPreview!({ cwd: fixture.workspace })
     const agentContext = {
       instructions: '',
       revision: 'r',
       brief: { segments: [{ source: 'latch' as const, text: 'brief /goal' }] },
       note: { key: 'n', segments: [{ source: 'latch' as const, text: 'note /goal' }] },
     }
-    const base = { cwd: fixture.workspace, expectedLaunchHash: launchHash, agentContext }
-    const { sessionId } = await bridge.createTask({ ...base, prompt: '', requestId: 'seeded', seed: 'record /goal\n\n' })
+    const sessionId = await fixture.start(bridge, '', { agentContext, seed: 'record /goal\n\n' })
     const text = 'mine: /goal'
     await withHarnessPromptSource({ method: 'prompt', sessionId, requestId: 'mine', text }, () =>
       bridge.prompt(sessionId, `undone /goal\n\n${text}`, 'mine', { turnGuide: 'guide /goal' }),

@@ -44,6 +44,7 @@ import { z } from 'zod'
 import { CommandCache, commandDirectory } from './command-cache.ts'
 import { harnessPromptSource } from './prompt-source.ts'
 import { withoutCommands } from './runtime/commands-anywhere.ts'
+import { movedSession } from './runtime/moved-session.ts'
 import { terminalResumeCommand, terminalResumeSupported } from './terminal-resume.ts'
 import { lstat, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -5123,9 +5124,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       if (error.code === RPC.notFound) {
         if (run.live && run.acpSessionId) run.live.sessions.delete(run.acpSessionId)
-        // A wire that knows why says so (Claude's direct wire: its record was cleaned up).
-        const lost = isObject(error.data) ? (error.data as { lostReason?: unknown }).lostReason : undefined
-        const why = !hideOutput && typeof lost === 'string' ? clip(this.redact(lost), 300) : ''
+        const why = hideOutput ? '' : this.lostReason(error)
         const note = why ? `${name} 找不到这个会话：${why}。请新建会话。` : `${name} 找不到这个会话，请新建会话。`
         run.failure = { note, code: 'harness-session-lost' }
         notes.push(note)
@@ -6633,7 +6632,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       && !task.messages.some(message => message.role === 'assistant' || message.role === 'tool')
       && !this.runs.get(taskId)?.sent
     const reopenMissing = async (error: unknown): Promise<{ sessionId: string; result: unknown }> => {
-      if (!unprompted || !(error instanceof RpcError) || error.code !== RPC.notFound) throw error
+      if (!unprompted || !(error instanceof RpcError) || error.code !== RPC.notFound)
+        throw await movedSession(error, live, current!, cwd, this.limits.requestTimeoutMs, signal)
       const fresh = await setup('session/new', { cwd, mcpServers, ...directories }, eagerSkillsMeta)
       const id = sessionState.safeParse(fresh)
       if (!id.success || !id.data.sessionId) throw new AppError(502, 'agent-protocol', `${this.agent.name} 未返回有效的会话标识`)
@@ -7200,6 +7200,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.mark(taskId)
   }
 
+  /** Why a session is gone, where that is known: Claude's record was cleaned up, or the session is in another folder. */
+  private lostReason(error: RpcError): string {
+    const lost = isObject(error.data) ? (error.data as { lostReason?: unknown }).lostReason : undefined
+    return typeof lost === 'string' ? clip(this.redact(lost), 300) : ''
+  }
+
   publicError(error: unknown, live: Live | undefined): AppError {
     const name = accountName(this.context, live?.account)
     if (error instanceof AppError) return error
@@ -7212,7 +7218,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.forgetProcessAfterAuth(live)
         return new AppError(409, 'agent-auth-required', this.authMessage(live))
       }
-      if (error.code === RPC.notFound) return new AppError(409, 'harness-session-lost', '该 Harness 已找不到这个会话，请新建会话')
+      if (error.code === RPC.notFound) {
+        const why = this.lostReason(error)
+        const line = why ? `${name} 找不到这个会话：${why}。请新建会话。` : '该 Harness 已找不到这个会话，请新建会话'
+        return new AppError(409, 'harness-session-lost', line)
+      }
       return new AppError(502, 'agent-error', errorLine(name, error, clip(this.redact(agentErrorText(error)), 1000)))
     }
     return new AppError(500, 'agent-error', `${name} 运行失败：${clip(this.redact(message(error)), 1000)}`)

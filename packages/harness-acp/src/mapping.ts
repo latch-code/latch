@@ -16,6 +16,7 @@ import type {
   SimulatorInputTool,
 } from '@latch-code/protocol'
 import { RENDER_UI_TOOL_NAME, isMcpAppMeta, simulatorInputDetail, simulatorInputTool, validateLatchUiDocument } from '@latch-code/protocol'
+import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { RowDraft, StoredRow } from './rows.ts'
@@ -443,6 +444,18 @@ export const KEPT_PICTURE = 'picture'
 /** What stands there for one that is not kept, without its data. */
 export const LOST_PICTURE = { type: 'content', content: { type: 'image' } }
 
+/** The path a `file://` address of this computer names; anything else as it came, for the folder checks to judge. */
+export function localPath(path: string): string {
+  if (!/^file:\/\//iu.test(path)) return path
+  try {
+    const url = new URL(path)
+    const named = url.hostname || url.search || url.hash ? path : fileURLToPath(url)
+    return named.includes('\0') ? path : named
+  } catch {
+    return path
+  }
+}
+
 function parsedToolContent(items: readonly unknown[]): { texts: string[]; diffs: FileDiff[]; pictured?: true } {
   const cached = shownContents.get(items)
   if (cached) return cached
@@ -467,7 +480,7 @@ function parsedToolContent(items: readonly unknown[]): { texts: string[]; diffs:
         [oldText, newText] = shortenDiff(oldText, newText)
       // ACP marks a new file with an explicit null; an agent that leaves oldText out says nothing about the file.
       diffs.push({
-        path: content.path,
+        path: localPath(content.path),
         ...(typeof oldText === 'string' ? { oldText, previous: 'text' as const } : {}),
         ...(oldText === null ? { previous: 'none' as const } : {}),
         newText: clip(newText, DIFF_SIDE_LIMIT),
@@ -488,13 +501,13 @@ function parsedToolLocations(items: readonly unknown[]): string[] {
     if (item && typeof item === 'object' && !Array.isArray(item)) {
       const rec = item as Record<string, unknown>
       if (typeof rec.path === 'string' && (rec.line === undefined || rec.line === null || Number.isSafeInteger(rec.line))) {
-        locations.push(rec.line != null ? `${rec.path}:${rec.line as number}` : rec.path)
+        locations.push(rec.line != null ? `${localPath(rec.path)}:${rec.line as number}` : localPath(rec.path))
         continue
       }
     }
     const parsed = toolLocation.safeParse(item)
     if (parsed.success) {
-      locations.push(parsed.data.line != null ? `${parsed.data.path}:${parsed.data.line}` : parsed.data.path)
+      locations.push(parsed.data.line != null ? `${localPath(parsed.data.path)}:${parsed.data.line}` : localPath(parsed.data.path))
     }
   }
   shownLocations.set(items, locations)

@@ -1,5 +1,5 @@
 import { readKimiSubagentCall } from './long-tail-subagents.ts'
-import { exitLine, itemText, withToolResult } from './tool-results.ts'
+import { exitLine, itemText, planInRequest, withToolResult } from './tool-results.ts'
 import { isRecord } from '../wires/process.ts'
 import type { HarnessProfile } from './types.ts'
 
@@ -38,6 +38,7 @@ export const kimiProfile: HarnessProfile = {
     if (!running || !Array.isArray(update.content)) return readResult(update)
     return { ...update, content: update.content.filter(item => itemText(item) === undefined) }
   },
+  readAskDetails: planInRequest('ExitPlanMode'),
   promptBusy: ({ code, data }) => code === -32600 && isRecord(data) && data.code === 'turn.agent_busy',
   // Opening a session is refused without a login or a key it can use.
   sessionAuth: true,
