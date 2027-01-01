@@ -5582,6 +5582,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const consultationId = run?.recordConsultationGuard ? run.id : undefined
         if (live?.initialized && !live.wire.stopping) {
           const task = Object.hasOwn(this.state.tasks, key) ? this.state.tasks[key] : undefined
+          if (task && live.wire.wentOnElsewhere && this.canReloadConfig(live)) {
+            const wentOn = await waitFor(live.wire.wentOnElsewhere())
+            if (this.lives.get(key) !== live || live.wire.stopping) continue
+            if (wentOn && this.canReloadConfig(live)) {
+              this.addNote(task, `这个会话在 Latch 之外继续过，${accountName(this.context, live.account)} 已重新打开它。`)
+              await waitFor(live.wire.stop('stop', this.limits.stopGraceMs))
+              continue
+            }
+          }
           const configStale =
             !confirmed.route
             && (live.configHash !== this.configHashNow(true, confirmed.account)
@@ -6422,16 +6431,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   private noteMcpFailure(taskId: string, name: string, reason: McpStartFailure): void {
     const task = this.state.tasks[taskId]
-    if (!task) return
-    task.messages.push({
-      id: randomUUID(),
-      role: 'system',
-      text: `MCP 服务器「${name}」没有启动：${MCP_FAILURE_TEXT[reason]}`,
-      createdAt: this.now(),
-    })
+    if (task) this.addNote(task, `MCP 服务器「${name}」没有启动：${MCP_FAILURE_TEXT[reason]}`)
+  }
+
+  private addNote(task: AcpTask, text: string): void {
+    task.messages.push({ id: randomUUID(), role: 'system', text, createdAt: this.now() })
     this.touch(task)
     this.mark(task.summary.id)
-    this.notify(taskId)
+    this.notify(task.summary.id)
   }
 
   /**

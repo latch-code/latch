@@ -1,6 +1,6 @@
 // The Claude Agent SDK wire under the real runtime, with a fake `query()` in place of the SDK: no `claude`, no model.
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1096,6 +1096,45 @@ describe('Claude’s own store under the runtime (a configuration directory of t
     expect(t.queries.at(-1)!.calls).not.toContainEqual(['setPermissionMode', 'acceptEdits'])
     expect((await bridge.detail(unattended.sessionId)).permission).toMatchObject({ expectedMode: 'default' })
     expect(widened).toHaveLength(1)
+  })
+
+  it.runIf(claudeStoreAvailable())('opens a session anew that went on outside Latch, and no other', async () => {
+    const fixture = await claudeFixture()
+    cleanups.push(() => fixture.remove())
+    let written = 0
+    const write = (query: ScriptedQuery, text: string) => {
+      const id = String(query.options.sessionId ?? query.options.resume)
+      const row = line(id, t.main)(prompt(uuidOf(++written), written > 1 ? uuidOf(written - 1) : null, text))
+      appendFileSync(join(fixture.projectDir, `${id}.jsonl`), `${JSON.stringify(row)}\n`)
+    }
+    const t = await computer(
+      async (query, asked) => {
+        write(query, 'from Latch')
+        query.reply(asked, 'ok')
+      },
+      {},
+      { options: { claudeStore: true }, accountDirectory: fixture.config },
+    )
+    const bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({ prompt: 'one', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+    await settled(bridge, sessionId)
+    const quiet = () => new Promise(resolve => setTimeout(resolve, 700))
+    await quiet()
+    await bridge.prompt(sessionId, 'two', rid())
+    await settled(bridge, sessionId)
+    await quiet()
+    expect(t.queries).toHaveLength(1)
+    write(t.queries[0]!, 'from elsewhere')
+    await bridge.prompt(sessionId, 'three', rid())
+    const detail = await settled(bridge, sessionId)
+    expect(t.queries).toHaveLength(2)
+    expect(t.queries[1]!.options.resume).toBe(t.queries[0]!.options.sessionId)
+    const texts = detail.messages.map(row => row.text)
+    expect(texts.indexOf('这个会话在 Latch 之外继续过，Claude Agent 已重新打开它。')).toBe(texts.indexOf('three') - 1)
+    await bridge.prompt(sessionId, 'four', rid())
+    await settled(bridge, sessionId)
+    expect(t.queries).toHaveLength(2)
   })
 
   it('lists only the bound Claude account even when the Host uses another Claude home', async () => {

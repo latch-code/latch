@@ -130,6 +130,8 @@ export interface AgentWire {
   /** It answers `SET_TITLE_METHOD`, at any time while the session is open, a running turn included. */
   readonly renames?: true | undefined
   readonly codexTeam?: 'available' | 'disabled' | undefined
+  /** Whether somebody went on with the session outside this process, which then knows nothing of it. */
+  wentOnElsewhere?(): Promise<boolean>
   /** Whether a background child subagent on this live wire is still actively running. */
   hasActiveSubagent?(sessionId?: string): boolean
   /** Whether a call of a turn that is over goes on: its output and its end still come. `sessionId` may be a subagent's. */

@@ -47,6 +47,7 @@ import {
 import { ELICITATION_METHOD, privateQuestion } from '../questions.ts'
 import { claudeCommands, refusedReview, withInitNames, withoutTerminal, type ClaudeCommand } from './claude-commands.ts'
 import { GoalRecord, type ClaudeGoal } from './claude-goal.ts'
+import { RecordWatch } from './claude-record.ts'
 import { decide, normalizeChangeSet, OPTION, permissionOptions, type AskContext } from './claude-permissions.ts'
 import {
   answeredInput,
@@ -695,6 +696,7 @@ interface Session {
   /** Claude's notifications said already, by their keys. */
   notices: Set<string>
   goalRecord?: GoalRecord
+  watch?: RecordWatch
   goal?: ClaudeGoal | null
   /** What was last said of the goal. */
   goalSaid?: string
@@ -801,6 +803,10 @@ export class ClaudeWire implements AgentWire {
       if (sessionId === undefined || child.sessionId === sessionId) return true
     }
     return false
+  }
+
+  wentOnElsewhere(): Promise<boolean> {
+    return this.session?.watch?.moved() ?? Promise.resolve(false)
   }
 
   /** It forks Claude's own record of a session (`FORK_METHOD`), only when it may read and write Claude's store. */
@@ -929,6 +935,9 @@ export class ClaudeWire implements AgentWire {
 
   /** A request the runtime may give up on: a timeout or its signal withdraws it, and what it started goes on. */
   private bounded<T>(work: Promise<T>, method: string, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
+    // What was asked of Claude between turns may be in its record as well: a name, a mode.
+    const touched = () => this.session?.watch?.touched()
+    work.then(touched, touched)
     if (!timeoutMs && !signal) return work
     return new Promise<T>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined
@@ -1215,6 +1224,7 @@ export class ClaudeWire implements AgentWire {
       openAsks: 0,
       owedIdles: 0,
     })
+    if (session.goalRecord) session.watch = new RecordWatch(() => session.goalRecord)
     this.session = session
     void this.consume(session)
     let init: z.infer<typeof initResult>
@@ -1310,6 +1320,7 @@ export class ClaudeWire implements AgentWire {
   /** Ends a session's `query()` and waits for its process; its end is Latch's, not a crash. */
   private async closeSession(session: Session): Promise<void> {
     session.closing = true
+    session.watch?.close()
     session.backgroundTasks.clear()
     session.background = []
     session.timers = []
@@ -1698,6 +1709,7 @@ export class ClaudeWire implements AgentWire {
       for await (const message of session.query) {
         if (isRecord(message)) {
           try {
+            session.watch?.touched()
             this.onMessage(session, message)
           } catch {
             // One message Latch cannot read leaves the session going.

@@ -58,6 +58,14 @@ export class GoalRecord {
     return next
   }
 
+  /** Changes with everything written to the transcript; undefined without one. */
+  async stamp(): Promise<string | undefined> {
+    this.file ??= await this.find()
+    if (!this.file) return undefined
+    const { size, mtimeMs } = await stat(this.file)
+    return `${size}:${mtimeMs}`
+  }
+
   private async readOn(): Promise<ClaudeGoal | null | undefined> {
     this.file ??= await this.find()
     if (!this.file) return undefined
