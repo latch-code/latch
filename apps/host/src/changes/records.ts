@@ -7,7 +7,7 @@ import { chmod, lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
-import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
+import { sha256Hex, writeFilesAtomic } from '@latch-code/core/node-kit'
 import type { NotRestoredFile } from '@latch-code/protocol'
 import { RUN_ID } from '../session-meta.ts'
 
@@ -273,13 +273,31 @@ export interface ScannedSession {
   turns: TurnRecord[]
 }
 
+/** What a session's two record files hold. */
+export interface SessionRecords {
+  head?: Manifest
+  turns: TurnRecord[]
+  /** The note owed for a discard in a session with no turn to hold it. */
+  note?: TurnNote
+  /** Files the person saved with Latch's editor. */
+  edits: PersonEdit[]
+}
+
 /** One session's two record files. A missing or damaged file reads as empty; the next turn records afresh. */
 export class SessionFiles {
+  private readonly headPath: string
+  private readonly turnsPath: string
+  /** The record `head.json` is known to hold. A record is never changed in place, so the same one is not written again. */
+  private written?: Manifest
+
   constructor(
     readonly directory: string,
     readonly sessionId: string,
     readonly projectId: string,
-  ) {}
+  ) {
+    this.headPath = join(directory, 'head.json')
+    this.turnsPath = join(directory, 'turns.json')
+  }
 
   /** Whatever a session directory holds, for scans across a project. */
   static async scan(directory: string): Promise<ScannedSession | undefined> {
@@ -298,50 +316,35 @@ export class SessionFiles {
     }
   }
 
-  private owns(value: { sessionId: string; projectId: string } | undefined): boolean {
-    return value?.sessionId === this.sessionId && value.projectId === this.projectId
+  private own<T extends { sessionId: string; projectId: string }>(value: T | undefined): T | undefined {
+    return value?.sessionId === this.sessionId && value.projectId === this.projectId ? value : undefined
   }
 
-  async readHead(): Promise<Manifest | undefined> {
-    const file = await load(join(this.directory, 'head.json'), headSchema)
-    return this.owns(file) ? (file!.manifest as Manifest) : undefined
+  async read(): Promise<SessionRecords> {
+    const files = await Promise.all([load(this.headPath, headSchema), load(this.turnsPath, turnsSchema)])
+    const head = this.own(files[0])?.manifest as Manifest | undefined
+    const turns = this.own(files[1])
+    this.written = head
+    return {
+      ...(head ? { head } : {}),
+      turns: (turns?.turns ?? []) as TurnRecord[],
+      ...(turns?.note ? { note: turns.note as TurnNote } : {}),
+      edits: (turns?.edits ?? []) as PersonEdit[],
+    }
   }
 
-  async readTurns(): Promise<TurnRecord[]> {
-    const file = await load(join(this.directory, 'turns.json'), turnsSchema)
-    return this.owns(file) ? (file!.turns as TurnRecord[]) : []
-  }
-
-  /** The note owed for a discard in a session with no turn to hold it. */
-  async readNote(): Promise<TurnNote | undefined> {
-    const file = await load(join(this.directory, 'turns.json'), turnsSchema)
-    return this.owns(file) ? (file!.note as TurnNote | undefined) : undefined
-  }
-
-  /** Files the person saved with Latch's editor. */
-  async readEdits(): Promise<PersonEdit[]> {
-    const file = await load(join(this.directory, 'turns.json'), turnsSchema)
-    return this.owns(file) ? ((file!.edits ?? []) as PersonEdit[]) : []
-  }
-
-  async writeHead(head: Manifest | undefined): Promise<void> {
-    const path = join(this.directory, 'head.json')
-    if (!head) await rm(path, { force: true })
-    else await writeFileAtomic(path, JSON.stringify({ v: 1, sessionId: this.sessionId, projectId: this.projectId, manifest: head }))
-  }
-
-  async writeTurns(turns: readonly TurnRecord[], note?: TurnNote, edits?: readonly PersonEdit[]): Promise<void> {
-    await writeFileAtomic(
-      join(this.directory, 'turns.json'),
-      JSON.stringify({
-        v: 1,
-        sessionId: this.sessionId,
-        projectId: this.projectId,
-        turns,
-        ...(note ? { note } : {}),
-        ...(edits?.length ? { edits } : {}),
-      }),
-    )
+  async write({ head, turns, note, edits }: Readonly<SessionRecords>): Promise<void> {
+    const owner = { v: 1, sessionId: this.sessionId, projectId: this.projectId }
+    const same = head !== undefined && head === this.written
+    const file = { ...owner, turns, ...(note ? { note } : {}), ...(edits.length ? { edits } : {}) }
+    // After a failure below nobody knows which record the file holds.
+    delete this.written
+    if (!head) await rm(this.headPath, { force: true })
+    await writeFilesAtomic([
+      ...(head && !same ? [{ path: this.headPath, data: JSON.stringify({ ...owner, manifest: head }) }] : []),
+      { path: this.turnsPath, data: JSON.stringify(file) },
+    ])
+    if (head) this.written = head
   }
 
   async remove(): Promise<void> {

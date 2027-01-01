@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { isIgnoredPath } from '../files/ignore.ts'
 import type { FileRoot } from '../files/resolve.ts'
 import { hasSecretContent, isSecretPath } from '../files/secrets.ts'
@@ -95,7 +96,10 @@ async function captureFile(root: FileRoot, file: WalkedFile, context: CaptureCon
   return { ...plain, kept: 'skipped' }
 }
 
-/** Records the walked files; `previous` lends its entries to files whose metadata is unchanged. */
+/**
+ * Records the walked files; `previous` lends its entries to files whose metadata is unchanged. Where that is all of them
+ * and nothing went, `previous` is the record: what is kept and counted for it need not be written or counted again.
+ */
 export async function capture(
   roots: readonly FileRoot[],
   walk: Walk,
@@ -109,6 +113,16 @@ export async function capture(
     if (known && known.sig === file.sig && SETTLED.has(known.kept)) files[key] = known
     else pending.push([key, file])
   }
+  const folders = roots.map(root => ({ id: root.id, path: root.path }))
+  const complete = roots.filter(root => walk.complete.has(root.id)).map(root => root.id)
+  if (
+    previous
+    && !pending.length
+    && Object.keys(previous.files).length === walk.files.size
+    && isDeepStrictEqual(previous.folders, folders)
+    && isDeepStrictEqual(previous.complete, complete)
+  )
+    return previous
   let next = 0
   await Promise.all(
     Array.from({ length: Math.min(PARALLEL, pending.length) }, async () => {
@@ -119,12 +133,7 @@ export async function capture(
       }
     }),
   )
-  return {
-    capturedAt: new Date(context.now()).toISOString(),
-    folders: roots.map(root => ({ id: root.id, path: root.path })),
-    complete: roots.filter(root => walk.complete.has(root.id)).map(root => root.id),
-    files,
-  }
+  return { capturedAt: new Date(context.now()).toISOString(), folders, complete, files }
 }
 
 /** Two entries of one path hold the same file: same content and mode when both were read, else unchanged metadata. */
@@ -152,6 +161,7 @@ export const stateOf = (entry: Entry): FileState => ({
  * other side's folder was walked to the end; otherwise it is left out and the result is partial.
  */
 export function compare(before: Manifest, after: Manifest, omittedKeys?: ReadonlySet<string>): { changes: Change[]; partial: boolean } {
+  if (before === after) return { changes: [], partial: false }
   const walkedBefore = new Set(before.complete),
     walkedAfter = new Set(after.complete)
   const changes: Change[] = []

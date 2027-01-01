@@ -273,13 +273,12 @@ describe('retention and recovery', () => {
     // Place the recorded deletion and a head entry under the names used by an older scanner.
     const project = join(f.dataDir, 'snapshots', directoryKey(session.projectId))
     const records = new SessionFiles(join(project, 'sessions', directoryKey(session.id)), session.id, session.projectId)
-    const turns = await records.readTurns()
-    const deleted = turns[0]!.changes.find(change => change.path === 'notes.txt')!
+    const read = await records.read()
+    const deleted = read.turns[0]!.changes.find(change => change.path === 'notes.txt')!
     deleted.path = '.build/local/notes.txt'
-    await records.writeTurns(turns)
-    const head = (await records.readHead())!
-    head.files[fileKey('main', '.pnpm-store/v11/index.db')] = head.files[fileKey('main', 'source.ts')]!
-    await records.writeHead(head)
+    const { files } = read.head!
+    const head = { ...read.head!, files: { ...files, [fileKey('main', '.pnpm-store/v11/index.db')]: files[fileKey('main', 'source.ts')]! } }
+    await records.write({ ...read, head })
 
     const restarted = await f.open()
     cleanup.push(() => restarted.close())
@@ -294,10 +293,10 @@ describe('retention and recovery', () => {
     const receipt = await restarted.undoTurn({ session, turnId: 'run-1', requestId: 'undo-legacy', beforeWrite: f.beforeWrite })
     expect(receipt).toMatchObject({ restored: 0, removed: 1 })
     expect(existsSync(f.file(deleted.path))).toBe(false)
-    expect((await records.readTurns())[0]!.changes).toContainEqual(deleted)
-    expect((await records.readHead())!.files).toEqual(head.files)
+    expect((await records.read()).turns[0]!.changes).toContainEqual(deleted)
+    expect((await records.read()).head!.files).toEqual(head.files)
     await restarted.beginTurn({ session, turnId: 'run-2' })
-    expect((await records.readTurns())[1]!.between.map(change => change.path)).toEqual(['source.ts'])
+    expect((await records.read()).turns[1]!.between.map(change => change.path)).toEqual(['source.ts'])
     await restarted.settleTurn({ session, turnId: 'run-2', outcome: 'completed' })
     await restarted.recover()
     expect(await readFile(object, 'utf8')).toBe('only copy')

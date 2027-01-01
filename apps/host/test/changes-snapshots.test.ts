@@ -1,10 +1,11 @@
+import { existsSync } from 'node:fs'
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { capture, compare, type CaptureContext } from '../src/changes/capture.ts'
 import { ObjectStore, type CloneFile } from '../src/changes/objects.ts'
-import { SessionFiles, privateDirectory, type Manifest } from '../src/changes/records.ts'
+import { SessionFiles, privateDirectory, type Manifest, type TurnRecord } from '../src/changes/records.ts'
 import { FsThrottle, ProtectedIndex, fileKey, walkFolders } from '../src/changes/walk.ts'
 
 const cleanup: Array<() => Promise<void>> = []
@@ -186,8 +187,25 @@ describe('capturing a record', () => {
     expect(objectInfo.mode & 0o777).toBe(0o600)
     // An unchanged file is not read again: removing its object does not change the reused entry.
     await f.objects.remove(entry.hash!)
+    await writeFile(join(f.root, 'b.txt'), 'beta')
     const second = await capture(f.roots, await f.walk(), first, f.context())
     expect(second.files[fileKey('main', 'a.txt')]).toBe(entry)
+    expect(Object.keys(second.files)).toHaveLength(2)
+  })
+
+  it('is the record before it when nothing changed, went or came, and the walks reached as far', async () => {
+    const f = await fixture()
+    await writeFile(join(f.root, 'a.txt'), 'alpha')
+    await writeFile(join(f.root, 'b.txt'), 'beta')
+    const first = await capture(f.roots, await f.walk(), undefined, f.context())
+    expect(await capture(f.roots, await f.walk(), first, f.context())).toBe(first)
+    expect(compare(first, first)).toEqual({ changes: [], partial: false })
+    const cut = await f.walk()
+    cut.complete.clear()
+    expect(await capture(f.roots, cut, first, f.context())).toEqual({ ...first, complete: [] })
+    await rm(join(f.root, 'b.txt'))
+    const second = await capture(f.roots, await f.walk(), first, f.context())
+    expect(Object.keys(second.files)).toEqual([fileKey('main', 'a.txt')])
   })
 
   it('never reads a secret-looking name, keeps a secret by content out of the objects, and records why', async () => {
@@ -277,6 +295,17 @@ describe('comparing records', () => {
   })
 })
 
+const HEAD: Manifest = { capturedAt: '2026-10-27T00:00:00.000Z', folders: [{ id: 'main', path: '/p' }], complete: ['main'], files: {} }
+const TURN: TurnRecord = {
+  turnId: 'run-1',
+  startedAt: '2026-10-27T00:00:00.000Z',
+  state: 'running',
+  attributed: false,
+  between: [],
+  changes: [],
+  receipts: [],
+}
+
 describe('session records on disk', () => {
   it('round-trips, ignores damaged or foreign files, and refuses a store directory that is a symlink', async () => {
     const base = await realpath(await mkdtemp(join(tmpdir(), 'latch-changes-records-')))
@@ -285,30 +314,46 @@ describe('session records on disk', () => {
     await privateDirectory(directory)
     expect((await stat(directory)).mode & 0o777).toBe(0o700)
     const files = new SessionFiles(directory, 'session-1', 'project-1')
-    const head: Manifest = { capturedAt: '2026-10-27T00:00:00.000Z', folders: [{ id: 'main', path: '/p' }], complete: ['main'], files: {} }
-    await files.writeHead(head)
-    await files.writeTurns([
-      {
-        turnId: 'run-1',
-        startedAt: '2026-10-27T00:00:00.000Z',
-        state: 'running',
-        attributed: false,
-        between: [],
-        changes: [],
-        receipts: [],
-      },
-    ])
-    expect(await files.readHead()).toEqual(head)
-    expect((await files.readTurns()).map(turn => turn.turnId)).toEqual(['run-1'])
+    await files.write({ head: HEAD, turns: [TURN], edits: [] })
+    expect(await files.read()).toEqual({ head: HEAD, turns: [TURN], edits: [] })
     expect((await stat(join(directory, 'turns.json'))).mode & 0o777).toBe(0o600)
-    expect(await new SessionFiles(directory, 'session-2', 'project-1').readTurns()).toEqual([])
+    expect(await new SessionFiles(directory, 'session-2', 'project-1').read()).toEqual({ turns: [], edits: [] })
     expect(await SessionFiles.scan(directory)).toMatchObject({ sessionId: 'session-1', projectId: 'project-1' })
     await writeFile(join(directory, 'turns.json'), '{"v":1,')
-    expect(await files.readTurns()).toEqual([])
+    expect(await files.read()).toEqual({ head: HEAD, turns: [], edits: [] })
     await mkdir(join(base, 'real'))
     await symlink(join(base, 'real'), join(base, 'linked'))
     await expect(privateDirectory(join(base, 'linked'))).rejects.toMatchObject({ code: 'changes-store-insecure' })
     expect(await readdir(join(base, 'real'))).toEqual([])
     expect(await readFile(join(directory, 'head.json'), 'utf8')).toContain('"session-1"')
+  })
+
+  it('writes the record of the files once, and again after a write that failed', async () => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'latch-changes-records-')))
+    cleanup.push(() => rm(directory, { recursive: true, force: true }))
+    const headPath = join(directory, 'head.json'),
+      turnsPath = join(directory, 'turns.json')
+    const files = new SessionFiles(directory, 'session-1', 'project-1')
+    await files.write({ head: HEAD, turns: [], edits: [] })
+    const first = await stat(headPath, { bigint: true })
+    await files.write({ head: HEAD, turns: [TURN], edits: [] })
+    expect((await stat(headPath, { bigint: true })).ino).toBe(first.ino)
+    // The same when the record was read, not written, by this process.
+    const reopened = new SessionFiles(directory, 'session-1', 'project-1')
+    const { head } = await reopened.read()
+    await reopened.write({ head: head!, turns: [], edits: [] })
+    expect((await stat(headPath, { bigint: true })).ino).toBe(first.ino)
+    // A write that fails at the second file has put the first in place, or not: the next one writes both.
+    await rm(turnsPath)
+    await mkdir(turnsPath)
+    const next = { ...HEAD, complete: [] }
+    await expect(files.write({ head: next, turns: [], edits: [] })).rejects.toThrow()
+    await rm(turnsPath, { recursive: true })
+    await rm(headPath, { force: true })
+    await files.write({ head: next, turns: [TURN], edits: [] })
+    expect(await files.read()).toEqual({ head: next, turns: [TURN], edits: [] })
+    await files.write({ turns: [], edits: [] })
+    expect(existsSync(headPath)).toBe(false)
+    expect((await readdir(directory)).toSorted()).toEqual(['turns.json'])
   })
 })

@@ -395,8 +395,7 @@ export class ChangesEngine {
     if (!state) {
       state = (async (): Promise<SessionState> => {
         const files = new SessionFiles(join(project.directory, 'sessions', directoryKey(sessionId)), sessionId, project.id)
-        const [head, turns, note, edits] = await Promise.all([files.readHead(), files.readTurns(), files.readNote(), files.readEdits()])
-        return { id: sessionId, files, ...(head ? { head } : {}), turns, ...(note ? { note } : {}), edits }
+        return { id: sessionId, files, ...(await files.read()) }
       })()
       state.catch(() => project.sessions.delete(sessionId))
       project.sessions.set(sessionId, state)
@@ -420,8 +419,7 @@ export class ChangesEngine {
 
   private async save(project: ProjectState, state: SessionState): Promise<void> {
     await privateDirectory(state.files.directory)
-    await state.files.writeHead(state.head)
-    await state.files.writeTurns(state.turns, state.note, state.edits)
+    await state.files.write(state)
     project.index?.set(state.id, this.indexOf(state))
   }
 
@@ -716,35 +714,7 @@ export class ChangesEngine {
       if (edits) {
         const spellings = this.spellings(start, folders)
         await this.attribute(project, changes, edits, spellings)
-        const scopes = new Map(
-          await Promise.all(
-            roots.map(
-              async root =>
-                [
-                  root.id,
-                  await openRootGitIgnore(root, {
-                    ...(this.git ? { git: this.git } : {}),
-                    entryLimit: this.limits.gitEntries,
-                    deadlineMs: this.limits.captureMs,
-                  }),
-                ] as const,
-            ),
-          ),
-        )
-        const omittedEdits = new Set<string>()
-        for (const edit of edits) {
-          if (typeof edit.path !== 'string' || !edit.path) continue
-          const resolved = resolveEditPath(edit.path)
-          for (const folder of spellings) {
-            const rel = resolved.startsWith('/')
-              ? folder.paths
-                  .map(base => (resolved.startsWith(`${base}/`) ? resolved.slice(base.length + 1) : undefined))
-                  .find(value => value !== undefined)
-              : resolved.replaceAll('\\', '/').replace(/^\.\//u, '')
-            if (rel && (await scopes.get(folder.id)?.isIgnored(rel))) omittedEdits.add(fileKey(folder.id, rel))
-          }
-        }
-        notCovered = uncoveredEdits(edits, spellings, (folderId, rel) => omittedEdits.has(fileKey(folderId, rel)))
+        if (edits.length) notCovered = await this.uncovered(roots, edits, spellings)
       }
       state.head = end
     } else partial = true
@@ -764,6 +734,43 @@ export class ChangesEngine {
     if (await this.enforceCap(project)) await this.collect(project)
   }
 
+  /** The edited files no snapshot holds: outside the folders, or ignored in them. */
+  private async uncovered(
+    roots: readonly FileRoot[],
+    edits: readonly FileDiff[],
+    spellings: readonly FolderSpellings[],
+  ): Promise<string[]> {
+    const scopes = new Map(
+      await Promise.all(
+        roots.map(
+          async root =>
+            [
+              root.id,
+              await openRootGitIgnore(root, {
+                ...(this.git ? { git: this.git } : {}),
+                entryLimit: this.limits.gitEntries,
+                deadlineMs: this.limits.captureMs,
+              }),
+            ] as const,
+        ),
+      ),
+    )
+    const omitted = new Set<string>()
+    for (const edit of edits) {
+      if (typeof edit.path !== 'string' || !edit.path) continue
+      const resolved = resolveEditPath(edit.path)
+      for (const folder of spellings) {
+        const rel = resolved.startsWith('/')
+          ? folder.paths
+              .map(base => (resolved.startsWith(`${base}/`) ? resolved.slice(base.length + 1) : undefined))
+              .find(value => value !== undefined)
+          : resolved.replaceAll('\\', '/').replace(/^\.\//u, '')
+        if (rel && (await scopes.get(folder.id)?.isIgnored(rel))) omitted.add(fileKey(folder.id, rel))
+      }
+    }
+    return uncoveredEdits(edits, spellings, (folderId, rel) => omitted.has(fileKey(folderId, rel)))
+  }
+
   private spellings(start: Manifest, folders: readonly ProjectFolder[]): FolderSpellings[] {
     return start.folders.map(folder => ({
       id: folder.id,
@@ -775,10 +782,12 @@ export class ChangesEngine {
     const byFile = editsByFile(edits, spellings)
     const contents = new Contents({ objects: project.objects }, this.limits.readBytes)
     for (const change of changes) {
+      const own = byFile.get(fileKey(change.root, change.path)) ?? []
       const text = (state: FileState | undefined) =>
         state ? contents.load({ from: 'record', state }, change.path).then(loaded => loaded.text) : Promise.resolve(EMPTY_TEXT)
-      const [before, after] = await Promise.all([text(change.before), text(change.after)])
-      Object.assign(change, attributeChange(byFile.get(fileKey(change.root, change.path)) ?? [], before, after))
+      // A change no edit names is a command's, whatever the file holds.
+      const [before, after] = own.length ? await Promise.all([text(change.before), text(change.after)]) : []
+      Object.assign(change, attributeChange(own, before, after))
     }
   }
 
