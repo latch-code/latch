@@ -203,6 +203,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
   const open = new Map<string, OpenRun>()
   /** A run's settlement under way, which the session's next run waits for: it would otherwise find the run still open. */
   const settling = new Map<string, Promise<void>>()
+  const pendingCleanups = new Map<string, string>()
   const cleanupReceipts = new Map<string, { hash: string; result: OutputsCleanupResult }>()
 
   /** Told once both turns are on record; no run waits for this. */
@@ -427,43 +428,48 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     // The same preview can defer different outputs to whole-worktree removal.
     const hash = sha256Hex(canonicalJson([sessionId, confirm, wanted, selectedWorktrees?.toSorted() ?? []]))
     const cached = cleanupReceipts.get(replayKey)
-    if (cached) {
-      if (cached.hash !== hash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的清理操作。')
-      return { ...cached.result, replay: true }
+    const prior = cached?.hash ?? pendingCleanups.get(replayKey)
+    if (prior && prior !== hash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的清理操作。')
+    if (cached) return { ...cached.result, replay: true }
+    if (prior) throw new AppError(409, 'request-in-progress', '同一个请求正在处理。')
+    pendingCleanups.set(replayKey, hash)
+    try {
+      const recheck = () => {
+        assertFilesVisible(caller, 'run')
+        recheckDeletion?.()
+      }
+      let removed = 0
+      const result = await cleanupOutputs({
+        ...(await outputContext(session)),
+        wanted,
+        confirm,
+        selectedWorktrees,
+        beforeWrite: async plan => {
+          recheck()
+          await audited({ action: 'change.outputs-clean', actor: actorOf(caller), target: sessionId, detail: plan })
+        },
+        recheck,
+        ...(recheckDeletion
+          ? {
+              onRemoved: (count: number) => {
+                removed = count
+              },
+            }
+          : {}),
+      }).catch(async (cause: unknown) => {
+        if (!removed) throw cause
+        await context.assertSessionInput(caller, sessionId)
+        assertFilesVisible(caller, 'run')
+        const failure = cause instanceof AppError ? cause : new AppError(500, 'internal-error', '临时文件未全部清理。')
+        throw new AppError(failure.status, failure.code, failure.message, { ...failure.details, temporaryOutputsPartiallyRemoved: removed })
+      })
+      cleanupReceipts.set(replayKey, { hash, result })
+      if (cleanupReceipts.size > 512) cleanupReceipts.delete(cleanupReceipts.keys().next().value!)
+      refresh(session.id)
+      return result
+    } finally {
+      pendingCleanups.delete(replayKey)
     }
-    const recheck = () => {
-      assertFilesVisible(caller, 'run')
-      recheckDeletion?.()
-    }
-    let removed = 0
-    const result = await cleanupOutputs({
-      ...(await outputContext(session)),
-      wanted,
-      confirm,
-      selectedWorktrees,
-      beforeWrite: async plan => {
-        recheck()
-        await audited({ action: 'change.outputs-clean', actor: actorOf(caller), target: sessionId, detail: plan })
-      },
-      recheck,
-      ...(recheckDeletion
-        ? {
-            onRemoved: (count: number) => {
-              removed = count
-            },
-          }
-        : {}),
-    }).catch(async (cause: unknown) => {
-      if (!removed) throw cause
-      await context.assertSessionInput(caller, sessionId)
-      assertFilesVisible(caller, 'run')
-      const failure = cause instanceof AppError ? cause : new AppError(500, 'internal-error', '临时文件未全部清理。')
-      throw new AppError(failure.status, failure.code, failure.message, { ...failure.details, temporaryOutputsPartiallyRemoved: removed })
-    })
-    cleanupReceipts.set(replayKey, { hash, result })
-    if (cleanupReceipts.size > 512) cleanupReceipts.delete(cleanupReceipts.keys().next().value!)
-    refresh(session.id)
-    return result
   }
 
   async function route(request: CallerRequest): Promise<boolean> {

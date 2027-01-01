@@ -848,10 +848,34 @@ describe('gitignored turn filtering and generated outputs cleanup', () => {
     )
 
     const requestId = randomUUID()
-    const cleaned = await owner.json<OutputsCleanupResult>(`tasks/${sessionId}/outputs/cleanup`, {
-      method: 'POST',
-      body: { files: wanted, confirm: preview.planHash, requestId },
+    const cleanupPath = `tasks/${sessionId}/outputs/cleanup`
+    const body = { files: wanted, confirm: preview.planHash, requestId }
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
     })
+    const read = t.host.bridge.detail.bind(t.host.bridge)
+    const blocked = vi.spyOn(t.host.bridge, 'detail').mockImplementationOnce(async id => {
+      await gate
+      return read(id)
+    })
+    const firstCleanup = owner.json<OutputsCleanupResult>(cleanupPath, { method: 'POST', body })
+    try {
+      await vi.waitFor(() => expect(blocked).toHaveBeenCalled())
+      for (const [payload, error] of [
+        [body, 'request-in-progress'],
+        [{ ...body, files: wanted.slice(0, 1) }, 'request-conflict'],
+      ] as const) {
+        const concurrent = await owner.request(cleanupPath, { method: 'POST', body: payload })
+        expect(concurrent.status).toBe(409)
+        expect(await concurrent.json()).toMatchObject({ error })
+      }
+      expect(existsSync(join(t.workspaceRoot, 'test-results', 'shots', 'one.png'))).toBe(true)
+    } finally {
+      release()
+      blocked.mockRestore()
+    }
+    const cleaned = await firstCleanup
     expect(cleaned).toMatchObject({ removed: 1, skipped: 2 })
     expect(existsSync(join(t.workspaceRoot, 'test-results', 'shots', 'one.png'))).toBe(false)
     expect(existsSync(join(t.workspaceRoot, 'test-results', 'shots', 'edited.png'))).toBe(true)
