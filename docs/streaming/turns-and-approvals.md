@@ -24,7 +24,7 @@ sources:
 
 内置个人聊天按当前权限档位核对发送、追加与排队派发所需审批权（已接收的同号请求仍按原回执核对；因档位变化暂发不出的排队项留在队列中）。自建 Agent 改绑其他电脑后，原 Host 在 `sessions-meta.json` 保留最近 4,096 条接收记录（原会话、设备、`requestId`、请求体 SHA-256 与接收方式，删会话即清），供原设备以相同内容重试核对。客户端经 `api.ts` 发出的请求遇到 `429 rate-limited` 且 `retryAfter <= 5s` 时自动等待并安全重试一次。撤销文件改动后的首条用户消息最前端附带给 Agent 的事实说明，消息文本即为实际发出内容。
 
-- **消息身份稳定。** 每次模型调用在收到首字前分配固定 `liveMessageId`：流式增量只更新内存 `liveText` 与 `liveReasoning`，正常完成或截断保留时最终 assistant 消息沿用同一 ID（`TaskDetail` 绝不同时出现同 ID 的 live 消息与已提交消息；ACP 约每 2 秒落盘在途回复，Host 强退重启后沿用该 ID 固化为中断轮回复；Harness 报告 `readRetry` 从头重生成时清空 `liveText` 但保持 ID 不变）。DOM 按 `message.id` 渲染 `data-message-id`，折叠进 `hidden="until-found"` 容器与尾轮转历史均保持同一节点 key，不破坏展开态、选区与查找锚点。
+- **消息身份稳定。** 每次模型调用在收到首字前分配固定 `liveMessageId`：流式增量只更新内存 `liveText` 与 `liveReasoning`，正常完成或截断保留时最终 assistant 消息沿用同一 ID（`TaskDetail` 绝不同时出现同 ID 的 live 消息与已提交消息；ACP 约每 2 秒落盘在途回复，Host 强退重启后沿用该 ID 固化为中断轮回复）。DOM 按 `message.id` 渲染 `data-message-id`，折叠进 `hidden="until-found"` 容器与尾轮转历史均保持同一节点 key，不破坏展开态、选区与查找锚点。
 - **工具串行结算与审批位置。** 收到完整模型 `finish` 事件后先持久化助手正文与工具批次再串行执行（缺少 `finish` 视为失败，Standard 不派发未确认调用；纯 chat 模式隐藏失败的工具尝试）。工具行 ID 固定为 `tool:<callId>`，沿 `queued → awaiting-approval → running → completed/failed/cancelled` 原地演进（拒绝直接结算，不经 `running`）；崩溃中断的工具结果未知，绝不自动重放或回滚。审批卡片固定在输入框上方抽屉（带 `toolCallId` 时复用对应工具行描述与差异），Host 在异步等待前串行认领审批，重复或迟到决定一律拒绝。
 - **运行标识与活动阶段。** 每次运行分配 `TaskSummary.runId`（恢复会话尚未落盘新一轮记录时摘要亦投影 `running`/`starting` 与新 `runId`，使此时点击停止能准确终止本轮）。`activity` 取 `tracking`（开始前扫描项目基线，列表摘要暂记为 `starting`/`model`）、`starting`、`model`、`tool`、`approval`、`cancelling`，`since` 仅在阶段切换时更新；携带 `harnessQueue` 时展示排队状态与名次。取消请求必须等待 Provider 与工具真实中止并落盘后才确认，网络失败绝不能显示为已取消。
 

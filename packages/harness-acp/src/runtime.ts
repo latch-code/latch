@@ -5256,6 +5256,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const at = this.now()
       if (run.segment)
         this.updateAppliers.settleSegment(run, task, status === 'idle' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed')
+      this.updateAppliers.endRetry(run, task)
       if (status === 'idle' && run.live) this.checkRoute(run, run.live, notes)
       const tools = this.tools.get(run.taskId)
       const unknown: UnknownResult[] = []
@@ -7709,27 +7710,21 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (run && call && run.calls !== 'unknown') run.calls = addCallTokens(run.calls, call) ?? 'unknown'
     // Anything the turn writes means its request left the queue.
     if (run?.queue && QUEUE_ENDS.has(update.sessionUpdate)) run.queue = undefined
+    const retry = this.selection.profile?.readRetry?.(update)
+    if (retry) {
+      if (run) this.updateAppliers.showRetry(run, task, retry)
+      return
+    }
+    if (run?.retryRow && QUEUE_ENDS.has(update.sessionUpdate)) this.updateAppliers.endRetry(run, task)
     let messagesUnchanged = false
     let staticUnchanged = false
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
       case 'agent_thought_chunk': {
-        const retry = this.selection.profile?.readRetry?.(update)
-        if (retry && retry.kind !== 'restart') {
-          messagesUnchanged = !this.updateAppliers.showRetry(task, run, accountName(this.context, live.account), retry)
-          staticUnchanged = true
-          break
-        }
         if (run && update.content && typeof update.content === 'object' && Reflect.get(update.content, 'type') === 'image')
           run.sensitiveOutput = true
         const parsed = chunkUpdate.safeParse(update)
         if (!parsed.success) return
-        if (retry && run?.segment?.text) {
-          run.segment.text = ''
-          // What was withdrawn must not come back from the saved copy.
-          this.writePump.markDraft(taskId)
-          this.notify(taskId)
-        }
         const acpMessageId = parsed.data.messageId && parsed.data.messageId.length <= 200 ? parsed.data.messageId : undefined
         if (parsed.data.content.type === 'image' && update.sessionUpdate === 'agent_message_chunk') {
           if (!this.options.saveAttachment) return

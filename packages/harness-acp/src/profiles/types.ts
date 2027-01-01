@@ -205,12 +205,13 @@ interface HarnessExtensions {
   readonly notifications?: Readonly<Record<string, (params: unknown, sessionKey: string) => SessionUpdate | undefined>>
 }
 
-/**
- * A chunk in which the harness reports retrying a model call, rather than the model writing. `attempt`: it waits and
- * asks the service again. `interrupted`: the reply broke off and is being generated again. `restart`: the first text of
- * the reply generated again.
- */
-export type RetryReport = { kind: 'attempt'; attempt: number; of: number; reason: string } | { kind: 'interrupted' } | { kind: 'restart' }
+/** The harness asks the model's service again after an error: the `attempt`th time, of at most `of`, in `waitMs`. */
+export interface RetryReport {
+  attempt?: number
+  of?: number
+  waitMs?: number
+  reason?: string
+}
 
 /**
  * What an error written as a reply was about: the model service, the account's own limit, the login, a full context, a
@@ -757,7 +758,7 @@ export interface HarnessProfile {
    * way. Returns the update to read; it never adds what the harness did not send.
    */
   normalizeUpdate?(update: SessionUpdate): SessionUpdate
-  /** Reads a chunk that reports a retry. Absent, or undefined for a chunk: it is the model's text or thinking. */
+  /** Reads an update that only reports a retry. Absent, or undefined for an update: it is what it says it is. */
   readRetry?(update: SessionUpdate): RetryReport | undefined
   /** Reads a tool call update that reports the harness refusing the call itself. Absent, or undefined: it says no such thing. */
   readDenial?(update: SessionUpdate): ToolDenial | undefined

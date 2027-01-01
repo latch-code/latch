@@ -94,12 +94,16 @@ export function readQueue(ctx: RuntimeContext, run: Run | undefined, sessionId: 
   return true
 }
 
-function retryText(state: NonNullable<Run['retry']>, accountName: string): string {
-  const title = state.interrupted ? `回复中途中断${state.reason ? `（${state.reason}）` : ''}，从头重新生成` : (state.reason ?? '请求失败')
-  // A record that stays true after the turn: the agent never says whether a retry worked, and output that follows may
-  // come after a retry of one of its own helper calls.
-  return `${accountName} 重试：${title}${state.attempt ? `\n第 ${state.attempt.attempt} 次重试，最多 ${state.attempt.of} 次` : ''}`
+/** In words that stay true where the line outlives the turn: the harness never says whether a retry worked. */
+export function retryText({ attempt, of, waitMs, reason }: RetryReport, accountName: string): string {
+  const parts = [
+    ...(attempt !== undefined ? [`第 ${attempt}${of !== undefined ? `/${of}` : ''} 次`] : []),
+    ...(waitMs !== undefined && waitMs > 0 ? [`等待 ${formatWait(waitMs)}`] : []),
+  ]
+  return `${accountName} 重试${parts.length ? `（${parts.join('，')}）` : ''}${reason ? `：${reason}` : ''}`
 }
+
+const formatWait = (ms: number): string => (ms < 120_000 ? `${Math.ceil(ms / 1000)} 秒` : `${Math.ceil(ms / 60_000)} 分钟`)
 
 function messageId(task: AcpTask, acpMessageId: string | undefined): string {
   if (acpMessageId) {
@@ -225,35 +229,35 @@ export class UpdateAppliers {
     private readonly host: UpdateAppliersHost,
   ) {}
 
-  /**
-   * One row for a run of retries, patched in place while nothing follows it. A reply that broke off loses the text that
-   * arrived of it, since it is generated again from the start under the same ID; its thinking stays, as it happened.
-   */
-  showRetry(task: AcpTask, run: Run | undefined, accountName: string, report: Exclude<RetryReport, { kind: 'restart' }>): boolean {
-    const last = task.messages.at(-1)
-    const state: NonNullable<Run['retry']> =
-      run?.retry && (run.retry.pending || last?.id === run.retry.id)
-        ? run.retry
-        : { id: randomUUID(), interrupted: false, ...(run?.segment?.text ? { pending: true } : {}) }
-    if (report.kind === 'interrupted') {
-      state.interrupted = true
-      state.pending = false
-      if (run?.segment) {
-        run.segment.text = ''
-        this.host.writePump.markDraft(task.summary.id)
-      }
-    } else {
-      state.interrupted = false
-      // The service's error can echo part of a key.
-      state.reason = clip(this.context.redact(report.reason).replace(/\s+/gu, ' ').trim(), 300) || undefined
-      state.attempt = { attempt: report.attempt, of: report.of }
+  /** One row for a run of retries, after what was written so far and patched in place. */
+  showRetry(run: Run, task: AcpTask, report: RetryReport): void {
+    if (run.segment) this.settleSegment(run, task, 'completed')
+    // The service's error can echo part of a key.
+    const reason = report.reason && clip(this.context.redact(report.reason).replace(/\s+/gu, ' ').trim(), 300)
+    const text = retryText({ ...report, reason }, this.host.runAccountName(run))
+    const last = task.messages.length - 1
+    if (run.retryRow && task.messages[last]?.id === run.retryRow) editableRow(task.messages, last).text = text
+    else {
+      run.retryRow = randomUUID()
+      task.messages.push({ id: run.retryRow, role: 'system', text, createdAt: this.host.now() })
     }
-    if (run) run.retry = state
-    if (state.pending) return false
-    const text = retryText(state, accountName)
-    if (last?.id === state.id) editableRow(task.messages, task.messages.length - 1).text = text
-    else task.messages.push({ id: state.id, role: 'system', text, createdAt: this.host.now() })
-    return true
+    this.retryChanged(task)
+  }
+
+  /** The turn goes on or ends. With a row after it the line stays, since rows are known by their place while a turn runs. */
+  endRetry(run: Run, task: AcpTask): void {
+    if (!run.retryRow) return
+    const gone = task.messages.at(-1)?.id === run.retryRow
+    delete run.retryRow
+    if (!gone) return
+    task.messages.pop()
+    this.retryChanged(task)
+  }
+
+  private retryChanged(task: AcpTask): void {
+    this.host.touch(task, 'soon')
+    this.host.mark(task.summary.id)
+    this.host.notify(task.summary.id)
   }
 
   /**
@@ -347,8 +351,8 @@ export class UpdateAppliers {
 
   appendLive(run: Run, task: AcpTask, kind: 'text' | 'reasoning', piece: string, acpMessageId: string | undefined): void {
     let segment = run.segment
-    // A new message, or output after a retry that left the reply before it standing: that reply settles, the retry after it.
-    if (segment && (run.retry?.pending || (acpMessageId && segment.acpMessageId && segment.acpMessageId !== acpMessageId))) {
+    // A new message: the reply before it settles.
+    if (segment && acpMessageId && segment.acpMessageId && segment.acpMessageId !== acpMessageId) {
       this.settleSegment(run, task, 'completed')
       segment = undefined
     }
@@ -365,8 +369,6 @@ export class UpdateAppliers {
     if (kind === 'text') {
       // Only a matching completed native item can establish the phase of the whole streamed text.
       if (this.context.selection.profile?.wire === 'codex') segment.codexPhase = 'unconfirmed'
-      // A retry after this text is another one, with its own row.
-      run.retry = undefined
       segment.text = append(segment.text, piece)
       segment.reasoningTimer.text()
     } else {
@@ -411,19 +413,10 @@ export class UpdateAppliers {
         run.openCodexRows ??= new Map()
         run.openCodexRows.set(segment.acpMessageId, { index: task.messages.length - 1, id: segment.id })
       }
-    } else if (!run.retry?.pending && !run.heldNotices) return
+    } else if (!run.heldNotices) return
     if (run.heldNotices) {
       task.messages.push(...run.heldNotices)
       delete run.heldNotices
-    }
-    if (run.retry?.pending) {
-      run.retry.pending = false
-      task.messages.push({
-        id: run.retry.id,
-        role: 'system',
-        text: retryText(run.retry, this.host.runAccountName(run)),
-        createdAt: this.host.now(),
-      })
     }
     this.host.touch(task, 'soon', { staticUnchanged: true })
     this.host.mark(task.summary.id, { keepCaches: true })

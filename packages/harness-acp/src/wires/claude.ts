@@ -33,6 +33,7 @@ import {
   MCP_STATUS_METHOD,
   MCP_STATUS_UPDATE,
   QUOTA_READ_METHOD,
+  RETRY_META,
   RPC,
   RpcError,
   SESSION_MOVED_UPDATE,
@@ -2311,24 +2312,21 @@ export class ClaudeWire implements AgentWire {
       this.noteTurnActivity(session, this.turn)
       const attempt = typeof message.attempt === 'number' && Number.isFinite(message.attempt) ? message.attempt : undefined
       const maxRetries = typeof message.max_retries === 'number' && Number.isFinite(message.max_retries) ? message.max_retries : undefined
-      const progress =
-        attempt !== undefined && maxRetries !== undefined
-          ? `（第 ${attempt}/${maxRetries} 次）`
-          : attempt !== undefined
-            ? `（第 ${attempt} 次）`
-            : ''
       const parts: string[] = []
       if (typeof message.error === 'string' && message.error.trim()) parts.push(message.error.trim())
       if (typeof message.error_status === 'number' && Number.isFinite(message.error_status)) parts.push(`HTTP ${message.error_status}`)
       if (isRecord(message.no_response)) parts.push('首字节超时')
-      if (typeof message.retry_delay_ms === 'number' && Number.isFinite(message.retry_delay_ms) && message.retry_delay_ms > 0) {
-        parts.push(`${Math.ceil(message.retry_delay_ms / 1000)}s 后重试`)
-      }
-      const reason = parts.length ? `：${parts.join('，')}` : ''
+      const delay = message.retry_delay_ms
       this.update(session, {
-        sessionUpdate: 'notice',
-        severity: 'warning',
-        title: this.redactAndClip(`请求重试中${progress}${reason}`, 300),
+        sessionUpdate: 'session_info_update',
+        _meta: {
+          [RETRY_META]: {
+            ...(attempt !== undefined ? { attempt } : {}),
+            ...(maxRetries !== undefined ? { of: maxRetries } : {}),
+            ...(typeof delay === 'number' && Number.isFinite(delay) ? { waitMs: delay } : {}),
+            ...(parts.length ? { reason: this.redactAndClip(parts.join('，'), 300) } : {}),
+          },
+        },
       })
       return
     }

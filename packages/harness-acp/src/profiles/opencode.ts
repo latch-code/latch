@@ -5,9 +5,30 @@ import { opencodeQuota } from '../quota.ts'
 import { bareVersion } from '../version-line.ts'
 import { openCodeFailure } from './failure-codes.ts'
 import { prefixedModels } from './gateway-model.ts'
-import type { CommandRule, HarnessProfile, LoginStatus, ProjectedChild, ReleaseSource } from './types.ts'
+import type { CommandRule, HarnessProfile, LoginStatus, ProjectedChild, ReleaseSource, RetryReport, SessionUpdate } from './types.ts'
 import { routeContextTokens } from './route-window.ts'
 import { readOpenCodeSubagentCall } from './subagent-calls.ts'
+
+const count = z.number().int().nonnegative().optional().catch(undefined)
+/** Its `attempt` counts the first send too (2.7.0), and it names no maximum. The error's `response` is left unread. */
+const openCodeRetry = z.object({
+  'opencode/retry': z.object({
+    attempt: count,
+    nextRetryAt: z.string().optional().catch(undefined),
+    error: z.object({ message: z.string().optional() }).optional().catch(undefined),
+  }),
+})
+
+function readOpenCodeRetry(update: SessionUpdate): RetryReport | undefined {
+  const retry = update.sessionUpdate === 'session_info_update' ? openCodeRetry.safeParse(update._meta).data?.['opencode/retry'] : undefined
+  if (!retry) return undefined
+  const waitMs = Date.parse(retry.nextRetryAt ?? '') - Date.now()
+  return {
+    ...(retry.attempt ? { attempt: Math.max(1, retry.attempt - 1) } : {}),
+    ...(waitMs > 0 ? { waitMs } : {}),
+    ...(retry.error?.message ? { reason: retry.error.message } : {}),
+  }
+}
 
 /**
  * Every tool asks except reading, which skips `.env` files. Subagents: 1.x's ACP drops a subagent's requests unanswered,
@@ -308,6 +329,7 @@ export const opencodeAcpProfile: HarnessProfile = {
     const { messageId: _part, ...rest } = update
     return rest as typeof update
   },
+  readRetry: readOpenCodeRetry,
   // 1.4 to 1.14 read a model back as `<provider>/<id>/<level>` after a pick of `<provider>/<id>`.
   configValueMatches: (configId, asked, reported) =>
     configId === 'model' && reported.startsWith(`${asked}/`) && !reported.slice(asked.length + 1).includes('/'),
@@ -364,7 +386,6 @@ export const OPENCODE_DIRECT_MINIMUM = '2.2.6'
  * acp` does, so the modes, option IDs, session IDs, configuration, rules and the gateway's delivery are those above.
  */
 export const opencodeProfile: HarnessProfile = {
-  failureCode: openCodeFailure,
   ...opencodeAcpProfile,
   // 2: `serve --stdio` with its warnings on stderr, leftover claims of Latch's sessions released (`wires/opencode.ts`).
   version: 2,

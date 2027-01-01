@@ -1,7 +1,7 @@
-import { QUOTA_READ_METHOD } from '../protocol.ts'
+import { QUOTA_READ_METHOD, RETRY_META } from '../protocol.ts'
 import { claudeErrorQuota, claudeUsageQuota, claudeUsageRead } from '../quota.ts'
 import type { ModelRoute } from '@latch-code/sdk'
-import type { CommandPolicy, GatewayPlace, HarnessProfile, LoginCheck, SessionUpdate, ToolDenial } from './types.ts'
+import type { CommandPolicy, GatewayPlace, HarnessProfile, LoginCheck, RetryReport, SessionUpdate, ToolDenial } from './types.ts'
 import { claudeFailure } from './failure-codes.ts'
 import { routeContextTokens } from './route-window.ts'
 import { readClaudeSubagentCall } from './subagent-calls.ts'
@@ -405,6 +405,8 @@ export const claudeProfile: HarnessProfile = {
   // 2: a session a person starts by hand begins in the mode Claude's own settings configure (docs/HARNESSES.md#起始档).
   version: 2,
   wire: 'claude',
+  readRetry: update =>
+    update.sessionUpdate === 'session_info_update' ? (update._meta as { [RETRY_META]?: RetryReport } | undefined)?.[RETRY_META] : undefined,
   accountSwitch: true,
   gateway: {
     ...CLAUDE_GATEWAY,

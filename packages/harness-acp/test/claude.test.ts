@@ -24,7 +24,7 @@ import {
   type ClaudeSpawnOptions,
 } from '../src/wires/claude.ts'
 import { AgentProcess, ConnectionClosed, groupAlive, killProcess, type ExitInfo, type SpawnSpec } from '../src/wires/process.ts'
-import { RpcError, TOKENS_UPDATE } from '../src/protocol.ts'
+import { RETRY_META, RpcError, TOKENS_UPDATE } from '../src/protocol.ts'
 import { claudeErrorQuota, claudeUsageQuota, claudeUsageRead } from '../src/quota.ts'
 import { ForkRefused, type WireHandlers } from '../src/wires/types.ts'
 import { FakeQuery, harness, MODELS, optionValue, SESSION, SPEC, tick, TOKEN, updates, type Harness } from './helpers/claude-query.ts'
@@ -2056,13 +2056,14 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
     expect(updates(h, 'plan').map(update => update.entries)).toEqual([[{ content: 'Old task', status: 'pending', priority: 'medium' }], []])
     const notices = updates(h, 'notice')
     expect(notices[0]).toMatchObject({ severity: 'info', title: 'status ok [redacted]' })
-    expect(notices[1]).toMatchObject({ severity: 'warning', title: expect.stringMatching(/第 2\/5 次.*HTTP 529.*3s 后重试/u) })
-    expect(String(notices[1]!.title)).not.toContain(TOKEN)
-    expect(notices[2]).toMatchObject({ severity: 'warning', description: 'local policy [redacted]' })
-    expect(notices[3]).toMatchObject({ severity: 'warning', title: expect.stringContaining('claude-sonnet-5') })
-    expect(notices[4]).toMatchObject({ severity: 'warning', description: 'refused [redacted]' })
-    expect(notices[5]).toMatchObject({ severity: 'warning', title: expect.stringMatching(/会话记录、全局配置.*ENOSPC/u) })
-    expect(notices[6]).toMatchObject({ severity: 'warning', title: 'Claude 进程正在关闭（host_exit [redacted]）' })
+    expect(updates(h, 'session_info_update').flatMap(item => (item._meta ? [item._meta] : []))).toEqual([
+      { [RETRY_META]: { attempt: 2, of: 5, waitMs: 2500, reason: 'overloaded [redacted]，HTTP 529' } },
+    ])
+    expect(notices[1]).toMatchObject({ severity: 'warning', description: 'local policy [redacted]' })
+    expect(notices[2]).toMatchObject({ severity: 'warning', title: expect.stringContaining('claude-sonnet-5') })
+    expect(notices[3]).toMatchObject({ severity: 'warning', description: 'refused [redacted]' })
+    expect(notices[4]).toMatchObject({ severity: 'warning', title: expect.stringMatching(/会话记录、全局配置.*ENOSPC/u) })
+    expect(notices[5]).toMatchObject({ severity: 'warning', title: 'Claude 进程正在关闭（host_exit [redacted]）' })
     // Only the session-scoped fallback emitted a config_option_update.
     expect(updates(h, 'config_option_update')).toHaveLength(1)
     expect(optionValue(updates(h, 'config_option_update')[0]!.configOptions, 'model')).toBe('sonnet')

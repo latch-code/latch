@@ -385,11 +385,8 @@ export interface Run {
   continuationUsage?: TurnTokens
   /** Gateway requests of the process when the prompt was sent, for a session on a route. */
   gatewayMark?: number
-  /**
-   * The row that reports the agent retrying a model call, and what it says. `pending` while the reply it cut off is still
-   * live: the row goes after that reply, once the agent drops it to generate it again or it settles.
-   */
-  retry?: { id: string; interrupted: boolean; pending?: boolean; reason?: string; attempt?: { attempt: number; of: number } }
+  /** The row that says the Harness asks its model's service again: gone at the next output. */
+  retryRow?: string
   /** The Harness says the person waits in its service's queue (`RunLive.harnessQueue`); gone at the turn's first output. */
   queue?: { position?: number; message?: string }
   /** The session's tokens before this turn, and this turn's as the Harness reported them (`TurnStats.usage`). */

@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { DriverTaskDetail } from '@latch-code/protocol'
-import { RPC, RpcError } from '../src/protocol.ts'
+import { claudeProfile } from '../src/profiles/claude-agent.ts'
+import { RETRY_META, RPC, RpcError } from '../src/protocol.ts'
 import { sendWhenFree } from '../src/runtime/busy-retry.ts'
 import { didSomething } from '../src/runtime/endings.ts'
 import type { AcpTask, Run } from '../src/runtime/types.ts'
+import { retryText } from '../src/runtime/update-appliers.ts'
 import { fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
 
 const steps = (...list: unknown[]) => `steps ${JSON.stringify(list)}`
@@ -160,6 +162,50 @@ describe('a prompt refused because the agent is busy', () => {
     expect(send).toHaveBeenCalledTimes(6)
     await expect(sendWhenFree({ cancelRequested: true } as Run, refused, send, [0])).rejects.toMatchObject({ code: RPC.cancelled })
     expect(send).toHaveBeenCalledTimes(7)
+  })
+})
+
+describe('a model call that is tried again', () => {
+  const OPENCODE = { FAKE_ACP_CONFIG: 'legacy' }
+  const retry = (attempt: number, message = 'Rate limited') => {
+    const nextRetryAt = new Date(Date.now() + 30_000).toISOString()
+    const body = 'never shown'
+    return update('session_info_update', { _meta: { 'opencode/retry': { attempt, nextRetryAt, error: { message, response: { body } } } } })
+  }
+  const tryAgain = update('session_info_update', { _meta: { 'opencode/retry': null } })
+
+  it('is one line, patched in place, that a stop takes away', async () => {
+    const fixture = await fakeAgent(OPENCODE, {}, { presetId: 'opencode' })
+    const bridge = await fixture.open()
+    const token = `lmg1.${'a'.repeat(43)}`
+    const id = await fixture.start(bridge, steps({ say: 'half' }, retry(2), tryAgain, retry(3, `Bad key\n${token}`), { wait: 60_000 }))
+    const shown = await until(bridge, id, detail => systemText(detail).includes('Bad key'))
+    expect(rows(shown)).toEqual([
+      ['assistant', 'half'],
+      ['system', expect.stringMatching(/^Fake 重试（第 2 次，等待 \d+ 秒）：Bad key \S*$/u)],
+    ])
+    expect(systemText(shown)).not.toContain(token)
+    await bridge.cancel(id)
+    expect(rows(await settled(bridge, id))).toEqual([['assistant', 'half']])
+  })
+
+  it('goes with the next output, and stays where another row came after it', async () => {
+    expect(rows(await turn(steps(retry(2), tryAgain, { say: 'Done.' }), 'opencode', OPENCODE))).toEqual([['assistant', 'Done.']])
+    const notice = update('notice', { severity: 'info', title: 'Low on space' })
+    const kept = rows(await turn(steps(retry(2), notice, retry(3), { say: 'Done.' }), 'opencode', OPENCODE))
+    expect(kept.map(([role, text]) => [role, text!.split('（')[0]])).toEqual([
+      ['system', 'Fake 重试'],
+      ['system', 'Fake 提示：Low on space'],
+      ['assistant', 'Done.'],
+    ])
+  })
+
+  it('of Claude’s names how many there are at most', async () => {
+    const report = { attempt: 2, of: 5, waitMs: 2_500, reason: 'overloaded' }
+    expect(claudeProfile.readRetry!({ sessionUpdate: 'session_info_update', _meta: { [RETRY_META]: report } })).toEqual(report)
+    expect(claudeProfile.readRetry!({ sessionUpdate: 'session_info_update', title: 'A name' })).toBeUndefined()
+    expect(retryText(report, 'Claude')).toBe('Claude 重试（第 2/5 次，等待 3 秒）：overloaded')
+    expect(retryText({ waitMs: 5 * 3_600_000 }, 'Claude')).toBe('Claude 重试（等待 300 分钟）')
   })
 })
 

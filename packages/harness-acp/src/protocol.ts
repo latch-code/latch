@@ -45,6 +45,8 @@ export const messageReplaced = z.object({
 })
 /** In `_meta` of a session's setup answer: the goal the session was opened with, as `GOAL_UPDATE` carries it. */
 export const GOAL_META = 'latch/goal'
+/** In `_meta` of a `session_info_update` of Latch's own wires: a `RetryReport`. */
+export const RETRY_META = 'latch/retry'
 /**
  * The harness went on in another session of its own, as after its own command to start over: `{ sessionUpdate, next,
  * cleared }`, sent for the session it left. `cleared`: its model sees nothing of the conversation so far.
