@@ -191,7 +191,12 @@ describe('a drawing in a reply', () => {
           await page.reload()
           await openSession(page, sessionId)
           const reply = page.locator('.turn-reply .message-content').first()
-          await reply.scrollIntoViewIfNeeded()
+          // A drawing is made as it nears the view. The page follows its end while the last reply's drawings come in, and
+          // takes a script's scroll back; a wheel is the reader's.
+          const transcript = page.locator('.transcript')
+          await transcript.hover()
+          await page.mouse.wheel(0, -10_000)
+          await expect.poll(() => transcript.evaluate(element => element.scrollTop)).toBe(0)
           // Touch screens show the source first, as for Mermaid, and draw on request.
           if (viewport.touch) await reply.getByRole('button', { name: '显示图表', exact: true }).click()
           const image = reply.getByRole('img', { name: 'Latch 请求路径', exact: true })

@@ -736,7 +736,8 @@ describe('streamed messages in the real workspace', () => {
       await expect.poll(async () => (await geometry(page)).gap, { interval: 20 }).toBeLessThanOrEqual(4)
       await page.getByRole('button', { name: '回到最新', exact: true }).waitFor({ state: 'hidden' })
 
-      // While a turn runs, pressing modifier keys (⌘ or Shift) keeps the send button face stable without flickering.
+      // While a turn runs, holding ⌘ in the input shows what ⌘Enter does instead, and Shift alone changes nothing. The
+      // button's name stays the default, and its width the same.
       const running = new ControlledReply()
       replies.set('核对按住修饰键', running)
       await input.fill('核对按住修饰键')
@@ -752,9 +753,16 @@ describe('streamed messages in the real workspace', () => {
       expect(await shown.textContent()).toBe('立即发送')
       await page.keyboard.up('Shift')
       await page.keyboard.down('Meta')
-      expect(await shown.textContent()).toBe('立即发送')
+      await expect.poll(() => shown.textContent()).toBe('排队')
       expect(await button.evaluate(element => (element as HTMLElement).offsetWidth)).toBe(width)
+      const inset = await button.evaluate(element => {
+        const buttonBox = element.getBoundingClientRect()
+        const faceBox = element.querySelector('.queue-button-face:not([aria-hidden])')!.getBoundingClientRect()
+        return { left: faceBox.left - buttonBox.left, right: buttonBox.right - faceBox.right }
+      })
+      expect(Math.abs(inset.left - inset.right)).toBeLessThanOrEqual(1)
       await page.keyboard.up('Meta')
+      await expect.poll(() => shown.textContent()).toBe('立即发送')
       expect(await promptValue(input)).toBe('排在后面的话')
       running.finish()
       await expect.poll(async () => (await host.bridge.detail(id)).summary.status, { interval: 20 }).toBe('idle')

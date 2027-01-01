@@ -246,6 +246,8 @@ describe('sidebar rows', () => {
       const remote = 'desktop-test-remote'
       await page.addInitScript(hostId => {
         const local = { hostId: 'desktop-test-here', name: '本机', local: true, state: 'online' }
+        // One time for both sessions: two readings of the clock can differ, and the newer session is listed first.
+        const updatedAt = new Date().toISOString()
         const other = {
           hostId,
           name: 'devbox',
@@ -260,7 +262,7 @@ describe('sidebar rows', () => {
               mark: 'codex',
               status: 'running',
               project: { id: 'ui', name: 'pc-studio' },
-              updatedAt: new Date().toISOString(),
+              updatedAt,
             },
             {
               taskId: 'other-idle',
@@ -268,7 +270,7 @@ describe('sidebar rows', () => {
               mark: 'codex',
               status: 'idle',
               project: { id: 'ui', name: 'pc-studio' },
-              updatedAt: new Date().toISOString(),
+              updatedAt,
             },
           ],
           agents: [{ id: 'design', name: '设计助手', status: 'running', available: true }],
