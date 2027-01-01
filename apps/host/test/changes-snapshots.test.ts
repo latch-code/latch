@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FsThrottle, capture, compare, type CaptureContext } from '../src/changes/capture.ts'
 import { ObjectStore, type CloneFile } from '../src/changes/objects.ts'
 import { SessionFiles, privateDirectory, type Manifest, type TurnRecord } from '../src/changes/records.ts'
@@ -212,6 +212,39 @@ describe('walking session folders', () => {
 })
 
 describe('capturing a record', () => {
+  it('keeps both halves of a large first record, deduplicating content and isolating failed writes', async () => {
+    const f = await fixture()
+    const values = Array.from({ length: 1100 }, (_, i) => 'line ' + i)
+    for (const value of values) writeFileSync(join(f.root, value + '.txt'), value)
+    writeFileSync(join(f.root, 'copy.txt'), values[0]!)
+    writeFileSync(join(f.root, '.env.local'), 'private')
+    // Block one bucket after reading so the failure happens in the writer, not in the existence check.
+    const read = () => writeFileSync(join(f.store, 'ff'), 'blocked')
+    const keeps = vi.spyOn(f.objects, 'keepAll')
+    const snapshot = await capture(f.roots, await f.walk({ entries: 1200 }), undefined, f.context({ read }))
+    const batches = keeps.mock.calls
+    expect(new Set(batches.map(([work]) => work)).size).toBe(2)
+    expect(batches.flatMap(([, group]) => group)).toHaveLength(values.length)
+    const entry = (name: string) => snapshot.files[fileKey('main', name)]!
+    expect(entry('.env.local').kept).toBe('secret')
+    expect(entry('copy.txt').hash).toBe(entry('line 0.txt').hash)
+    const missing = batches.flatMap(([, group]) => group).filter(item => item.hash.startsWith('ff'))
+    expect(missing.length).toBeGreaterThan(0)
+    expect(Object.values(snapshot.files).filter(item => item.kept === 'skipped')).toHaveLength(missing.length)
+    const files = (await f.objects.list()).objects
+    expect(files.size).toBe(values.length - missing.length)
+    for (const value of values) {
+      const item = entry(value + '.txt')
+      if (item.kept === 'skipped') continue
+      expect(files.get(item.hash!)).toBe(value.length)
+    }
+    for (const prefix of ['1', 'a']) {
+      const value = values.find(text => entry(text + '.txt').hash?.startsWith(prefix))!
+      const stored = await f.objects.read(entry(value + '.txt').hash!, 1024)
+      expect(Buffer.from(stored!).toString()).toBe(value)
+    }
+  })
+
   it('copies small files into private objects and reuses entries whose metadata is unchanged', async () => {
     const f = await fixture()
     await writeFile(join(f.root, 'a.txt'), 'alpha')

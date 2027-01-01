@@ -54,6 +54,8 @@ sources:
   - **第三方插件工具放宽（`pluginToolTrust`）**：第三方插件工具默认兜底 R2；人可在本机经 `policy.change` 确认将单个工具放宽为 `session`（R1）或 `auto`（R0）（先写 `policy.changed`；收紧与重置允许远程 `admin` 免确认执行，卸载插件自动清除），放宽后调用仍保留预览并标记会话已读外部内容。
 - **会话元数据与生命周期事件（`session-lifecycle.ts`）。** 标题、置顶、归档、标签、优先级与看板记号统一存于 `sessions-meta.json`（丢弃驱动自报标签/看板字段）；删除接入会话仅在当次显式传 `?original=1` 且先写 `history.original.deleted` 时才连同原 CLI 会话删除。每次运行分配新 `runId`；Hub 向内部模块有序广播 `runStarted`（首条提示发出前等待 `trackFiles`，最多 15s；监听器都收到后 Agent 进程即可先启动）、`runSettled`（运行与审批均结束后触发一次）、`sessionArchived` / `sessionDeleted` 与 `hostStopping`（最多等 3s，监听器异常只记脱敏日志不阻断主流程）。
 
+- **大项目的文件记录。** 在读完可能被改动的文件后即可发送本轮提示。下一轮仍要等上轮的记录结算。小文件先按内容去重，最后一批达到 1,024 个新对象时按哈希目录分给两个线程写入。两个线程共用原截止时间与进程内的两个名额，卡住未退出的线程仍占名额。第二个线程无法启动时沿用原线程，空闲 3 秒即释放。写入失败的文件标记为跳过，不能据此恢复内容。
+
 ### 看板的组
 
 每个会话的 `TaskSummary.board`（`group`、`reason`、`settle`、`card`）仅由 `board.ts` 的纯函数 `boardPlace` 在 `hub.present()` 统一推导（与前端 `waitKindOf` 共享测试向量 `packages/testkit/vectors/board-v1.json`），自上而下首条命中：

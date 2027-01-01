@@ -25,6 +25,8 @@ const GROUP_BYTES = 4 * 1024 ** 2
 const GROUPS_AT_ONCE = 3
 /** Content held in memory until all files are read; past it, it is stored in between. */
 const HELD_BYTES = 64 * 1024 ** 2
+/** Reserve the extra writer for large batches of new objects. */
+const BULK_WRITE = 1024
 /** Entries a later capture may reuse while the file is unchanged; the others are tried again. */
 const SETTLED: ReadonlySet<FileState['kept']> = new Set(['stored', 'secret', 'large'])
 
@@ -226,13 +228,27 @@ class SmallFiles {
     }
   }
 
-  /** Stores what was read so far. */
-  async store(): Promise<void> {
+  /** Only split the final batch, when all reads and earlier writes have finished. Each hash directory has one writer. */
+  async store(final = false): Promise<void> {
     const contents = [...this.held.values()]
     this.held = new Map()
     this.bytes = 0
+    if (!final || contents.length < BULK_WRITE) return this.write(this.work, contents)
+    const lower: Held[] = [],
+      upper: Held[] = []
+    for (const entry of contents) (entry.hash[0]! < '8' ? lower : upper).push(entry)
+    const writer = lower.length && upper.length ? this.work.extraWriter() : undefined
+    if (!writer) return this.write(this.work, contents)
+    try {
+      await Promise.all([this.write(this.work, lower), this.write(writer, upper)])
+    } finally {
+      writer.close()
+    }
+  }
+
+  private async write(work: FileWork, contents: Held[]): Promise<void> {
     for (const group of grouped(contents, content => content.size)) {
-      const kept = await this.context.objects.keepAll(this.work, group)
+      const kept = await this.context.objects.keepAll(work, group)
       for (const [index, { holders }] of group.entries())
         if (!kept[index]) for (const { key, file } of holders) this.files[key] = skipped(file)
     }
@@ -281,7 +297,7 @@ export async function capture(
       files[key] = await snapshotFsThrottle.run(() => captureFile(root, file, context))
     })
     context.read?.()
-    await small.store()
+    await small.store(true)
   } finally {
     work.close()
   }

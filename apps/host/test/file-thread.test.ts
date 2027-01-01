@@ -242,4 +242,43 @@ describe('the thread', () => {
     expect(ended).toHaveLength(2)
     await ended[1]
   })
+
+  it('continues on the original thread when a bulk writer cannot start', async () => {
+    let starts = 0
+    const thread = threadOf(() => {
+      if (++starts > 1) throw new Error('no spare worker')
+      return new Worker(
+        `const { parentPort } = require('node:worker_threads'); parentPort.on('message', () => parentPort.postMessage(['gone']))`,
+        { eval: true },
+      )
+    }, 100)
+    const work = workOn(thread)
+    expect(await work.list('/a', 10)).toBe('gone')
+    expect(work.extraWriter()).toBeUndefined()
+    expect(await work.list('/b', 10)).toBe('gone')
+    expect(starts).toBe(2)
+  })
+
+  it('shares the deadline and two-thread limit with a bulk writer, including stuck work', async () => {
+    let started = 0
+    const thread = threadOf(
+      () => {
+        started++
+        return new Hanging()
+      },
+      undefined,
+      0,
+    )
+    const work = new FileWork(Date.now() + 100, thread)
+    const first = work.list('/a', 10)
+    await Promise.resolve()
+    const extra = work.extraWriter()
+    expect(extra).toBeDefined()
+    const second = extra!.list('/b', 10)
+    expect(await Promise.all([first, second])).toEqual([undefined, undefined])
+    expect(extra!.closed[0]).toBe(1)
+    expect(work.extraWriter()).toBeUndefined()
+    expect(await workOn(thread).list('/c', 10)).toBeUndefined()
+    expect(started).toBe(2)
+  })
 })

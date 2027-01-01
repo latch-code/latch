@@ -152,28 +152,36 @@ const start = () =>
 
 /** Directories one message names. Others' messages take their turn in between. */
 const DIRECTORIES = 16
-/** Threads that may hang in a call at once, as on a volume that went away; past it nothing is done until one returns. */
-const HANGING = 2
+/** Includes workers still stuck in a system call after termination was requested, as on a volume that went away. */
+const MAX_WORKERS = 2
 
 interface Sent {
   work: FileWork
   settle(answers: unknown[]): void
 }
 
-/** The one thread everything here shares. It starts with the first request and ends after `idleMs` without one. */
+/** A shared thread starts with the first request and ends after `idleMs` without one. */
 export class FileThread {
   private worker: Worker | undefined
   /** Not answered yet; the thread answers in this order. */
   private sent: Sent[] = []
   private heard = 0
-  private readonly hanging = new Set<Worker>()
+  private writer?: FileThread
   private idle: NodeJS.Timeout | undefined
 
   constructor(
     private readonly create: () => Worker = start,
     private readonly idleMs = 5 * 60_000,
     private readonly hangsMs = 5_000,
+    private readonly active = new Set<Worker>(),
   ) {}
+
+  /** Large records can borrow one writer. If it cannot start, the caller keeps writing on the original thread. */
+  extraWriter(): FileThread | undefined {
+    if (!this.worker) return undefined
+    const writer = (this.writer ??= new FileThread(this.create, 3_000, this.hangsMs, this.active))
+    return writer.running() ? writer : undefined
+  }
 
   /** Sends one message. The answers stand in the order of `items`; without a thread there are none. */
   run(work: FileWork, job: keyof Jobs, items: readonly unknown[], transfer: ArrayBuffer[]): Promise<unknown[]> {
@@ -195,7 +203,6 @@ export class FileThread {
     for (const sent of this.sent) if (sent.work === work) sent.settle([])
     const { worker } = this
     if (!worker || !this.sent.length || performance.now() - this.heard < this.hangsMs) return
-    this.hanging.add(worker)
     worker.unref()
     this.end(worker)
     this.giveUp()
@@ -203,6 +210,7 @@ export class FileThread {
 
   /** What is asked for from here on goes to a new thread. */
   private end(worker: Worker): void {
+    if (this.worker !== worker) return
     this.worker = undefined
     void worker.terminate()
   }
@@ -212,13 +220,14 @@ export class FileThread {
   }
 
   private running(): Worker | undefined {
-    if (this.worker || this.hanging.size >= HANGING) return this.worker
+    if (this.worker || this.active.size >= MAX_WORKERS) return this.worker
     let worker: Worker
     try {
       worker = this.create()
     } catch {
       return undefined
     }
+    this.active.add(worker)
     worker.on('message', (answers: unknown[]) => {
       if (worker !== this.worker) return
       this.heard = performance.now()
@@ -230,7 +239,7 @@ export class FileThread {
     // Every way it ends comes to `exit`.
     worker.on('error', () => {})
     worker.on('exit', () => {
-      this.hanging.delete(worker)
+      this.active.delete(worker)
       if (worker !== this.worker) return
       this.worker = undefined
       this.giveUp()
@@ -248,10 +257,16 @@ export class FileWork {
   private readonly listings: Array<{ of: Jobs['list']['of']; settle: (listed: Listed) => void }> = []
 
   constructor(
-    until: number,
+    private readonly until: number,
     private readonly thread = shared,
   ) {
     this.late = setTimeout(() => this.close(), Math.max(0, until - Date.now())).unref()
+  }
+
+  extraWriter(): FileWork | undefined {
+    if (this.closed[0] || Date.now() >= this.until) return undefined
+    const writer = this.thread.extraWriter()
+    return writer && new FileWork(this.until, writer)
   }
 
   /** One message's worth of work. What the thread could not do, or not in time, has no answer. */
