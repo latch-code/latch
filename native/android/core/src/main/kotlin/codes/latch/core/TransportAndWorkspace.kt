@@ -1696,6 +1696,21 @@ class LatchWorkspaceClient(
   suspend fun warmSession(sessionId: String) =
     requireOk(transport.requestJson("POST", "/link/api/tasks/$sessionId/warm", buildJsonObject {}))
 
+  /** The read-only command cache. No catalogue probe, process start or worktree allocation. */
+  suspend fun draftCommands(harness: String, project: String?, worktree: Boolean): DraftCommands? {
+    if (!harness.matches(Regex("[A-Za-z0-9_-]{1,64}"))) throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val opened = projectLease()
+    val connection = epoch
+    val reply = transport.requestJson("POST", "/link/api/agents/$harness/commands", buildJsonObject {
+      put("mode", "agent")
+      project?.let { put("workspaceId", it) }
+      if (worktree) put("worktree", true)
+    })
+    requireProjectLease(opened, connection)
+    requireOk(reply)
+    return (reply.json as? JsonObject)?.let(DraftCommands::read)
+  }
+
   suspend fun setSessionConfig(change: ConfigChange) {
     val opened = projectLease()
     val connection = epoch

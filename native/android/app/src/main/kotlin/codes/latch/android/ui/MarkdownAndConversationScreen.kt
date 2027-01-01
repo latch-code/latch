@@ -127,6 +127,7 @@ import codes.latch.android.model.ChangedFileItem
 import codes.latch.android.model.ComposerAttachmentItem
 import codes.latch.android.model.DiffLineItem
 import codes.latch.android.model.LatchUiState
+import codes.latch.android.model.DraftCommandTarget
 import codes.latch.android.model.LiveStreamSnapshot
 import codes.latch.android.model.PersonalAgentItem
 import codes.latch.android.model.ProjectFileEntry
@@ -142,6 +143,7 @@ import codes.latch.android.model.stoppingRun
 import codes.latch.android.theme.LatchColors
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.core.AttachmentLabel
+import codes.latch.core.DraftCommands
 import codes.latch.core.LimitTime
 import codes.latch.core.NativeHostRefusal
 import codes.latch.core.ProjectedTurn
@@ -198,6 +200,7 @@ fun ConversationScreen(
   onStopBackground: (workId: String) -> Unit = {},
   onSendOnward: (text: String, at: Long?) -> Unit = { _, _ -> },
   onChooseConfig: (id: String, value: String) -> Unit = { _, _ -> },
+  readDraftCommands: suspend (DraftCommandTarget) -> DraftCommands? = { null },
   onContinueElsewhere: (upTo: String, prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) -> Unit = { _, _, _, _, _ -> },
   onNotice: (String) -> Unit = {},
   onFillCardPrompt: ((String) -> Unit)? = null,
@@ -664,10 +667,10 @@ fun ConversationScreen(
     if (marked || cleared) ClearingStrip(engineDisplayName(session?.harnessId), cleared, isZh) { onMarkClearing(false) }
 
     val slash = state.slashContext(isRunning)
-    val slashMenu = remember(composer.text, composer.caret, facts != null, facts?.commands, state.promptTemplates, slash, isZh) {
+    val slashMenu = remember(composer.text, composer.caret, facts != null, facts?.commands, facts?.skills, state.promptTemplates, slash, isZh) {
       val caret = composer.caret
       if (caret == null || facts == null) null
-      else SlashMenus.menu(composer.text, caret, facts.commands, state.promptTemplates, slash, isZh)
+      else SlashMenus.menu(composer.text, caret, facts.commands, state.promptTemplates, slash, isZh, facts.skills)
     }
     if (slashMenu != null) SlashSuggestions(slashMenu, session?.harnessId, isZh) { option ->
       SlashMenus.complete(slashMenu, option, composer.text)?.let {
@@ -897,6 +900,7 @@ fun ConversationScreen(
       seedWorkItem = null,
       near = session,
       initialPrompt = words.ifBlank { null },
+      readDraftCommands = readDraftCommands,
       onDismiss = { newSessionPrompt = null },
       onCreate = { prompt, harness, workspace, worktree, _ ->
         newSessionPrompt = null

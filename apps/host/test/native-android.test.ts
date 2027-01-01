@@ -331,11 +331,16 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
           name: 'Test Harness',
           command: process.execPath,
           args: [FAKE_ACP_AGENT],
-          env: { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'build,plan' },
+          env: {
+            FAKE_ACP_CONFIG: 'options',
+            FAKE_ACP_MODES: 'build,plan',
+            FAKE_ACP_SETUP_COMMANDS: '1',
+            FAKE_ACP_COMMANDS: JSON.stringify([{ name: 'clear', description: 'Project command' }]),
+          },
         },
       })
       const { sessionId: settingsSession } = await desktop.confirmedJson<{ sessionId: string }>('tasks', {
-        body: { prompt: 'echo settings', requestId: randomUUID(), harnessId: 'android-settings', mode: 'agent' },
+        body: { prompt: 'echo settings', requestId: randomUUID(), harnessId: 'android-settings', mode: 'agent', workspaceId: workspace.id },
       })
       await expect.poll(async () => (await host.host.bridge.summary(settingsSession))?.status).toBe('idle')
       const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', {
@@ -370,6 +375,7 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
         readFileText: 'Pure Kotlin Android file preview verified',
         controls: {
           settings: ['large', 'high', 'plan'],
+          draftCommand: 'clear',
           warm: 'ok',
           stopBackground: 'background-not-stoppable',
           moveCommand: 'command-not-movable',

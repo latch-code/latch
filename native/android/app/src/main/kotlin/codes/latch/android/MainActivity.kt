@@ -416,6 +416,7 @@ private fun WiredInboxPane(
     },
     onOpenAddComputer = onOpenAddComputer,
     onCreateSession = viewModel::createNewSession,
+    readDraftCommands = viewModel::readDraftCommands,
     onTogglePin = viewModel::togglePinSession,
     onToggleArchive = viewModel::archiveSession,
     onRenameSession = viewModel::renameSession,
@@ -472,6 +473,7 @@ private fun ConversationPane(
     onStopBackground = { work -> viewModel.stopBackground(sessionId, work) },
     onSendOnward = { text, at -> viewModel.sendOnward(sessionId, text, at) },
     onChooseConfig = { id, value -> viewModel.chooseSessionConfig(sessionId, id, value) },
+    readDraftCommands = viewModel::readDraftCommands,
     onContinueElsewhere = { upTo, prompt, harness, workspace, worktree ->
       viewModel.continueElsewhere(sessionId, upTo, prompt, harness, workspace, worktree)
     },

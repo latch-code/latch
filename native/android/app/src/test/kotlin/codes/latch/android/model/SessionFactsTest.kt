@@ -21,6 +21,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,6 +53,31 @@ class SessionFactsTest {
     assertEquals("Ship", live.goal?.objective)
     assertTrue(live.clearContext)
     assertFalse(live.contextCleared)
+  }
+
+  @Test fun aLateCommandListBelongsOnlyToTheDraftThatAskedForIt() {
+    val access = ProjectAccess("host", "device", "instance", true, true, true, true, "codex", false, false)
+    val harnesses = SlashHarnesses.read(Json.parseToJsonElement("""[
+      {"id":"codex","status":"ready","commandCatalogue":{"generation":"g1"}},
+      {"id":"pi","status":"ready","commandCatalogue":{"generation":"g2"}},
+      {"id":"other","status":"unavailable","commandCatalogue":{"generation":"g3"}}]""").jsonArray)
+    val session = session("codex", "one").copy(commandsVersion = "v1")
+    val open = state("codex").copy(activeHostId = "host", projectAccess = access, contentWindowOpen = true, connectionState = "direct",
+      privacyCurtainVisible = false, availableProjects = listOf("one" to "One", "two" to "Two"),
+      slashHarnesses = harnesses, sessions = listOf(session))
+    fun LatchUiState.target() = commandTarget("codex", "one", false)
+    val asked = requireNotNull(open.target())
+    assertEquals(asked, open.copy(sessions = listOf(session.copy(title = "renamed"))).target())
+    assertNotEquals(asked, open.commandTarget("pi","one", false))
+    assertNotEquals(asked, open.commandTarget("codex","two", false))
+    assertNotEquals(asked, open.commandTarget("codex","one", true))
+    assertNotEquals(asked, open.copy(projectAccess = access.copy(deviceId = "second")).target())
+    assertNotEquals(asked, open.copy(sessions = listOf(session.copy(commandsVersion = "v2"))).target())
+    assertNotEquals(asked, open.copy(sessions = emptyList()).target())
+    assertNull(open.copy(contentWindowOpen = false).target())
+    assertNull(open.copy(activeHostId = "other").target())
+    assertNull(open.copy(unavailableProjects = setOf("one")).target())
+    assertNull(open.commandTarget("other", "one", false))
   }
 
   @Test fun settingsStayBoundToTheCurrentSessionDeviceAndVerificationWindow() {

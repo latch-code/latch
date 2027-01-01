@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,6 +49,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,19 +62,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import codes.latch.android.model.CodeSubView
+import codes.latch.android.model.DraftCommandTarget
 import codes.latch.android.model.LatchUiState
 import codes.latch.android.model.NotificationBellItem
 import codes.latch.android.model.SessionSummaryItem
@@ -80,8 +87,10 @@ import codes.latch.android.model.WorkBoardItem
 import codes.latch.android.model.WorkProposalItem
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.core.BackgroundWork
+import codes.latch.core.DraftCommands
 import codes.latch.core.NativeConnectionMode
 import codes.latch.core.PendingControlRecord
+import codes.latch.core.SlashMatcher
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,6 +107,7 @@ fun InboxAndBoardScreen(
   onSwitchToRelayPreferred: () -> Unit = {},
   onOpenAddComputer: () -> Unit,
   onCreateSession: (prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean, workItemId: String?) -> Unit,
+  readDraftCommands: suspend (DraftCommandTarget) -> DraftCommands? = { null },
   onTogglePin: (SessionSummaryItem) -> Unit,
   onToggleArchive: (SessionSummaryItem) -> Unit,
   onRenameSession: (String, String) -> Unit = { _, _ -> },
@@ -511,6 +521,7 @@ fun InboxAndBoardScreen(
     NewSessionBottomSheet(
       state = state,
       seedWorkItem = selectedWorkItemForStart,
+      readDraftCommands = readDraftCommands,
       onDismiss = {
         newSessionSheetOpen = false
         selectedWorkItemForStart = null
@@ -1697,14 +1708,21 @@ internal fun NewSessionBottomSheet(
   /** A session to start beside: its project and Harness are chosen first. */
   near: SessionSummaryItem? = null,
   initialPrompt: String? = null,
+  readDraftCommands: (suspend (DraftCommandTarget) -> DraftCommands?)? = null,
   onPrompt: ((String) -> Unit)? = null,
   onDismiss: () -> Unit,
   onCreate: (prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean, workItemId: String?) -> Unit,
 ) {
   val colors = LocalLatchColors.current
   val isZh = state.isZh
-  var prompt by remember(seedWorkItem?.id, initialProjectId, state.activeHostId) {
-    mutableStateOf(seedWorkItem?.prompt?.ifBlank { seedWorkItem.title } ?: initialPrompt ?: if (initialProjectId != null) "" else state.drafts["new"].orEmpty())
+  var field by remember(seedWorkItem?.id, initialProjectId, state.activeHostId) {
+    val text = seedWorkItem?.prompt?.ifBlank { seedWorkItem.title } ?: initialPrompt ?: if (initialProjectId != null) "" else state.drafts["new"].orEmpty()
+    mutableStateOf(TextFieldValue(text, TextRange(text.length)))
+  }
+  val prompt = field.text
+  fun edit(next: TextFieldValue) {
+    if (field.text != next.text) onPrompt?.invoke(next.text)
+    field = next
   }
   var selectedHarness by rememberSaveable(state.activeHostId, initialProjectId, near?.id) {
     mutableStateOf(listOf(near?.harnessId, state.projectAccess?.harness).firstOrNull { it in state.availableHarnesses }
@@ -1720,10 +1738,27 @@ internal fun NewSessionBottomSheet(
     mutableStateOf(treeAvailable && seedWorkItem?.newWorktree == true)
   }
 
-  ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.raised, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+  ModalBottomSheet(
+    onDismissRequest = onDismiss, containerColor = colors.raised,
+    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+  ) {
+    val scroll = rememberScrollState()
+    var editing by remember { mutableStateOf(false) }
+    val viewport = with(LocalDensity.current) { scroll.viewportSize.toDp() }
+    val compact = viewport > 0.dp && viewport < 400.dp
+    val menuHeight = if (compact) (viewport - 150.dp).coerceIn(84.dp, 216.dp) else 216.dp
+    val completing = readDraftCommands != null && !missingProject && field.selection.collapsed &&
+      field.composition == null && SlashMatcher.token(field.text, field.selection.start) != null
+    // Keep the prompt and submit button in view as the keyboard and command list resize the sheet.
+    LaunchedEffect(editing, completing, scroll.maxValue) {
+      if (editing || completing) scroll.scrollTo(scroll.maxValue)
+    }
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .imePadding()
+        .verticalScroll(scroll)
         .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
       Text(
@@ -1814,19 +1849,23 @@ internal fun NewSessionBottomSheet(
       }
 
       Spacer(Modifier.height(8.dp))
+      if (completing) {
+        DraftSlashSuggestions(state, field, selectedHarness, selectedWorkspaceId, useWorktree, menuHeight, readDraftCommands, ::edit)
+      }
       OutlinedTextField(
-        value = prompt,
-        onValueChange = { prompt = it; onPrompt?.invoke(it) },
+        value = field,
+        onValueChange = ::edit,
         label = { Text(if (isZh) "任务描述或第一条指令" else "Prompt") },
-        minLines = 3,
-        maxLines = 6,
+        minLines = if (compact) 1 else 3,
+        maxLines = if (compact) 3 else 6,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
           .fillMaxWidth()
+          .onFocusChanged { editing = it.isFocused }
           .testTag("new_session_prompt_input"),
       )
 
-      Spacer(Modifier.height(14.dp))
+      Spacer(Modifier.height(if (compact) 8.dp else 14.dp))
       Button(
         onClick = { onCreate(prompt, selectedHarness, selectedWorkspaceId, useWorktree, seedWorkItem?.id) },
         enabled = prompt.isNotBlank() && !state.projectBusy && state.pendingWrite == null && selectedHarness in state.availableHarnesses &&
@@ -1840,7 +1879,7 @@ internal fun NewSessionBottomSheet(
       ) {
         Text(if (isZh) "开始会话" else "Start Session")
       }
-      Spacer(Modifier.height(16.dp))
+      Spacer(Modifier.height(if (compact) 4.dp else 16.dp))
     }
   }
 }

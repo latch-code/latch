@@ -5,6 +5,7 @@ import codes.latch.core.BackgroundWork
 import codes.latch.core.SessionCommand
 import codes.latch.core.SessionConfig
 import codes.latch.core.SessionGoal
+import codes.latch.core.SessionSkill
 import codes.latch.core.SlashAction
 import codes.latch.core.SlashContext
 import codes.latch.core.TurnEnd
@@ -17,6 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 data class SessionFacts(
   /** Null: the Host has no list of commands for this session. */
   val commands: List<SessionCommand>? = null,
+  val skills: List<SessionSkill> = emptyList(),
   val goal: SessionGoal? = null,
   /** The next message may start a new context. */
   val clearContext: Boolean = false,
@@ -32,6 +34,7 @@ data class SessionFacts(
   companion object {
     fun read(detail: JsonObject, messages: List<JsonObject>) = SessionFacts(
       commands = SessionCommand.list(detail["commands"]),
+      skills = SessionSkill.list(detail["skills"]),
       goal = SessionGoal.read(detail["goal"]),
       clearContext = detail["clearContext"] == JsonPrimitive(true),
       contextCleared = detail["contextCleared"] == JsonPrimitive(true),
@@ -50,22 +53,51 @@ data class SlashHarnesses(
   val builtIn: Set<String> = emptySet(),
   /** They give no client a list of their commands. */
   val unlisted: Set<String> = emptySet(),
+  /** The Host changes this when it replaces the driver or reads a new catalogue. */
+  val catalogues: Map<String, String> = emptyMap(),
 ) {
   companion object {
     fun read(catalog: JsonArray?): SlashHarnesses {
       val builtIn = mutableSetOf<String>()
       val unlisted = mutableSetOf<String>()
+      val catalogues = mutableMapOf<String, String>()
       for (harness in catalog.orEmpty().filterIsInstance<JsonObject>()) {
         val id = (harness["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
         val permission = (harness["capabilities"] as? JsonObject)?.get("permission") as? JsonObject
         val own = permission?.get("enforcement") == JsonPrimitive("latch")
         val reports = (harness["extensionSupport"] as? JsonObject)?.get("reports") as? JsonArray
         if (own) builtIn += id
+        val catalogue = harness["commandCatalogue"] as? JsonObject
+        if (!own && harness["status"] == JsonPrimitive("ready") && catalogue?.get("generation") is JsonPrimitive) {
+          catalogues[id] = catalogue.toString()
+        }
         if (if (reports == null) own else JsonPrimitive("commands") !in reports) unlisted += id
       }
-      return SlashHarnesses(builtIn, unlisted)
+      return SlashHarnesses(builtIn, unlisted, catalogues)
     }
   }
+}
+
+/** Only the open draft holds the result. A different target or a withdrawn report invalidates it immediately. */
+data class DraftCommandTarget(
+  val harness: String,
+  val project: String?,
+  val worktree: Boolean,
+  val access: ProjectAccess,
+  val catalogue: String,
+  val reports: Map<String, String?>,
+)
+
+internal fun LatchUiState.commandTarget(harness: String, project: String?, worktree: Boolean): DraftCommandTarget? {
+  val access = projectAccess ?: return null
+  val version = slashHarnesses.catalogues[harness] ?: return null
+  if (access.hostId != activeHostId || !contentWindowOpen || privacyCurtainVisible ||
+    connectionState != "direct" && connectionState != "relay" || project in unavailableProjects ||
+    project != null && availableProjects.none { it.first == project }) return null
+  val reports = if (worktree) emptyMap() else sessions.asSequence()
+    .filter { it.harnessId == harness && (it.workspaceId ?: "default") == (project ?: "default") }
+    .associate { it.id to it.commandsVersion }
+  return DraftCommandTarget(harness, project, worktree, access, version, reports)
 }
 
 internal val LatchUiState.mayRun: Boolean get() = projectAccess?.writable ?: true

@@ -12,6 +12,7 @@ import codes.latch.core.PromptTemplate
 import codes.latch.core.QuestionLimits
 import codes.latch.core.SessionCommand
 import codes.latch.core.SessionGoal
+import codes.latch.core.SessionSkill
 import codes.latch.core.TranscriptTurnProjector
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -49,6 +50,13 @@ internal object HarnessStage {
   )
 
   fun apply(scene: String, state: LatchUiState): LatchUiState = when (scene) {
+    "slash-draft" -> {
+      val device = requireNotNull(state.activeDevice)
+      state.copy(
+        projectAccess = ProjectAccess(device.hostId, device.deviceId, "sample", true, true, true, true, "codex", false, false),
+        slashHarnesses = SlashHarnesses(catalogues = mapOf("codex" to "v1")),
+      )
+    }
     "session-config", "session-config-readonly", "session-config-saving" -> {
       val settings = SessionFacts.read(Json.parseToJsonElement(settingsDetail).jsonObject, emptyList())
       val device = requireNotNull(state.activeDevice)
@@ -61,6 +69,10 @@ internal object HarnessStage {
       )
     }
     "slash-harness" -> state.open("codex", facts, draft = "/")
+    "slash-skills" -> state.open("codex", facts.copy(
+      commands = listOf(SessionCommand("skill:notes", "读取项目说明")),
+      skills = listOf(SessionSkill("audit", "\$audit", "核对提交记录", "project"), SessionSkill("notes", "/skill:notes", null, "user")),
+    ), draft = "/")
     "slash-search" -> state.open("codex", facts, draft = "/re")
     "slash-unlisted" -> state.open("cursor", facts.copy(commands = null), draft = "/")
     "slash-built-in" -> state.open("standard", facts.copy(commands = null), draft = "/")

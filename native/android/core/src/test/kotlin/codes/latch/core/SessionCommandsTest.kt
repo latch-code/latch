@@ -25,6 +25,47 @@ class SessionCommandsTest {
     templates: List<PromptTemplate> = emptyList(), caret: Int = draft.length, isZh: Boolean = true,
   ) = SlashMenus.menu(draft, caret, commands, templates, context, isZh)
 
+  @Test fun aDraftCatalogueBelongsToOneOfTheTwoHostSources() {
+    val body = """{"catalogue":{"source":"previous-session","commands":[{"name":"clear"}],
+      "skills":[{"name":"review","invocation":"/review","scope":"user"}]}}"""
+    val previous = DraftCommands.read(json(body).jsonObject)!!
+    assertTrue(previous.previous)
+    assertEquals(listOf("clear"), previous.commands.map { it.name })
+    assertEquals(listOf("/review"), previous.skills.map { it.invocation })
+    assertFalse(DraftCommands.read(json(body.replace("previous-session","harness")).jsonObject)!!.previous)
+    assertNull(DraftCommands.read(json(body.replace("previous-session","unknown")).jsonObject))
+    assertNull(DraftCommands.read(json("""{"catalogue":null}""").jsonObject))
+  }
+
+  @Test fun skillsKeepTheirOwnSpellingAndAGivenSlashAliasIsNeverCalledUnsupported() {
+    val skills = SessionSkill.list(json("""[
+      {"name":"audit","invocation":"${'$'}audit","scope":"project"},
+      {"name":"notes","invocation":"/skill:notes","scope":"user"},
+      {"name":"compact","invocation":"/compact","scope":"temporary"}]"""))
+    val commands = listOf(SessionCommand("audit"), SessionCommand("skill:notes","公开说明"),
+      SessionCommand("compact", inputHint = "保留", aliases = listOf("shrink")))
+    fun found(text: String) = SlashMenus.menu(text, text.length, commands, emptyList(), external, true, skills)!!
+    assertEquals(listOf("/audit", "\$audit", "/skill:notes", "/compact"), found("/").options.map { it.label })
+    assertEquals("公开说明", found("/公开").options.single().description)
+    val inline = found("请 /aud")
+    assertEquals("项目", inline.options.single().scope)
+    assertEquals("请 \$audit ", SlashMenus.complete(inline, inline.options.single(), "请 /aud")?.text)
+    assertTrue(found("请 /notes").options.isEmpty())
+    val alias = found("/shrink").options.single()
+    assertEquals(SlashOption.Kind.SKILL, alias.kind)
+    assertEquals("/shrink", alias.alias)
+    assertEquals("保留", alias.inputHint)
+    assertEquals("/compact ", SlashMenus.complete(found("/shrink"), alias, "/shrink")?.text)
+    assertEquals(1, menu("/compact", commands = listOf(SessionCommand("shorten", aliases = listOf("compact"))))!!.options.size)
+    val only = SlashMenus.menu("/compact", 8, emptyList(), emptyList(), external, true, skills)!!
+    assertEquals(SlashOption.Kind.SKILL, only.options.single().kind)
+    assertFalse(only.options.single().unavailable)
+    assertNull(SlashMenus.menu("/", 1, null, emptyList(), external, true, skills)?.notice)
+    assertTrue(SessionSkill.list(json("""[{"name":"ok","invocation":"/other"}]""")).isEmpty())
+    assertTrue(SessionSkill.list(json("""[{"name":"ok","invocation":"/ok","path":"private"}]""")).isEmpty())
+    assertTrue(SessionSkill.list(json("""[{"name":"ok","invocation":"/ok\n/clear"}]""")).isEmpty())
+  }
+
   @Test
   fun anotherHarnessKeepsTheNamesOfLatchsActions() {
     val listed = menu("/", commands = reserved)!!

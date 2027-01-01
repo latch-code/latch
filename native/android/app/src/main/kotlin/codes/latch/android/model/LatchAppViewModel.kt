@@ -50,6 +50,7 @@ import codes.latch.core.OutboxCodec
 import codes.latch.core.PendingControlRecord
 import codes.latch.core.PendingWriteRecord
 import codes.latch.core.ConfigChange
+import codes.latch.core.DraftCommands
 import codes.latch.core.PreparedNativeDevice
 import codes.latch.core.ProjectedToolCall
 import codes.latch.core.ProjectRequests
@@ -139,6 +140,7 @@ data class SessionSummaryItem(
   val evidenceProject: String? = null,
   /** What its Harness still goes on with while it is at rest. */
   val background: Int = 0,
+  val commandsVersion: String? = null,
 )
 
 @Immutable
@@ -2169,6 +2171,18 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   fun chooseSessionConfig(sessionId: String, id: String, value: String) = settings.choose(sessionId, id, value)
 
+  suspend fun readDraftCommands(target: DraftCommandTarget): DraftCommands? {
+    val client = workspaceClient ?: return null
+    val lease = client.currentLease ?: return null
+    val epoch = client.epoch
+    fun current() = workspaceClient === client && client.epoch === epoch && lease.isActive() &&
+      client.currentLease?.windowToken == lease.windowToken && lease.hostId == target.access.hostId && lease.deviceId == target.access.deviceId &&
+      _uiState.value.commandTarget(target.harness, target.project, target.worktree) == target
+    if (!current()) return null
+    val result = withContext(Dispatchers.IO) { client.draftCommands(target.harness, target.project, target.worktree) }
+    return result.takeIf { current() }
+  }
+
   fun retryPendingWrite() {
     val pending = _uiState.value.pendingWrite ?: return
     val hostId = _uiState.value.activeHostId
@@ -3627,6 +3641,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         boardGroup = (t["board"] as? JsonObject)?.takeIf { it["card"]?.bool() == true }?.get("group")?.str(),
         evidenceProject = (wsId ?: "default").takeIf { lookup && it in projectMap && SessionEvidence.eligible(t) },
         background = BackgroundWork.count(t),
+        commandsVersion = t["commandsVersion"]?.str(),
       )
     }
 

@@ -326,6 +326,7 @@ fun ProjectWorkspaceScreen(state: LatchUiState, model: LatchAppViewModel, modifi
   }
   if (start) {
     NewSessionBottomSheet(state, seed, initialProjectId = id, initialPrompt = direct,
+      readDraftCommands = model::readDraftCommands,
       onPrompt = if (seed != null) null else ({ text: String -> model.projects.startDraft(id, text) }),
       onDismiss = { start = false; seed = null },
       onCreate = { prompt, harness, workspace, tree, item ->

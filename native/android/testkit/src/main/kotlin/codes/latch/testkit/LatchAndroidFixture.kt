@@ -954,6 +954,12 @@ private suspend fun handleNativePairAndWorkspace(input: JsonObject): JsonObject 
       suspend fun answer(send: suspend () -> Any) = JsonPrimitive(try { send(); "ok" } catch (e: NativeException) { e.hostErrorCode })
       val controls = buildJsonObject {
         input["settingsSession"]?.jsonPrimitive?.content?.let { session ->
+          val project = input.getValue("desk").jsonPrimitive.content
+          val previous = requireNotNull(workspace.draftCommands("android-settings", project, false))
+          check(previous.previous)
+          put("draftCommand", previous.commands.single().name)
+          check(workspace.draftCommands("android-settings", "default", false)?.previous != true)
+          check(workspace.draftCommands("android-settings", project, true)?.previous != true)
           suspend fun config() = requireNotNull(SessionConfig.read(workspace.getTaskDetail(session, useConditionalEtag = false).first))
           val confirmed = listOf(SessionConfig.Kind.MODEL to "large", SessionConfig.Kind.THINKING to "high",
             SessionConfig.Kind.PERMISSION to "plan").map { (kind, value) ->

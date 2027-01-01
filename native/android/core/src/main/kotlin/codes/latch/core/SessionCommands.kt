@@ -46,6 +46,54 @@ data class SessionCommand(
   }
 }
 
+/** The public skill catalogue, with the exact invocation chosen by the Harness. */
+data class SessionSkill(val name: String, val invocation: String, val description: String?, val scope: String?) {
+  fun source(zh: Boolean): String? = when (scope) {
+    "project" -> if (zh) "项目" else "Project"
+    "user" -> if (zh) "个人" else "Personal"
+    "system" -> if (zh) "系统" else "System"
+    "admin" -> if (zh) "管理" else "Administrator"
+    "temporary" -> if (zh) "临时" else "Temporary"
+    else -> null
+  }
+
+  companion object {
+    private val fields = setOf("name", "invocation", "description", "scope")
+    private val scopes = setOf("project", "user", "system", "admin", "temporary")
+
+    fun list(value: JsonElement?): List<SessionSkill> {
+      val report = (value as? JsonArray)?.takeIf { it.size <= 200 } ?: return emptyList()
+      val seen = mutableSetOf<String>()
+      return report.map { entry ->
+        val item = entry as? JsonObject ?: return emptyList()
+        if (item.keys.any { it !in fields }) return emptyList()
+        val name = item["name"]?.strOrNull()?.takeIf { it.length in 1..100 } ?: return emptyList()
+        if (name.any { SlashMatcher.isJsWhitespace(it) || it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }) return emptyList()
+        val invocation = item["invocation"]?.strOrNull() ?: return emptyList()
+        if (invocation != "\$$name" && invocation != "/$name" && invocation != "/skill:$name" || !seen.add(invocation)) return emptyList()
+        val description = item["description"]?.let { it.strOrNull()?.takeIf { text -> text.length <= 1000 } ?: return emptyList() }
+        val scope = item["scope"]?.let { it.strOrNull()?.takeIf(scopes::contains) ?: return emptyList() }
+        SessionSkill(name, invocation, description, scope)
+      }
+    }
+  }
+}
+
+/** Suggestions of the selected project or the Harness itself. A missing cache entry is not an empty report. */
+data class DraftCommands(val commands: List<SessionCommand>, val skills: List<SessionSkill>, val previous: Boolean) {
+  companion object {
+    fun read(response: JsonObject): DraftCommands? {
+      val entry = response["catalogue"] as? JsonObject ?: return null
+      val previous = when (entry["source"]?.strOrNull()) {
+        "previous-session" -> true
+        "harness" -> false
+        else -> return null
+      }
+      return DraftCommands(SessionCommand.list(entry["commands"]) ?: return null, SessionSkill.list(entry["skills"]), previous)
+    }
+  }
+}
+
 /** A prompt saved on the computer (`PromptTemplate`). Without a project or an Agent it is for every session. */
 data class PromptTemplate(
   val id: String,
@@ -135,7 +183,7 @@ data class SlashOption(
   internal val insert: String,
   internal val score: Int,
 ) {
-  enum class Kind { COMMAND, TEMPLATE, ACTION }
+  enum class Kind { COMMAND, SKILL, TEMPLATE, ACTION }
 }
 
 data class SlashMenu(
@@ -176,6 +224,7 @@ object SlashMenus {
     templates: List<PromptTemplate>,
     context: SlashContext,
     isZh: Boolean,
+    skills: List<SessionSkill> = emptyList(),
   ): SlashMenu? {
     val token = SlashMatcher.token(draft, caret) ?: return null
     val blocked = blocked(context, isZh)
@@ -200,8 +249,15 @@ object SlashMenus {
       options.putIfAbsent(option.id, option)
     }
 
+    val byInvocation = if (skills.isEmpty()) emptyMap() else skills.associateBy { it.invocation }
+    val duplicates = mutableMapOf<String, SessionCommand>()
     if (token.initial) for (command in commands.orEmpty()) {
       if (context.builtIn && SlashMatcher.actionOf("/" + command.name) != null) continue
+      val spelling = "/" + command.name
+      if (spelling in byInvocation) {
+        duplicates.putIfAbsent(spelling, command)
+        continue
+      }
       var best = SlashMatcher.match(command.name, token.query, command.description)
       var alias: String? = null
       for (other in command.aliases) {
@@ -212,6 +268,27 @@ object SlashMenus {
         SlashOption.Kind.COMMAND, command.name, "/" + command.name, command.description, "/${command.name} ", best,
         hint = command.inputHint, scope = command.scope?.label(isZh), alias = alias,
       )
+    }
+
+    for (skill in skills) {
+      val invocation = skill.invocation
+      if (!token.initial && !invocation.startsWith('$')) continue
+      if (context.builtIn && SlashMatcher.actionOf(invocation) != null) continue
+      val command = duplicates[invocation]
+      val description = skill.description ?: command?.description.orEmpty()
+      var best = SlashMatcher.match(skill.name, token.query, description)
+      var alias: String? = null
+      fun consider(name: String, other: Boolean) {
+        val found = SlashMatcher.match(name, token.query) ?: return
+        if (found.score < (best?.score ?: Int.MAX_VALUE)) {
+          best = found
+          alias = if (other) "/$name" else null
+        }
+      }
+      if (invocation.startsWith("/skill:")) consider(invocation.drop(1), false)
+      for (other in command?.aliases.orEmpty()) consider(other, true)
+      add(SlashOption.Kind.SKILL, invocation, invocation, description, "$invocation ", best,
+        hint = command?.inputHint, scope = skill.source(isZh), alias = alias)
     }
 
     for (template in templates) {
@@ -242,7 +319,8 @@ object SlashMenus {
         )
       }
       // Asked for by name so often that its absence is said.
-      if (commands != null && token.query == "compact" && commands.none { it.name == "compact" }) {
+      if (commands != null && token.query == "compact" && "/compact" !in byInvocation &&
+        commands.none { it.name == "compact" || "compact" in it.aliases }) {
         val label = if (isZh) "压缩上下文" else "Compact context"
         add(
           SlashOption.Kind.COMMAND, "compact", "/compact", label, "/compact ", SlashMatcher.match("compact", token.query, label),
@@ -294,7 +372,7 @@ object SlashMenus {
     }
     return when {
       // Latch's own actions are the built-in Harness's commands: nothing is missing beside them.
-      context.builtIn || options.any { it.kind == SlashOption.Kind.COMMAND } -> null
+      context.builtIn || options.any { it.kind == SlashOption.Kind.COMMAND || it.kind == SlashOption.Kind.SKILL } -> null
       commands != null -> if (isZh) "当前会话没有可用的 Harness 命令" else "No commands available"
       !context.listsCommands -> if (isZh) "当前接入方式不提供 Harness 命令" else "This connection does not provide Harness commands"
       !context.started -> if (isZh) "发送第一条消息后，可查看 Harness 返回的命令" else "Commands are listed after the first message"

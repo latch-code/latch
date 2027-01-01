@@ -51,6 +51,10 @@ import codes.latch.android.model.ProjectRoom
 import codes.latch.android.model.ProjectRoomPage
 import codes.latch.android.model.RoomPost
 import codes.latch.android.ui.ProjectRoomSheet
+import codes.latch.android.ui.NewSessionBottomSheet
+import codes.latch.core.DraftCommands
+import codes.latch.core.SessionCommand
+import codes.latch.core.SessionSkill
 import codes.latch.android.model.WorkProposalItem
 import codes.latch.android.security.DeviceIdentityManager
 import codes.latch.android.security.EditionBridge
@@ -154,6 +158,22 @@ object EditionHooks : EditionBridge {
           }
         }
       }
+    }
+    if (scene == "slash-draft") {
+      val state by viewModel.uiState.collectAsState()
+      if (state.contentWindowOpen) NewSessionBottomSheet(
+        state, null, initialPrompt = "/", onDismiss = {}, onCreate = { _, _, _, _, _ -> },
+        readDraftCommands = { target ->
+          val first = target.project == "latch"
+          val previous = !target.worktree
+          DraftCommands(
+            listOf(SessionCommand(if (!previous) "compact" else if (first) "release" else "deploy", "核对改动")),
+            if (first && previous) listOf(SessionSkill("audit", "\$audit", "检查提交记录", "project")) else emptyList(),
+            previous,
+          )
+        },
+      )
+      return true
     }
     if (scene == "project-desk-room") {
       val state by viewModel.uiState.collectAsState()
