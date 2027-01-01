@@ -92,6 +92,7 @@ export class PaddingClock {
   private readonly role: 'host' | 'client'
   private readonly opened: number
   private mode: PaddingMode
+  private outerCovered: boolean
   private standby = false
   private activeUntil = 0
   private holdUntil = 0
@@ -103,10 +104,11 @@ export class PaddingClock {
   private refilled = 0
   private bulkBytes = 0
   private busyAt = 0
-  constructor(role: 'host' | 'client', now: number, mode: PaddingMode = 'strict') {
+  constructor(role: 'host' | 'client', now: number, mode: PaddingMode = 'strict', outerCovered = false) {
     this.role = role
     this.opened = now
     this.mode = mode
+    this.outerCovered = outerCovered
     this.bucket = Math.floor(now / PADDING.modeMs)
     this.lastSlot = Math.floor(now / PADDING.activeMs) * PADDING.activeMs
   }
@@ -115,6 +117,9 @@ export class PaddingClock {
   }
   setMode(mode: PaddingMode): void {
     this.mode = mode
+  }
+  setOuterCovered(outerCovered: boolean): void {
+    this.outerCovered = outerCovered
   }
   isStandby(): boolean {
     return this.standby
@@ -153,11 +158,13 @@ export class PaddingClock {
     if (this.bulk && this.unclocked(now)) return this.nextUnclocked(now, queued, streaming)
     if (queued || streaming) this.activeUntil = Math.max(this.activeUntil, now + 2000)
     if (this.bulk && (queued || streaming)) this.busyAt = now
-    const active = this.bulk || now < Math.max(this.activeUntil, this.holdUntil, this.largeUntil)
+    const covered = this.outerCovered && now < this.opened + PADDING.bulkDelayMs
+    const adaptiveLarge = this.mode === 'adaptive' && !covered && queued > PADDING.small - 3
+    const active = this.bulk || adaptiveLarge || now < Math.max(this.activeUntil, this.holdUntil, this.largeUntil)
     const bucket = Math.floor(now / PADDING.modeMs)
     if (bucket > this.bucket) {
       this.bucket = bucket
-      if (now >= this.holdUntil && queued > 4096) {
+      if (this.mode === 'strict' && !covered && now >= this.holdUntil && queued > 4096) {
         this.largeUntil = (bucket + 1) * PADDING.modeMs
         // The active beat ends 2 s after large mode, not 2 s after the queue emptied inside it: its end must not tell when.
         this.activeUntil = Math.max(this.activeUntil, this.largeUntil + 2000)
@@ -168,7 +175,8 @@ export class PaddingClock {
     }
     const interval = this.intervalFor(now, active)
     const slot = Math.floor(now / interval) * interval
-    const size = slot > this.lastSlot ? (this.bulk || now < this.largeUntil ? PADDING.large : PADDING.small) : 0
+    const useLarge = this.bulk || adaptiveLarge || (this.mode === 'strict' && !covered && now < this.largeUntil)
+    const size = slot > this.lastSlot ? (useLarge ? PADDING.large : PADDING.small) : 0
     if (size) this.lastSlot = slot
     return { size, wait: Math.max(1, (Math.floor(now / interval) + 1) * interval - now) }
   }

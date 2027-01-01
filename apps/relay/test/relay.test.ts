@@ -25,6 +25,7 @@ import {
 import {
   acceptNative,
   connectNative,
+  connectRelay,
   connectRelayTunnel,
   createTransportCertificate,
   nodeCrypto,
@@ -894,4 +895,341 @@ it('serves optional authenticated zero-knowledge APNs push bridge (/v1/push) on 
   const stopped = await postPush(authToken, { ...validBody, attention: 'failed', detail: 'host-stopped' })
   expect(stopped.status).toBe(200)
   expect(JSON.parse(delivered[4]!.body).aps.alert).toMatchObject({ title: '被 Latch 重启打断' })
+})
+
+describe('same-holder zombie eviction, adaptive cover negotiation and 0-RTT standby DATA splicing', () => {
+  it('evicts >= 1 s same-holder zombies with 4201 without letting outbound host traffic keep a silent phone alive, while rejecting < 1 s floods with 4102', async () => {
+    let now = Date.now()
+    const relayId = nodeCrypto.random(16),
+      data = await credentials(now, relayId),
+      control = peer(1)
+    const core = new RelayCore({ crypto: nodeCrypto, relayId, openRegistration: true, now: () => now })
+    core.connect(control, 'host')
+    await core.receive(1, { type: 'hello' })
+    const challenge = control.output.shift()
+    if (challenge?.type !== 'challenge') throw new Error('Missing challenge')
+    const input = registrationInput(relayId, challenge.nonce, data.day, data.publicKey)
+    await core.receive(1, {
+      type: 'register',
+      day: data.day,
+      routePub: data.publicKey,
+      signature: await nodeCrypto.sign(data.key, input),
+      regMac: new Uint8Array(16),
+      previous: new Uint8Array(32),
+      alternate: false,
+    })
+    const registered = control.output.shift()
+    if (registered?.type !== 'registered') throw new Error('Missing registration')
+
+    const admit = async (id: number) => {
+      const client = peer(id)
+      core.connect(client, 'client')
+      await core.receive(id, { type: 'admit', proof: await makeProof(nodeCrypto, data.device.seed, data.pass, now) })
+      return client
+    }
+
+    // Pending slots: sub-second burst rejects 3rd with 4102; after >= 1 s, 3rd evicts oldest pending with 4201.
+    const p1 = await admit(10)
+    now += 200
+    const p2 = await admit(11)
+    expect((await admit(12)).closed).toBe(4102)
+    now += 900
+    const p3 = await admit(13)
+    expect(p3.output[0]?.type).toBe('admitted')
+    expect(p1.closed).toBe(4201)
+    expect(p2.closed).toBeUndefined()
+    core.disconnect(11)
+    core.disconnect(13)
+    control.output.length = 0
+
+    // Active spliced slots: fill 4 active connections.
+    const activeClients: ReturnType<typeof peer>[] = []
+    const activeUpstreams: ReturnType<typeof peer>[] = []
+    for (let index = 0; index < 4; index++) {
+      now += 100
+      const client = await admit(20 + index)
+      const open = control.output.pop()
+      if (open?.type !== 'open') throw new Error('Missing open')
+      const upstream = peer(120 + index),
+        nonce = nodeCrypto.random(16)
+      core.connect(upstream, 'data')
+      await core.receive(upstream.id, {
+        type: 'attach',
+        routeId: registered.routeId,
+        connection: open.connection,
+        nonce,
+        mac: await attachMac(nodeCrypto, registered.token, registered.routeId, open.connection, nonce),
+      })
+      activeClients.push(client)
+      activeUpstreams.push(upstream)
+    }
+    // Within < 1 s of all 4 active connections, a 5th simultaneous connection is still rejected with 4102.
+    expect((await admit(29)).closed).toBe(4102)
+
+    // Advance >= 1 s and have Mac upstream send DATA to slot 0: outbound host traffic must NOT refresh client lastActive.
+    now += 1_500
+    await core.receive(activeUpstreams[0]!.id, { type: 'data', data: new Uint8Array([1, 2, 3]) })
+    // Meanwhile slot 1 receives real inbound client DATA, refreshing its lastActive.
+    await core.receive(activeClients[1]!.id, { type: 'data', data: new Uint8Array([4]) })
+
+    const fifth = await admit(30)
+    expect(fifth.output[0]?.type).toBe('admitted')
+    expect(activeClients[0]!.closed).toBe(4201)
+    expect(activeUpstreams[0]!.closed).toBe(1000)
+    expect(activeClients[1]!.closed).toBeUndefined()
+  })
+
+  it('splices pre-warmed ZERO_8 standby DATA in 0-RTT, rejects standby nonce replay, preserves strict outer cover, and cleans up standby sockets', async () => {
+    const now = Date.now(),
+      relayId = nodeCrypto.random(16),
+      data = await credentials(now, relayId),
+      control = peer(1),
+      zeroConnection = new Uint8Array(8),
+      peerMetrics = (coverActive: boolean) => () => ({
+        bufferedBytes: 0,
+        pendingWriteBytes: 0,
+        writtenBytes: 0,
+        coverActive,
+      })
+    const core = new RelayCore({ crypto: nodeCrypto, relayId, openRegistration: true, now: () => now })
+    core.connect(control, 'host')
+    await core.receive(1, { type: 'hello' })
+    const challenge = control.output.shift()
+    if (challenge?.type !== 'challenge') throw new Error('Missing challenge')
+    const input = registrationInput(relayId, challenge.nonce, data.day, data.publicKey)
+    await core.receive(1, {
+      type: 'register',
+      day: data.day,
+      routePub: data.publicKey,
+      signature: await nodeCrypto.sign(data.key, input),
+      regMac: new Uint8Array(16),
+      previous: new Uint8Array(32),
+      alternate: false,
+    })
+    const registered = control.output.shift()
+    if (registered?.type !== 'registered') throw new Error('Missing registration')
+    control.output.length = 0
+
+    // Attach standby DATA with ZERO_8 connection ID; replay of the same nonce is rejected with 4100.
+    const standby1 = { ...peer(10), outerCoverSkipped: true, metrics: peerMetrics(false) }
+    const nonce1 = nodeCrypto.random(16),
+      mac1 = await attachMac(nodeCrypto, registered.token, registered.routeId, zeroConnection, nonce1)
+    core.connect(standby1, 'data')
+    await core.receive(10, { type: 'attach', routeId: registered.routeId, connection: zeroConnection, nonce: nonce1, mac: mac1 })
+    expect(standby1.output.map(m => m.type)).toEqual(['attached'])
+    expect(standby1.spliced).toBe(false)
+
+    const replayStandby = peer(11)
+    core.connect(replayStandby, 'data')
+    await core.receive(11, { type: 'attach', routeId: registered.routeId, connection: zeroConnection, nonce: nonce1, mac: mac1 })
+    expect(replayStandby.closed).toBe(4100)
+
+    // Strict client — even after >= 3 s when its outer cover timer already finished (`coverActive === false`) —
+    // has `outerCoverSkipped === false` and must NOT splice onto an uncovered adaptive standby socket.
+    const strictClient = { ...peer(12), outerCoverSkipped: false, metrics: peerMetrics(false) }
+    core.connect(strictClient, 'client')
+    await core.receive(12, { type: 'admit', proof: await makeProof(nodeCrypto, data.device.seed, data.pass, now) })
+    expect(strictClient.spliced).toBe(false)
+    expect(control.output.at(-1)?.type).toBe('open')
+    core.disconnect(12)
+    control.output.length = 0
+
+    // Adaptive client (`outerCoverSkipped === true`) splices immediately in 0-RTT without emitting OPEN on control!
+    const adaptiveClient = { ...peer(13), outerCoverSkipped: true, metrics: peerMetrics(false) }
+    core.connect(adaptiveClient, 'client')
+    await core.receive(13, { type: 'admit', proof: await makeProof(nodeCrypto, data.device.seed, data.pass, now) })
+    expect(control.output).toEqual([])
+    expect(adaptiveClient.output.map(m => m.type)).toEqual(['admitted', 'spliced'])
+    expect(standby1.output.map(m => m.type)).toEqual(['attached', 'spliced'])
+    expect(adaptiveClient.spliced).toBe(true)
+    expect(standby1.spliced).toBe(true)
+    await core.receive(13, { type: 'data', data: new Uint8Array([7, 8]) })
+    expect(standby1.output.at(-1)).toEqual({ type: 'data', data: new Uint8Array([7, 8]) })
+    core.disconnect(13)
+
+    // Remaining standby sockets close cleanly when control disconnects.
+    const standby2 = peer(14),
+      nonce2 = nodeCrypto.random(16)
+    core.connect(standby2, 'data')
+    await core.receive(14, {
+      type: 'attach',
+      routeId: registered.routeId,
+      connection: zeroConnection,
+      nonce: nonce2,
+      mac: await attachMac(nodeCrypto, registered.token, registered.routeId, zeroConnection, nonce2),
+    })
+    expect(standby2.closed).toBeUndefined()
+
+    // Over a long-lived route registration (> 256 standby cycles), FIFO nonce eviction keeps fresh standby attaches working
+    // while still rejecting recent nonce replays.
+    let recentNonce!: Uint8Array
+    let recentMac!: Uint8Array
+    for (let cycle = 0; cycle < 265; cycle++) {
+      const id = 100 + cycle
+      const item = peer(id)
+      const nonce = nodeCrypto.random(16)
+      const mac = await attachMac(nodeCrypto, registered.token, registered.routeId, zeroConnection, nonce)
+      core.connect(item, 'data')
+      await core.receive(id, { type: 'attach', routeId: registered.routeId, connection: zeroConnection, nonce, mac })
+      expect(item.closed).toBeUndefined()
+      expect(item.output.map(m => m.type)).toEqual(['attached'])
+      recentNonce = nonce
+      recentMac = mac
+      core.disconnect(id)
+    }
+    const recentReplay = peer(999)
+    core.connect(recentReplay, 'data')
+    await core.receive(999, {
+      type: 'attach',
+      routeId: registered.routeId,
+      connection: zeroConnection,
+      nonce: recentNonce,
+      mac: recentMac,
+    })
+    expect(recentReplay.closed).toBe(4100)
+
+    core.disconnect(1)
+    expect(standby2.closed).toBe(1000)
+  })
+
+  it('negotiates X-Latch-Cover: adaptive, preserves strict outer cover on mixed strict-client/adaptive-host cold OPENs, and replenishes standby DATA', async () => {
+    const now = Date.now(),
+      certificate = createTransportCertificate(now, 3_600_000, 'localhost'),
+      relayId = nodeCrypto.random(16),
+      registrationToken = nodeCrypto.random(32),
+      data = await credentials(now, relayId)
+    const relay = await startRelay({
+      cert: certificate.cert,
+      key: certificate.key,
+      relayId,
+      registrationToken,
+      host: '127.0.0.1',
+      port: 0,
+    })
+    cleanup.push(() => relay.close())
+    const spki = createHash('sha256').update(certificate.spki).digest()
+    const endpoint = {
+      url: new URL(`https://localhost:${relay.port}`),
+      ca: certificate.cert,
+      spki,
+      relayId,
+      registrationToken,
+      resolveAddress: async () => '127.0.0.1',
+    }
+    const control = await RelayControl.connect({
+      ...endpoint,
+      profile: 'outer-pad-v2',
+      coverMode: 'adaptive',
+    })
+    cleanup.push(() => control.close())
+    expect(control.supportsDataStandby).toBe(true)
+    const registered = await control.register({ routeKey: data.key, day: data.day, alternate: false })
+    expect(registered.status).toBe(0)
+    control.setStandbyRoute(registered.routeId)
+
+    // Wait for the pre-warmed standby DATA socket to attach (1 control + 1 standby = 2 connections).
+    await vi.waitFor(() => expect(relay.status().connections).toBe(2), { timeout: 5_000, interval: 25 })
+
+    // Connect an adaptive client socket directly to verify X-Latch-Cover: adaptive skips outer cover.
+    const clientSocket = await connectRelay({
+      url: new URL(`https://localhost:${relay.port}/v1/c`),
+      ca: certificate.cert,
+      spki,
+      profile: 'outer-pad-v2',
+      coverMode: 'adaptive',
+      address: '127.0.0.1',
+    })
+    cleanup.push(() => clientSocket.close())
+    expect(clientSocket.outerCoverSkipped).toBe(true)
+    expect(clientSocket.metrics().coverActive).toBe(false)
+    clientSocket.close()
+
+    // Connect an adaptive client tunnel: it splices in 0-RTT onto the standby DATA socket and hands off via control.accept(),
+    // while RelayControl automatically replenishes the standby socket in the background!
+    const accepting = control.accept()
+    const clientTunnel = await connectRelayTunnel({
+      url: new URL(`https://localhost:${relay.port}`),
+      ca: certificate.cert,
+      spki,
+      relayId,
+      pass: data.pass,
+      holderKey: data.device.seed,
+      profile: 'outer-pad-v2',
+      coverMode: 'adaptive',
+      resolveAddress: async () => '127.0.0.1',
+    })
+    cleanup.push(() => {
+      clientTunnel.destroy()
+    })
+    expect(clientTunnel.outerCoverActive()).toBe(false)
+    const accepted = await accepting
+    cleanup.push(() => {
+      accepted.finishSetup()
+      accepted.stream.destroy()
+    })
+
+    // Verify bidirectional data flow across the 0-RTT standby tunnel and automatic replenishment (control + 1 active pair + 1 standby = 4).
+    const received = new Promise<Buffer>(resolve => accepted.stream.once('data', chunk => resolve(Buffer.from(chunk))))
+    clientTunnel.write(Buffer.from('zero-rtt-standby'))
+    expect((await received).toString('utf8')).toBe('zero-rtt-standby')
+    await vi.waitFor(() => expect(relay.status().connections).toBe(4), { timeout: 5_000, interval: 25 })
+
+    // A strict client connecting while Host RelayControl is in adaptive mode must NOT splice onto the uncovered standby socket
+    // AND its cold /v1/d ATTACH (via X-Latch-Open) must keep outer cover active on both legs!
+    const strictAccepting = control.accept()
+    const strictClientTunnel = await connectRelayTunnel({
+      url: new URL(`https://localhost:${relay.port}`),
+      ca: certificate.cert,
+      spki,
+      relayId,
+      pass: data.pass,
+      holderKey: data.device.seed,
+      profile: 'outer-pad-v2',
+      coverMode: 'strict',
+      resolveAddress: async () => '127.0.0.1',
+    })
+    cleanup.push(() => {
+      strictClientTunnel.destroy()
+    })
+    expect(strictClientTunnel.outerCoverActive()).toBe(true)
+    const strictAccepted = await strictAccepting
+    cleanup.push(() => {
+      strictAccepted.finishSetup()
+      strictAccepted.stream.destroy()
+    })
+    expect(strictAccepted.stream.outerCoverActive()).toBe(true)
+    const strictReceived = new Promise<Buffer>(resolve => strictAccepted.stream.once('data', chunk => resolve(Buffer.from(chunk))))
+    strictClientTunnel.write(Buffer.from('strict-covered-both-legs'))
+    expect((await strictReceived).toString('utf8')).toBe('strict-covered-both-legs')
+
+    // Switching coverMode to 'strict' immediately tears down the uncovered standby socket (leaving control + 2 active pairs = 5).
+    control.setCoverMode('strict')
+    await vi.waitFor(() => expect(relay.status().connections).toBe(5), { timeout: 5_000, interval: 25 })
+
+    // Close the active tunnels, re-enable adaptive standby without calling accept(), let a client splice into readySetups,
+    // and verify drop(routeId) destroys the queued readySetup instead of leaking it to a future accept().
+    clientTunnel.destroy()
+    accepted.stream.destroy()
+    strictClientTunnel.destroy()
+    strictAccepted.stream.destroy()
+    await vi.waitFor(() => expect(relay.status().connections).toBe(1), { timeout: 5_000, interval: 25 })
+    control.setCoverMode('adaptive')
+    await vi.waitFor(() => expect(relay.status().connections).toBe(2), { timeout: 5_000, interval: 25 })
+    const queuedClient = await connectRelayTunnel({
+      url: new URL(`https://localhost:${relay.port}`),
+      ca: certificate.cert,
+      spki,
+      relayId,
+      pass: data.pass,
+      holderKey: data.device.seed,
+      profile: 'outer-pad-v2',
+      coverMode: 'adaptive',
+      resolveAddress: async () => '127.0.0.1',
+    })
+    cleanup.push(() => {
+      queuedClient.destroy()
+    })
+    await control.drop(registered.routeId)
+    await vi.waitFor(() => expect(relay.status().connections).toBe(1), { timeout: 5_000, interval: 25 })
+  })
 })

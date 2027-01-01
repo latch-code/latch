@@ -84,15 +84,22 @@ export class RelayOuterPadding {
       }
       this.lastGrid = grid
     }
+    const head = this.queue[0]
+    const headFloor = head
+      ? Math.min(
+          OUTER_PADDING.maximumTickBytes,
+          Math.ceil((head.bytes.length + 140) / OUTER_PADDING.bucketBytes) * OUTER_PADDING.bucketBytes,
+        )
+      : OUTER_PADDING.bucketBytes
     const maximum = Math.max(
-      4096,
+      headFloor,
       Math.min(
         OUTER_PADDING.maximumTickBytes,
         Math.floor((this.options.maximumTickBytes?.() ?? OUTER_PADDING.maximumTickBytes) / 4096) * 4096,
       ),
     )
     const chosen: PendingFrame[] = []
-    if (!Number.isSafeInteger(maximum) || this.queue.some(frame => frame.bytes.length > maximum - 16)) {
+    if (!Number.isSafeInteger(maximum) || (head !== undefined && head.bytes.length > maximum - 16)) {
       this.options.fail()
       return
     }

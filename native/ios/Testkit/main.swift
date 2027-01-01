@@ -292,7 +292,8 @@ do {
             let writes = (item["writes"] as? [[NSNumber]] ?? []).map { ($0[0].uint64Value, $0[1].intValue) }
             let protects = (item["protects"] as? [NSNumber] ?? []).map(\.uint64Value)
             let standbyAt = (item["standbyAt"] as? NSNumber)?.uint64Value
-            var pacer = NativePaddingPacer(openedMs: opened, mode: mode), queued = 0, cells: [[Int]] = []
+            let outerCovered = (item["outerCovered"] as? Bool) ?? (mode == .strict)
+            var pacer = NativePaddingPacer(openedMs: opened, mode: mode, outerCovered: outerCovered), queued = 0, cells: [[Int]] = []
             var wake = (opened / NativePaddingPacer.gridMs + 1) * NativePaddingPacer.gridMs
             func rearm(_ now: UInt64) { wake = min(wake, (now / NativePaddingPacer.activeGridMs + 1) * NativePaddingPacer.activeGridMs) }
             for now in opened..<(opened + duration) {

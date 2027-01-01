@@ -418,3 +418,100 @@ it('caches relay egress DNS leases briefly across DATA-leg dials and invalidates
   await expect(resolveAddress(origin)).rejects.toThrow('egress denied')
   expect(resolveCalls).toBe(3)
 })
+
+it('arms standby DATA route only while an adaptive phone relay tunnel is active and clears it on close or strict mode', async () => {
+  const { PassThrough } = await import('node:stream')
+  const { ascii, holder } = await import('@latch-code/link-wire')
+  const seed = randomBytes(32),
+    relayIdBytes = randomBytes(16)
+  const profile: RelayProfile = {
+    relayId: relayIdBytes.toString('hex'),
+    url: 'https://localhost:18443/',
+    spkiHash: randomBytes(32).toString('hex'),
+    seeds: [`lrs1.${seed.toString('base64url')}`, `lrs1.${randomBytes(32).toString('base64url')}`],
+    activeSlot: 0,
+    rotationDay: 0,
+    rotations: 0,
+  }
+  const today = Math.floor(Date.now() / 1000 / UTC_DAY)
+  const passTag = (await holder(nodeCrypto, seed, relayIdBytes, ascii('dev_phone'), today)).tag
+  let paddingMode: 'adaptive' | 'strict' = 'adaptive'
+  const coverModes: string[] = []
+  const standbyRoutes: Array<string | undefined> = []
+  let openTunnel!: (tunnel: InstanceType<typeof PassThrough>, routeIdBytes: Uint8Array) => void
+  let finishControl!: (error: Error) => void
+  const closed = new Promise<Error>(resolve => {
+    finishControl = resolve
+  })
+  let isClosed = false
+  let registeredTodayRoute: Uint8Array | undefined
+  vi.spyOn(RelayControl, 'connect').mockImplementation(async () => {
+    let calls = 0
+    return {
+      close: () => {
+        isClosed = true
+        finishControl(new RelayClosed(1000))
+      },
+      closed,
+      isClosed: () => isClosed,
+      permitted: () => true,
+      setCoverMode: (mode: 'adaptive' | 'strict') => {
+        coverModes.push(mode)
+      },
+      setStandbyRoute: (route?: Uint8Array) => {
+        standbyRoutes.push(route ? hex(route) : undefined)
+      },
+      accept: () => {
+        calls++
+        if (calls === 1) {
+          return new Promise(resolve => {
+            openTunnel = (tunnel, routeIdBytes) =>
+              resolve({
+                stream: tunnel as never,
+                passTag,
+                routeId: routeIdBytes,
+                profile: 'outer-pad-v2',
+                finishSetup() {},
+              })
+          })
+        }
+        return closed.then(error => Promise.reject(error))
+      },
+      register: async ({ routeKey: key, day }: Parameters<RelayControl['register']>[0]) => {
+        const id = await routeId(nodeCrypto, await nodeCrypto.publicKey(key))
+        if (day === today) registeredTodayRoute = id
+        return { routeId: id, token: randomBytes(32), status: 0 as const }
+      },
+    } as unknown as RelayControl
+  })
+  controller = new HostRelayController({
+    profiles: { snapshot: () => ({ profiles: [profile], paddingMode }) },
+    devices: {
+      nativeReachable: () => true,
+      nativeRevocations: () => [],
+      nativeTransportCandidates: () => [{ id: 'dev_phone' }],
+    },
+    audit: { append: async () => {} },
+    accept: async () => {},
+  } as unknown as RelayControllerOptions)
+
+  await vi.waitFor(() => expect(controller!.status()[0]?.status).toBe('connected'))
+  expect(standbyRoutes.at(-1)).toBeUndefined()
+  expect(registeredTodayRoute).toBeDefined()
+
+  const activeTunnel = new PassThrough()
+  openTunnel(activeTunnel, registeredTodayRoute!)
+  await vi.waitFor(() => expect(standbyRoutes.at(-1)).toBe(hex(registeredTodayRoute!)))
+
+  paddingMode = 'strict'
+  controller.reconcile()
+  expect(coverModes.at(-1)).toBe('strict')
+  expect(standbyRoutes.at(-1)).toBeUndefined()
+
+  paddingMode = 'adaptive'
+  controller.reconcile()
+  expect(standbyRoutes.at(-1)).toBe(hex(registeredTodayRoute!))
+
+  activeTunnel.destroy()
+  await vi.waitFor(() => expect(standbyRoutes.at(-1)).toBeUndefined())
+})

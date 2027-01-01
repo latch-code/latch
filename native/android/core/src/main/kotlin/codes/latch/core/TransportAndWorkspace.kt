@@ -447,6 +447,7 @@ class NativeTransport private constructor(
         bookExpiresAtMs = bookExpiresAtMs,
         trustAnchorCert = trustAnchorCert,
         overridePort = overridePort,
+        paddingMode = paddingMode,
       )
       return upgradeAuthenticated(
         underlying = tunnel,
@@ -544,7 +545,8 @@ class NativeTransport private constructor(
         val h2Underlying: Socket = if (binding is LinkBinding.Direct) {
           inner
         } else {
-          PaddedSocket(inner, role = "client", phonePacer = true, mode = paddingMode).also { padded = it }
+          val outerCovered = (underlying as? RelayTunnelSocket)?.outerCovered ?: true
+          PaddedSocket(inner, role = "client", phonePacer = true, mode = paddingMode, outerCovered = outerCovered).also { padded = it }
         }
 
         // 5. HTTP/2 over authenticated stream (adaptive 35s PING over relay avoids waking 40ms active grid / radio)

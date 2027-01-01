@@ -191,3 +191,51 @@ it('reports coverActive only during the 3-second outer cover window so RelayCore
   }
   expect(peer.metrics().coverActive).toBe(false)
 })
+
+it('absorbs a sticky pre-splice burst of >= 24 v2 PAD frames in a single read without tripping 4400', async () => {
+  const stream = new Duplex({
+    read() {},
+    write(_bytes, _encoding, callback) {
+      callback()
+    },
+  })
+  stream.on('error', () => {})
+  const peer = new RelaySocket(stream, true, undefined, { version: 2 })
+  close.push(() => {
+    peer.close()
+    stream.destroy()
+  })
+  const padFrame = encodeFrame({ opcode: 2, payload: encodeMessage({ type: 'pad', data: new Uint8Array(128) }, 2) })
+  const admittedFrame = encodeFrame({ opcode: 2, payload: encodeMessage({ type: 'admitted' }, 2) })
+  stream.push(Buffer.concat([...Array.from({ length: 24 }, () => padFrame), admittedFrame]))
+  expect(await peer.receive(1_000)).toEqual({ type: 'admitted' })
+  expect(peer.closeError()).toBeUndefined()
+})
+
+it('drains a 16 KiB inner cell through RelayOuterPadding even when sendHighWaterMark drops to 16 KiB under memory pressure', async () => {
+  vi.useFakeTimers()
+  const writtenBatches: number[] = []
+  const stream = new Duplex({
+    read() {},
+    write(bytes, _encoding, callback) {
+      writtenBatches.push(bytes.length)
+      callback()
+    },
+  })
+  stream.on('error', () => {})
+  const peer = new RelaySocket(stream, false, undefined, {
+    version: 2,
+    outerPadding: true,
+    sendHighWaterMark: () => 16_384,
+    sendTimeoutMs: 5_000,
+  })
+  close.push(() => {
+    peer.close()
+    stream.destroy()
+  })
+  const sending = peer.send({ type: 'data', data: new Uint8Array(16_384) })
+  await vi.advanceTimersByTimeAsync(90)
+  await sending
+  expect(peer.closeError()).toBeUndefined()
+  expect(writtenBatches.reduce((sum, size) => sum + size, 0)).toBeGreaterThanOrEqual(20_480)
+})

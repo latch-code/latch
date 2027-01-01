@@ -2790,11 +2790,13 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       cases: Array<{
         name: string
         mode: 'adaptive' | 'strict'
+        outerCovered?: boolean
         openedMs: number
         durationMs: number
         writes: Array<[number, number]>
         protects: number[]
         standbyAt: number | null
+        expectedLargeTimestamps?: number[]
       }>
     }
     const swiftOut = (await invoke({ operation: 'paddingAdaptive', cases: vectors.cases })) as {
@@ -2802,7 +2804,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     }
     expect(swiftOut.outcomes).toHaveLength(vectors.cases.length)
     for (const [index, item] of vectors.cases.entries()) {
-      const clock = new PaddingClock('host', item.openedMs, item.mode)
+      const clock = new PaddingClock('host', item.openedMs, item.mode, item.outerCovered ?? item.mode === 'strict')
       const tsCells: Array<[number, number]> = []
       let queued = 0
       let wake = (Math.floor(item.openedMs / PADDING.idleMs) + 1) * PADDING.idleMs
@@ -2821,6 +2823,9 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       }
       expect(swiftOut.outcomes[index]?.name).toBe(item.name)
       expect(swiftOut.outcomes[index]?.cells).toEqual(tsCells)
+      if (item.expectedLargeTimestamps) {
+        expect(tsCells.filter(([, size]) => size === PADDING.large).map(([at]) => at)).toEqual(item.expectedLargeTimestamps)
+      }
     }
   })
   it('keeps the explicit v3 relay profile and outer-padding HMAC bound to the shared wire vector', async () => {

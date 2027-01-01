@@ -83,9 +83,9 @@ extension PhoneModel {
         }
     }
     /** A new network: every list connection closes and Bonjour starts again only on local networks. */
-    func othersNetworkChanged() {
+    func othersNetworkChanged(deferUntilPrimaryReady: Bool = false, networkSatisfied: Bool = true) {
         guard let watcher else { return }
-        let onLocal = isOnLocalNetwork()
+        let onLocal = networkSatisfied && isOnLocalNetwork()
         for browser in watchDiscoveries.values { browser.stop() }
         watchDiscoveries = [:]
         if onLocal {
@@ -93,8 +93,25 @@ extension PhoneModel {
                 watchDiscoveries[host.id] = browse(host)
             }
         }
+        let shouldDefer = deferUntilPrimaryReady || !networkSatisfied
         let previous = watchTail
-        watchTail = Task { await previous?.value; await watcher.networkChanged() }
+        watchTail = Task { await previous?.value; await watcher.networkChanged(deferRestart: shouldDefer) }
+        if deferUntilPrimaryReady && networkSatisfied {
+            let current = generation, network = networkGeneration
+            Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                guard let self, self.generation == current, self.networkGeneration == network,
+                      self.storageAvailable, !self.isHolding,
+                      self.currentNetworkPath?.status == .satisfied else { return }
+                self.resumeWatchingOthersIfDeferred()
+            }
+        }
+    }
+    /** Wakes deferred secondary-computer list dials immediately once the primary computer reconnects (or at the 1.5 s fallback). */
+    func resumeWatchingOthersIfDeferred() {
+        guard let watcher, storageAvailable, !isHolding, currentNetworkPath?.status == .satisfied else { return }
+        let prev = watchTail
+        watchTail = Task { await prev?.value; await watcher.resumeAfterNetworkChange() }
     }
     private func browse(_ host: RegisteredHost) -> NativeDiscovery {
         let browser = NativeDiscovery()

@@ -139,6 +139,8 @@ export interface NativeRouteDeps {
   synchronizeDiscovery: () => Promise<void>
   /** Reuses read authorization before a relay connection can be narrowed to one large opaque file. */
   authorizeBulk: (caller: Caller, handle: string, etag: string) => Promise<{ size: number }>
+  /** Reuses read authorization before a relay connection can be narrowed to one large conversation attachment. */
+  authorizeBulkAttachment?: (caller: Caller, handle: string, etag: string) => Promise<{ size: number }>
   /** This device's own unfinished chunked upload under that request, before a relay connection is narrowed to it. */
   authorizeBulkUpload: (caller: Caller, uploadId: string, requestId: string) => void
   /** Where each phone connection's ending is noted for 诊断导出. */
@@ -212,6 +214,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
     addressBooks,
     revokedDiscoveryHash,
     authorizeBulk,
+    authorizeBulkAttachment,
     authorizeBulkUpload,
   } = deps
   const synchronizeNativeDiscovery = deps.synchronizeDiscovery
@@ -281,7 +284,8 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       const resume = path === '/link/api/native/verification/resume' && method === 'POST'
       if (nativeOpening.bulk) {
         const bulk = nativeOpening.bulk
-        const file = path === `/link/api/files/${bulk.handle}` && (method === 'GET' || method === 'HEAD')
+        const targetPath = bulk.attachment ? `/link/api/attachments/${bulk.handle}/content` : `/link/api/files/${bulk.handle}`
+        const file = path === targetPath && (method === 'GET' || method === 'HEAD')
         const range = typeof req.headers.range === 'string' ? /^bytes=(\d+)-(\d+)$/u.exec(req.headers.range) : undefined
         if (
           !revocation
@@ -422,15 +426,26 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
             handle: z.string().regex(/^[A-Za-z0-9_-]{22}$/u),
             etag: z.string().regex(/^"[a-f0-9]{32}"$/u),
             requestId: z.uuid(),
+            attachment: z.boolean().optional(),
           })
           .parse(await jsonBody(req))
-        const { size } = await authorizeBulk(caller, input.handle, input.etag)
+        if (input.attachment && !authorizeBulkAttachment) throw new AppError(503, 'native-bulk-unavailable', '文件连接暂时不可用')
+        const { size } = input.attachment
+          ? await authorizeBulkAttachment!(caller, input.handle, input.etag)
+          : await authorizeBulk(caller, input.handle, input.etag)
         recheck(caller, 'view')
         if (nativeOpening.controlUsed || nativeOpening.windowHash !== windowHash || expiresAt <= now())
           throw new AppError(409, 'native-bulk-unavailable', '请重新打开这个文件')
         if (!nativeOpening.activateBulk) throw new AppError(503, 'native-bulk-unavailable', '文件连接暂时不可用')
         nativeOpening.activateBulk(expiresAt - now())
-        nativeOpening.bulk = { ...input, windowHash, expiresAt }
+        nativeOpening.bulk = {
+          handle: input.handle,
+          etag: input.etag,
+          requestId: input.requestId,
+          ...(input.attachment ? { attachment: true } : {}),
+          windowHash,
+          expiresAt,
+        }
         json(res, { size, expiresAt: new Date(expiresAt).toISOString() })
         return true
       } catch {
@@ -1161,7 +1176,13 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
     unauthenticated,
     authenticated,
     route: handleNative,
-    features: (): HostFeatures => ({ nativeBulk: true, nativeBulkStream: true, nativeBulkUpload: true, pairingV3: true }),
+    features: (): HostFeatures => ({
+      nativeBulk: true,
+      nativeBulkStream: true,
+      nativeBulkAttachment: true,
+      nativeBulkUpload: true,
+      pairingV3: true,
+    }),
     opening: req => nativeRequests.get(req),
     verifiedUntil: nativeVerifiedUntil,
     deviceView: nativeDeviceView,

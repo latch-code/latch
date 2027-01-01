@@ -54,6 +54,28 @@
       "protects": [],
       "standbyAt": 2000,
       "expectedCellsFrom10s": 140
+    },
+    {
+      "name": "adaptive_instant_large_and_post_approval",
+      "mode": "adaptive",
+      "outerCovered": false,
+      "openedMs": 0,
+      "durationMs": 6000,
+      "writes": [[210, 20000], [1510, 30000]],
+      "protects": [1400],
+      "standbyAt": null,
+      "expectedLargeTimestamps": [240, 280, 1520, 1560]
+    },
+    {
+      "name": "adaptive_outer_cover_guard",
+      "mode": "adaptive",
+      "outerCovered": true,
+      "openedMs": 0,
+      "durationMs": 5000,
+      "writes": [[210, 20000], [3610, 20000]],
+      "protects": [],
+      "standbyAt": null,
+      "expectedLargeTimestamps": [3640, 3680]
     }
   ]
 }

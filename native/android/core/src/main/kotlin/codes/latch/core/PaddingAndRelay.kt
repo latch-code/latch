@@ -123,6 +123,7 @@ class PaddingClock(
   nowMs: Long,
   private val phonePacer: Boolean = false,
   private var mode: PaddingMode = PaddingMode.STRICT,
+  private var outerCovered: Boolean = phonePacer,
 ) {
   private val opened = nowMs
   private var standby = false
@@ -141,6 +142,10 @@ class PaddingClock(
 
   fun setMode(mode: PaddingMode) {
     this.mode = mode
+  }
+
+  fun setOuterCovered(outerCovered: Boolean) {
+    this.outerCovered = outerCovered
   }
 
   fun isStandby(): Boolean = standby
@@ -179,14 +184,13 @@ class PaddingClock(
     if (bulk && unclocked(nowMs)) return nextUnclocked(nowMs, queued, streaming)
     if (queued > 0 || streaming) activeUntil = maxOf(activeUntil, nowMs + 2000L)
     if (bulk && (queued > 0 || streaming)) busyAt = nowMs
-    val active = bulk || nowMs < maxOf(activeUntil, maxOf(holdUntil, largeUntil))
+    val covered = outerCovered && nowMs < opened + Padding.BULK_DELAY_MS
+    val adaptiveLarge = mode == PaddingMode.ADAPTIVE && !covered && queued > Padding.SMALL - 3
+    val active = bulk || adaptiveLarge || nowMs < maxOf(activeUntil, maxOf(holdUntil, largeUntil))
     val nextBucket = Math.floorDiv(nowMs, Padding.MODE_MS)
     if (nextBucket > bucket) {
       bucket = nextBucket
-      // During the first 3.5s on a phone, outer cover has no write backpressure and its queue holds fewer than four
-      // large cells, so large mode waits.
-      val covered = phonePacer && nowMs < opened + Padding.BULK_DELAY_MS
-      if (nowMs >= holdUntil && queued > 4096 && !covered) {
+      if (mode == PaddingMode.STRICT && !covered && nowMs >= holdUntil && queued > 4096) {
         largeUntil = (nextBucket + 1) * Padding.MODE_MS
         // The active beat ends 2s after large mode, not 2s after the queue emptied inside it.
         activeUntil = maxOf(activeUntil, largeUntil + 2000L)
@@ -195,7 +199,7 @@ class PaddingClock(
     if (!active && mode == PaddingMode.ADAPTIVE && standby) {
       return PaddingStep(0, Padding.IDLE_STANDBY_MS)
     }
-    val useLarge = bulk || nowMs < largeUntil
+    val useLarge = bulk || adaptiveLarge || (mode == PaddingMode.STRICT && !covered && nowMs < largeUntil)
     val interval = intervalFor(nowMs, active)
     val slot = Math.floorDiv(nowMs, interval) * interval
     val size = if (slot > lastSlot) (if (useLarge) Padding.LARGE else Padding.SMALL) else 0
@@ -589,11 +593,12 @@ class PaddedSocket(
   role: String = "host",
   phonePacer: Boolean = true,
   mode: PaddingMode = PaddingMode.ADAPTIVE,
+  outerCovered: Boolean = phonePacer,
 ) : Socket() {
   private val closed = AtomicBoolean(false)
   private val clockLock = ReentrantLock()
   private val bufferSpaceAvailable = clockLock.newCondition()
-  private val clock = PaddingClock(role = role, nowMs = monotonicMs(), phonePacer = phonePacer, mode = mode)
+  private val clock = PaddingClock(role = role, nowMs = monotonicMs(), phonePacer = phonePacer, mode = mode, outerCovered = outerCovered)
   private var ringBuf = ByteArray(Padding.QUEUE)
   private var ringHead = 0
   private var ringSize = 0
@@ -851,6 +856,7 @@ object RelayDialer {
     trustAnchorCert: X509Certificate? = null,
     overridePort: Int? = null,
     nowMs: Long = System.currentTimeMillis(),
+    paddingMode: PaddingMode = PaddingMode.ADAPTIVE,
   ): Pair<Socket, LinkBinding.Relay> {
     val (passEntry, decodedPass) = AddressBookCodec.selectRelayPass(relay, bookExpiresAtMs, nowMs)
       ?: throw NativeException(NativeFailureCode.EXPIRED, message = "No valid relay admission pass")
@@ -883,6 +889,7 @@ object RelayDialer {
         wireVersion = wireVersion,
         trustAnchorCert = trustAnchorCert,
         overridePort = overridePort,
+        paddingMode = paddingMode,
       )
       rememberGoodOrigin(relayKey, candidates[0])
       return socket to binding
@@ -914,6 +921,7 @@ object RelayDialer {
               wireVersion = wireVersion,
               trustAnchorCert = trustAnchorCert,
               overridePort = overridePort,
+              paddingMode = paddingMode,
             )
             if (winner.compareAndSet(null, rawUrl to socket)) {
               done.countDown()
@@ -963,6 +971,7 @@ object RelayDialer {
     wireVersion: Int,
     trustAnchorCert: X509Certificate?,
     overridePort: Int?,
+    paddingMode: PaddingMode = PaddingMode.ADAPTIVE,
   ): Socket {
     val uri = URI(rawUrl)
     val host = uri.host ?: throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Missing relay host")
@@ -979,6 +988,7 @@ object RelayDialer {
         LinkBytes.sha1("$wsKey" + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"),
       )
       val hostHeader = if (port == 443) host else "$host:$port"
+      val requestAdaptiveCover = wireVersion == 2 && paddingMode == PaddingMode.ADAPTIVE
       val upgradeReq = buildString {
         append("GET $wsPath HTTP/1.1\r\n")
         append("Host: $hostHeader\r\n")
@@ -987,14 +997,20 @@ object RelayDialer {
         append("Sec-WebSocket-Key: $wsKey\r\n")
         append("Sec-WebSocket-Version: 13\r\n")
         append("Sec-WebSocket-Protocol: $subprotocol\r\n")
+        if (requestAdaptiveCover) append("X-Latch-Cover: adaptive\r\n")
         append("\r\n")
       }
       sslSocket.outputStream.write(upgradeReq.encodeToByteArray())
       sslSocket.outputStream.flush()
 
       val bufferedIn = BufferedInputStream(sslSocket.inputStream, 32_768)
-      readWebSocketUpgradeResponse(bufferedIn, expectedAccept, subprotocol)
-      val tunnel = RelayTunnelSocket(sslSocket, outerPadV2 = relay.profile == RelayTransportProfile.OUTER_PAD_V2, bufferedInput = bufferedIn)
+      val upgradeHeaders = readWebSocketUpgradeResponse(bufferedIn, expectedAccept, subprotocol)
+      val outerCoverSkipped = requestAdaptiveCover && upgradeHeaders["x-latch-cover"] == "adaptive"
+      val tunnel = RelayTunnelSocket(
+        sslSocket,
+        outerPadV2 = relay.profile == RelayTransportProfile.OUTER_PAD_V2 && !outerCoverSkipped,
+        bufferedInput = bufferedIn,
+      )
 
       // Perform HELLO -> CHALLENGE -> ADMIT -> ADMITTED -> SPLICED handshake
       val edge = relay.edge
@@ -1158,7 +1174,7 @@ object RelayDialer {
     return ssl
   }
 
-  private fun readWebSocketUpgradeResponse(input: InputStream, expectedAccept: String, expectedProtocol: String) {
+  private fun readWebSocketUpgradeResponse(input: InputStream, expectedAccept: String, expectedProtocol: String): Map<String, String> {
     val headerBytes = ByteArrayOutputStream(1024)
     var state = 0
     while (headerBytes.size() < 8192) {
@@ -1192,6 +1208,7 @@ object RelayDialer {
     ) {
       throw NativeException(NativeFailureCode.IDENTITY_MISMATCH, message = "Invalid WebSocket 101 headers")
     }
+    return headers
   }
 }
 
@@ -1207,6 +1224,8 @@ class RelayTunnelSocket(
   private val outerPadV2: Boolean,
   private val bufferedInput: InputStream = BufferedInputStream(wsSocket.inputStream, 32_768),
 ) : Socket() {
+  val outerCovered: Boolean
+    get() = outerPadV2
   private val closed = AtomicBoolean(false)
   private val startedNs = System.nanoTime()
   private val coverEndNs = startedNs + TimeUnit.MILLISECONDS.toNanos(3000L)

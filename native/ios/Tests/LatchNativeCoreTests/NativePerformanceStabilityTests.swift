@@ -1179,4 +1179,151 @@ final class NativePerformanceStabilityTests: XCTestCase {
         XCTAssertEqual(retryingOffline.dockCard, .offline(retrying: true))
         XCTAssertEqual(retryingOffline.navActivity, .none)
     }
+
+    func testDualComputerWinningPathIsolationAndWakeGatewayPopulation() {
+        var winners = NativeWinningPaths()
+        let homeGateway = Data(repeating: 0xAA, count: 32)
+        let cafeGateway = Data(repeating: 0xBB, count: 32)
+
+        // Mac A (home LAN) wins via .direct; Mac B (remote office) on the exact same Wi-Fi gateway must NOT inherit .direct!
+        winners.record(.direct, gateway: homeGateway, hostId: "host_home_mac")
+        XCTAssertEqual(winners.winner(gateway: homeGateway, hostId: "host_home_mac"), .direct)
+        XCTAssertNil(winners.winner(gateway: homeGateway, hostId: "host_office_mac"))
+        XCTAssertEqual(
+            NativeReconnectPolicy.relayDelay(
+                directKnown: true,
+                lastWinner: winners.winner(gateway: homeGateway, hostId: "host_office_mac")
+            ),
+            .milliseconds(250)
+        )
+
+        winners.record(.relay, gateway: homeGateway, hostId: "host_office_mac")
+        XCTAssertEqual(winners.winner(gateway: homeGateway, hostId: "host_home_mac"), .direct)
+        XCTAssertEqual(winners.winner(gateway: homeGateway, hostId: "host_office_mac"), .relay)
+        XCTAssertNil(winners.winner(gateway: cafeGateway, hostId: "host_home_mac"))
+
+        // Wake transient: NWPathMonitor reports `wifi/en0` with `gateways: []` first and fills `["192.168.1.1"]` right after.
+        let wakeInitial = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: [])
+        let wakePopulated = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: ["192.168.1.1"])
+        XCTAssertTrue(wakeInitial.samePrimaryRoute(as: wakePopulated))
+
+        // Losing an already-known gateway, switching routers, or switching Wi-Fi -> Cellular still registers as a route change.
+        XCTAssertFalse(wakePopulated.samePrimaryRoute(as: wakeInitial))
+        let differentRouter = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: ["192.168.2.1"])
+        XCTAssertFalse(wakePopulated.samePrimaryRoute(as: differentRouter))
+        let cellular = NativeNetworkSignature(usable: true, interfaces: ["cellular/pdp_ip0"], gateways: ["10.0.0.1"])
+        XCTAssertFalse(wakePopulated.samePrimaryRoute(as: cellular))
+    }
+
+    func testAdaptiveInnerPaddingInstantLargePromotionAndOuterCoverGuard() {
+        // Adaptive without outer cover promotes > 1021 B immediately on the first 40 ms slot even during protect().
+        var adaptive = NativePaddingPacer(openedMs: 0, mode: .adaptive, outerCovered: false)
+        adaptive.protect(nowMs: 0)
+        XCTAssertEqual(adaptive.clocked(nowMs: 40, queued: 8_192).size, NativePaddingPacer.large)
+
+        // Adaptive WITH outer cover holds 1024 B small cells during the 3.5 s outer-cover window, then promotes to 16 KiB.
+        var covered = NativePaddingPacer(openedMs: 0, mode: .adaptive, outerCovered: true)
+        XCTAssertEqual(covered.clocked(nowMs: 40, queued: 8_192).size, NativePaddingPacer.small)
+        XCTAssertEqual(covered.clocked(nowMs: 3_480, queued: 8_192).size, NativePaddingPacer.small)
+        XCTAssertEqual(covered.clocked(nowMs: 3_520, queued: 8_192).size, NativePaddingPacer.large)
+
+        // Strict mode preserves its 1 s ramp and 15 s post-protect small-cell cover invariant.
+        var strict = NativePaddingPacer(openedMs: 0, mode: .strict, outerCovered: false)
+        XCTAssertEqual(strict.clocked(nowMs: 40, queued: 8_192).size, NativePaddingPacer.small)
+        XCTAssertEqual(strict.clocked(nowMs: 1_000, queued: 8_192).size, NativePaddingPacer.large)
+        strict.protect(nowMs: 1_000)
+        XCTAssertEqual(strict.clocked(nowMs: 2_000, queued: 8_192).size, NativePaddingPacer.small)
+        XCTAssertEqual(strict.clocked(nowMs: 16_000, queued: 8_192).size, NativePaddingPacer.large)
+    }
+
+    func testListWatcherDeferRestartAndDropSafety() async {
+        let watcher = NativeListWatcher(interval: .seconds(30), dialTimeout: .milliseconds(200), publish: { _ in })
+        await watcher.networkChanged(deferRestart: true)
+        await watcher.resumeAfterNetworkChange()
+        await watcher.drop(id: "host_secondary")
+        let openCount = await watcher.openConnections()
+        XCTAssertEqual(openCount, 0)
+        await watcher.close()
+    }
+
+    func testListWatcherFastRetryBeforeOfflineAndAutoConcurrentRelayHeadStart() async throws {
+        final class StateLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [NativeComputerState] = []
+            private var relayStartedAt: ContinuousClock.Instant?
+            func record(_ state: NativeComputerState) {
+                lock.lock(); defer { lock.unlock() }
+                items.append(state)
+            }
+            func states() -> [NativeComputerState] {
+                lock.lock(); defer { lock.unlock() }
+                return items
+            }
+            func markRelayStarted() {
+                lock.lock(); defer { lock.unlock() }
+                if relayStartedAt == nil { relayStartedAt = .now }
+            }
+            func relayStart() -> ContinuousClock.Instant? {
+                lock.lock(); defer { lock.unlock() }
+                return relayStartedAt
+            }
+        }
+
+        let log = StateLog()
+        // Use a long 30 s normal interval with a 150 ms backoffCap so only the fast-retry early wakeup can trigger attempt #2 quickly.
+        let watcher = NativeListWatcher(
+            limit: 1,
+            interval: .seconds(30),
+            backoffCap: .milliseconds(150),
+            dialTimeout: .milliseconds(900),
+            publish: { reading in log.record(reading.state) }
+        )
+        let dummyDevice = PreparedNativeDevice(
+            hostId: "host_b",
+            deviceId: "dev_b",
+            rootSpki: P256.Signing.PrivateKey().publicKey.derRepresentation,
+            knockKey: Data(repeating: 0x33, count: 32),
+            signedAddressBook: "",
+            bookGeneration: 0,
+            bookHash: Data(repeating: 0, count: 32)
+        )
+        let startedAt = ContinuousClock.now
+        let target = NativeWatchTarget(id: "host_b", device: dummyDevice, mode: .auto) {
+            [
+                try NativePathCandidate(id: "stale-lan", kind: .direct) {
+                    // Simulate a dead LAN IP hanging for 3 seconds when away from home.
+                    try await Task.sleep(for: .seconds(3))
+                    throw NativeFailure.unavailable
+                },
+                try NativePathCandidate(id: "home-relay", kind: .relay) {
+                    log.markRelayStarted()
+                    throw NativeFailure.unavailable
+                },
+            ]
+        }
+        await watcher.watch([target], token: UUID())
+
+        // Wait for the relay candidate to start after the 500 ms direct head-start (well under the 3 s direct timeout!).
+        for _ in 0..<80 where log.relayStart() == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard let relayAt = log.relayStart() else {
+            await watcher.close()
+            XCTFail("Expected .auto mode to race relay after 500 ms head-start without waiting 3 s on dead direct LAN")
+            return
+        }
+        let headStartElapsed = startedAt.duration(to: relayAt)
+        XCTAssertGreaterThanOrEqual(headStartElapsed, .milliseconds(400))
+        XCTAssertLessThan(headStartElapsed, .milliseconds(1_800))
+
+        // Despite `interval == 30 s`, failure #1 schedules an immediate fast retry (`backoffCap == 150 ms`) so attempt #2 runs right away.
+        for _ in 0..<160 where (await watcher.dialCount("host_b")) < 4 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        await watcher.close()
+        XCTAssertEqual(log.states().first, .connecting)
+        XCTAssertTrue(log.states().contains(.offline))
+        let totalDials = await watcher.dialCount("host_b")
+        XCTAssertGreaterThanOrEqual(totalDials, 4) // 2 candidates × >= 2 rounds within < 4 s despite 30 s interval
+    }
 }

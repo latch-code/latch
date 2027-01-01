@@ -81,15 +81,25 @@ export class QuotaMeter {
   private readonly config: QuotaConfig
   private readonly path: string
   private readonly counter: () => Promise<NetworkCounter>
+  private readonly persist: (path: string, content: string) => Promise<void>
   private readonly now: () => number
   private readonly calendar: ReturnType<typeof quotaCalendar>
   private queue: Promise<void> = Promise.resolve()
-  private healthy = true
-  private sampling?: Promise<void>
+  private persistQueue: Promise<void> = Promise.resolve()
+  private persistSeq = 0
+  private counterHealthy = true
+  private persistHealthy = true
+  private sampling?: Promise<{ pendingWrite?: Promise<void> }>
   private timer?: ReturnType<typeof setInterval>
   private persistedAt = 0
   private unflushedBytes = 0
-  private constructor(input: { dataDir: string; config: QuotaConfig; counter?: () => Promise<NetworkCounter>; now?: () => number }) {
+  private constructor(input: {
+    dataDir: string
+    config: QuotaConfig
+    counter?: () => Promise<NetworkCounter>
+    persist?: (path: string, content: string) => Promise<void>
+    now?: () => number
+  }) {
     this.config = input.config
     this.path = join(input.dataDir, 'quota.json')
     this.counter =
@@ -98,6 +108,7 @@ export class QuotaMeter {
         if (!input.config.iface) throw new Error('Network counter callback required for relay-level quota')
         return readLinuxNetworkCounter(input.config.iface)
       })
+    this.persist = input.persist ?? writePrivate
     this.now = input.now ?? Date.now
     this.calendar = quotaCalendar(this.config.timezone, this.config.resetDay)
   }
@@ -105,6 +116,7 @@ export class QuotaMeter {
     dataDir: string
     config: QuotaConfig
     counter?: () => Promise<NetworkCounter>
+    persist?: (path: string, content: string) => Promise<void>
     now?: () => number
   }): Promise<QuotaMeter> {
     const meter = new QuotaMeter(input),
@@ -156,28 +168,40 @@ export class QuotaMeter {
         dailyUsed: 0,
         dailyBudget: Math.floor((config.monthlyBytes * 0.99) / at.daysRemaining),
       }
-      await writePrivate(meter.path, `${JSON.stringify(meter.state)}\n`)
+      await meter.persist(meter.path, `${JSON.stringify(meter.state)}\n`)
       meter.persistedAt = now
     }
     return meter
   }
   sample(options?: { coalescePersist?: boolean }): Promise<void> {
-    if (this.sampling) {
-      if (!options?.coalescePersist) return this.sampling.then(() => this.sample())
-      return this.sampling
+    const awaitOutcome = async (work: Promise<{ pendingWrite?: Promise<void> }>): Promise<void> => {
+      const outcome = await work
+      if (outcome.pendingWrite) {
+        try {
+          await outcome.pendingWrite
+        } catch {
+          throw new Error('Quota accounting unavailable')
+        }
+      }
     }
-    const work = this.queue
-      .then(async () => {
+    if (this.sampling) {
+      if (!options?.coalescePersist) return awaitOutcome(this.sampling).then(() => this.sample())
+      return awaitOutcome(this.sampling)
+    }
+    const counterWork = this.queue
+      .then(async (): Promise<{ pendingWrite?: Promise<void> }> => {
         const raw = await this.counter(),
-          now = this.now(),
-          at = this.calendar.at(now),
+          rawNow = this.now(),
           previous = this.state
+        // Tolerate minor NTP backward micro-adjustments (<= 5 s) while failing closed on larger clock rollbacks.
+        const now = rawNow < previous.at && previous.at - rawNow <= 5_000 ? previous.at : rawNow
         if (
           ![raw.rx, raw.tx].every(value => Number.isSafeInteger(value) && value >= 0)
           || !/^[a-f0-9]{64}$/u.test(raw.boot)
           || now < previous.at
         )
           throw new Error('Invalid counter clock')
+        const at = this.calendar.at(now)
         const delta = (current: number, old: number) => (raw.boot !== previous.boot || current < old ? current : current - old)
         const bytes = delta(raw.tx, previous.tx) + (this.config.count === 'in+out' ? delta(raw.rx, previous.rx) : 0)
         if (!Number.isSafeInteger(bytes)) throw new Error('Network counter overflow')
@@ -201,44 +225,69 @@ export class QuotaMeter {
         const pendingBytes = this.unflushedBytes + bytes
         const mustPersist =
           !options?.coalescePersist
+          || !this.persistHealthy
           || !sameDay
           || !sameCycle
           || raw.boot !== previous.boot
           || (pendingBytes > 0 && (pendingBytes >= 1_048_576 || now - this.persistedAt >= 10_000))
-        if (mustPersist) {
-          await writePrivate(this.path, `${JSON.stringify(next)}\n`)
-          this.persistedAt = now
-          this.unflushedBytes = 0
-        } else {
-          this.unflushedBytes = pendingBytes
-        }
+        // Update in-memory state immediately on the counter queue, returning a boxed object (never a bare Promise!)
+        // so JS async resolution does not unwrap `writeWork` and stall subsequent 1 s samples during slow disk fsyncs.
         this.state = next
         this.period = at
-        this.healthy = true
+        this.counterHealthy = true
+        if (mustPersist) {
+          this.persistedAt = now
+          this.unflushedBytes = 0
+          const payload = `${JSON.stringify(next)}\n`
+          const seq = ++this.persistSeq
+          const writeWork = this.persistQueue.then(async () => {
+            await this.persist(this.path, payload)
+            if (this.persistSeq === seq) this.persistHealthy = true
+          })
+          this.persistQueue = writeWork.catch(() => {
+            if (this.persistSeq === seq) {
+              this.persistHealthy = false
+              this.unflushedBytes += pendingBytes
+            }
+          })
+          return { pendingWrite: writeWork }
+        }
+        this.unflushedBytes = pendingBytes
+        return {}
       })
       .catch(() => {
-        this.healthy = false
+        this.counterHealthy = false
         throw new Error('Quota accounting unavailable')
       })
-    this.queue = work.catch(() => {})
-    this.sampling = work.finally(() => {
+    this.queue = counterWork.then(
+      () => {},
+      () => {},
+    )
+    this.sampling = counterWork.finally(() => {
       this.sampling = undefined
     })
-    return this.sampling
+    return awaitOutcome(this.sampling)
   }
   snapshot(): QuotaSnapshot {
-    const now = this.now(),
-      at = this.period,
+    const rawNow = this.now(),
       state = this.state,
-      ratio = state.monthlyUsed / this.config.monthlyBytes
-    const remaining = Math.max(
-      0,
-      Math.min(state.dailyBudget - state.dailyUsed, Math.floor(this.config.monthlyBytes * 0.99) - state.monthlyUsed),
-    )
-    const healthy = this.healthy && now - state.at <= 2 * 1000 && now < at.nextDayAt
+      now = rawNow < state.at && state.at - rawNow <= 5_000 ? state.at : rawNow
+    const fresh = this.counterHealthy && this.persistHealthy && now >= state.at && now - state.at <= 2 * 1000
+    // Roll period smoothly across midnight/cycle boundary while sampling is fresh so 00:00 UTC never blips unhealthy.
+    const at = fresh && now >= this.period.nextDayAt ? this.calendar.at(now) : this.period
+    const sameCycle = at.cycle === state.cycle,
+      sameDay = sameCycle && at.day === state.day
+    const monthlyUsed = sameCycle ? state.monthlyUsed : 0,
+      dailyUsed = sameDay ? state.dailyUsed : 0,
+      dailyBudget = sameDay
+        ? state.dailyBudget
+        : Math.max(0, Math.floor((this.config.monthlyBytes * 0.99 - monthlyUsed) / at.daysRemaining))
+    const ratio = monthlyUsed / this.config.monthlyBytes
+    const remaining = Math.max(0, Math.min(dailyBudget - dailyUsed, Math.floor(this.config.monthlyBytes * 0.99) - monthlyUsed))
+    const healthy = fresh && now < at.nextDayAt
     const calibrated = state.calibrated
     const elapsed = Math.max(1, (now - at.dayStartedAt) / 1000)
-    const projected = Math.ceil(state.monthlyUsed + (state.dailyUsed / elapsed) * Math.max(0, (at.nextResetAt - now) / 1000))
+    const projected = Math.ceil(monthlyUsed + (dailyUsed / elapsed) * Math.max(0, (at.nextResetAt - now) / 1000))
     const calendarStop = ratio >= this.config.stopRatio && at.calendarProgress >= this.config.stopRatio
     const evicting = ratio >= 0.97 && at.calendarProgress >= 0.97
     const mode =
@@ -252,15 +301,15 @@ export class QuotaMeter {
               ? 'admission-stopped'
               : remaining <= 0
                 ? 'day-exhausted'
-                : state.dailyUsed > (state.dailyBudget * (now - at.dayStartedAt)) / Math.max(1, at.nextDayAt - at.dayStartedAt)
+                : dailyUsed > (dailyBudget * (now - at.dayStartedAt)) / Math.max(1, at.nextDayAt - at.dayStartedAt)
                   ? 'paced'
                   : 'normal'
 
     return {
       monthlyBytes: this.config.monthlyBytes,
-      monthlyUsed: state.monthlyUsed,
-      dailyBudget: state.dailyBudget,
-      dailyUsed: state.dailyUsed,
+      monthlyUsed,
+      dailyBudget,
+      dailyUsed,
       dailyRemaining: remaining,
       rate: healthy && calibrated ? remaining / Math.max(1, (at.nextDayAt - now) / 1000) : 0,
       burstBytes: this.config.burstBytes,
@@ -287,16 +336,25 @@ export class QuotaMeter {
           calibrated: true,
           dailyBudget: Math.max(0, Math.floor((this.config.monthlyBytes * 0.99 - bytes + this.state.dailyUsed) / at.daysRemaining)),
         }
-      await writePrivate(this.path, `${JSON.stringify(next)}\n`)
+      const payload = `${JSON.stringify(next)}\n`
+      const seq = ++this.persistSeq
+      const writeWork = this.persistQueue.then(async () => {
+        await this.persist(this.path, payload)
+        if (this.persistSeq === seq) this.persistHealthy = true
+      })
+      this.persistQueue = writeWork.catch(() => {
+        if (this.persistSeq === seq) this.persistHealthy = false
+      })
+      await writeWork
       this.persistedAt = next.at
       this.unflushedBytes = 0
       this.state = next
     })
     this.queue = work.catch(() => {
-      this.healthy = false
+      this.counterHealthy = false
     })
     return work.catch(() => {
-      this.healthy = false
+      this.counterHealthy = false
       throw new Error('Quota calibration unavailable')
     })
   }
@@ -310,5 +368,6 @@ export class QuotaMeter {
     clearInterval(this.timer)
     await this.sample()
     await this.queue
+    await this.persistQueue
   }
 }

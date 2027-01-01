@@ -595,8 +595,10 @@ class SharedVectorsTest {
       }
       val protects = obj["protects"]!!.jsonArray.map { it.jsonPrimitive.long }
       val standbyAt = obj["standbyAt"]?.let { if (it is JsonNull) null else it.jsonPrimitive.long }
+      val outerCovered = obj["outerCovered"]?.let { if (it is JsonNull) null else it.jsonPrimitive.boolean }
+        ?: (mode == PaddingMode.STRICT)
 
-      val clock = PaddingClock(role = "host", nowMs = opened, phonePacer = true, mode = mode)
+      val clock = PaddingClock(role = "host", nowMs = opened, phonePacer = true, mode = mode, outerCovered = outerCovered)
       var queued = 0
       var wake = (opened / Padding.IDLE_MS + 1L) * Padding.IDLE_MS
       val cells = ArrayList<Pair<Long, Int>>()
@@ -654,6 +656,10 @@ class SharedVectorsTest {
       }
       obj["expectedCellsFrom10s"]?.jsonPrimitive?.intOrNull?.let { expectedCells ->
         assertEquals("$name cellsFrom10s", expectedCells, cells.count { it.first >= 10_000L })
+      }
+      obj["expectedLargeTimestamps"]?.jsonArray?.let { expected ->
+        val actual = cells.filter { it.second == Padding.LARGE }.map { it.first }
+        assertEquals("$name largeTimestamps", expected.map { it.jsonPrimitive.long }, actual)
       }
     }
   }

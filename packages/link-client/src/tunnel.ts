@@ -11,6 +11,7 @@ import {
   registrationInput,
   registrationMac,
   routeId,
+  type PaddingMode,
   type RelayMessage,
   type RelayTransportProfile,
 } from '@latch-code/link-wire'
@@ -82,6 +83,9 @@ export class RelayTunnel extends Duplex {
   guardWrites(valid: () => boolean): void {
     this.peer.guardWrites(valid)
   }
+  outerCoverActive(): boolean {
+    return this.peer.usesOuterPadding
+  }
 }
 export interface RelayEndpoint {
   url: URL
@@ -92,6 +96,8 @@ export interface RelayEndpoint {
   edge?: { relayKey: Uint8Array; shard: number }
   ca?: string | Buffer
   profile?: RelayTransportProfile
+  coverMode?: PaddingMode
+  openId?: string
   /** Edge kind: further origins of the same node, raced with `url` (relay-identity binds the node, not the hostname). */
   extraUrls?: URL[]
   /** The checked dial address for one role URL; on an edge node each origin is resolved on its own. */
@@ -133,6 +139,8 @@ export async function openRelay(
         ...(options.edge ? { edge: options.edge } : { spki: options.spki }),
         ca: options.ca,
         profile: options.profile,
+        ...(options.coverMode ? { coverMode: options.coverMode } : {}),
+        ...(options.openId ? { openId: options.openId } : {}),
         ...(typeof resolved === 'string' ? { address: resolved } : {}),
         ...(lease ? { lease } : {}),
         ...(attemptSignal ? { signal: attemptSignal } : {}),

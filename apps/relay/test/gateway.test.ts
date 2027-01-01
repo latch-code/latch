@@ -233,6 +233,43 @@ describe('ticket-free standard-library TLS gateway', () => {
       }),
     ).rejects.toThrow('ticket-free')
   })
+
+  it('admits a 16-connection single-IP TLS handshake burst even under legacy handshakeBurst=32 prefixFraction=0.25 configs', async () => {
+    const certificate = createTransportCertificate(Date.now(), 3_600_000, 'localhost'),
+      relayId = nodeCrypto.random(16)
+    const relay = await startRelay({
+      cert: certificate.cert,
+      key: certificate.key,
+      relayId,
+      openRegistration: true,
+      host: '127.0.0.1',
+      port: 0,
+      maxConnections: 64,
+      gateway: { binary, maxHandshakes: 64, handshakesPerSecond: 10, handshakeBurst: 32, prefixFraction: 0.25 },
+    })
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 16 }, async () => {
+          const client = connectTls({
+            host: '127.0.0.1',
+            port: relay.port,
+            ca: certificate.cert,
+            servername: 'localhost',
+            minVersion: 'TLSv1.3',
+            maxVersion: 'TLSv1.3',
+          })
+          await once(client, 'secureConnect')
+          client.write('GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+          let data = ''
+          for await (const bytes of client) data += String(bytes)
+          return data
+        }),
+      )
+      for (const body of results) expect(body).toContain('200 OK')
+    } finally {
+      await relay.close()
+    }
+  })
 })
 
 it('accepts only exact bounded gateway address headers over a private socket', async () => {

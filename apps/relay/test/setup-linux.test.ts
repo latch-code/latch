@@ -168,6 +168,7 @@ describe('latch relay setup linux core workflow', () => {
     expect(res.mode).toBe('behind-proxy')
     expect(res.proxySnippets?.caddy).toContain('reverse_proxy 127.0.0.1:18443')
     expect(res.proxySnippets?.nginx).toContain('proxy_pass http://127.0.0.1:18443;')
+    expect(res.proxySnippets?.nginx).toContain('proxy_buffering off;')
 
     // Second run with the same name refuses before touching SSH so existing credentials are never silently clobbered.
     const callsBefore = dialed
@@ -284,6 +285,8 @@ describe('latch relay setup linux core workflow', () => {
       },
     )
     expect(upgraded.out).toBe(outPath)
+    expect(scripts[5]).toContain('c.memory.limitBytes===268435456')
+    expect(scripts[5]).toContain('c.memory.limitBytes=536870912')
 
     // A rebuilt machine may have the same endpoint but a different registration token.
     await expect(

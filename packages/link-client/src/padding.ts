@@ -11,7 +11,10 @@ export class PaddedStream extends Duplex {
   private chunks: Buffer[] = []
   private headOffset = 0
   private pendingBytes = 0
+  private heldChunkBytes = 0
   private flushed: ((error?: Error | null) => void) | undefined
+  private readonly lowWaterListeners = new Set<() => void>()
+  private payloadActivity?: () => void
   private timer: ReturnType<typeof setTimeout> | undefined
   private timerAt = Number.POSITIVE_INFINITY
   private microtaskQueued = false
@@ -25,10 +28,10 @@ export class PaddedStream extends Duplex {
   constructor(
     private readonly transport: Duplex,
     private readonly role: 'host' | 'client',
-    options?: { mode?: PaddingMode },
+    options?: { mode?: PaddingMode; outerCovered?: boolean },
   ) {
     super({ readableHighWaterMark: PADDING.queue, writableHighWaterMark: PADDING.queue / 2, allowHalfOpen: false })
-    this.clock = new PaddingClock(role, performance.now(), options?.mode ?? 'adaptive')
+    this.clock = new PaddingClock(role, performance.now(), options?.mode ?? 'adaptive', options?.outerCovered ?? false)
     transport.on('data', (chunk: Buffer) => {
       try {
         // A TLS/pipe read may contain multiple cells; decoding never assumes record boundaries.
@@ -68,6 +71,19 @@ export class PaddedStream extends Duplex {
     this.clock.protect(performance.now(), deadline)
     this.wake()
   }
+  queuedBytes(): number {
+    return this.pendingBytes + Math.max(0, this.writableLength - this.heldChunkBytes)
+  }
+  onLowWater(listener: () => void): () => void {
+    if (this.destroyed || this.lowWaterListeners.size >= 32) return () => {}
+    this.lowWaterListeners.add(listener)
+    return () => {
+      this.lowWaterListeners.delete(listener)
+    }
+  }
+  onPayloadActivity(listener: () => void): void {
+    this.payloadActivity = listener
+  }
   traffic(): { paddedBytes: number; payloadBytes: number; cells: number; dummyCells: number; bulkBytes: number } {
     return {
       paddedBytes: this.sent,
@@ -101,16 +117,19 @@ export class PaddedStream extends Duplex {
     this.transport.resume()
   }
   override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
-    if (chunk.length > PADDING.queue || this.pendingBytes + chunk.length > PADDING.queue * 2) {
+    if (chunk.length > PADDING.queue * 4 || this.pendingBytes + chunk.length > PADDING.queue * 4) {
       callback(new Error('Padded write limit'))
       return
     }
     if (chunk.length > 0) {
       this.chunks.push(chunk)
       this.pendingBytes += chunk.length
+      this.payloadActivity?.()
     }
-    if (this.pendingBytes >= PADDING.queue / 2) this.flushed = callback
-    else callback()
+    if (this.pendingBytes >= PADDING.queue / 2) {
+      this.heldChunkBytes = chunk.length
+      this.flushed = callback
+    } else callback()
     this.wake()
   }
   private peekBytes(length: number): Buffer {
@@ -205,7 +224,13 @@ export class PaddedStream extends Duplex {
         if (this.pendingBytes < PADDING.queue / 2) {
           const done = this.flushed
           this.flushed = undefined
+          this.heldChunkBytes = 0
           done?.()
+        }
+        if (this.queuedBytes() < PADDING.large && this.lowWaterListeners.size > 0) {
+          const listeners = [...this.lowWaterListeners]
+          this.lowWaterListeners.clear()
+          for (const notify of listeners) notify()
         }
         if (this.clock.unclocked(performance.now())) this.wake()
       })
@@ -217,10 +242,12 @@ export class PaddedStream extends Duplex {
     clearTimeout(this.timer)
     this.timerAt = Number.POSITIVE_INFINITY
     this.active.clear()
+    this.lowWaterListeners.clear()
     for (const chunk of this.chunks) chunk.fill(0)
     this.chunks = []
     this.headOffset = 0
     this.pendingBytes = 0
+    this.heldChunkBytes = 0
     const done = this.flushed
     this.flushed = undefined
     done?.(new Error('Padded transport closed'))

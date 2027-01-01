@@ -1836,6 +1836,10 @@ interface EventStream {
   drainingKernelBytes?: number
   /** Active `'drain'` listener scheduled while this stream waits to continue a chunked frame or flush coalesced events. */
   drainListener?: () => void
+  /** Unsubscribe callback for `PaddedStream` low-water notification when yielding between 16 KiB relay SSE slices. */
+  lowWaterUnsub?: () => void
+  /** Fallback wakeup timer paired with `lowWaterUnsub` while yielding between 16 KiB relay SSE slices. */
+  lowWaterTimer?: ReturnType<typeof setTimeout>
   /** Bounded timer checking whether an above-limit stream is draining or stalled unread. */
   stallTimer?: ReturnType<typeof setTimeout>
   /** Large SSE frame currently being written in slices paced by `'drain'`. */
@@ -6276,6 +6280,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         revokedDiscoveryHash,
         synchronizeDiscovery: synchronizeNativeDiscovery,
         authorizeBulk: (caller, handle, etag) => fileRoutes.authorizeBulk(caller, handle, etag),
+        authorizeBulkAttachment: (caller, handle, etag) => attachmentRoutes.authorizeBulk(caller, handle, etag),
         authorizeBulkUpload: (caller, uploadId, requestId) => {
           // Another device's upload is not found; a finished one or another request's has nothing left to carry.
           const upload = attachmentUploads.status(caller.device!.id, uploadId)
@@ -20023,10 +20028,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
       const writableLimit = isRelayStream ? 1_048_576 : stream.nativeOpening ? 524_288 : 262_144
       return {
-        // Relay connections pace through 25–400 KiB/s padding grids, so grant wider thresholds and drain grace.
+        // Relay connections pace through 25–400 KiB/s padding grids, so grant wider thresholds and drain grace,
+        // while slicing large SSE frames into 16 KiB chunks so HTTP/2 PING ACKs and control responses interleave within <= 80 ms.
         writableLimit,
-        // Node can report an entire write as pending until its last byte drains.
-        sliceBytes: stream.nativeOpening ? writableLimit : 64 * 1024,
+        sliceBytes: isRelayStream ? 16 * 1024 : stream.nativeOpening ? writableLimit : 64 * 1024,
         maxDrainingBytes: 4 * 1024 * 1024,
       }
     }
@@ -20069,7 +20074,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return stream.drainingResponsiveSince === undefined ? 0 : responsiveNow() - stream.drainingResponsiveSince
     }
 
+    function clearRelaySliceYield(stream: EventStream): void {
+      if (stream.lowWaterUnsub) {
+        stream.lowWaterUnsub()
+        delete stream.lowWaterUnsub
+      }
+      if (stream.lowWaterTimer !== undefined) {
+        clearTimeout(stream.lowWaterTimer)
+        delete stream.lowWaterTimer
+      }
+    }
+
     function clearStreamBackpressure(res: ServerResponse, stream: EventStream): void {
+      clearRelaySliceYield(stream)
       delete stream.drainingSince
       delete stream.drainingBytes
       delete stream.drainingResponsiveSince
@@ -20113,12 +20130,50 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
+    function armRelaySliceYield(res: ServerResponse, stream: EventStream): void {
+      if (res.destroyed || res.writableEnded || streams.get(res) !== stream) return
+      if (stream.drainingSince === undefined) markDraining(res, stream)
+      armStreamDrain(res, stream, res.writableNeedDrain)
+      if (stream.lowWaterUnsub || stream.lowWaterTimer !== undefined) return
+      const resume = () => {
+        clearRelaySliceYield(stream)
+        if (streams.get(res) !== stream || res.destroyed || res.writableEnded) return
+        if (!streamAllowed(stream)) {
+          forgetStream(res, 'authorization-lost')
+          res.end()
+          return
+        }
+        if (stream.writingFrame) pumpWritingFrame(res, stream)
+      }
+      const padding = stream.nativeOpening?.padding
+      if (padding?.onLowWater) stream.lowWaterUnsub = padding.onLowWater(resume)
+      stream.lowWaterTimer = setTimeout(resume, 40)
+      stream.lowWaterTimer.unref()
+    }
+
     function pumpWritingFrame(res: ServerResponse, stream: EventStream): boolean {
+      clearRelaySliceYield(stream)
+      const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
       const { writableLimit, sliceBytes } = streamBackpressureLimits(stream)
+      let wroteInTurn = false
       while (stream.writingFrame) {
         if (res.destroyed || res.writableEnded || streams.get(res) !== stream) {
           forgetStream(res, 'peer-closed')
           return false
+        }
+        if (isRelayStream) {
+          const transportQueued = (stream.nativeOpening?.padding?.queuedBytes?.() ?? 0) + res.writableLength
+          const activeControl = Boolean(stream.nativeOpening?.hasActiveControl?.())
+          const yieldLimit = activeControl ? 16 * 1024 : 32 * 1024
+          if (transportQueued >= yieldLimit || (wroteInTurn && activeControl)) {
+            if (recordDrainProgress(res, stream) === 'stalled') {
+              forgetStream(res, 'backpressure')
+              if (!res.destroyed) res.destroy()
+              return false
+            }
+            armRelaySliceYield(res, stream)
+            return true
+          }
         }
         const { buf, offset } = stream.writingFrame
         const end = Math.min(buf.length, offset + sliceBytes)
@@ -20131,6 +20186,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!res.destroyed) res.destroy()
           return false
         }
+        wroteInTurn = true
         stream.writingFrame.offset = end
         stream.lastWrittenAt = now()
         if (end >= buf.length) {
@@ -20209,9 +20265,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
-    function armStreamDrain(res: ServerResponse, stream: EventStream): void {
+    function armStreamDrain(
+      res: ServerResponse,
+      stream: EventStream,
+      listenDrain = res.writableNeedDrain || (!stream.lowWaterUnsub && stream.lowWaterTimer === undefined),
+    ): void {
       if (res.destroyed || res.writableEnded || streams.get(res) !== stream) return
-      if (!stream.drainListener) {
+      if (listenDrain && !stream.drainListener) {
         const onDrain = () => {
           if (stream.drainListener !== onDrain) return
           delete stream.drainListener
@@ -20328,11 +20388,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A connection can join while an older batch awaits an external Bridge.
       // Equal revisions are valid for different events in the same batch.
       if (event.revision < stream.lastSentRevision) return
-      // Tool/model phase changes and live room text do not change the desktop directory or attention notifications.
+      // Tool/model phase changes and live room text do not change the desktop directory, attention notifications,
+      // or an open native session reader's body view (preventing background tool churn from flooding native SSE barriers).
       if (
-        stream.directoryOnly
-        && event.type === 'tasks-invalidated'
-        && (phaseInvalidations.has(event) || webInvalidations.has(event) || event.roomLive)
+        event.type === 'tasks-invalidated'
+        && ((stream.directoryOnly && (phaseInvalidations.has(event) || webInvalidations.has(event) || event.roomLive))
+          || (stream.nativeOpening !== undefined
+            && stream.sessionId !== undefined
+            && event.sessionId !== stream.sessionId
+            && phaseInvalidations.has(event)))
       )
         return
       // Backpressure-aware coalescing: never stack another large frame onto an actively draining socket. Defer to the
@@ -20440,7 +20504,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function write(res: ServerResponse, stream: EventStream, kind: FrameKind, frame: string, sessionId?: string): boolean {
-      const { writableLimit, maxDrainingBytes } = streamBackpressureLimits(stream)
+      const { writableLimit, sliceBytes, maxDrainingBytes } = streamBackpressureLimits(stream)
       const bytes = Buffer.byteLength(frame)
       if (res.destroyed || res.writableEnded) {
         forgetStream(res, 'peer-closed')
@@ -20470,7 +20534,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!res.destroyed) res.destroy()
         return false
       }
-      if (!behind && bytes > writableLimit) {
+      if ((!behind || stream.nativeOpening?.listener.listener === 'native-relay') && bytes > sliceBytes) {
         const buf = timedSync('events.write', () => Buffer.from(frame), bytes)
         stream.writingFrame = { buf, offset: 0 }
         traffic.frame(stream.meter, kind, bytes, sessionId)

@@ -8,7 +8,11 @@ const roots: string[] = []
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
-async function fixture(config: Partial<QuotaConfig> = {}, start = Date.UTC(2026, 9, 1)) {
+async function fixture(
+  config: Partial<QuotaConfig> = {},
+  start = Date.UTC(2026, 9, 1),
+  persist?: (path: string, content: string) => Promise<void>,
+) {
   const dataDir = await mkdtemp(join(tmpdir(), 'latch-relay-quota-'))
   roots.push(dataDir)
   let now = start,
@@ -27,6 +31,7 @@ async function fixture(config: Partial<QuotaConfig> = {}, start = Date.UTC(2026,
     } as QuotaConfig,
     now: () => now,
     counter: async () => ({ ...raw }),
+    ...(persist ? { persist } : {}),
   }
   const open = () => QuotaMeter.open(input)
   return {
@@ -171,6 +176,74 @@ describe('aggregate Linux interface accounting', () => {
     expect((JSON.parse(await readFile(path, 'utf8')) as { monthlyUsed: number }).monthlyUsed).toBe(1000)
     await meter.close()
     expect((JSON.parse(await readFile(path, 'utf8')) as { monthlyUsed: number }).monthlyUsed).toBe(1500)
+  })
+  it('stays healthy across exact 00:00 UTC rollover while sampling is fresh and tolerates <= 5 s NTP micro-skew', async () => {
+    const f = await fixture({}, Date.UTC(2026, 9, 1, 23, 59, 59, 500)),
+      meter = await f.open()
+    await meter.setUsed(10_000)
+    f.add(1_000, 0)
+    await meter.sample({ coalescePersist: true })
+    // 600 ms later we cross 00:00 UTC (Beijing 08:00) before the next 1 s sample fires:
+    // snapshot() must roll smoothly into the new day without flipping healthy=false.
+    f.time(Date.UTC(2026, 9, 2, 0, 0, 0, 100))
+    expect(meter.snapshot()).toMatchObject({
+      healthy: true,
+      admission: true,
+      dailyUsed: 0,
+      monthlyUsed: 11_000,
+    })
+
+    // Minor NTP backward step (<= 5 s) clamps cleanly and keeps health true.
+    await meter.sample({ coalescePersist: true })
+    f.time(Date.UTC(2026, 9, 2, 0, 0, 0, 0))
+    await meter.sample({ coalescePersist: true })
+    expect(meter.snapshot().healthy).toBe(true)
+
+    // Large backward clock jump (> 5 s) still fails closed.
+    f.time(Date.UTC(2026, 9, 1, 23, 59, 50))
+    await expect(meter.sample({ coalescePersist: true })).rejects.toThrow()
+    expect(meter.snapshot()).toMatchObject({ healthy: false, admission: false, rate: 0 })
+    await meter.close().catch(() => {})
+  })
+  it('keeps 1 s in-memory sampling healthy throughout a > 2 s slow disk persistence stall', async () => {
+    let stallNextWrite = false
+    let releaseStalledWrite: (() => void) | undefined
+    const f = await fixture({ monthlyBytes: 100_000_000 }, Date.UTC(2026, 9, 1, 0, 0, 0), async (path, content) => {
+      if (stallNextWrite) {
+        stallNextWrite = false
+        await new Promise<void>(resolve => {
+          releaseStalledWrite = resolve
+        })
+      }
+      await writeFile(path, content, { mode: 0o600 })
+    })
+    const meter = await f.open()
+    await meter.setUsed(0)
+
+    // Trigger a >= 1 MiB flush whose disk write stalls for 3 seconds.
+    stallNextWrite = true
+    f.add(1_100_000, 0)
+    f.time(Date.UTC(2026, 9, 1, 0, 0, 1))
+    const slowSample = meter.sample({ coalescePersist: true })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(releaseStalledWrite).toBeTypeOf('function')
+
+    // Subsequent 1 s periodic ticks at T+2s, T+3s, T+4s must advance in-memory state immediately and stay healthy!
+    for (const sec of [2, 3, 4]) {
+      f.add(1_000, 0)
+      f.time(Date.UTC(2026, 9, 1, 0, 0, sec))
+      await meter.sample({ coalescePersist: true })
+      expect(meter.snapshot()).toMatchObject({
+        healthy: true,
+        admission: true,
+        monthlyUsed: 1_100_000 + (sec - 1) * 1_000,
+      })
+    }
+
+    releaseStalledWrite!()
+    await slowSample
+    await meter.close()
+    expect((JSON.parse(await readFile(join(f.dataDir, 'quota.json'), 'utf8')) as { monthlyUsed: number }).monthlyUsed).toBe(1_103_000)
   })
 })
 describe('provider calendar boundaries', () => {
