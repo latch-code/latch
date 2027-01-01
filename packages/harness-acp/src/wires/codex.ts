@@ -92,7 +92,7 @@ import {
 } from './codex-commands.ts'
 import { commandKey, LeftCommands, type RunningCommand } from './codex-background.ts'
 import { CodexGoal, OBJECTIVE_LIMIT, unsupported } from './codex-goal.ts'
-import { codexNotice, CodexNotices, LEFT_OUT, type CodexNotice } from './codex-notices.ts'
+import { codexNotice, CodexNotices, hookPrompt, LEFT_OUT, type CodexNotice } from './codex-notices.ts'
 import { commandOutput, type CommandOutput } from './codex-output.ts'
 import {
   CodexTeam,
@@ -134,7 +134,7 @@ const CHILD_READ_CONCURRENCY = 8
 /** Progress buffered before the thread proves its parent. Terminal reports get separate room. */
 const UNVERIFIED_PROGRESS = 12
 /** Items that are what a model call wrote, rather than a tool it called. */
-const TEXT_ITEMS = new Set(['agentMessage', 'plan', 'reasoning', 'userMessage', 'contextCompaction'])
+const TEXT_ITEMS = new Set(['agentMessage', 'plan', 'reasoning', 'userMessage', 'hookPrompt', 'contextCompaction'])
 const MODES = CODEX_MODES
 type Mode = CodexMode
 const isMode = (value: string): value is Mode => Object.hasOwn(MODES, value)
@@ -597,6 +597,8 @@ interface Turn {
   memberStops?: Map<string, string>
   /** Those member turns said interrupted. Their public state waits for commands to end. */
   memberInterruptions?: Map<string, string>
+  /** Waits Codex has not reported over, which it never does for one a stop cut short. */
+  sleeps?: Set<string>
   /** Pictures still being read through `fs/readFile`. */
   imageReads?: number
   /** Codex marked the thread `systemError` in this turn. */
@@ -2511,6 +2513,7 @@ export class CodexWire implements AgentWire {
               : 'failed',
         ...(isRecord(error) && typeof error.message === 'string' ? { error: error.message } : {}),
       })
+    for (const id of turn.sleeps ?? []) this.update({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'cancelled' })
     if (this.team?.hasActiveMember()) turn.delegated = true
     if (status === 'completed' && (turn.delegated || turn.checkingMembers))
       this.update({ sessionUpdate: 'latch/codex-team-root-completed' })
@@ -3045,6 +3048,22 @@ export class CodexWire implements AgentWire {
       }
       case 'imageGeneration':
         return this.imageItem(item, id, done, child, emit)
+      case 'sleep': {
+        if (child) return
+        const ms = typeof item.durationMs === 'number' && item.durationMs > 0 ? item.durationMs : 0
+        const title = ms < 120_000 ? `等待 ${Math.ceil(ms / 1000)} 秒` : `等待 ${Math.ceil(ms / 60_000)} 分钟`
+        if (!done || !this.turn?.sleeps?.delete(id))
+          emit({ sessionUpdate: 'tool_call', toolCallId: id, title, kind: 'other', status: 'in_progress' })
+        if (done) return emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' })
+        if (this.turn) (this.turn.sleeps ??= new Set()).add(id)
+        return
+      }
+      case 'hookPrompt': {
+        // A thread read back (`replay`) has no turn to say it in.
+        const notice = done && !child && this.turn ? hookPrompt(item) : undefined
+        if (notice) this.notices.add(notice)
+        return
+      }
       default:
         return
     }

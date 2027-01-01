@@ -110,6 +110,16 @@ export function codexNotice(method: string, params: Record<string, unknown>): Co
   }
 }
 
+/** What a hook told Codex to go on with (its `hookPrompt` item). */
+export function hookPrompt(item: Record<string, unknown>): CodexNotice | undefined {
+  const fragments = Array.isArray(item.fragments) ? item.fragments.slice(0, 20).filter(isRecord) : []
+  const description = fragments
+    .map(fragment => words(fragment.text, 2_000))
+    .filter(Boolean)
+    .join('\n')
+  return description ? { severity: 'info', title: '钩子让它继续', description: clip(description, 2_000) } : undefined
+}
+
 export class CodexNotices {
   private running = false
   private readonly held: CodexNotice[] = []

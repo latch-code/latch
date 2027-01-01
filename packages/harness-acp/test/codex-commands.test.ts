@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { SET_TITLE_METHOD } from '../src/protocol.ts'
 import { setCodexStopLimits } from '../src/wires/codex.ts'
-import { codexHome, waitFor } from './helpers/codex-wire.ts'
+import { codexHome, waitFor, type Update } from './helpers/codex-wire.ts'
 
 afterEach(() => setCodexStopLimits(undefined))
 
@@ -139,6 +139,30 @@ describe('/ps and /stop', () => {
   })
 })
 
+describe('a wait Codex chose', () => {
+  const wait = (id: string, durationMs: number) => ({ item: { type: 'sleep', id, durationMs } })
+  const rows = (codex: { of(kind: string): Update[] }) =>
+    [...codex.of('tool_call'), ...codex.of('tool_call_update')].map(row => [row.toolCallId, row.title, row.status])
+
+  it('is a row with its length, over when Codex says so and called off with the turn that is stopped', async () => {
+    const codex = await (await codexHome()).start()
+    await codex.open()
+    const turn = codex.prompt('sleep')
+    await waitFor(() => expect((codex.wire as unknown as { turn?: { id?: string } }).turn?.id).toBeTruthy())
+    codex.report('item/started', wait('s1', 90_000))
+    codex.report('item/completed', wait('s1', 90_000))
+    codex.report('item/started', wait('s2', 300_000))
+    codex.cancel()
+    await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+    expect(rows(codex)).toEqual([
+      ['s1', '等待 90 秒', 'in_progress'],
+      ['s2', '等待 5 分钟', 'in_progress'],
+      ['s1', undefined, 'completed'],
+      ['s2', undefined, 'cancelled'],
+    ])
+  })
+})
+
 describe('what Codex says beside its answer', () => {
   const said = (events: unknown[]) => `notices ${JSON.stringify(events)}`
   const hook = (run: Record<string, unknown>) => [
@@ -169,6 +193,19 @@ describe('what Codex says beside its answer', () => {
       ]),
     )
     expect(codex.lines()).toEqual(['钩子 preToolUse 拦下了这一步\nNot on this branch', '钩子 失败\nexit 1'])
+  })
+
+  it('is one line too for what a hook made it go on with', async () => {
+    const codex = await (await codexHome()).start()
+    await codex.open()
+    const item = { type: 'hookPrompt', id: 'h1', fragments: [{ text: 'Run the tests first', hookRunId: 'stop:3:/private/hooks.json' }] }
+    await codex.prompt(
+      said([
+        ['item/started', { item }],
+        ['item/completed', { item }],
+      ]),
+    )
+    expect(codex.lines()).toEqual(['钩子让它继续\nRun the tests first'])
   })
 
   it('hands on what nobody knows, for its name to be logged, and nothing it leaves out on purpose', async () => {
