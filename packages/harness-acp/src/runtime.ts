@@ -30,7 +30,6 @@ import {
   removeSessionSkills,
   skillsDirectory,
   skillsServer,
-  writeTeamRoster,
   writeSessionGuides,
   writeSessionSkills,
 } from './skills-server.ts'
@@ -2506,11 +2505,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   async teamChanged(sessionId: string): Promise<void> {
     const task = this.state.tasks[sessionId]
     if (!task?.acp.workProposals || !this.proposals.teamTools()) return
-    await writeTeamRoster(
-      skillsDirectory(this.options.dataDir, sessionId),
-      this.options.teamRoster?.(sessionId),
-      this.options.teamMember?.(sessionId),
-    )
+    await this.proposals.writeTeam(sessionId)
   }
 
   async titleChanged(sessionId: string): Promise<void> {
@@ -4833,6 +4828,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
           return
         }
       }
+      // What the agent may do with its team from this turn on is on disk before the turn is sent.
+      const roster = this.proposals.teamWritten(run.taskId)
+      if (roster) {
+        await roster
+        if (run.cancelRequested) {
+          status = 'cancelled'
+          return
+        }
+      }
       run.before = beforeTurn(task)
       const busy = this.selection.profile?.promptBusy
       const send = (): Promise<unknown> => {
@@ -6636,11 +6640,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // A member's first start comes before the Host has it on record: its tools are listed from the start all the same,
       // and its view of the team follows as soon as the Host has it (`teamChanged`).
       // Only its very first start, before the agent has a session: later the Host alone says whether it is a member.
-      const member = this.options.teamMember?.(taskId) ?? (task.acp.teamMember && !current ? { contract: TEAM_STARTING } : undefined)
-      await writeTeamRoster(skillsDirectory(this.options.dataDir, taskId), this.options.teamRoster?.(taskId), member).catch(
-        (error: unknown) =>
+      const starting = task.acp.teamMember && !current ? { contract: TEAM_STARTING } : undefined
+      await this.proposals
+        .writeTeam(taskId, starting)
+        .catch((error: unknown) =>
           this.limits.log(`${this.agent.name} 会话 ${taskId} 的团队名单没有写入：${clip(this.redact(message(error)), 200)}`),
-      )
+        )
     }
     const canServeSkills = this.takesMcpServers()
     const generativeUi = !live.consultationRun && canServeSkills && task.acp.generativeUi === true
