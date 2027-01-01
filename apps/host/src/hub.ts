@@ -2180,6 +2180,11 @@ export class HarnessHub implements Bridge {
     return typeof (withAttachments ? bridge?.steerWithAttachments : bridge?.steerQueued) === 'function'
   }
 
+  /** Refuses input its Harness would never take, before it is queued. */
+  async checkPrompt(sessionId: string, prompt: string): Promise<void> {
+    await (await this.route(sessionId)).bridge.checkPrompt?.(sessionId, prompt)
+  }
+
   /** Adds input to the running turn. A queued item can target only the run the person saw. */
   async steer(
     sessionId: string,
@@ -2510,8 +2515,22 @@ export class HarnessHub implements Bridge {
     })
     if (archived) this.options.lifecycle?.sessionArchived(sessionId, await this.projectFor('sessionArchived', member, sessionId))
     if (moved) this.options.onSessionPlacementChanged?.(sessionId)
+    if (typeof patch.title === 'string')
+      void member.bridge
+        .titleChanged?.(sessionId)
+        .catch(error => this.log(`会话 ${sessionId} 的名称没有交给 Harness：${error instanceof Error ? error.message : String(error)}`))
     this.emit(sessionId)
     return this.requiredSummary(member, sessionId, 'detail')
+  }
+
+  /** The name the person gave the session in Latch, which stands before the Harness's own. */
+  personTitleOf(sessionId: string): string | undefined {
+    return this.meta.get(sessionId)?.title
+  }
+
+  /** The person named it by the Harness's own command instead. */
+  async titledInHarness(sessionId: string): Promise<void> {
+    if (this.meta.get(sessionId)?.title !== undefined) await this.updateMeta(sessionId, { title: null })
   }
 
   private member(id: string): Member | undefined {

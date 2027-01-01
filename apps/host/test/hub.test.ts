@@ -91,6 +91,23 @@ function approval(id: string, sessionId: string): Approval {
   return { id, sessionId, toolName: 'write', reason: 'fixture', requestedAt: new Date().toISOString() }
 }
 
+it('tells the driver of a name the person gives, and drops it once they name the session in the harness', async () => {
+  const titleChanged = vi.fn(async () => {})
+  const source = external([{ ...summary('named'), title: 'From the harness' }], [], { titleChanged })
+  const { hub: value } = await hub()
+  await value.attach(driver('source'), mount(source.bridge))
+  await value.titledInHarness('named')
+  expect((await value.updateMeta('named', { pinned: true })).title).toBe('From the harness')
+  expect(titleChanged).not.toHaveBeenCalled()
+  expect((await value.updateMeta('named', { title: 'Mine' })).title).toBe('Mine')
+  expect(titleChanged).toHaveBeenCalledExactlyOnceWith('named')
+  expect(value.personTitleOf('named')).toBe('Mine')
+  await value.titledInHarness('named')
+  expect(value.personTitleOf('named')).toBeUndefined()
+  expect((await value.summary('named')).title).toBe('From the harness')
+  expect(titleChanged).toHaveBeenCalledOnce()
+})
+
 it('reads one summary list per driver for a project and never reads target details or warms branches', async () => {
   const source = external([
     summary('source'),

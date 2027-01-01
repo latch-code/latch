@@ -103,6 +103,64 @@ test('rejects credential-shaped text before publishing or recording a question a
   await expect(result).rejects.toMatchObject({ code: 'question-closed' })
 })
 
+test('holds an answer to the limits the harness set, and opens the card with what it proposed', async () => {
+  const { service, dataDir } = await fixture()
+  const options = ['a', 'b', 'c'].map(optionId => ({ id: optionId, label: optionId }))
+  const controller = new AbortController()
+  const result = service.askHarness(
+    {
+      prompt: 'Release',
+      questions: [
+        { id: 'checks', label: 'Checks', multiple: true, options, minAnswers: 2, maxAnswers: 2, initialOptionIds: ['a', 'b'] },
+        { id: 'title', label: 'Title', options: [], minLength: 2, maxLength: 5, initialText: 'v1' },
+        { id: 'day', label: 'Day', options: [], format: 'date' },
+        { id: 'one', label: 'One', options, initialOptionIds: ['a', 'b'] },
+        { id: 'none', label: 'None', options, initialOptionIds: ['z'] },
+      ],
+    },
+    { sessionId: 'session', callId: 'call', signal: controller.signal },
+  )
+  await vi.waitFor(() => expect(service.view('session')).toHaveLength(1))
+  const question = service.view('session')[0]!
+  expect(question.questions.map(field => field.initialText ?? field.initialOptionIds)).toEqual([
+    ['a', 'b'],
+    'v1',
+    undefined,
+    // One that cannot be chosen is no reason not to ask.
+    undefined,
+    undefined,
+  ])
+  expect(question.questions[0]).toMatchObject({ minAnswers: 2, maxAnswers: 2 })
+  const answer = (changed: { checks?: string[]; title?: string; day?: string }) =>
+    service.answer(
+      'session',
+      question.id,
+      'device',
+      {
+        requestId: randomUUID(),
+        answers: [
+          { questionId: 'checks', optionIds: changed.checks ?? ['a', 'c'] },
+          { questionId: 'title', optionIds: [], other: changed.title ?? 'v1.2' },
+          { questionId: 'day', optionIds: [], other: changed.day ?? '2026-02-28' },
+          { questionId: 'one', optionIds: ['c'] },
+          { questionId: 'none', optionIds: ['c'] },
+        ],
+      },
+      authorize,
+      audit,
+    )
+  await expect(answer({ checks: ['a'] })).rejects.toMatchObject({ code: 'question-invalid', message: '请选择 2 项' })
+  await expect(answer({ title: 'v' })).rejects.toMatchObject({ code: 'question-invalid', message: '请填写 2–5 个字' })
+  await expect(answer({ day: '2026-02-30' })).rejects.toMatchObject({ code: 'question-invalid', message: '请填写日期，如 2026-01-31' })
+  expect(service.stateOf(question.id)).toBe('pending')
+  const receipt = answer({})
+  expect(JSON.parse((await result).text).answers[1]).toMatchObject({ questionId: 'title', other: 'v1.2' })
+  await service.resultCommitted({ sessionId: 'session', callId: 'call', state: 'completed' })
+  await receipt
+  // The limits go with the form: a Host before them still reads the record.
+  expect(await readFile(join(dataDir, 'questions.json'), 'utf8')).not.toContain('initialOptionIds')
+})
+
 test('keeps blocking questions first and counts only this session without copying private form contents', async () => {
   const { service } = await fixture()
   const controller = new AbortController()

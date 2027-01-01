@@ -13,6 +13,7 @@ import {
   isNativeListener,
   refusedBeforeAccepting,
   type AttachmentRef,
+  type Message,
   type QueuedPromptContent,
   type DataScope,
   type ListenerClass,
@@ -139,6 +140,12 @@ type Record = z.infer<typeof recordSchema>
 
 function completedRun(detail: TaskHead, waitRunId: string): boolean {
   return !!waitRunId && detail.summary.runId === waitRunId && detail.summary.runOutcome === 'completed' && !detail.approvals.length
+}
+/** The run an item now waits for: the last of the turns the Harness went on with by itself after the one it was queued in. */
+function waitedRun(messages: readonly Message[], waitRunId: string): string {
+  let runId = waitRunId
+  for (const { ownTurn, turnId } of messages) if (turnId && runId && ownTurn?.after === runId) runId = turnId
+  return runId
 }
 
 // Previously stored queue reasons must not send the user looking for a device-specific confirmation.
@@ -579,13 +586,8 @@ export class PromptQueues {
       // An idle-confirmed queue stays healthy (`>priorRunId`) and admits new items onto the same wait slot.
       const waiting =
         (active ? !!detail.summary.runId : items.length > 0)
-        && items.every(
-          row =>
-            row.state === 'waiting'
-            && (active
-              ? row.waitRunId === detail.summary.runId || isNextRunWait(row.waitRunId)
-              : (!!detail.summary.runId && completedRun(detail, row.waitRunId)) || sameIdleWaitAnchor(row.waitRunId, detail.summary)),
-        )
+        && items.every(row => row.state === 'waiting')
+        && (await this.waitTogether(sessionId, detail, items, active))
       const next = new Map(this.entries)
       if (waiting && active && detail.summary.runId) {
         for (const row of items) if (isNextRunWait(row.waitRunId)) next.set(row.id, { ...row, waitRunId: detail.summary.runId })
@@ -623,6 +625,19 @@ export class PromptQueues {
       this.options.changed(sessionId)
       return { queued: { id: item.id } }
     })
+  }
+
+  /**
+   * Every item waits for the session's last run (going on, or completed), for the one that comes next, or for a run the
+   * Harness went on from by itself up to the last one.
+   */
+  private async waitTogether(sessionId: string, head: TaskHead, items: readonly Record[], active: boolean): Promise<boolean> {
+    const waits = (of: TaskHead, waitRunId: string) => (active ? waitRunId === of.summary.runId : completedRun(of, waitRunId))
+    const next = (item: Record) => (active ? isNextRunWait(item.waitRunId) : sameIdleWaitAnchor(item.waitRunId, head.summary))
+    const others = items.filter(item => !next(item) && !waits(head, item.waitRunId))
+    if (!others.length) return true
+    const detail = await this.options.detail(sessionId)
+    return others.every(item => waits(detail, waitedRun(detail.messages, item.waitRunId)))
   }
 
   private async reserve(group: QueueUpload, item: Record, recheck: () => Promise<void>): Promise<void> {
@@ -1209,7 +1224,17 @@ export class PromptQueues {
         await this.dispatch(item)
         return
       }
-      if (!completedRun(head, item.waitRunId)) {
+      let finished = completedRun(head, item.waitRunId)
+      if (!finished) {
+        try {
+          const detail = await this.options.detail(sessionId)
+          finished = completedRun(detail, waitedRun(detail.messages, item.waitRunId))
+        } catch {
+          await this.park(sessionId, '会话已不可用，请重新检查')
+          return
+        }
+      }
+      if (!finished) {
         await this.park(sessionId, '上一轮没有完成，请确认队列')
         return
       }
@@ -1329,6 +1354,8 @@ export class PromptQueues {
         failure = await this.unknownSend(item)
       } else if (error.code === 'queue-paused' || error.code === 'queue-context-changed') {
         failure = await this.writerRefusal(item, error)
+      } else if (error.code === 'task-running' && (await this.waitAgain(item, resume !== undefined))) {
+        failure = error
       } else {
         const approval =
           error.code === 'scope-required'
@@ -1367,6 +1394,18 @@ export class PromptQueues {
     }
     await this.commit(next)
     this.options.changed(item.sessionId)
+  }
+
+  /**
+   * The Harness began a turn by itself just before the item reached it. An item sent on its own waits for that turn; one
+   * a person sent goes back to where it was, and the person is told. `false`: no turn runs, so the refusal means
+   * something else.
+   */
+  private async waitAgain(item: Record, byHand: boolean): Promise<boolean> {
+    const head = await this.options.head(item.sessionId).catch(() => undefined)
+    if (!head?.summary.runId || !ACTIVE.has(head.summary.status)) return false
+    await this.save(byHand ? item : { ...item, state: 'waiting', waitRunId: head.summary.runId, reason: undefined })
+    return true
   }
 
   private items(sessionId: string): readonly Record[] {

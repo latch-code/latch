@@ -458,7 +458,14 @@ import { TurnLog, turnLine } from './turn-usage.ts'
 import { runStopSteps } from './stop-steps.ts'
 import { createModelUsageRoutes } from './model-usage-routes.ts'
 import { scheduledProvider, scheduledRequest, type ProviderCandidate } from './scheduled-provider.ts'
-import { gitPluginSshAddress, readHarnessPluginReport, readSessionSkills, type SessionSkill } from '@latch-code/protocol'
+import {
+  gitPluginSshAddress,
+  readHarnessPluginReport,
+  readSessionCommands,
+  readSessionSkills,
+  type SessionCommand,
+  type SessionSkill,
+} from '@latch-code/protocol'
 import type { ExtensionsResponse, HarnessExtensionReport } from '@latch-code/protocol'
 import {
   DENY_READ_HOME_PATHS,
@@ -766,6 +773,7 @@ import {
   TASK_HISTORY_TAIL,
   TASK_INCLUDE_DETAIL_TAIL,
   TASK_MESSAGES_PROTOCOL,
+  opensTurn,
 } from '@latch-code/protocol'
 import { DiagnosticLog, NativeCloseLog, diagnosticsBundle, type DiagnosticCategory } from './diagnostics.ts'
 import { RELEASE } from './distribution.ts'
@@ -1197,6 +1205,8 @@ type AutoTeamTurn = AutoTeamInput & {
 }
 /** Devices other than the sender whose words an input carries; see `sendPrompt`. */
 type TurnWriters = {
+  /** Sent from the session's own composer: only such a message lets the Harness go on by itself (`takesOwnTurns`). */
+  person?: true
   projectTurn?: { authorize: () => void; context: AgentExecutionContext }
   coauthors?: readonly string[]
   narrower?: boolean
@@ -1256,20 +1266,7 @@ const publicCommandCatalogue = z
       .custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined)
       .transform(value => readSessionSkills(value)!)
       .optional(),
-    commands: z
-      .array(
-        z.object({
-          name: z
-            .string()
-            .min(1)
-            .max(100)
-            .regex(/^[^\s\u0000-\u001f\u007f]+$/u),
-          description: z.string().max(1000).optional(),
-          inputHint: z.string().max(500).optional(),
-          idleOnly: z.literal(true).optional(),
-        }),
-      )
-      .max(200),
+    commands: z.custom<SessionCommand[]>(value => readSessionCommands(value) !== undefined).transform(value => readSessionCommands(value)!),
     reportedAt: z.string().datetime(),
     source: z.enum(['previous-session', 'harness']),
   })
@@ -5639,6 +5636,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ...(outside ? { outsideContent: true as const } : {}),
                 ...(codeContext !== undefined ? { turnGuide: CODE_CONTEXT_GUIDE } : {}),
                 ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}),
+                ...(!input.teamRequest && takesOwnTurns(sessionId) ? { ownTurns: true as const } : {}),
               },
               () => {
                 assertWritable(sessionId)
@@ -5658,7 +5656,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }),
       canSteer: (id, withAttachments) => harnessHub.supportsQueuedSteer(id, withAttachments),
       async steer(actor, sessionId, input) {
-        await assertQueueable(sessionId, input.text)
         const uploads = queueUploads(actor, input.attachmentIds ?? [], input.attachmentRequestId ?? input.requestId)
         const writers = [actor, input.sender, ...(input.editor ? [input.editor] : []), ...uploads.map(group => group.actor)]
         const authorizeBuiltinMode = queuedAgentModeGuard(sessionId, writers)
@@ -8633,6 +8630,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function sessionOwner(sessionId: string): string | undefined {
       return hub?.agentOf(sessionId)?.customAgentId ?? (hub?.generalChatOf(sessionId) ? GENERAL_AGENT_ID : undefined)
     }
+    /**
+     * Whether a turn the Harness begins by itself after a person's message is taken here. Only in a session of the
+     * person's own: what an Agent's, a room's, a team's, a review's or a coordinator's session may do depends on who
+     * sent the message that opened the turn, and nobody sends these.
+     */
+    function takesOwnTurns(sessionId: string): boolean {
+      return !(
+        sessionOwner(sessionId)
+        || harnessHub.unattended(sessionId)
+        || harnessHub.pageOriginOf(sessionId)
+        || harnessHub.projectCoordinatorOf(sessionId)
+        || harnessHub.reviewOf(sessionId)
+        || roomMembershipForTurn(sessionId)
+        || teams.memberOf(sessionId)
+        || teams.openOf(sessionId).length
+      )
+    }
     function isPersonalChat(owner: string, sessionId: string, startInput?: { caller: DeviceCaller; requestId: string }): boolean {
       if (
         sessionOwner(sessionId) !== owner
@@ -8970,10 +8984,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const owner = sessionOwner(input.sessionId)
       const detail = input.todo ? await hub!.detail(input.sessionId).catch(() => undefined) : undefined
       const turnMessage =
-        detail
-        && (input.messageId
-          ? detail.messages.find(one => one.id === input.messageId)
-          : detail.messages.findLast(one => one.role === 'user' && !one.steered))
+        detail && (input.messageId ? detail.messages.find(one => one.id === input.messageId) : detail.messages.findLast(opensTurn))
       const auto = autoTeamTurns.get(input.sessionId)
       const isolated =
         driver.id === STANDARD && auto && input.messageId && turnMessage?.requestId === auto.requestId && turnMessage.turnId === auto.runId
@@ -13826,6 +13837,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         written.catch(error => logNoted('audit-write-failed', { error: error }, `审计记录写入失败：${errorText(error)}`))
         return written.then(() => undefined)
       }
+      if (event.type === 'own-turn') {
+        const { type: _type, ...detail } = event
+        const written = audit.append({ action: 'task.turn.self-started', actor: { listener: 'host' }, target: event.sessionId, detail })
+        written.catch(error => logNoted('audit-write-failed', { error: error }, `审计记录写入失败：${errorText(error)}`))
+        return written.then(() => undefined)
+      }
       if (event.type === 'permission-drift' || event.type === 'permission-unverified') consultationTurns.end(event.sessionId)
       try {
         const actor: AuditActor = { listener: 'host' }
@@ -16588,6 +16605,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             proposeSchedule: input => proposeScheduleFromAgent(driver, input),
             proposeSkill: input => proposeSkillFromAgent(driver, input),
             proposeWork: input => proposeWorkFromAgent(driver, input),
+            personTitle: sessionId => (hub?.ownerOf(sessionId) === driver.id ? hub.personTitleOf(sessionId) : undefined),
+            titledInHarness: sessionId => {
+              if (hub?.ownerOf(sessionId) === driver.id)
+                void hub.titledInHarness(sessionId).catch(error => log(`会话 ${sessionId} 的新名称没有写入：${String(error)}`))
+            },
             teamRoster: sessionId =>
               hub?.ownerOf(sessionId) === driver.id && hub.teamChannel(sessionId)
                 ? teamRoutes.roster(sessionId, verificationTeamOf(sessionId))
@@ -23086,6 +23108,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           requestId: input.requestId,
           ...(input.customAgentId ? { personalChatInput: directPersonalInput ? ('direct' as const) : ('other' as const) } : {}),
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
+          // As `takesOwnTurns`, for a session that has no record yet.
+          ...(handStart && !input.customAgentId && !generalChat && !auto && !outsideStart ? { ownTurns: true as const } : {}),
           ...(agentContext ? { agentContext } : {}),
           ...(generalChat ? { generalChat: true as const } : {}),
           ...(pageStart ? { pageStart: true as const } : {}),
@@ -23764,7 +23788,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A queue item keeps the devices it names (`coauthors`), not words of a device it cannot name: refused, never lost.
       if (writers.narrower && (input.queue || input.steer))
         throw new AppError(409, 'queue-writers-unknown', '这条消息带有无法核对来源的内容，不能排队或追加，请等本轮结束后发送。')
-      if (input.queue || input.steer) await assertQueueable(id, input.prompt)
+      if ((input.queue || input.steer) && !input.questionReply) await hub!.checkPrompt(id, input.prompt)
       if (input.steer && !input.teamRequest && !input.model && !reference && codeContext === undefined) {
         const ids = input.attachmentIds ?? []
         const writer = queueActor(caller)
@@ -23963,6 +23987,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   ...(carriesOutsideContent ? { outsideContent: true as const } : {}),
                   ...(unattended ? { unattended: true as const } : {}),
                   ...(writers.keepMode ? { keepMode: true as const } : {}),
+                  ...(writers.person && !unattended && !auto && !input.teamRequest && takesOwnTurns(id) ? { ownTurns: true as const } : {}),
                   ...(projectTurn
                     ? {
                         authorizeBuiltinMode: (mode: BuiltinMode) => {
@@ -24297,13 +24322,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
-    /** A command the Harness runs only between turns, such as pi's /compact, is never queued or added to a running turn. */
-    async function assertQueueable(sessionId: string, text: string): Promise<void> {
-      const named = /^\/(\S+)/u.exec(text)?.[1]
-      if (named && (await hub!.detailHead(sessionId)).commands?.some(command => command.idleOnly && command.name === named))
-        throw new AppError(409, 'command-queued', `/${named} 不能排队或追加，请等本轮结束后发送。`)
-    }
-
     async function authorizeQueueRead(caller: Caller, sessionId: string): Promise<void> {
       requireScope(caller, 'run')
       await checkQueuedPrompt(queueActor(caller), sessionId, undefined, undefined, true)
@@ -24412,7 +24430,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           checkCodeContext(input.text, quote)
           authorizeCodeContext(caller, sessionOwner(sessionId), sessionId)
         }
-        await assertQueueable(sessionId, input.text)
+        await hub!.checkPrompt(sessionId, input.text)
         await promptQueues.edit(sessionId, itemId, input, queueActor(caller), async () => {
           if (quote !== undefined) authorizeCodeContext(caller, sessionOwner(sessionId), sessionId)
           await checkQueuedAgentMode(queueActor(caller), sessionId)
@@ -25122,7 +25140,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             owner,
             caller,
             input.requestId,
-            () => sendPrompt(caller, id, input, false, false, carried ? { guide: carried.guide } : {}),
+            () => sendPrompt(caller, id, input, false, false, { person: true, ...(carried ? { guide: carried.guide } : {}) }),
             input.prompt,
           )
         } catch (error) {

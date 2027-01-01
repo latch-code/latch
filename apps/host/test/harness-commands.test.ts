@@ -203,7 +203,16 @@ it('carries bounded native skills and truncation through authorized HTTP cache r
   const read = await f.read()
   expect(read.catalogue?.skills).toHaveLength(200)
   expect(read.catalogue?.skillsTruncated).toBe(true)
-  expect(read.catalogue?.commands.map(command => command.name)).toEqual(['compact'])
+  expect(read.catalogue?.commands.map(command => command.name)).toEqual([
+    'compact',
+    'goal',
+    'review',
+    'init',
+    'rename',
+    'plan',
+    'ps',
+    'stop',
+  ])
   expect(Buffer.byteLength(JSON.stringify({ skills: read.catalogue?.skills, skillsTruncated: true }))).toBeLessThanOrEqual(
     MAX_SESSION_SKILLS_BYTES,
   )
@@ -395,7 +404,7 @@ it('answers a session’s commands and the Harness’s own while its quota is st
 it('serves definition-level Harness commands before any session, across projects and worktrees, and when a project session becomes private', async () => {
   const f = await fixture()
   const ownCommands = [
-    { name: 'init', description: `${'初'.repeat(999)}🙂extra` },
+    { name: 'init', description: `${'初'.repeat(298)}🙂extra` },
     { name: 'review', description: 'Code review', input: { hint: '[scope]' } },
   ]
   await f.owner().confirmedJson('agents/fake', {
@@ -419,7 +428,7 @@ it('serves definition-level Harness commands before any session, across projects
   expect(afterCatalogue).toBe(1)
 
   const expectedOwn = [
-    { name: 'init', description: `${'初'.repeat(999)}…` },
+    { name: 'init', description: `${'初'.repeat(298)}…` },
     { name: 'review', description: 'Code review', inputHint: '[scope]' },
   ]
   const snapshotHarness = (await f.work().json<AppSnapshot>('snapshot')).catalog?.harnesses.find(item => item.id === 'fake')

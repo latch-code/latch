@@ -4,6 +4,7 @@ import { z } from 'zod'
 import {
   CHANGE_SCOPES,
   isFileMention,
+  opensTurn,
   type ChangedFile,
   type ChangeList,
   type ChangePatch,
@@ -75,7 +76,7 @@ const discardSchema = z.discriminatedUnion('scope', [
 interface OpenRun {
   session: ChangesSession
   runId: string
-  /** The user message that opened the run: the run's edits are the tool messages after it. */
+  /** The message that opened the run: the run's edits are the tool messages after it. */
   opener?: string
   /** Its start is recorded: a run cancelled while it is held settles while that is still under way. */
   begun: Promise<void>
@@ -86,7 +87,7 @@ function runEdits(messages: readonly Message[], opener: string | undefined): Fil
   const start = opener === undefined ? -1 : messages.findIndex(message => message.id === opener)
   if (start < 0) return undefined
   const after = messages.slice(start + 1)
-  const end = after.findIndex(message => message.role === 'user' && !message.steered)
+  const end = after.findIndex(opensTurn)
   return (end < 0 ? after : after.slice(0, end)).flatMap(message => message.tool?.diffs ?? [])
 }
 
@@ -99,7 +100,7 @@ function turnsFrom(messages: readonly Message[], messageId: string): string[] | 
   const message = messages[index]
   if (!message || message.role !== 'user' || message.steered || message.imported)
     throw new AppError(404, 'change-message-missing', '找不到这条消息，请重新打开会话。')
-  const opened = messages.slice(index).filter(item => item.role === 'user' && !item.steered)
+  const opened = messages.slice(index).filter(opensTurn)
   if (opened.some(item => !item.turnId)) return undefined
   return opened.map(item => item.turnId!)
 }
@@ -237,7 +238,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
         hub.detailRows(sessionId, 'last-turn').catch(() => undefined),
         engine().then(changes => changes.beginTurn({ session, turnId: runId })),
       ])
-      run.opener = turn?.messages.findLast(message => message.role === 'user' && !message.steered)?.id
+      run.opener = turn?.messages.findLast(opensTurn)?.id
       refresh(sessionId)
     })()
     if (others.length) void noteOverlap(run, others)

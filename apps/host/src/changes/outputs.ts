@@ -5,6 +5,7 @@ import { lstat, open, realpath, rmdir, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   isFileMention,
+  opensTurn,
   type FileChange,
   type FileMention,
   type Message,
@@ -103,7 +104,7 @@ async function collectCreations(
   let turnIndex = 0
   let currentTurnId: string | undefined
   for (const message of messages) {
-    if (message.role === 'user' && !message.steered) {
+    if (opensTurn(message)) {
       turnIndex += 1
       currentTurnId = message.turnId
       continue

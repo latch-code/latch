@@ -7,7 +7,7 @@ import {
   looksSecret,
   refusedBeforeAccepting,
   type Message,
-  questionNumber,
+  questionProblem,
   type AgentQuestion,
   type DispatchReview,
   type DispatchSelection,
@@ -41,6 +41,7 @@ const questionSchema = z.strictObject({
   options: z.array(optionSchema).max(20),
 })
 const inputSchema = z.strictObject({ prompt: z.string().trim().min(1).max(2000), questions: z.array(questionSchema).min(1).max(10) })
+const limit = z.number().int().nonnegative().max(2000).optional()
 // The driver can withdraw a form at any time. Its extra constraints only live with the pending request;
 // recovery never reopens one, and older Hosts can still verify the committed result in the same record.
 const formSchema = inputSchema.extend({
@@ -54,12 +55,30 @@ const formSchema = inputSchema.extend({
         minimum: z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
         maximum: z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
         initialText: z.string().max(2000).optional(),
+        initialOptionIds: z.array(key).max(20).optional(),
+        minLength: limit,
+        maxLength: limit,
+        format: z.enum(['email', 'uri', 'date', 'date-time']).optional(),
+        minAnswers: limit,
+        maxAnswers: limit,
       }),
     )
     .min(1)
     .max(10),
 })
 type Form = z.infer<typeof formSchema>
+
+/** A choice the card cannot open with is left out: the question stands without it. */
+function openable({ initialOptionIds, ...field }: Form['questions'][number]): Form['questions'][number] {
+  const ids = new Set(initialOptionIds)
+  const usable =
+    ids.size > 0
+    && ids.size === initialOptionIds!.length
+    && (field.multiple || ids.size === 1)
+    && [...ids].every(optionId => field.options.some(option => option.id === optionId))
+    && !questionProblem(field, { optionIds: [...ids] })
+  return usable ? { ...field, initialOptionIds } : field
+}
 /** What a task card hands back, from an answer to the Agent's card or from the person's own press on it. */
 export const dispatchSelectionSchema = z.strictObject({
   tasks: z.array(
@@ -96,6 +115,34 @@ export const questionSubmissionSchema = z
   .refine(value => (value.decline ? !value.answers.length && !value.dispatch : value.answers.length > 0))
 const asyncSubmission = questionSubmissionSchema.safeExtend({ asyncReply: z.string().min(1).max(128), dispatch: z.never().optional() })
 
+const FORMAT_NAMES = {
+  email: '邮箱地址',
+  uri: '完整的链接，如 https://example.com',
+  date: '日期，如 2026-01-31',
+  'date-time': '日期和时间，如 2026-01-31T09:00:00Z',
+} as const
+
+/** What to say of an answer outside the agent's own limits. */
+function problemText(
+  field: AgentQuestion['questions'][number],
+  answer: { optionIds: string[]; other?: string | undefined },
+): string | undefined {
+  const range = (least = 0, most = 0) =>
+    least && most ? ` ${least === most ? most : `${least}–${most}`} ` : least ? `至少 ${least} ` : `最多 ${most} `
+  switch (questionProblem(field, answer)) {
+    case 'number':
+      return field.input === 'integer' ? '请填写范围内的整数' : '请填写范围内的数字'
+    case 'count':
+      return `请选择${range(field.minAnswers, field.maxAnswers)}项`
+    case 'length':
+      return `请填写${range(field.minLength, field.maxLength)}个字`
+    case 'format':
+      return `请填写${FORMAT_NAMES[field.format!]}`
+    default:
+      return undefined
+  }
+}
+
 function checkedResult(
   input: z.infer<typeof questionSubmissionSchema>,
   questions: AgentQuestion['questions'],
@@ -126,8 +173,8 @@ function checkedResult(
         || answer.optionIds.some(id => !question.options.some(option => option.id === id))
       )
         throw new AppError(400, 'question-invalid', '请选择有效选项；选择其他时请填写内容')
-      if ((question.input === 'integer' || question.input === 'number') && questionNumber(question, answer.other) === undefined)
-        throw new AppError(400, 'question-invalid', question.input === 'integer' ? '请填写范围内的整数' : '请填写范围内的数字')
+      const problem = problemText(question, answer)
+      if (problem) throw new AppError(400, 'question-invalid', problem)
       if (answer.other && (looksSecret(answer.other) || maskKnownSecrets(answer.other) !== answer.other))
         throw new AppError(400, 'question-invalid', '回答可能含有密钥或凭据，请移除后再提交')
       return {
@@ -396,7 +443,8 @@ export class Questions {
   }
 
   async askHarness(args: unknown, context: { sessionId: string; callId: string; signal: AbortSignal }): Promise<{ text: string }> {
-    const form = formSchema.parse(args)
+    const read = formSchema.parse(args)
+    const form: Form = { ...read, questions: read.questions.map(openable) }
     if (
       form.questions.some(
         item => item.initialText && (looksSecret(item.initialText) || maskKnownSecrets(item.initialText) !== item.initialText),

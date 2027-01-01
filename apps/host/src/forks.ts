@@ -1,5 +1,5 @@
 import type { Message, Subagent, TaskDetail, TaskSummary } from '@latch-code/protocol'
-import { codeContextStart } from '@latch-code/protocol'
+import { codeContextStart, opensTurn } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 
 /** What the record a fork or a move to another Harness carries keeps, in UTF-16 code units. The page estimates with these. */
@@ -111,9 +111,9 @@ export function forkSeed(
 } {
   const end = detail.messages.findIndex(message => message.id === upToMessageId)
   if (end < 0) throw new AppError(400, 'fork-position', '找不到要分叉的位置，请重新打开原会话')
-  const lastUser = detail.messages.findLastIndex(message => message.role === 'user' && !message.steered)
+  const lastTurn = detail.messages.findLastIndex(opensTurn)
   if (
-    (['running', 'waiting-approval'].includes(detail.summary.status) && end >= lastUser)
+    (['running', 'waiting-approval'].includes(detail.summary.status) && end >= lastTurn)
     || detail.messages.slice(0, end + 1).some(message => ['running', 'queued', 'awaiting-approval'].includes(message.state ?? ''))
   )
     throw new AppError(409, 'fork-running', '请等这一轮结束后再从这里分叉')
@@ -156,7 +156,7 @@ export function forkSeed(
   }
   for (let index = 0; index <= end; index++) {
     const message = detail.messages[index]!
-    if (message.role === 'user' && !message.steered) turn++
+    if (opensTurn(message)) turn++
     if (index < start) continue
     // A text continuation must not deliver an instruction the original agent withdrew or may never have read.
     if (message.role === 'user' && message.steered && message.steerDelivery && message.steerDelivery !== 'consumed') continue

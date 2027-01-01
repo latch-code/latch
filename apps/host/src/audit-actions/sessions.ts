@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MAX_MODEL_FALLBACKS, MODEL_FAILURE_CLASSES } from '@latch-code/protocol'
+import { MAX_MODEL_FALLBACKS, MODEL_FAILURE_CLASSES, OWN_TURN_CAUSES } from '@latch-code/protocol'
 import { attachmentId, count, hex64, opaqueId, prefixed } from './fields.ts'
 
 const risk = z.enum(['R0', 'R1', 'R2'])
@@ -357,6 +357,8 @@ export const SESSION_ACTIONS = {
     outcome: z.enum(['approved', 'denied', 'timed-out', 'aborted', 'unknown', 'ran-unasked', 'referred']),
     source: z.enum(['agent-report', 'no-ask-seen', 'latch-model', 'mode']),
   }),
+  /** The Harness began a turn by itself after a person's message; written before Latch answers anything the turn asks. */
+  'task.turn.self-started': z.strictObject({ sessionId: opaqueId, runId: opaqueId, cause: z.enum(OWN_TURN_CAUSES) }),
   /** Cross-agent session review started, applied back to the source session, or stopped. */
   'session.review.started': z.strictObject({
     reviewId: prefixed('rev'),

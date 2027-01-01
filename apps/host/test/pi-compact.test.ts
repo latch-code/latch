@@ -63,9 +63,9 @@ test('reconciles a pi steer retry with the native queue after cancellation', asy
   expect((await detail()).queue ?? []).toEqual([])
 })
 
-test("pi's /compact runs between turns, and is refused queued or added to a running turn", async () => {
+test("pi's /compact sent during a turn waits in the queue and runs once the turn ends", async () => {
   const { owner, path, detail, prompt } = await piSession()
-  expect((await detail()).commands).toEqual([expect.objectContaining({ name: 'compact', idleOnly: true })])
+  expect((await detail()).commands).toContainEqual(expect.objectContaining({ name: 'compact', idleOnly: true }))
 
   expect((await prompt({ prompt: 'build it slowly' })).status).toBe(200)
   // pi now starts in ask: this command must be approved before it runs and can exercise compact's busy guard.
@@ -79,29 +79,20 @@ test("pi's /compact runs between turns, and is refused queued or added to a runn
       timeout: 10_000,
     })
     .toBe(true)
-  for (const body of [
-    { prompt: '/compact', queue: true },
-    { prompt: '/compact keep the plan', steer: true },
-  ]) {
-    const refused = await prompt(body)
-    expect(refused.status).toBe(409)
-    expect(await refused.json()).toEqual({ error: 'command-queued', message: '/compact 不能排队或追加，请等本轮结束后发送。' })
-  }
-  expect((await detail()).queue ?? []).toEqual([])
-  // Nor does a queued message become one by an edit.
-  expect((await prompt({ prompt: 'hello', queue: true })).status).toBe(202)
+  // Asked to join the turn, it is queued instead: in the turn it would be words to the model.
+  const sent = await prompt({ prompt: '/compact keep the plan', steer: true })
+  expect(sent.status).toBe(202)
   const [queued] = (await detail()).queue ?? []
-  const edited = await owner.request(`${path}/queue/${queued!.id}`, { method: 'PATCH', body: { text: '/compact' } })
-  expect(edited.status).toBe(409)
-  expect(await edited.json()).toEqual({ error: 'command-queued', message: '/compact 不能排队或追加，请等本轮结束后发送。' })
-  expect((await detail()).queue?.map(item => item.text)).toEqual(['hello'])
-  expect((await owner.request(`${path}/queue/${queued!.id}`, { method: 'DELETE' })).status).toBe(200)
-  await expect.poll(async () => (await detail()).summary.status, { timeout: 10_000 }).toBe('idle')
+  expect(queued?.text).toBe('/compact keep the plan')
+  const run = (await detail()).summary.runId
+  const joined = await owner.request(`${path}/queue/${queued!.id}/steer`, {
+    method: 'POST',
+    body: { runId: run, contentRevision: queued!.contentRevision ?? 0 },
+  })
+  expect(await joined.json()).toMatchObject({ error: 'queue-steer-unavailable' })
 
-  expect((await prompt({ prompt: '/compact keep the plan' })).status).toBe(200)
-  await expect.poll(async () => (await detail()).summary.status, { timeout: 10_000 }).toBe('idle')
-  expect((await detail()).messages.slice(-2).map(message => `${message.role}:${message.text}`)).toEqual([
-    'user:/compact keep the plan',
-    'system:pi 已压缩上下文\nSummary of the conversation so far, keeping: keep the plan.',
-  ])
+  await expect
+    .poll(async () => (await detail()).messages.slice(-2).map(message => `${message.role}:${message.text}`), { timeout: 15_000 })
+    .toEqual(['user:/compact keep the plan', 'system:pi 已压缩上下文\nSummary of the conversation so far, keeping: keep the plan.'])
+  expect((await detail()).queue ?? []).toEqual([])
 })

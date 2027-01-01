@@ -1253,6 +1253,82 @@ describe('persistent Host prompt queues', () => {
     expect(options.releaseAttachments).toHaveBeenCalledTimes(1)
     expect(options.releaseAttachments).toHaveBeenCalledWith(expect.objectContaining(actor), 'task', [secondFile], second.requestId)
   })
+  describe('when the Harness goes on by itself', () => {
+    /** The Harness begins `runId` after `after`, as the session's record says it. */
+    const goesOn = (detail: TaskDetail, after: string, runId: string) => {
+      detail.summary.status = 'running'
+      detail.summary.runId = runId
+      delete detail.summary.runOutcome
+      const opener = { id: runId, role: 'system', text: '', createdAt: '', turnId: runId, ownTurn: { cause: 'timer', after } } as const
+      detail.messages.push(opener)
+    }
+
+    it('sends an item once the turns that followed its own are over', async () => {
+      const { queue, detail, options } = await fixture()
+      await queue.submit(actor, 'task', input('Next'))
+      goesOn(detail, 'run-1', 'run-2')
+      await queue.changed('task')
+      completed(detail)
+      goesOn(detail, 'run-2', 'run-3')
+      await queue.changed('task')
+      expect(options.send).not.toHaveBeenCalled()
+      expect(queue.view('task')).toMatchObject([{ state: 'waiting' }])
+      // Another message typed between two of them joins the queue's end.
+      completed(detail)
+      await queue.submit(actor, 'task', input('Last'))
+      expect(queue.view('task').map(row => row.state)).toEqual(['waiting', 'waiting'])
+      await queue.changed('task')
+      expect(vi.mocked(options.send).mock.calls.map(([, , sent]) => sent.text)).toEqual(['Next'])
+    })
+
+    it('holds the item back when such a turn did not complete', async () => {
+      const { queue, detail, options } = await fixture()
+      await queue.submit(actor, 'task', input('Next'))
+      goesOn(detail, 'run-1', 'run-2')
+      detail.summary.status = 'failed'
+      detail.summary.runOutcome = 'failed'
+      await queue.changed('task')
+      expect(options.send).not.toHaveBeenCalled()
+      expect(queue.view('task')).toMatchObject([{ state: 'parked' }])
+    })
+
+    it('waits for a turn that began just before the item reached it', async () => {
+      const { queue, detail, options } = await fixture()
+      await queue.submit(actor, 'task', input('Next'))
+      completed(detail)
+      const running = new AppError(409, 'task-running', '任务仍在运行')
+      vi.mocked(options.send).mockImplementationOnce(async () => {
+        goesOn(detail, 'run-1', 'run-2')
+        throw running
+      })
+      await queue.changed('task')
+      expect(queue.view('task')).toMatchObject([{ text: 'Next', state: 'waiting' }])
+      completed(detail)
+      await queue.changed('task')
+      expect(options.send).toHaveBeenCalledTimes(2)
+      expect(queue.view('task')).toEqual([])
+
+      // Sent by hand, it stays where the person had it, and they are told why.
+      await queue.submit(actor, 'task', input('Held'))
+      await queue.stopped('task')
+      completed(detail)
+      vi.mocked(options.send).mockImplementationOnce(async () => {
+        goesOn(detail, detail.summary.runId!, 'run-9')
+        throw running
+      })
+      const [held] = queue.view('task')
+      const items = [{ id: held!.id, contentRevision: held!.contentRevision ?? 0 }]
+      const sending = queue.resume(
+        'task',
+        { orderRevision: 0, items, mode: 'send' },
+        async () => {},
+        async () => {},
+        actor,
+      )
+      await expect(sending).rejects.toBe(running)
+      expect(queue.view('task')).toMatchObject([{ text: 'Held', state: 'parked', reason: held!.reason }])
+    })
+  })
   it('deduplicates writer checks across large queues on resume and retries deferred attachment releases after clear', async () => {
     const { queue, options } = await fixture()
     const release = vi.fn<NonNullable<QueueOptions['releaseAttachments']>>(async () => {})
