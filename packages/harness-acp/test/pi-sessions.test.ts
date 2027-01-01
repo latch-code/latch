@@ -180,13 +180,40 @@ describe('runs an extension begins', () => {
     expect(rows(await pi.turn(bridge, id, 'again'), 'assistant').at(-1)).toBe('echo: again')
   }, 30_000)
 
-  it('that meet a message on its way give way to it', async () => {
+  it('that meet a message on its way end first, told before its answer, and a stop ends both', async () => {
     const pi = await fakePi()
-    const bridge = await pi.open()
+    const kinds: string[] = []
+    const bridge = await pi.open({ securityEvent: event => void kinds.push(event.type) })
     const id = await pi.start(bridge, 'hello', OWN)
     await pi.turn(bridge, id, '/x-sneak', OWN)
     const detail = await pi.turn(bridge, id, 'mine', OWN)
-    expect(detail.summary.status).toBe('idle')
+    expect(detail.summary.runOutcome).toBe('completed')
+    expect(detail.messages.slice(-4).map(row => row.text)).toEqual([
+      'mine',
+      'pi 自己开始了一轮。这条消息等它结束后再发给它。',
+      'echo: sneaked in',
+      'echo: mine',
+    ])
+    expect((await pi.sent('prompt')).filter(line => line.message === 'mine')).toHaveLength(2)
+    expect(await pi.sent('abort')).toEqual([])
+    expect(kinds).toContain('own-turn')
+    await pi.turn(bridge, id, '/x-sneak sleep', OWN)
+    await bridge.prompt(id, 'never', 'stopped-before', OWN)
+    await vi.waitFor(() => expect(bridge.approvals()).toHaveLength(1), { timeout: 5_000 })
+    await bridge.cancel(id)
+    expect((await pi.settled(bridge, id)).summary.runOutcome).toBe('cancelled')
+    expect((await pi.sent('prompt')).filter(line => line.message === 'never')).toHaveLength(1)
+    expect((await pi.log()).filter(line => line.event === 'executed')).toEqual([])
+    expect(rows(await pi.turn(bridge, id, 'after'), 'assistant').at(-1)).toBe('echo: after')
+  })
+
+  it('that meet a message of a session that takes none give way to it', async () => {
+    const pi = await fakePi()
+    const bridge = await pi.open()
+    const id = await pi.start(bridge, 'hello')
+    await pi.turn(bridge, id, '/x-sneak')
+    const detail = await pi.turn(bridge, id, 'mine')
+    expect(detail.summary.runOutcome).toBe('completed')
     expect(rows(detail, 'assistant').at(-1)).toBe('echo: mine')
     expect(JSON.stringify(detail.messages)).not.toContain('sneaked in')
     expect((await pi.sent('prompt')).filter(line => line.message === 'mine')).toHaveLength(2)
@@ -230,6 +257,18 @@ describe('runs an extension begins', () => {
     expect(rows(await pi.turn(bridge, id, 'after'), 'assistant').at(-1)).toBe('echo: after')
     expect((await pi.log()).filter(line => line.event === 'executed')).toEqual([])
   })
+})
+
+it('begins a new piece with another content block of the same kind, its thinking with the text after it', async () => {
+  const pi = await fakePi()
+  const bridge = await pi.open()
+  const id = await pi.start(bridge)
+  const detail = await pi.turn(bridge, id, '/x-pieces k0:a t1:one t1:more t3:two k4:b t5:three')
+  expect(detail.messages.filter(row => row.role === 'assistant').slice(-3)).toMatchObject([
+    { text: 'onemore', reasoning: 'a' },
+    { text: 'two' },
+    { text: 'three', reasoning: 'b' },
+  ])
 })
 
 it('never sends pi a command that writes its settings or runs a shell', async () => {

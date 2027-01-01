@@ -450,10 +450,10 @@ const historyRuleOf = (profile: HarnessProfile | undefined) =>
 export function createAcpAgentPlugin(agent: AgentRecord, options: AcpAgentOptions = {}): HarnessPlugin {
   const validation = validateAgentDefinition(agent)
   if (!validation.ok) throw validation.error
-  const limits = resolveOptions(options)
   const record: AgentRecord = structuredClone(agent)
   const retired = isRetiredAgentPreset(record.presetId)
   const selection = selectProfile(record)
+  const limits = resolveOptions({ handshakeTimeoutMs: selection.profile?.handshakeTimeoutMs, ...options })
   const wire = selection.profile?.wire
   const { reports, plugins } = extensionProfile(wire ?? extensionPresetOf(selection.preset?.id))
   const protocol =

@@ -14,6 +14,8 @@ export interface OwnTurn {
   cause: OwnTurnCause
   /** Settles as the answer to `session/prompt` does, with its result or its error. The end of the process ends the turn anyway. */
   done: Promise<unknown>
+  /** It began just before the session's prompt reached the agent, which refuses that one until this turn is over. */
+  amid?: true
 }
 
 const TURN_UPDATES: ReadonlySet<unknown> = new Set([

@@ -570,6 +570,8 @@ export interface HarnessProfile {
   }
   /** The protocol the harness speaks. Absent: ACP. */
   readonly wire?: WireKind
+  /** Where it takes longer than others to its first answer (`AcpAgentOptions.handshakeTimeoutMs`). */
+  readonly handshakeTimeoutMs?: number
   /** Over ACP: how it takes text into a running turn, forks its record or begins turns itself, by methods of its own. */
   readonly dialect?: AcpDialectFactory
   /** Which of the failures a client has a next step for this turn's error was, by the kind the harness names in it. */

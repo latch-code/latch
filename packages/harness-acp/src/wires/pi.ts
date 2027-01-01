@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
@@ -79,6 +80,8 @@ const STATS_TIMEOUT_MS = 2_000
 const HANDLED_GRACE_MS = 50
 /** How long pi may take to end a run Latch did not take, or to go back to the session it left. */
 const LEAVE_TIMEOUT_MS = 10_000
+/** How long a prompt waits for a run an extension began just before it. */
+const MEETING_RUN_MS = 120_000
 /** What `SESSION_MOVED_UPDATE` carries at most. */
 const SESSION_ID_MAX = 512
 const CONFIRM_OPTIONS = [
@@ -310,6 +313,9 @@ function noteSteer(turn: Turn, words: string, result: NonNullable<PiSteer['resul
 /** The reply pi is writing, and whether its text and thinking arrived in pieces or only at its end. */
 interface Reply {
   id: string
+  /** Which of its parts is written, and the content block it is at. */
+  part: number
+  block?: { type: unknown; index: unknown }
   text: boolean
   thinking: boolean
   startedAt: number
@@ -1135,6 +1141,7 @@ export class PiWire implements AgentWire {
   /** Hands pi the prompt; the turn ends once pi has settled what it runs for it. */
   private async deliver(turn: Turn, input: ReturnType<typeof piInput>): Promise<void> {
     let accepted: z.infer<typeof disposition>
+    let until: number | undefined
     for (let tries = 1; ; tries++) {
       try {
         accepted = disposition.parse(await this.send({ type: 'prompt', ...input }))
@@ -1146,19 +1153,8 @@ export class PiWire implements AgentWire {
           this.replayEarly()
           return turn.reject(error as Error)
         }
-        // An extension began a run just before. Latch cannot take it while this prompt is on its way, so it is stopped.
-        this.refuseRun()
-        this.replayEarly()
-        Object.assign(turn, { seenUser: false, stopReason: undefined, errorMessage: undefined, retryFailure: undefined })
-        const waiting: Waiting = { cancelled: turn.cancelled, wake: () => {} }
-        this.waiting = waiting
-        while (this.refused && !waiting.cancelled && !this.closed) await new Promise<void>(resolve => (waiting.wake = resolve))
-        this.waiting = undefined
-        if (this.turn !== turn) return
-        if (waiting.cancelled) {
-          this.turn = undefined
-          return turn.resolve({ stopReason: 'cancelled' })
-        }
+        if (await this.metRunEnds((until ??= Date.now() + MEETING_RUN_MS), turn.cancelled)) return turn.resolve({ stopReason: 'cancelled' })
+        this.turn = turn
       }
     }
     if (this.turn !== turn) return
@@ -1168,6 +1164,28 @@ export class PiWire implements AgentWire {
     if (accepted?.disposition === 'handled' && !this.running) void this.settleHandled(turn)
     // A stop sent during prompt preflight (input hooks / validation) can be dropped by pi before streaming starts.
     else if (this.turn === turn && turn.cancelled) this.sendCancel()
+  }
+
+  /**
+   * An extension began a run just before a prompt, which pi then refused. Where the session takes such runs it goes on to
+   * its end, at most until `until`; otherwise, and at a stop, it is stopped. Whether the person stopped the prompt.
+   */
+  private async metRunEnds(until: number, cancelled: boolean): Promise<boolean> {
+    const waiting: Waiting = { cancelled, wake: () => {} }
+    this.waiting = waiting
+    this.turn = undefined
+    this.beginOwnRun(true)
+    this.replayEarly()
+    const late = new AbortController()
+    await Promise.race([this.runsEnded(waiting), sleep(Math.max(0, until - Date.now()), undefined, late)])
+    late.abort()
+    if (this.turn) {
+      this.turn = undefined
+      this.refuseRun()
+    }
+    while (this.refused && !this.closed) await new Promise<void>(resolve => (waiting.wake = resolve))
+    this.waiting = undefined
+    return waiting.cancelled
   }
 
   /** One of pi's own commands, answered once pi has done it, failed or been stopped; there is no run to settle. */
@@ -1258,7 +1276,8 @@ export class PiWire implements AgentWire {
     if (nativeCommand(input.message) || (named !== undefined && this.idleCommands.has(named)))
       throw new RpcError(RPC.invalidParams, 'This pi command runs only between turns')
     const turn = this.turn
-    if (!turn || turn.cancelled || !this.running) return { outcome: 'promptRequired' }
+    // A run that a prompt of the person's waits for takes nothing written after that prompt.
+    if (!turn || turn.cancelled || !this.running || this.waiting) return { outcome: 'promptRequired' }
     // pi queues it into the running turn, after the calls in flight and before the model's next request.
     const steer: PiSteer = { message: input.message }
     turn.steers.push(steer)
@@ -1486,16 +1505,16 @@ export class PiWire implements AgentWire {
     this.update({ sessionUpdate: 'notice', severity, title, ...(description ? { description } : {}) })
   }
 
-  /** pi began a run no prompt opened: a turn of its own if Latch takes it, stopped if not. */
-  private beginOwnRun(): void {
+  /** pi began a run no prompt opened: a turn of its own if Latch takes it, stopped if not. `amid`: a prompt met it. */
+  private beginOwnRun(amid = false): void {
     const sessionId = this.sessionId
-    if (!sessionId || !this.handlers.ownTurn || this.waiting) return this.refuseRun()
+    if (!sessionId || !this.handlers.ownTurn || (this.waiting && !amid)) return this.refuseRun()
     const { turn, done } = this.newTurn()
     Object.assign(turn, { own: true, accepted: true, seenUser: true })
     this.turn = turn
     this.running = true
     void this.handlers
-      .ownTurn(sessionId, { cause: 'other', done })
+      .ownTurn(sessionId, { cause: 'other', done, ...(amid ? { amid } : {}) })
       .catch(() => false)
       .then(taken => {
         if (taken || this.turn !== turn) return
@@ -1590,7 +1609,8 @@ export class PiWire implements AgentWire {
     switch (event.type) {
       case 'message_start': {
         const said = isRecord(event.message) ? event.message : {}
-        if (said.role === 'assistant') this.reply = { id: `reply-${++this.replies}`, text: false, thinking: false, startedAt: Date.now() }
+        if (said.role === 'assistant')
+          this.reply = { id: `reply-${++this.replies}`, part: 0, text: false, thinking: false, startedAt: Date.now() }
         else if (said.role === 'user' && turn) {
           if (turn.seenUser) noteSteer(turn, userMessageText(said.content), 'consumed')
           else turn.seenUser = true
@@ -1600,6 +1620,11 @@ export class PiWire implements AgentWire {
       case 'message_update': {
         const piece = isRecord(event.assistantMessageEvent) ? event.assistantMessageEvent : {}
         if (typeof piece.delta !== 'string' || !piece.delta || !this.reply) return
+        const { block } = this.reply
+        // Another content block begins a new part, but a text stays with the thinking right before it.
+        if (block && block.index !== piece.contentIndex && !(block.type === 'thinking_delta' && piece.type === 'text_delta'))
+          this.reply.part++
+        this.reply.block = { type: piece.type, index: piece.contentIndex }
         if (piece.type === 'text_delta') {
           this.reply.text = true
           this.chunk('agent_message_chunk', piece.delta)
@@ -1769,7 +1794,8 @@ export class PiWire implements AgentWire {
   }
 
   private chunk(kind: 'agent_message_chunk' | 'agent_thought_chunk', piece: string): void {
-    this.update({ sessionUpdate: kind, messageId: this.reply?.id, content: { type: 'text', text: piece } })
+    const messageId = this.reply?.part ? `${this.reply.id}-${this.reply.part}` : this.reply?.id
+    this.update({ sessionUpdate: kind, messageId, content: { type: 'text', text: piece } })
   }
 
   /** The reply as pi finished it: how it ended, and its text when pi sent none of it in pieces. */

@@ -418,7 +418,7 @@ async function play(input) {
 
 /** What the extension runs behind the next runs, and whether it begins one while pi takes the next prompt. */
 const goesOn = []
-let sneaks = false
+let sneaks
 /** What it runs right after pi's next state answer, whose usage answer then comes with the run's first text. */
 let between
 const said = (content, display = true) => {
@@ -474,7 +474,16 @@ const EXTENSION = {
   'x-later': words => void setTimeout(() => void play(words), 150),
   'x-note': words => void setTimeout(() => said(words), 150),
   'x-behind': words => void goesOn.push(...words.split(',')),
-  'x-sneak': () => void (sneaks = true),
+  'x-sneak': words => void (sneaks = words || 'sneaked in'),
+  // One reply in pieces: each word names its kind, its content block and its text, as `t0:one`.
+  'x-pieces': words => {
+    send({ type: 'message_start', message: assistantMessage([], 'pending') })
+    for (const [, kind, block, delta] of words.matchAll(/([kt])(\d):(\S+)/gu)) {
+      const type = kind === 't' ? 'text_delta' : 'thinking_delta'
+      send({ type: 'message_update', assistantMessageEvent: { type, contentIndex: Number(block), delta } })
+    }
+    send({ type: 'message_end', message: assistantMessage([{ type: 'text', text: 'whole' }], 'stop') })
+  },
   // A dialog with the fields of its JSON. As in pi, its `timeout` or the extension's own `abort` (ms) ends it without a
   // word and a later answer is dropped; the command goes on for `stays` ms and then says what it got.
   'x-ask': async words => {
@@ -637,8 +646,8 @@ function handle(record) {
         }
       }
       if (sneaks) {
-        sneaks = false
-        void play('sneaked in')
+        void play(sneaks)
+        sneaks = undefined
       }
       if (run) return refuse(type, id, 'Agent is already processing. Specify streamingBehavior.')
       if (!model) return refuse(type, id, 'No model selected')

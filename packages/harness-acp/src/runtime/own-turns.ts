@@ -36,6 +36,7 @@ interface OwnTurnsHost {
   readonly updateAppliers: Pick<UpdateAppliers, 'stray' | 'leftTools'>
   readonly requests: Pick<Requests, 'permissions'>
   readonly fileTracking: Pick<RunFileTracking, 'start'>
+  now(): string
   onNotification(live: Live, method: string, params: unknown): void
   touch(task: AcpTask): void
   mark(taskId: string, options?: { keepCaches?: boolean }): void
@@ -75,7 +76,8 @@ export class OwnTurns {
       // The wire has answered the prompt before it, so that turn is ending: this one opens after it is on record. A
       // message that has not gone out yet goes first.
       const before = this.host.runs.get(taskId)
-      if (!before || before.sent) {
+      if (turn.amid) taken = before !== undefined && (await this.joins(live, before, turn))
+      else if (!before || before.sent) {
         await before?.done
         const task = this.host.state.tasks[taskId]
         taken = task !== undefined && this.takes(live, task, acpSessionId)
@@ -89,6 +91,27 @@ export class OwnTurns {
       answered()
     }
     return taken
+  }
+
+  /**
+   * The person's message is on its way and waits for this turn, so what it does is told in that message's turn, and on
+   * record before any of it is shown.
+   */
+  private async joins(live: Live, run: Run, turn: OwnTurn): Promise<boolean> {
+    if (!live.ownTurns || run.live !== live || run.cancelRequested) return false
+    try {
+      await this.context.options.securityEvent?.({ type: 'own-turn', sessionId: run.taskId, runId: run.id, cause: turn.cause })
+    } catch {
+      return false
+    }
+    const task = this.host.state.tasks[run.taskId]
+    if (!task || run.cancelRequested || this.host.runs.get(run.taskId) !== run) return false
+    const text = `${OPENED[turn.cause](accountName(this.context, live.account))}这条消息等它结束后再发给它。`
+    task.messages.push({ id: randomUUID(), role: 'system', text, createdAt: this.host.now() })
+    this.host.touch(task)
+    this.host.mark(run.taskId)
+    this.host.notify(run.taskId)
+    return true
   }
 
   private takes(live: Live, task: AcpTask, acpSessionId: string): boolean {

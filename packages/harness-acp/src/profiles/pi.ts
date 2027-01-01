@@ -43,6 +43,8 @@ export const piProfile: HarnessProfile = {
   presetId: 'pi',
   version: 8,
   wire: 'pi',
+  // It loads and starts the person's extensions before it answers anything.
+  handshakeTimeoutMs: 60_000,
   gateway: {
     via: 'launch',
     wires: ['chat-completions', 'responses', 'anthropic-messages'],
