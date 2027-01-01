@@ -1232,7 +1232,7 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
 
             let face: PhoneAgentFace = {
                 if let attn = room.attention { return attn.kind == .failed ? .failed : .waiting }
-                if room.pausedReason == "relay-limit" { return .waiting }
+                if room.stoppedByRelayLimit { return .waiting }
                 if !room.activeSpeakers.isEmpty { return .running }
                 return .idle
             }()
@@ -1242,7 +1242,7 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
             let tone: PhoneTone
             if connected, let attn = room.attention {
                 prefix = nil
-                preview = attn.label
+                preview = attn.kind == .limit ? "停住了，等你继续" : attn.label
                 tone = attn.kind == .failed ? .failed : .warn
             } else if connected, let speaker = room.activeSpeakers.first {
                 let speakerName = nameById[speaker.agentId]

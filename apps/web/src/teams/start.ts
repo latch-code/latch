@@ -13,6 +13,9 @@ import type { TeamRow, TeamSplitWay } from './model.ts'
  * keeps it, a reload does not, and nothing of it is written to the browser's storage.
  */
 const drafts = new Map<string, TeamRow[]>()
+/** `proposed`: one row for each entry as it was proposed, for those the person removed too. */
+type SplitDraft = { rows: TeamRow[]; proposed: TeamRow[] }
+const splits = new Map<string, SplitDraft>()
 const acceptances = new Map<string, string>()
 type RememberedSplitWay = Exclude<TeamSplitWay, 'auto'>
 const splitWays = new Map<string, RememberedSplitWay>()
@@ -47,6 +50,30 @@ export function useTeamDraft(name: string, initial: () => TeamRow[]): [TeamRow[]
     [key],
   )
   return [rows, write]
+}
+
+/**
+ * The rows of a split an agent proposed, as the person has them. `fill` brings in what the proposal says now: an entry
+ * that is new is added and one decided elsewhere goes, while a row the person added, changed or removed stays that way.
+ */
+export function useSplitDraft(name: string): [TeamRow[], (rows: TeamRow[]) => void, (proposed: TeamRow[]) => void] {
+  const api = useApi()
+  const key = api.scope + name
+  const [split, setSplit] = useState<SplitDraft>({ rows: [], proposed: [] })
+  const put = (next: SplitDraft) => {
+    keep(splits, key, next)
+    setSplit(next)
+  }
+  const fill = (proposed: TeamRow[]) => {
+    const had = splits.get(key) ?? { rows: [], proposed: [] }
+    const kept = had.rows.flatMap(row => {
+      const now = proposed.find(item => item.id === row.id)
+      if (!now) return row.proposalEntry ? [] : [row]
+      return [had.proposed.includes(row) ? now : row]
+    })
+    put({ rows: [...kept, ...proposed.filter(row => !had.proposed.some(item => item.id === row.id))], proposed })
+  }
+  return [split.rows, rows => put({ ...split, rows }), fill]
 }
 
 /** Acceptance criteria draft (`验收要求`) for a session, start page or proposal split card, kept in page memory. */

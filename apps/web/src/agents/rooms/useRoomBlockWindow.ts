@@ -37,6 +37,8 @@ export interface RoomBlockWindowInput {
   keys: readonly string[]
   /** Extra block keys that must stay mounted (running messages, anchored row, etc.). */
   keepKeys: readonly string[]
+  /** How many blocks there are with every round open. Folding one must not switch windowing, which remounts each block. */
+  size?: number
   enabled?: boolean
 }
 
@@ -51,32 +53,45 @@ export interface RoomBlockWindow {
 
 const NO_KEYS: readonly string[] = []
 
+/** Where the window starts now. A block that folded away hands over to the next one left, and to the row that took it in. */
+function startAfterChange(before: readonly string[], start: number, keyIndex: ReadonlyMap<string, number>): number | undefined {
+  for (let i = start; i < before.length; i += 1) {
+    const index = keyIndex.get(before[i]!)
+    if (index !== undefined) return i === start ? index : Math.max(0, index - 1)
+  }
+  return undefined
+}
+
 /**
  * Viewport block windowing for long Agent Rooms (>50 timeline blocks). Mirrors Transcript's
  * windowing contract: preserves scroll anchor, jump-to-message, focus, click-unfolded state,
  * and cross-block text selection while replacing far blocks with measured-height slots.
  */
-export function useRoomBlockWindow({ scroller, roomId: room, keys, keepKeys, enabled = true }: RoomBlockWindowInput): RoomBlockWindow {
+export function useRoomBlockWindow({
+  scroller,
+  roomId: room,
+  keys,
+  keepKeys,
+  size = keys.length,
+  enabled = true,
+}: RoomBlockWindowInput): RoomBlockWindow {
   const roomId = useApi().scope + room
   const [printing, setPrinting] = useState(false)
-  const active = enabled && !printing && keys.length > ROOM_WINDOW_FROM_BLOCKS
+  const active = enabled && !printing && size > ROOM_WINDOW_FROM_BLOCKS
   const count = keys.length
   const keyIndex = useMemo(() => new Map(keys.map((key, index) => [key, index])), [keys])
 
-  const [state, setState] = useState<{ roomId: string; span: TurnSpan; first: string | undefined } | undefined>(undefined)
+  const [state, setState] = useState<{ roomId: string; span: TurnSpan; keys: readonly string[] } | undefined>(undefined)
   let span = state?.roomId === roomId ? state.span : undefined
-  if (active && span && state?.first !== undefined && keys[span.start] !== state.first) {
-    const start = keyIndex.get(state.first)
-    if (start === undefined) span = undefined
-    else {
-      span = { start, end: Math.min(count, start + span.end - span.start) }
-      setState({ roomId, span, first: state.first })
-    }
+  if (active && span && state && keys[span.start] !== state.keys[span.start]) {
+    const start = startAfterChange(state.keys, span.start, keyIndex)
+    span = start === undefined ? undefined : { start, end: Math.min(count, start + span.end - span.start) }
+    if (span) setState({ roomId, span, keys })
   }
   if (active && !span) {
     const extent = (typeof window === 'undefined' ? 1000 : window.innerHeight) * (1 + WANT_MARGIN)
     span = initialSpan(count, index => roomBlockHeights.height(roomId, keys[index]!), extent)
-    setState({ roomId, span, first: keys[span.start] })
+    setState({ roomId, span, keys })
   }
 
   const [focusKey, setFocusKey] = useState<string | undefined>(undefined)
@@ -148,14 +163,14 @@ export function useRoomBlockWindow({ scroller, roomId: room, keys, keepKeys, ena
     if (urgent) {
       pendingSpan.current = undefined
       flushSync(() => {
-        setState({ roomId: now.roomId, span: next, first: now.keys[next.start] })
+        setState({ roomId: now.roomId, span: next, keys: now.keys })
       })
       return
     }
     if (pendingSpan.current?.roomId === now.roomId && sameSpan(pendingSpan.current.span, next)) return
     pendingSpan.current = { roomId: now.roomId, span: next }
     startTransition(() => {
-      setState({ roomId: now.roomId, span: next, first: now.keys[next.start] })
+      setState({ roomId: now.roomId, span: next, keys: now.keys })
     })
   }, [slots])
 

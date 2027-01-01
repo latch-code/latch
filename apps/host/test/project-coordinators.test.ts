@@ -1477,8 +1477,10 @@ test('records a room decision once, links its task without starting a run and re
       plan: { ...plan, mode: 'single', responders: audience },
     },
   })
-  await expect.poll(async () => (await read()).room.decision?.id, { timeout: 10000 }).toBeTruthy()
-  const replyToId = (await read()).room.decision!.id
+  await expect
+    .poll(async () => (await read()).messages.find(m => m.author.kind === 'agent' && m.status === 'completed')?.id, { timeout: 10000 })
+    .toBeTruthy()
+  const replyToId = (await read()).messages.find(m => m.author.kind === 'agent' && m.status === 'completed')!.id
   const choice = '长期离线保留草稿'
   const request = {
     method: 'POST',
@@ -1492,7 +1494,7 @@ test('records a room decision once, links its task without starting a run and re
   const before = seen.length
   const stale = { ...request.body, requestId: randomUUID(), plan: { ...request.body.plan, decisionFor: { milestone: milestone + 1 } } }
   expect((await user.request(path + '/messages', { method: 'POST', body: stale })).status).toBe(409)
-  expect((await read()).room.decision?.id).toBe(replyToId)
+  expect((await read()).room.decision).toBeUndefined()
   const { message } = await user.json<{ message: { id: string } }>(path + '/messages', request)
   expect((await user.request(path + '/messages', request)).status).toBe(200)
   const after = await read()
@@ -1539,8 +1541,10 @@ test('files a saved room answer in its original project only on request, without
     method: 'POST',
     body: { requestId: randomUUID(), text: 'project-decision-question-fixture' },
   })
-  await expect.poll(async () => (await read()).room.decision?.id, { timeout: 10000 }).toBeTruthy()
-  const replyToId = (await read()).room.decision!.id
+  await expect
+    .poll(async () => (await read()).messages.find(m => m.author.kind === 'agent' && m.status === 'completed')?.id, { timeout: 10000 })
+    .toBeTruthy()
+  const replyToId = (await read()).messages.find(m => m.author.kind === 'agent' && m.status === 'completed')!.id
   const choice = '保留草稿并核对回执。'
   const { message } = await user.json<{ message: { id: string } }>(path + '/messages', {
     method: 'POST',

@@ -82,7 +82,7 @@ e2e 在同一 Vitest 进程内通过 `startTestHost` 启动临时 Host 并加载
 聊天室派发与答复用临时 Host 和本地假 ACP 逐步放行，按实际先后顺序核对结果。
 
 - `e2e/agent-rooms.e2e.ts` 点名两人并要求稍后汇总。让第一人保持运行，等第二人完成后再放行第一人，检查「1 进行中 · 1 已完成」。三种宽度和浅深色的回应人预告、运行中截图在 `test-results/agent-rooms/room-mentions*.png`。
-- `e2e/agent-collaboration.e2e.ts` 覆盖从「需要你」回到输入框、追问保留问题、引用答复交给非默认的提问者、显式点名替换提问者。核对答复下的接力状态、刷新后定位、另存项目决定不重发，以及 Host 已写入但响应丢失时按原请求核对。检查 `test-results/agent-collaboration/` 下手机、平板和桌面浅深色的 `*-answer-input.png`、`*-answer-progress.png`，并查看接力、项目记录与未知结果的截图。
+- `e2e/agent-collaboration.e2e.ts` 覆盖从「需要你」回到输入框、引用回复追问、引用答复交给非默认的提问者、显式点名替换提问者。核对答复下的接力状态、刷新后定位、另存项目决定不重发，以及 Host 已写入但响应丢失时按原请求核对。检查 `test-results/agent-collaboration/` 下手机、平板和桌面浅深色的 `*-answer-input.png`、`*-answer-progress.png`，并查看接力、项目记录与未知结果的截图。
 
 `e2e/visual.e2e.ts` 属于 `pnpm test:e2e`，驱动真实产品遍历浏览器可达的每个状态及原语总览页（`ui-gallery-<分组>`），在手机 `390×844`（模拟触控）、平板 `768×1024`（模拟触控）与桌面 `1440×900` 下以 `deviceScaleFactor: 1` 截取浅色与深色画面。技能 `latch-ui-check` 通过 `pnpm ui:check` 依次执行 `check:quick`、Web Node 单测、UI 浏览器单测（含触屏）、`pnpm build`、`design.e2e.ts` 与 `visual.e2e.ts`（`--plan` 仅列命令；`--boards`、`--baseline`、`--strict` 对应下方环境变量）。
 

@@ -15,14 +15,14 @@ import type { ProposalWrites, TodoProposal } from '../board/proposals.ts'
 import { ExternalMark } from '../board/WorkBoardProposalCard.tsx'
 import { ItemWriteLine } from '../board/WriteLine.tsx'
 import { readChoice } from '../composerChoice.ts'
-import { errorMessage, newRequestId } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { computerName } from '../core/securityCopy.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { TEAM_COPY } from './copy.ts'
 import { autoPickHarnesses, memberChoice, memberStart, withPick } from './memberModel.ts'
 import { acceptanceTooLong, afterOf, nextHarness, proposalStart, rowTooLong, taskOf, type TeamRow } from './model.ts'
-import { draftKey, useTeamAcceptanceDraft, useTeamStart } from './start.ts'
+import { draftKey, useSplitDraft, useTeamAcceptanceDraft, useTeamStart } from './start.ts'
 import { AcceptanceField, TeamMemberList } from './TeamMemberList.tsx'
 import { SaveTeamPresetDialog, TeamPresetBar } from './TeamPresetBar.tsx'
 import { applyPresetToProposalRows, rowsToPresetInput } from './presets.ts'
@@ -46,7 +46,6 @@ export function TeamSplitCard({
   const api = useApi()
   const catalog = shell.catalog
   const [read, setRead] = useState<WorkProposal | null>(null)
-  const [rows, setRows] = useState<TeamRow[]>([])
   const [maxRunning, setMaxRunning] = useState<number>()
   const [notesShared, setNotesShared] = useState<boolean>()
   const [selectedPresetId, setSelectedPresetId] = useState<string | undefined>(proposal.teamPresetId)
@@ -57,6 +56,7 @@ export function TeamSplitCard({
 
   const deviceId = shell.snapshot.device.id
   const key = draftKey(deviceId, `split:${proposal.id}`)
+  const [rows, setRows, fillRows] = useSplitDraft(key)
   const [acceptance, setAcceptance] = useTeamAcceptanceDraft(key, proposal.acceptance ?? '')
   const teamStart = useTeamStart(key, detail.summary.id, shell.refresh)
   const remembered = useMemo(() => readChoice(api, deviceId), [api, deviceId])
@@ -68,6 +68,8 @@ export function TeamSplitCard({
     if (startRefusal === 'proposal-changed') setReread(count => count + 1)
   }, [startRefusal])
 
+  // Read again when the proposal changes, not when a Harness does: the person may be in the middle of a row.
+  const loaded = catalog !== undefined
   useEffect(() => {
     let live = true
     api<WorkProposalAnswer>(`work/proposals/${encodeURIComponent(proposal.id)}`)
@@ -81,7 +83,7 @@ export function TeamSplitCard({
           const suggested = entry.harnessId && ready.some(h => h.id === entry.harnessId) ? entry.harnessId : undefined
           const harnessId = suggested ?? nextHarness(built, ready, detail.summary.harnessId) ?? detail.summary.harnessId
           built.push({
-            id: `entry-${entry.index}-${newRequestId()}`,
+            id: `${proposal.id}-${entry.index}`,
             text: entry.prompt,
             harnessId,
             ...(entry.name ? { name: entry.name } : {}),
@@ -110,7 +112,7 @@ export function TeamSplitCard({
           if (initialPreset.maxRunning) setMaxRunning(initialPreset.maxRunning)
           if (initialPreset.notesShared) setNotesShared(true)
         }
-        setRows(
+        fillRows(
           initialPreset && catalog
             ? applyPresetToProposalRows(
                 built,
@@ -129,7 +131,7 @@ export function TeamSplitCard({
     return () => {
       live = false
     }
-  }, [api, proposal.id, proposal.revision, detail.summary.harnessId, ready, reread])
+  }, [api, proposal.id, proposal.revision, detail.summary.harnessId, loaded, reread])
 
   if (!catalog) return null
   const write = writes.states.get(proposal.id)
@@ -250,7 +252,7 @@ export function TeamSplitCard({
     if (preset.acceptance && !acceptance.trim()) setAcceptance(preset.acceptance)
     setMaxRunning(preset.maxRunning)
     setNotesShared(preset.notesShared)
-    setRows(current => applyPresetToProposalRows(current, preset, catalog, remembered, place, shell.access.scopes))
+    setRows(applyPresetToProposalRows(rows, preset, catalog, remembered, place, shell.access.scopes))
   }
 
   return (

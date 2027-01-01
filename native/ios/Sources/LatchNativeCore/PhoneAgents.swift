@@ -60,8 +60,7 @@ public enum PhoneTabs {
                 guard !room["archived"].bool else { continue }
                 let attention = room["attention"]
                 let hasAttention = attention != .null
-                let relayPaused = room["pausedReason"].string == "relay-limit"
-                guard hasAttention || relayPaused else { continue }
+                guard hasAttention || PhoneAgentRooms.stoppedByRelayLimit(room) else { continue }
                 if let sid = attention["sessionId"].string, shown.contains(sid) { continue }
                 total += 1
             }

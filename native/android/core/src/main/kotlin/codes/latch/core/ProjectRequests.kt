@@ -253,9 +253,23 @@ object ProjectRequests {
   fun roomOf(record: PendingWriteRecord): String? = record.path.removePrefix("/link/api/agent-rooms/")
     .removeSuffix("/messages").takeIf { validRoom(it) && record.path == "/link/api/agent-rooms/$it/messages" }
 
+  fun roomControlOf(record: PendingWriteRecord): String? = record.path.removePrefix("/link/api/agent-rooms/")
+    .removeSuffix("/control").takeIf { validRoom(it) && record.path == "/link/api/agent-rooms/$it/control" }
+
   fun roomMessage(project: String, room: String, body: JsonObject, description: String): PendingWriteRecord {
     if (!validRoom(room)) throw NativeException(NativeFailureCode.INVALID_RECORD)
     return checked(project, "/link/api/agent-rooms/$room/messages", JsonObject(body + ("expectedWorkspaceId" to JsonPrimitive(project))), description)
+  }
+
+  fun roomControl(project: String, room: String, action: String, messageId: String?, description: String): PendingWriteRecord {
+    if (!validRoom(room) || action !in setOf("continue-limit", "resume") || (messageId != null && !validRoomMessage(messageId)))
+      throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val body = buildJsonObject {
+      put("requestId", UUID.randomUUID().toString())
+      put("action", action)
+      if (messageId != null) put("messageId", messageId)
+    }
+    return checked(project, "/link/api/agent-rooms/$room/control", body, description)
   }
 
   private val planId = Regex("wpp_[a-zA-Z0-9_-]{22}")
@@ -401,6 +415,12 @@ object ProjectRequests {
       if ("plan" in body) return body.takeIf { validRound(it, project) }
       return body.takeIf { it["targetAgentId"]?.strOrNull()?.let(::validAgent) == true &&
         it.keys == setOf("requestId", "text", "targetAgentId", "expectedWorkspaceId") }
+    }
+    if (record.method == "POST" && roomControlOf(record) != null) {
+      val action = body["action"]?.strOrNull() ?: return null
+      if (action !in setOf("continue-limit", "resume")) return null
+      if ("messageId" in body && body["messageId"]?.strOrNull()?.let(::validRoomMessage) != true) return null
+      return body.takeIf { it.keys.all { k -> k in setOf("requestId", "action", "messageId") } }
     }
     if (record.method == "POST" && planOf(record) != null) {
       val revision = (body["baseRevision"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull ?: return null

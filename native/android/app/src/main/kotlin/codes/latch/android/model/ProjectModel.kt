@@ -3,6 +3,8 @@ package codes.latch.android.model
 import androidx.compose.runtime.Immutable
 import codes.latch.core.PendingWriteRecord
 import codes.latch.core.ProjectRequests
+import codes.latch.core.RichBlock
+import codes.latch.core.RichMarkdownEngine
 import codes.latch.core.SecurityText
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -25,7 +27,22 @@ data class ProjectAgent(val id: String, val name: String, val revision: Long, va
 
 @Immutable
 data class ProjectMessage(val id: String, val text: String, val mine: Boolean, val outside: Boolean, val streaming: Boolean,
-                          val returnedSessionId: String? = null)
+                          val returnedSessionId: String? = null, private val tail: Boolean = false) {
+  /** Its beginning is missing. */
+  internal val cut: Boolean
+    get() = tail || text.length > SHOWN
+
+  /** Only the coordinator's own replies are laid out. What you wrote, outside material and the end of an over-long reply stay as written. */
+  internal fun blocks(): List<RichBlock> = when {
+    mine || outside || cut -> emptyList()
+    streaming -> RichMarkdownEngine.parseGrowing(text, id)
+    else -> RichMarkdownEngine.parseSettled(text, id)
+  }
+
+  internal companion object {
+    const val SHOWN = 64_000
+  }
+}
 
 @Immutable
 data class ProjectLead(
@@ -125,11 +142,16 @@ data class ProjectDetail(
   companion object {
     fun read(value: JsonObject, access: ProjectAccess, questions: List<QuestionCardItem>, approvals: List<ApprovalCardItem>): ProjectDetail? {
       val lead = ProjectLead.parse(value, access.full) ?: return null
-      val messages = value.rows("messages").mapNotNull { row ->
+      val firstCut = value.count("olderEnd") != null
+      val messages = value.rows("messages").mapIndexedNotNull { index, row ->
         val outside = row.flag("outside")
+        val text = row.word("text") ?: return@mapIndexedNotNull null
+        val streaming = row.flag("streaming")
         ProjectMessage(
-          row.word("id") ?: return@mapNotNull null, row.word("text") ?: return@mapNotNull null,
-          row.word("role") == "user" && !outside, outside, row.flag("streaming"), row.word("returnedSessionId").takeIf { outside },
+          row.word("id") ?: return@mapIndexedNotNull null, text,
+          row.word("role") == "user" && !outside, outside, streaming, row.word("returnedSessionId").takeIf { outside },
+          // The Host puts "…" before a growing reply it cut, and leaves at least 4,000 characters. A shorter one begins with its own.
+          tail = index == 0 && firstCut || streaming && text.length >= 4_000 && text.startsWith("…"),
         )
       }.distinctBy { it.id }
       val notes = value.rows("memories").mapNotNull { note ->
@@ -301,6 +323,12 @@ data class ProjectRoom(
   val responding: Set<String> = emptySet(),
   val collaboration: Boolean = false,
   val decisions: List<ProjectRequests.RoomQuestion> = emptyList(),
+  val pausedReason: String? = null,
+  val relayLimit: Int = 6,
+  val attentionKind: String? = null,
+  val attentionSessionId: String? = null,
+  /** Stop lines the Host can still continue. It alone decides which ones carry a button. */
+  val held: Set<String> = emptySet(),
 ) {
   companion object {
     fun list(snapshot: JsonObject, access: ProjectAccess?, saved: Set<String>): List<ProjectRoom> {
@@ -314,30 +342,276 @@ data class ProjectRoom(
         val members = (value["memberIds"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }
         val speakers = value.rows("activeSpeakers") + listOfNotNull(value["activeSpeaker"] as? JsonObject)
         val decision = (value["decision"] as? JsonObject)?.takeIf { collaboration && it.word("id")?.let(ProjectRequests::validRoomMessage) == true }
-        ProjectRoom(id, project, value.safe("title") ?: return@mapNotNull null, members, value.count("revision") ?: 0L,
-          value.count("liveRevision") ?: 0L, value.flag("autoRelay") && value.word("pausedReason") == null,
-          speakers.isNotEmpty(), value["attention"] is JsonObject || decision != null,
+        val attentionObj = value["attention"] as? JsonObject
+        val held = (value["held"] as? JsonArray).orEmpty().takeLast(64)
+          .mapNotNull { row -> (row as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(ProjectRequests::validRoomMessage) }.toSet()
+        // A Host that lists `held` sends `relay-limit` only for older clients.
+        val pausedReason = value.word("pausedReason")?.takeUnless { it == "relay-limit" && held.isNotEmpty() }
+        ProjectRoom(
+          id, project, value.safe("title") ?: return@mapNotNull null, members, value.count("revision") ?: 0L,
+          value.count("liveRevision") ?: 0L, value.flag("autoRelay") && pausedReason == null,
+          speakers.isNotEmpty(), attentionObj != null || decision != null,
           speakers.filter { it.word("remoteHostId") == null }.mapNotNull { it.word("agentId") }.toSet(),
-          collaboration, ProjectRequests.openQuestions(decision))
+          collaboration, ProjectRequests.openQuestions(decision),
+          pausedReason = pausedReason,
+          relayLimit = (value.count("relayLimit") ?: 6L).coerceIn(1L, 32L).toInt(),
+          attentionKind = attentionObj?.word("kind"),
+          attentionSessionId = attentionObj?.word("sessionId"),
+          held = held,
+        )
       }.distinctBy { it.id }
     }
   }
 }
 
 @Immutable
-data class RoomPost(val id: String, val mine: Boolean, val by: String?, val text: String, val attachments: Int, val status: String?,
-  val trigger: String? = null, val mode: String? = null)
+data class RoomPost(
+  val id: String,
+  val mine: Boolean,
+  val by: String?,
+  val text: String,
+  val attachments: Int,
+  val status: String?,
+  val trigger: String? = null,
+  val mode: String? = null,
+  val kind: String = if (mine) "person" else "agent",
+  val agentId: String? = null,
+  val relayDepth: Int = 0,
+  val changedFiles: Int = 0,
+  val letter: String? = null,
+  /** Where a member on another computer has got to. Such a message has no `status` of its own. */
+  val remote: String? = null,
+  val hasUi: Boolean = false,
+  val error: String? = null,
+  /** What its member is doing, in the Host's words. */
+  val activity: String? = null,
+  val waiting: Boolean = false,
+) {
+  /** What it says. The Host fills a turn that failed without a word with a stand-in, and the reason says more. */
+  internal val words: String
+    get() = if (status == "failed" && error != null && text.startsWith("（本轮未完成")) "" else text
+
+  internal val open: Boolean
+    get() = if (remote != null) remote in OPEN_REMOTE else status in OPEN_LOCAL
+
+  /**
+   * [words] laid out: a reply as on a conversation page, your own only where they hold complete code. Made with the page,
+   * before it shows, so a row is measured once.
+   */
+  internal val blocks: List<RichBlock> = when {
+    kind == "system" || words.isEmpty() -> emptyList()
+    mine -> RichMarkdownEngine.parseTyped(words, id)
+    open -> RichMarkdownEngine.parseGrowing(words, id)
+    else -> RichMarkdownEngine.parseSettled(words, id)
+  }
+
+  internal val cancelled: Boolean
+    get() = (remote ?: status) == "cancelled"
+
+  internal val completed: Boolean
+    get() = (remote ?: status) == "completed"
+
+  internal val saysSomething: Boolean
+    get() = hasUi || changedFiles > 0 || text.trim().let { it.isNotEmpty() && it !in ROOM_NEUTRAL_REPLIES }
+
+  /** The attempts made for one message at one depth. Without a trigger there is nothing to compare. */
+  internal val batch: RoomBatch?
+    get() = if (kind == "agent" && trigger != null) RoomBatch(trigger, relayDepth) else null
+}
+
+internal data class RoomBatch(val trigger: String, val depth: Int)
+
+private val OPEN_LOCAL = setOf("sending", "running", "waiting-approval")
+private val OPEN_REMOTE = setOf("prepared", "offline", "unknown", "running", "waiting-approval")
+
+/** `ROOM_NO_REPLY_TEXT` and `ROOM_EMPTY_REPLY_TEXT` of the protocol: the Host's lines for a turn without words. */
+private val ROOM_NEUTRAL_REPLIES = setOf("（没有要补充的）", "（本轮已完成，无文字输出）")
 
 @Immutable
-data class ProjectRoomPage(val messages: List<RoomPost>, val hasOlder: Boolean) {
+data class RoomSpeaker(val id: String, val name: String?)
+
+/** One round's messages that somebody took over, in order. `steps`, `speakers` and `files` leave out cancelled ones. */
+@Immutable
+data class RoomFold(val round: String, val messages: List<String>, val steps: Int, val speakers: List<RoomSpeaker>, val files: Int)
+
+@Immutable
+data class RoomFolding(val folds: List<RoomFold>, val hidden: Set<String>)
+
+/** Every client folds a room by `packages/testkit/vectors/room-fold-v1.json`: a pure function of the messages. */
+internal fun foldRoom(posts: List<RoomPost>): RoomFolding {
+  val at = HashMap<String, Int>(posts.size * 2)
+  posts.forEachIndexed { index, post -> at[post.id] = index }
+  val folds = ArrayList<RoomFold>()
+  val hidden = HashSet<String>()
+  // What later member messages began, in any round: a stop line may be continued after another question.
+  val begun = HashSet<String>()
+  val begunBatches = HashSet<RoomBatch>()
+  var end = posts.size
+  for (index in posts.indices.reversed()) {
+    val post = posts[index]
+    val trigger = post.trigger
+    val source = trigger?.let(at::get)?.let(posts::get)?.batch
+    if (trigger != null) {
+      if (post.kind == "agent" && !post.cancelled) {
+        begun += trigger
+        if (source != null) begunBatches += source
+      } else if (post.kind == "system" && post.letter == "handoff" && (trigger in begun || source in begunBatches)) {
+        hidden += post.id
+      }
+    }
+    val asked = post.kind == "person" && post.mode != "decision"
+    if (asked || index == 0) {
+      foldRound(if (asked) post.id else "head", posts, index until end, at)?.let(folds::add)
+      end = index
+    }
+  }
+  folds.reverse()
+  return RoomFolding(folds, hidden)
+}
+
+private fun foldRound(round: String, posts: List<RoomPost>, range: IntRange, at: Map<String, Int>): RoomFold? {
+  val retried = HashSet<Pair<String, RoomBatch>>()
+  val takenOver = HashSet<RoomBatch>()
+  val folded = ArrayList<RoomPost>()
+  var found = false
+  for (index in range.reversed()) {
+    val post = posts[index]
+    if (post.kind != "agent" || post.open) continue
+    val batch = post.batch
+    val attempt = if (batch != null && post.agentId != null) post.agentId to batch else null
+    val step = batch in takenOver || attempt in retried
+    found = found || step
+    if (step || post.completed && !post.saysSomething) folded += post
+    if (step || post.completed && post.saysSomething)
+      post.trigger?.let(at::get)?.takeIf { it in range }?.let { posts[it].batch }?.let(takenOver::add)
+    if (attempt != null && !post.cancelled) retried += attempt
+  }
+  if (!found) return null
+  folded.reverse()
+  val counted = folded.filterNot { it.cancelled }
+  return RoomFold(
+    round = round,
+    messages = folded.map { it.id },
+    steps = counted.size,
+    speakers = counted.mapNotNull { post -> post.agentId?.let { RoomSpeaker(it, post.by) } }.distinctBy { it.id },
+    files = counted.sumOf { it.changedFiles },
+  )
+}
+
+@Immutable
+sealed interface RoomRow {
+  val key: String
+
+  /** The key is the message's own, so a round that folds, opens or closes never replaces it. */
+  @Immutable
+  data class Post(val post: RoomPost, val step: Boolean) : RoomRow {
+    override val key: String get() = "p:${post.id}"
+  }
+
+  @Immutable
+  data class Fold(val fold: RoomFold, val open: Boolean) : RoomRow {
+    override val key: String get() = "f:${fold.round}"
+  }
+}
+
+/**
+ * The rows on screen. [opened] holds the folded messages of the rounds the reader opened rather than round IDs: a page is
+ * short, so the round that `head` stands for changes while the reader looks at it.
+ */
+internal fun roomRows(posts: List<RoomPost>, folding: RoomFolding, opened: Set<String>): List<RoomRow> {
+  val folds = HashMap<String, RoomRow.Fold>()
+  for (fold in folding.folds) {
+    val row = RoomRow.Fold(fold, fold.messages.any(opened::contains))
+    fold.messages.forEach { folds[it] = row }
+  }
+  return buildList {
+    for (post in posts) {
+      if (post.id in folding.hidden) continue
+      val row = folds[post.id]
+      if (row != null && row.fold.messages.first() == post.id) add(row)
+      if (row == null || row.open) add(RoomRow.Post(post, step = row != null))
+    }
+  }
+}
+
+/**
+ * The row and its top where the list has to stand for its new [rows], from what was [seen] down the page before and how far
+ * the list itself [moved] down since. Null where it stays by itself, because it did not move and its first row is still there.
+ * A folded message leaves its place to its round's row, in sight.
+ */
+internal fun roomPlace(rows: List<RoomRow>, seen: List<Pair<Any, Int>>, moved: Int = 0): Pair<Int, Int>? {
+  for ((key, top) in seen) {
+    val row = rows.indexOfFirst { it.key == key }
+    if (row >= 0) return if (moved == 0 && key == seen.first().first) null else row to top - moved
+    val fold = rows.indexOfFirst { it is RoomRow.Fold && it.fold.messages.any { id -> "p:$id" == key } }
+    if (fold >= 0) return fold to maxOf(0, top - moved)
+  }
+  return null
+}
+
+internal fun indexProjectRoomBatchAgents(posts: List<RoomPost>): Map<String, Set<String>> {
+  val out = HashMap<String, MutableSet<String>>()
+  for (item in posts) {
+    val trigger = item.trigger
+    val agentId = item.agentId
+    if (item.kind == "agent" && trigger != null && agentId != null && item.status != "cancelled") {
+      out.getOrPut(trigger) { HashSet() }.add(agentId)
+    }
+  }
+  return out
+}
+
+internal fun isProjectRoomGatherPost(
+  post: RoomPost,
+  byId: Map<String, RoomPost>,
+  batchAgentsByTrigger: Map<String, Set<String>>,
+): Boolean {
+  if (post.kind != "agent" || post.trigger == null) return false
+  val source = byId[post.trigger] ?: return false
+  if (source.kind != "agent") return false
+  if (source.agentId != null && source.agentId == post.agentId) return true
+  if (post.relayDepth != source.relayDepth || source.trigger == null || post.agentId == null) return false
+  val peers = batchAgentsByTrigger[source.trigger] ?: return false
+  return peers.size >= 2 && post.agentId in peers
+}
+
+@Immutable
+data class ProjectRoomPage(
+  val messages: List<RoomPost>,
+  val hasOlder: Boolean,
+  val questions: List<QuestionCardItem> = emptyList(),
+) {
   companion object {
     fun read(value: JsonObject): ProjectRoomPage {
+      // The message of a member on this computer stays `running` while it waits. Only the room's speakers tell.
+      val waiting = (value["room"] as? JsonObject)?.rows("activeSpeakers").orEmpty()
+        .filter { it.flag("waitingApproval") }.mapNotNull { it.word("messageId") }.toSet()
       val messages = value.rows("messages").mapNotNull { row ->
         val id = row.word("id") ?: return@mapNotNull null
         val author = row["author"] as? JsonObject ?: return@mapNotNull null
-        RoomPost(id, author.word("kind") == "person", author.safe("agentName"), row.word("text").orEmpty(),
-          (row["attachments"] as? JsonArray)?.size ?: 0, row.word("status"),
-          row.word("triggerMessageId")?.takeIf(ProjectRequests::validRoomMessage), (row["plan"] as? JsonObject)?.word("mode"))
+        val authorKind = author.word("kind") ?: return@mapNotNull null
+        val deliveryFiles = ((row["delivery"] as? JsonObject)?.count("files") ?: 0L).coerceAtLeast(0L).toInt()
+        val remote = (row["remote"] as? JsonObject)?.word("status")
+        RoomPost(
+          id = id,
+          mine = authorKind == "person",
+          by = author.safe("agentName"),
+          text = row.word("text").orEmpty(),
+          attachments = (row["attachments"] as? JsonArray)?.size ?: 0,
+          status = row.word("status"),
+          trigger = row.word("triggerMessageId")?.takeIf(ProjectRequests::validRoomMessage),
+          mode = (row["plan"] as? JsonObject)?.word("mode"),
+          kind = authorKind,
+          agentId = author.word("agentId"),
+          relayDepth = (row.count("relayDepth") ?: 0L).coerceAtLeast(0L).toInt(),
+          changedFiles = deliveryFiles,
+          letter = row.word("letter"),
+          remote = remote,
+          hasUi = row.flag("hasUi"),
+          error = row.safe("error")?.takeIf(String::isNotEmpty),
+          activity = row.safe("liveActivity")?.takeIf(String::isNotEmpty),
+          waiting = id in waiting || remote == "waiting-approval",
+        )
       }.distinctBy { it.id }
       return ProjectRoomPage(messages, value.flag("hasOlder") && messages.isNotEmpty())
     }

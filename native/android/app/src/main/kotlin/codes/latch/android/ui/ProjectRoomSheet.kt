@@ -1,6 +1,7 @@
 package codes.latch.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -19,10 +21,12 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Forum
@@ -37,32 +41,55 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import codes.latch.android.model.LatchAppViewModel
 import codes.latch.android.model.LatchUiState
+import codes.latch.android.model.ProjectAgent
 import codes.latch.android.model.ProjectRoom
 import codes.latch.android.model.ProjectRoomPage
+import codes.latch.android.model.RoomPost
+import codes.latch.android.model.RoomRow
+import codes.latch.android.model.foldRoom
+import codes.latch.android.model.indexProjectRoomBatchAgents
+import codes.latch.android.model.isProjectRoomGatherPost
+import codes.latch.android.model.roomPlace
+import codes.latch.android.model.roomRows
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.core.SecurityText
 import codes.latch.core.ProjectRequests
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun ProjectRoomRow(room: ProjectRoom, state: LatchUiState, open: (ProjectRoom) -> Unit) {
@@ -77,7 +104,9 @@ internal fun ProjectRoomRow(room: ProjectRoom, state: LatchUiState, open: (Proje
       if (project != null) Text(SecurityText.escapeSecurityText(project), maxLines = 1, overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.bodySmall, color = colors.muted)
     }
-    if (room.attention) Text(if (state.isZh) "等你处理" else "Needs you", color = colors.amber)
+    val held = room.attentionKind == "limit" && room.decisions.isEmpty()
+    if (held) Text(if (state.isZh) "等你继续" else "Waiting to continue", color = colors.amber)
+    else if (room.attention) Text(if (state.isZh) "等你处理" else "Needs you", color = colors.amber)
     else if (room.active) Text(if (state.isZh) "正在回复" else "Replying", color = colors.muted)
   }
 }
@@ -90,6 +119,177 @@ internal fun ProjectRoomList(state: LatchUiState, rooms: List<ProjectRoom>, onDi
       item { Text(if (state.isZh) "项目讨论室" else "Project discussions", style = MaterialTheme.typography.titleLarge) }
       items(rooms, key = { it.id }) { room -> ProjectRoomRow(room, state, open) }
     }
+  }
+}
+
+/** A quiet line at the start edge marks an opened step at its own place. */
+private fun Modifier.stepLine(color: Color): Modifier = drawBehind {
+  val width = 2.dp.toPx()
+  drawRect(color, topLeft = Offset(if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - width, 0f), size = Size(width, size.height))
+}.padding(start = 12.dp)
+
+@Composable
+private fun RoomFoldRow(row: RoomRow.Fold, recipients: List<ProjectAgent>, zh: Boolean, toggle: () -> Unit) {
+  val colors = LocalLatchColors.current
+  val fold = row.fold
+  val names = fold.speakers.mapNotNull { speaker -> speaker.name ?: recipients.firstOrNull { it.id == speaker.id }?.name }
+  val steps = if (zh) "经过 ${fold.steps} 步协作" else "${fold.steps} collaboration steps"
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(10.dp))
+      .background(colors.sunken)
+      .border(1.dp, colors.line, RoundedCornerShape(10.dp))
+      .toggleable(value = row.open, role = Role.Button) { toggle() }
+      .semantics {
+        stateDescription = if (row.open) (if (zh) "已展开" else "Expanded") else if (zh) "已收起" else "Collapsed"
+      }
+      .heightIn(min = 48.dp)
+      .padding(horizontal = 12.dp, vertical = 8.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(
+      if (names.isEmpty()) steps else steps + " · " + names.joinToString(if (zh) "、" else ", "),
+      modifier = Modifier.weight(1f),
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      color = colors.ink2,
+      style = MaterialTheme.typography.labelLarge,
+    )
+    if (fold.files > 0) Text(
+      if (zh) "${fold.files} 个文件" else "${fold.files}f",
+      color = colors.muted,
+      style = MaterialTheme.typography.labelSmall,
+    )
+    Text(
+      if (row.open) (if (zh) "收起过程" else "Hide steps") else if (zh) "查看过程" else "Show steps",
+      color = colors.muted,
+      style = MaterialTheme.typography.labelMedium,
+    )
+  }
+}
+
+@Composable
+private fun RoomNote(post: RoomPost, zh: Boolean, resume: (() -> Unit)?, enabled: Boolean) {
+  val colors = LocalLatchColors.current
+  Row(
+    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(post.text, modifier = Modifier.weight(1f, fill = false), color = colors.muted, style = MaterialTheme.typography.bodySmall)
+    if (resume != null) TextButton(enabled = enabled, onClick = resume) {
+      Text(if (zh) "继续" else "Continue", color = if (enabled) colors.accentInk else colors.muted)
+    }
+  }
+}
+
+/** Where an unfinished reply has got to. The Host writes what its member is doing in Chinese only. */
+internal fun roomProgress(post: RoomPost, zh: Boolean): String? = when {
+  !post.open -> null
+  zh && post.activity != null -> post.activity
+  post.waiting -> if (zh) "等你处理" else "Needs you"
+  post.remote == "prepared" -> if (zh) "待发送" else "Not sent yet"
+  post.remote == "offline" -> if (zh) "工作电脑离线" else "Computer offline"
+  post.remote == "unknown" -> if (zh) "未确认送达" else "Delivery unconfirmed"
+  post.words.isEmpty() -> if (zh) "正在回复…" else "Replying…"
+  else -> null
+}
+
+@Composable
+private fun RoomMessage(post: RoomPost, sources: Map<String, RoomPost>, batchAgentsByTrigger: Map<String, Set<String>>, zh: Boolean) {
+  val colors = LocalLatchColors.current
+  Box(Modifier.fillMaxWidth(), contentAlignment = if (post.mine) Alignment.CenterEnd else Alignment.CenterStart) {
+    Column(if (post.mine) Modifier.padding(start = 44.dp).clip(RoundedCornerShape(16.dp)).background(colors.sunken).padding(12.dp) else Modifier,
+      verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      if (!post.mine) {
+        val source = sources[post.trigger]?.takeUnless { it.mine || it.kind == "system" }
+        val person = post.by ?: (if (zh) "聊天室" else "Chat room")
+        val header = when {
+          source == null -> person
+          isProjectRoomGatherPost(post, sources, batchAgentsByTrigger) ->
+            if (zh) "$person · 收拢同批结论" else "$person · Round summary"
+          source.by != null -> if (zh) "$person · 接 ${source.by} 的发言" else "$person · After ${source.by}"
+          else -> person
+        }
+        Text(header, color = colors.ink, style = MaterialTheme.typography.labelLarge)
+      } else if (post.mode == "decision" || post.mode == "clarify") {
+        Text(if (post.mode == "decision") (if (zh) "已记录决定" else "Decision recorded") else (if (zh) "追问" else "Follow-up"),
+          color = colors.muted, style = MaterialTheme.typography.labelMedium)
+      }
+      if (post.blocks.isNotEmpty()) RichMarkdownBlocksView(post.blocks, isZh = zh)
+      if (post.changedFiles > 0) Text(
+        if (zh) "修改了 ${post.changedFiles} 个文件" else "Changed ${post.changedFiles} files",
+        color = colors.muted,
+        style = MaterialTheme.typography.bodySmall,
+      )
+      if (post.attachments > 0) Text(if (zh) "${post.attachments} 个附件" else "${post.attachments} attachments", color = colors.muted)
+      if (post.status == "failed") {
+        Text(post.error?.takeUnless { it in post.words } ?: if (zh) "回复失败" else "Reply failed", color = colors.red)
+      }
+      roomProgress(post, zh)?.let {
+        Text(it, color = if (post.waiting) colors.amber else colors.muted, style = MaterialTheme.typography.bodySmall)
+      }
+    }
+  }
+}
+
+/** Whoever is at the end of a room stays there as replies come in and grow. Anyone else keeps the line they read. */
+private class RoomReader(private val list: LazyListState) {
+  private var rows = emptyList<RoomRow>()
+  private var pressed = false
+  private var sent: String? = null
+
+  /** What the next layout has to show. The list's own size can still change before it. */
+  private var end = false
+  private var top = 0
+  private var space: Constraints? = null
+
+  /** The height of what is above the list. Measured before the list is. */
+  var above = 0
+
+  /** The row of the question being answered, when the page has it. It stays in sight over the keyboard, and then the end is not followed. */
+  var asked: String? = null
+
+  /** What the reader opens or closes stays where it is, even at the very end. */
+  fun press() {
+    pressed = true
+  }
+
+  /** Has to come before the list lays out [rows]. Only until then does it know whether the reader was at the end. */
+  fun keep(rows: List<RoomRow>, mine: RoomPost?) {
+    val spoke = mine != null && mine.id != sent
+    if (mine != null) sent = mine.id
+    this.rows = rows
+    end = spoke || !pressed && asked == null && !list.canScrollForward
+    pressed = false
+    place(0)
+  }
+
+  /** The list's own edges move as well, as with the keyboard. That leaves the reader where they were too. */
+  fun window(gap: Dp) = Modifier.layout { measurable, constraints ->
+    val edge = above + gap.roundToPx()
+    val moved = if (space == null) 0 else edge - top
+    if (moved != 0 || constraints != space) Snapshot.withoutReadObservation {
+      val question = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == asked }
+      val row = rows.indexOfFirst { it.key == asked }
+      end = end || asked == null && !list.canScrollForward
+      if (question != null && row >= 0 && !end) {
+        list.requestScrollToItem(row, -minOf(question.offset - moved, maxOf(0, constraints.maxHeight - question.size)))
+      } else if (end || moved != 0) place(moved)
+    }
+    end = false
+    top = edge
+    space = constraints
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+  }
+
+  private fun place(moved: Int) {
+    if (rows.isEmpty()) return
+    if (end) return list.requestScrollToItem(rows.lastIndex, Int.MAX_VALUE / 4)
+    roomPlace(rows, list.layoutInfo.visibleItemsInfo.map { it.key to it.offset }, moved)?.let { (row, offset) -> list.requestScrollToItem(row, -offset) }
   }
 }
 
@@ -162,7 +362,13 @@ internal fun ProjectRoomSheet(
     }
   }
   val posts = page?.messages.orEmpty()
+  val roomQuestions = if (before == null) page?.questions.orEmpty() else emptyList()
+  var opened by remember(key, access) { mutableStateOf(emptySet<String>()) }
+  val folding = remember(posts) { foldRoom(posts) }
+  val rows = remember(posts, folding, opened) { roomRows(posts, folding, opened) }
+  val shown by rememberUpdatedState(rows)
   val sources = remember(posts) { posts.associateBy { it.id } }
+  val batchAgentsByTrigger = remember(posts) { indexProjectRoomBatchAgents(posts) }
   if (interrupt) {
     val name = recipients.firstOrNull { it.id == target }?.name.orEmpty()
     AlertDialog(
@@ -179,17 +385,22 @@ internal fun ProjectRoomSheet(
       dismissButton = { TextButton(onClick = { interrupt = false }) { Text(if (zh) "继续等待" else "Keep waiting") } },
     )
   }
-  LaunchedEffect(posts.lastOrNull()?.id, before) {
-    if (posts.isNotEmpty() && (list.firstVisibleItemIndex == 0 || posts.last().mine || !list.canScrollForward))
-      list.scrollToItem(posts.lastIndex, 100_000)
+  val reader = remember(key, list) { RoomReader(list) }
+  DisposableEffect(reader, rows, room.held) {
+    reader.keep(rows, posts.lastOrNull { it.mine })
+    onDispose {}
   }
   ModalBottomSheet(onDismissRequest = close, containerColor = colors.raised, dragHandle = null,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
     val composing = WindowInsets.ime.getBottom(LocalDensity.current) > 0 && before == null
-    LaunchedEffect(composing, pinnedQuestion, addressing) {
-      if (composing && addressing) {
-        val current = posts.indexOfFirst { it.id == pinnedQuestion }
-        if (current >= 0) list.scrollToItem(current)
+    val gap = if (composing) 4.dp else 8.dp
+    val asked = pinnedQuestion.takeIf { composing && addressing }
+    SideEffect { reader.asked = rows.firstOrNull { it is RoomRow.Post && it.post.id == asked }?.key }
+    LaunchedEffect(asked) {
+      if (asked != null && posts.any { it.id == asked }) {
+        // Also while no round holds it. One that takes it in later is open then.
+        opened = opened + asked
+        list.scrollToItem(snapshotFlow { shown.indexOfFirst { it is RoomRow.Post && it.post.id == asked } }.first { it >= 0 })
       }
     }
     val focus = LocalFocusManager.current
@@ -200,45 +411,98 @@ internal fun ProjectRoomSheet(
       Unit
     }
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.95f).statusBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(if (composing) 4.dp else 8.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(room.title, modifier = Modifier.weight(1f), style = if (composing) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-          maxLines = if (composing) 1 else 2, overflow = TextOverflow.Ellipsis, color = colors.ink)
-        if (composing) TextButton(onClick = adjust) {
-          Text(if (zh) "调整回应" else "Edit response", color = colors.accentInk)
-        } else TextButton(onClick = close) { Text(if (zh) "回到项目" else "Project", color = colors.ink) }
-      }
-      if (!composing && (page?.hasOlder == true || before != null || room.active)) Row(verticalAlignment = Alignment.CenterVertically) {
-        if (page?.hasOlder == true && first != null) TextButton(onClick = { before = first }) {
-          Text(if (zh) "更早的消息" else "Earlier messages")
+      verticalArrangement = Arrangement.spacedBy(gap)) {
+      Column(Modifier.onSizeChanged { reader.above = it.height }, verticalArrangement = Arrangement.spacedBy(gap)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(room.title, modifier = Modifier.weight(1f, fill = false), style = if (composing) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+              maxLines = if (composing) 1 else 2, overflow = TextOverflow.Ellipsis, color = colors.ink)
+            if (room.active && before == null && !composing) Text(if (zh) "正在回复…" else "Replying…", color = colors.muted, style = MaterialTheme.typography.labelMedium)
+          }
+          if (composing) TextButton(onClick = adjust) {
+            Text(if (zh) "调整回应" else "Edit response", color = colors.accentInk)
+          } else TextButton(onClick = close) { Text(if (zh) "回到项目" else "Project", color = colors.ink) }
         }
-        if (before != null) TextButton(onClick = { before = null }) { Text(if (zh) "回到最新" else "Latest") }
-        if (room.active && before == null) Text(if (zh) "正在回复…" else "Replying…", color = colors.muted)
+        if (!composing && (page?.hasOlder == true || before != null)) Row(verticalAlignment = Alignment.CenterVertically) {
+          if (page?.hasOlder == true && first != null) TextButton(onClick = { before = first }) {
+            Text(if (zh) "更早的消息" else "Earlier messages")
+          }
+          if (before != null) TextButton(onClick = { before = null }) { Text(if (zh) "回到最新" else "Latest") }
+        }
+        if (error) TextButton(onClick = { attempt++ }) {
+          Text(if (zh) "暂时读不到讨论，点按重试" else "Discussion unavailable. Retry")
+        }
       }
-      if (error) TextButton(onClick = { attempt++ }) {
-        Text(if (zh) "暂时读不到讨论，点按重试" else "Discussion unavailable. Retry")
-      }
-      LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (posts.isEmpty() && !error) item {
+      // A failed read takes the messages away for a while. Without the list they come back where the reader was.
+      if (error && rows.isEmpty()) Spacer(Modifier.weight(1f))
+      else LazyColumn(Modifier.weight(1f).fillMaxWidth().then(reader.window(gap)), state = list, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (rows.isEmpty()) item {
           Text(if (page == null) (if (zh) "正在读取…" else "Loading…") else if (zh) "还没有消息" else "No messages yet", color = colors.muted)
         }
-        items(posts, key = { it.id }) { post ->
-          Box(Modifier.fillMaxWidth(), contentAlignment = if (post.mine) Alignment.CenterEnd else Alignment.CenterStart) {
-            Column(if (post.mine) Modifier.padding(start = 44.dp).clip(RoundedCornerShape(16.dp)).background(colors.sunken).padding(12.dp) else Modifier) {
-              if (!post.mine) {
-                val source = sources[post.trigger]?.takeUnless { it.mine }?.by
-                val person = post.by ?: (if (zh) "讨论室" else "Discussion")
-                Text(if (source == null) person else if (zh) "$person · 接 $source 的发言" else "$person · After $source",
-                  color = colors.ink, style = MaterialTheme.typography.labelLarge)
-              } else if (post.mode == "decision" || post.mode == "clarify") {
-                Text(if (post.mode == "decision") (if (zh) "已记录决定" else "Decision recorded") else (if (zh) "追问" else "Follow-up"),
-                  color = colors.muted, style = MaterialTheme.typography.labelMedium)
-              }
-              if (post.text.isNotEmpty()) Text(post.text, color = colors.ink)
-              if (post.attachments > 0) Text(if (zh) "${post.attachments} 个附件" else "${post.attachments} attachments", color = colors.muted)
-              if (post.status == "failed") Text(if (zh) "回复失败" else "Reply failed", color = colors.red)
+        items(rows, key = { it.key }, contentType = { it is RoomRow.Fold }) { row ->
+          when (row) {
+            is RoomRow.Fold -> RoomFoldRow(row, recipients, zh) {
+              reader.press()
+              opened = if (row.open) opened - row.fold.messages.toSet() else opened + row.fold.messages
+            }
+            is RoomRow.Post -> Box(if (row.step) Modifier.fillMaxWidth().stepLine(colors.lineStrong) else Modifier.fillMaxWidth()) {
+              if (row.post.kind == "system") RoomNote(
+                row.post,
+                zh,
+                resume = if (access.writable && row.post.id in room.held) {
+                  { model.projects.controlRoom(room, "resume", row.post.id) }
+                } else null,
+                enabled = pending == null && !state.projectBusy,
+              ) else RoomMessage(row.post, sources, batchAgentsByTrigger, zh)
             }
           }
+        }
+      }
+      if (!composing && before == null && room.pausedReason == "relay-limit") {
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.amberSoft)
+            .border(1.dp, colors.amber, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(Modifier.weight(1f)) {
+            Text(
+              if (zh) "Agent 已连续回应 ${room.relayLimit} 轮" else "Agents replied ${room.relayLimit} turns in a row",
+              color = colors.ink,
+              style = MaterialTheme.typography.labelLarge,
+            )
+            Text(
+              if (zh) "已暂停自动回应，发消息或点右侧继续。" else "Paused to prevent loops. Send a message or continue.",
+              color = colors.ink2,
+              style = MaterialTheme.typography.bodySmall,
+            )
+          }
+          if (access.writable) {
+            Button(
+              enabled = pending == null && !state.projectBusy,
+              onClick = { model.projects.controlRoom(room, "continue-limit") },
+            ) {
+              Text(if (zh) "继续" else "Continue")
+            }
+          }
+        }
+      }
+      if (!composing && before == null && roomQuestions.isNotEmpty()) {
+        for (q in roomQuestions) {
+          val asyncDraft = rememberAsyncQuestionDraft(state, q.sessionId, roomQuestions.filter { it.sessionId == q.sessionId })
+          QuestionSecurityDrawer(
+            question = q,
+            isZh = zh,
+            enabled = access.writable && pending == null && !state.projectBusy && state.sendingAnswerId == null,
+            asyncDraft = asyncDraft,
+            onSubmit = { selections, notes, decline ->
+              model.submitQuestionAnswers(q.sessionId, q, selections, notes, decline)
+            },
+          )
         }
       }
       if (pending != null) {

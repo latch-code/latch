@@ -284,14 +284,6 @@
     border-radius: var(--r-12);
     padding: var(--sp-6) var(--sp-8);
   }
-  .agent-room-responder-hint[data-answer] .agent-room-responder-line {
-    flex: 1 1 9em;
-    color: var(--ink-2);
-  }
-  .agent-room-responder-hint[data-answer] .collab-actions {
-    margin-inline-start: auto;
-    flex-wrap: nowrap;
-  }
   .agent-room-composer .agent-room-reply-bar-speaker {
     max-width: 45%;
     overflow: hidden;
@@ -607,7 +599,6 @@
     }
   }
   @media (pointer: coarse), (max-width: 767px) {
-    .agent-room-responder-hint[data-answer] .ui-icon-button,
     .agent-room-reply-bar .ui-icon-button,
     .agent-room-person-meta .ui-icon-button,
     .collab-choice .ui-icon-button,

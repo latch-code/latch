@@ -71,15 +71,6 @@ export interface RemoteWorkNoticeInput {
   private: boolean
 }
 
-export interface HostRoomMentionNotice {
-  messageId: string
-  at: string
-  agentId: string
-  agentName?: string
-  excerpt?: string
-  opened?: boolean
-}
-
 export interface HostRoomFailureNotice {
   messageId: string
   at: string
@@ -96,12 +87,10 @@ export interface HostRoomNotificationInput {
   notifications: AgentRoomNotificationMode
   /** True while any local/remote member turn is sending/running/waiting or a deferred relay is queued. */
   busy: boolean
+  /** The room's newest line that says a next step waits for 「继续」. Told once for each such line. */
+  held?: string
   pausedReason?: 'manual' | 'relay-limit' | 'error'
-  /** Latest person message ID in this room (`'init'` when none), scoping the current round. */
-  roundKey: string
-  /** Completed Agent messages in the current round that explicitly `@用户` (`mentionsUser`). */
-  mentions: readonly HostRoomMentionNotice[]
-  /** Latest completed substantive Agent reply when the entire round has settled (`!busy && !pausedReason`). */
+  /** Latest completed substantive Agent reply once everything the person asked last has settled and nothing of it is held or failed. */
   settledReply?: {
     messageId: string
     at: string
@@ -111,7 +100,7 @@ export interface HostRoomNotificationInput {
     mentionsUser?: boolean
     opened?: boolean
   }
-  /** Unseen failures in the current round. */
+  /** Unseen failures, of what the person asked last or of an earlier task that ended after it. */
   failures: readonly HostRoomFailureNotice[]
 }
 
@@ -206,7 +195,7 @@ export class HostNotificationHub {
   private readonly baselineRemote = new Set<string>()
   private readonly baselineRoomLimits = new Set<string>()
   private readonly baselineRoomEvents = new Set<string>()
-  /** Candidate room mention/ready event IDs suppressed while a room was `mute` or `mentions`, preventing retroactive popups on unmute. */
+  /** Candidate room ready event IDs suppressed while a room was `mute` or `mentions`, preventing retroactive popups on unmute. */
   private readonly suppressedRoomEvents = new Set<string>()
   private readonly teamSettledRounds = new Set<string>()
   private lastPublicChanged = false
@@ -542,6 +531,25 @@ export class HostNotificationHub {
             sessionId: targetSessionId,
             teamId: team.id,
             ...(sanitizedTitle(member.title || lead?.title) ? { sessionTitle: sanitizedTitle(member.title || lead?.title)! } : {}),
+            ...contextOf(lead),
+            private: isPrivate,
+            requiredScope: 'run',
+          }))
+        }
+        const pausedOnHeld = !team.members.some(m => m.state === 'starting' || m.state === 'running' || m.state === 'waiting')
+          ? team.members.find(m => m.held && m.state === 'queued' && Boolean(m.refusal))
+          : undefined
+        if (pausedOnHeld && !(lead && silenced(lead, undefined, 'decision'))) {
+          const eventId = `stk:team-held:${team.id}:${round}:${pausedOnHeld.itemId}`
+          upsertStateful(eventId, this.baselineStuck, () => ({
+            kind: 'stuck',
+            at: team.updatedAt || now,
+            sessionId: team.leadSessionId,
+            teamId: team.id,
+            ...(sanitizedTitle(pausedOnHeld.title || lead?.title)
+              ? { sessionTitle: sanitizedTitle(pausedOnHeld.title || lead?.title)! }
+              : {}),
+            ...excerptOf(`因前置成员未完成，整队已暂停：${pausedOnHeld.refusal}`),
             ...contextOf(lead),
             private: isPrivate,
             requiredScope: 'run',
@@ -912,8 +920,8 @@ export class HostNotificationHub {
       this.tasks.set(task.id, nextObserved)
     }
 
-    // 9. Agent Chat Room notifications: relay-limit holds (`room-limit`), `@用户` mentions (`room-mention`),
-    // room failures (`failed`), and quiet-round settlements (`room-ready`).
+    // 9. Agent Chat Room notifications: steps that wait for the person to go on (`room-limit`),
+    // room failures (`failed`), and end-of-chain settlements (`room-ready` under `all`).
     if (input.rooms === undefined) {
       for (const item of this.byEventId.values()) {
         if (item.active && item.roomId !== undefined) stillActive.add(item.eventId)
@@ -932,52 +940,15 @@ export class HostNotificationHub {
           private: true,
         }
 
-        if (room.pausedReason === 'relay-limit') {
-          const limitEventId = `lim:room:${room.id}:${room.roundKey}`
-          upsertStateful(limitEventId, this.baselineRoomLimits, () => ({
+        if (room.held) {
+          const { held } = room
+          upsertStateful(`lim:room:${room.id}:${held}`, this.baselineRoomLimits, () => ({
             ...baseContext,
             kind: 'room-limit',
             at: now,
+            targetId: held,
             requiredScope: 'run',
           }))
-        }
-
-        for (const mention of room.mentions) {
-          const mentionEventId = `rdy:at:${room.id}:${mention.messageId}`
-          currentRoundRoomCandidates.add(mentionEventId)
-          if (room.notifications === 'mute') {
-            this.suppressedRoomEvents.add(mentionEventId)
-            continue
-          }
-          if (this.baselineRoomEvents.has(mentionEventId) || this.suppressedRoomEvents.has(mentionEventId)) continue
-          stillActive.add(mentionEventId)
-          const existingMention = this.byEventId.get(mentionEventId)
-          if (existingMention) {
-            if (!existingMention.active) {
-              existingMention.active = true
-              changed = true
-            }
-            if (mention.opened && !existingMention.opened) {
-              existingMention.opened = true
-              changed = true
-            }
-            continue
-          }
-          const speaker = sanitizedTitle(mention.agentName ?? agents?.get(mention.agentId)?.name, 60)
-          this.append({
-            ...baseContext,
-            eventId: mentionEventId,
-            category: 'ready',
-            kind: 'room-mention',
-            at: mention.at || now,
-            active: true,
-            ...(mention.opened ? { opened: true as const } : {}),
-            targetId: mention.messageId,
-            ...(speaker ? { agentName: speaker } : {}),
-            ...excerptOf(mention.excerpt),
-            requiredScope: 'view',
-          })
-          changed = true
         }
 
         for (const failure of room.failures) {
@@ -1010,17 +981,12 @@ export class HostNotificationHub {
           changed = true
         }
 
-        if (!room.busy && !room.pausedReason && room.failures.length === 0 && room.settledReply) {
+        if (!room.busy && !room.pausedReason && !room.held && room.settledReply) {
           const readyEventId = `rdy:room:${room.id}:${room.settledReply.messageId}`
           currentRoundRoomCandidates.add(readyEventId)
           if (room.notifications !== 'all') {
             this.suppressedRoomEvents.add(readyEventId)
-          } else if (
-            !room.settledReply.mentionsUser
-            && !this.byEventId.has(`rdy:at:${room.id}:${room.settledReply.messageId}`)
-            && !this.baselineRoomEvents.has(readyEventId)
-            && !this.suppressedRoomEvents.has(readyEventId)
-          ) {
+          } else if (!this.baselineRoomEvents.has(readyEventId) && !this.suppressedRoomEvents.has(readyEventId)) {
             stillActive.add(readyEventId)
             const existingReady = this.byEventId.get(readyEventId)
             if (existingReady) {
@@ -1302,8 +1268,7 @@ export class HostNotificationHub {
     }
     for (const room of input.rooms ?? []) {
       if (this.roomsStartedInInstance.has(room.id)) continue
-      if (room.pausedReason === 'relay-limit') this.baselineRoomLimits.add(`lim:room:${room.id}:${room.roundKey}`)
-      for (const mention of room.mentions) this.baselineRoomEvents.add(`rdy:at:${room.id}:${mention.messageId}`)
+      if (room.held) this.baselineRoomLimits.add(`lim:room:${room.id}:${room.held}`)
       for (const failure of room.failures) this.baselineRoomEvents.add(`err:room:${room.id}:${failure.messageId}`)
       if (room.settledReply) this.baselineRoomEvents.add(`rdy:room:${room.id}:${room.settledReply.messageId}`)
     }

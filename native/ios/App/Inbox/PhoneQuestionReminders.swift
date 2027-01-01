@@ -382,7 +382,7 @@ struct PhoneQuestionReminders: ViewModifier {
             } else if target.feedKind == "proposal-ready" && count <= 1 {
                 title = "团队分工草案待确认"
             } else if target.feedKind == "room-limit" {
-                title = "已达连续回应上限"
+                title = "聊天室停住了，等你继续"
             } else {
                 title = count > 1 ? "有 \(count) 个审批等你处理" : "有审批等你处理"
             }

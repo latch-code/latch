@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { FileDiff, GitBranch, Laptop, RefreshCw, RotateCcw, Send, Sparkles, Square, Terminal } from 'lucide-react'
+import { FileDiff, GitBranch, Laptop, RefreshCw, RotateCcw, Send, Square, Terminal } from 'lucide-react'
 import type { AgentRoomDeliverySummary, AgentRoomMessage, ComputerSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
 import { Button, ChevronRightGlyph, Icon, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
@@ -104,8 +104,21 @@ const REMOTE_TONES = {
   interrupted: 'warn',
 } as const
 
+/**
+ * What a reply on this computer waits on the person for. A member has one session here, which speaks for its newest turn
+ * alone: what it said before stays finished.
+ */
+function waitOf(message: AgentRoomMessage, task: TaskSummary | undefined): 'approval' | 'question' | undefined {
+  if (message.remote || !isUnsettledLocalRoomStatus(message.status)) return undefined
+  if (task?.pendingQuestions) return 'question'
+  return task?.status === 'waiting-approval' || message.status === 'waiting-approval' ? 'approval' : undefined
+}
+
 interface RoomDispatchCardProps {
   roomId: string
+  rowKey: string
+  /** Every member in it is folded, and the reader opened the round. */
+  step: boolean
   messages: ReadonlyArray<{ message: AgentRoomMessage; index: number }>
   agents: readonly CustomAgentSummary[]
   computers: readonly ComputerSummary[] | undefined
@@ -118,7 +131,6 @@ interface RoomDispatchCardProps {
   onStopAll: () => void
   onStopMember: (agentId: string) => void
   onCancelRemoteTurn?: (message: AgentRoomMessage) => void
-  onSynthesize: (participants: { id: string; name: string }[]) => void
   onRefreshRoom: () => void
 }
 
@@ -154,7 +166,7 @@ function sameDispatchMessages(
     if (sid) {
       const ta = taskByIdA.get(sid)
       const tb = taskByIdB.get(sid)
-      if (ta?.status !== tb?.status) return false
+      if (ta?.status !== tb?.status || ta?.pendingQuestions !== tb?.pendingQuestions) return false
     }
   }
   return true
@@ -167,6 +179,8 @@ function sameDispatchMessages(
 export const RoomDispatchCard = memo(
   function RoomDispatchCard({
     roomId,
+    rowKey,
+    step,
     messages,
     agents,
     computers,
@@ -179,7 +193,6 @@ export const RoomDispatchCard = memo(
     onStopAll,
     onStopMember,
     onCancelRemoteTurn,
-    onSynthesize,
     onRefreshRoom,
   }: RoomDispatchCardProps) {
     const [busyId, setBusyId] = useState<string | null>(null)
@@ -197,8 +210,8 @@ export const RoomDispatchCard = memo(
     const hostSet = new Set<string>()
     let runningCount = 0
     let approvalCount = 0
+    let questionCount = 0
     let doneCount = 0
-    const completed: { id: string; name: string }[] = []
 
     for (const { message } of messages) {
       if (message.remote) {
@@ -206,25 +219,14 @@ export const RoomDispatchCard = memo(
         const autoDispatching = message.remote.status === 'prepared' && Boolean(bridge?.dispatchRoomTurns)
         if (message.remote.status === 'running' || autoDispatching) runningCount += 1
         else if (message.remote.status === 'waiting-approval') approvalCount += 1
-        else if (message.remote.status === 'completed') {
-          doneCount += 1
-          if (message.author.kind === 'agent') {
-            const { agentId, agentName } = message.author
-            completed.push({ id: agentId, name: agentById.get(agentId)?.name ?? agentName ?? 'Agent' })
-          }
-        }
+        else if (message.remote.status === 'completed') doneCount += 1
       } else {
         hostSet.add('local')
-        const sideTask = message.sideSessionId ? taskById.get(message.sideSessionId) : undefined
-        if (sideTask?.status === 'waiting-approval' || message.status === 'waiting-approval') approvalCount += 1
+        const wait = waitOf(message, message.sideSessionId ? taskById.get(message.sideSessionId) : undefined)
+        if (wait === 'approval') approvalCount += 1
+        else if (wait === 'question') questionCount += 1
         else if (message.status === 'running' || message.status === 'sending') runningCount += 1
-        else if (message.status === 'completed') {
-          doneCount += 1
-          if (message.author.kind === 'agent') {
-            const { agentId, agentName } = message.author
-            completed.push({ id: agentId, name: agentById.get(agentId)?.name ?? agentName ?? 'Agent' })
-          }
-        }
+        else if (message.status === 'completed') doneCount += 1
       }
     }
 
@@ -275,6 +277,8 @@ export const RoomDispatchCard = memo(
     return (
       <section
         className="agent-room-dispatch-card"
+        data-room-row={rowKey}
+        data-step={step ? '' : undefined}
         data-multi-host={hostSet.size > 1 ? 'true' : undefined}
         aria-label={ROOM_COPY.dispatchTitle(messages.length)}>
         <header className="agent-room-dispatch-head">
@@ -283,9 +287,9 @@ export const RoomDispatchCard = memo(
             {hostSet.size > 1 && <span className="agent-room-dispatch-hosts">{ROOM_COPY.dispatchMultiHost(hostSet.size)}</span>}
             <span
               className="agent-room-dispatch-summary"
-              data-tone={approvalCount > 0 ? 'warn' : runningCount > 0 ? 'running' : allDone ? 'done' : 'neutral'}>
-              {approvalCount > 0
-                ? ROOM_COPY.dispatchApprovalSummary(approvalCount)
+              data-tone={approvalCount + questionCount > 0 ? 'warn' : runningCount > 0 ? 'running' : allDone ? 'done' : 'neutral'}>
+              {approvalCount + questionCount > 0
+                ? ROOM_COPY.dispatchWaitingSummary(approvalCount, questionCount)
                 : runningCount > 0
                   ? ROOM_COPY.dispatchRunningSummary(runningCount, doneCount)
                   : allDone
@@ -298,11 +302,6 @@ export const RoomDispatchCard = memo(
             {hasAnyRunning && canWrite && (
               <Button size="xs" variant="ghost" icon={Square} onClick={onStopAll}>
                 {ROOM_COPY.stopAll}
-              </Button>
-            )}
-            {doneCount >= 2 && runningCount === 0 && canWrite && (
-              <Button size="xs" variant="outline" icon={Sparkles} onClick={() => onSynthesize(completed)}>
-                {ROOM_COPY.dispatchSynthesize}
               </Button>
             )}
           </div>
@@ -319,7 +318,7 @@ export const RoomDispatchCard = memo(
             const computer = remote ? computers?.find(c => !c.local && c.hostId === remote.hostId) : undefined
             const sideTask = !remote && message.sideSessionId ? taskById.get(message.sideSessionId) : undefined
             const localRunning = !remote && (message.status === 'running' || message.status === 'sending')
-            const localWaiting = !remote && (sideTask?.status === 'waiting-approval' || message.status === 'waiting-approval')
+            const localWait = waitOf(message, sideTask)
             const duration = formatDurationCompact(message.durationMs)
             const remoteBusy = busyId === message.id
             const err = remote && rowError[message.id]?.rev === remote.revision ? rowError[message.id]?.text : undefined
@@ -353,7 +352,7 @@ export const RoomDispatchCard = memo(
                 className="agent-room-dispatch-row"
                 data-room-message-id={message.text.trim() ? undefined : message.id}
                 data-remote={remote ? 'true' : undefined}
-                data-waiting={localWaiting || remote?.status === 'waiting-approval' ? 'true' : undefined}>
+                data-waiting={localWait || remote?.status === 'waiting-approval' ? 'true' : undefined}>
                 <div className="agent-room-dispatch-member">
                   <AgentAvatar
                     avatar={agent?.avatar ?? 'unknown'}
@@ -391,8 +390,10 @@ export const RoomDispatchCard = memo(
                           ? (message.liveActivity ?? ROOM_COPY.stepsCount(message.toolCount!))
                           : remoteStatusLabel(remote.status, Boolean(remote.sessionId))}
                     </StatusWord>
-                  ) : localWaiting ? (
-                    <StatusWord tone="waiting">{ROOM_COPY.remoteWaitingApproval}</StatusWord>
+                  ) : localWait ? (
+                    <StatusWord tone="waiting">
+                      {localWait === 'question' ? ROOM_COPY.waitingAnswer : ROOM_COPY.remoteWaitingApproval}
+                    </StatusWord>
                   ) : localRunning ? (
                     <StatusWord tone="running">
                       {message.toolCount ? ROOM_COPY.stepsCount(message.toolCount) : (message.liveActivity ?? ROOM_COPY.remoteRunning)}
@@ -437,7 +438,7 @@ export const RoomDispatchCard = memo(
                           {ROOM_COPY.viewProcess}
                         </button>
                       )}
-                      {(localRunning || localWaiting) && canWrite && (
+                      {(localRunning || localWait) && canWrite && (
                         <button type="button" className="agent-room-subtle-link" onClick={() => onStopMember(author.agentId)}>
                           {ROOM_COPY.stop}
                         </button>
@@ -510,6 +511,8 @@ export const RoomDispatchCard = memo(
   },
   (a, b) =>
     a.roomId === b.roomId
+    && a.rowKey === b.rowKey
+    && a.step === b.step
     && a.agents === b.agents
     && a.computers === b.computers
     && a.bridge === b.bridge
@@ -520,7 +523,6 @@ export const RoomDispatchCard = memo(
     && a.onStopAll === b.onStopAll
     && a.onStopMember === b.onStopMember
     && a.onCancelRemoteTurn === b.onCancelRemoteTurn
-    && a.onSynthesize === b.onSynthesize
     && a.onRefreshRoom === b.onRefreshRoom
     && sameDispatchMessages(a.messages, b.messages, a.taskById, b.taskById),
 )

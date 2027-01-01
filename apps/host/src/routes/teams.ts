@@ -16,6 +16,7 @@ import {
   type DataScope,
   type FileMention,
   type HostFeatures,
+  type Message,
   type TaskSummary,
   type TeamAnswer,
   type TeamCreateAnswer,
@@ -27,6 +28,7 @@ import {
 } from '@latch-code/protocol'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { errorText, json, jsonBody, KIB, safeDecode } from '../http-util.ts'
+import { runFailureReason } from '../run-failure.ts'
 import { checkedRoleDuty } from '../team-presets.ts'
 import type { TeamSpecialistAssignment, TeamSpecialistRef } from '../team-specialists.ts'
 import {
@@ -429,6 +431,13 @@ function observed(summary: TaskSummary, questions: number): TeamMemberState | un
   return summary.runOutcome === 'completed' ? 'done' : undefined
 }
 
+/** What follows the latest instruction a member was sent; undefined while that message is not on its session's record. */
+function sinceInstruction(member: Pick<TeamMemberRecord, 'sendRequestId'>, messages: readonly Message[]): readonly Message[] | undefined {
+  if (!member.sendRequestId) return messages
+  const from = messages.findIndex(message => message.role === 'user' && message.requestId === member.sendRequestId)
+  return from < 0 ? undefined : messages.slice(from)
+}
+
 /**
  * Teams: a person starts one for a session, the lead; its members are ordinary 待办 started through the
  * 待办's own start, each on its Harness, at the same time, except those that wait for others (`after`) or for room
@@ -450,6 +459,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
   const automaticVerification = new Map<string, number>()
   /** Teams whose return is on record in this process; a later try writes no second line. */
   const returnAudited = new Set<string>()
+  /** Why members of a round being returned failed, read once per end (`endedAt`), so every try sends the same words. */
+  const failures = new Map<string, { endedAt: string | undefined; reason: string | undefined }>()
   const logged = new Set<string>()
   /** Members seen idle while their changes were still being recorded, since when. */
   const recordingSince = new Map<string, number>()
@@ -582,14 +593,11 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     if (!detail) return undefined
     // A later round: only what follows its own message counts; before that message is on record, the earlier round's
     // outcome still stands in the summary, so nothing is read from it.
-    const from = member.sendRequestId
-      ? detail.messages.findIndex(message => message.role === 'user' && message.requestId === member.sendRequestId)
-      : 0
-    if (from < 0) {
+    const since = sinceInstruction(member, detail.messages)
+    if (!since) {
       if (context.now() - Date.parse(member.startedAt ?? at) < SILENT_END_MS) return undefined
       return { state: 'unknown', endedAt: at }
     }
-    const since = detail.messages.slice(from)
     if (state === undefined) {
       // Idle with no outcome on record (a Harness that records none, or a first run not yet begun): done once it has
       // replied; with no reply it is waited for, then counted as ended nobody knows how.
@@ -630,25 +638,19 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     let seen = toolLooks.get(member.itemId)
     if (!seen || now - seen.at >= STUCK_LOOK_MS) {
       const detail = await hub.detail(member.sessionId!).catch(() => undefined)
-      const from = detail
-        ? member.sendRequestId
-          ? detail.messages.findIndex(message => message.role === 'user' && message.requestId === member.sendRequestId)
-          : 0
-        : -1
-      const tools =
-        from >= 0
-          ? detail!.messages
-              .slice(from)
-              .filter(message => message.role === 'tool')
-              .slice(-8)
-              // Only what the rule reads: a call's output may be large.
-              .map(({ role, toolName, state, tool }) => ({
-                role,
-                ...(toolName ? { toolName } : {}),
-                ...(state ? { state } : {}),
-                ...(tool?.input ? { tool: { input: tool.input.slice(0, 2000) } } : {}),
-              }))
-          : (seen?.tools ?? [])
+      const since = detail && sinceInstruction(member, detail.messages)
+      const tools = since
+        ? since
+            .filter(message => message.role === 'tool')
+            .slice(-8)
+            // Only what the rule reads: a call's output may be large.
+            .map(({ role, toolName, state, tool }) => ({
+              role,
+              ...(toolName ? { toolName } : {}),
+              ...(state ? { state } : {}),
+              ...(tool?.input ? { tool: { input: tool.input.slice(0, 2000) } } : {}),
+            }))
+        : (seen?.tools ?? [])
       seen = { at: now, tools }
       toolLooks.set(member.itemId, seen)
     }
@@ -738,6 +740,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       // An ended team passes nothing more on.
       delete row.notesShared
     })
+    for (const member of before.members) failures.delete(member.itemId)
     if (before.notesShared && team?.state === 'kept') await notes.ended(id, 'ended')
     published(team)
   }
@@ -750,7 +753,29 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       if (!verify || !messageId) row.state = 'returned'
       if (messageId) row.returnedMessageId = messageId
     })
+    for (const member of team?.members ?? []) failures.delete(member.itemId)
     published(team)
+  }
+
+  /**
+   * Why this round's members failed, by `itemId`, from their own sessions: neither the record nor a device holds it. A
+   * session that is `hidden` from the lead is not read, and one that cannot be read gives no reason.
+   */
+  async function failureReasons(team: TeamRecord, hidden: (sessionId: string) => boolean): Promise<Map<string, string>> {
+    const reasons = new Map<string, string>()
+    for (const member of roundMembers(team)) {
+      const { itemId, sessionId, endedAt } = member
+      if ((member.state !== 'failed' && member.state !== 'unknown') || !sessionId || hidden(sessionId)) continue
+      let read = failures.get(itemId)
+      if (!read || read.endedAt !== endedAt) {
+        const detail = await hub.detail(sessionId).catch(() => undefined)
+        const since = detail && sinceInstruction(member, detail.messages)
+        read = { endedAt, reason: since && runFailureReason(since, detail.summary.runEnd) }
+        failures.set(itemId, read)
+      }
+      if (read.reason) reasons.set(itemId, read.reason)
+    }
+    return reasons
   }
 
   /**
@@ -794,11 +819,12 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     if (!merge.ready(now, summary.workspaceId ?? 'default')) return
     team = now
     // A member that is private now, while the lead is not: its words stay in its own session.
-    const withheld = new Set(
-      hub.agentPrivate(lead)
-        ? []
-        : team.members.flatMap(member => (member.sessionId && hub.agentPrivate(member.sessionId) ? [member.sessionId] : [])),
-    )
+    const hidden = (sessionId: string) => !hub.agentPrivate(lead) && hub.agentPrivate(sessionId)
+    const reasons = await failureReasons(team, hidden)
+    // A team that changed during those reads, as when a member was sent on, is looked at again from the start.
+    if (context.closing() || store.get(team.id)?.updatedAt !== team.updatedAt) return
+    // Asked after those reads: one that turned private during them is withheld too.
+    const withheld = new Set(team.members.flatMap(member => (member.sessionId && hidden(member.sessionId) ? [member.sessionId] : [])))
     const withheldItems = new Set(
       team.members.flatMap(member => (member.sessionId && withheld.has(member.sessionId) ? [member.itemId] : [])),
     )
@@ -809,10 +835,13 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
         ...(team.acceptance ? { acceptance: team.acceptance } : {}),
       },
       deps.harnessName,
-      withheld,
-      team.members,
-      notes.forLead(team),
-      team.merge ? mergeFor(team.merge, withheldItems) : undefined,
+      {
+        withheld,
+        roster: team.members,
+        reasons,
+        notes: notes.forLead(team),
+        ...(team.merge ? { merge: mergeFor(team.merge, withheldItems) } : {}),
+      },
     )
     const once = `${team.id}:${roundOf(team)}`
     if (!returnAudited.has(once)) {

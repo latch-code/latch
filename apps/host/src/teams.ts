@@ -406,6 +406,22 @@ export function saidOf(reply: string): string | undefined {
   return points.length > TEAM_SAID_CHARS ? `${points.slice(0, TEAM_SAID_CHARS - 1).join('')}…` : line
 }
 
+/** Explains why a queued member cannot start when one or more of its `after` predecessors did not finish `done`. */
+export function blockedPredecessorReason(
+  member: Pick<TeamMemberRecord, 'after'>,
+  members: readonly Pick<TeamMemberRecord, 'itemId' | 'name' | 'title' | 'state' | 'held'>[],
+): string {
+  const failed = (member.after ?? []).flatMap(itemId => {
+    const one = members.find(other => other.itemId === itemId)
+    if (!one) return ['前置成员']
+    if (memberEnded(one) && one.state !== 'done' && !one.held) {
+      return [`「${oneLine(one.name ?? nameOf(one.title))}」`]
+    }
+    return []
+  })
+  return `没有开始：它等待的${failed.length ? failed.join('、') : '前置成员'}未正常完成。`
+}
+
 /** The end of a reply, at most `limit` characters; `cut` when the reply was longer. */
 export function resultOf(reply: string, limit: number = TEAM_LIMITS.resultChars): { result: string; cut: boolean } {
   const text = reply.trim()
@@ -526,21 +542,26 @@ const END_WORDS: Record<TeamMemberState, string> = {
 
 /**
  * The one message that carries a team's results to its lead: the heading, a block per member (its name, its Harness
- * and how it ended, its scope and what it was asked, then the end of its last reply or why there is none), and the ask. `withheld`: members whose reply
- * stays in their own session (private now, while the lead is not). Always under what one prompt takes: when the blocks
- * would not fit, every reply is cut to the same shorter length.
+ * and how it ended, its scope and what it was asked, then the end of its last reply or why there is none), and the ask.
+ * Always under what one prompt takes: when the blocks would not fit, every reply is cut to the same shorter length.
  */
 export function teamReturnText(
   team: Pick<TeamRecord, 'members' | 'goal' | 'acceptance'>,
   harnessName: (harnessId: string) => string,
-  withheld: ReadonlySet<string> = new Set(),
-  /** Every member of the team, by whom an out-of-scope file's owner is named; the round's members when absent. */
-  roster: readonly Pick<TeamMemberRecord, 'itemId' | 'name' | 'title' | 'endedAt'>[] = team.members,
-  /** The notes members wrote in this round that the lead may read; cut with the replies, then counted, so the whole fits. */
-  notes: readonly Pick<TeamNoteRecord, 'itemId' | 'kind' | 'text' | 'files'>[] = [],
-  /** The check of the members' work, with only what the lead may read; cut with the replies too. */
-  merge?: TeamMergeCheck,
+  told: {
+    /** Sessions whose words stay in them: private now, while the lead is not. */
+    withheld?: ReadonlySet<string>
+    /** Every member of the team, by whom an out-of-scope file's owner is named; the round's members when absent. */
+    roster?: readonly Pick<TeamMemberRecord, 'itemId' | 'name' | 'title' | 'endedAt'>[]
+    /** Why a member did not end well, by its `itemId`, as `runFailureReason` words it. */
+    reasons?: ReadonlyMap<string, string>
+    /** The notes members wrote in this round that the lead may read; cut with the replies, then counted, so the whole fits. */
+    notes?: readonly Pick<TeamNoteRecord, 'itemId' | 'kind' | 'text' | 'files'>[]
+    /** The check of the members' work, with only what the lead may read; cut with the replies too. */
+    merge?: TeamMergeCheck
+  } = {},
 ): string {
+  const { withheld, roster = team.members, reasons, notes = [], merge } = told
   const called = (itemId: string) => {
     const owner = roster.find(one => one.itemId === itemId)
     return owner ? (owner.name ?? nameOf(owner.title)) : '另一个成员'
@@ -550,7 +571,7 @@ export function teamReturnText(
     const blocks = team.members.map(member => {
       // By the name the member goes by, as the lead's agent gave it or the start of its task.
       const named = `【${member.name ?? nameOf(member.title)}】（${harnessName(member.harnessId)}）：${END_WORDS[member.state]}`
-      const hidden = member.sessionId !== undefined && withheld.has(member.sessionId)
+      const hidden = !!member.sessionId && !!withheld?.has(member.sessionId)
       // What it was asked, so its result can be held against it: the latest instruction, or only its title while its
       // session is private and the lead's is not.
       const asked = `交给它的要求：${clipped(oneLine(hidden || !member.prompt ? member.title : member.prompt), Math.min(TASK_CHARS, limit))}`
@@ -570,7 +591,10 @@ export function teamReturnText(
         : member.diff && member.diff.files > 0
           ? `它${diffWords}。\n`
           : ''
-      if (member.state !== 'done') return `${head}\n${where}${outside}这个成员没有正常结束，没有可用的结果。`
+      if (member.state !== 'done') {
+        const why = reasons?.get(member.itemId)
+        return `${head}\n${where}${outside}这个成员没有正常结束，没有可用的结果。${why ? `\n失败原因：${clipped(why, limit)}` : ''}`
+      }
       if (!member.result) return `${head}\n${where}${outside}它没有留下回复。`
       const { result, cut } = resultOf(member.result, limit)
       return `${head}\n${where}${outside}${cut || member.resultCut ? `${TEAM_CUT_MARK}\n` : ''}${result}`
@@ -613,18 +637,31 @@ const inScope = (path: string, scope: string): boolean => path === scope || path
 
 /**
  * A member's changed files that fall inside another member's `owns` and not inside its own: each with the first such
- * member (its `itemId`), at most `TEAM_LIMITS.ownsPaths`. A fact for the person and the lead; nothing is refused by it.
+ * member (its `itemId`), at most `TEAM_LIMITS.ownsPaths`. When a member waits on 2 or more predecessors (`after`),
+ * scopes declared by its transitive predecessor chain are treated as valid integration merge scope.
+ * A fact for the person and the lead; nothing is refused by it.
  */
 export function outOfBoundsPaths(
-  member: Pick<TeamMemberRecord, 'itemId' | 'owns'>,
-  members: readonly Pick<TeamMemberRecord, 'itemId' | 'owns'>[],
+  member: Pick<TeamMemberRecord, 'itemId' | 'owns' | 'after'>,
+  members: readonly Pick<TeamMemberRecord, 'itemId' | 'owns' | 'after'>[],
   paths: readonly string[],
 ): Array<{ path: string; owner: string }> {
-  const own = member.owns ?? []
+  const inheritedFrom = new Set<string>()
+  if ((member.after?.length ?? 0) >= 2) {
+    const stack = [...(member.after ?? [])]
+    while (stack.length) {
+      const id = stack.pop()!
+      if (id === member.itemId || inheritedFrom.has(id)) continue
+      inheritedFrom.add(id)
+      const pred = members.find(one => one.itemId === id)
+      if (pred?.after?.length) stack.push(...pred.after)
+    }
+  }
+  const allowed = [...(member.owns ?? []), ...[...inheritedFrom].flatMap(id => members.find(one => one.itemId === id)?.owns ?? [])]
   const found: Array<{ path: string; owner: string }> = []
   for (const path of paths) {
     if (found.length >= TEAM_LIMITS.ownsPaths) break
-    if (!path || path.length > OUT_PATH_CHARS || own.some(scope => inScope(path, scope))) continue
+    if (!path || path.length > OUT_PATH_CHARS || allowed.some(scope => inScope(path, scope))) continue
     const owner = members.find(other => other.itemId !== member.itemId && other.owns?.some(scope => inScope(path, scope)))
     if (owner && !found.some(entry => entry.path === path)) found.push({ path, owner: owner.itemId })
   }
@@ -1256,7 +1293,11 @@ export class TeamStore {
     let deletes: TeamDeleteReceipt[] = []
     if (text !== undefined)
       try {
-        const parsed = fileSchema.parse(JSON.parse(text))
+        const file = JSON.parse(text)
+        // An unreleased build stored why a member failed; a released one refuses the field. Dropped, so the next save
+        // leaves a file every version opens.
+        for (const team of file.teams) for (const member of team.members) delete member.failureReason
+        const parsed = fileSchema.parse(file)
         teams = parsed.teams
         creates = parsed.creates ?? []
         deletes = parsed.deletes ?? []

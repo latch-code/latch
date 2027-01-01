@@ -33,8 +33,10 @@ import {
   roomRecipients,
   formatRoomTimeDivider,
   groupRoomTimeline,
+  indexRoomBatchAgents,
   insertMentionToken,
   isGroupedRoomContinuation,
+  isRoomGatherReply,
   lastSettledMessageId,
   mergeOptimisticRoomMessages,
   mergeRoomDelta,
@@ -61,6 +63,7 @@ import {
   subscribeRoomSessionRef,
   takeRoomSessionRef,
 } from '../src/agents/rooms/roomsModel.ts'
+import { planRoomFolds } from '../src/agents/rooms/roomFold.ts'
 import { bindAgentDataAuthority } from '../src/agents/useAgentData.ts'
 import { agentIndex } from '../src/agents/agentIndex.ts'
 import { pageApi } from '../src/core/api.ts'
@@ -1590,6 +1593,23 @@ describe('agent rooms web model', () => {
       updatedAt: baseRoom.updatedAt,
     }
     expect(roomSyncKeyOf(baseRoom.id, baseRoom)).not.toBe(roomSyncKeyOf(baseRoom.id, idleSummary))
+    // The stop lines alone are a change: the page draws 「继续」 from them.
+    const heldDetail: AgentRoomDetail = { room: { ...idleSummary, held: ['rmsg_stop'] }, members: [], messages: [] }
+    expect(roomSyncKeyOf(baseRoom.id, heldDetail.room)).not.toBe(roomSyncKeyOf(baseRoom.id, idleSummary))
+    expect(reconcileRoomDetailWithSnapshot(heldDetail, idleSummary, undefined)?.room.held).toBeUndefined()
+    expect(reconcileRoomDetailWithSnapshot({ ...heldDetail, room: idleSummary }, heldDetail.room, undefined)?.room.held).toEqual([
+      'rmsg_stop',
+    ])
+    const live: AgentRoomLiveEvent = {
+      type: 'agent-room.live',
+      instanceId: 'i',
+      roomId: baseRoom.id,
+      revision: 8,
+      liveRevision: 1,
+      activeSpeakers: [],
+      messages: [],
+    }
+    expect(applyRoomLiveEvent(heldDetail, live)?.room.held).toEqual(['rmsg_stop'])
 
     const reconciled = reconcileRoomDetailWithSnapshot(preRestartDetail, idleSummary, undefined)
     expect(reconciled?.room.activeSpeakers).toBeUndefined()
@@ -1767,5 +1787,98 @@ describe('reviewed room messages', () => {
     expect(matchesRoomPost({ ...post, plan: { ...input.plan, audience: ['joe', 'jen'] } }, input)).toBe(false)
     expect(matchesRoomPost({ ...post, plan: { ...input.plan, excerptOnly: true } }, input)).toBe(false)
     expect(matchesRoomPost({ ...post, plan: undefined }, input)).toBe(false)
+  })
+
+  it('folds intermediate multi-agent round turns while keeping the last substantive reply prominent and auto-expanding on attention', () => {
+    const p1: AgentRoomMessage = {
+      id: 'p1',
+      at: '2026-12-30T10:00:00.000Z',
+      author: { kind: 'person', deviceId: 'd1' },
+      text: '@Reviewer @Architect 讨论并交给推荐官',
+    }
+    const m1: AgentRoomMessage = {
+      id: 'm1',
+      at: '2026-12-30T10:00:01.000Z',
+      author: { kind: 'agent', agentId: 'rev', harnessId: 'std', sessionId: 's-rev' },
+      sideSessionId: 's-rev',
+      triggerMessageId: 'p1',
+      dispatchGroupId: 'g1',
+      text: '保留工业美学',
+      status: 'completed',
+    }
+    const m2: AgentRoomMessage = {
+      id: 'm2',
+      at: '2026-12-30T10:00:02.000Z',
+      author: { kind: 'agent', agentId: 'arch', harnessId: 'std', sessionId: 's-arch' },
+      sideSessionId: 's-arch',
+      triggerMessageId: 'p1',
+      dispatchGroupId: 'g1',
+      text: '采用两次追问',
+      status: 'completed',
+    }
+    const m3: AgentRoomMessage = {
+      id: 'm3',
+      at: '2026-12-30T10:00:03.000Z',
+      author: { kind: 'agent', agentId: 'rev', harnessId: 'std', sessionId: 's-rev' },
+      sideSessionId: 's-rev',
+      triggerMessageId: 'm2',
+      text: '结论收敛，@Recommender 请改首屏',
+      status: 'completed',
+    }
+    const m4: AgentRoomMessage = {
+      id: 'm4',
+      at: '2026-12-30T10:00:04.000Z',
+      author: { kind: 'agent', agentId: 'rec', harnessId: 'std', sessionId: 's-rec' },
+      sideSessionId: 's-rec',
+      triggerMessageId: 'm3',
+      relayDepth: 1,
+      text: '已完成首屏与《登录修好了吗？》分镜更新',
+      delivery: { branch: 'latch/rec', files: 2, add: 20, del: 5, paths: ['index.html'] },
+      status: 'completed',
+    }
+    const m5Silent: AgentRoomMessage = {
+      id: 'm5',
+      at: '2026-12-30T10:00:05.000Z',
+      author: { kind: 'agent', agentId: 'rev', harnessId: 'std', sessionId: 's-rev' },
+      sideSessionId: 's-rev',
+      triggerMessageId: 'm4',
+      text: '（没有要补充的）',
+      status: 'completed',
+    }
+
+    // The delivery stays; what led to it and the silent reply behind it fold.
+    expect(planRoomFolds([p1, m1, m2, m3, m4, m5Silent]).folds).toEqual([
+      { round: 'p1', messages: ['m1', 'm2', 'm3', 'm5'], steps: 4, agents: ['rev', 'arch'], files: 0 },
+    ])
+
+    // Detects Rule-1 `gather` replies even when the 2nd responder (`m2`) finished last.
+    const smallMessages = [p1, m1, m2, m3, m4, m5Silent]
+    const smallById = new Map(smallMessages.map(m => [m.id, m]))
+    const smallBatches = indexRoomBatchAgents(smallMessages)
+    expect(isRoomGatherReply(smallMessages, m3, smallById, smallBatches)).toBe(true)
+    expect(isRoomGatherReply(smallMessages, m4, smallById, smallBatches)).toBe(false)
+    expect(isRoomGatherReply(smallMessages, m5Silent, smallById, smallBatches)).toBe(false)
+
+    const largeTimeline: AgentRoomMessage[] = []
+    for (let r = 0; r < 100; r += 1) {
+      const rp = `p_${r}`
+      const rm1 = `m_${r}_1`
+      const rm2 = `m_${r}_2`
+      const rg = `g_${r}`
+      const rc = `c_${r}`
+      largeTimeline.push({ ...p1, id: rp })
+      largeTimeline.push({ ...m1, id: rm1, triggerMessageId: rp })
+      largeTimeline.push({ ...m2, id: rm2, triggerMessageId: rp })
+      largeTimeline.push({ ...m3, id: rg, triggerMessageId: rm2 })
+      largeTimeline.push({ ...m4, id: rc, triggerMessageId: rg })
+    }
+    expect(largeTimeline).toHaveLength(500)
+    const largeById = new Map(largeTimeline.map(m => [m.id, m]))
+    const largeBatches = indexRoomBatchAgents(largeTimeline)
+    const gatherChecks = largeTimeline.filter(m => isRoomGatherReply(largeTimeline, m, largeById, largeBatches)).length
+    const { folds } = planRoomFolds(largeTimeline)
+    expect(folds).toHaveLength(100)
+    expect(folds.every(fold => fold.messages.length === 3)).toBe(true)
+    expect(gatherChecks).toBe(100)
   })
 })

@@ -1120,7 +1120,7 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(roomMessageMentionsUser('@UserGuide 看完后请 @用户 决定', agents)).toBe(true)
   })
 
-  it('emits immediate room-mention mid-relay, deduplicates room-ready, honors per-room notification modes, and retracts via opened/seen state', () => {
+  it('suppresses mid-chain @用户 noise, emits room-ready once when the full chain finishes, honors Needs-me mode, and surfaces held states', () => {
     const hub = new HostNotificationHub(() => false)
     // Pre-existing idle room at startup is seeded as baseline and emits nothing.
     hub.reconcile(
@@ -1131,16 +1131,6 @@ describe('HostNotificationHub and notification protocol helpers', () => {
             title: '历史聊天室',
             notifications: 'all',
             busy: false,
-            roundKey: 'rmsg_p0',
-            mentions: [
-              {
-                messageId: 'rmsg_old',
-                at: '2026-12-01T11:00:00.000Z',
-                agentId: 'agt_1',
-                agentName: '小满',
-                excerpt: '@用户 旧消息',
-              },
-            ],
             settledReply: {
               messageId: 'rmsg_old',
               at: '2026-12-01T11:00:00.000Z',
@@ -1158,7 +1148,7 @@ describe('HostNotificationHub and notification protocol helpers', () => {
 
     // Start a live collaboration round in `rm_collab`.
     hub.noteRoomStarted('rm_collab')
-    // Speaker 1 finishes with `@用户` while Speaker 2 is STILL running (`busy: true`) -> immediate `room-mention`!
+    // One member has finished while another is still running (`busy: true`): nothing is told yet.
     expect(
       hub.reconcile(
         makeInput({
@@ -1170,67 +1160,55 @@ describe('HostNotificationHub and notification protocol helpers', () => {
               workspaceId: 'ws-pay',
               notifications: 'all',
               busy: true,
-              roundKey: 'rmsg_p1',
-              mentions: [
-                {
-                  messageId: 'rmsg_m1',
-                  at: '2026-12-01T12:01:00.000Z',
-                  agentId: 'agt_arch',
-                  agentName: '架构师',
-                  excerpt: '@用户 超时建议定为 3s 还是 5s？',
-                },
-              ],
+              failures: [],
+            },
+          ],
+        }),
+      ),
+    ).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual([])
+
+    // A step that waits for the person is told even under `mentions` ("仅需处理"), and names the line to continue from.
+    expect(
+      hub.reconcile(
+        makeInput({
+          workspaces: [{ id: 'ws-pay', name: 'payments' }],
+          rooms: [
+            {
+              id: 'rm_collab',
+              title: '支付重构群',
+              workspaceId: 'ws-pay',
+              notifications: 'mentions',
+              busy: false,
+              held: 'rmsg_stop_1',
               failures: [],
             },
           ],
         }),
       ),
     ).toBe(true)
+    const heldView = hub.viewFor({ dataScope: 'all' })
+    expect(heldView.activeIds).toEqual(['lim:room:rm_collab:rmsg_stop_1'])
+    expect(heldView.items.find(i => i.kind === 'room-limit')).toMatchObject({ category: 'decision', targetId: 'rmsg_stop_1' })
 
-    const midView = hub.viewFor({ dataScope: 'all', allowAttentionExcerpt: true })
-    expect(midView.activeIds).toEqual(['rdy:at:rm_collab:rmsg_m1'])
-    expect(midView.items[0]).toMatchObject({
-      eventId: 'rdy:at:rm_collab:rmsg_m1',
-      kind: 'room-mention',
-      category: 'ready',
-      roomId: 'rm_collab',
-      targetId: 'rmsg_m1',
-      sessionTitle: '支付重构群',
-      projectName: 'payments',
-      agentName: '架构师',
-      private: true,
-      excerpt: '@用户 超时建议定为 3s 还是 5s？',
-    })
-    // Private boundary: `work` scope and windowless native polling never see room notifications.
-    expect(hub.viewFor({ dataScope: 'work' }).items).toEqual([])
-    expect(hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true }).items).toEqual([])
-
-    // If the round settles with `rmsg_m1` still the final message, `room-ready` is deduplicated!
+    // Now the full chain finishes with a final summary (`rmsg_m2`) -> emits `room-ready` once under `all`!
     expect(
       hub.reconcile(
         makeInput({
+          workspaces: [{ id: 'ws-pay', name: 'payments' }],
           rooms: [
             {
               id: 'rm_collab',
               title: '支付重构群',
+              workspaceId: 'ws-pay',
               notifications: 'all',
               busy: false,
-              roundKey: 'rmsg_p1',
-              mentions: [
-                {
-                  messageId: 'rmsg_m1',
-                  at: '2026-12-01T12:01:00.000Z',
-                  agentId: 'agt_arch',
-                  agentName: '架构师',
-                  excerpt: '@用户 超时建议定为 3s 还是 5s？',
-                },
-              ],
               settledReply: {
-                messageId: 'rmsg_m1',
-                at: '2026-12-01T12:01:00.000Z',
-                agentId: 'agt_arch',
-                agentName: '架构师',
-                excerpt: '@用户 超时建议定为 3s 还是 5s？',
+                messageId: 'rmsg_m2',
+                at: '2026-12-01T12:02:00.000Z',
+                agentId: 'agt_fe',
+                agentName: '前端助手',
+                excerpt: '接口联调代码已同步完成。',
                 mentionsUser: true,
               },
               failures: [],
@@ -1238,45 +1216,25 @@ describe('HostNotificationHub and notification protocol helpers', () => {
           ],
         }),
       ),
-    ).toBe(false)
-    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual(['rdy:at:rm_collab:rmsg_m1'])
-
-    // Now Speaker 2 runs and settles with a final summary (`rmsg_m2`, no `@用户`) -> emits `room-ready` once!
-    expect(
-      hub.reconcile(
-        makeInput({
-          rooms: [
-            {
-              id: 'rm_collab',
-              title: '支付重构群',
-              notifications: 'all',
-              busy: false,
-              roundKey: 'rmsg_p1',
-              mentions: [
-                {
-                  messageId: 'rmsg_m1',
-                  at: '2026-12-01T12:01:00.000Z',
-                  agentId: 'agt_arch',
-                  agentName: '架构师',
-                  excerpt: '@用户 超时建议定为 3s 还是 5s？',
-                },
-              ],
-              settledReply: {
-                messageId: 'rmsg_m2',
-                at: '2026-12-01T12:02:00.000Z',
-                agentId: 'agt_fe',
-                agentName: '前端助手',
-                excerpt: '接口联调代码已同步完成。',
-              },
-              failures: [],
-            },
-          ],
-        }),
-      ),
     ).toBe(true)
-    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual(['rdy:at:rm_collab:rmsg_m1', 'rdy:room:rm_collab:rmsg_m2'])
+    const doneView = hub.viewFor({ dataScope: 'all', allowAttentionExcerpt: true })
+    expect(doneView.activeIds).toEqual(['rdy:room:rm_collab:rmsg_m2'])
+    expect(doneView.items.find(i => i.eventId === 'rdy:room:rm_collab:rmsg_m2')).toMatchObject({
+      kind: 'room-ready',
+      category: 'ready',
+      roomId: 'rm_collab',
+      targetId: 'rmsg_m2',
+      sessionTitle: '支付重构群',
+      projectName: 'payments',
+      agentName: '前端助手',
+      private: true,
+      excerpt: '接口联调代码已同步完成。',
+    })
+    // Private boundary: `work` scope and windowless native polling never see room notifications.
+    expect(hub.viewFor({ dataScope: 'work' }).items).toEqual([])
+    expect(hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true }).items).toEqual([])
 
-    // Attending the room (`opened: true`) marks ready/mention items `opened: true`.
+    // Attending the room (`opened: true`) marks ready items `opened: true`.
     expect(
       hub.reconcile(
         makeInput({
@@ -1286,16 +1244,6 @@ describe('HostNotificationHub and notification protocol helpers', () => {
               title: '支付重构群',
               notifications: 'all',
               busy: false,
-              roundKey: 'rmsg_p1',
-              mentions: [
-                {
-                  messageId: 'rmsg_m1',
-                  at: '2026-12-01T12:01:00.000Z',
-                  agentId: 'agt_arch',
-                  agentName: '架构师',
-                  opened: true,
-                },
-              ],
               settledReply: {
                 messageId: 'rmsg_m2',
                 at: '2026-12-01T12:02:00.000Z',
@@ -1309,9 +1257,14 @@ describe('HostNotificationHub and notification protocol helpers', () => {
         }),
       ),
     ).toBe(true)
-    expect(hub.viewFor({ dataScope: 'all' }).items.every(item => item.opened === true)).toBe(true)
+    expect(
+      hub
+        .viewFor({ dataScope: 'all' })
+        .items.filter(i => i.kind === 'room-ready')
+        .every(item => item.opened === true),
+    ).toBe(true)
 
-    // Relay-limit pause (`pausedReason: 'relay-limit'`) and member failure (`failures`) emit stateful notifications even under `mute`.
+    // A step that waits and a member that failed are told even under `mute`.
     expect(
       hub.reconcile(
         makeInput({
@@ -1321,9 +1274,7 @@ describe('HostNotificationHub and notification protocol helpers', () => {
               title: '支付重构群',
               notifications: 'mute',
               busy: false,
-              pausedReason: 'relay-limit',
-              roundKey: 'rmsg_p1',
-              mentions: [],
+              held: 'rmsg_stop_2',
               failures: [
                 {
                   messageId: 'rmsg_err_1',
@@ -1339,7 +1290,7 @@ describe('HostNotificationHub and notification protocol helpers', () => {
       ),
     ).toBe(true)
     const mutedActive = hub.viewFor({ dataScope: 'all' }).activeIds
-    expect(mutedActive).toContain('lim:room:rm_collab:rmsg_p1')
+    expect(mutedActive).toContain('lim:room:rm_collab:rmsg_stop_2')
     expect(mutedActive).toContain('err:room:rm_collab:rmsg_err_1')
     // Muting retracted the ready/mention active items.
     expect(mutedActive).not.toContain('rdy:at:rm_collab:rmsg_m1')
@@ -1359,8 +1310,6 @@ describe('HostNotificationHub and notification protocol helpers', () => {
               title: '静默群',
               notifications: 'mute',
               busy: false,
-              roundKey: 'rmsg_pm1',
-              mentions: [{ messageId: 'rmsg_silent_at', at: '2026-12-01T12:04:00.000Z', agentId: 'agt_fe', excerpt: '@用户 静默期消息' }],
               settledReply: { messageId: 'rmsg_silent_done', at: '2026-12-01T12:04:05.000Z', agentId: 'agt_fe', excerpt: '静默期收尾' },
               failures: [],
             },
@@ -1377,8 +1326,6 @@ describe('HostNotificationHub and notification protocol helpers', () => {
               title: '静默群',
               notifications: 'all',
               busy: false,
-              roundKey: 'rmsg_pm1',
-              mentions: [{ messageId: 'rmsg_silent_at', at: '2026-12-01T12:04:00.000Z', agentId: 'agt_fe', excerpt: '@用户 静默期消息' }],
               settledReply: { messageId: 'rmsg_silent_done', at: '2026-12-01T12:04:05.000Z', agentId: 'agt_fe', excerpt: '静默期收尾' },
               failures: [],
             },
@@ -1387,6 +1334,29 @@ describe('HostNotificationHub and notification protocol helpers', () => {
       ),
     ).toBe(false)
     expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual([])
+  })
+
+  it('tells about each stopped step once, and still tells when what the person asked next has finished', () => {
+    const hub = new HostNotificationHub(() => false)
+    type RoomInput = NonNullable<HostNotificationInput['rooms']>[number]
+    const tell = (room: Partial<RoomInput> = {}) => {
+      hub.reconcile(makeInput({ rooms: [{ id: 'rm_a', title: '支付', notifications: 'all', busy: false, failures: [], ...room }] }))
+      return hub.viewFor({ dataScope: 'all' })
+    }
+    const reply = (messageId: string) => ({ messageId, at: '2026-12-01T12:01:00.000Z', agentId: 'agt_fe' })
+    tell({ busy: true })
+    expect(tell({ held: 'rmsg_stop_1', settledReply: reply('rmsg_1') }).activeIds).toEqual(['lim:room:rm_a:rmsg_stop_1'])
+    const told = tell({ held: 'rmsg_stop_1' }).items.length
+    expect(tell({ busy: true }).activeIds).toEqual([])
+    expect(tell({ held: 'rmsg_stop_1' }).items).toHaveLength(told)
+    expect(tell({ held: 'rmsg_stop_2' }).activeIds).toEqual(['lim:room:rm_a:rmsg_stop_2'])
+
+    // The person asked something else meanwhile. An earlier task that failed on the side does not keep its end quiet.
+    const failure = { messageId: 'rmsg_err', at: '2026-12-01T12:02:00.000Z', agentId: 'agt_arch' }
+    expect(tell({ settledReply: reply('rmsg_2'), failures: [failure] }).activeIds.toSorted()).toEqual([
+      'err:room:rm_a:rmsg_err',
+      'rdy:room:rm_a:rmsg_2',
+    ])
   })
 
   it('attributes 1:1 General Agent (generalChat) notifications to 通用 and honors its notification preferences', () => {

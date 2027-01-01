@@ -82,7 +82,7 @@ export const ROOM_COPY = defineCopy(
     waitingBelow: (count: number) => (count > 1 ? `${count} 位成员需要你` : '有成员需要你'),
     notificationsLabel: '消息提醒',
     notifyAll: '全部完成',
-    notifyMentions: '仅 @我',
+    notifyMentions: '仅需处理',
     notifyMute: '免打扰',
     repliesLabel: '默认谁回应',
     repliesOne: '一位成员',
@@ -191,7 +191,7 @@ export const ROOM_COPY = defineCopy(
     noProcess: '成员开始执行后，这里会显示它的操作记录。',
     inboxApproval: (count: number) => `${count} 项需要你审批`,
     inboxQuestion: (count: number) => `${count} 个问题需要你回答`,
-    inboxLimit: '连续回应已暂停',
+    inboxLimit: '等你继续',
     inboxFailed: '回应失败',
     projectSwitched: '已更新关联项目',
     handoffDone: '已更换运行方式',
@@ -247,6 +247,7 @@ export const ROOM_COPY = defineCopy(
     remoteUnknown: '未确认送达',
     remoteRunning: '执行中',
     remoteWaitingApproval: '需要你审批',
+    waitingAnswer: '需要你回答',
     remoteCompleted: '已完成',
     remoteFailed: '执行失败',
     remoteUndelivered: '没有送达',
@@ -269,10 +270,18 @@ export const ROOM_COPY = defineCopy(
     dispatchTitle: (count: number) => `并行协作 · ${count} 项任务`,
     dispatchMultiHost: (hosts: number) => `跨 ${hosts} 台电脑`,
     dispatchRunningSummary: (running: number, done: number) => `${running} 进行中 · ${done} 已完成`,
-    dispatchApprovalSummary: (count: number) => `${count} 项需要你审批`,
+    dispatchWaitingSummary: (approvals: number, questions: number) =>
+      `${approvals + questions} 项需要你${questions === 0 ? '审批' : approvals === 0 ? '回答' : ''}`,
     dispatchDoneSummary: '全部完成',
-    dispatchSynthesize: '汇总结果',
-    dispatchSynthesizeDraft: (who: string, names: string) => `@${who} 请基于上方 ${names} 的并行结果汇总结论、冲突点与下一步行动。`,
+    processFoldSummary: (steps: number, names: string) => `经过 ${steps} 步协作 · ${names}`,
+    processFoldSummaryPlain: (steps: number) => `经过 ${steps} 步协作`,
+    expandProcess: '查看过程',
+    collapseProcess: '收起过程',
+    continueHold: '继续',
+    answerActions: '答复操作',
+    recordDecision: '记入项目决定',
+    takeToProject: '带回项目',
+    gatheredRound: '收拢同批结论',
     deliveryChanges: (files: number) => `修改了 ${files} 个文件`,
     viewDiff: '查看改动',
     copy: '复制',
@@ -330,7 +339,7 @@ export const ROOM_COPY = defineCopy(
     waitingBelow: (count: number) => (count > 1 ? `${count} members need you` : 'A member needs you'),
     notificationsLabel: 'Notifications',
     notifyAll: 'All rounds',
-    notifyMentions: 'Mentions',
+    notifyMentions: 'Needs me',
     notifyMute: 'Muted',
     repliesLabel: 'Who answers by default',
     repliesOne: 'One member',
@@ -440,7 +449,7 @@ export const ROOM_COPY = defineCopy(
     noProcess: 'Member activity appears here once they start working.',
     inboxApproval: (count: number) => (count > 1 ? `${count} approvals need you` : `${count} approval needs you`),
     inboxQuestion: (count: number) => (count > 1 ? `${count} questions need you` : `${count} question needs you`),
-    inboxLimit: 'Auto-replies paused',
+    inboxLimit: 'Waiting to continue',
     inboxFailed: 'Turn failed',
     projectSwitched: 'Project updated',
     handoffDone: 'Now runs with the new choice',
@@ -497,6 +506,7 @@ export const ROOM_COPY = defineCopy(
     remoteUnknown: 'Delivery unconfirmed',
     remoteRunning: 'Running',
     remoteWaitingApproval: 'Needs your approval',
+    waitingAnswer: 'Needs your answer',
     remoteCompleted: 'Completed',
     remoteFailed: 'Failed',
     remoteUndelivered: 'Not delivered',
@@ -520,11 +530,18 @@ export const ROOM_COPY = defineCopy(
     dispatchTitle: (count: number) => `Parallel run · ${count} tasks`,
     dispatchMultiHost: (hosts: number) => `Across ${hosts} computers`,
     dispatchRunningSummary: (running: number, done: number) => `${running} running · ${done} done`,
-    dispatchApprovalSummary: (count: number) => (count > 1 ? `${count} need your approval` : `${count} needs your approval`),
+    dispatchWaitingSummary: (approvals: number, questions: number) =>
+      `${approvals + questions} ${approvals + questions > 1 ? 'need' : 'needs'} ${questions === 0 ? 'your approval' : approvals === 0 ? 'your answer' : 'you'}`,
     dispatchDoneSummary: 'All completed',
-    dispatchSynthesize: 'Summarize results',
-    dispatchSynthesizeDraft: (who: string, names: string) =>
-      `@${who} Summarize the parallel results from ${names} above: conclusions, conflicts and next steps.`,
+    processFoldSummary: (steps: number, names: string) => `${steps} collaboration ${steps === 1 ? 'step' : 'steps'} · ${names}`,
+    processFoldSummaryPlain: (steps: number) => `${steps} collaboration ${steps === 1 ? 'step' : 'steps'}`,
+    expandProcess: 'Show steps',
+    collapseProcess: 'Hide steps',
+    continueHold: 'Continue',
+    answerActions: 'Answer actions',
+    recordDecision: 'Record project decision',
+    takeToProject: 'Take to project',
+    gatheredRound: 'Round summary',
     deliveryChanges: (files: number) => `Changed ${files} file${files > 1 ? 's' : ''}`,
     viewDiff: 'View diff',
     copy: 'Copy',
@@ -683,13 +700,22 @@ export function roomDefaultReply(
   replies: AgentRoomReplies | undefined,
   members: readonly Pick<AgentRoomMember, 'agentId'>[],
   agents: readonly CustomAgentSummary[],
+  replyTarget?: Pick<AgentRoomMessage, 'author'> | null,
 ): RoomDefaultReply {
   const byId = new Map(agents.map(agent => [agent.id, agent]))
-  const ids = roomDefaultResponders(
-    replies,
-    members.map(member => member.agentId),
-    id => byId.get(id)?.workComputer === undefined && byId.has(id),
-  )
+  const isLocal = (id: string) => byId.get(id)?.workComputer === undefined && byId.has(id)
+  const quotedCandidate = replyTarget?.author.kind === 'agent' ? replyTarget.author.agentId : undefined
+  const quotedId =
+    quotedCandidate !== undefined && members.some(member => member.agentId === quotedCandidate) && isLocal(quotedCandidate)
+      ? quotedCandidate
+      : undefined
+  const ids = quotedId
+    ? [quotedId]
+    : roomDefaultResponders(
+        replies,
+        members.map(member => member.agentId),
+        isLocal,
+      )
   const names = ids.map(id => {
     const agent = byId.get(id)
     return agent ? roomMemberLabel(agent, agents) : id
@@ -718,25 +744,6 @@ export const ROOM_REPLY_OPTIONS: readonly { mode: AgentRoomReplyMode; label: () 
   { mode: 'mentions', label: () => ROOM_COPY.repliesMentions },
 ]
 
-/** Asks one member by name, so sending it starts someone: the default one, or the first here that took part. */
-export function roomSummaryDraft(
-  replies: AgentRoomReplies | undefined,
-  members: readonly Pick<AgentRoomMember, 'agentId'>[],
-  agents: readonly CustomAgentSummary[],
-  participants: readonly { id: string; name: string }[],
-): string {
-  const { agentId } = roomRepliesOf(
-    replies,
-    members.map(member => member.agentId),
-  )
-  const byId = new Map(agents.map(agent => [agent.id, agent]))
-  const who =
-    (agentId ? byId.get(agentId)?.name : undefined)
-    ?? (participants.find(({ id }) => byId.has(id) && !byId.get(id)!.workComputer) ?? participants[0])?.name
-    ?? ''
-  return ROOM_COPY.dispatchSynthesizeDraft(who, participants.map(({ name }) => name).join('、'))
-}
-
 /** One line per member that is still answering and already has something next. */
 export function roomWaitingLines(waiting: AgentRoomSummary['waiting'], nameOf: (agentId: string) => string | undefined): string[] {
   return (waiting ?? []).flatMap(({ agentId, fromAgentId }) => {
@@ -756,13 +763,11 @@ export function roomHeldByHost(room: Pick<AgentRoomSummary, 'autoRelay' | 'pause
 }
 
 /** What a room waits for or what failed in it, in words; nothing while it asks for nobody. */
-export function roomAttentionLabel(room: Pick<AgentRoomSummary, 'attention' | 'decision' | 'pausedReason'>): string | undefined {
-  const { attention, decision } = room
+export function roomAttentionLabel(room: Pick<AgentRoomSummary, 'attention' | 'pausedReason'>): string | undefined {
+  const { attention } = room
   if (attention?.kind === 'approval') return ROOM_COPY.inboxApproval(attention.count)
   if (attention?.kind === 'question') return ROOM_COPY.inboxQuestion(attention.count)
   if (attention?.kind === 'failed') return ROOM_COPY.inboxFailed
-  // Questions its members ask the person, while no turn of theirs waits for more.
-  if (!attention && decision) return ROOM_COPY.inboxQuestion(decision.count)
   return attention || room.pausedReason === 'relay-limit' ? ROOM_COPY.inboxLimit : undefined
 }
 
@@ -774,13 +779,13 @@ export function roomInboxItems(snapshot: Pick<AppSnapshot, 'agentRooms'>): RoomI
     if (room.archived) continue
     const label = roomAttentionLabel(room)
     if (!label) continue
-    const { attention, decision } = room
+    const { attention } = room
     items.push({
       roomId: room.id,
       roomTitle: room.title,
-      kind: attention?.kind ?? (decision ? 'question' : 'limit'),
+      kind: attention?.kind ?? 'limit',
       label,
-      count: (attention ?? decision)?.count ?? 1,
+      count: attention?.count ?? 1,
       ...(attention?.sessionId ? { sessionId: attention.sessionId } : {}),
       updatedAt: room.updatedAt,
     })
@@ -1220,6 +1225,8 @@ export function isUnsettledLocalRoomStatus(status: AgentRoomMessage['status']): 
   return status === 'sending' || status === 'running' || status === 'waiting-approval'
 }
 
+const heldStamp = (room: Pick<AgentRoomSummary, 'held'>) => room.held?.join(',') ?? ''
+
 function activeSpeakersStamp(summary: Pick<AgentRoomSummary, 'activeSpeaker' | 'activeSpeakers'> | undefined): string {
   if (!summary) return ''
   return activeSpeakersOf(summary)
@@ -1374,7 +1381,8 @@ export function reconcileRoomDetailWithSnapshot(
       || summary.archived !== detail.room.archived
       || activeSpeakersStamp(summary) !== activeSpeakersStamp(detail.room)
       || summary.attention?.kind !== detail.room.attention?.kind
-      || summary.attention?.count !== detail.room.attention?.count)
+      || summary.attention?.count !== detail.room.attention?.count
+      || heldStamp(summary) !== heldStamp(detail.room))
 
   if (!membersDiffer && !roomDiffers) {
     const staleSpeaker =
@@ -1859,6 +1867,52 @@ export type RoomTimelineBlock =
   | { kind: 'message'; message: AgentRoomMessage; index: number }
   | { kind: 'dispatch'; groupId: string; messages: Array<{ message: AgentRoomMessage; index: number }> }
 
+/** Pre-indexes non-cancelled Agent IDs by `triggerMessageId` in O(N) so `isRoomGatherReply` stays O(1) per row. */
+export function indexRoomBatchAgents(messages: readonly AgentRoomMessage[]): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>()
+  for (const m of messages) {
+    if (m.author.kind === 'agent' && m.triggerMessageId && m.status !== 'cancelled') {
+      let set = map.get(m.triggerMessageId)
+      if (!set) {
+        set = new Set<string>()
+        map.set(m.triggerMessageId, set)
+      }
+      set.add(m.author.agentId)
+    }
+  }
+  return map
+}
+
+/**
+ * True when an Agent reply is a Rule-1 `gather` turn summarizing a >= 2-member parallel batch, whether the 1st
+ * responder or a later peer finished last in that batch.
+ */
+export function isRoomGatherReply(
+  messages: readonly AgentRoomMessage[],
+  msg: Pick<AgentRoomMessage, 'author' | 'triggerMessageId' | 'relayDepth'>,
+  byId?: ReadonlyMap<string, AgentRoomMessage>,
+  batchAgentsByTrigger?: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  if (msg.author.kind !== 'agent' || !msg.triggerMessageId) return false
+  const source = byId ? byId.get(msg.triggerMessageId) : messages.find(m => m.id === msg.triggerMessageId)
+  if (!source || source.author.kind !== 'agent') return false
+  if (source.author.agentId === msg.author.agentId) return true
+  if ((msg.relayDepth ?? 0) !== (source.relayDepth ?? 0) || !source.triggerMessageId) return false
+  if (batchAgentsByTrigger) {
+    const peers = batchAgentsByTrigger.get(source.triggerMessageId)
+    return (peers?.size ?? 0) >= 2 && peers!.has(msg.author.agentId)
+  }
+  let peerCount = 0
+  let authorInBatch = false
+  for (const m of messages) {
+    if (m.author.kind === 'agent' && m.triggerMessageId === source.triggerMessageId && m.status !== 'cancelled') {
+      peerCount += 1
+      if (m.author.agentId === msg.author.agentId) authorInBatch = true
+    }
+  }
+  return peerCount >= 2 && authorInBatch
+}
+
 /**
  * Groups parallel multi-Agent turns (2+ targets sharing `dispatchGroupId`) into a single orchestration matrix card
  * while still emitting completed text replies beneath it. Single-target turns (local OR remote) always render
@@ -2244,7 +2298,7 @@ export function controlAgentRoom(
 
 const UNSETTLED_REMOTE_STATES = new Set<AgentRoomRemoteStatus>(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
 
-function isMessageSettled(m: AgentRoomMessage): boolean {
+export function isRoomMessageSettled(m: AgentRoomMessage): boolean {
   if (m.remote) return !UNSETTLED_REMOTE_STATES.has(m.remote.status)
   if (isUnsettledLocalRoomStatus(m.status)) return false
   // Unconfirmed person submissions (`unknown`) stay unsettled; post-restart recovered local agent turns (`unknown`)
@@ -2259,7 +2313,7 @@ function isMessageSettled(m: AgentRoomMessage): boolean {
  */
 export function lastSettledMessageId(messages: readonly AgentRoomMessage[]): string | undefined {
   for (let i = 0; i < messages.length; i += 1) {
-    if (!isMessageSettled(messages[i]!)) {
+    if (!isRoomMessageSettled(messages[i]!)) {
       return i > 0 ? messages[i - 1]!.id : undefined
     }
   }
@@ -2296,7 +2350,7 @@ registerAgentDataCache(() => {
 export function roomSyncKeyOf(roomId: string, summary: AgentRoomSummary | undefined): string {
   if (!summary) return roomId
   const speakersStamp = activeSpeakersStamp(summary)
-  return `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${summary.autoRelay ? 1 : 0}:${summary.pausedReason ?? ''}:${summary.memberIds.join(',')}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}`
+  return `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${summary.autoRelay ? 1 : 0}:${summary.pausedReason ?? ''}:${summary.memberIds.join(',')}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}:${heldStamp(summary)}`
 }
 
 function resolveRoomCacheScope(deviceId?: string): string {
@@ -2582,7 +2636,7 @@ export function useAgentRoomDetail(
     const latestSummary = summaryRef.current
     const current = detailRef.current?.room.id === roomId ? detailRef.current : cached?.detail
     // Zero-RTT warm open & zero-HTTP streaming: skip GET when cached/live detail is already at or ahead of the
-    // Host snapshot's structural revision, liveRevision, members, title, pause state, and attention.
+    // Host snapshot's structural revision, liveRevision, members, title, pause state, attention and stop lines.
     const currentOrphaned = current !== undefined && hasOrphanedLocalRow(current)
     const currentLiveResetToIdle = current !== undefined && latestSummary !== undefined && hasLiveResetToIdle(current, latestSummary)
     const currentStrictlyAhead =
@@ -2607,7 +2661,8 @@ export function useAgentRoomDetail(
           && current.room.memberIds.join(',') === latestSummary.memberIds.join(',')
           && activeSpeakersStamp(current.room) === activeSpeakersStamp(latestSummary)
           && current.room.attention?.kind === latestSummary.attention?.kind
-          && current.room.attention?.count === latestSummary.attention?.count))
+          && current.room.attention?.count === latestSummary.attention?.count
+          && heldStamp(current.room) === heldStamp(latestSummary)))
     if ((nonce === 0 && !currentOrphaned && cached && latestSummary && cached.syncKey === syncKey) || alreadyCaughtUp) {
       setLoading(false)
       return

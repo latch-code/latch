@@ -885,7 +885,7 @@ public struct PhoneNotificationEntry: Identifiable, Equatable, Sendable {
         case "proposal-ready":
             return "团队分工草案待确认"
         case "room-limit":
-            return "已达连续回应上限，等你确认"
+            return "停住了，等你继续"
         case "room-mention":
             return agentName.map { "\($0) @ 了你" } ?? "在聊天室 @ 了你"
         case "room-ready":
@@ -1168,14 +1168,15 @@ public enum PhoneNotificationInbox {
             }
         }
 
-        // 4. Hydrate live room relay-limit pauses and unhandled room failures on cold load before feed catch-up.
+        // 4. Hydrate rooms that stopped, and unhandled room failures, on cold load before feed catch-up. One entry a room.
         for (_, room) in roomsById {
             guard let roomId = room["id"].string else { continue }
             let cleanTitle = room["title"].string.map(PhoneConversation.visible)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let roomTitle = cleanTitle.flatMap { $0.isEmpty ? nil : $0 }
             let projectName = room["workspaceId"].string.flatMap { workspaceNames[$0] }
             let updatedAt = PhoneTime.parse(room["updatedAt"])
-            if room["pausedReason"].string == "relay-limit", !coveredSessionCategories.contains("\(roomId)\u{0}decision") {
+            if PhoneAgentRooms.waitsToContinue(room) {
+                guard !coveredSessionCategories.contains("\(roomId)\u{0}decision") else { continue }
                 let rev = room["revision"].integer ?? 0
                 let eventId = "lim:live:\(roomId):\(rev)"
                 coveredSessionCategories.insert("\(roomId)\u{0}decision")
@@ -1184,8 +1185,7 @@ public enum PhoneNotificationInbox {
                     projectName: projectName, agentName: nil, endReason: nil, unknownCount: nil, questionCount: nil,
                     risk: nil, at: updatedAt, active: true, unread: true, isPrivate: true
                 )
-            }
-            if room["attention"]["kind"].string == "failed", !coveredSessionCategories.contains("\(roomId)\u{0}problem") {
+            } else if room["attention"]["kind"].string == "failed", !coveredSessionCategories.contains("\(roomId)\u{0}problem") {
                 let marker = room["attention"]["messageId"].string ?? "\(room["revision"].integer ?? 0)"
                 let eventId = "err:room:\(roomId):\(marker)"
                 if !dismissedIds.contains(eventId) {
@@ -1280,8 +1280,9 @@ public enum PhoneNotificationInbox {
             let rev = room["revision"].integer ?? 0
             let paused = room["pausedReason"].string ?? ""
             let attn = room["attention"]["kind"].string ?? ""
+            let held = room["held"].array.count
             let mode = room["notifications"].string ?? ""
-            return "\(id):\(rev):\(busy):\(paused):\(attn):\(mode)"
+            return "\(id):\(rev):\(busy):\(paused):\(attn):\(held):\(mode)"
         }.joined(separator: ",")
         return "\(seq)|\(activeSig)|\(openedSig)|\(approvalCount)|\(taskCount)|\(waitingQuestions)|\(attentionProblems)|\(liveSig.joined(separator: ","))|\(teamSig)|\(roomSig)"
     }

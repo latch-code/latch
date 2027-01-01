@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { scrollMovesAnchor, type MenuSection } from '../src/components/overlays.tsx'
 import { SessionHeader } from '../src/shell/ConversationHeader.tsx'
-import { changesClearance } from '../src/shell/Overlays.tsx'
+import { changesClearance, clearOfAsks } from '../src/shell/Overlays.tsx'
 import { placeName } from '../src/shell/SessionComposers.tsx'
 import { LaunchNotice, launchNoticeText, stopCommand } from '../src/shell/LaunchNotice.tsx'
 import { reservedLabel } from '../src/settings/devices/ReservedAttachments.tsx'
@@ -257,6 +257,19 @@ describe('the toast above the composer', () => {
     expect(changesClearance([at(true), at(false)])).toBe(true)
     expect(changesClearance([{ target: {} } as unknown as MutationRecord])).toBe(true)
     expect(changesClearance([])).toBe(false)
+  })
+
+  it('stands above what a chat room asks right over the composer', () => {
+    const at = (top: number, bottom: number) => ({ top, bottom })
+    // A composer at 800 and a toast 52 tall: it would take 736 to 788.
+    expect(clearOfAsks(800, 52, 124, [])).toBe(800)
+    expect(clearOfAsks(800, 52, 124, [at(750, 774)])).toBe(750)
+    expect(clearOfAsks(800, 52, 124, [at(600, 700)])).toBe(800)
+    // One card over another, each with its button.
+    expect(clearOfAsks(800, 52, 124, [at(740, 770), at(620, 784), at(580, 604), at(460, 612)])).toBe(460)
+    // Too tall to stand above: its buttons stay free, and scrolled out below it asks nothing here.
+    expect(clearOfAsks(800, 52, 124, [at(740, 770), at(90, 784)])).toBe(740)
+    expect(clearOfAsks(800, 52, 124, [at(900, 930), at(810, 944)])).toBe(800)
   })
 })
 

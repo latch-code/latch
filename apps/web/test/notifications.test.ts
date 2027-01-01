@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { decideNotificationPresentation, type HostNotificationsView, type TaskSummary } from '@latch-code/protocol'
+import { decideNotificationPresentation, type AgentRoomSummary, type HostNotificationsView, type TaskSummary } from '@latch-code/protocol'
 import { createBrowserNotifications, type BrowserNotificationEnv } from '../src/core/browserNotifications.ts'
 import {
   addLedgerIds,
@@ -1213,6 +1213,40 @@ describe('notification center model', () => {
     expect(summary.readyUnreadCount).toBe(2)
     expect(summary.entries[1]?.agentName).toBe('架构师')
     expect(notificationDescription(summary.entries[1]!)).toBe('在聊天室中 @ 了你')
+    expect(notificationDescription(summary.entries[0]!)).toBe('停住了，等你继续')
+
+    // A Host that lists the waiting step sends the pause as well, for older pages: still one entry, and it leads to the step.
+    const stopped = (room: Partial<AgentRoomSummary>) =>
+      buildNotificationCenter(
+        {
+          tasks: [],
+          approvals: [],
+          agentRooms: [
+            {
+              id: 'rm_stopped',
+              title: '联调室',
+              memberIds: ['agt_1'],
+              autoRelay: true,
+              relayLimit: 4,
+              consecutiveBotTurns: 1,
+              messageCount: 5,
+              revision: 3,
+              createdAt: '2026-12-25T09:00:00.000Z',
+              updatedAt: '2026-12-25T09:10:00.000Z',
+              attention: { kind: 'limit', count: 1, messageId: 'rmsg_stop' },
+              held: ['rmsg_stop'],
+              ...room,
+            },
+          ],
+        },
+        { ledger: emptyNotificationLedger(), isSessionUnread: () => false },
+      ).entries
+    for (const room of [{}, { pausedReason: 'relay-limit' as const }, { revision: 9 }]) {
+      expect(stopped(room)).toMatchObject([
+        { eventId: 'lim:live:rm_stopped:rmsg_stop', kind: 'room-limit', roomId: 'rm_stopped', targetId: 'rmsg_stop' },
+      ])
+      expect(stopped(room)).toHaveLength(1)
+    }
 
     // Browser notification suppresses only when actively focused on THAT visibleRoomId, and routes clicks to `subscribeRoom`.
     const validRoomId = `rm_${'m'.repeat(22)}`

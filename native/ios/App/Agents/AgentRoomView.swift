@@ -21,12 +21,15 @@ struct AgentRoomView: View {
         let isRichSurface: Bool
         let isGrouped: Bool
         let timeDivider: String?
+        let takesDecision: Bool
     }
 
     /** The timeline last derived, and what it was derived from. A box: filling it while drawing does not redraw the room. */
     private final class TimelineMemo {
         struct Key: Equatable {
             let messages: [PhoneRoomMessage]
+            let openedRounds: Set<String>
+            let showsEarlier: Bool
             let snapshotVersion: UInt64
             // What a reply's file scope is read from besides the snapshot: a reconnect can change it under an unchanged list.
             let fileAccess: Bool
@@ -42,15 +45,50 @@ struct AgentRoomView: View {
             let referenced: [String]
         }
         var key: Key?
-        var blocks: [PhoneRoomTimelineBlock] = []
+        var display: [PhoneRoomDisplayRow] = []
+        /** Loaded, and left out until the reader asks for more. */
+        var earlier: [PhoneRoomDisplayRow] = []
+        /** The newest message that is not folded: its actions stay out. */
+        var latestId: String?
+        var folds: [PhoneRoomFold] = []
+        /** Those of them drawn as one row. */
+        var folded: [PhoneRoomFold] = []
         var rows: [String: RoomDerivedRow] = [:]
         var facts: [String: Facts] = [:]
         var factsReferenceIds = Set<String>()
 
         func clear() {
-            key = nil; blocks = []; rows = [:]; facts = [:]; factsReferenceIds = []
+            key = nil; display = []; earlier = []; latestId = nil; folds = []; folded = []; rows = [:]; facts = [:]; factsReferenceIds = []
         }
     }
+
+    /** Where the rows and the page itself stand on screen. A box: scrolling fills it and draws nothing. */
+    private final class RowPlaces {
+        var page = CGRect.zero
+        var byId: [String: CGRect] = [:]
+        /** What stays where it is while rows above it come or go: the first of these that the list still shows. */
+        var held: [HeldRow] = []
+        /** Earlier rows join above, in a list that has yet to draw the held ones. */
+        var prepends = false
+
+        /** The rows in sight, from the top down. */
+        func inSight(_ display: [PhoneRoomDisplayRow]) -> [HeldRow] {
+            display.compactMap { row in
+                guard let frame = byId[row.id], frame.maxY > page.minY, frame.minY < page.maxY else { return nil }
+                return HeldRow(row: row, top: (frame.minY - page.minY) / page.height, height: frame.height / page.height)
+            }
+        }
+    }
+
+    private struct HeldRow {
+        let row: PhoneRoomDisplayRow
+        /** Where it began, as a part of the page: less than nothing above it. */
+        let top: CGFloat
+        let height: CGFloat
+    }
+
+    /** The upper edge of a row. A place kept by it holds while the row itself grows. */
+    private struct RowTop: Hashable { let id: String }
 
     @State private var detail: PhoneRoomDetail?
     @State private var timeline = TimelineMemo()
@@ -67,11 +105,18 @@ struct AgentRoomView: View {
     @State private var offersLatest = false
     @State private var composerFocused = false
     @State private var scrollToBottomTick = 0
-    @State private var pendingPrependAnchorId: String?
     @State private var anchoredMessageId: String?
     @State private var anchorClearTask: Task<Void, Never>?
     @State private var jumpToMessageId: String?
     @State private var jumpToMessageTick = 0
+    /** The rounds the reader opened. Only a press on the row and a jump to a folded message change it. */
+    @State private var openedRounds: Set<String> = []
+    /** The reader went back beyond the newest rounds. Until then only these are drawn. */
+    @State private var showsEarlier = false
+    @State private var places = RowPlaces()
+    /** The reader opened or closed a round: the end no longer holds the page until the room follows it again. */
+    @State private var holdsPlace = false
+    @State private var resumingHolds: Set<String> = []
     @State private var optimisticBubble: OptimisticRoomBubble?
     @State private var replyTo: PhoneRoomMessage?
     @State private var composerInsertion: ComposerInsertion?
@@ -107,6 +152,7 @@ struct AgentRoomView: View {
             case prefixText(String)
             case replaceDraft(String)
             case attachSession(id: String, title: String)
+            case decide(on: String)
         }
         let kind: Kind
     }
@@ -118,6 +164,11 @@ struct AgentRoomView: View {
         return "\(model.generation.uuidString)|\(model.privateSnapshot.epoch.uuidString)|\(model.transportReady)|\(s)|\(sseLive)"
     }
     private var canWrite: Bool { model.canRun && model.transportReady && model.hasContentWindow }
+    /** An older Host only records a decision on a question it lists itself; that one is answered from 本轮协作. */
+    private var recordsDecisions: Bool {
+        let features = model.snapshot["catalog"]["features"]
+        return canWrite && features["roomCollaboration"].bool && !features["roomQuestionDismissal"].bool
+    }
 
     private func localApprovalTasks(detail: PhoneRoomDetail, index: PhoneRoomSnapshotIndex) -> [NativeJSON] {
         // Members' own order, so a row never changes place under a finger.
@@ -136,7 +187,7 @@ struct AgentRoomView: View {
     }
 
     private func buildDerivedRows(
-        blocks: [PhoneRoomTimelineBlock],
+        display: [PhoneRoomDisplayRow],
         messages: [PhoneRoomMessage],
         byId: [String: PhoneRoomMessage],
         index: PhoneRoomSnapshotIndex
@@ -147,11 +198,11 @@ struct AgentRoomView: View {
         var dividerById: [String: String] = [:]
         var prevBlockMsg: PhoneRoomMessage?
         let now = Date()
-        for block in blocks {
-            switch block {
-            case .dispatch:
+        for row in display {
+            switch row {
+            case .fold, .block(.dispatch, _):
                 prevBlockMsg = nil
-            case let .message(msg):
+            case let .block(.message(msg), _):
                 if case .system = msg.author {
                     prevBlockMsg = nil
                     continue
@@ -186,6 +237,7 @@ struct AgentRoomView: View {
             }
             return ids
         }()
+        let decided = PhoneAgentRooms.decidedReplyIds(messages)
         let known = timeline.factsReferenceIds == index.codeReferenceIds ? timeline.facts : [:]
         var facts: [String: TimelineMemo.Facts] = [:]
         facts.reserveCapacity(messages.count)
@@ -252,7 +304,8 @@ struct AgentRoomView: View {
                 fileScope: rowFileScope,
                 isRichSurface: isRichSurface,
                 isGrouped: groupedById[msg.id] ?? false,
-                timeDivider: dividerById[msg.id]
+                timeDivider: dividerById[msg.id],
+                takesDecision: msg.takesDecision && !decided.contains(msg.id)
             )
         }
         timeline.facts = facts
@@ -260,28 +313,55 @@ struct AgentRoomView: View {
         return rows
     }
 
-    private func timelineDerived(for detail: PhoneRoomDetail, index: PhoneRoomSnapshotIndex) -> (blocks: [PhoneRoomTimelineBlock], rows: [String: RoomDerivedRow]) {
+    private func timelineDerived(for detail: PhoneRoomDetail, index: PhoneRoomSnapshotIndex) -> (display: [PhoneRoomDisplayRow], rows: [String: RoomDerivedRow]) {
         let key = TimelineMemo.Key(
             messages: detail.messages,
+            openedRounds: openedRounds,
+            showsEarlier: showsEarlier,
             snapshotVersion: model.snapshotVersion,
             fileAccess: model.currentFileAccess != nil,
             confirmed: model.privateSnapshot.confirmed,
             window: model.privateSnapshot.epoch,
             selection: model.contentGeneration
         )
-        if timeline.key == key { return (timeline.blocks, timeline.rows) }
-        let blocks = PhoneAgentRooms.groupTimeline(detail.messages)
+        if timeline.key == key { return (timeline.display, timeline.rows) }
+        let folding = PhoneAgentRooms.folding(detail.messages)
+        let all = PhoneAgentRooms.displayRows(detail.messages, folding: folding, opened: openedRounds)
         let byId = Dictionary(detail.messages.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let rows = buildDerivedRows(blocks: blocks, messages: detail.messages, byId: byId, index: index)
+        let rows = buildDerivedRows(display: all, messages: detail.messages, byId: byId, index: index)
+        let wentBack = timeline.key?.showsEarlier == true
+        var start = 0
+        if !showsEarlier {
+            start = PhoneAgentRooms.recentStart(all, after: wentBack ? places.held.first?.row.id : timeline.display.first?.id, atEnd: nearBottom)
+            if wentBack { start = min(start, PhoneAgentRooms.recentStart(all, after: nil, atEnd: true)) }
+        }
+        let display = Array(all[start...])
         timeline.key = key
-        timeline.blocks = blocks
+        timeline.display = display
+        timeline.earlier = Array(all[..<start])
+        timeline.latestId = detail.messages.last { all.fold(of: $0.id) == nil }?.id
+        timeline.folds = folding.folds
+        timeline.folded = all.folded
         timeline.rows = rows
-        return (blocks, rows)
+        return (display, rows)
     }
 
     /** Draws what the model holds by now: a newer reading may have landed while the response in `next` was on its way here. */
     private func show(_ next: PhoneRoomDetail) {
-        detail = model.cachedAgentRoom(roomId) ?? next
+        let latest = model.cachedAgentRoom(roomId) ?? next
+        places.prepends = showsEarlier && latest.messages.first?.id != detail?.messages.first?.id
+        places.held = nearBottom && !places.prepends ? [] : places.inSight(timeline.display)
+        if showsEarlier, !places.prepends, readsNewest, PhoneAgentRooms.folding(latest.messages).folds != timeline.folds {
+            // A round folds in sight, which takes rows of known height.
+            showsEarlier = false
+        }
+        detail = latest
+    }
+
+    private var readsNewest: Bool {
+        if nearBottom { return true }
+        guard let first = places.held.first?.row.id, let row = timeline.display.firstIndex(where: { $0.id == first }) else { return false }
+        return row >= PhoneAgentRooms.recentStart(timeline.display, after: nil, atEnd: true)
     }
 
     private func consumePendingRoomSessionRef() {
@@ -547,9 +627,7 @@ struct AgentRoomView: View {
                             Task {
                                 do {
                                     try await model.setRoomPinned(roomId: roomId, baseRevision: activeDetail.room.revision, pinned: nextPinned)
-                                    if let cached = model.cachedAgentRoom(roomId) {
-                                        self.detail = cached
-                                    }
+                                    if let cached = model.cachedAgentRoom(roomId) { show(cached) }
                                 } catch {
                                     actionError = error.localizedDescription
                                 }
@@ -757,21 +835,282 @@ struct AgentRoomView: View {
     }
 
     @ViewBuilder
+    private func renderTimelineLeaf(
+        _ block: PhoneRoomTimelineBlock,
+        detail: PhoneRoomDetail,
+        rows: [String: RoomDerivedRow],
+        index: PhoneRoomSnapshotIndex
+    ) -> some View {
+        switch block {
+        case let .dispatch(_, groupMessages):
+            let remoteInfoByHost: [String: RoomRemoteDisplayInfo] = {
+                var map: [String: RoomRemoteDisplayInfo] = [:]
+                for msg in groupMessages {
+                    if let hostId = msg.remote?.hostId, map[hostId] == nil {
+                        let info = model.roomRemoteComputerInfo(hostId: hostId)
+                        map[hostId] = RoomRemoteDisplayInfo(name: info.name, online: info.online, paired: info.host != nil)
+                    }
+                }
+                return map
+            }()
+            EquatableView(
+                content: AgentRoomDispatchCardView(
+                    messages: groupMessages,
+                    waitingIds: Set(detail.room.activeSpeakers.filter { $0.waitingApproval && $0.remoteHostId == nil }.compactMap(\.messageId))
+                        .intersection(groupMessages.map(\.id)),
+                    agentById: index.agentById,
+                    remoteInfoByHostId: remoteInfoByHost,
+                    validTaskIds: index.validTaskIds,
+                    canWrite: canWrite,
+                    onInspect: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 0, isCodeSession: false) },
+                    onOpenDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: false) },
+                    onStopAll: { Task { await runControl("stop") } },
+                    onStopMember: { aid in Task { await runControl("stop", agentId: aid) } },
+                    onOpenRemote: { hostId, sid in
+                        Task { await model.openRemoteRoomComputer(hostId: hostId, sessionId: sid) }
+                    }
+                )
+            )
+        case let .message(msg):
+            let row = rows[msg.id]
+            let isLatest = msg.id == timeline.latestId
+            let grouped = row?.isGrouped ?? false
+            VStack(alignment: .leading, spacing: 10) {
+                if let divider = row?.timeDivider {
+                    timeDivider(divider)
+                }
+                EquatableView(
+                    content: AgentRoomMessageRowView(
+                        message: msg,
+                        agent: msg.agentId.flatMap { index.agentById[$0] },
+                        remoteLabel: msg.remote.map { model.roomRemoteComputerInfo(hostId: $0.hostId).name },
+                        replyPreview: row?.replyPreview,
+                        referencedSessions: row?.referencedSessions ?? [],
+                        mentionAgents: index.mentionAgents,
+                        agentById: index.agentById,
+                        roomMentionChips: index.roomMentionChips,
+                        fileScope: row?.fileScope,
+                        isRichSurface: row?.isRichSurface ?? false,
+                        isGrouped: grouped,
+                        isLatest: isLatest,
+                        isAnchored: anchoredMessageId == msg.id,
+                        canInspectSideSession: row?.canInspectSideSession ?? false,
+                        canDecide: recordsDecisions && !detail.room.archived && row?.takesDecision == true,
+                        canResumeHold: detail.room.held.contains(msg.id),
+                        isResuming: resumingHolds.contains(msg.id),
+                        canWrite: canWrite,
+                        onInspect: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 0, isCodeSession: false) },
+                        onOpenDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: false) },
+                        onOpenCodeDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: true) },
+                        onOpenSession: { sid in model.openAppOriginSession(sid) },
+                        onOpenFile: { ref, root, sid in files.open(model, reference: ref, root: root, session: sid) },
+                        onOpenAttachment: { chip in files.open(model, reference: chip.id, root: PreviewFiles.attachmentRoot, session: roomId) },
+                        onJumpToMessage: { targetId in
+                            jumpToMessageId = targetId
+                            jumpToMessageTick &+= 1
+                        },
+                        onReply: { replyTo = msg },
+                        onDecide: { composerInsertion = ComposerInsertion(kind: .decide(on: msg.id)) },
+                        onRetry: {
+                            if case let .agent(aid, _, _, _) = msg.author {
+                                Task { await runControl("retry", agentId: aid, messageId: msg.id) }
+                            }
+                        },
+                        onStop: {
+                            if case let .agent(aid, _, _, _) = msg.author {
+                                Task { await runControl("stop", agentId: aid) }
+                            }
+                        },
+                        onResumeHold: { Task { await resumeHold(msg.id) } }
+                    )
+                )
+            }
+            .padding(.top, grouped ? -9 : 0)
+        }
+    }
+
+    private func displayRow(
+        _ row: PhoneRoomDisplayRow,
+        detail: PhoneRoomDetail,
+        rows: [String: RoomDerivedRow],
+        index: PhoneRoomSnapshotIndex
+    ) -> some View {
+        Group {
+            switch row {
+            case let .fold(fold, isOpen):
+                foldRow(fold, isOpen: isOpen, index: index)
+            case let .block(block, isStep):
+                // One view either way, so a message keeps its state as its round folds.
+                renderTimelineLeaf(block, detail: detail, rows: rows, index: index)
+                    .padding(.leading, isStep ? 11 : 0)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(PhoneTheme.lineStrong).frame(width: 1).opacity(isStep ? 1 : 0)
+                            .accessibilityHidden(true)
+                    }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // A reply eases as it ends. Where its row goes when the round folds is no part of that.
+        .geometryGroup()
+        .overlay(alignment: .top) { Color.clear.frame(height: 0).id(RowTop(id: row.id)) }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { [places] in places.byId[row.id] = $0 }
+        .onDisappear { [places] in places.byId[row.id] = nil }
+    }
+
+    private func foldRow(_ fold: PhoneRoomFold, isOpen: Bool, index: PhoneRoomSnapshotIndex) -> some View {
+        let names = fold.agentIds.compactMap { index.agentById[$0]?.name }.map { PhoneConversation.visible($0) }
+        let summaryText = names.isEmpty
+            ? "经过 \(fold.stepCount) 步协作"
+            : "经过 \(fold.stepCount) 步协作 · \(names.joined(separator: "、"))"
+        let shape = RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous)
+        return Button {
+            holdsPlace = true
+            places.held = places.inSight(timeline.display).filter { $0.row.id == fold.id }
+            withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
+                if isOpen { openedRounds.remove(fold.roundId) } else { openedRounds.insert(fold.roundId) }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if !fold.agentIds.isEmpty {
+                    HStack(spacing: -4) {
+                        ForEach(Array(fold.agentIds.prefix(4)), id: \.self) { aid in
+                            AgentFace(avatar: index.agentById[aid]?.avatar ?? .unknown, size: 18, still: true)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+                Text(summaryText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(PhoneTheme.ink2)
+                    .lineLimit(1)
+                if fold.changedFiles > 0 {
+                    Text("修改了 \(fold.changedFiles) 个文件")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(PhoneTheme.muted)
+                }
+                Spacer(minLength: 4)
+                HStack(spacing: 3) {
+                    Text(isOpen ? "收起过程" : "查看过程").font(.caption2)
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(PhoneIcon.mark).accessibilityHidden(true)
+                }
+                .foregroundStyle(PhoneTheme.muted)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .background(PhoneTheme.raised, in: shape)
+            .overlay { shape.strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(isOpen ? "已展开" : "已收起")
+    }
+
+    /** Leaves the held row where it was. One that folded gives its place to its round's row, which has to be in sight. */
+    private func keepPlace(in display: [PhoneRoomDisplayRow], proxy: ScrollViewProxy) {
+        let held = places.held, prepends = places.prepends
+        places.held = []
+        places.prepends = false
+        for place in held {
+            let stays = display.first { $0.continues(place.row) }
+            guard let id = stays?.id ?? place.row.messageId.flatMap(display.fold(of:))?.fold.id else { continue }
+            // Down the page only: the middle of a row stays in the middle of the page.
+            let top = UnitPoint(x: 0.5, y: stays == nil ? max(0, place.top) : place.top)
+            guard prepends else { return proxy.scrollTo(RowTop(id: id), anchor: top) }
+            // Nothing inside a row that is not drawn can be scrolled to. Its height says which point of it belongs at which of the page.
+            let rest = 1 - place.height
+            proxy.scrollTo(id, anchor: abs(rest) < 0.01 ? .top : UnitPoint(x: 0.5, y: place.top / rest))
+            Task { await bring(id, in: display, proxy: proxy) { proxy.scrollTo(RowTop(id: id), anchor: top) } }
+            return
+        }
+    }
+
+    /**
+     * Gets a row drawn and puts it in its place. A lazy list only guesses where a row far away stands, and keeps to its guess
+     * however often it is asked. So it is asked for rows on the way there, half of what is left at a time.
+     */
+    private func bring(_ id: String, in display: [PhoneRoomDisplayRow], proxy: ScrollViewProxy, place: () -> Void) async {
+        guard let target = display.firstIndex(where: { $0.id == id }) else { return }
+        var reached: Int?, settled: CGRect?
+        for _ in 0 ..< 30 {
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled else { return }
+            if let frame = places.byId[id] {
+                if frame == settled { return }
+                settled = frame
+                place()
+                continue
+            }
+            let drawn = display.indices.filter { places.byId[display[$0].id] != nil }
+            guard let first = drawn.first, let last = drawn.last else { continue }
+            let isAbove = target < first, edge = isAbove ? first : last
+            let next = reached == edge ? edge + (isAbove ? -1 : 1) : (target + edge + (isAbove ? 0 : 1)) / 2
+            reached = edge
+            proxy.scrollTo(display[next].id, anchor: isAbove ? .top : .bottom)
+        }
+    }
+
+    /** Goes where a jump leads, once nothing hides the message: neither its folded round nor being among the earlier ones. */
+    private func seek(_ targetId: String, in display: [PhoneRoomDisplayRow], proxy: ScrollViewProxy) {
+        places.held = []
+        let earlier = timeline.earlier
+        let isEarlier = earlier.contains { $0.shows(targetId) } || earlier.fold(of: targetId) != nil
+        let round = isEarlier ? earlier.fold(of: targetId) : display.fold(of: targetId)
+        guard isEarlier || round?.isOpen == false else { return reveal(targetId, in: display, proxy: proxy) }
+        if isEarlier { showsEarlier = true }
+        if let round, !round.isOpen {
+            holdsPlace = true
+            openedRounds.insert(round.fold.roundId)
+        }
+    }
+
+    /** Shows the message a jump leads to. */
+    private func reveal(_ targetId: String, in display: [PhoneRoomDisplayRow], proxy: ScrollViewProxy) {
+        jumpToMessageId = nil
+        // A local reply stands under its orchestration card as well: its own words are the better place.
+        guard let row = display.last(where: { $0.shows(targetId) }) else { return }
+        nearBottom = false
+        let isLaidOut = !showsEarlier || places.byId[row.id] != nil
+        withAnimation(isLaidOut ? PhoneMotion.moving(.micro, reduce: reduceMotion) : nil) {
+            proxy.scrollTo(row.id, anchor: .center)
+        }
+        anchorClearTask?.cancel()
+        withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
+            anchoredMessageId = targetId
+        }
+        anchorClearTask = Task {
+            if !isLaidOut { await bring(row.id, in: display, proxy: proxy) { proxy.scrollTo(row.id, anchor: .center) } }
+            try? await Task.sleep(for: .milliseconds(1600))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
+                    if anchoredMessageId == targetId { anchoredMessageId = nil }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func roomTimeline(_ detail: PhoneRoomDetail, index: PhoneRoomSnapshotIndex, motion: RoomDockMotion) -> some View {
         let derived = timelineDerived(for: detail, index: index)
-        let blocks = derived.blocks
+        let display = derived.display
         let rows = derived.rows
         let streamingPulse = "\(detail.messages.last?.id ?? "")|\(detail.messages.last?.text.count ?? 0)"
         ScrollViewReader { proxy in
             GeometryReader { bounds in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        if detail.hasOlder {
+                    RoomColumn(lazily: showsEarlier) {
+                        if detail.hasOlder || !timeline.earlier.isEmpty {
                             HStack {
                                 Spacer()
                                 Button {
-                                    pendingPrependAnchorId = blocks.first?.id
-                                    Task { await loadOlder() }
+                                    if timeline.earlier.isEmpty {
+                                        Task { await loadOlder() }
+                                    } else {
+                                        places.held = places.inSight(display)
+                                        places.prepends = true
+                                        showsEarlier = true
+                                    }
                                 } label: {
                                     if loadingOlder { ProgressView().controlSize(.small).frame(minWidth: 44, minHeight: 44) }
                                     else {
@@ -784,105 +1123,21 @@ struct AgentRoomView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(loadingOlder || !model.transportReady)
+                                .disabled(loadingOlder || (timeline.earlier.isEmpty && !model.transportReady))
                                 Spacer()
                             }
                             .padding(.top, 4)
                         }
 
-                    if blocks.isEmpty && optimisticBubble == nil {
+                    if display.isEmpty && optimisticBubble == nil {
                         emptyState(detail, index: index)
                     } else {
-                        ForEach(blocks) { block in
-                            switch block {
-                            case let .dispatch(_, groupMessages):
-                                let remoteInfoByHost: [String: RoomRemoteDisplayInfo] = {
-                                    var map: [String: RoomRemoteDisplayInfo] = [:]
-                                    for msg in groupMessages {
-                                        if let hostId = msg.remote?.hostId, map[hostId] == nil {
-                                            let info = model.roomRemoteComputerInfo(hostId: hostId)
-                                            map[hostId] = RoomRemoteDisplayInfo(name: info.name, online: info.online, paired: info.host != nil)
-                                        }
-                                    }
-                                    return map
-                                }()
-                                EquatableView(
-                                    content: AgentRoomDispatchCardView(
-                                        messages: groupMessages,
-                                        agentById: index.agentById,
-                                        remoteInfoByHostId: remoteInfoByHost,
-                                        validTaskIds: index.validTaskIds,
-                                        canWrite: canWrite,
-                                        onInspect: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 0, isCodeSession: false) },
-                                        onOpenDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: false) },
-                                        onStopAll: { Task { await runControl("stop") } },
-                                        onStopMember: { aid in Task { await runControl("stop", agentId: aid) } },
-                                        onSynthesize: { names in
-                                            composerInsertion = ComposerInsertion(
-                                                kind: .replaceDraft("请基于上方 \(names.joined(separator: "、")) 的并行结果汇总结论、冲突点与下一步行动。")
-                                            )
-                                        },
-                                        onOpenRemote: { hostId, sid in
-                                            Task { await model.openRemoteRoomComputer(hostId: hostId, sessionId: sid) }
-                                        }
-                                    )
-                                )
-                            case let .message(msg):
-                                let row = rows[msg.id]
-                                let isLatest = msg.id == detail.messages.last?.id
-                                VStack(alignment: .leading, spacing: 10) {
-                                    if let divider = row?.timeDivider {
-                                        timeDivider(divider)
-                                    }
-                                    EquatableView(
-                                        content: AgentRoomMessageRowView(
-                                            message: msg,
-                                            agent: msg.agentId.flatMap { index.agentById[$0] },
-                                            remoteLabel: msg.remote.map { model.roomRemoteComputerInfo(hostId: $0.hostId).name },
-                                            replyPreview: row?.replyPreview,
-                                            referencedSessions: row?.referencedSessions ?? [],
-                                            mentionAgents: index.mentionAgents,
-                                            agentById: index.agentById,
-                                            roomMentionChips: index.roomMentionChips,
-                                            fileScope: row?.fileScope,
-                                            isRichSurface: row?.isRichSurface ?? false,
-                                            isGrouped: row?.isGrouped ?? false,
-                                            isLatest: isLatest,
-                                            isAnchored: anchoredMessageId == msg.id,
-                                            canInspectSideSession: row?.canInspectSideSession ?? false,
-                                            canWrite: canWrite,
-                                            onInspect: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 0, isCodeSession: false) },
-                                            onOpenDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: false) },
-                                            onOpenCodeDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: true) },
-                                            onOpenSession: { sid in model.openAppOriginSession(sid) },
-                                            onOpenFile: { ref, root, sid in files.open(model, reference: ref, root: root, session: sid) },
-                                            onOpenAttachment: { chip in files.open(model, reference: chip.id, root: PreviewFiles.attachmentRoot, session: roomId) },
-                                            onJumpToMessage: { targetId in
-                                                jumpToMessageId = targetId
-                                                jumpToMessageTick &+= 1
-                                            },
-                                            onReply: { replyTo = msg },
-                                            onRetry: {
-                                                if case let .agent(aid, _, _, _) = msg.author {
-                                                    Task { await runControl("retry", agentId: aid, messageId: msg.id) }
-                                                }
-                                            },
-                                            onStop: {
-                                                if case let .agent(aid, _, _, _) = msg.author {
-                                                    Task { await runControl("stop", agentId: aid) }
-                                                }
-                                            }
-                                        )
-                                    )
-                                }
-                                .padding(.top, (row?.isGrouped ?? false) ? -9 : 0)
-                            }
-                        }
+                        ForEach(display) { displayRow($0, detail: detail, rows: rows, index: index) }
                     }
 
                     // A live update can deliver the message before its own request returns: from then on only that one is drawn.
                     if let pending = optimisticBubble, !detail.messages.contains(where: { $0.requestId == pending.requestId }) {
-                        let place = PhoneAgentRooms.outgoingPlacement(after: blocks.last, at: pending.at, isReply: pending.replyPreview != nil)
+                        let place = PhoneAgentRooms.outgoingPlacement(after: display.last?.block, at: pending.at, isReply: pending.replyPreview != nil)
                         VStack(alignment: .leading, spacing: 10) {
                             if let divider = place.divider { timeDivider(divider) }
                             VStack(alignment: .trailing, spacing: 4) {
@@ -922,7 +1177,7 @@ struct AgentRoomView: View {
                         .padding(.top, place.grouped ? -9 : 0)
                     }
 
-                    if detail.room.pausedReason == "relay-limit" {
+                    if detail.room.stoppedByRelayLimit {
                         HStack(spacing: 10) {
                             Image(systemName: "pause.circle.fill").foregroundStyle(PhoneTheme.amberIcon)
                             VStack(alignment: .leading, spacing: 2) {
@@ -942,8 +1197,8 @@ struct AgentRoomView: View {
                     Color.clear
                         .frame(height: 1)
                         .id("room-bottom")
-                        .onAppear {
-                            if #unavailable(iOS 18) { nearBottom = true }
+                        .onGeometryChange(for: Bool.self) { $0.frame(in: .global).minY - bounds.frame(in: .global).maxY <= 120 } action: { isNear in
+                            if #unavailable(iOS 18) { nearBottom = isNear }
                         }
                         .onDisappear {
                             if #unavailable(iOS 18) { nearBottom = false }
@@ -956,8 +1211,10 @@ struct AgentRoomView: View {
                 .frame(maxWidth: .infinity, minHeight: bounds.size.height, alignment: .top)
                 // Messages that arrive with a dock row are placed at once: only the viewport's edge eases.
                 .transaction(value: motion) { $0.animation = nil }
+                .transaction(value: showsEarlier) { $0.animation = nil }
                 }
-                .modifier(RoomBottomAnchorModifier())
+                .modifier(RoomBottomAnchorModifier(follows: !holdsPlace))
+                .onGeometryChange(for: CGRect.self) { _ in bounds.frame(in: .global) } action: { [places] in places.page = $0 }
                 .modifier(RoomBottomProximityObserver(nearBottom: $nearBottom))
                 .task(id: nearBottom) {
                     guard !nearBottom else { offersLatest = false; return }
@@ -966,11 +1223,13 @@ struct AgentRoomView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if offersLatest && !nearBottom && !blocks.isEmpty {
+                if offersLatest && !nearBottom && !display.isEmpty {
                     PhoneFloatingPill {
                         Button {
                             nearBottom = true
-                            let lastBlockId = blocks.last?.id
+                            holdsPlace = false
+                            showsEarlier = false
+                            let lastBlockId = display.last?.id
                             withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
                                 if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
                                 proxy.scrollTo("room-bottom", anchor: .bottom)
@@ -982,14 +1241,34 @@ struct AgentRoomView: View {
                     .transition(.opacity)
                 }
             }
-            .onChange(of: blocks.first?.id) { _, _ in
-                guard let anchorId = pendingPrependAnchorId else { return }
-                pendingPrependAnchorId = nil
-                proxy.scrollTo(anchorId, anchor: .top)
+            .onChange(of: detail.messages.first?.id) { old, _ in
+                // The page began inside a round. The older messages can name it: what was opened stays open.
+                if let old, openedRounds.remove(PhoneAgentRooms.headRound) != nil,
+                   let round = PhoneAgentRooms.roundId(of: old, in: detail.messages) {
+                    openedRounds.insert(round)
+                }
+            }
+            .onChange(of: [detail.messages.first?.id, display.first?.id]) { _, _ in
+                if places.prepends { keepPlace(in: display, proxy: proxy) }
+            }
+            .onChange(of: timeline.folded) { _, _ in keepPlace(in: display, proxy: proxy) }
+            .onChange(of: openedRounds) { _, _ in
+                // The jump that opened the round.
+                if let target = jumpToMessageId { seek(target, in: display, proxy: proxy) }
+            }
+            .onChange(of: showsEarlier) { _, shows in
+                if let target = jumpToMessageId {
+                    seek(target, in: display, proxy: proxy)
+                } else if !shows, nearBottom {
+                    proxy.scrollTo("room-bottom", anchor: .bottom)
+                } else if !shows {
+                    keepPlace(in: display, proxy: proxy)
+                }
             }
             .onChange(of: detail.messages.last?.id, initial: true) { old, _ in
                 guard old == nil || nearBottom else { return }
-                let lastBlockId = blocks.last?.id
+                holdsPlace = false
+                let lastBlockId = display.last?.id
                 if old == nil {
                     if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
                     proxy.scrollTo("room-bottom", anchor: .bottom)
@@ -1002,42 +1281,21 @@ struct AgentRoomView: View {
             }
             .onChange(of: streamingPulse) { _, _ in
                 guard nearBottom else { return }
+                holdsPlace = false
                 proxy.scrollTo("room-bottom", anchor: .bottom)
             }
             .onChange(of: scrollToBottomTick) { _, _ in
                 nearBottom = true
-                let lastBlockId = blocks.last?.id
+                holdsPlace = false
+                showsEarlier = false
+                let lastBlockId = display.last?.id
                 withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
                     if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
                     proxy.scrollTo("room-bottom", anchor: .bottom)
                 }
             }
             .onChange(of: jumpToMessageTick) { _, _ in
-                guard let targetId = jumpToMessageId else { return }
-                let matchedBlock = blocks.first { block in
-                    switch block {
-                    case let .message(m): return m.id == targetId
-                    case let .dispatch(_, list): return list.contains { $0.id == targetId }
-                    }
-                }
-                guard let blockId = matchedBlock?.id else { return }
-                nearBottom = false
-                withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
-                    proxy.scrollTo(blockId, anchor: .center)
-                }
-                anchorClearTask?.cancel()
-                withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
-                    anchoredMessageId = targetId
-                }
-                anchorClearTask = Task {
-                    try? await Task.sleep(for: .milliseconds(1600))
-                    guard !Task.isCancelled else { return }
-                    await MainActor.run {
-                        withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
-                            if anchoredMessageId == targetId { anchoredMessageId = nil }
-                        }
-                    }
-                }
+                if let target = jumpToMessageId { seek(target, in: display, proxy: proxy) }
             }
             .onDisappear {
                 anchorClearTask?.cancel()
@@ -1162,7 +1420,6 @@ struct AgentRoomView: View {
             if current.messages.contains(where: { $0.id == messageId }) {
                 detail = current
                 nearBottom = false
-                pendingPrependAnchorId = nil
                 jumpToMessageId = messageId
                 jumpToMessageTick &+= 1
                 return true
@@ -1180,6 +1437,7 @@ struct AgentRoomView: View {
         defer { loadingOlder = false }
         switch await model.loadOlderRoomMessages(roomId) {
         case let .success(next):
+            showsEarlier = true
             show(next)
         case let .failure(err):
             if !(err is CancellationError) {
@@ -1194,6 +1452,20 @@ struct AgentRoomView: View {
             let next = try await model.controlAgentRoom(roomId: roomId, action: action, agentId: agentId, messageId: messageId)
             show(next)
         } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    /** Begins the step a stop line is about. A refusal means the line is out of date, so the room is read again. */
+    private func resumeHold(_ messageId: String) async {
+        guard resumingHolds.insert(messageId).inserted else { return }
+        defer { resumingHolds.remove(messageId) }
+        actionError = nil
+        do {
+            show(try await model.controlAgentRoom(roomId: roomId, action: "resume", messageId: messageId))
+        } catch {
+            // Not `requestRefresh`: it reads nothing while the list agrees with the copy this phone holds.
+            if case let .success(latest) = await model.loadAgentRoom(roomId, incremental: false) { show(latest) }
             actionError = error.localizedDescription
         }
     }
@@ -1219,14 +1491,74 @@ struct AgentRoomView: View {
     }
 }
 
-/** Anchors the room timeline natively to the bottom on open (iOS 17+) without top-to-bottom full layout measurement. */
-private struct RoomBottomAnchorModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 17, *) {
-            content.defaultScrollAnchor(.bottom)
+/**
+ * The rows of a room. The newest rounds fold while somebody reads them, and a lazy stack only guesses the height of what it
+ * has not drawn: with tall rows gone, the end it scrolls to is empty. So they are laid out in full, and only the way back
+ * through a long room is lazy.
+ */
+private struct RoomColumn<Content: View>: View {
+    let lazily: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if lazily {
+            LazyVStack(alignment: .leading, spacing: 16) { content }
         } else {
-            content
+            VStack(alignment: .leading, spacing: 16) { content }
         }
+    }
+}
+
+/** Anchors the room timeline natively to the bottom on open. While the reader holds a place, nothing below it may move the page. */
+private struct RoomBottomAnchorModifier: ViewModifier {
+    let follows: Bool
+
+    func body(content: Content) -> some View {
+        content.defaultScrollAnchor(follows ? .bottom : nil)
+    }
+}
+
+private extension PhoneRoomDisplayRow {
+    var block: PhoneRoomTimelineBlock? {
+        if case let .block(block, _) = self { return block }
+        return nil
+    }
+
+    /** One of the messages it stands for. */
+    var messageId: String? {
+        switch block {
+        case let .message(message): message.id
+        case let .dispatch(_, group): group.first?.id
+        case nil: nil
+        }
+    }
+
+    func shows(_ messageId: String) -> Bool {
+        switch self {
+        case .fold: false
+        case let .block(.message(message), _): message.id == messageId
+        case let .block(.dispatch(_, group), _): group.contains { $0.id == messageId }
+        }
+    }
+
+    /** The same place after older messages arrived. The round of a fold row can have its own name only by then. */
+    func continues(_ earlier: Self) -> Bool {
+        if case let .fold(fold, _) = self, case let .fold(old, _) = earlier, let first = old.messageIds.first {
+            return fold.messageIds.contains(first)
+        }
+        return id == earlier.id
+    }
+}
+
+private extension [PhoneRoomDisplayRow] {
+    /** The rounds drawn as one row. */
+    var folded: [PhoneRoomFold] {
+        compactMap { if case let .fold(fold, isOpen: false) = $0 { fold } else { nil } }
+    }
+
+    func fold(of messageId: String) -> (fold: PhoneRoomFold, isOpen: Bool)? {
+        for case let .fold(fold, isOpen) in self where fold.messageIds.contains(messageId) { return (fold, isOpen) }
+        return nil
     }
 }
 
@@ -1276,9 +1608,9 @@ private struct RoomFrameTitle: View {
     }
 
     var body: some View {
-        let limited = connected && room.pausedReason == "relay-limit"
+        let limited = connected && room.stoppedByRelayLimit
         let answering = connected && !limited ? answering : nil
-        let state: AgentBarState? = limited ? AgentBarState(words: "已暂停", face: .waiting)
+        let state: AgentBarState? = limited ? AgentBarState(words: "等你继续", face: .waiting)
             : answering.map { AgentBarState(words: $0, face: .running) }
         let facts = [
             projectName.flatMap { $0.isEmpty ? nil : PhoneConversation.visible($0) },
@@ -1337,19 +1669,14 @@ private struct AgentRoomComposerView: View {
             && round.responders.allSatisfy { id in localPeople.contains { $0.id == id } }
     }
 
-    private var pendingDecision: PhoneRoomDecision? {
-        guard let pinned = round?.replyTo else { return detail.room.decision }
-        return detail.room.decision?.choices.first { $0.id == pinned }
+    /** What the draft refers to: a quoted reply, or the one a decision is recorded on. */
+    private var quoted: PhoneRoomMessage? {
+        replyTo ?? round?.replyTo.flatMap { id in detail.messages.first { $0.id == id } }
     }
 
     @ViewBuilder private var roundControl: some View {
         if unknownOutcomePayload == nil, roundAvailable, (round != nil || replyTo == nil && sessionRefs.isEmpty && !model.hasAttachments(attachKey)) {
             VStack(alignment: .leading, spacing: 2) {
-                if let question = pendingDecision, let preview = question.preview {
-                    let from = question.author.flatMap { index.agentById[$0]?.name } ?? ""
-                    Text(PhoneConversation.visible([from, "等你决定", preview].filter { !$0.isEmpty }.joined(separator: " · ")))
-                        .lineLimit(2).foregroundStyle(PhoneTheme.ink)
-                }
                 HStack(spacing: 8) {
                     Button {
                         focused = false
@@ -1684,19 +2011,19 @@ private struct AgentRoomComposerView: View {
                 roomMentionPopover(hit: hit, items: suggestions, memberSet: memberSet)
             }
 
-            if let replyTo {
+            if let quoted {
                 let refName: String = {
-                    switch replyTo.author {
+                    switch quoted.author {
                     case .person: return "我"
                     case let .agent(aid, name, _, _): return index.agentById[aid]?.name ?? name ?? "Agent"
                     case .system: return "系统"
                     }
                 }()
-                let refExcerpt = !replyTo.text.isEmpty
-                    ? PhoneAgentRooms.plainQuotePreview(replyTo.text)
-                    : replyTo.attachments.count == 1
-                        ? "[附件] \(replyTo.attachments[0].name)"
-                        : replyTo.attachments.isEmpty ? "" : "[\(replyTo.attachments.count) 个附件]"
+                let refExcerpt = !quoted.text.isEmpty
+                    ? PhoneAgentRooms.plainQuotePreview(quoted.text)
+                    : quoted.attachments.count == 1
+                        ? "[附件] \(quoted.attachments[0].name)"
+                        : quoted.attachments.isEmpty ? "" : "[\(quoted.attachments.count) 个附件]"
                 HStack(spacing: 8) {
                     RoundedRectangle(cornerRadius: 1.5)
                         .fill(PhoneTheme.accent)
@@ -1711,17 +2038,21 @@ private struct AgentRoomComposerView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 6)
-                    Button { self.replyTo = nil } label: {
-                        Image(systemName: "xmark")
-                            .font(PhoneIcon.action)
-                            .foregroundStyle(PhoneTheme.muted)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+                    // A decision is taken back as a whole, with its own button above.
+                    if replyTo != nil {
+                        Button { replyTo = nil } label: {
+                            Image(systemName: "xmark")
+                                .font(PhoneIcon.action)
+                                .foregroundStyle(PhoneTheme.muted)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("取消引用")
+                        .disabled(sending || unknownOutcomePayload != nil)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("取消引用")
-                    .disabled(sending || unknownOutcomePayload != nil)
                 }
+                .frame(minHeight: 44)
                 .padding(.leading, 12)
                 .padding(.trailing, 6)
                 .padding(.vertical, 5)
@@ -1946,6 +2277,15 @@ private struct AgentRoomComposerView: View {
                     editorSelection = caret
                     editorSelectionRequest = EditorSelectionRequest(text: updated, range: caret)
                 }
+            case let .decide(on):
+                guard let decision = PhoneRoomRound(room: detail.room, mode: .decision, responders: [], questionId: on) else { break }
+                guard sessionRefs.isEmpty, !model.hasAttachments(attachKey) else {
+                    externalError = "决定只带文字。请先发送或移除附件和会话引用。"
+                    break
+                }
+                // The draft for the room waits until the decision is sent or taken back.
+                replyTo = nil
+                chooseRound(decision)
             }
             focused = true
             insertion = nil
@@ -2327,6 +2667,9 @@ private struct AgentRoomMessageRowView: View, Equatable {
     let isLatest: Bool
     let isAnchored: Bool
     let canInspectSideSession: Bool
+    let canDecide: Bool
+    let canResumeHold: Bool
+    let isResuming: Bool
     let canWrite: Bool
     let onInspect: (String) -> Void
     let onOpenDiff: (String) -> Void
@@ -2336,8 +2679,10 @@ private struct AgentRoomMessageRowView: View, Equatable {
     let onOpenAttachment: (PhoneAttachChip) -> Void
     let onJumpToMessage: (String) -> Void
     let onReply: () -> Void
+    let onDecide: () -> Void
     let onRetry: () -> Void
     let onStop: () -> Void
+    let onResumeHold: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2365,6 +2710,9 @@ private struct AgentRoomMessageRowView: View, Equatable {
             && lhs.isLatest == rhs.isLatest
             && lhs.isAnchored == rhs.isAnchored
             && lhs.canInspectSideSession == rhs.canInspectSideSession
+            && lhs.canDecide == rhs.canDecide
+            && lhs.canResumeHold == rhs.canResumeHold
+            && lhs.isResuming == rhs.isResuming
             && lhs.canWrite == rhs.canWrite
     }
 
@@ -2381,13 +2729,18 @@ private struct AgentRoomMessageRowView: View, Equatable {
     var body: some View {
         switch message.author {
         case .system:
-            HStack {
-                Spacer()
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
                 Text(PhoneConversation.visible(message.text))
                     .font(.caption)
                     .foregroundStyle(PhoneTheme.muted)
                     .multilineTextAlignment(.center)
-                Spacer()
+                if canResumeHold {
+                    Button("继续", action: onResumeHold)
+                        .buttonStyle(PhoneChipStyle())
+                        .disabled(!canWrite || isResuming)
+                }
+                Spacer(minLength: 0)
             }
             .padding(.vertical, 4)
 
@@ -2452,9 +2805,12 @@ private struct AgentRoomMessageRowView: View, Equatable {
                 }
 
                 if let time = formattedTime {
-                    Text(time)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(PhoneTheme.faint)
+                    HStack(spacing: 6) {
+                        if message.planMode == PhoneRoomRound.Mode.decision.rawValue { Text("已记录决定") }
+                        Text(time).monospacedDigit()
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(PhoneTheme.faint)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -2464,7 +2820,7 @@ private struct AgentRoomMessageRowView: View, Equatable {
             let running = message.status == "running"
             let failed = message.status == "failed"
             let retryable = failed || message.status == "cancelled" || message.status == "unknown"
-            let hasBody = !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasBody = !message.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let showFullActions = running || retryable || isLatest || actionsRevealed
             let showStepBadge = canInspectSideSession && (message.toolCount > 0 || running)
             let showsActionRow = showStepBadge || showFullActions
@@ -2726,6 +3082,9 @@ private struct AgentRoomMessageRowView: View, Equatable {
                 }
                 if canWrite {
                     Button("引用回复", systemImage: "arrowshape.turn.up.left", action: onReply)
+                }
+                if canDecide {
+                    Button("只记录决定", systemImage: "checkmark.seal", action: onDecide)
                 }
                 if canInspectSideSession, let sid = message.sideSessionId, !sid.isEmpty {
                     Button("查看执行过程", systemImage: "list.bullet.rectangle") {
@@ -3033,6 +3392,8 @@ private struct RoomRemoteDisplayInfo: Equatable {
 /** Multi-Agent / Multi-Machine Orchestration Card aligned with Web's `RoomDispatchCard`. */
 private struct AgentRoomDispatchCardView: View, Equatable {
     let messages: [PhoneRoomMessage]
+    /** Those of them that wait for the person on this computer. */
+    let waitingIds: Set<String>
     let agentById: [String: PhoneAgentEntry]
     let remoteInfoByHostId: [String: RoomRemoteDisplayInfo]
     let validTaskIds: Set<String>
@@ -3041,11 +3402,11 @@ private struct AgentRoomDispatchCardView: View, Equatable {
     let onOpenDiff: (String) -> Void
     let onStopAll: () -> Void
     let onStopMember: (String) -> Void
-    let onSynthesize: ([String]) -> Void
     let onOpenRemote: (String, String?) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.messages == rhs.messages
+            && lhs.waitingIds == rhs.waitingIds
             && lhs.remoteInfoByHostId == rhs.remoteInfoByHostId
             && lhs.canWrite == rhs.canWrite
             && lhs.messages.allSatisfy { msg in
@@ -3062,7 +3423,7 @@ private struct AgentRoomDispatchCardView: View, Equatable {
         let hosts = Set(messages.map { $0.remote?.hostId ?? "local" })
         let running = messages.filter { $0.remote?.status == .running || ($0.remote == nil && ($0.status == "running" || $0.status == "sending")) }.count
         let localRunning = messages.filter { $0.remote == nil && ($0.status == "running" || $0.status == "sending") }.count
-        let waiting = messages.filter { $0.remote?.status == .waitingApproval || $0.status == "waiting-approval" }.count
+        let remoteWaiting = messages.filter { $0.remote?.status == .waitingApproval }.count
         let completedNames: [String] = messages.compactMap { msg in
             let done = msg.remote?.status == .completed || (msg.remote == nil && msg.status == "completed")
             guard done, case let .agent(aid, name, _, _) = msg.author else { return nil }
@@ -3077,8 +3438,8 @@ private struct AgentRoomDispatchCardView: View, Equatable {
                         .phoneMark()
                 }
                 Spacer()
-                if waiting > 0 {
-                    Text("\(waiting) 项待审批").font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.amber)
+                if remoteWaiting + waitingIds.count > 0 {
+                    Text(waitingIds.isEmpty ? "\(remoteWaiting) 项待审批" : "\(remoteWaiting + waitingIds.count) 项等你处理").font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.amber)
                 } else if running > 0 {
                     Text("\(running) 进行中").font(.caption).foregroundStyle(PhoneTheme.ink2)
                 } else if completedNames.count == messages.count {
@@ -3092,7 +3453,7 @@ private struct AgentRoomDispatchCardView: View, Equatable {
                         let entry = agentById[aid]
                         let displayName = PhoneConversation.visible(entry?.name ?? name ?? "Agent")
                         let remoteInfo = msg.remote.flatMap { remoteInfoByHostId[$0.hostId] }
-                        let isWaiting = msg.remote?.status == .waitingApproval || msg.status == "waiting-approval"
+                        let isWaiting = msg.remote?.status == .waitingApproval || waitingIds.contains(msg.id)
                         let isRunning = msg.remote?.status == .running || (msg.remote == nil && (msg.status == "running" || msg.status == "sending"))
                         let inspectableSid: String? = {
                             guard let sid = msg.sideSessionId, !sid.isEmpty, validTaskIds.contains(sid) else { return nil }
@@ -3122,6 +3483,9 @@ private struct AgentRoomDispatchCardView: View, Equatable {
                                         Text(remote.status.label(hasSession: remote.sessionId != nil))
                                             .font(.caption2)
                                             .foregroundStyle(isWaiting ? PhoneTheme.amber : remote.status == .completed ? PhoneTheme.green : PhoneTheme.muted)
+                                    } else if isWaiting {
+                                        Text(PhoneConversation.visible(msg.liveActivity ?? "等你处理"))
+                                            .font(.caption2).foregroundStyle(PhoneTheme.amber).lineLimit(1)
                                     } else if msg.status == "running" {
                                         Text(msg.toolCount > 0 ? "已执行 \(msg.toolCount) 步" : PhoneConversation.visible(msg.liveActivity ?? "执行中"))
                                             .font(.caption2).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
@@ -3187,29 +3551,15 @@ private struct AgentRoomDispatchCardView: View, Equatable {
                 }
             }
 
-            if (localRunning > 0 || (completedNames.count >= 2 && running == 0)) && canWrite {
+            if localRunning > 0 && canWrite {
                 HStack(spacing: 10) {
-                    if localRunning > 0 {
-                        Button("停止全部", action: onStopAll)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(PhoneTheme.muted)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                            .buttonStyle(.plain)
-                    }
-                    Spacer()
-                    if completedNames.count >= 2 && running == 0 {
-                        Button {
-                            onSynthesize(completedNames)
-                        } label: {
-                            Label("汇总交接", systemImage: "sparkles")
-                                .font(.caption.weight(.semibold))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .foregroundStyle(PhoneTheme.accentText)
+                    Button("停止全部", action: onStopAll)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(PhoneTheme.muted)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                         .buttonStyle(.plain)
-                    }
+                    Spacer()
                 }
             }
         }
@@ -4081,7 +4431,7 @@ private struct RoomRoundPicker: View {
 
     private var choices: [PhoneRoomRound.Mode] {
         var result: [PhoneRoomRound.Mode] = [.single]
-        if room.decision != nil { result += [.clarify, .decision] }
+        if room.decision != nil { result += [.clarify, .decision] } else if questionId != nil { result.append(.decision) }
         if people.count > 1 {
             result.append(.parallel)
             if room.autoRelay, room.pausedReason == nil { result.append(.relay) }

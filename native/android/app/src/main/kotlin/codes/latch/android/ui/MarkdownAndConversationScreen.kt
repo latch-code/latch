@@ -105,6 +105,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -116,6 +117,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -2269,12 +2271,7 @@ private fun LiveStreamingReplyCard(
     }
 
     if (blocks.isNotEmpty()) {
-      RichMarkdownBlocksView(
-        blocks = blocks,
-        confirmedFiles = emptySet(),
-        isZh = isZh,
-        onOpenFile = {},
-      )
+      RichMarkdownBlocksView(blocks, isZh = isZh)
     } else if (isRunning) {
       Text(
         text = if (isZh) "Agent 正在执行…" else "Agent is working…",
@@ -2286,21 +2283,26 @@ private fun LiveStreamingReplyCard(
 }
 
 /**
- * Renders pre-parsed `RichBlock`s with `key(block.stableKey)` isolation so already-closed blocks during streaming
- * skip 100% of recomposition, inline formatting, and syntax highlighting!
+ * Draws parsed blocks. Each is kept by its content, so a complete one is not drawn again while the reply grows. Code and
+ * tables are kept by their place, as the reader opened and moved them.
  */
 @Composable
 fun RichMarkdownBlocksView(
   blocks: List<RichBlock>,
   confirmedFiles: Set<String> = emptySet(),
   isZh: Boolean,
-  onOpenFile: (String) -> Unit = {},
+  onOpenFile: ((String) -> Unit)? = null,
   onFillPrompt: ((String) -> Unit)? = null,
   onSendPrompt: ((String) -> Unit)? = null,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    for (block in blocks) {
-      key(block.stableKey) {
+    for ((index, block) in blocks.withIndex()) {
+      val place = when (block) {
+        is RichBlock.CodeFence -> "code:$index"
+        is RichBlock.Table -> "table:$index"
+        else -> block.stableKey
+      }
+      key(place) {
         RichSingleBlockView(
           block = block,
           confirmedFiles = confirmedFiles,
@@ -2319,7 +2321,7 @@ private fun RichSingleBlockView(
   block: RichBlock,
   confirmedFiles: Set<String>,
   isZh: Boolean,
-  onOpenFile: (String) -> Unit,
+  onOpenFile: ((String) -> Unit)?,
   onFillPrompt: ((String) -> Unit)? = null,
   onSendPrompt: ((String) -> Unit)? = null,
 ) {
@@ -2362,7 +2364,7 @@ private fun RichSingleBlockView(
                   .clip(RoundedCornerShape(6.dp))
                   .background(colors.contentChipWash)
                   .border(0.5.dp, colors.lineStrong, RoundedCornerShape(6.dp))
-                  .clickable { onOpenFile(fp) }
+                  .clickable { onOpenFile?.invoke(fp) }
                   .padding(horizontal = 8.dp, vertical = 3.dp),
               )
             }
@@ -2432,7 +2434,10 @@ private fun RichSingleBlockView(
       }
     }
     is RichBlock.CodeFence -> {
-      var expanded by rememberSaveable(block.stableKey) { mutableStateOf(false) }
+      // A block that grows keeps its first line. Other code in its place starts closed.
+      var expanded by rememberSaveable(block.code.substringBefore('\n')) { mutableStateOf(false) }
+      var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+      val scroll = remember { NestedScrollDispatcher() }
       val collapsible = block.lineCount > 18
       val shownCode = if (collapsible && !expanded) block.previewCode else block.code
       val annotatedCode = remember(block.stableKey, expanded, colors.isDark) {
@@ -2446,6 +2451,7 @@ private fun RichSingleBlockView(
 
       Column(
         modifier = Modifier
+          .nestedScroll(remember { object : NestedScrollConnection {} }, scroll)
           .fillMaxWidth()
           .clip(RoundedCornerShape(10.dp))
           .background(colors.sunken)
@@ -2480,6 +2486,7 @@ private fun RichSingleBlockView(
           fontFamily = FontFamily.Monospace,
           fontSize = 12.5.sp,
           lineHeight = 19.sp,
+          onTextLayout = { layout = it },
           modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
@@ -2488,7 +2495,13 @@ private fun RichSingleBlockView(
         if (collapsible) {
           HorizontalDivider(color = colors.line)
           TextButton(
-            onClick = { expanded = !expanded },
+            onClick = {
+              // The list first moves back by what closing takes away above this button, so it stays under the finger.
+              layout?.takeIf { expanded && it.lineCount > 18 }?.let {
+                scroll.dispatchPostScroll(Offset.Zero, Offset(0f, it.size.height - it.getLineTop(18)), NestedScrollSource.SideEffect)
+              }
+              expanded = !expanded
+            },
             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
           ) {
             Text(
@@ -2521,7 +2534,7 @@ private fun RichSingleBlockView(
       ) {
         Row(modifier = Modifier.background(colors.sunken).padding(horizontal = 10.dp, vertical = 8.dp)) {
           block.headers.forEachIndexed { hIdx, hRuns ->
-            val hAnn = remember(block.stableKey, "h", hIdx, colors.isDark) {
+            val hAnn = remember(hRuns, colors.isDark) {
               buildInlineRunsAnnotated(hRuns, colors, confirmedFiles)
             }
             Text(hAnn, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall, color = colors.ink, modifier = Modifier.width(132.dp).padding(end = 8.dp))
@@ -2531,7 +2544,7 @@ private fun RichSingleBlockView(
           HorizontalDivider(color = colors.line)
           Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
             r.forEachIndexed { cIdx, cellRuns ->
-              val cAnn = remember(block.stableKey, rIdx, cIdx, colors.isDark) {
+              val cAnn = remember(cellRuns, colors.isDark) {
                 buildInlineRunsAnnotated(cellRuns, colors, confirmedFiles)
               }
               Text(cAnn, style = MaterialTheme.typography.bodySmall, color = colors.ink2, modifier = Modifier.width(132.dp).padding(end = 8.dp))

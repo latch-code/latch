@@ -9,6 +9,7 @@ import {
   TEAM_LIMITS,
   TEAM_RETURN_ASK,
   TEAM_RETURN_HEADING,
+  teamSplitGuide,
   type AppSnapshot,
   type CustomAgent,
   type TaskDetail,
@@ -27,6 +28,7 @@ import {
   TEAM_CUT_MARK,
   teamMemberBrief,
   teamReturnText,
+  TeamStore,
   type TeamRecord,
 } from '../src/teams.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -1031,6 +1033,26 @@ describe('who reads a team, and as whom its results go back', () => {
     expect(seen?.members[1]).toMatchObject({ sessionId: team.members[1]!.sessionId, said: 'echo: echo open' })
   })
 
+  it('neither reads nor sends why a member failed once its session is private and the lead is not', SLOW, async () => {
+    const { t, owner } = await fixture()
+    const lead = await leadSession(owner, 'endturn', {}, false)
+    const team = await started(owner, lead, { tasks: [task('私有的', 'crash', 'beta'), task('公开的', 'crash', 'beta')] })
+    await teamIn(owner, team.id, 'returning')
+    const [secret, open] = team.members.map(member => member.sessionId!)
+    const original = t.host.bridge.agentPrivate.bind(t.host.bridge)
+    vi.spyOn(t.host.bridge, 'agentPrivate').mockImplementation(id => id === secret || original(id))
+    const detail = vi.spyOn(t.host.bridge, 'detail')
+    await owner.json(`tasks/${lead}/cancel`, { method: 'POST', body: {} })
+    await teamIn(owner, team.id, 'returned')
+    const read = detail.mock.calls.map(([id]) => id)
+    expect(read).toContain(open)
+    expect(read).not.toContain(secret)
+    const [text] = await returnsIn(owner, lead)
+    expect(text).toMatch(/【私有的】（Beta）：失败了\n交给它的要求：私有的\n它的会话是私有的，结果没有附在这里[^\n]*\n\n/u)
+    expect(text).toMatch(/【公开的】（Beta）：失败了\n交给它的要求：crash\n这个成员没有正常结束，没有可用的结果。\n失败原因：./u)
+    expect(text!.match(/失败原因：/gu)).toHaveLength(1)
+  })
+
   it('keeps the results when the device that started the team is removed, or the lead is archived', SLOW, async () => {
     const { t, owner } = await fixture()
     const phone = await t.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'] })
@@ -1922,13 +1944,97 @@ describe('what each member is told it owns, and what it touched outside that', (
     expect(distinctNames(['x'.repeat(TEAM_LIMITS.nameChars)], ['x'.repeat(TEAM_LIMITS.nameChars)])[0]).toHaveLength(TEAM_LIMITS.nameChars)
   })
 
-  it('flags only files inside another member’s scope and not its own', () => {
-    const members = [record('A', '前端', { owns: ['web', 'shared/ui'] }), record('B', '后端', { owns: ['host'] }), record('C', '杂项')]
+  it('flags only files inside another member’s scope and not its own, while allowing transitive scopes on 2+ predecessor integration members', () => {
+    const members = [
+      record('A', '前端', { owns: ['web', 'shared/ui'] }),
+      record('B', '后端', { owns: ['host'] }),
+      record('C', '杂项'),
+      record('D', '文档', { owns: ['docs'] }),
+      record('E', '调用层', { owns: ['sdk'], after: [ITEM('B')] }),
+      record('F', '集成验证', { after: [ITEM('A'), ITEM('E')] }),
+    ]
     expect(outOfBoundsPaths(members[0]!, members, ['web/a.ts', 'host/b.ts', 'hostile.ts', 'host', 'shared/ui/x.ts', 'README.md'])).toEqual([
       { path: 'host/b.ts', owner: ITEM('B') },
       { path: 'host', owner: ITEM('B') },
     ])
     expect(outOfBoundsPaths(members[2]!, members, ['web/a.ts'])).toEqual([{ path: 'web/a.ts', owner: ITEM('A') }])
+    // A single-predecessor member still respects other members' scopes unless included in its own `owns`.
+    expect(outOfBoundsPaths(members[4]!, members, ['sdk/index.ts', 'host/b.ts'])).toEqual([{ path: 'host/b.ts', owner: ITEM('B') }])
+    // An integration member waiting on 2+ predecessors (`after: [A, E]`, where E waits on B) treats A, E and B's `owns`
+    // as in-bounds merge scope, while still flagging unrelated D (`docs`).
+    expect(outOfBoundsPaths(members[5]!, members, ['web/a.ts', 'sdk/index.ts', 'host/b.ts', 'docs/guide.md'])).toEqual([
+      { path: 'docs/guide.md', owner: ITEM('D') },
+    ])
+  })
+
+  it('has 2+ coder splits add an integration member', () => {
+    expect(teamSplitGuide()).toContain('集成验证成员')
+    expect(teamSplitGuide(undefined, true)).toContain('集成验证成员')
+  })
+
+  it('tells the lead why a member failed, unless its session is withheld, and still fits one message', () => {
+    const members = [
+      record('A', '接口', { state: 'failed', sessionId: 'ses_a' }),
+      record('B', '后端', { state: 'unknown', sessionId: 'ses_b' }),
+      record('C', '前端', { state: 'failed', sessionId: 'ses_c' }),
+    ]
+    const reasons = new Map([
+      [ITEM('A'), '模型返回 529'],
+      [ITEM('B'), '私有的原因'],
+    ])
+    const text = teamReturnText({ members }, id => id, { reasons, withheld: new Set(['ses_b']) })
+    expect(text).toContain(
+      '【接口】（alpha）：失败了\n交给它的要求：接口的任务\n这个成员没有正常结束，没有可用的结果。\n失败原因：模型返回 529\n\n',
+    )
+    expect(text).not.toContain('私有的原因')
+    expect(text.match(/失败原因：/gu)).toHaveLength(1)
+
+    const full = Array.from({ length: TEAM_LIMITS.members }, (_, index) =>
+      record(String.fromCharCode(65 + index), `成员${index}`, { state: 'failed', prompt: 'p'.repeat(4000), owns: ['o'.repeat(190)] }),
+    )
+    const long = teamReturnText({ members: full, goal: 'g'.repeat(8000), acceptance: 'a'.repeat(4000) }, () => 'H'.repeat(64), {
+      reasons: new Map(full.map(one => [one.itemId, '因'.repeat(400)])),
+    })
+    expect(long.length).toBeLessThan(16_000)
+    expect(long.match(/失败原因：因/gu)).toHaveLength(TEAM_LIMITS.members)
+  })
+
+  it('opens a file with the failure reason an unreleased build stored, saves it without, and refuses any other unknown field', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'latch-teams-file-'))
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }))
+    const path = join(dataDir, 'work', 'teams.json')
+    await mkdir(join(dataDir, 'work'))
+    const kept = record('A', '接口', { state: 'failed', sessionId: 'ses_a' })
+    const file = (member: object, extra: object = {}) =>
+      JSON.stringify({
+        version: 1,
+        teams: [
+          {
+            id: `tem_${'T'.repeat(22)}`,
+            leadSessionId: 'ses_lead',
+            actor: { deviceId: 'dev', listener: 'unix' },
+            request: { requestId: 'req_12345678', hash: 'a'.repeat(64) },
+            members: [member, record('B', '后端')],
+            state: 'returned',
+            returnRequestId: '00000000-0000-4000-8000-000000000000',
+            createdAt: '2026-12-30T10:00:00.000Z',
+            updatedAt: '2026-12-30T10:05:00.000Z',
+            ...extra,
+          },
+        ],
+      })
+    await writeFile(path, file({ ...kept, failureReason: 'boom' }))
+    const store = await TeamStore.open(dataDir)
+    expect(store.list()[0]!.members).toEqual([kept, record('B', '后端')])
+    await store.update(store.list()[0]!.id, team => void (team.presetName = '改过'))
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ teams: [{ presetName: '改过', members: [kept, {}] }] })
+    expect(await readFile(path, 'utf8')).not.toContain('failureReason')
+
+    for (const refused of [file({ ...kept, other: 'x' }), file(kept, { failureReason: 'boom' }), '{"version":1}', 'null']) {
+      await writeFile(path, refused)
+      await expect(TeamStore.open(dataDir)).rejects.toMatchObject({ code: 'config-corrupt' })
+      expect(await readFile(path, 'utf8')).toBe(refused)
+    }
   })
 
   it('briefs a member on the team, deterministically and within bounds', () => {
@@ -1961,8 +2067,7 @@ describe('what each member is told it owns, and what it touched outside that', (
         members: [record('A', '前端', { owns: ['web'], result: 'ok', outOfBounds: [{ path: 'host/b.ts', owner: ITEM('B') }] })],
       },
       id => id,
-      new Set(),
-      [record('A', '前端'), record('B', '后端')],
+      { roster: [record('A', '前端'), record('B', '后端')] },
     )
     expect(text).toContain('【前端】（alpha）：已完成\n负责：web\n交给它的要求：前端的任务\n越界改动：host/b.ts（属于「后端」）\nok')
     const full = Array.from({ length: TEAM_LIMITS.members }, (_, index) =>

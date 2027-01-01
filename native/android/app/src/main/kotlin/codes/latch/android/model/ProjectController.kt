@@ -108,7 +108,7 @@ class ProjectController internal constructor(
     selection++
     request++
     if (id != null) model.openSession(null)
-    state.update { it.copy(projectId = id, projectDetail = null, projectRoomId = null, projectReviewId = null) }
+    state.update { it.copy(projectId = id, projectDetail = null, projectRoomId = null, projectRoomQuestions = emptyList(), projectReviewId = null) }
   }
 
   fun review(plan: ProjectRequests.Plan?) {
@@ -151,7 +151,12 @@ class ProjectController internal constructor(
       if (!s.projectRooms.contains(room) || read(room.projectId)?.access?.full != true) return
       if (s.projectId != room.projectId || s.selectedSessionId != null || s.topTab != TopTab.CODE) select(room.projectId)
     }
-    state.update { it.copy(projectRoomId = room?.id) }
+    state.update {
+      it.copy(
+        projectRoomId = room?.id,
+        projectRoomQuestions = if (room != null && it.projectRoomId == room.id) it.projectRoomQuestions else emptyList(),
+      )
+    }
   }
 
   fun roomDraft(room: ProjectRoom, key: ProjectRequests.DraftKey, text: String) {
@@ -170,10 +175,50 @@ class ProjectController internal constructor(
     fun valid() = read.visible() && read.access.full && state.value.projectRoomId == room.id &&
       state.value.projectRooms.any { it.id == room.id && it.projectId == room.projectId }
     if (!valid()) throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
-    val result = withContext(Dispatchers.IO) { read.client.projectRoom(room.projectId, room.id, before) }
+    // Reading the page lays its replies out as well, so both stay off the main thread.
+    val (result, page) = withContext(Dispatchers.IO) {
+      read.client.projectRoom(room.projectId, room.id, before).let { it to ProjectRoomPage.read(it) }
+    }
     currentCoroutineContext().ensureActive()
     if (!valid()) throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
-    return ProjectRoomPage.read(result)
+    val questions = if (before == null) {
+      val roomObj = result["room"] as? JsonObject
+      val attentionObj = roomObj?.get("attention") as? JsonObject
+      val attentionKind = (attentionObj?.get("kind") as? JsonPrimitive)?.content ?: room.attentionKind
+      val attentionSid = (attentionObj?.get("sessionId") as? JsonPrimitive)?.content ?: room.attentionSessionId
+      val memberSids = (result["members"] as? JsonArray).orEmpty().mapNotNull { row ->
+        ((row as? JsonObject)?.get("sessionId") as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+      }
+      val candidateSids = if (attentionKind == "question") {
+        (listOfNotNull(attentionSid?.takeIf { it.isNotBlank() }) + memberSids).distinct().take(8)
+      } else emptyList()
+      val loaded = mutableListOf<QuestionCardItem>()
+      for (sid in candidateSids) {
+        val detail = runCatching {
+          withContext(Dispatchers.IO) { read.client.getTaskDetail(sid, useConditionalEtag = false).first }
+        }.getOrNull() ?: continue
+        currentCoroutineContext().ensureActive()
+        if (!valid()) throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
+        loaded += model.questionsOf(sid, detail["questions"] as? JsonArray).filter { !it.isDispatchReview }
+      }
+      state.update { if (valid()) it.copy(projectRoomQuestions = loaded) else it }
+      loaded
+    } else emptyList()
+    return page.copy(questions = questions)
+  }
+
+  fun controlRoom(room: ProjectRoom, action: String, messageId: String? = null) {
+    val read = read(room.projectId)?.takeIf { it.visible() && it.access.full && it.access.writable } ?: return
+    val s = state.value
+    if (s.projectBusy || s.projectRoomId != room.id || s.pendingWrite != null ||
+      !s.projectRooms.any { it.id == room.id && it.projectId == room.projectId }) return
+    val record = try {
+      ProjectRequests.roomControl(
+        read.id, room.id, action, messageId,
+        if (s.isZh) "聊天室继续操作结果待确认" else "Room continue action unconfirmed",
+      )
+    } catch (error: NativeException) { model.postToast(error.message, true); return }
+    deliver(read, record, false)
   }
 
   fun respond(room: ProjectRoom, targets: List<String>, mode: String, text: String, questionId: String?) {
@@ -401,6 +446,7 @@ class ProjectController internal constructor(
     val fromList = record.fromSessionList
     val hostId = read.lease.hostId
     val room = ProjectRequests.roomOf(record)
+    val controlRoom = ProjectRequests.roomControlOf(record)
     val fields = ProjectRequests.payload(record) ?: return
     val requiresFull = "abandonStart" in fields || record.path.endsWith("/coordinator") &&
       (record.method == "DELETE" || "agentId" in fields || "dispatchMode" in fields)
@@ -409,6 +455,9 @@ class ProjectController internal constructor(
       if (requiresFull && !read.access.full) return false
       if (record.path == SessionFollows.path) return read.access.full && read.access.follows &&
         (if (retry) state.value.pendingWrite?.requestId == record.requestId else read.stayed() && followEdit?.valid(state.value) == true)
+      if (controlRoom != null) {
+        return read.access.full && state.value.projectRooms.any { it.id == controlRoom && it.projectId == read.id }
+      }
       if (room == null) return read.access.readable || ProjectRequests.isStart(record)
       val plan = fields["plan"] as? JsonObject
       if (plan != null) {
@@ -500,8 +549,13 @@ class ProjectController internal constructor(
         if (!read.permitted()) return@launch
         if (unknown) state.update {
           it.copy(pendingWrite = PendingWriteBanner(record.requestId, record.description, null, null, projectId = read.id))
+        } else if (controlRoom != null) {
+          // A refused line may already have begun or been given up: read the messages and the Host's list again.
+          state.update { it.copy(projectPulse = it.projectPulse + 1) }
+          refreshAfterWrite(read)
         } else if (failure.code == NativeFailureCode.CHANGED_ELSEWHERE) refreshAfterWrite(read)
-        model.postToast(if (unknown) record.description else failure.message.orEmpty(), true)
+        val refusal = failure?.hostMessage?.takeIf { controlRoom != null } ?: failure?.message.orEmpty()
+        model.postToast(if (unknown) record.description else refusal, true)
       } finally {
         if (connection() === read.client && state.value.activeHostId == hostId)
           state.update { it.copy(projectBusy = false) }
