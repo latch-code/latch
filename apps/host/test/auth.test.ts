@@ -619,8 +619,8 @@ describe('device credentials', () => {
     const closing = context.devices.close().then(() => {
       closed = true
     })
-    await new Promise(done => setTimeout(done, 50))
-    expect(held).toHaveLength(1)
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    await new Promise(done => setTimeout(done, 20))
     expect(closed).toBe(false)
     holding = false
     for (const done of held) done()
