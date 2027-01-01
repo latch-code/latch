@@ -109,6 +109,7 @@ struct NewSessionConversationView: View {
         value.pending = starting || model.busy || !model.pending.isEmpty
         value.firstTurn = false
         value.commandSource = draftCatalogue?["source"].string
+        if bodyOpen { value.skills = draftCatalogue?["skills"].array ?? [] }
         let cacheLoading = !draftCommandsKey.isEmpty && draftCommandResult?.key != draftCommandsKey
         let catalogueLoading = readingDraftCatalogue?.hasPrefix(draftCatalogueScope) == true || harness["catalogueRead"]["running"].bool
         value.readingCommands = draftCommands == nil && (cacheLoading || catalogueLoading)

@@ -283,6 +283,7 @@ const SCENES = [
   'option-headings',
   'tool-pictures',
   'slash-many',
+  'slash-skills',
   'checklist-long',
   'agent-batch-review',
   'agent-batch-active',
@@ -456,6 +457,7 @@ const STATE_WORDS: Record<string, string[]> = {
 /** What a Harness's scene is for but shows only after its page: a list over the keyboard, a sheet that rises. */
 const HARNESS_WORDS: Record<string, { ink: string[]; grey: string[] }> = {
   'slash-many': { ink: ['compact', 'deploy'], grey: ['压缩上下文', '发布到测试环境'] },
+  'slash-skills': { ink: ['audit', 'notes'], grey: ['核对提交记录', '读取项目说明'] },
   'start-headings': { ink: ['Claude Haiku', 'Qwen3 Coder'], grey: ['Anthropic', '本地模型'] },
 }
 

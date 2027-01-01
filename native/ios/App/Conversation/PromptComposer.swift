@@ -99,6 +99,7 @@ struct PromptComposer: View {
     private func buildSlashContext(controls: [PhoneConfigControl]) -> PhoneSlashContext {
         let driver = harness
         var value = PhoneSlashContext(bodyOpen: slashBodyOpen, canRun: model.canRun, harness: driver)
+        if value.bodyOpen { value.skills = model.detail["skills"].array }
         value.pending = !model.pending.isEmpty || model.busy || sending; value.running = running; value.session = draftId != nil
         value.firstTurn = person && !model.detail["messages"].array.contains { $0["role"].string == "user" }
         value.harnessId = model.currentSummary["harnessId"].string; value.projectId = model.currentSummary["workspaceId"].string

@@ -19,6 +19,42 @@ final class PhoneSlashListTests: XCTestCase {
         try XCTUnwrap(PhoneSlash.menu(draft, commands: commands, templates: [], context: context))
     }
 
+    func testSkillsKeepTheirNativeInvocationAndCommandAliases() throws {
+        var live = context
+        live.skills = try NativeJSON.decode(Data(#"""
+            [{"name":"audit","invocation":"$audit","scope":"project"},
+             {"name":"notes","invocation":"/skill:notes","scope":"user"},
+             {"name":"compact","invocation":"/compact","scope":"temporary"}]
+            """#.utf8)).array
+        let list = try NativeJSON.decode(Data(#"""
+            [{"name":"audit"},{"name":"skill:notes","description":"读取说明"},
+             {"name":"compact","aliases":["shrink"],"inputHint":"保留"}]
+            """#.utf8)).array
+        func search(_ text: String, _ commands: [NativeJSON] = []) throws -> PhoneSlashMenu {
+            try XCTUnwrap(PhoneSlash.menu(text, commands: commands, templates: [], context: live))
+        }
+        let all = try search("/", list)
+        XCTAssertEqual(all.sections, [.command, .skill])
+        XCTAssertEqual(all.options.map(\.label), ["/audit", "$audit", "/skill:notes", "/compact"])
+        XCTAssertEqual(try search("/说明", list).options.first?.label, "/skill:notes")
+        XCTAssertEqual(try search("/compact").options.map(\.kind), [.skill])
+        XCTAssertNil(try search("/").commandNotice)
+        let inline = try search("请 /aud", list)
+        let option = try XCTUnwrap(inline.options.first)
+        XCTAssertEqual(option.scope?.label, "项目")
+        XCTAssertEqual(PhoneSlash.complete(inline, optionId: option.id, draft: "请 /aud", caret: 6, enabled: true)?.text, "请 $audit ")
+        XCTAssertTrue(try search("请 /notes", list).options.isEmpty)
+        let synonym = try XCTUnwrap(search("/shrink", list).options.first)
+        XCTAssertEqual(synonym.alias, "shrink")
+        XCTAssertEqual(synonym.inputHint, "保留")
+        live.skills = [.object(["name": .string("bad"), "invocation": .string("/different")])]
+        XCTAssertTrue(try search("/").options.isEmpty)
+        live.skills = [.object(["name": .string("bad"), "invocation": .string("/bad"), "path": .string("private")])]
+        XCTAssertTrue(try search("/").options.isEmpty)
+        let alias: NativeJSON = .object(["name": .string("shorten"), "aliases": .array([.string("compact")])])
+        XCTAssertEqual(try search("/compact", [alias]).options.map(\.label), ["/shorten"])
+    }
+
     func testAnOpenMenuListsAllInTheHostsOrderWithTheirScopes() throws {
         let options = try menu("/").options
         XCTAssertEqual(options.map(\.label), (0..<300).map { "/tool-\($0)" } + ["/newer"])

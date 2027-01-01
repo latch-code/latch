@@ -45,6 +45,7 @@ public struct PhoneSlashContext: Equatable, Sendable {
     public var session = false
     public var readingCommands = false
     public var commandSource: String?
+    public var skills: [NativeJSON] = []
     public var projectId: String?
     public var harnessId: String?
     public var actions: Set<PhoneSlashAction> = []
@@ -63,16 +64,19 @@ public struct PhoneSlashContext: Equatable, Sendable {
 }
 
 public struct PhoneSlashOption: Sendable, Identifiable {
-    public enum Kind: Int, Sendable { case command, template, action }
+    public enum Kind: Int, Sendable { case command, skill, template, action }
     /** Where a command comes from when it is not the Harness's own. */
     public enum Scope: String, Sendable {
-        case project, user, plugin, mcp
+        case project, user, plugin, mcp, system, admin, temporary
         public var label: String {
             switch self {
             case .project: "项目"
             case .user: "个人"
             case .plugin: "插件"
             case .mcp: "MCP"
+            case .system: "系统"
+            case .admin: "管理"
+            case .temporary: "临时"
             }
         }
     }
@@ -99,7 +103,7 @@ public struct PhoneSlashMenu: Sendable {
     fileprivate let caret: Int
     public var sections: [PhoneSlashOption.Kind] {
         guard token.query.isEmpty else { return [] }
-        return [PhoneSlashOption.Kind.command, .template, .action].filter { kind in options.contains { $0.kind == kind } }
+        return [PhoneSlashOption.Kind.command, .skill, .template, .action].filter { kind in options.contains { $0.kind == kind } }
     }
     public var initialSelection: Int? { token.query.isEmpty ? nil : options.firstIndex { $0.unavailable == nil } }
     public func moved(from current: Int?, down: Bool) -> Int? {
@@ -253,17 +257,44 @@ public enum PhoneSlash {
         if let reason = context.actionReasons[action] { return reason }
         return context.actions.contains(action) ? nil : "iPhone 尚未实现"
     }
+    private struct Skill {
+        let name: String
+        let invocation: String
+        let description: String?
+        let scope: PhoneSlashOption.Scope?
+    }
+    /** Only the public skill shape may reach the menu. Invocation equality, like completion, is byte-exact. */
+    private static func skills(_ report: [NativeJSON]) -> [Skill] {
+        guard report.count <= 200 else { return [] }
+        let fields: Set<String> = ["name", "invocation", "description", "scope"]
+        var result: [Skill] = [], seen = Set<Data>()
+        for item in report {
+            let row = item.object, description = item["description"].string
+            guard row.keys.allSatisfy(fields.contains), let name = item["name"].string, (1...100).contains(name.utf16.count),
+                  name.unicodeScalars.allSatisfy({ !space(UInt16(clamping: $0.value)) && ![.control, .format].contains($0.properties.generalCategory) }),
+                  let invocation = item["invocation"].string, ["$" + name, "/" + name, "/skill:" + name].contains(where: { equal($0, invocation) }),
+                  seen.insert(Data(invocation.utf8)).inserted,
+                  row["description"] == nil || description.map({ $0.utf16.count <= 1000 }) == true else { return [] }
+            let scope = item["scope"].string.flatMap(PhoneSlashOption.Scope.init(rawValue:))
+            guard row["scope"] == nil || (scope != nil && scope != .plugin && scope != .mcp) else { return [] }
+            result.append(Skill(name: name, invocation: invocation, description: description, scope: scope))
+        }
+        return result
+    }
     public static func menu(_ draft: String, caret: Int? = nil, commands report: [NativeJSON]?, templates: [NativeJSON], context: PhoneSlashContext) -> PhoneSlashMenu? {
         let commands = (report ?? []).prefix(500)
         guard context.bodyOpen, let token = token(draft, caret: caret), templates.count <= 200 else { return nil }
         let reserved = context.hasActions
+        let skills = skills(context.skills)
+        let invocations = Set(skills.map { Data($0.invocation.utf8) })
+        var duplicates: [Data: NativeJSON] = [:]
         var options: [PhoneSlashOption] = [], seen = Set<String>()
         func add(_ kind: PhoneSlashOption.Kind, id: String, label: String, description: String, text: String,
             matched: PhoneSlashMatch?, hint: String? = nil, reason: String? = nil, scope: PhoneSlashOption.Scope? = nil, alias: String? = nil) {
             guard let matched else { return }
             let key = "\(kind.rawValue):" + LinkBytes.base64url(Data(id.utf8))
             guard seen.insert(key).inserted else { return }
-            let safe = PhoneConversation.visible(label), offset = safe.hasPrefix("/") ? 1 : 0
+            let safe = PhoneConversation.visible(label), offset = safe.hasPrefix("/") || safe.hasPrefix("$") ? 1 : 0
             let highlighted = match(offset == 1 ? String(safe.dropFirst()) : safe, query: token.query)?.positions.map { $0 + offset } ?? []
             options.append(PhoneSlashOption(id: key, kind: kind, label: safe,
                 description: PhoneConversation.visible(context.blocked ?? reason ?? description), inputHint: hint.map(PhoneConversation.visible),
@@ -277,6 +308,13 @@ public enum PhoneSlash {
                       !reserved || named("/" + name) == nil else { continue }
                 let description = command["description"].string ?? "", hint = command["inputHint"].string
                 guard description.utf16.count <= 1000, (hint?.utf16.count ?? 0) <= 500 else { continue }
+                if !invocations.isEmpty {
+                    let key = Data(("/" + name).utf8)
+                    if invocations.contains(key) {
+                        if duplicates[key] == nil { duplicates[key] = command }
+                        continue
+                    }
+                }
                 var matched = match(name, query: token.query, description: description), alias: String?
                 for other in aliases(command) {
                     guard let found = match(other, query: token.query), found.score < matched?.score ?? .max else { continue }
@@ -286,6 +324,21 @@ public enum PhoneSlash {
                     reason: context.firstTurn ? "第一条消息之后可用" : nil,
                     scope: command["scope"].string.flatMap(PhoneSlashOption.Scope.init(rawValue:)), alias: alias)
             }
+        }
+        for skill in skills {
+            let invocation = skill.invocation
+            guard token.initial || invocation.hasPrefix("$"), !reserved || named(invocation) == nil else { continue }
+            let command = duplicates[Data(invocation.utf8)] ?? .null
+            let description = skill.description ?? command["description"].string ?? ""
+            var matched = match(skill.name, query: token.query, description: description), alias: String?
+            if invocation.hasPrefix("/skill:"), let full = match(String(invocation.dropFirst()), query: token.query),
+               full.score < matched?.score ?? .max { matched = full }
+            for other in aliases(command) {
+                guard let found = match(other, query: token.query), found.score < matched?.score ?? .max else { continue }
+                matched = found; alias = other
+            }
+            add(.skill, id: invocation, label: invocation, description: description, text: invocation + " ", matched: matched,
+                hint: command["inputHint"].string, scope: skill.scope, alias: alias)
         }
         for template in templates {
             guard let id = template["id"].string, !id.isEmpty, id.utf16.count <= 128,
@@ -309,7 +362,8 @@ public enum PhoneSlash {
                 add(.action, id: action.rawValue, label: "/" + action.rawValue, description: action.label, text: "/" + action.rawValue + " ",
                     matched: matched, hint: action.inputHint, reason: reason)
             }
-            if context.session, report != nil, token.query == "compact", !commands.contains(where: { equal($0["name"].string, "compact") }) {
+            if context.session, report != nil, token.query == "compact", !invocations.contains(Data("/compact".utf8)),
+               !commands.contains(where: { equal($0["name"].string, "compact") || aliases($0).contains("compact") }) {
                 add(.command, id: "compact", label: "/compact", description: "压缩上下文", text: "/compact ",
                     matched: match("compact", query: token.query, description: "压缩上下文"), reason: "这个 Harness 尚不支持")
             }
@@ -326,7 +380,7 @@ public enum PhoneSlash {
         }.map(\.element)
         let notice: String?
         // Latch's own actions are the built-in Harness's commands: nothing is missing beside them.
-        if !token.initial || !token.query.isEmpty || reserved || sorted.contains(where: { $0.kind == .command }) { notice = nil }
+        if !token.initial || !token.query.isEmpty || reserved || sorted.contains(where: { $0.kind == .command || $0.kind == .skill }) { notice = nil }
         else if context.readingCommands, (report?.isEmpty ?? true) { notice = "正在读取命令列表…" }
         else if let report {
             if !report.isEmpty { notice = "没有可单独列出的 Harness 命令" }

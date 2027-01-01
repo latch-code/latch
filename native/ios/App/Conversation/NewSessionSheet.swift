@@ -55,6 +55,7 @@ struct NewSessionSheet: View {
         var value = PhoneSlashContext(bodyOpen: bodyOpen, canRun: model.canRun, harness: harness)
         value.pending = starting || model.busy || !model.pending.isEmpty; value.firstTurn = fork != nil
         value.commandSource = fork == nil ? draftCatalogue?["source"].string : nil
+        if bodyOpen && fork == nil { value.skills = draftCatalogue?["skills"].array ?? [] }
         let cacheLoading = !draftCommandsKey.isEmpty && draftCommandResult?.key != draftCommandsKey
         let catalogueLoading = readingDraftCatalogue?.hasPrefix(draftCatalogueScope) == true || harness["catalogueRead"]["running"].bool
         value.readingCommands = fork == nil && draftCommands == nil && (cacheLoading || catalogueLoading)

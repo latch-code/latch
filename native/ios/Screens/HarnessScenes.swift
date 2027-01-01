@@ -43,6 +43,9 @@ extension ScreensStage {
             case "option-headings": detail["config"] = .array([headedModels, headedThinking])
             case "tool-pictures": detail["messages"] = toolPictures()
             case "slash-many": detail["commands"] = manyCommands
+            case "slash-skills":
+                detail["commands"] = json(#"[{"name":"skill:notes","description":"读取项目说明"}]"#)
+                detail["skills"] = json(#"[{"name":"audit","invocation":"$audit","scope":"project","description":"核对提交记录"},{"name":"notes","invocation":"/skill:notes","scope":"user"}]"#)
             case "background-one": detail["background"] = .array([backgroundWork.array[0]])
             case "background-many", "background-list":
                 detail["goal"] = goal("active")
@@ -78,7 +81,7 @@ extension ScreensStage {
             }
         }
         // The list stands only over an input that is being written in.
-        if name == "slash-many" { Task { @MainActor in await focusComposer()?.insertText("/") } }
+        if name == "slash-many" || name == "slash-skills" { Task { @MainActor in await focusComposer()?.insertText("/") } }
         if name == "goal-cycle" { cycleGoal(model) }
     }
 

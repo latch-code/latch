@@ -164,7 +164,14 @@ struct SlashSuggestions: View {
         let empty = (menu.commandNotice == nil ? 0 : 44) + (emptyMessage == nil ? 0 : 52)
         return min(198, max(0, maximumHeight), CGFloat(rows + menu.sections.count * 24 + notices + empty + 8))
     }
-    private func source(_ kind: PhoneSlashOption.Kind) -> String { switch kind { case .command: engine; case .template: "提示模板"; case .action: "Latch" } }
+    private func source(_ kind: PhoneSlashOption.Kind) -> String {
+        switch kind {
+        case .command: engine
+        case .skill: "技能"
+        case .template: "提示模板"
+        case .action: "Latch"
+        }
+    }
     private func highlighted(_ option: PhoneSlashOption) -> Text {
         let positions = Set(option.positions)
         var text = Text(""), offset = 0
@@ -220,7 +227,7 @@ struct SlashSuggestions: View {
                 .phoneLift(.control)
         }
         .overlay { RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).strokeBorder(PhoneTheme.floatLine, lineWidth: PhoneSurface.border).allowsHitTesting(false) }
-        .accessibilityElement(children: .contain).accessibilityLabel("命令与提示模板")
+        .accessibilityElement(children: .contain).accessibilityLabel("命令、技能与提示模板")
     }
     private func row(_ option: PhoneSlashOption, searching: Bool) -> some View {
         let selected = active.map { menu.options.indices.contains($0) && menu.options[$0].id == option.id } ?? false
