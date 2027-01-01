@@ -64,6 +64,8 @@ export interface RunStarting {
   runId: string
   /** Cancels the run in its driver, for a stop that began while it is held or before it was announced. */
   cancel(): void
+  /** Every listener of `runStarted` has been called, and none is waited for here: what they still do holds the prompt alone. */
+  announced?(): void
   /** What `runStarted` says about the run, read under the same bound; undefined: it is not to be announced. */
   lookup(): Promise<Pick<SessionLifecycleEvents['runStarted'], 'projectId' | 'folders'> | undefined>
 }
@@ -168,7 +170,9 @@ export class SessionLifecycle {
     // A driver settles a run before it starts the next one, and the hub reads each change as it happens.
     if (this.runs.has(run.sessionId)) this.options.log(`会话 ${run.sessionId} 的上一次运行结束时没有被读到，不再通知它结束`)
     this.runs.set(run.sessionId, run.runId)
-    await this.emit('runStarted', { sessionId: run.sessionId, runId: run.runId, ...facts })
+    const listened = this.emit('runStarted', { sessionId: run.sessionId, runId: run.runId, ...facts })
+    run.announced?.()
+    await listened
   }
 
   /** The announced run of the session whose end someone is waiting to hear about, so its driver's reports are worth reading. */

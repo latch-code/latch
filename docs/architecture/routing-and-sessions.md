@@ -52,7 +52,7 @@ sources:
   - **工具网关与 `lbt1.`**：ACP 驱动获 `0700` `tools/gateway.sock`（`0600`）转发浏览器工具与 `latch-mcp`，每次打开或恢复会话签发读后即删的 `0600` `lbt1.` 令牌文件（非设备凭据，仅限运行中回合调用，L3 中 R2 一律拒绝）。
   - **远程 MCP 与固定源出站**：远程 MCP 仅由 Host 按已确认的源与路径连接、禁重定向、头与令牌不出 Host（[MCP.md](../MCP.md#远程地址)）。Harness 版本检查（仅向 npm、Homebrew、pi 与 Antigravity 四个固定 HTTPS 源发无标识无重定向 GET）、官方 ACP 注册表（`GET /link/api/acp-registry?refresh=1` 仅拉固定 CDN 快照并清洗为裸命令，绝不自动跑 `npx`/`uvx`）与官方插件目录/npm 插件仓库均走注入的出站策略。
   - **第三方插件工具放宽（`pluginToolTrust`）**：第三方插件工具默认兜底 R2；人可在本机经 `policy.change` 确认将单个工具放宽为 `session`（R1）或 `auto`（R0）（先写 `policy.changed`；收紧与重置允许远程 `admin` 免确认执行，卸载插件自动清除），放宽后调用仍保留预览并标记会话已读外部内容。
-- **会话元数据与生命周期事件（`session-lifecycle.ts`）。** 标题、置顶、归档、标签、优先级与看板记号统一存于 `sessions-meta.json`（丢弃驱动自报标签/看板字段）；删除接入会话仅在当次显式传 `?original=1` 且先写 `history.original.deleted` 时才连同原 CLI 会话删除。每次运行分配新 `runId`；Hub 向内部模块有序广播 `runStarted`（首条提示发出前等待 `trackFiles`，最多 15s）、`runSettled`（运行与审批均结束后触发一次）、`sessionArchived` / `sessionDeleted` 与 `hostStopping`（最多等 3s，监听器异常只记脱敏日志不阻断主流程）。
+- **会话元数据与生命周期事件（`session-lifecycle.ts`）。** 标题、置顶、归档、标签、优先级与看板记号统一存于 `sessions-meta.json`（丢弃驱动自报标签/看板字段）；删除接入会话仅在当次显式传 `?original=1` 且先写 `history.original.deleted` 时才连同原 CLI 会话删除。每次运行分配新 `runId`；Hub 向内部模块有序广播 `runStarted`（首条提示发出前等待 `trackFiles`，最多 15s；监听器都收到后 Agent 进程即可先启动）、`runSettled`（运行与审批均结束后触发一次）、`sessionArchived` / `sessionDeleted` 与 `hostStopping`（最多等 3s，监听器异常只记脱敏日志不阻断主流程）。
 
 ### 看板的组
 

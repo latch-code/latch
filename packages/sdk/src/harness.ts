@@ -108,6 +108,11 @@ export interface FileTrackingInput {
   runId: string
   folders: ReadonlyArray<ProjectFolder>
   onChange(result: FileTrackingResult): void
+  /**
+   * Called once the Host's own modules know of the run, so what its tools may do is settled, while the folders are still
+   * being recorded: the driver may start the agent from here on. The prompt waits for the handle all the same.
+   */
+  onAnnounced?(): void
 }
 
 /**

@@ -13926,11 +13926,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * folders as the Host resolves them, and the prompt waits within the bound.
      */
     async function runStarting(harnessId: string, input: FileTrackingInput): Promise<void> {
-      if (!sessionLifecycle.listensToRuns()) return
+      if (!sessionLifecycle.listensToRuns()) return input.onAnnounced?.()
       const { sessionId, runId } = input
       await sessionLifecycle.runStarted({
         sessionId,
         runId,
+        announced: () => input.onAnnounced?.(),
         cancel: () => harnessHub.cancelRun(harnessId, sessionId, runId),
         lookup: async () => {
           const summary = await harnessHub.runSummary(harnessId, sessionId).catch(() => undefined)

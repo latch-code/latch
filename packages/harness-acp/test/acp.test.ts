@@ -5880,6 +5880,49 @@ describe('recording the project folders before an ACP turn', () => {
     expect(stopped.summary.runOutcome).toBe('cancelled')
     expect(received(await f.log(), 'session/prompt')).toHaveLength(1)
   })
+
+  it('starts the agent beside the record once the Host knows of the run, and sends nothing before both are done', async () => {
+    const known: Array<() => void> = []
+    const recorded: Array<() => void> = []
+    const f = await setup(
+      {},
+      {},
+      {},
+      {
+        trackFiles: async input => {
+          await new Promise<void>(resolve => known.push(resolve))
+          input.onAnnounced?.()
+          await new Promise<void>(resolve => recorded.push(resolve))
+          return { finish: async () => ({ files: [] }), dispose: () => {} }
+        },
+      },
+    )
+    const bridge = await f.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: rid() })
+    await until(bridge, sessionId, detail => detail.activity?.phase === 'tracking')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(received(await f.log(), 'initialize')).toHaveLength(0)
+    known[0]!()
+    await until(bridge, sessionId, detail => detail.activity?.phase === 'starting')
+    // The agent is there, the record is not: that is what the turn waits for now.
+    await until(bridge, sessionId, detail => detail.activity?.phase === 'tracking')
+    expect(received(await f.log(), 'session/new')).toHaveLength(1)
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(0)
+    recorded[0]!()
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBeTruthy()
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(1)
+
+    // A stop while the agent starts and the folders are recorded: it is not waited for, and gets nothing.
+    const next = await bridge.createTask({ prompt: 'second', requestId: rid() })
+    await vi.waitFor(() => expect(known).toHaveLength(2))
+    known[1]!()
+    await vi.waitFor(() => expect(recorded).toHaveLength(2))
+    const stopping = bridge.cancel(next.sessionId)
+    recorded[1]!()
+    await stopping
+    expect((await settled(bridge, next.sessionId)).summary.runOutcome).toBe('cancelled')
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(1)
+  })
 })
 
 it('marks a recovered idle ACP file observation partial without changing the conversation order', async () => {

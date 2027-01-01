@@ -4704,6 +4704,49 @@ export class AgentRuntime implements Bridge, SizedBridge {
       .finally(() => run.resolveDone())
   }
 
+  /**
+   * The session on its process, and a record of its folders as they are before the turn. In a large project that takes
+   * as long as a start, so the two go side by side; the process waits only until the Host's modules know of the run,
+   * which settles what tools it is offered. Nothing is sent before both are done. Undefined: stopped before the start.
+   */
+  private async openTurn(run: Run, task: AcpTask): Promise<Binding | undefined> {
+    const attach = async (): Promise<Binding | undefined> => {
+      // A process whose gateway token stopped working, because the service's settings changed, is replaced before the
+      // next turn: its successor gets a token for the service as it is now, or the turn says why it cannot.
+      const stale = this.lives.get(run.taskId)
+      if (stale?.gateway && !stale.gateway.active() && !stale.wire.stopping) await stale.wire.stop('stop', this.limits.stopGraceMs)
+      // Binding also confirms the permission mode, right before the prompt is written.
+      return run.cancelRequested ? undefined : this.attach(run.taskId)
+    }
+    if (task.summary.mode === 'chat' || !this.fileTracking.active) return attach()
+    const show = (phase: 'tracking' | 'starting') => {
+      if (run.cancelRequested || run.activity.phase === phase) return
+      this.phase(run, phase)
+      this.notify(run.taskId)
+    }
+    const folders = task.summary.folders?.length ? task.summary.folders : [{ id: 'default', path: task.acp.cwd }]
+    let recorded = false
+    let recording = Promise.resolve()
+    show('tracking')
+    await new Promise<void>(announced => {
+      recording = this.fileTracking.start(run.taskId, run.id, folders, announced).finally(() => {
+        recorded = true
+        announced()
+      })
+    })
+    if (!this.lives.get(run.taskId)?.initialized) show('starting')
+    const opening = attach()
+    void opening.then(
+      () => {
+        if (!recorded) show('tracking')
+      },
+      () => {},
+    )
+    await recording
+    show('starting')
+    return opening
+  }
+
   private async drive(run: Run): Promise<void> {
     let status: TaskStatus = 'idle'
     const notes: string[] = []
@@ -4714,36 +4757,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       const task = this.task(run.taskId)
       const hadAcpSession = Boolean(task.acp.acpSessionId)
-      if (task.summary.mode !== 'chat' && this.fileTracking.active) {
-        // Recording the folders before the turn can take a while in a large project: said as its own phase.
-        this.phase(run, 'tracking')
-        this.notify(run.taskId)
-        await this.fileTracking.start(
-          run.taskId,
-          run.id,
-          task.summary.folders?.length ? task.summary.folders : [{ id: 'default', path: task.acp.cwd }],
-        )
-      }
-      if (run.cancelRequested) {
+      const opened = await this.openTurn(run, task)
+      if (!opened || run.cancelRequested) {
         status = 'cancelled'
         return
       }
-      if (run.activity.phase === 'tracking') {
-        this.phase(run, 'starting')
-        this.notify(run.taskId)
-      }
-      // A process whose gateway token stopped working, because the service's settings changed, is replaced before the
-      // next turn: its successor gets a token for the service as it is now, or the turn says why it cannot.
-      const stale = this.lives.get(run.taskId)
-      if (stale?.gateway && !stale.gateway.active() && !stale.wire.stopping) await stale.wire.stop('stop', this.limits.stopGraceMs)
-      if (run.cancelRequested) {
-        status = 'cancelled'
-        return
-      }
-      // Binding also confirms the permission mode, right before the prompt is written.
-      let binding = await this.attach(run.taskId)
-      if (!run.cancelRequested && this.toolsStaleOn(binding.live) && this.canReloadConfig(binding.live))
-        binding = await this.attach(run.taskId)
+      let binding = opened
+      if (this.toolsStaleOn(binding.live) && this.canReloadConfig(binding.live)) binding = await this.attach(run.taskId)
       if (run.cancelRequested) {
         status = 'cancelled'
         return
