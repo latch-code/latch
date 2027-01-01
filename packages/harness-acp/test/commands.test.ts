@@ -16,6 +16,7 @@ import type { CommandPolicy } from '../src/profiles/types.ts'
 import { commandCall, commandText, refusedCommand, type ListedCommand } from '../src/runtime/command-policy.ts'
 import { createAcpStore, emptyAcpState } from '../src/store.ts'
 import { fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
+import { commitAll } from './helpers/stored.ts'
 
 let requests = 0
 const rid = () => `command-${++requests}`
@@ -187,7 +188,7 @@ describe('the list a session keeps', () => {
     state.ownCommands = { definitionHash: hash, reportedAt: '2026-12-01T00:00:00.000Z', commands }
     const store = createAcpStore(root)
     await store.load()
-    await store.write(state, { sessions: 'all', header: true })
+    await commitAll(store, state)
     await store.close()
     const again = createAcpStore(root)
     const read = await again.load()

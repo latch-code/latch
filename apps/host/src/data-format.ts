@@ -26,7 +26,8 @@ const current = {
   // Personal chat memory sources, the per-Agent learning preference and inferred brief segments (15).
   // A session keeps up to 500 commands, with whose they are and their other names, the goal its Harness works towards,
   // and turns the Harness began by itself, which open with a `system` row (16).
-  revision: 16,
+  // The sessions of external Harnesses are append-only records, one `.jsonl` each (17).
+  revision: 17,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 

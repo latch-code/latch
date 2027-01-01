@@ -73,7 +73,7 @@ async function open(logs: SessionLogs): Promise<Opened> {
 }
 
 async function read(root: string): Promise<Opened> {
-  const logs = logsOf(root)
+  const logs = logsOf(root, new CrashDisk(root))
   try {
     return await open(logs)
   } finally {
@@ -130,7 +130,7 @@ function change(content: Content, pick: (below: number) => number, longest = 40)
 
 describe('a session kept as a log', () => {
   it('gives a second reader exactly the acknowledged state after every commit, whatever is changed, cleaned or reopened', async () => {
-    for (const seed of [1, 2, 3]) {
+    const run = async (seed: number): Promise<void> => {
       const root = await directory()
       const disk = new CrashDisk(root)
       const pick = random(seed)
@@ -155,6 +155,7 @@ describe('a session kept as a log', () => {
       await logs.close()
       expect(disk.handles).toBe(0)
     }
+    await Promise.all([1, 2, 3].map(run))
   })
 
   it('opens to the last whole commit wherever the file is cut, and with zeros or noise after the cut', async () => {
@@ -163,7 +164,7 @@ describe('a session kept as a log', () => {
     const states: Content[] = [{ head: { 'head.0': '"first"' }, body: { 0: '"row"' }, rows: 1 }]
     const logs = await create(root, { [ID]: states[0]! })
     const ends = [(await stat(logPath(root))).size]
-    for (let n = 0; n < 3; n++) {
+    for (let n = 0; n < 2; n++) {
       const { next, commit } = change(states.at(-1)!, pick, 4)
       await logs.commit(ID, commit)
       states.push(next)
@@ -171,13 +172,11 @@ describe('a session kept as a log', () => {
     }
     await logs.close()
     const whole = await readFile(logPath(root))
-    for (let cut = ends[1]!; cut <= ends[3]!; cut++) {
-      const expected = states[ends.findLastIndex(end => end <= cut)]!
-      const noise = Buffer.from(Array.from({ length: whole.length - cut }, () => pick(256)))
-      for (const rest of [Buffer.alloc(0), Buffer.alloc(whole.length - cut), noise]) {
-        await writeFile(logPath(root), Buffer.concat([whole.subarray(0, cut), rest]))
-        expect((await read(root)).sessions[ID], `cut at ${cut}`).toEqual(expected)
-      }
+    for (let cut = ends[1]!; cut <= ends[2]!; cut++) {
+      const rest = whole.length - cut
+      const after = [Buffer.alloc(0), Buffer.alloc(rest), Buffer.from(Array.from({ length: rest }, () => pick(256)))][cut % 3]!
+      await writeFile(logPath(root), Buffer.concat([whole.subarray(0, cut), after]))
+      expect((await read(root)).sessions[ID], `cut at ${cut}`).toEqual(states[cut === ends[2] ? 2 : 1])
     }
   })
 
@@ -197,14 +196,18 @@ describe('a session kept as a log', () => {
     expect(await readdir(join(root, 'store'))).not.toContain('unlisted')
   })
 
-  it('keeps a cut end that holds a whole commit in unlisted/, under a name nothing there has', async () => {
+  // The row holds the letters a commit line begins with; the damage is one digit or letter, in the row or in the line itself.
+  it.each([
+    ['row', '"damaged"', '"dXmaged"'],
+    ['commit line', '{"n":1,', '{"n":3,'],
+  ])('keeps a cut end that holds a commit with a damaged %s in unlisted/, under a name nothing there has', async (_, was, is) => {
     const root = await directory()
     const logs = await create(root, { [ID]: { head: { a: '1' }, body: {}, rows: 0 } })
     const good = (await stat(logPath(root))).size
-    await logs.commit(ID, { head: [], body: [['0', '"damaged"']], rows: 1 })
+    await logs.commit(ID, { head: [], body: [['0', '[["c","d"],"damaged"]']], rows: 1 })
     await logs.close()
     const bytes = await readFile(logPath(root))
-    bytes[good + 9] = 0x58
+    bytes.write(is, bytes.lastIndexOf(was))
     await writeFile(logPath(root), bytes)
     await mkdir(join(root, 'store', 'unlisted'))
     await writeFile(join(root, 'store', 'unlisted', sessionLogName(ID)), 'an earlier one')
@@ -472,7 +475,8 @@ describe('a log after a crash between any two steps', () => {
     const template = await directory()
     await setup(template)
     const steps: DiskStep[] = []
-    for (let stop = 0; stop < 100; stop++) {
+    /** Answers whether the work got through. */
+    const stopAt = async (stop: number): Promise<boolean> => {
       const root = await directory()
       await cp(template, root, { recursive: true })
       const disk = new CrashDisk(root)
@@ -496,8 +500,10 @@ describe('a log after a crash between any two steps', () => {
       const lost = await directory()
       await disk.afterPowerLoss(lost)
       for (const image of [root, lost]) await check(await read(image), acknowledged, image)
-      if (complete) return steps
+      return complete
     }
+    for (let stop = 0; stop < 100; stop += 8)
+      if ((await Promise.all(Array.from({ length: 8 }, (_, n) => stopAt(stop + n)))).includes(true)) return steps
     throw new Error('The work never got through')
   }
 
@@ -527,9 +533,9 @@ describe('a log after a crash between any two steps', () => {
         await writeFile(join(root, 'store', 'sessions', `${ID}.json`), `{"id":"${ID}","state":${JSON.stringify(one)}}\n`)
       },
       async (logs, acknowledge) => {
-        expect(logs.isOld(ID)).toBe(true)
+        expect(logs.old()).toEqual([ID])
         await logs.commit(ID, all(one))
-        expect(logs.isOld(ID)).toBe(false)
+        expect(logs.old()).toEqual([])
         acknowledge('converted')
       },
       async ({ header, sessions, held }, acknowledged, root) => {

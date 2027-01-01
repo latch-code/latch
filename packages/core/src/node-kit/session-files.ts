@@ -19,10 +19,7 @@ import {
  * as some complete version. Changes to several sessions in one commit land session by session.
  */
 
-/**
- * UTF-16 code units of a text, bytes of a state that comes encoded. Reading the length avoids encoding or counting the
- * small files twice.
- */
+/** UTF-16 code units: reading the length avoids encoding or counting the small files twice. */
 const LARGE_SESSION_LENGTH = 8 * 1024 * 1024
 /**
  * Bytes of small sessions kept encoded for their write in one commit. A session past it is encoded again when its file
@@ -30,15 +27,9 @@ const LARGE_SESSION_LENGTH = 8 * 1024 * 1024
  */
 const ENCODED_AHEAD = 64 * 1024 * 1024
 
-/**
- * A session's state, serialized: its JSON text, or the UTF-8 bytes of that text in pieces, which are joined as they are.
- * A caller that keeps the bytes of what did not change passes pieces, and nothing is encoded again.
- */
-export type SessionState = string | readonly Uint8Array[]
-
 export interface SessionFilesCommit {
-  /** Sessions that may have changed, serialized: a session whose file already holds this state is not written again. */
-  sessions: ReadonlyArray<readonly [id: string, state: SessionState]>
+  /** Sessions that may have changed, as JSON texts: a session whose file already holds this state is not written again. */
+  sessions: ReadonlyArray<readonly [id: string, state: string]>
   /** Every session's ID, in order. A session it leaves out is removed after the index, which names it as removed. */
   order: readonly string[]
   /** The header state, when it may have changed; the last one written stays otherwise. */
@@ -58,22 +49,6 @@ function sessionText(id: string, state: string): string {
   return `{"id":${JSON.stringify(id)},"state":${state}}\n`
 }
 
-const SESSION_END = Buffer.from('}\n')
-
-/** A session's file: a text for a state that is one, the pieces of the same file for a state in pieces. */
-function sessionData(id: string, state: SessionState): SessionState {
-  if (typeof state === 'string') return sessionText(id, state)
-  return [Buffer.from(`{"id":${JSON.stringify(id)},"state":`, 'utf8'), ...state, SESSION_END]
-}
-
-/** What `LARGE_SESSION_LENGTH` is compared with. */
-function lengthOf(data: SessionState): number {
-  if (typeof data === 'string') return data.length
-  let bytes = 0
-  for (const piece of data) bytes += piece.length
-  return bytes
-}
-
 /** `layout` and the session's own file are what this store has written since its first version. */
 export function sessionFiles(options: SessionStoreOptions): SessionFiles {
   const store = sessionDirectory(options, 1, ['.json'])
@@ -82,45 +57,41 @@ export function sessionFiles(options: SessionStoreOptions): SessionFiles {
   const sizes = new Map<string, number>()
 
   /** A session's file as bytes, whose size is noted on the way, and their SHA-256. */
-  function hashed(id: string, data: SessionState, label: 'store.load.hash' | 'store.write.hash'): { bytes: Buffer; digest: string } {
+  function hashed(id: string, data: string, label: 'store.load.hash' | 'store.write.hash'): { bytes: Buffer; digest: string } {
     const done = blockingSection(label)
-    const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.concat(data)
+    const bytes = Buffer.from(data, 'utf8')
     const digest = sha256Hex(bytes)
     sizes.set(id, bytes.length)
     done(bytes.length)
     return { bytes, digest }
   }
 
-  function encoded(id: string, data: SessionState): Buffer<ArrayBuffer> {
+  function encoded(id: string, data: string): Buffer<ArrayBuffer> {
     const bytes = timedSync(
       'store.write.encode',
-      () => (typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.concat(data)),
+      () => Buffer.from(data, 'utf8'),
       result => result.length,
     )
     sizes.set(id, bytes.length)
     return bytes
   }
 
-  function replaceSession(id: string, data: SessionState | Uint8Array): Promise<void> {
+  function replaceSession(id: string, data: string | Uint8Array): Promise<void> {
     // A later file or the directory sync can fail after this rename. A retry must recheck the attempted file.
     digests.delete(id)
-    const content = typeof data === 'string' || data instanceof Uint8Array ? data : Buffer.concat(data)
-    return writeFileAtomic(store.pathOf(id), content, { prefix: store.prefix, syncParent: false, fs: store.fs })
+    return writeFileAtomic(store.pathOf(id), data, { prefix: store.prefix, syncParent: false, fs: store.fs })
   }
 
-  async function writeSessions(
-    entries: ReadonlyArray<readonly [string, SessionState]>,
-    changedOnly: boolean,
-  ): Promise<Map<string, string>> {
-    const small: Array<readonly [string, SessionState | Uint8Array]> = []
-    const large: Array<readonly [string, SessionState]> = []
+  async function writeSessions(entries: ReadonlyArray<readonly [string, string]>, changedOnly: boolean): Promise<Map<string, string>> {
+    const small: Array<readonly [string, string | Uint8Array]> = []
+    const large: Array<readonly [string, string]> = []
     const written = new Map<string, string>()
     let ahead = 0
     for (const entry of entries) {
       const [id, data] = entry
       if (!changedOnly) {
         small.push(entry)
-      } else if (lengthOf(data) >= LARGE_SESSION_LENGTH) {
+      } else if (data.length >= LARGE_SESSION_LENGTH) {
         large.push(entry)
       } else {
         const { bytes, digest } = hashed(id, data, 'store.write.hash')
@@ -181,7 +152,7 @@ export function sessionFiles(options: SessionStoreOptions): SessionFiles {
       const sessions = commit.sessions.map(([id, state]) => {
         store.assertWritable(id)
         if (!index.members.has(id)) throw new Error('A written session must be listed')
-        return [id, sessionData(id, state)] as const
+        return [id, sessionText(id, state)] as const
       })
       if (sessions.length) await store.prepare()
       for (const [id, digest] of await writeSessions(sessions, true)) digests.set(id, digest)

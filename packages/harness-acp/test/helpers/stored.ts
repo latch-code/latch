@@ -1,7 +1,9 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { sessionFileName } from '@latch-code/core/node-kit'
-import { ACP_STORE_DIRECTORY, createAcpStore, type AcpState } from '../../src/store.ts'
+import { sessionLogName } from '@latch-code/core/node-kit'
+import { readStoredSession } from '@latch-code/testkit'
+import { ACP_STORE_DIRECTORY, createAcpStore, type AcpState, type AcpStore } from '../../src/store.ts'
+import type { StoredRow } from '../../src/rows.ts'
 
 /**
  * What the driver has on disk, joined back into the shape of the single `acp.json` it replaced: the index's state with
@@ -18,11 +20,9 @@ export async function storedState(dataDir: string): Promise<any> {
   const tasks: Record<string, unknown> = {}
   const receipts = { ...index.state.receipts }
   for (const id of index.order) {
-    const file = JSON.parse(await readFile(join(directory, 'sessions', sessionFileName(id)), 'utf8')) as {
-      state: { task: unknown; receipts?: Record<string, unknown> }
-    }
-    tasks[id] = file.state.task
-    Object.assign(receipts, file.state.receipts)
+    const session = await readStoredSession(join(directory, 'sessions', sessionLogName(id)))
+    tasks[id] = session.task
+    Object.assign(receipts, session.receipts)
   }
   return { version: 1, ...index.state, tasks, receipts }
 }
@@ -35,9 +35,15 @@ export async function storedText(dataDir: string): Promise<string> {
   const texts = await Promise.all([
     readFile(join(directory, 'index.json'), 'utf8'),
     // A write in progress leaves a temporary file that may be renamed away before it is read; only session files count.
-    ...names.filter(name => name.endsWith('.json')).map(name => readFile(join(sessions, name), 'utf8').catch(() => '')),
+    ...names.filter(name => name.endsWith('.jsonl')).map(name => readFile(join(sessions, name), 'utf8').catch(() => '')),
   ])
   return texts.join('\n')
+}
+
+/** Commits these sessions, or all of them, with all their receipts, and then the index. */
+export async function commitAll(store: AcpStore, state: AcpState<StoredRow>, ids = Object.keys(state.tasks)): Promise<void> {
+  for (const id of ids) await store.commit(state, id, Object.keys(state.receipts))
+  await store.commitIndex(state)
 }
 
 /** Replaces what is on disk with `state`, through the store itself: the driver must be closed. */
@@ -45,7 +51,7 @@ export async function writeStoredState(dataDir: string, state: unknown): Promise
   const store = createAcpStore(dataDir)
   try {
     await store.load()
-    await store.write(state as AcpState, { sessions: 'all', header: true })
+    await commitAll(store, state as AcpState)
   } finally {
     await store.close()
   }

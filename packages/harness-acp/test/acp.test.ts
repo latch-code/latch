@@ -52,8 +52,8 @@ import type {
   ToolGatewayCallContext,
   ProjectFolder,
 } from '@latch-code/sdk'
-import { canonicalJson, sessionFileName, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
-import { FAKE_ACP_AGENT, FAKE_PI_AGENT, startFakeModels, type FakeModels } from '@latch-code/testkit'
+import { canonicalJson, sessionLogName, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
+import { FAKE_ACP_AGENT, FAKE_PI_AGENT, readStoredSession, startFakeModels, type FakeModels } from '@latch-code/testkit'
 import { AcpWire } from '../src/wires/acp.ts'
 import { CODEX_MCP_ARG_CHARS } from '../src/wires/codex.ts'
 import {
@@ -4704,9 +4704,9 @@ describe('ACP sessions across processes', () => {
     await settled(bridge, sessionId)
     const checks = (await fixture.log()).filter(entry => entry.event === 'prompt-store')
     expect(checks.map(entry => entry.marker)).toEqual([undefined, true])
-    const file = JSON.parse(await readFile(join(fixture.dataDir, 'acp-store', 'sessions', sessionFileName(sessionId)), 'utf8'))
-    expect(file.state.task.messages).toContainEqual(expect.objectContaining({ role: 'user', requestId, text: `echo ${marker}` }))
-    expect(Object.values(file.state.receipts)).toContainEqual(expect.objectContaining({ taskId: sessionId, kind: 'prompt' }))
+    const file = await readStoredSession(join(fixture.dataDir, 'acp-store', 'sessions', sessionLogName(sessionId)))
+    expect(file.task.messages).toContainEqual(expect.objectContaining({ role: 'user', requestId, text: `echo ${marker}` }))
+    expect(Object.values(file.receipts!)).toContainEqual(expect.objectContaining({ taskId: sessionId, kind: 'prompt' }))
   })
 
   it('deletes the agent copy of a removed session even when no process holds it', async () => {

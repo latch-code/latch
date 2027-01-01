@@ -184,7 +184,7 @@ it('sums up once what a start recovered from a Host that stopped mid-turn, and s
     },
   )
   task.acp.liveDraft = { id: 'draft-1', text: 'half a reply', reasoning: '', createdAt: at }
-  await store.write(state, { sessions: new Set([sessionId]), header: false })
+  await store.commit(state, sessionId)
   await store.close()
 
   const before = fixture.events.length

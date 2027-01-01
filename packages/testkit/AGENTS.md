@@ -7,6 +7,7 @@
 | `src/{host,presence,tls,crypto}.ts` | `startHostFixture`（`startTestHost` 底层夹具）、`createTestPresence`、`makeTestTls` 与测试设备密钥 |
 | `src/fake-{models,mcp-http,oauth,simulator}.ts` | 只监听回环的假模型、Streamable HTTP 假 MCP、假 OAuth（见 [MCP.md](../../docs/MCP.md#测试替身)）与模拟器替身 |
 | `src/{git-http,gh,documents,property}.ts` | 进程内只读 Git HTTP、`installFakeGh`、Office/PDF 样例与随机属性测试 |
+| `src/session-log.ts` | 读改 Harness 会话存储文件（两种格式），不经产品代码 |
 | `src/{replay,record,history,swift,android}.ts` | 协议帧回放与沙箱录制器、`writeFakeHistory`、Swift 与 Android 互操作夹具编译 |
 | `fixtures/` | `fake-{acp-agent,codex-app-server,pi-agent,mcp-stdio,gh}.mjs`、`replay-agent.mjs`、`record-tee.mjs` 与 `fixtures/replay/` |
 | `vectors/` | 跨端共享向量：`security-v1.json`、`link-v1.json`、`task-delta-v1.json`、`slash-match-v1.json`、`shell-unwrap-v1.json`、`board-v1.json`、`padding-adaptive-v1.json`、`room-fold-v1.json`、`line-diff-v1.json` |

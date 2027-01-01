@@ -24,10 +24,10 @@ import {
  *     ["h","<key>",<json>]   a head record, which replaces the earlier one of that key
  *     ["b","<key>",<json>]   a body record, likewise
  *     ["d","<key>"]          a body record is gone
- *     ["c",{"n":<rows>,"h":{"<head key>":[offset,length],…},"b":<offset>,"s":<crc32>,"l":<bytes>}]
+ *     ["c",{"n":<rows>,"h":{"<head key>":[offset,length],…},"b":<offset>,"l":<bytes>,"s":<crc32>}]
  *
  * A commit is its records and one `c` line, written at the end of the last acknowledged commit and synced before it is
- * acknowledged. `b` is where the commit begins and `s` the CRC-32 of its bytes up to the `c` line; `h` says where every
+ * acknowledged. `b` is where the commit begins and `s` the CRC-32 of its bytes up to that number; `h` says where every
  * current head record lies, so opening reads the end of the file and nothing else; `l` counts the first line and the
  * current records, which is what cleaning keeps.
  *
@@ -52,7 +52,7 @@ const WRITE = constants.O_RDWR | (constants.O_NOFOLLOW ?? 0)
 /** Plain, so that a line's kind and key are read without parsing it. */
 const KEY = /^[\w:./-]{1,200}$/u
 const COMMIT = Buffer.from('["c",')
-const COMMIT_CHECK = /"b":(\d+),"s":(\d+),"l":\d+\}\]\n$/u
+const COMMIT_CHECK = /"b":(\d+),"l":\d+,"s":(\d+)\}\]\n$/u
 
 /** Where a record's line lies, its line break included. */
 type Place = readonly [offset: number, length: number]
@@ -83,17 +83,20 @@ export interface SessionLogs {
   body(id: string, each: (key: string, text: string) => void): Promise<boolean>
   /** Appends what changed; the first commit of a session without a log takes the whole session. Answers the bytes written. */
   commit(id: string, commit: LogCommit): Promise<number>
-  /** Writes the index: every session in order, each with a log by now, and the header when it changed. */
+  /**
+   * Writes the index: the sessions in order, without those whose first commit has not landed, and the header. The files
+   * of sessions that `order` does not name go after it.
+   */
   index(order: readonly string[], header?: string): Promise<void>
   /** Whether the log is worth cleaning: while nobody works in the session, or in any case. */
   wantsCleaning(id: string): 'idle' | 'now' | undefined
   /** Writes the log again without what is out of date. `signal` stops it, and the log stays as it is. */
   clean(id: string, signal?: AbortSignal): Promise<void>
-  /** Deletes the file of a session the index does not list. */
-  discard(id: string): Promise<void>
-  /** Whether the index on disk lists the session, and whether its file is still in the old form. */
+  /** Whether the index on disk lists the session, and whether it may: its file is durable. */
   isListed(id: string): boolean
-  isOld(id: string): boolean
+  has(id: string): boolean
+  /** Sessions whose file is still in the old form. */
+  old(): readonly string[]
   /** Sessions whose file is left as it is; `hold` adds one whose records the caller cannot read. */
   held(): ReadonlyMap<string, string>
   hold(id: string): void
@@ -118,6 +121,21 @@ interface Log {
 
 function firstLine(id: string): Buffer {
   return Buffer.from(`["latch-session",1,${JSON.stringify(id)}]\n`)
+}
+
+const isCommit = (line: Buffer): boolean => line.subarray(0, COMMIT.length).equals(COMMIT)
+
+/** The CRC-32 a commit line should name: `crc` of the records before it, and its own bytes up to that number. */
+const sumOf = (line: Buffer, crc: number): number => crc32(line.subarray(0, line.lastIndexOf(':') + 1), crc)
+
+/** Whether a whole commit line lies in these bytes, which begin where a line does. A record may hold the same letters. */
+function holdsCommit(bytes: Buffer): boolean {
+  let start = 0
+  for (let end = bytes.indexOf(10); end >= 0; end = bytes.indexOf(10, start)) {
+    if (isCommit(bytes.subarray(start, end))) return true
+    start = end + 1
+  }
+  return false
 }
 
 async function readAt(handle: FileHandle, from: number, to: number): Promise<Buffer> {
@@ -217,9 +235,10 @@ async function scan(handle: FileHandle, good: number): Promise<Map<string, Place
   let crc = 0
   await eachLine(handle, good, (line, offset) => {
     const kind = line[2]
-    if (line.subarray(0, COMMIT.length).equals(COMMIT)) {
+    if (isCommit(line)) {
       const check = COMMIT_CHECK.exec(line.toString('latin1', Math.max(0, line.length - 100)))
-      if (!check || Number(check[1]) !== begin || Number(check[2]) !== crc) throw new SessionHeld('invalid', 'A commit does not check out')
+      if (!check || Number(check[1]) !== begin || Number(check[2]) !== sumOf(line, crc))
+        throw new SessionHeld('invalid', 'A commit does not check out')
       for (const [key, place] of changed)
         if (place) body.set(key, place)
         else body.delete(key)
@@ -242,17 +261,17 @@ interface CommitLine {
   n: number
   h: Record<string, Place>
   b: number
-  s: number
   l: number
+  s: number
 }
 
 function parseCommit(line: Buffer, at: number): CommitLine | undefined {
   const whole = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
   try {
-    const { n, h, b, s, l } = (JSON.parse(line.toString('utf8')) as [string, CommitLine])[1]
-    if (![n, b, s, l].every(whole) || b > at) return undefined
+    const { n, h, b, l, s } = (JSON.parse(line.toString('utf8')) as [string, CommitLine])[1]
+    if (![n, b, l, s].every(whole) || b > at) return undefined
     for (const place of Object.values(h)) if (!whole(place[0]) || !whole(place[1]) || place[0] + place[1] > at) return undefined
-    return { n, h, b, s, l }
+    return { n, h, b, l, s }
   } catch {
     return undefined
   }
@@ -267,7 +286,7 @@ async function lastCommit(handle: FileHandle, size: number): Promise<{ commit: C
       const start = bytes.lastIndexOf(10, end - 1) + 1
       if (start === 0) break
       const line = bytes.subarray(start, end + 1)
-      if (line.subarray(0, COMMIT.length).equals(COMMIT)) {
+      if (isCommit(line)) {
         const commit = parseCommit(line, from + start)
         if (commit) {
           let crc = 0
@@ -275,7 +294,7 @@ async function lastCommit(handle: FileHandle, size: number): Promise<{ commit: C
             const stop = Math.min(from + start, at + CHUNK_BYTES)
             crc = crc32(at >= from ? bytes.subarray(at - from, stop - from) : await readAt(handle, at, stop), crc)
           }
-          if (crc === commit.s) return { commit, good: from + end + 1 }
+          if (sumOf(line, crc) === commit.s) return { commit, good: from + end + 1 }
         }
       }
       end = start - 1
@@ -350,8 +369,8 @@ class Draft {
   /** Ends the commit: its bytes, `c` line included, and where they go. */
   seal(rows: number): { bytes: Buffer; at: number } {
     const at = this.begin
-    const line: CommitLine = { n: rows, h: Object.fromEntries(this.heads), b: at, s: this.crc, l: this.live }
-    const bytes = Buffer.concat([...this.parts, Buffer.from(`["c",${JSON.stringify(line)}]\n`)])
+    const line = Buffer.from(`["c",{"n":${rows},"h":${JSON.stringify(Object.fromEntries(this.heads))},"b":${at},"l":${this.live},"s":`)
+    const bytes = Buffer.concat([...this.parts, line, Buffer.from(`${sumOf(line, this.crc)}}]\n`)])
     this.parts = []
     this.crc = 0
     this.bytes = 0
@@ -419,9 +438,8 @@ export function sessionLogs(options: SessionLogsOptions): SessionLogs {
     if (!log.tail) return
     if (log.tail === 'found') {
       const bytes = await readAt(handle, log.good, (await handle.stat()).size)
-      const start = bytes.indexOf(COMMIT)
       // It holds the end of a commit, which someone may have been told of: damage, and not a write a crash stopped.
-      if (start >= 0 && (start === 0 || bytes[start - 1] === 10) && bytes.indexOf(10, start) >= 0) {
+      if (holdsCommit(bytes)) {
         const path = await store.unlistedPath(basename(store.pathOf(id)))
         const copy = await fs.open(path, 'wx', 0o600)
         try {
@@ -482,13 +500,14 @@ export function sessionLogs(options: SessionLogsOptions): SessionLogs {
       } finally {
         await handle.close()
       }
+      // Windows does not replace a file that is open.
+      await shut(id, log)
       await fs.rename(temporary, store.pathOf(id))
     } catch (error) {
       await store.removeFile(temporary).catch(() => {})
       if (signal?.aborted) return undefined
       throw error
     }
-    await shut(id, log)
     const body = new Map<string, Place>()
     for (const [key, place] of draft.body) if (place) body.set(key, place)
     const next: Log = { good: draft.begin, live: draft.live, rows, heads: draft.heads, body, rewrite: true }
@@ -636,10 +655,17 @@ export function sessionLogs(options: SessionLogsOptions): SessionLogs {
     },
 
     async index(order, header) {
-      const next = store.nextIndex(order, header)
-      for (const id of next.members)
-        if (!logs.has(id) && !old.has(id) && !store.held.has(id)) throw new Error('A listed session must have its file')
-      await inLane(INDEX_LANE, () => next.write(forget))
+      const wanted = new Set(order)
+      const next = store.nextIndex(
+        order.filter(id => logsStore.has(id)),
+        header,
+      )
+      const unknown = [...logs.keys(), ...old.keys()].filter(id => !wanted.has(id) && !store.held.has(id))
+      await inLane(INDEX_LANE, async () => {
+        await next.write(forget)
+        // A session given up before the index ever listed it.
+        for (const id of unknown) if (logs.has(id)) await forget(id)
+      })
     },
 
     wantsCleaning(id) {
@@ -655,13 +681,9 @@ export function sessionLogs(options: SessionLogsOptions): SessionLogs {
         if (log && !signal?.aborted) await rewrite(id, log, undefined, signal)
       }),
 
-    async discard(id) {
-      if (store.listed().includes(id)) throw new Error('A listed session is removed from the index first')
-      await forget(id)
-    },
-
     isListed: id => store.listed().includes(id),
-    isOld: id => old.has(id) && !logs.has(id),
+    has: id => old.has(id) || (logs.has(id) && (!logs.get(id)!.rewrite || store.listed().includes(id))),
+    old: () => [...old.keys()].filter(id => !logs.has(id) && !store.held.has(id)),
     held: () => store.held,
     hold: id => void store.held.set(id, 'invalid'),
     sizes: () => new Map([...old, ...[...logs].map(([id, log]) => [id, log.live] as const)]),

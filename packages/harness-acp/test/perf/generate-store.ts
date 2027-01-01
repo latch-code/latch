@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { sessionFileName } from '@latch-code/core/node-kit'
+import { sessionLogName } from '@latch-code/core/node-kit'
 import {
   CONTEXT_EVENT_LIMIT,
   type ContextWindowBreakdown,
@@ -18,6 +18,7 @@ import {
   type ToolKind,
 } from '@latch-code/protocol'
 import { ACP_STORE_DIRECTORY, createAcpStore, type AcpReceipt, type AcpTask } from '../../src/store.ts'
+import { commitAll } from '../helpers/stored.ts'
 
 interface StoreSizes {
   small: { count: number; bytes: number }
@@ -703,14 +704,14 @@ async function generateStore({ directory, store: wanted }: GenerateRequest): Pro
       if (receipt.taskId === hugeId && receipt.kind !== 'create') delete state.receipts[key]
     put(hugeId, 'Synthetic huge session', hugeBuilt.transcript, newest)
     sessions++
-    await store.write(state, { sessions: 'all', header: true })
+    await commitAll(store, state)
   } finally {
     await store.close()
   }
 
   // Writing checks nothing: read the store back as the Host will, and refuse to measure one it would not load whole.
   const reader = createAcpStore(directory)
-  const fileOf = (id: string) => join(directory, ACP_STORE_DIRECTORY, 'sessions', sessionFileName(id))
+  const fileOf = (id: string) => join(directory, ACP_STORE_DIRECTORY, 'sessions', sessionLogName(id))
   let read: GeneratedStore['largest']
   try {
     const { tasks } = await reader.load()

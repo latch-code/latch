@@ -5,6 +5,7 @@ import { createAcpStore, emptyAcpState } from '../src/store.ts'
 import { describe, expect, it } from 'vitest'
 import { promptBlocks, checkedAttachments } from '../src/attachments.ts'
 import type { AttachmentRef } from '@latch-code/protocol'
+import { commitAll } from './helpers/stored.ts'
 const ref: AttachmentRef = {
   id: 'abcdefghijklmnopqrstuv',
   name: 'note.txt',
@@ -28,7 +29,7 @@ describe('ACP prompt attachments', () => {
         revision: 1,
         acp: { cwd: root, turnSeq: 1 },
       }
-      await store.write(state, { sessions: 'all', header: true })
+      await commitAll(store, state)
       await store.close()
       store = createAcpStore(root)
       expect((await store.load()).tasks['task-attachment']!.messages[0]).toMatchObject({ attachments: [ref, movie], fileRefs })

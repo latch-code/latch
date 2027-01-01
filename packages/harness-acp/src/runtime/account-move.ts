@@ -21,7 +21,7 @@ interface AccountMovesHost {
   readonly lives: ReadonlyMap<string, Live>
   catalogue(): HarnessCatalogue | undefined
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   flush(taskId?: string): Promise<void>
 }
@@ -186,7 +186,7 @@ export class AccountMoves {
     if (!acp.startConfig.length) delete acp.startConfig
     this.host.touch(task)
     this.host.mark(task.summary.id)
-    await this.host.flush()
+    await this.host.flush(id)
     this.host.notify(id)
   }
 

@@ -38,7 +38,7 @@ interface OwnTurnsHost {
   readonly fileTracking: Pick<RunFileTracking, 'start'>
   onNotification(live: Live, method: string, params: unknown): void
   touch(task: AcpTask): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   phase(run: Run, phase: NonNullable<DriverTaskDetail['activity']>['phase'], toolName?: string, since?: string): void
   holdIdle(live: Live): void

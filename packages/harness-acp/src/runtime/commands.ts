@@ -45,7 +45,7 @@ interface CommandReadsHost {
   /** New sessions whose Host metadata has not settled (`extensionReportReady`): a report of one waits for it. */
   readonly pendingReportSources: ReadonlyMap<string, Promise<void>>
   now(): string
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   ready(): Promise<void>
   assertOpen(): void

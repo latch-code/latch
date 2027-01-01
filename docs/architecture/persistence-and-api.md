@@ -46,16 +46,17 @@ sources:
 | `plugin-settings/`、`plugin-services/`、`plugin-packages/`、`plugin-data/<pluginId>/` | 插件普通值与秘密值（strict `0600`）、托管服务固定端口 `ports.json` 与 `0700` 家目录、自定义插件资产与页面沙箱数据 |
 | `mcp/servers.json`、`mcp/secrets.json`、`mcp-ended.json` | MCP 服务器定义、秘密值与登出待清理标记（`0700`/`0600`） |
 | `sessions-meta.json`、`session-folders.json`、`general-home.json`、`history-imports.json`、`task-create-receipts.json(.log)` | 跨 Harness 会话元数据与审批/取消/交付/配置回执、自有会话文件夹映射、通用家迁移记录、历史接入回执、最近 4,096 条跨机建会话回执日志 |
-| `sessions/runtime-store/`（`runtime.lock`）、`harnesses/<id>/acp-store/`（`acp.lock`） | Standard 与 ACP 的每会话单文件存储：`index.json`（顺序、删除墓碑与建会话回执）+ `sessions/<id>.json`；另含 `harnesses/quota-resets.json`（额度重置幂等回执） |
+| `sessions/runtime-store/`（`runtime.lock`）、`harnesses/<id>/acp-store/`（`acp.lock`） | Standard 与 ACP 的每会话单文件存储：`index.json`（顺序、删除墓碑与建会话回执）+ Standard 的 `sessions/<id>.json`（整份替换）或 ACP 的 `sessions/<id>.jsonl`（只追加）；另含 `harnesses/quota-resets.json`（额度重置幂等回执） |
 | `queues.json`、`questions.json`、`review-notes/`、`session-reviews/`、`snapshots/`、`attachments/`、`file-references/` | 排队输入、提问与异步回答回执、行级反馈、跨 Agent 会话审查、每轮文件快照、分片附件私有存储、会话提及路径索引 |
 | `agents/`（`custom.json`、`mentions.json`、`agent-batches.json`、`plugin-triggers.json`、`plugin-replies.json`、`github-wakes.json`、`rooms/`、`avatars/`）、`automations.json`、`handoffs/handoffs.json`、`work/`（`items.json`、`threads/`、`teams.json`、`team-presets.json`）、`native/` | 我的 Agent 生态、定时、交接、待办/讨论/团队/编制以及手机中继配置与目录信任 |
 
 ### 启动次序、单会话增量落盘与崩溃恢复
 
 - **两段启动次序。** `pnpm start`：获取 `host.lock` → 核对无未取锁运行实例 → 清理插件旧代并加载 `--plugin` → （macOS）按需构建确认组件 → `startServer` → 写 `host.json`。`startServer` 内部严格按序：校验 `0700` 数据目录 → 打开并校验审计链 → Host 身份 → `policy.json` → 设备与撤销重放 → 运行目录 → 配置/MCP/插件设置 → 时间机器排除 → TLS 材料 → 启动目录与项目可用性 → 挂载插件与 Harness → 打开监听入口 → 写 `host.started` → 写 `project-context.json`。
-- **单会话文件原子落盘与行级字节缓存。** 所有配置写入采用「同目录临时文件 → fsync → 原子 rename → 目录 fsync」；损坏配置报 500 `config-corrupt` 并保留现场。会话存储先写变更的 `sessions/<id>.json` 并同步目录，再写 `index.json`，确保回执绝不早于所属会话落盘：
+- **每会话一个文件，崩溃后读到的总是某次完整提交。** 所有配置写入采用「同目录临时文件 → fsync → 原子 rename → 目录 fsync」；损坏配置报 500 `config-corrupt` 并保留现场。会话存储先写变更的会话文件，再写 `index.json`，确保回执绝不早于所属会话落盘：
   - 单会话文件损坏仅挂起该会话（计入 `heldTaskIds`，阻止待办误删关联），不影响其他会话；索引不一致或损坏直接拒绝启动且不改文件。旧单文件 `runtime.json` / `acp.json` 迁移逐字节核验一致后删除原文件。
-  - ≥ 8 MiB 的大体积会话异步计算 UTF-8 SHA-256 并复用同一字节缓冲落盘；ACP 进一步对已冻结的不可变消息行按对象引用缓存 UTF-8 字节（全局上限 128 MiB LRU），提交时仅序列化变更行后逐字节拼接。
+  - Standard 每次提交整份替换会话文件，≥ 8 MiB 的会话异步计算 SHA-256。
+  - ACP 的会话文件是只追加的记录（`packages/core/src/node-kit/session-log.ts`）：一次提交把变更的记录与一行提交行（带覆盖整次提交的 CRC-32）一次写入并 `datasync`，代价只随变更量增长。打开时从末尾找到最后一个校验通过的提交，其后的内容视为中断的写入，下次写入时截去（其中若有完整却校验不过的提交，先留一份到 `unlisted/`）；中途任一提交校验不过则挂起该会话。过时记录超过现有内容一倍时在会话空闲时重写文件。旧版的 `sessions/<id>.json` 照常读取，启动 10 秒后在后台逐个改写，新文件读回无误后才删除旧文件。
 
 | 恢复与重试场景 | 状态机契约 |
 | --- | --- |

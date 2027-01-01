@@ -230,7 +230,7 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 
 ### 持久化与恢复
 
-`acp-store/` 单会话文件布局、`acp.lock` 开机标识与命名空间锁接管、`liveDraft` 自适应流式落盘、按 CLI 清理原生会话记录及附件交付。[详见 harnesses/sessions-and-mapping.md](harnesses/sessions-and-mapping.md#持久化与恢复)。
+`acp-store/` 只追加的会话记录、`acp.lock` 开机标识与命名空间锁接管、`liveDraft` 自适应流式落盘、按 CLI 清理原生会话记录及附件交付。[详见 harnesses/sessions-and-mapping.md](harnesses/sessions-and-mapping.md#持久化与恢复)。
 
 ### CLI 自己的存储
 

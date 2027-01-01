@@ -1,8 +1,9 @@
-import { readFile, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { AUTO_CONTINUE_CONFIG_ID, CONTINUATION_PROMPT, RESEED_CONFIG_ID, type Message } from '@latch-code/protocol'
-import { sessionFileName } from '@latch-code/core/node-kit'
+import { sessionLogName } from '@latch-code/core/node-kit'
+import { readStoredSession } from '@latch-code/testkit'
 import { createAcpStore } from '../src/store.ts'
 import { alive, assistantText, fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
 
@@ -48,12 +49,12 @@ it('settles the subagents an idle session still showed as working when the Host 
     ]),
     subagent('finished', 'done', [step('finished-step', 'completed')]),
   )
-  await store.write(state, { sessions: new Set([lost]), header: false })
+  await store.commit(state, lost)
   await store.close()
-  const file = (id: string) => join(fixture.dataDir, 'acp-store', 'sessions', sessionFileName(id))
+  const file = (id: string) => join(fixture.dataDir, 'acp-store', 'sessions', sessionLogName(id))
   const seen = async (id: string) => {
     const { ino, mtimeMs } = await stat(file(id))
-    return { ino, mtimeMs, text: await readFile(file(id), 'utf8') }
+    return { ino, mtimeMs, text: JSON.stringify(await readStoredSession(file(id))) }
   }
   const before = { lost: await seen(lost), quiet: await seen(quiet) }
   const updatedAt = state.tasks[lost]!.summary.updatedAt

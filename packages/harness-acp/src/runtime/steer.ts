@@ -53,7 +53,7 @@ interface TurnSteeringHost {
   readonly runs: ReadonlyMap<string, Run>
   /** Prompts being recorded: a request identifier serves one of the two. */
   readonly inflight: ReadonlyMap<string, unknown>
-  readonly writePump: Pick<WritePump, 'changeReceipt' | 'markWrite'>
+  readonly writePump: Pick<WritePump, 'changeReceipt'>
   readonly catalogueReads: Pick<CatalogueReads, 'routedCapabilities'>
   readonly commandReads: Pick<CommandReads, 'actsInTurn' | 'assertSendable' | 'ownCommandThat' | 'waitsForTurn'>
   readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment'>
@@ -64,7 +64,7 @@ interface TurnSteeringHost {
   assertUsable(task: AcpTask): void
   assertNotChecking(sessionId: string): void
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   flush(taskId?: string): Promise<void>
   runAccountName(run: Run): string
@@ -137,7 +137,6 @@ export class TurnSteering {
     ) {
       // The caller now sends or queues the text as a turn; a retry must get that answer, not steer it into the turn.
       this.host.writePump.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'steer', steer: 'prompt-required' })
-      this.host.writePump.markWrite()
       await this.host.flush(sessionId)
       return 'prompt-required'
     }
@@ -194,7 +193,6 @@ export class TurnSteering {
       ? codexQuestionReply(this.context, this.host.task(run.taskId), options.questionReply, run.id, prompt, userText)
       : prompt
     this.host.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' })
-    this.host.writePump.markWrite()
     await this.host.flush(run.taskId)
     let blocks: unknown[] | undefined
     try {
@@ -207,14 +205,12 @@ export class TurnSteering {
       this.host.assertNotChecking(run.taskId)
     } catch (error) {
       this.host.writePump.changeReceipt(key)
-      this.host.writePump.markWrite()
       await this.host.flush(run.taskId)
       throw error
     }
     // Writing the receipt and rechecking the devices may outlast the turn the person saw.
     if (!blocks || this.host.runs.get(run.taskId) !== run || !this.steerable(run)) {
       this.host.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
-      this.host.writePump.markWrite()
       await this.host.flush(run.taskId)
       return 'prompt-required'
     }
@@ -273,7 +269,6 @@ export class TurnSteering {
       if (added || this.host.state.receipts[key]?.steer !== 'sending') return
       this.host.writePump.changeReceipt(key)
       steersSinceOutput.delete(requestId)
-      this.host.writePump.markWrite()
       void this.host.flush(run.taskId).catch(() => {})
     }
     // The name the person gives with one is reported while it is carried out, and is theirs as with a turn that begins so.
@@ -326,7 +321,6 @@ export class TurnSteering {
         this.host.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
       else this.host.writePump.changeReceipt(key)
     }
-    this.host.writePump.markWrite()
     await this.host.flush(run.taskId)
     this.host.notify(run.taskId)
     if (outcome === 'injected') return 'injected'

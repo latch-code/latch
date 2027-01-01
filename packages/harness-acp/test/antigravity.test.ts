@@ -41,6 +41,7 @@ import {
 } from '../src/profiles/subagent-calls.ts'
 import { createAcpStore, emptyAcpState } from '../src/store.ts'
 import { replayTranscript } from './helpers/replay.ts'
+import { commitAll } from './helpers/stored.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -2411,7 +2412,7 @@ it('normalizes delegation calls across Claude, OpenCode, Goose and Antigravity a
     revision: 1,
     acp: { turnSeq: 1, cwd: storeDir },
   }
-  await store.write(state, { sessions: 'all', header: true })
+  await commitAll(store, state)
   await store.close()
   const reloadedStore = createAcpStore(storeDir)
   const reloaded = await reloadedStore.load()
@@ -3652,7 +3653,7 @@ it('recovers an already-persisted model-less unprompted session even when its st
       configSource: 'options',
     },
   }
-  await store.write(state, { sessions: 'all', header: true })
+  await commitAll(store, state)
   await store.close()
 
   const { bridge } = await openFakeAntigravity({

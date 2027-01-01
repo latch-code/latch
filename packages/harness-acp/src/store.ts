@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { z } from 'zod'
 import {
   CONTEXT_EVENT_LIMIT,
@@ -47,12 +48,16 @@ import { AppError } from '@latch-code/sdk'
 import {
   blockingSection,
   bootId,
+  deepFreeze,
+  freezeLoadedRows,
   pidNamespace,
   SessionFilesError,
-  sessionFiles,
+  sessionLogs,
+  sha256Hex,
   timedSync,
   type AtomicWriteFs,
-  type SessionState,
+  type LogCommit,
+  type LogRecord,
 } from '@latch-code/core/node-kit'
 import { ERROR_CODE, runEndSchema } from '@latch-code/core/run-end'
 import type { ConfigSource } from './mapping.ts'
@@ -60,7 +65,7 @@ import { sessionGoal } from './protocol.ts'
 import { harnessQuota } from './quota.ts'
 import { contextBreakdown, contextCompaction, contextEpoch, contextSource } from './context-telemetry.ts'
 import { suggestedItemId, suggestedQuestions } from './questions.ts'
-import { RowBytesBySession, sessionJson, type RowBytes } from './row-json.ts'
+import type { StoredRow } from './rows.ts'
 
 interface LiveDraft {
   id: string
@@ -874,29 +879,29 @@ export function emptyAcpState(): AcpState {
   return { version: 1, tasks: {}, receipts: {} }
 }
 
-/** What changed since the last write (`AcpStore.write`). */
-export interface AcpChanges {
-  /** The sessions whose record may have changed, or every one. */
-  sessions: ReadonlySet<string> | 'all'
-  /** The catalogue, quota, or another top-level field changed. */
-  header: boolean
-  /** Changed receipt keys and their session IDs, including ones that were removed. */
-  receipts?: ReadonlyMap<string, string>
-}
-
 export interface AcpStore {
   load(): Promise<AcpState>
   /**
-   * Writes the sessions `changes` names, then the index when it changed (commit order in `sessionFiles`). The state is
-   * serialized before the first await, so whatever changes while the write runs waits for the next one.
+   * Commits what changed of one session since its last acknowledged commit, as one: its record, its rows and its prompt
+   * and steer receipts, of which `receipts` names the keys that may have changed. Everything is taken from the state
+   * before the first await, and every row is frozen from then on: a later edit replaces it. Answers the bytes written.
    */
-  write(state: AcpState<unknown>, changes: AcpChanges): Promise<void>
+  commit(state: AcpState<StoredRow>, id: string, receipts?: Iterable<string>): Promise<number>
+  /** Commits the order, the receipts of the index and the caches, leaving out sessions that have no file yet. */
+  commitIndex(state: AcpState<StoredRow>): Promise<void>
+  /** Whether the index on disk lists the session. */
+  isListed(id: string): boolean
+  /** Sessions whose file is still in the form of earlier versions: their next commit writes them in this one. */
+  old(): readonly string[]
+  /** As for `sessionLogs`. */
+  wantsCleaning(id: string): 'idle' | 'now' | undefined
+  clean(id: string, signal?: AbortSignal): Promise<void>
   /**
    * Sessions the index lists whose file did not read back at load: not in the state, never written or removed, so the
    * list of sessions is not whole while any is held.
    */
   held(): readonly string[]
-  /** Bytes of each session's file, as last read or written. */
+  /** Bytes of each session's current records, as last read or written. */
   sizes(): ReadonlyMap<string, number>
   close(): Promise<void>
 }
@@ -936,47 +941,100 @@ function headerText(state: AcpState<unknown>, receipts: Record<string, AcpReceip
   )
 }
 
-function sessionStateText(task: AcpTask<unknown>, receipts: string | undefined): string {
-  const json = timedSync(
-    'store.write.stringify',
-    () => JSON.stringify(task),
-    text => text.length,
-  )
-  return `{"task":${json}${receipts === undefined ? '' : `,"receipts":${receipts}`}}`
-}
+/** Fields of a task, and of its `acp`, that are large or rarely change: each has a head record of its own. */
+const TASK_RECORDS = ['config', 'commands', 'skills', 'plan', 'usageReport', 'windowSteps', 'contextEvents'] as const
+const ACP_RECORDS = [
+  'liveDraft',
+  'seed',
+  'leadContext',
+  'leadAttachments',
+  'brief',
+  'note',
+  'turnSessionTotals',
+  'accountMove',
+  'codexMemberTurns',
+  'sessionAccounts',
+  'earlierSessionIds',
+  'fork',
+] as const
+const TASK_KEY = 'task'
+const ACP_PREFIX = 'acp.'
+const RECEIPT_PREFIX = 'receipt/'
 
-/** The bytes of `sessionStateText`, in pieces: the rows remembered in `rows` are not serialized again (row-json.ts). */
-function sessionStatePieces(
-  task: AcpTask<unknown>,
-  receipts: string | undefined,
-  rows: RowBytes,
-): { pieces: Uint8Array[]; remembered: number } {
-  return timedSync(
-    'store.write.stringify',
-    () => sessionJson(task, rows, '{"task":', receipts === undefined ? '}' : `,"receipts":${receipts}}`),
-    json => json.chars,
-  )
-}
-
-/** Each session's own receipts and those the index keeps (`inIndex`). */
-interface ReceiptGroups {
-  index: Record<string, AcpReceipt>
-  sessions: Map<string, Record<string, AcpReceipt>>
-}
-
-function sessionReceipts(groups: ReceiptGroups, id: string): Record<string, AcpReceipt> {
-  let own = groups.sessions.get(id)
-  if (!own) groups.sessions.set(id, (own = {}))
-  return own
-}
-
-function groupReceipts(state: AcpState<unknown>): ReceiptGroups {
-  const groups: ReceiptGroups = { index: {}, sessions: new Map() }
-  for (const [key, receipt] of Object.entries(state.receipts)) {
-    if (inIndex(receipt, state.tasks)) groups.index[key] = receipt
-    else sessionReceipts(groups, receipt.taskId)[key] = receipt
+/** The head records of a task: `task` has whatever has no record of its own. */
+function headRecords(task: AcpTask<unknown>): Array<[key: string, value: unknown]> {
+  const rest: Record<string, unknown> = { ...task, messages: undefined }
+  const acp: Record<string, unknown> = { ...task.acp }
+  const records: Array<[string, unknown]> = []
+  for (const key of TASK_RECORDS) {
+    records.push([key, task[key]])
+    delete rest[key]
   }
-  return groups
+  for (const key of ACP_RECORDS) {
+    records.push([`${ACP_PREFIX}${key}`, task.acp[key]])
+    delete acp[key]
+  }
+  return [[TASK_KEY, { ...rest, acp }], ...records]
+}
+
+/** A session from its head records, without its rows: how many there are is the log's `rows`. */
+function readHead(head: ReadonlyMap<string, string>): { task: unknown; receipts: Record<string, unknown> } {
+  const fields: Record<string, unknown> = {}
+  const acp: Record<string, unknown> = {}
+  const receipts: Record<string, unknown> = {}
+  let base: { acp?: object } = {}
+  for (const [key, text] of head) {
+    const value: unknown = JSON.parse(text)
+    if (key === TASK_KEY) base = value as typeof base
+    else if (key.startsWith(ACP_PREFIX)) acp[key.slice(ACP_PREFIX.length)] = value
+    else if (key.startsWith(RECEIPT_PREFIX)) receipts[key.slice(RECEIPT_PREFIX.length)] = value
+    else fields[key] = value
+  }
+  return { task: { ...base, ...fields, acp: { ...base.acp, ...acp }, messages: [] }, receipts }
+}
+
+type RowChange = readonly [key: string, row: StoredRow | undefined]
+
+/**
+ * The rows of `after` that are other objects than those of `before`, frozen, and those that are gone. Row `n` has the key
+ * `n`, step `m` of its subagent `n/m`. Rows are told apart by identity alone: a stored row is frozen, so an edit is a new one.
+ */
+function changedRows(before: readonly StoredRow[], after: readonly StoredRow[], prefix = '', changes: RowChange[] = []): RowChange[] {
+  for (let index = 0; index < Math.max(before.length, after.length); index++) {
+    const row = after[index]
+    if (row === before[index]) continue
+    const key = `${prefix}${index}`
+    changes.push([key, deepFreeze(row)])
+    changedRows(before[index]?.subagent?.steps ?? [], row?.subagent?.steps ?? [], `${key}/`, changes)
+  }
+  return changes
+}
+
+/** A row's own record: of its subagent's steps, which have records themselves, it holds the number. */
+function rowText(row: StoredRow): string {
+  return JSON.stringify(row.subagent ? { ...row, subagent: { ...row.subagent, steps: row.subagent.steps.length } } : row)
+}
+
+/** The records of these rows, each serialized when the log asks for it. */
+function bodyRecords(changes: readonly RowChange[]): LogCommit['body'] {
+  return {
+    *[Symbol.iterator]() {
+      for (const [key, row] of changes) yield [key, row && rowText(row)] as const
+    },
+  }
+}
+
+/** Takes the row `key` and the steps below it out of a log's body records, through the schema of a message. */
+function readRow(records: Map<string, unknown>, key: string): Message {
+  const record = records.get(key) as { subagent?: { steps?: unknown } } | undefined
+  if (!record) throw new Error('A row is missing')
+  records.delete(key)
+  if (!record.subagent) return message.parse(record) as Message
+  const { steps } = record.subagent
+  if (typeof steps !== 'number' || steps > records.size) throw new Error('The steps of a row are missing')
+  const row = message.parse({ ...record, subagent: { ...record.subagent, steps: [] } }) as Message
+  for (let step = 0; step < steps; step++) row.subagent!.steps.push(readRow(records, `${key}/${step}`))
+  return row
 }
 
 function checkReceipts(state: AcpState, held: ReadonlySet<string>): void {
@@ -1036,36 +1094,104 @@ async function staleLock(lock: z.infer<typeof lockSchema>, platform: LockPlatfor
 }
 
 /**
- * Single-writer store under the driver's data directory: a lock file, and one file per session beside an index
- * (`sessionFiles`), each written atomically. The single `acp.json` of earlier versions is migrated on the first load and
- * deleted once the layout reads back as its migration.
+ * Single-writer store under the driver's data directory: a lock file, and one append-only log per session beside an
+ * index (`sessionLogs`). Sessions of earlier versions, one JSON file each, are read as they are and written as logs by
+ * their next commit; the single `acp.json` before those is migrated on the first load and deleted once every log and the
+ * index read back as its migration.
  */
 export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): AcpStore {
   const lockFile = join(dataDir, 'acp.lock')
   const token = randomUUID()
   const platform = options.platform ?? hostPlatform
   const log = options.log ?? (text => console.error(`[Latch] ${text}`))
-  const files = sessionFiles({
+  const files = sessionLogs({
     directory: join(dataDir, ACP_STORE_DIRECTORY),
     legacyFile: join(dataDir, ACP_LEGACY_FILE),
     prefix: '.acp-',
     emptyHeader: headerText(emptyAcpState(), {}),
     ...(options.fs ? { fs: options.fs } : {}),
+    kept: path => log(`Harness 会话存储里有一次写入没有通过校验，已移到 ${path}，会话停在它之前的内容`),
   })
   let owned = false
   let loaded = false
   let closed = false
-  let groups: ReceiptGroups = { index: {}, sessions: new Map() }
-  const receiptTexts = new Map<string, string>()
-  const rowBytes = new RowBytesBySession()
-  /** The receipt cache advances before disk I/O. Retry those session files if the commit fails. */
-  let uncommittedSessions: ReadonlySet<string> | undefined
-  /** A previous layout placed a receipt in a different file than the current grouping rules would. */
-  let regroup = false
-  let order: string[] = []
-  /** Listed sessions whose file did not read back at load (`SessionFilesLoaded.held`). */
-  let heldIds: readonly string[] = []
-  let headerNeededForHeld = false
+  /** Each session as its log has it: the rows themselves, and the SHA-256 of every head record's text. */
+  const saved = new Map<string, { rows: readonly StoredRow[]; heads: ReadonlyMap<string, string> }>()
+  /** Receipts of listed sessions that an earlier version left in the index: they stay there. */
+  const indexed = new Set<string>()
+
+  /**
+   * What the session's next commit says, and what its log then holds. `receipts`: the keys to look at; every one of the
+   * session's when it has no log yet.
+   */
+  function changes(state: AcpState<StoredRow>, id: string, receipts: Iterable<string>): { commit: LogCommit; next: () => void } {
+    const task = state.tasks[id]!
+    const before = saved.get(id)
+    const heads = new Map(before?.heads)
+    const head: Array<[string, string | undefined]> = []
+    const put = (key: string, value: unknown): void => {
+      const text = value === undefined ? undefined : JSON.stringify(value)
+      const digest = text === undefined ? undefined : sha256Hex(text)
+      if (digest === heads.get(key)) return
+      head.push([key, text])
+      if (digest === undefined) heads.delete(key)
+      else heads.set(key, digest)
+    }
+    for (const [key, value] of headRecords(task)) put(key, value)
+    for (const key of before ? receipts : Object.keys(state.receipts)) {
+      const receipt = state.receipts[key]
+      const own = receipt?.taskId === id && receipt.kind !== 'create' && !indexed.has(key)
+      put(`${RECEIPT_PREFIX}${key}`, own ? receipt : undefined)
+    }
+    const rows = task.messages.slice()
+    return {
+      commit: { head, body: bodyRecords(changedRows(before?.rows ?? [], rows)), rows: rows.length },
+      next: () => void saved.set(id, { rows, heads }),
+    }
+  }
+
+  /** Reads the rows of one session, frozen; a log that does not read back is held back. */
+  async function readRows(id: string, rows: number): Promise<Message[] | undefined> {
+    const records = new Map<string, unknown>()
+    if (!(await files.body(id, (key, text) => void records.set(key, JSON.parse(text))))) return undefined
+    const messages: Message[] = []
+    let since = performance.now()
+    let done = blockingSection('store.load.schema')
+    try {
+      for (let index = 0; index < rows; index++) {
+        messages.push(deepFreeze(readRow(records, String(index))))
+        if (performance.now() - since < 4) continue
+        done()
+        await nextTurn()
+        since = performance.now()
+        done = blockingSection('store.load.schema')
+      }
+      done()
+      return messages
+    } catch {
+      files.hold(id)
+      return undefined
+    }
+  }
+
+  function readSession(id: string, record: LogRecord): { task: AcpTask; receipts: Record<string, AcpReceipt>; rows?: number } {
+    const session = sessionSchema.parse('old' in record ? record.old : readHead(record.head)) as {
+      task: AcpTask
+      receipts?: Record<string, AcpReceipt>
+    }
+    if (session.task.summary.id !== id) throw new Error('Task identity mismatch')
+    const { task, receipts = {} } = session
+    for (const receipt of Object.values(receipts))
+      if (receipt.taskId !== id || receipt.kind === 'create') throw new Error('Receipt of another session')
+    if ('old' in record) return { task, receipts }
+    const heads = new Map([...record.head].map(([key, text]) => [key, sha256Hex(text)]))
+    saved.set(id, { rows: [], heads })
+    return { task, receipts, rows: record.rows }
+  }
+
+  function assertOpen(): void {
+    if (!owned || !loaded || closed) throw new Error('ACP store is not open')
+  }
 
   async function acquire(): Promise<void> {
     await mkdir(dataDir, { recursive: true, mode: 0o700 })
@@ -1128,62 +1254,52 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
       if (closed) throw new Error('ACP store is closed')
       if (!owned) await acquire()
       try {
-        let state: AcpState | undefined
+        let state = emptyAcpState()
         const read = await files.open({
           header: value => headerSchema.parse(value),
-          session: (id, value) => {
-            const session = sessionSchema.parse(value) as { task: AcpTask; receipts?: Record<string, AcpReceipt> }
-            if (session.task.summary.id !== id) throw new Error('Task identity mismatch')
-            for (const receipt of Object.values(session.receipts ?? {}))
-              if (receipt.taskId !== id || receipt.kind === 'create') throw new Error('Receipt of another session')
-            return session
-          },
+          session: readSession,
           legacy: text => {
             const value = stateSchema.parse(JSON.parse(text)) as AcpState
-            for (const [id, task] of Object.entries(value.tasks)) {
-              if (task.summary.id !== id) throw new Error('Task identity mismatch')
-            }
+            for (const [id, task] of Object.entries(value.tasks)) if (task.summary.id !== id) throw new Error('Task identity mismatch')
             checkReceipts(value, new Set())
-            const groups = groupReceipts(value)
+            const own = Object.entries(value.receipts).filter(([, receipt]) => inIndex(receipt, value.tasks))
             return {
-              header: headerText(value, groups.index),
-              sessions: Object.entries(value.tasks).map(([id, task]) => {
-                const own = groups.sessions.get(id)
-                return [id, sessionStateText(task, own && JSON.stringify(own))] as const
-              }),
+              header: headerText(value, Object.fromEntries(own)),
+              sessions: Object.keys(value.tasks).map(id => [id, changes(value, id, []).commit] as const),
             }
           },
           // Before opening tidies anything: a receipt in the index whose session the index does not list is damage, and
           // the session's file, if it is there, is kept as it is.
-          verify: opened => {
-            const { receipts, ...rest } = opened.header as Omit<AcpState, 'version' | 'tasks'>
-            const assembled: AcpState = { ...rest, version: 1, tasks: {}, receipts: { ...receipts } }
-            groups.index = { ...receipts }
-            for (const [id, session] of opened.sessions) {
-              assembled.tasks[id] = session.task
-              if (!session.receipts) continue
-              if (Object.keys(session.receipts).some(key => Object.hasOwn(assembled.receipts, key))) regroup = true
-              Object.assign(assembled.receipts, session.receipts)
-              groups.sessions.set(id, session.receipts)
-              receiptTexts.set(id, JSON.stringify(session.receipts))
+          verify: async ({ header, sessions }) => {
+            const pending = sessions.values()
+            const reader = async (): Promise<void> => {
+              for (const [id, { task, rows }] of pending) {
+                if (rows === undefined) await freezeLoadedRows([task])
+                else task.messages = (await readRows(id, rows)) ?? []
+              }
             }
-            regroup ||= Object.values(receipts).some(receipt => !inIndex(receipt, assembled.tasks))
-            checkReceipts(assembled, new Set(opened.held.map(({ id }) => id)))
-            state = assembled
+            await Promise.all(Array.from({ length: 8 }, reader))
+            const { receipts, ...rest } = header as Omit<AcpState, 'version' | 'tasks'>
+            state = { ...rest, version: 1, tasks: {}, receipts: { ...receipts } }
+            const held = files.held()
+            for (const [id, session] of sessions) {
+              if (held.has(id)) continue
+              state.tasks[id] = session.task
+              Object.assign(state.receipts, session.receipts)
+              if (session.rows !== undefined) saved.set(id, { rows: session.task.messages.slice(), heads: saved.get(id)!.heads })
+            }
+            for (const [key, receipt] of Object.entries(receipts))
+              if (!inIndex(receipt, state.tasks) && !sessions.some(([, session]) => Object.hasOwn(session.receipts, key))) indexed.add(key)
+            checkReceipts(state, new Set(held.keys()))
             return {
               removed: Object.values(receipts).flatMap(receipt => (receipt.kind === 'create' && receipt.deleted ? [receipt.taskId] : [])),
             }
           },
         })
-        state ??= emptyAcpState()
-        heldIds = read.held.map(({ id }) => id)
-        // The file layout can place held sessions after the readable ones at its first commit.
-        headerNeededForHeld = heldIds.length > 0
         for (const { id, reason } of read.held)
           log(`Harness 会话 ${id} 的存储文件${reason === 'missing' ? '不存在' : '无法读取'}，已保留原文件，本次不载入这个会话`)
         for (const path of read.unlisted) log(`Harness 会话存储里有一个没有登记的会话文件，已移到 ${path}，没有载入`)
         if (read.migrated) log('Harness 会话数据已改为每个会话一个文件，核对无误后已删除原来的单个文件')
-        order = Object.keys(state.tasks)
         loaded = true
         return state
       } catch (error) {
@@ -1197,85 +1313,36 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
         )
       }
     },
-    async write(state, changes) {
-      if (!owned || !loaded || closed) throw new Error('ACP store is not open')
+    async commit(state, id, receipts = []) {
+      assertOpen()
       const done = blockingSection('store.write.prepare')
-      const ids = Object.keys(state.tasks)
-      const reordered = ids.length !== order.length || ids.some((id, i) => order[i] !== id)
-      const candidates = new Set(changes.sessions === 'all' ? ids : changes.sessions)
-      if (uncommittedSessions) for (const id of uncommittedSessions) candidates.add(id)
-      let headerChanged = changes.header || headerNeededForHeld
-      const changedReceipts = new Set<string>()
-      if (reordered || changes.sessions === 'all' || regroup) {
-        // Changes in membership can move receipts between the index and a session.
-        groups = groupReceipts(state)
-        for (const id of groups.sessions.keys()) changedReceipts.add(id)
-        for (const id of receiptTexts.keys()) changedReceipts.add(id)
-        headerChanged = true
-        regroup = false
-      } else if (changes.receipts) {
-        for (const [key, id] of changes.receipts) {
-          const receipt = Object.hasOwn(state.receipts, key) ? state.receipts[key] : undefined
-          const indexed = receipt && inIndex(receipt, state.tasks)
-          if (indexed) {
-            groups.index[key] = receipt
-            headerChanged = true
-          } else if (Object.hasOwn(groups.index, key)) {
-            delete groups.index[key]
-            headerChanged = true
-          }
-          if (receipt && !indexed) {
-            sessionReceipts(groups, id)[key] = receipt
-            changedReceipts.add(id)
-          } else {
-            const own = groups.sessions.get(id)
-            if (own && Object.hasOwn(own, key)) {
-              delete own[key]
-              changedReceipts.add(id)
-            }
-          }
-        }
-      }
-      for (const id of changedReceipts) {
-        const own = groups.sessions.get(id)
-        const text = own && Object.keys(own).length ? JSON.stringify(own) : undefined
-        if (text === receiptTexts.get(id)) continue
-        if (text === undefined) {
-          groups.sessions.delete(id)
-          receiptTexts.delete(id)
-        } else receiptTexts.set(id, text)
-        candidates.add(id)
-      }
-      const header = headerChanged ? headerText(state, groups.index) : undefined
-      if (reordered) for (const id of rowBytes.sessions()) if (!Object.hasOwn(state.tasks, id)) rowBytes.forget(id)
-      const sessions: Array<readonly [string, SessionState]> = []
-      for (const id of candidates) {
-        const task = Object.hasOwn(state.tasks, id) ? state.tasks[id] : undefined
-        if (!task) continue
-        // A write of every session passes over sessions nobody is working in: their rows are not worth remembering.
-        const rows = rowBytes.rows(id, changes.sessions !== 'all')
-        if (!rows) {
-          sessions.push([id, sessionStateText(task, receiptTexts.get(id))])
-          continue
-        }
-        const { pieces, remembered } = sessionStatePieces(task, receiptTexts.get(id), rows)
-        rowBytes.weigh(id, remembered)
-        sessions.push([id, pieces])
-      }
-      order = ids
-      uncommittedSessions = candidates
-      done(sessions.length)
-      await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
-      uncommittedSessions = undefined
-      headerNeededForHeld = false
+      const { commit, next } = changes(state, id, receipts)
+      done(1)
+      const bytes = await files.commit(id, commit)
+      next()
+      return bytes
     },
-    held() {
-      return heldIds
+    async commitIndex(state) {
+      assertOpen()
+      const receipts: Record<string, AcpReceipt> = {}
+      for (const [key, receipt] of Object.entries(state.receipts)) {
+        if (!inIndex(receipt, state.tasks) && !indexed.has(key)) continue
+        // A session that has no file yet is not on record, and neither is the request that made it.
+        if (!Object.hasOwn(state.tasks, receipt.taskId) || files.has(receipt.taskId)) receipts[key] = receipt
+      }
+      for (const id of saved.keys()) if (!Object.hasOwn(state.tasks, id)) saved.delete(id)
+      await files.index(Object.keys(state.tasks), headerText(state, receipts))
     },
+    isListed: id => files.isListed(id),
+    old: () => files.old(),
+    wantsCleaning: id => files.wantsCleaning(id),
+    clean: (id, signal) => files.clean(id, signal),
+    held: () => [...files.held().keys()],
     sizes: () => files.sizes(),
     async close() {
       if (closed) return
       closed = true
+      await files.close()
       if (!owned) return
       owned = false
       heldTokens.delete(token)

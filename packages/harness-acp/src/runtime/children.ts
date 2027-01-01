@@ -154,7 +154,7 @@ interface SubagentRowsHost {
   readonly requests: { hasOpenInteraction(run: Run): boolean; withdraw(tool: ToolState): void }
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   recordOutput(run: Run): void
   working(run: Run): void

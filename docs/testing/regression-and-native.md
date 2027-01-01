@@ -184,7 +184,7 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 
 ### Harness 驱动性能基线
 
-`pnpm --silent perf:harness`（支持 `--quick`、`--out <文件>`）在零网络临时目录测量 `@latch-code/harness-acp` 五条进程内热路径：`eventStream`（NDJSON 流式分帧吞吐）、`protocolTrace`（轨迹脱敏与 HMAC 假名缓存微秒延迟）、`toolAndSubagentMapping`（1 MiB `rawInput` 工具合并与 200 步子 Agent 快照更新）、`acpStore`（2,000 行会话冷加载与 `RowBytesBySession` 暖缓存单行序列化落盘）、`projectConfigFingerprint`（8 层目录向上指纹扫描耗时）。
+`pnpm --silent perf:harness`（支持 `--quick`、`--out <文件>`）在零网络临时目录测量 `@latch-code/harness-acp` 五条进程内热路径：`eventStream`（NDJSON 流式分帧吞吐）、`protocolTrace`（轨迹脱敏与 HMAC 假名缓存微秒延迟）、`toolAndSubagentMapping`（1 MiB `rawInput` 工具合并与 200 步子 Agent 快照更新）、`acpStore`（2,000 行会话冷加载与改一行后的提交）、`projectConfigFingerprint`（8 层目录向上指纹扫描耗时）。
 
 ### 打开会话的画面
 

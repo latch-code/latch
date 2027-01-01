@@ -21,6 +21,7 @@ import { claudeStoreAvailable } from '../src/claude-store.ts'
 import { createAcpStore } from '../src/store.ts'
 import { setClaudeQuery, type ClaudeQuery } from '../src/wires/claude.ts'
 import { answer, claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
+import { commitAll } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 2_000, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const cleanups: Array<() => Promise<void> | void> = []
@@ -405,9 +406,10 @@ describe('the Claude Agent SDK wire under the runtime', () => {
     try {
       const state = await store.load()
       const task = state.tasks[sessionId]
-      task.messages.find(row => row.steered)!.steerDelivery = 'pending'
+      const steered = task.messages.findIndex(row => row.steered)
+      task.messages[steered] = { ...task.messages[steered], steerDelivery: 'pending' }
       task.summary.status = status
-      await store.write(state, { sessions: 'all', header: true })
+      await commitAll(store, state)
     } finally {
       await store.close()
     }

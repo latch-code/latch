@@ -448,14 +448,14 @@ describe('bringing in an earlier session of the agent', () => {
     let resume!: () => void
     const writing = new Promise<void>(resolve => (resume = resolve))
     let id: string | undefined
-    const write = store.write.bind(store)
-    const spy = vi.spyOn(store, 'write').mockImplementation(async (state, changes) => {
+    const write = store.commit.bind(store)
+    const spy = vi.spyOn(store, 'commit').mockImplementation(async (state, ...rest) => {
       const task = Object.keys(state.tasks)[0]
       if (task) {
         id = task
         await writing
       }
-      return write(state, changes)
+      return write(state, ...rest)
     })
     const creating =
       mode === 'native'

@@ -148,7 +148,7 @@ it('refreshes the expired breakdown and carried plan while retaining unchanged e
         },
       })),
     )
-    await store.write(state, { sessions: new Set([id]), header: false })
+    await store.commit(state, id)
   } finally {
     await store.close()
   }
@@ -318,7 +318,7 @@ it('keeps the previous turn checklist on that turn, clears detail.plan on a new 
   try {
     const state = await store.load()
     state.tasks[id]!.plan = nextPlan
-    await store.write(state, { sessions: new Set([id]), header: false })
+    await store.commit(state, id)
   } finally {
     await store.close()
   }

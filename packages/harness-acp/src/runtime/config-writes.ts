@@ -80,7 +80,7 @@ interface ConfigWritesHost {
   task(id: string): AcpTask
   busy(key: string, ownsModeWrite?: boolean): boolean
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   flush(taskId?: string): Promise<void>
   enter(counts: Map<string, number>, key: string): void
@@ -216,7 +216,7 @@ export class ConfigWrites {
         this.host.touch(task)
         this.host.mark(task.summary.id)
         this.host.notify(id)
-        await this.host.flush()
+        await this.host.flush(id)
       }
       throw error
     } finally {
@@ -289,7 +289,7 @@ export class ConfigWrites {
       task.acp.launchThinking = selected
       this.host.touch(task)
       this.host.mark(task.summary.id)
-      await this.host.flush()
+      await this.host.flush(id)
       this.host.notify(id)
     } finally {
       this.host.launchThinkingChanges.delete(id)
@@ -383,7 +383,7 @@ export class ConfigWrites {
     if (base) task.acp.accountBase = base.hash
     this.host.touch(task)
     this.host.mark(task.summary.id)
-    await this.host.flush()
+    await this.host.flush(task.summary.id)
   }
 
   /**
@@ -439,7 +439,7 @@ interface ConfigReadsHost {
   assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string): Promise<Launch>
   attach(taskId: string): Promise<Binding>
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   flush(taskId?: string): Promise<void>
   scheduleIdle(key: string): void
 }
@@ -533,7 +533,7 @@ export class ConfigReads {
         if (thinkingRead) current.acp.routeThinking = value
         this.host.touch(current)
         this.host.mark(current.summary.id)
-        await this.host.flush()
+        await this.host.flush(sessionId)
       }
       return { kind: 'read', currentValue: option.currentValue, asked }
     } catch (error) {

@@ -67,7 +67,7 @@ interface CatalogueReadsHost {
   readonly loaded: boolean
   readonly lifetime: AbortController
   readonly holds: Map<string, number>
-  readonly writePump: Pick<WritePump, 'markMeta' | 'headerUnwritten'>
+  readonly writePump: Pick<WritePump, 'markMeta' | 'flushMeta'>
   readonly ownMcpReads: Pick<OwnMcpReads, 'reportsOwnMcp' | 'noteOwnMcp'>
   readonly commandReads: Pick<CommandReads, 'readCommands' | 'shownCommands'>
   readonly sessionCleanup: Pick<SessionCleanup, 'deleteByCommand'>
@@ -75,7 +75,6 @@ interface CatalogueReadsHost {
   ready(): Promise<void>
   assertOpen(): void
   notify(sessionId?: string): void
-  flush(taskId?: string): Promise<void>
   definitionNow(fresh?: boolean): string | undefined
   configHashNow(fresh?: boolean): string | undefined
   onCatalogueUpdated(): void
@@ -243,7 +242,7 @@ export class CatalogueReads {
       options,
       reportedAt: this.host.now(),
     })
-    this.host.writePump.headerUnwritten = true
+    this.host.writePump.markMeta()
   }
 
   promptCapabilities(): { images: boolean; text: boolean } | undefined {
@@ -331,7 +330,7 @@ export class CatalogueReads {
         if (failure?.code === 'agent-auth-required') this.host.observeOwnLogin(undefined, 'unauthenticated', false)
         else if (!failure && observedAuth) this.host.observeOwnLogin(undefined, 'authenticated', false)
         this.host.writePump.markMeta()
-        await this.host.flush()
+        await this.host.writePump.flushMeta()
       }
       return { ran: true }
     })().finally(() => {
@@ -551,7 +550,7 @@ export class CatalogueReads {
         if (!stored.perModel.some(entry => entry.model === model)) return observedAuth
         this.host.onCatalogueUpdated()
         this.host.writePump.markMeta()
-        await this.host.flush()
+        await this.host.writePump.flushMeta()
         return observedAuth
       }
       const parsed = sessionState.safeParse(result)
@@ -695,7 +694,7 @@ export class CatalogueReads {
     if (kept.length) this.host.state.customModels = kept
     else delete this.host.state.customModels
     this.host.writePump.markMeta()
-    await this.host.flush()
+    await this.host.writePump.flushMeta()
     this.host.notify()
   }
 
@@ -739,7 +738,7 @@ export class CatalogueReads {
       result,
     )
     this.host.onCatalogueUpdated()
-    this.host.writePump.headerUnwritten = true
+    this.host.writePump.markMeta()
   }
 
   /** Per-model options reported up front by Latch's own wires, so switching models or accounts needs no extra process. */
@@ -785,6 +784,6 @@ export class CatalogueReads {
     if (perModel === stored.perModel) return
     stored.perModel = perModel
     this.host.onCatalogueUpdated()
-    this.host.writePump.headerUnwritten = true
+    this.host.writePump.markMeta()
   }
 }

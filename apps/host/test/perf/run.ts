@@ -10,7 +10,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { arch, cpus, loadavg, platform, release, tmpdir, totalmem } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -239,14 +239,18 @@ function byKind(frames: readonly Frame[]): Record<string, { count: number; bytes
   return kinds
 }
 
-/** The session's status and last run on disk, from the start of its file, where its summary is: the Host is not asked. */
-async function storedRun(file: string): Promise<{ status?: string; runId?: string }> {
+/** The newest version of each record the session's log has gained since it was `from` bytes long: the Host is not asked. */
+async function storedSince(file: string, from: number): Promise<Map<string, string>> {
   const handle = await open(file)
   try {
-    const { buffer, bytesRead } = await handle.read(Buffer.alloc(4 * KB), 0, 4 * KB, 0)
-    const head = buffer.toString('utf8', 0, bytesRead)
-    const [status, runId] = ['status', 'runId'].map(name => new RegExp(`"${name}":"([^"]+)"`, 'u').exec(head)?.[1])
-    return { ...(status ? { status } : {}), ...(runId ? { runId } : {}) }
+    const { size } = await handle.stat()
+    const { buffer } = await handle.read(Buffer.alloc(size - from), 0, size - from, from)
+    return new Map(
+      buffer
+        .toString('utf8')
+        .split('\n')
+        .map(line => [line.split(',', 2).join(), line]),
+    )
   } finally {
     await handle.close()
   }
@@ -255,19 +259,22 @@ async function storedRun(file: string): Promise<{ status?: string; runId?: strin
 async function runTurn(client: PerfClient, stream: PerfStream, store: GeneratedStore) {
   await until('the event stream', 60_000, () => stream.frames.length > 0)
   await delay(QUIET_MS)
-  const before = await storedRun(store.hugeFile)
+  const { size } = await stat(store.hugeFile)
   const promptedAt = performance.now()
   const answer = await client.send(`tasks/${encodeURIComponent(store.huge)}/prompt`, {
     body: { prompt: `perf-stream ${TURN.chunks} ${TURN.toolCalls}`, requestId: randomUUID() },
   })
   if (answer.status !== 200) throw new Error(`the prompt answered ${answer.status}: ${answer.body.toString().slice(0, 500)}`)
   await until('the finished turn on disk', 180_000, async () => {
-    const { status, runId } = await storedRun(store.hugeFile)
-    return runId !== before.runId && status !== 'running'
+    const task = (await storedSince(store.hugeFile, size)).get('["h","task"')
+    return task !== undefined && !task.includes('"status":"running"')
   })
   const storedAt = performance.now()
   // The Host then looks for the files the turn changed and writes the session once more: that is still the turn's cost.
-  await until('the files the turn changed', 60_000, async () => !(await readFile(store.hugeFile)).includes('"outputsPending":true'))
+  await until('the files the turn changed', 60_000, async () => {
+    const records = await storedSince(store.hugeFile, size)
+    return ![...records.values()].some(line => line.includes('"outputsPending":true'))
+  })
   const settledAt = performance.now()
   // The last change goes out at most 125 ms (the driver) and 40 ms (the Host) after it was made.
   await delay(500)

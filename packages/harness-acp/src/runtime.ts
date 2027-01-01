@@ -113,7 +113,6 @@ import {
   blockingSection,
   canonicalJson,
   deepFreeze,
-  freezeLoadedRows,
   frozenRows,
   isoTime,
   largestSessions,
@@ -848,13 +847,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       scanned(() => Object.values(this.state.tasks).reduce((rows, task) => rows + task.messages.length, 0))
       this.telemetry.recovery(recovered)
-      if (changed.size) {
-        // Only the sessions recovery changed are written again.
-        for (const id of changed) this.writePump.invalidateCaches(id)
-        this.writePump.markWrite()
-        await this.flush()
-      }
-      await freezeLoadedRows(Object.values(this.state.tasks))
+      // Only the sessions recovery changed are written again.
+      for (const id of changed) this.mark(id)
+      await this.flush()
+      this.writePump.convertLater()
     })())
   }
 
@@ -887,11 +883,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // Turns whose tokens the Host is still reading are recorded before the driver is gone.
       await Promise.allSettled([...this.usageAccounting.usageReads])
       for (const taskId of [...this.lagging.keys()]) this.catchUp(taskId)
-      if (this.writePump.writeTimer !== undefined) {
-        clearTimeout(this.writePump.writeTimer)
-        this.writePump.writeTimer = undefined
-      }
-      if (this.loaded) await this.flush().catch(() => {})
+      await this.writePump.close()
       await Promise.all([this.commandCache.close(), this.extensionReports.close()])
       try {
         await this.store.close()
@@ -1946,7 +1938,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.mark(sessionId)
       this.notify(sessionId)
       try {
-        await this.flush()
+        await this.flush(sessionId)
       } catch (error) {
         delete this.state.tasks[sessionId]
         this.writePump.changeReceipt(create.key)
@@ -2034,7 +2026,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.mark(sessionId)
     this.notify(sessionId)
     try {
-      await this.flush()
+      await this.flush(sessionId)
     } catch (error) {
       this.release(run)
       throw error
@@ -2647,7 +2639,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.messagesRevisions.delete(sessionId)
     this.staticRevisions.delete(sessionId)
     this.mark(sessionId)
-    await this.flush()
+    await this.flush(sessionId)
     this.notify(sessionId)
     // A session brought in from the agent's own record stays the agent's unless the person chose otherwise: only those
     // Latch opened after it go. Newest first: a fork's history can refer to the session it came from, and the agent may
@@ -2733,7 +2725,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.touch(task, 'soon', { messagesUnchanged: true })
         this.mark(task.summary.id)
         this.notify(sessionId)
-        await this.flush()
+        await this.flush(task.summary.id)
         return
       }
       const option =
@@ -2816,7 +2808,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.touch(task)
         this.mark(task.summary.id)
         this.notify(sessionId)
-        await this.flush()
+        await this.flush(task.summary.id)
       }
       return
     }
@@ -2881,7 +2873,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.touch(task)
         this.mark(task.summary.id)
         this.notify(sessionId)
-        await this.flush()
+        await this.flush(task.summary.id)
         return
       }
       // Before the session is opened, which would set the draft's choice for this option first, or refuse on it.
@@ -2993,7 +2985,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.touch(current)
         this.mark(current.summary.id)
         this.notify(sessionId)
-        await this.flush()
+        await this.flush(current.summary.id)
         if (current.acp.drift) throw permissionDrift()
         // A legacy agent that has not reported yet is checked again before the next prompt. One that reports a mode
         // wider than the requested one did not take it, and a turn must not go on in the mode the owner moved away from.
@@ -3264,7 +3256,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         reach.sent = true
         this.touch(task)
         this.mark(task.summary.id)
-        await this.flush()
+        await this.flush(task.summary.id)
         this.notify(id)
         return
       } catch (error) {
@@ -3419,7 +3411,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       delete current.acp.routeMove
       this.touch(current)
       this.mark(current.summary.id)
-      await this.flush()
+      await this.flush(current.summary.id)
       this.notify(id)
     } catch (error) {
       if (!moved) throw error
@@ -3480,7 +3472,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   ): void {
     task.revision++
     if (!options?.preserveUpdatedAt) task.summary.updatedAt = this.now()
-    if (write === 'soon') this.writePump.unwritten.add(task.summary.id)
+    if (write === 'soon') this.writePump.mark(task.summary.id, { keepCaches: true })
     if (!options?.messagesUnchanged) this.dirtyMessages(task.summary.id)
     if (!options?.staticUnchanged) this.dirtyStatic(task.summary.id)
   }
@@ -3900,8 +3892,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       task.acp.definitionHash = launch.definitionHash
       task.acp.bindingHash = launch.bindingHash
       if (base && task.acp.accountBase !== undefined) task.acp.accountBase = base.hash
+      this.mark(task.summary.id)
     }
-    this.mark()
     return true
   }
 
@@ -3913,7 +3905,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ? launch.bindingHash === confirmed.bindingHash
         : matchesLegacyCompatibleLaunch(this.context, launch.command, this.agent.args, this.selection, confirmed, undefined, account)
     if (!sameBinding) return false
-    let updated = false
     for (const task of Object.values(this.state.tasks)) {
       const taskRecorded = task.acp.definitionHash ?? task.acp.launchHash
       if (taskRecorded !== recorded && (confirmed.bindingHash === undefined || task.acp.bindingHash !== confirmed.bindingHash)) continue
@@ -3926,12 +3917,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
         task.acp.launchHash = taskLaunch.hash
         task.acp.definitionHash = taskLaunch.definitionHash
         task.acp.bindingHash = taskLaunch.bindingHash
-        updated = true
+        this.mark(task.summary.id)
       } catch {
         // Another session's removed account or unsupported route must not block this session from migrating.
       }
     }
-    if (updated) this.mark()
     return true
   }
 
@@ -3956,8 +3946,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       task.acp.definitionHash = launch.definitionHash
       task.acp.bindingHash = launch.bindingHash
       if (base && task.acp.accountBase !== undefined) task.acp.accountBase = base.hash
+      this.mark(task.summary.id)
     }
-    this.mark()
     return true
   }
 
@@ -3978,7 +3968,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
         && (confirmed.bindingHash === undefined || earlier.bindingHash !== confirmed.bindingHash))
     )
       return false
-    let updated = false
     for (const task of Object.values(this.state.tasks)) {
       const taskRecorded = task.acp.definitionHash ?? task.acp.launchHash
       if (taskRecorded !== recorded && (confirmed.bindingHash === undefined || task.acp.bindingHash !== confirmed.bindingHash)) continue
@@ -3991,12 +3980,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
         task.acp.launchHash = taskLaunch.hash
         task.acp.definitionHash = taskLaunch.definitionHash
         task.acp.bindingHash = taskLaunch.bindingHash
-        updated = true
+        this.mark(task.summary.id)
       } catch {
         // Another session's removed account or unsupported route must not block this session from migrating.
       }
     }
-    if (updated) this.mark()
     return true
   }
 
@@ -4381,7 +4369,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   // ---- persistence: memory is authoritative, snapshots are written in order and coalesced -------------------
 
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void {
+  mark(taskId: string, options?: { keepCaches?: boolean }): void {
     this.writePump.mark(taskId, options)
   }
 

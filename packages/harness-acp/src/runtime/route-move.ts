@@ -40,7 +40,7 @@ interface RouteMovesHost {
   attach(taskId: string): Promise<Binding>
   publicError(error: unknown, live: Live | undefined): AppError
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   flush(taskId?: string): Promise<void>
   enter(counts: Map<string, number>, key: string): void
@@ -219,7 +219,7 @@ export class RouteMoves {
       delete current.acp.routeMove
       this.host.touch(current)
       this.host.mark(current.summary.id)
-      await this.host.flush()
+      await this.host.flush(id)
       this.host.notify(id)
     } catch (error) {
       if (!moved) throw error
@@ -314,7 +314,7 @@ export class RouteMoves {
     if (!acp.startConfig.length) delete acp.startConfig
     this.host.touch(task)
     this.host.mark(task.summary.id)
-    await this.host.flush()
+    await this.host.flush(id)
     this.host.notify(id)
   }
 

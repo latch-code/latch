@@ -145,7 +145,7 @@ interface RequestsHost {
   readonly subagentRows: Pick<SubagentRows, 'projectedChild'>
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   flush(taskId?: string): Promise<void>
   recordOutput(run: Run): void
