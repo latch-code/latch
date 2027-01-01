@@ -59,7 +59,7 @@ import {
 import { removeFrom, writeInto, type Source } from './restore.ts'
 import { Contents, compareSides, describe, hunksOf, imagesOf, patchOf, readWorkFile, sha256, type Pair, type Side } from './sides.ts'
 import type { ChangeWritePlan, DiscardTarget } from './types.ts'
-import { ProtectedIndex, fileKey, realRoots, signature, splitKey, walkFolders } from './walk.ts'
+import { ProtectedIndex, fileKey, realRoots, signature, signedFile, splitKey, walkFolders } from './walk.ts'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,128}$/u
@@ -532,7 +532,7 @@ export class ChangesEngine {
     guard: ProtectedIndex,
     previous: Manifest | undefined,
   ): Promise<{ manifest: Manifest; omittedKeys: ReadonlySet<string> }> {
-    const deadline = this.now() + this.limits.captureMs
+    const deadline = Date.now() + this.limits.captureMs
     const walk = await walkFolders(
       roots,
       guard,
@@ -872,7 +872,7 @@ export class ChangesEngine {
       {
         entries: this.limits.walkEntries,
         depth: this.limits.walkDepth,
-        deadline: this.now() + this.limits.captureMs,
+        deadline: Date.now() + this.limits.captureMs,
       },
       { honourGitignore: true, ...(this.git ? { git: this.git } : {}), gitEntries: this.limits.gitEntries },
     )
@@ -891,7 +891,7 @@ export class ChangesEngine {
       }
       const folder = roots.find(item => item.id === root)
       const after: Side | undefined =
-        now && folder ? { from: 'work', root: folder, path, size: now.size, mode: now.mode, dev: now.dev, ino: now.ino } : undefined
+        now && folder ? { from: 'work', root: folder, path, mode: now.mode, ...signedFile(now.sig) } : undefined
       // Touched but not changed: same content and mode as recorded.
       if (before?.hash && after?.from === 'work' && after.size <= TEXT_LIMIT && before.mode === after.mode) {
         const bytes = await readWorkFile(after)

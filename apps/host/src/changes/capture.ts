@@ -5,13 +5,13 @@ import { constants } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { isIgnoredPath } from '../files/ignore.ts'
+import { isIgnoredPath, isSecretLookingPath } from '../files/ignore.ts'
 import type { FileRoot } from '../files/resolve.ts'
 import { hasSecretContent, isSecretPath } from '../files/secrets.ts'
 import { SNIFF_BYTES } from '../files/sniff.ts'
 import type { ObjectStore } from './objects.ts'
 import { CHANGE_LIMIT, type Change, type Entry, type FileState, type Manifest } from './records.ts'
-import { signature, snapshotFsThrottle, splitKey, type Walk, type WalkedFile } from './walk.ts'
+import { signature, signedFile, splitKey, type Walk, type WalkedFile } from './walk.ts'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
 const PARALLEL = 8
@@ -33,6 +33,37 @@ export interface CaptureContext {
   now: () => number
 }
 
+/**
+ * Process-wide budget for background turn-snapshot file-system operations across all concurrent sessions.
+ * Reserves at least 2 libuv worker threads (default UV_THREADPOOL_SIZE is 4) so live HTTP `/snapshot`, `/tasks/:id`,
+ * auth persistence, and static asset reads never queue behind hundreds of concurrent reads.
+ */
+function snapshotFsConcurrency(): number {
+  const configured = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? '', 10)
+  const pool = Number.isInteger(configured) && configured > 0 ? configured : 4
+  return Math.max(2, Math.min(12, pool - 2))
+}
+
+/** Runs at most `limit` tasks at a time, in the order they were asked for; a finished task hands its place on. */
+export class FsThrottle {
+  private active = 0
+  private readonly waiting: Array<() => void> = []
+  constructor(private readonly limit: number) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.active < this.limit) this.active++
+    else await new Promise<void>(resolve => this.waiting.push(resolve))
+    try {
+      return await task()
+    } finally {
+      const next = this.waiting.shift()
+      if (next) next()
+      else this.active--
+    }
+  }
+}
+const snapshotFsThrottle = new FsThrottle(snapshotFsConcurrency())
+
 const digestOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 async function readExactly(handle: FileHandle, size: number): Promise<Uint8Array | undefined> {
@@ -49,9 +80,10 @@ async function readExactly(handle: FileHandle, size: number): Promise<Uint8Array
 }
 
 async function captureFile(root: FileRoot, file: WalkedFile, context: CaptureContext): Promise<Entry> {
-  const plain = { sig: file.sig, size: file.size, mode: file.mode }
-  if (file.secret) return { ...plain, kept: 'secret' }
-  if (file.size > context.cloneLimit) return { ...plain, kept: 'large' }
+  const { dev, ino, size } = signedFile(file.sig)
+  const plain = { sig: file.sig, size, mode: file.mode }
+  if (isSecretLookingPath(file.path)) return { ...plain, kept: 'secret' }
+  if (size > context.cloneLimit) return { ...plain, kept: 'large' }
   const path = join(root.path, ...file.path.split('/'))
   for (let attempt = 0; attempt < 2 && Date.now() <= context.deadline; attempt++) {
     let handle: FileHandle
@@ -64,7 +96,7 @@ async function captureFile(root: FileRoot, file: WalkedFile, context: CaptureCon
     try {
       const info = await handle.stat({ bigint: true })
       // Only the inode the walk found inside the folder; a path that now leads elsewhere opens another one.
-      if (!info.isFile() || info.dev !== file.dev || info.ino !== file.ino) break
+      if (!info.isFile() || info.dev !== dev || info.ino !== ino) break
       const opened = { sig: signature(info), size: Number(info.size), mode: Number(info.mode & 0o777n) }
       if (opened.size > context.cloneLimit) return { ...opened, kept: 'large' }
       if (opened.size > context.copyLimit) {

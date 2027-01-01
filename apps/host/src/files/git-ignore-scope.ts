@@ -10,12 +10,15 @@ import type { FileRoot } from './resolve.ts'
 
 export interface RootGitIgnore {
   readonly inRepo: boolean
+  /** No rule can hide it: Git tracks it, or there is no repository. Known without reading a rule. */
+  keeps(relativePath: string, directory: boolean): boolean
   isIgnoredDir(relativeDir: string): Promise<boolean>
   isIgnored(relativePath: string): Promise<boolean>
 }
 
 const NONE: RootGitIgnore = {
   inRepo: false,
+  keeps: () => true,
   isIgnoredDir: async () => false,
   isIgnored: async () => false,
 }
@@ -128,14 +131,15 @@ export async function openRootGitIgnore(
     return promise
   }
 
+  const keeps = (relativePath: string, directory: boolean) => !relativePath || (directory ? trackedDirs : tracked).has(relativePath)
   return {
     inRepo: true,
+    keeps,
     async isIgnoredDir(relativeDir: string): Promise<boolean> {
-      if (!relativeDir || trackedDirs.has(relativeDir)) return false
-      return rawDirIgnored(relativeDir)
+      return !keeps(relativeDir, true) && rawDirIgnored(relativeDir)
     },
     async isIgnored(relativePath: string): Promise<boolean> {
-      if (!relativePath || tracked.has(relativePath)) return false
+      if (keeps(relativePath, false)) return false
       const parent = parentOf(relativePath)
       if (parent && (await rawDirIgnored(parent))) return true
       const rules = await rulesForDir(parent)

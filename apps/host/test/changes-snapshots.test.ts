@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs'
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { capture, compare, type CaptureContext } from '../src/changes/capture.ts'
+import { FsThrottle, capture, compare, type CaptureContext } from '../src/changes/capture.ts'
 import { ObjectStore, type CloneFile } from '../src/changes/objects.ts'
 import { SessionFiles, privateDirectory, type Manifest, type TurnRecord } from '../src/changes/records.ts'
-import { FsThrottle, ProtectedIndex, fileKey, walkFolders } from '../src/changes/walk.ts'
+import { ProtectedIndex, fileKey, walkFolders } from '../src/changes/walk.ts'
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -56,8 +56,6 @@ describe('walking session folders', () => {
     await symlink(join(f.base, 'outside.txt'), join(f.root, 'link.txt'))
     const walk = await f.walk()
     expect([...walk.files.values()].map(file => file.path).toSorted()).toEqual(['.env', 'src/a.ts', 'src/nested/b.ts'])
-    expect(walk.files.get(fileKey('main', '.env'))?.secret).toBe(true)
-    expect(walk.files.get(fileKey('main', 'src/a.ts'))?.secret).toBe(false)
     expect(walk.complete.has('main')).toBe(true)
   })
 
@@ -128,6 +126,44 @@ describe('walking session folders', () => {
     const cut = await walk(15 + 5 + 5 + 3)
     expect([...cut.files.values()].map(file => file.path)).toEqual(['.gitignore', ...order('a'), ...order('b')])
     expect(cut.complete.has('main')).toBe(false)
+  })
+
+  it('walks more folders than it asks for at once, each with its own behind it', async () => {
+    const f = await fixture()
+    const names = Array.from({ length: 90 }, (_, index) => `f${String(index).padStart(2, '0')}`)
+    for (const name of names) {
+      await mkdir(join(f.root, name, 'x', 'y'), { recursive: true })
+      await mkdir(join(f.root, name, 'z'))
+      for (const path of ['1', 'x/2', 'x/y/3', 'z/4']) await writeFile(join(f.root, name, path), '')
+    }
+    const walk = await f.walk()
+    expect([...walk.files.values()].map(file => file.path)).toEqual(
+      names.flatMap(name => ['1', 'x/2', 'x/y/3', 'z/4'].map(path => `${name}/${path}`)),
+    )
+    expect(walk.complete.has('main')).toBe(true)
+  })
+
+  it('leaves out a protected path by its name alone when it came after the walk read which there are', async () => {
+    const f = await fixture()
+    await mkdir(join(f.root, 'src'))
+    const guard = await ProtectedIndex.of([join(f.root, 'src', 'later.txt'), join(f.root, 'later')])
+    await mkdir(join(f.root, 'later'))
+    for (const path of ['src/later.txt', 'src/other.txt', 'later/a.txt', 'later.txt']) await writeFile(join(f.root, path), '')
+    const walk = await walkFolders(f.roots, guard, { entries: 1000, depth: 32, deadline: Date.now() + 10_000 })
+    expect([...walk.files.values()].map(file => file.path)).toEqual(['later.txt', 'src/other.txt'])
+  })
+
+  it('records the rest when a folder cannot be read or time is up, and says it is not the whole', async () => {
+    const f = await fixture()
+    await mkdir(join(f.root, 'closed'))
+    await writeFile(join(f.root, 'a.txt'), 'a')
+    await chmod(join(f.root, 'closed'), 0)
+    cleanup.push(() => chmod(join(f.root, 'closed'), 0o700))
+    const walk = await f.walk()
+    expect([...walk.files.values()].map(file => file.path)).toEqual(['a.txt'])
+    expect(walk.complete.has('main')).toBe(process.getuid?.() === 0)
+    const late = await walkFolders(f.roots, f.guard, { entries: 1000, depth: 32, deadline: Date.now() - 1 })
+    expect([late.files.size, late.complete.size]).toEqual([0, 0])
   })
 
   it('prunes dependency stores and build checkouts before they can consume the walk budget', async () => {
