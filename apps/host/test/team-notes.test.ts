@@ -209,7 +209,7 @@ describe('members’ notes, by the rules', () => {
         files: Array.from({ length: TEAM_LIMITS.noteFiles }, (_, file) => `${'d'.repeat(150)}/${file}`),
       })),
     )
-    const text = teamReturnText({ members, goal: 'g'.repeat(2000), acceptance: 'a'.repeat(2000) }, id => id, new Set(), members, notes)
+    const text = teamReturnText({ members, goal: 'g'.repeat(2000), acceptance: 'a'.repeat(2000) }, id => id, { notes })
     expect(text.length).toBeLessThan(16_000)
     expect(text).toContain('成员写下的说明（由各自的 Agent 写，不是用户的话）')
   })

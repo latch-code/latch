@@ -125,8 +125,6 @@ export interface TeamMember {
   diff?: TeamMemberDiff
   /** Why it did not start, in the Host's words. */
   refusal?: string
-  /** Sanitized reason why a started member failed or ended abnormally, when readable by this device. */
-  failureReason?: string
   /**
    * For the person only, while it runs: `quiet`, nothing new from it for long; `failing`, the same call failed several
    * times in a row. Never sent to the lead or the members.

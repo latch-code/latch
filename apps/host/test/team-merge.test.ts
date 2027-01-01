@@ -100,7 +100,7 @@ describe('the check of the members’ work', () => {
   }
 
   it('tells the lead who meets whom on which files, and has the later of a conflicting pair resolve it', () => {
-    const text = teamReturnText({ members, acceptance: '单测都过' }, id => id, new Set(), members, [], merge)
+    const text = teamReturnText({ members, acceptance: '单测都过' }, id => id, { merge })
     expect(text).toContain('合并检查（Latch 整理，没有改动任何分支')
     expect(text).toContain('- 「前端」与「文档」都改了：README.md')
     expect(text).toContain(
@@ -114,12 +114,12 @@ describe('the check of the members’ work', () => {
   })
 
   it('says when nothing meets, and claims a clean Git merge only when Git merged at least two', () => {
-    const clean = teamReturnText({ members }, id => id, new Set(), members, [], { at: AT, gitBranches: 3 })
+    const clean = teamReturnText({ members }, id => id, { merge: { at: AT, gitBranches: 3 } })
     expect(clean).toContain('- 没有两个成员改到同一个文件；3 个成员已提交的改动用 Git 两两试合并，也没有冲突。')
-    const noGit = teamReturnText({ members }, id => id, new Set(), members, [], { at: AT })
+    const noGit = teamReturnText({ members }, id => id, { merge: { at: AT } })
     expect(noGit).toContain('- 没有两个成员改到同一个文件。')
     expect(noGit).not.toContain('Git 两两试合并')
-    const skipped = teamReturnText({ members }, id => id, new Set(), members, [], { at: AT, skipped: 'merge-driver' })
+    const skipped = teamReturnText({ members }, id => id, { merge: { at: AT, skipped: 'merge-driver' } })
     expect(skipped).toContain('- 没有用 Git 试合并：仓库配置了自定义合并驱动，Latch 不运行它。')
   })
 
@@ -144,14 +144,13 @@ describe('the check of the members’ work', () => {
     const text = teamReturnText(
       { members: full, goal: 'g'.repeat(TEAM_LIMITS.promptChars), acceptance: 'a'.repeat(TEAM_LIMITS.acceptanceChars) },
       () => 'H'.repeat(64),
-      new Set(),
-      full,
-      [],
       {
-        at: AT,
-        overlaps: pairs,
-        conflicts: pairs,
-        unchecked: full.map(one => ({ itemId: one.itemId, reason: 'uncommitted' as const, count: 99 })),
+        merge: {
+          at: AT,
+          overlaps: pairs,
+          conflicts: pairs,
+          unchecked: full.map(one => ({ itemId: one.itemId, reason: 'uncommitted' as const, count: 99 })),
+        },
       },
     )
     expect(text.length).toBeLessThan(16_000)
@@ -191,15 +190,15 @@ describe('the check of the members’ work', () => {
     const text = teamReturnText(
       { members: full, goal: 'g'.repeat(TEAM_LIMITS.promptChars), acceptance: 'a'.repeat(TEAM_LIMITS.acceptanceChars) },
       () => 'H'.repeat(64),
-      new Set(),
-      full,
-      notes,
       {
-        at: AT,
-        overlaps: pairs,
-        conflicts: pairs,
-        unchecked: full.map(one => ({ itemId: one.itemId, reason: 'uncommitted' as const, count: Number.MAX_SAFE_INTEGER })),
-        skipped: 'failed',
+        notes,
+        merge: {
+          at: AT,
+          overlaps: pairs,
+          conflicts: pairs,
+          unchecked: full.map(one => ({ itemId: one.itemId, reason: 'uncommitted' as const, count: Number.MAX_SAFE_INTEGER })),
+          skipped: 'failed',
+        },
       },
     )
     expect(text.length).toBeLessThan(16_000)

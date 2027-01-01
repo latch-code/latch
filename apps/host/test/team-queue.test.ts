@@ -568,7 +568,7 @@ describe('a member that waits for another', () => {
   })
 
   it('settles blocked downstream members unstarted and returns sanitized failure reasons on a self-dispatching team', SLOW, async () => {
-    const { owner, open } = await queueHost()
+    const { t, owner, open } = await queueHost()
     const lead = await leadSession(owner)
     const team = await started(owner, lead, {
       tasks: [
@@ -587,16 +587,96 @@ describe('a member that waits for another', () => {
       ['unstarted', undefined],
       ['unstarted', undefined],
     ])
-    expect(done.members[0]!.failureReason).toContain('boom')
-    expect(done.members[0]!.failureReason).not.toContain('1'.repeat(24))
+    // Read when the results go back: neither the record nor a device holds it.
+    expect(done.members[0]).not.toHaveProperty('failureReason')
+    expect(await readFile(join(t.dataDir, 'work', 'teams.json'), 'utf8')).not.toMatch(/failureReason|boom/u)
     expect(done.members[2]!.refusal).toContain('「接口」未正常完成')
     expect(done.members[3]!.refusal).toContain('「调用」未正常完成')
     const detail = await detailOf(owner, lead)
     const returnedMsg = detail.messages.find(message => message.role === 'user' && message.text.includes('【集成验证】'))
-    expect(returnedMsg?.text).toContain('失败原因：')
+    expect(returnedMsg?.text).toMatch(/失败原因：.*boom/u)
     expect(returnedMsg?.text).toContain('「接口」未正常完成')
     expect(returnedMsg?.text).toContain('「调用」未正常完成')
     expect(returnedMsg?.text).not.toContain('1'.repeat(24))
+  })
+})
+
+describe('why a member failed, told to the lead', () => {
+  const returnOf = async (owner: TestDevice, lead: string) =>
+    (await detailOf(owner, lead)).messages
+      .filter(message => message.role === 'user' && message.text.includes('【坏的】'))
+      .map(({ text }) => text)
+  const directories = async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-team-failure-'))
+    // A Host that is closing may still finish its last write there.
+    cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+    const made = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
+    await mkdir(made.workspaceRoot, { recursive: true })
+    return made
+  }
+
+  it('is still there after the Host restarted between the failure and the return', SLOW, async () => {
+    const where = await directories()
+    const first = await queueHost({ directories: where })
+    const lead = await leadSession(first.owner)
+    const team = await started(first.owner, lead, { tasks: [member('坏的', 'fail_secret'), member('没做完的', 'gate:never')] })
+    await vi.waitFor(async () => expect(await states(first.owner, team.id)).toEqual(['failed', 'running']), WAIT)
+    await first.t.host.close()
+
+    const again = await queueHost({ directories: where })
+    await teamIn(again.owner, team.id, 'returned')
+    const returns = await returnOf(again.owner, lead)
+    expect(returns).toHaveLength(1)
+    expect(returns[0]).toMatch(/【坏的】[^【]*失败原因：.*boom/u)
+    expect(returns[0]).not.toContain('1'.repeat(24))
+  })
+
+  it('goes in the same words on every try, also after a restart between two', SLOW, async () => {
+    const where = await directories()
+    const first = await queueHost({ directories: where })
+    const lead = await leadSession(first.owner)
+    const prompts: string[] = []
+    const hub = first.t.host.bridge
+    const prompt = hub.prompt.bind(hub)
+    vi.spyOn(hub, 'prompt').mockImplementation(async (sessionId, text, ...rest) => {
+      if (sessionId !== lead) return prompt(sessionId, text, ...rest)
+      prompts.push(text)
+      throw new AppError(503, 'harness-unavailable', 'not now')
+    })
+    const team = await started(first.owner, lead, { tasks: [member('坏的', 'fail_secret')] })
+    await vi.waitFor(() => expect(prompts.length).toBeGreaterThan(0), WAIT)
+    // The member's session cannot be read any more: a later try says what the first said.
+    const detail = hub.detail.bind(hub)
+    vi.spyOn(hub, 'detail').mockImplementation(async id => {
+      if (id === team.members[0]!.sessionId) throw new Error('unreadable')
+      return detail(id)
+    })
+    const tried = prompts.length
+    await vi.waitFor(() => expect(prompts.length).toBeGreaterThan(tried + 1), WAIT)
+    expect(prompts[0]).toMatch(/失败原因：.*boom/u)
+    expect(new Set(prompts).size).toBe(1)
+    await first.t.host.close()
+
+    const again = await queueHost({ directories: where })
+    await teamIn(again.owner, team.id, 'returned')
+    expect(await returnOf(again.owner, lead)).toEqual([prompts[0]])
+  })
+
+  it('is left out, and holds nothing back, when the member’s session cannot be read', SLOW, async () => {
+    const { t, owner, open } = await queueHost()
+    const lead = await leadSession(owner)
+    const team = await started(owner, lead, { tasks: [member('坏的', 'fail'), member('好的', 'gate:good fine')] })
+    await vi.waitFor(async () => expect(await states(owner, team.id)).toEqual(['failed', 'running']), WAIT)
+    const detail = t.host.bridge.detail.bind(t.host.bridge)
+    vi.spyOn(t.host.bridge, 'detail').mockImplementation(async id => {
+      if (id === team.members[0]!.sessionId) throw new Error('unreadable')
+      return detail(id)
+    })
+    open('good')
+    await teamIn(owner, team.id, 'returned')
+    const [text] = await returnOf(owner, lead)
+    expect(text).toContain('这个成员没有正常结束，没有可用的结果。')
+    expect(text).not.toContain('失败原因：')
   })
 })
 
