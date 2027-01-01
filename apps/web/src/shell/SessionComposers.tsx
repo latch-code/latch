@@ -1717,6 +1717,7 @@ export function SessionComposer({
           forgetSelection()
           setSubmissionDraft(text)
         }}
+        onStartTyping={noting ? undefined : shell.warmSession}
         pending={submission.pending}
         pendingInTranscript={pendingInTranscript}
         outgoingInTranscript={shell.sendingView !== null}

@@ -44,6 +44,10 @@ sources:
 - **结算回执与强制停止。** 执行端真实结算后返回 `{ accepted: true, receipt: { sessionId, requestId?, runId?, outcome: 'stopped' | 'ended', status?, at } }` 并随 `sessions-meta.json` 持久化（同设备同 `requestId` 跨重启重发回 `replay: true`，篡改 `runId` 回 `409 request-conflict`，并发同号请求共享同一结算）。若因超时触发 `forced-stop`，回执附 `runEnd` 与 `unknownResultCount`，但不含命令文本（因原生客户端在正文窗口外亦可取消）。
 - **立即结束。** Host 声明 `forceStop` 时，网页和桌面端在停止满 5 秒后提供「立即结束」。它是另一个请求：带 `force: true`、同一 `runId` 和自己的 `requestId`，原来的停止请求照常等待答复。没有答复时同号重发。`Esc Esc` 只发普通停止。
 
+### 预先启动
+
+Host 声明 `sessionWarm` 时，在空闲的外部 Harness 会话里打下第一个字，网页和桌面端会发一次 `POST /tasks/:id/warm`，同一会话一分钟至多一次。不等答复，失败也不提示；聚焦、恢复草稿、归档或只读的会话都不触发。
+
 ### 会话设置的写入
 
 权限模式、模型、思考档位与输入框扩展选项共用单会话写入门禁，结果未知时按会话保留原请求：

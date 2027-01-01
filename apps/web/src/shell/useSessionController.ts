@@ -332,6 +332,8 @@ function toastPriority(item: Pick<AttentionToast, 'category' | 'kind'>): number 
 }
 
 const MAX_ATTENTION_QUEUE = 6
+/** A session's Harness is asked to start early at most once in this long. */
+const WARM_EVERY_MS = 60_000
 
 function toAttentionToast(item: HostNotificationItem): AttentionToast | undefined {
   if (!item.sessionId && !item.roomId) return undefined
@@ -3014,6 +3016,15 @@ export function useSessionController({
       return false
     }
   }
+  const warmed = useRef(new Map<string, number>())
+  /** Lets the Harness of a session at rest start while the person writes. Nobody waits for it, and nothing says how it went. */
+  const warmSession = () => {
+    if (!summary || active || gate.kind !== 'open' || sessionBlock !== undefined || harnessInfo?.level !== 'L3') return
+    if (!catalog?.features?.sessionWarm || summary.archived) return
+    if (Date.now() - (warmed.current.get(summary.id) ?? 0) < WARM_EVERY_MS) return
+    warmed.current.set(summary.id, Date.now())
+    void api(`tasks/${encodeURIComponent(summary.id)}/warm`, { method: 'POST', body: {} }).catch(() => undefined)
+  }
   const retryStopped = () => {
     if (stopRetry?.kind === 'draft') void sendDraft()
     else if (stopRetry?.kind === 'prompt') void resend(stopRetry.prompt, stopRetry.teamRequest)
@@ -3555,6 +3566,7 @@ export function useSessionController({
     sendDraft,
     sendCommand,
     stopBackground,
+    warmSession,
     preparingSend,
     sendSplitDraft,
     retryDraft,

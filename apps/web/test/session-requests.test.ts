@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { EditorView } from '@codemirror/view'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AppSnapshot, HostFeatures, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { App } from '../src/App.tsx'
@@ -26,10 +27,11 @@ interface Scene {
   summary?: Partial<TaskSummary>
   detail?: Partial<TaskDetail>
   features?: Partial<HostFeatures>
+  level?: 'L1' | 'L3'
   scopes?: string[]
 }
 
-const scene = ({ summary, detail, features, scopes = ['view', 'run'] }: Scene) => {
+const scene = ({ summary, detail, features, level = 'L3', scopes = ['view', 'run'] }: Scene) => {
   const task: TaskSummary = { harnessId: 'codex', id: 's1', title: '会话', status: 'idle', updatedAt: AT, ...summary }
   const snapshot = {
     instanceId: 'host',
@@ -48,7 +50,7 @@ const scene = ({ summary, detail, features, scopes = ['view', 'run'] }: Scene) =
           id: 'codex',
           name: 'Codex',
           kind: 'acp',
-          level: 'L3',
+          level,
           status: 'ready',
           modes: ['agent'],
           capabilities: {
@@ -195,4 +197,55 @@ it('offers no forced stop where the Host has none', async () => {
   await press('停止')
   expect(button('立即结束')).toBeUndefined()
   expect(vi.mocked(useStopWait).mock.lastCall).toEqual([undefined])
+})
+
+const editor = () => EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!
+const write = (text: string) => act(async () => editor().dispatch({ changes: { from: 0, to: editor().state.doc.length, insert: text } }))
+
+it('lets the Harness of a session at rest start at the first character, at most once a minute', async () => {
+  const view = await open({ features: { sessionWarm: true } }, async () => {
+    throw new Error('not now')
+  })
+  const warms = () => view.calls('tasks/s1/warm')
+  await act(async () => editor().focus())
+  expect(warms()).toEqual([])
+  await write('a')
+  await write('ab')
+  await write('')
+  await write('c')
+  await settle()
+  expect(warms()).toEqual([{}])
+  // Whatever came of it is not said anywhere.
+  expect(container.querySelector('.composer-alert, .ui-notice, [role=alert]')).toBeNull()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000)
+  try {
+    await write('')
+    await write('d')
+    expect(warms()).toHaveLength(2)
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it.each<[string, Scene]>([
+  ['a Host without it', {}],
+  ['a running session', { ...running, features: { sessionWarm: true } }],
+  ['an archived session', { summary: { archived: true }, features: { sessionWarm: true } }],
+  ['the built-in Harness', { level: 'L1', features: { sessionWarm: true } }],
+])('starts nothing early for %s', async (_name, given) => {
+  const view = await open(given)
+  await write('a')
+  expect(view.calls('tasks/s1/warm')).toEqual([])
+})
+
+it('starts nothing early for a draft that is only put back', async () => {
+  await open({})
+  await write('half a thought')
+  await act(async () => window.dispatchEvent(new Event('pagehide')))
+  await act(async () => root!.unmount())
+  container.remove()
+  const back = await open({ features: { sessionWarm: true } })
+  expect(editor().state.doc.toString()).toBe('half a thought')
+  await write('half a thought more')
+  expect(back.calls('tasks/s1/warm')).toEqual([])
 })

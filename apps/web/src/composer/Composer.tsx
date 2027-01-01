@@ -212,6 +212,7 @@ export function Composer({
   placeholder,
   draft,
   onDraft,
+  onStartTyping,
   pending,
   pendingInTranscript = false,
   outgoingInTranscript = false,
@@ -343,6 +344,8 @@ export function Composer({
   placeholder: string
   draft: string
   onDraft: (value: string) => void
+  /** The person began to write into the empty input. */
+  onStartTyping?: (() => void) | undefined
   pending: PendingSubmission | null
   /** The new-session transcript already shows this submission. Keep the retry actions below it. */
   pendingInTranscript?: boolean
@@ -958,6 +961,7 @@ export function Composer({
       value={shownDraft}
       onChange={(value, caret) => {
         setCompletion(current => (current?.draft === value && current?.at === caret ? current : { draft: value, at: caret }))
+        if (!draft && value) onStartTyping?.()
         onDraft(value)
       }}
       onCaret={(at, value) => setCompletion(current => (current?.draft === value && current?.at === at ? current : { draft: value, at }))}
