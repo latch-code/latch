@@ -29,6 +29,13 @@ const VISIBLE = new Set(['waiting', 'parked', 'dropped', 'sending', 'uncertain']
 const MAX_RECEIPTS = 100_000
 const RECEIPTS_PER_DEVICE = 10_000
 const CONTINUE_QUEUE = '发送第一条后，后续消息将依次发送'
+export const SESSION_ARCHIVED = '会话已归档'
+/** Refusals that leave an item in the queue for a person to go on with, and what its row then says. */
+const PARKING_REFUSALS = new Map([
+  ['queue-paused', CONTINUE_QUEUE],
+  ['queue-context-changed', 'Agent 的设置已改变，请移除此项后重新加入队列'],
+  ['session-archived', SESSION_ARCHIVED],
+])
 const NEXT_RUN_PREFIX = '>'
 const EMPTY_RUN_ANCHOR_PREFIX = '>\n'
 
@@ -1245,9 +1252,9 @@ export class PromptQueues {
   }
 
   /** A stop pauses the session's queue whatever it ends: a stop that only answers requests left after a turn ends no run. */
-  stopped(sessionId: string): Promise<void> {
+  stopped(sessionId: string, reason = '已停止'): Promise<void> {
     return this.lock(async () => {
-      if (this.items(sessionId).some(item => item.state === 'waiting')) await this.park(sessionId, '已停止')
+      if (this.items(sessionId).some(item => item.state === 'waiting')) await this.park(sessionId, reason)
     })
   }
 
@@ -1289,11 +1296,11 @@ export class PromptQueues {
   private async writerRefusal(item: Record, error: unknown): Promise<AppError> {
     // An expired window on a retry says nothing about whether the driver accepted the first attempt.
     if (item.state === 'uncertain' || item.state === 'sending') return this.unknownSend(item)
-    if (error instanceof AppError && (error.code === 'queue-paused' || error.code === 'queue-context-changed')) {
-      const reason = error.code === 'queue-paused' ? CONTINUE_QUEUE : 'Agent 的设置已改变，请移除此项后重新加入队列'
-      await this.patch(item, { state: 'parked', reason })
-      await this.park(item.sessionId, CONTINUE_QUEUE)
-      return error
+    const held = error instanceof AppError ? PARKING_REFUSALS.get(error.code) : undefined
+    if (held) {
+      await this.patch(item, { state: 'parked', reason: held })
+      await this.park(item.sessionId, held === SESSION_ARCHIVED ? held : CONTINUE_QUEUE)
+      return error as AppError
     }
     const reason = '设备权限或会话配置已变化，未发送'
     await this.patch(item, { state: 'dropped', reason })
@@ -1352,7 +1359,7 @@ export class PromptQueues {
         || !(error instanceof AppError && refusedBeforeAccepting(error.status, error.code))
       ) {
         failure = await this.unknownSend(item)
-      } else if (error.code === 'queue-paused' || error.code === 'queue-context-changed') {
+      } else if (PARKING_REFUSALS.has(error.code)) {
         failure = await this.writerRefusal(item, error)
       } else if (error.code === 'task-running' && (await this.waitAgain(item, resume !== undefined))) {
         failure = error

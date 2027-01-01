@@ -208,7 +208,14 @@ import {
   REFERENCE_TOOL,
   unavailableReference,
 } from './conversation-references.ts'
-import { isQueuedDeliveryWriter, PromptQueues, queueUploads, type QueueActor, type QueueOptions } from './prompt-queues.ts'
+import {
+  isQueuedDeliveryWriter,
+  PromptQueues,
+  queueUploads,
+  SESSION_ARCHIVED,
+  type QueueActor,
+  type QueueOptions,
+} from './prompt-queues.ts'
 import { Questions } from './questions.ts'
 import { ASYNC_QUESTION, targetChanged } from './async-questions.ts'
 import { buildDispatchProfiles } from './dispatch-profiles.ts'
@@ -5709,6 +5716,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       changed: id => refresh(id),
     })
+    lifecycleListeners.on('sessionArchived', ({ sessionId }) =>
+      promptQueues
+        .stopped(sessionId, SESSION_ARCHIVED)
+        .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列')),
+    )
     startupCleanup.push(() => promptQueues.close())
     if (attachmentStore.hasDrafts()) {
       // Only sessions a mounted Harness listed and whose messages were read here: one whose Harness is off or failed to
@@ -24346,6 +24358,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         assertWritable(sessionId)
         await assertSessionWorkspace(sessionId)
         const detail = await harnessHub.detailHead(sessionId)
+        if (!preparing && detail.summary.archived) throw new AppError(409, 'session-archived', '会话已归档，先取消归档再发送。')
         if (detail.permission?.drift || detail.summary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
         if (model) {
           if (hub!.info(await hub!.harnessOf(sessionId))?.capabilities.models.owner !== 'latch')

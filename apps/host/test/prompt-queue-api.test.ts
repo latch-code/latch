@@ -416,6 +416,25 @@ describe('queue HTTP boundaries', () => {
     release.at(-1)!()
     await expect.poll(async () => (await detail()).summary.status).toBe('idle')
   })
+  it('sends nothing in an archived session until a person takes it back and sends by hand', async () => {
+    const { owner, calls, release, path, detail } = await fixture()
+    const queue = (prompt: string) => owner.request(`${path}/prompt`, { body: { queue: true, prompt, requestId: randomUUID() } })
+    const { queued } = (await (await queue('Before')).json()) as { queued: { id: string } }
+    await owner.json(path, { method: 'PATCH', body: { archived: true } })
+    await expect.poll(async () => (await detail()).queue).toMatchObject([{ state: 'parked', reason: '会话已归档' }])
+    for (const answer of [await queue('After'), await owner.request(`${path}/queue/${queued.id}/send`, { method: 'POST' })])
+      expect(answer.status).toBe(409)
+    release[0]!()
+    await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+    const refused = await owner.request(`${path}/queue/${queued.id}/send`, { method: 'POST' })
+    expect(await refused.json()).toMatchObject({ error: 'session-archived' })
+
+    await owner.json(path, { method: 'PATCH', body: { archived: false } })
+    expect((await detail()).queue).toMatchObject([{ id: queued.id, state: 'parked' }])
+    expect(calls).toEqual(['First'])
+    await owner.json(`${path}/queue/${queued.id}/send`, { method: 'POST' })
+    await expect.poll(() => calls).toEqual(['First', 'Before'])
+  })
   it('parks after a stop that only answers a subagent request left from an ended turn', async () => {
     const host = await startTestHost()
     hosts.push(host)

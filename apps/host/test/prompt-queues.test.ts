@@ -1515,6 +1515,19 @@ describe('persistent Host prompt queues', () => {
     expect(await retryDuringSend).toEqual({ resumed: true, count: 2, mode: 'sent' })
     expect(audited).toHaveBeenCalledTimes(1)
   })
+  it('keeps every item, and says why, when the turn ends in a session that was archived meanwhile', async () => {
+    const { queue, detail, options } = await fixture()
+    await queue.submit(actor, 'task', input('First'))
+    await queue.submit(actor, 'task', input('Second'))
+    vi.mocked(options.check).mockRejectedValue(new AppError(409, 'session-archived', 'archived'))
+    completed(detail)
+    await queue.changed('task')
+    expect(queue.view('task')).toMatchObject([
+      { text: 'First', state: 'parked', reason: '会话已归档' },
+      { text: 'Second', state: 'parked', reason: '会话已归档' },
+    ])
+    expect(options.send).not.toHaveBeenCalled()
+  })
   it('marks all revoked writers dropped in one resume pass and keeps idle confirmation stable while approvals linger', async () => {
     const { queue, detail, options } = await fixture()
     const revokedA: QueueActor = { ...actor, deviceId: 'revoked-a' }
