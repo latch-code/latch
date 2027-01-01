@@ -1,6 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
+import type { AgentAsk } from '../questions.ts'
+import { cursorDialect } from '../wires/dialects/cursor.ts'
+import { isRecord } from '../wires/process.ts'
 import type { HarnessProfile, LoginCheck, SessionUpdate } from './types.ts'
 import { readStandardSubagentCall } from './subagent-calls.ts'
 
@@ -48,6 +51,60 @@ function planUpdate(sessionKey: string, items: Todo[], merge: boolean): SessionU
     entries.push({ content, status: STATUS.has(item.status ?? '') ? item.status : 'pending' })
   }
   return { sessionUpdate: 'plan', entries }
+}
+
+/** The answer that leaves a question unanswered, which only a question asked this way has. */
+const SKIP = '__ask_question_skip__'
+const fallbackCall = z.object({
+  toolCallId: z.string().min(1).max(256),
+  title: text.nullish().catch(undefined),
+  content: z.array(z.unknown()).nullish().catch(undefined),
+})
+const fallbackText = z.object({ type: z.literal('content'), content: z.object({ type: z.literal('text'), text }) })
+const fallbackOptions = z
+  .array(z.object({ optionId: z.string().min(1).max(256), name: text.refine(name => name.trim() !== ''), kind: z.literal('allow_once') }))
+  .min(2)
+  .max(21)
+
+/**
+ * A question Cursor asks as a permission once its own request for one was refused: every answer an option that allows,
+ * and one that skips. Anything else about it unexpected, and it stays a permission.
+ */
+export function readFallbackQuestion(toolCall: unknown, options: unknown): AgentAsk | undefined {
+  const call = fallbackCall.safeParse(toolCall)
+  const offered = fallbackOptions.safeParse(options)
+  if (!call.success || !offered.success || !offered.data.some(option => option.optionId === SKIP)) return undefined
+  const answers = offered.data.filter(option => option.optionId !== SKIP)
+  // Two that read the same could not be told apart by the person, nor two of one ID by Cursor.
+  const distinct = (key: 'optionId' | 'name') => new Set(answers.map(option => option[key].trim())).size === answers.length
+  if (!answers.length || !distinct('optionId') || !distinct('name')) return undefined
+  // The question is the call's words; its title names the whole group of questions.
+  const words = call.data.content?.map(block => fallbackText.safeParse(block)).find(block => block.success)
+  const prompt = (words?.data?.content.text ?? call.data.title ?? '').trim()
+  if (!prompt) return undefined
+  const long = prompt.length > 1000 || answers.some(option => option.name.length > 500)
+  const selected = (optionId: string) => ({ outcome: { outcome: 'selected', optionId } })
+  return {
+    toolCallId: call.data.toolCallId,
+    ...(long ? { unshown: 'long' as const } : {}),
+    prompt,
+    questions: [
+      {
+        id: 'q0',
+        label: prompt,
+        multiple: false,
+        // Its answer is one of these IDs: there is nowhere to put the person's own words.
+        input: 'options',
+        options: answers.map((option, at) => ({ id: `o${at}`, label: option.name.trim() })),
+      },
+    ],
+    reply(result) {
+      if (result?.declined) return selected(SKIP)
+      const picked = result?.answers.find(answer => answer.questionId === 'q0')?.optionIds?.[0]
+      const answer = answers.find((_, at) => picked === `o${at}`)
+      return answer ? selected(answer.optionId) : { outcome: { outcome: 'cancelled' } }
+    },
+  }
 }
 
 /**
@@ -147,14 +204,33 @@ export const cursorProfile: HarnessProfile = {
     toolCall.name === 'create_plan' && typeof toolCall.rawInput === 'string' && options.some(option => option.optionId === 'accept')
       ? toolCall.rawInput
       : undefined,
+  // Over ACP it says yes by itself when its model asks to switch the mode, and reports no mode; the next prompt goes out in
+  // the one set over ACP (`utils/interaction-responses` and `acp/session` of 2026.12.02, read in its bundle, not run).
+  readModeSwitch({ kind, rawInput }) {
+    const target = kind === 'switch_mode' && isRecord(rawInput) ? rawInput.targetModeId : undefined
+    if (typeof target !== 'string') return undefined
+    return target === 'plan' ? 'plan' : ['ask', 'chat', 'search'].includes(target) ? 'ask' : 'agent'
+  },
   // Project rules, CLI permissions and MCP servers; plans written during planning are not configuration.
   projectConfigPaths: ['.cursor', '.cursorrules'],
   projectConfigManaged: { skip: CURSOR_PROJECT_SKIP },
+  // Its `--trust` would record the folder as trusted for good, which is for the person to say in Cursor itself.
+  startRefusal: stderr =>
+    /Workspace Trust Required|Do you trust the contents of this directory/u.test(stderr)
+      ? 'Cursor 还没有信任这个文件夹。在终端进入该文件夹，运行一次 cursor-agent 并选择信任，然后重试。'
+      : undefined,
   loginStatus: {
     args: ['status', '--format', 'json'],
     read: ({ stdout, output }) => readCursorStatus(stdout || output),
   },
   readSubagentCall: fields => readStandardSubagentCall(fields),
+  readQuestion: readFallbackQuestion,
+  // Its commands and skills come in one list, and a skill's description ends with whose it is.
+  readCommand({ description }) {
+    const owner = typeof description === 'string' ? /\((project|user) skill\)$/u.exec(description)?.[1] : undefined
+    return owner ? { scope: owner as 'project' | 'user' } : undefined
+  },
+  dialect: cursorDialect,
   extensions: {
     requests: {
       // A plan Cursor wants approved before it builds: the person accepts or not, like any other ask in the session.

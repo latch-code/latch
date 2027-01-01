@@ -749,6 +749,42 @@ rl.on('line', line => {
         finishActive('end_turn', { inputTokens: 200, cachedReadTokens: 40, cachedWriteTokens: 0, outputTokens: 30, thoughtTokens: 5 })
       }
       const gateFile = process.env.FAKE_AGY_WAKE_GATE
+      if (text.includes('child-asks')) {
+        const call = { toolCallId: child1 + ':call-9', name: 'run_command', title: 'npm test', kind: 'execute', rawInput: { CommandLine: 'npm test' } }
+        const timer = setInterval(() => {
+          if (!fs.existsSync(gateFile)) return
+          clearInterval(timer)
+          const record = line =>
+            fs.appendFileSync(
+              homeDir + '/.gemini/antigravity-cli/brain/' + child1 + '/.system_generated/logs/transcript.jsonl',
+              JSON.stringify({ step_index: 2.5, status: 'DONE', ...line }) + '\\n',
+            )
+          record({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm test"' } }] })
+          sendUpdate({ sessionUpdate: 'tool_call', ...call, status: 'pending' })
+          const reqId = ++nextServerId
+          pendingServer.set(reqId, () => {
+            sendUpdate({ sessionUpdate: 'tool_call_update', ...call, status: 'in_progress' })
+            if (text.includes('hangs')) return
+            record({ type: 'GENERIC', content: 'passed' })
+            sendUpdate({ sessionUpdate: 'tool_call_update', ...call, status: 'completed', rawOutput: { output: 'passed' } })
+            completeInPrompt()
+          })
+          send({
+            jsonrpc: '2.0',
+            id: reqId,
+            method: 'session/request_permission',
+            params: {
+              sessionId: sid,
+              toolCall: { ...call, status: 'pending' },
+              options: [
+                { optionId: 'allow', kind: 'allow_once', name: 'Allow' },
+                { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+              ],
+            },
+          })
+        }, 15)
+        return
+      }
       if (text.includes('thinking-then-wait')) {
         // Parent emits intermittent thought chunks with gaps longer than 3*subagentPollMs (previously flickered awaitingSubagents),
         // then stops emitting and waits for subagents until gateFile appears; a second gate triggers a late coalesced tool_call_update.
@@ -1388,15 +1424,16 @@ rl.on('line', line => {
               ].join('\\n') + '\\n',
             )
           })
-          // Grandchild permission request carries workerL0Id as sessionId!
+          // The grandchild asks with its own conversation as the session, or on the session with that leading its call's ID.
+          const onSession = process.env.FAKE_AGY_ASKS_ON_SESSION !== undefined
           send({
             jsonrpc: '2.0',
             id: reqId,
             method: 'session/request_permission',
             params: {
-              sessionId: workerL0Id,
+              sessionId: onSession ? sid : workerL0Id,
               toolCall: {
-                toolCallId: 'grandchild-cmd-1',
+                toolCallId: onSession ? workerL0Id + ':call-3' : 'grandchild-cmd-1',
                 title: 'Run pnpm ui:check',
                 kind: 'execute',
                 status: 'pending',
@@ -1728,7 +1765,7 @@ it('marks the reply a steer superseded failed when agy ended it otherwise than e
 })
 
 it('records an addition agy took after the steer timed out, so the same request then reads injected', async () => {
-  const { bridge } = await openFakeAntigravity({ requestTimeoutMs: 1_000, env: { FAKE_AGY_HANDOFF_MS: '1500' } })
+  const { bridge } = await openFakeAntigravity({ requestTimeoutMs: 2_500, env: { FAKE_AGY_HANDOFF_MS: '3500' } })
   const { sessionId } = await bridge.createTask({ prompt: 'start work', requestId: 'late-1' })
   await waitForDetail(bridge, sessionId, detail => detail.steer === true && detail.liveText.includes('Working.'))
   await expect(bridge.steer!(sessionId, 'slow-handoff finish-now', 'late-2')).rejects.toMatchObject({ code: 'steer-unknown' })
@@ -1744,7 +1781,10 @@ it('records an addition agy took after the steer timed out, so the same request 
 })
 
 it('treats a concurrent prompt steer racing with session/cancel as steer-unknown instead of prompt-required', async () => {
-  const { bridge } = await openFakeAntigravity()
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-race-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const log = join(root, 'agy.log')
+  const { bridge } = await openFakeAntigravity({ env: { FAKE_AGY_LOG: log } })
   const { sessionId } = await bridge.createTask({ prompt: 'start work', requestId: 'race-1' })
   const running = await waitForDetail(bridge, sessionId, detail => detail.steer === true && detail.liveText.includes('Working.'))
   const steering = bridge.steerQueued!(sessionId, 'cancel-race', 'race-2', {
@@ -1752,8 +1792,8 @@ it('treats a concurrent prompt steer racing with session/cancel as steer-unknown
     queuedAt: '2026-11-27T10:00:00.000Z',
     authorize: async () => {},
   })
-  // Cancel while the concurrent session/prompt is already in flight on the wire: withdrawal is unconfirmed.
-  await new Promise(resolve => setTimeout(resolve, 30))
+  // Cancel once the program has the concurrent session/prompt: withdrawal is unconfirmed.
+  await vi.waitFor(async () => expect(await readFile(log, 'utf8')).toContain('cancel-race'), { timeout: 5_000 })
   const cancelling = bridge.cancel(sessionId, { runId: running.summary.runId! })
   await expect(steering).rejects.toMatchObject({ status: 409, code: 'steer-unknown' })
   await cancelling
@@ -2100,6 +2140,74 @@ it('keeps parallel Antigravity subagents in the same turn across a long wait and
   const latest = updated.messages.find(message => message.subagent)?.subagent
   expect(latest?.result).toBe('New answer')
   expect(latest?.steps.filter(step => step.role === 'user').map(step => step.text)).toEqual(['Another check'])
+})
+
+it.each([true, false])('names the subagent whose command it asks about when its record may be read (%s)', async readable => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-child-asks-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const session = '99999999-9999-4999-8999-999999999999'
+  const logs = join(cliHome, '.gemini', 'antigravity-cli', 'brain', session, '.system_generated', 'logs')
+  await mkdir(logs, { recursive: true })
+  await writeFile(join(logs, 'transcript.jsonl'), '')
+  const gate = join(cliHome, 'ask')
+  const { bridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_VERSION: '1.6.6', FAKE_AGY_CLI_HOME: cliHome, FAKE_AGY_SESSION_ID: session, FAKE_AGY_WAKE_GATE: gate },
+    pluginOptions: { subagentPollMs: 25, ...(readable ? { cliStore: { home: cliHome } } : {}) },
+  })
+  const { sessionId } = await bridge.createTask({ prompt: 'in-prompt-subagent-flow child-asks', requestId: `asks-${readable}` })
+  const told = readable ? 'streamed' : 'envelope'
+  await waitForDetail(bridge, sessionId, detail => detail.messages.filter(m => m.subagent?.observability === told).length === 2)
+  await writeFile(gate, '1')
+  const asking = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'waiting-approval')
+  const own = (detail: DriverTaskDetail) => detail.messages.filter(m => m.toolName === 'run_command').map(m => m.state)
+  const [approval] = bridge.approvals()
+  expect([approval!.toolName, approval!.subagent, own(asking)]).toEqual(
+    readable ? ['run_command', 'Alpha Worker', []] : ['run_command', undefined, ['awaiting-approval']],
+  )
+  await bridge.decide(approval!.id, 'allow')
+  const done = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(own(done)).toEqual(readable ? [] : ['completed'])
+  // Its steps are those of its record, each once.
+  const steps = (detail: DriverTaskDetail) =>
+    detail.messages.flatMap(({ subagent }) =>
+      subagent ? [[subagent.status, ...subagent.steps.map(step => step.toolName ?? step.text)]] : [],
+    )
+  expect(steps(done)).toEqual(
+    readable
+      ? [
+          ['done', 'read_file', 'run_command', 'alpha-ok'],
+          ['done', 'read_file', 'beta-ok'],
+        ]
+      : [['done'], ['done']],
+  )
+})
+
+it('closes the calls a stopped subagent left in its record', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-child-stops-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const session = '99999999-9999-4999-8999-999999999999'
+  const logs = join(cliHome, '.gemini', 'antigravity-cli', 'brain', session, '.system_generated', 'logs')
+  await mkdir(logs, { recursive: true })
+  await writeFile(join(logs, 'transcript.jsonl'), '')
+  const gate = join(cliHome, 'ask')
+  const { bridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_VERSION: '1.6.6', FAKE_AGY_CLI_HOME: cliHome, FAKE_AGY_SESSION_ID: session, FAKE_AGY_WAKE_GATE: gate },
+    pluginOptions: { subagentPollMs: 25, cliStore: { home: cliHome } },
+  })
+  const { sessionId } = await bridge.createTask({ prompt: 'in-prompt-subagent-flow child-asks hangs', requestId: 'hangs-1' })
+  await waitForDetail(bridge, sessionId, detail => detail.messages.filter(m => m.subagent?.steps.length).length === 2)
+  await writeFile(gate, '1')
+  await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'waiting-approval')
+  await bridge.decide(bridge.approvals()[0]!.id, 'allow')
+  const states = (detail: DriverTaskDetail) =>
+    detail.messages.flatMap(({ subagent }) => (subagent ? [[subagent.status, ...subagent.steps.map(step => step.state)]] : []))
+  await waitForDetail(bridge, sessionId, detail => states(detail)[0]!.at(-1) === 'running')
+  await bridge.cancel(sessionId)
+  const stopped = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'cancelled')
+  expect(states(stopped)).toEqual([
+    ['unknown', 'completed', 'failed'],
+    ['unknown', 'completed'],
+  ])
 })
 
 it('receives a wakeup in the same read as end_turn and settles all 65 children', async () => {
@@ -3096,6 +3204,36 @@ it('keeps multi-tier /boost subagents (DeepCoder -> Layer 0 Worker + bg task) ru
   const boostBlocks = prompts[1]!.params?.prompt as Array<{ text: string }>
   expect(boostBlocks[0]?.text).toBe('/boost boost-pipeline-flow')
   expect(boostBlocks[1]?.text).toContain('PERSONAL AGENT BRIEF')
+})
+
+it('names the subagent of a subagent whose command is asked about on the session', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-nested-asks-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const session = '9ac91600-4457-4870-bf29-92b82fa569fa'
+  const logs = join(cliHome, '.gemini', 'antigravity-cli', 'brain', session, '.system_generated', 'logs')
+  await mkdir(logs, { recursive: true })
+  await writeFile(join(logs, 'transcript.jsonl'), '')
+  const gate = join(cliHome, 'ask')
+  const { bridge } = await openFakeAntigravity({
+    env: {
+      FAKE_AGY_VERSION: '1.6.6',
+      FAKE_AGY_CLI_HOME: cliHome,
+      FAKE_AGY_SESSION_ID: session,
+      FAKE_AGY_PERM_GATE: gate,
+      FAKE_AGY_ASKS_ON_SESSION: '1',
+    },
+    pluginOptions: { subagentPollMs: 25, cliStore: { home: cliHome } },
+  })
+  const { sessionId } = await bridge.createTask({ prompt: '/boost boost-pipeline-flow', requestId: 'nested-asks' })
+  await waitForDetail(bridge, sessionId, detail =>
+    detail.messages.some(m => m.subagent?.steps.some(step => step.subagent?.title === 'Layer 0 Coding Worker')),
+  )
+  await writeFile(gate, '1')
+  const asking = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'waiting-approval')
+  expect(asking.approvals.map(approval => approval.subagent)).toEqual(['Layer 0 Coding Worker'])
+  expect(asking.messages.filter(m => m.role === 'tool' && !m.subagent)).toEqual([])
+  await bridge.cancel(sessionId)
+  await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'cancelled')
 })
 
 it('handles CANCELED subagents, parent retry ERROR_MESSAGE progress, slow >20s catalogue session/new, and lazy call_mcp_tool simulator redaction', async () => {

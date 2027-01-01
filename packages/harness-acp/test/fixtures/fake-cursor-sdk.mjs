@@ -265,6 +265,8 @@ export const Cursor = {
           variants: [
             { params: [{ id: 'thinking', value: 'high' }], displayName: 'Composer 2 High', isDefault: true },
             { params: [], displayName: 'Composer 2' },
+            { params: [{ id: 'context', value: '1m' }], displayName: 'Composer 2 1M', isMaxMode: true },
+            { params: [{ id: 'context', value: '2m' }], displayName: 'Composer 2 2M (Max Mode)', isMaxMode: true },
           ],
         },
         { id: 'gpt-5', displayName: 'GPT-5' },

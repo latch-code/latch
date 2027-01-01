@@ -13,7 +13,7 @@ import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import { clip, patchDiff, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
-import { RPC, RpcError, STEER_METHOD, type TurnTokens } from '../protocol.ts'
+import { LatchError, RPC, RpcError, STEER_METHOD, type TurnTokens } from '../protocol.ts'
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
 import type { AgentWire, WireHandlers } from './types.ts'
 
@@ -455,8 +455,7 @@ export class CursorWire implements AgentWire {
       else throw new RpcError(RPC.invalidParams, `Cursor's SDK takes no ${clip(block.type, 64)} content`)
     }
     const summarize = this.state?.summarize === true && texts.length === 1 && /^\/summarize(?:\s|$)/u.test(texts[0])
-    if (summarize && (texts[0].trim() !== '/summarize' || images.length))
-      throw new RpcError(RPC.invalidParams, 'Cursor 的 /summarize 不接受参数或附件。')
+    if (summarize && (texts[0].trim() !== '/summarize' || images.length)) throw new LatchError('Cursor 的 /summarize 不接受参数或附件。')
     const turn: CursorTurn = { cancelled: false, summarize, tools: new Set(), tasks: new Set() }
     this.turn = turn
     this.replyOpen = false
@@ -476,7 +475,7 @@ export class CursorWire implements AgentWire {
       if (turn.summaryId) this.summary(turn, status === 'cancelled' ? 'cancelled' : status === 'error' ? 'failed' : 'unknown')
       if (status === 'cancelled') return { stopReason: 'cancelled', ...(counted ? { usage: counted } : {}) }
       if (status === 'error') throw new RpcError(RPC.internal, clip(error || 'Cursor 的 SDK 报告这一轮失败', 4000))
-      if (summarize && turn.summaryFailed) throw new RpcError(RPC.internal, 'Cursor 压缩上下文失败。')
+      if (summarize && turn.summaryFailed) throw new LatchError('Cursor 压缩上下文失败。', RPC.internal)
       return { stopReason: 'end_turn', ...(counted ? { usage: counted } : {}) }
     } finally {
       if (turn.summaryId) this.summary(turn, 'unknown')
