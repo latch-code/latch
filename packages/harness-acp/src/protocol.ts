@@ -17,6 +17,23 @@ export const SESSION_SKILLS_UPDATE = '_latch/skills_update'
  */
 export const GOAL_UPDATE = '_latch/goal_update'
 /**
+ * What the harness goes on with in the background: `{ sessionUpdate, work }`, each time the whole list, oldest first, and
+ * `[]` once there is none (`backgroundWork`). Trusted as `GOAL_UPDATE` is. Subagents with rows are not in it: the runtime
+ * adds those from their rows.
+ */
+export const BACKGROUND_UPDATE = '_latch/background_update'
+/** One piece of it as a wire or profile reports it; `toolCallId` is the call that started it. */
+export const backgroundWork = z.object({
+  id: z.string().min(1).max(256),
+  kind: z.enum(['command', 'agent', 'task', 'timer']).catch('task'),
+  label: z.string().transform(text => text.slice(0, 2000)),
+  since: z.iso.datetime().optional().catch(undefined),
+  toolCallId: z.string().min(1).max(512).optional().catch(undefined),
+  /** The wire can stop it alone (`AgentWire.stopBackground`). */
+  stoppable: z.literal(true).optional().catch(undefined),
+})
+export type ReportedWork = z.infer<typeof backgroundWork>
+/**
  * A message the agent sent anew (ACP v2), in place of what it said under the same ID: `text`, `thought`, or both. What
  * only adds to the message is a chunk like any other.
  */

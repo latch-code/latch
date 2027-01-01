@@ -434,6 +434,8 @@ export interface DriverTaskSummary {
   skills?: string[]
   /** While a run is live: what it is really doing. Never stored; absent on older Hosts and from drivers that do not report it. */
   live?: RunLive
+  /** What the Harness goes on with beside or after the turn (`TaskDetail.background`), counted. Never stored; absent when there is none. */
+  background?: BackgroundCount
   /** How the latest run ended when that took more than a plain answer. Cleared when the next run starts. */
   runEnd?: RunEnd
 }
@@ -496,6 +498,34 @@ export interface UnrecognizedRequests {
   method?: string
   /** Session detail only: the system message that records it and what it asked. */
   messageId?: string
+}
+
+/**
+ * Work in the background, counted: what ends by itself, and commands, which may run for as long as they are left (a
+ * development server). Timers are in neither: nothing runs until one is due.
+ */
+export interface BackgroundCount {
+  tasks: number
+  commands: number
+}
+
+/**
+ * Something a session's Harness goes on with beside or after its turn: a command it left running, a subagent, another
+ * task of its own, or a timer it set. As its process last reported it: gone with the process, and never stored.
+ */
+export interface BackgroundWork {
+  /** Names it for `POST /tasks/:id/stop-background`, while it is listed. */
+  id: string
+  kind: 'command' | 'agent' | 'task' | 'timer'
+  /** The command line, or what the Harness calls it. */
+  label: string
+  since?: string
+  /** The row that started it, when the session has one. */
+  messageId?: string
+  /** It can be stopped alone. */
+  stoppable?: true
+  /** A stop was sent, and the Harness has not said yet that it ended. */
+  stopping?: true
 }
 
 /** A command or other tool whose result nobody can vouch for. */
@@ -772,8 +802,12 @@ export interface Message {
   /**
    * System, on the note that says why a turn failed: the Host's or the harness's error code (`model-unavailable`,
    * `agent-start-failed`, `http-401`…), so a client can offer the one next step that fits. The note's text is the reason.
+   * From an external Harness also: `usage-limited` (the account's limit is used up), `context-full` (the conversation no
+   * longer fits) and `service-busy` (its service is overloaded or failed; the same turn may work later).
    */
   errorCode?: string
+  /** With `usage-limited`: when the Harness says the limit ends (ISO). Absent: it did not say. */
+  resetsAt?: string
   /** Assistant reasoning that the model or agent actually reported; never synthesized. */
   reasoning?: string
   tool?: ToolDetail
@@ -966,6 +1000,9 @@ export interface PlanEntry {
 /** Where a goal stands: `blocked` needs the person, `limited` met a limit on tokens, time or turns. */
 export const GOAL_STATUSES = ['active', 'paused', 'blocked', 'limited', 'complete'] as const
 export type GoalStatus = (typeof GOAL_STATUSES)[number]
+/** The most background work a session lists; `BackgroundCount` counts what is listed. */
+export const BACKGROUND_LIMIT = 64
+
 /** What a person may do to a goal, as the name of the Harness's command for it. */
 export const GOAL_ACTIONS = ['pause', 'resume', 'clear'] as const
 export type GoalAction = (typeof GOAL_ACTIONS)[number]
@@ -1198,6 +1235,8 @@ export interface TaskDetail {
   plan?: PlanEntry[]
   /** Absent: the Harness keeps no goal for this session, or does not report it. */
   goal?: SessionGoal
+  /** What the Harness goes on with in the background, oldest first, at most `BACKGROUND_LIMIT`. Absent: nothing that is known. */
+  background?: BackgroundWork[]
   /** Options the harness lets the user change for this session. */
   config?: SessionConfigOption[]
   /**

@@ -127,6 +127,8 @@ export interface AgentWire {
   readonly codexTeam?: 'available' | 'disabled' | undefined
   /** Whether a background child subagent on this live wire is still actively running. */
   hasActiveSubagent?(sessionId?: string): boolean
+  /** Stops one piece of the work it reported as stoppable (`BACKGROUND_UPDATE`). Resolves once the agent took the stop; rejects if it refused. */
+  stopBackground?(sessionId: string, workId: string): Promise<void>
   hasActiveCodexMember?(threadId?: string): boolean
   reconcileCodexTeam?(savedMember?: (rootThreadId: string, childThreadId: string, childTurnId?: string) => boolean): void
 }

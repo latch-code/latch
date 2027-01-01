@@ -456,6 +456,22 @@ export interface CancelOptions {
    * person cancelling it.
    */
   reason?: 'host-stopping'
+  /**
+   * With `runId`. The person asked for this run to stop already and will not wait longer for the engine to settle it: a
+   * driver that runs it in a process of its own ends that process now. Anything unfinished then counts as unknown. A run
+   * nobody has asked to stop yet is cancelled as without it.
+   */
+  force?: true
+}
+
+/** Sessions by what they do now, each in one place only. */
+export interface ActivityCounts {
+  running: number
+  waiting: number
+  /** Settled, and the Harness still works by itself on what ends on its own: subagents and tasks in the background. */
+  backgroundTasks?: number
+  /** Settled, with nothing of the Harness's but commands left running, which may never end. */
+  backgroundCommands?: number
 }
 
 export interface SetConfigOptions {
@@ -677,6 +693,12 @@ export interface Bridge {
    * row says `stopping` until the subagent reports how it ended. `false`: that row cannot be stopped now.
    */
   cancelSubagent?(sessionId: string, subagentId: string): Promise<boolean>
+  /**
+   * Optional, with `BackgroundWork.stoppable`. Stops one piece of the session's background work, named by its ID, whether
+   * or not a turn runs. Resolves once the stop is sent, not once it took effect: the entry says `stopping` until the
+   * Harness reports that it ended. `false`: nothing of that ID can be stopped now.
+   */
+  stopBackground?(sessionId: string, workId: string): Promise<boolean>
   approvals(): Approval[]
   decide(approvalId: string, decision: 'allow' | 'reject', options?: DecideOptions): Promise<boolean>
   subscribe(listener: (sessionId?: string) => void): () => void
@@ -686,10 +708,10 @@ export interface Bridge {
    */
   liveRuns?(): Array<{ sessionId: string; live: RunLive }>
   /**
-   * Optional. O(active) in-memory running and waiting-approval counts for `/link/api/host-info` liveness probes,
-   * avoiding cloning or sorting every task summary on periodic polls.
+   * Optional. O(active) in-memory counts for `/link/api/host-info` liveness probes, avoiding cloning or sorting every task
+   * summary on periodic polls.
    */
-  activityCounts?(): { running: number; waiting: number } | Promise<{ running: number; waiting: number }>
+  activityCounts?(): ActivityCounts | Promise<ActivityCounts>
   /**
    * Optional. Sessions this driver has on record but could not read (a stored file that does not read back): absent from
    * `listTasks`, yet not deleted. While any is held the driver's list is not whole, so the Host removes nothing tied to a

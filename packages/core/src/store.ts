@@ -278,6 +278,7 @@ const messageSchema = z.object({
   state: z.enum(['queued', 'awaiting-approval', 'running', 'completed', 'failed', 'cancelled']).optional(),
   interrupted: z.literal(true).optional(),
   errorCode: z.string().regex(ERROR_CODE).optional(),
+  resetsAt: z.string().max(64).optional(),
   reasoning: z.string().optional(),
   tool: toolDetailSchema.optional(),
   usage: usageSchema.optional(),

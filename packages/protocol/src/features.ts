@@ -204,6 +204,14 @@ export interface HostFeatures {
   nativeElevation?: true
   /** Summaries carry `live` and `runEnd`, and `POST /tasks/:id/keep-waiting` exists. */
   runLiveness?: true
+  /** `TaskDetail.background` and `TaskSummary.background`, and `POST /tasks/:id/stop-background` stops one of them. */
+  backgroundWork?: true
+  /** A cancel takes `force`: the run was asked to stop already, and the person will not wait for the Harness any longer. */
+  forceStop?: true
+  /** `POST /tasks/:id/warm`: the process of a session at rest may start while the person writes. */
+  sessionWarm?: true
+  /** `POST /tasks/:id/queue/:itemId/interrupt`: stop the named run and send this item next, alone. */
+  queueInterrupt?: true
   /** `PUT /preferences` takes `pinned`, and `SessionDefaults.pinned` reports it. */
   pinnedDefaults?: true
   /** Plugin pages: `AppSnapshot.apps`, `via` on task starts and input, `/apps/:pluginId/...`; the value is the version. */
