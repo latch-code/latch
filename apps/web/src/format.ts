@@ -33,6 +33,9 @@ const TIME_COPY = defineCopy(
     minutesSeconds: (m: number, s: number) => `${m} 分 ${s} 秒`,
     hoursMinutes: (h: number, m: number) => `${h} 小时 ${m} 分`,
     yesterdayAt: (clock: string) => `昨天 ${clock}`,
+    todayAt: (clock: string) => clock,
+    tomorrowAt: (clock: string) => `明天 ${clock}`,
+    dayAt: (day: string, clock: string) => `${day} ${clock}`,
     input: '输入',
     output: '输出',
     cacheRead: '缓存读取',
@@ -50,6 +53,9 @@ const TIME_COPY = defineCopy(
     minutesSeconds: (m: number, s: number) => `${m} min ${s} s`,
     hoursMinutes: (h: number, m: number) => `${h} h ${m} min`,
     yesterdayAt: (clock: string) => `Yesterday ${clock}`,
+    todayAt: (clock: string) => `at ${clock}`,
+    tomorrowAt: (clock: string) => `tomorrow at ${clock}`,
+    dayAt: (day: string, clock: string) => `on ${day} at ${clock}`,
     input: 'In',
     output: 'Out',
     cacheRead: 'cache read',
@@ -236,6 +242,16 @@ export function messageTime(at: number, now: number): string {
   if (days <= 0) return clock(date)
   if (days === 1) return TIME_COPY.yesterdayAt(clock(date))
   return `${calendarDay(date, date.getFullYear() !== today.getFullYear())} ${clock(date)}`
+}
+
+/** When something will go by itself, as a word of its button or row: 「14:31」 today, 「明天 03:00」, 「1月6日 09:00」. */
+export function dueTime(at: number, now: number): string {
+  const date = new Date(at)
+  const today = new Date(now)
+  const days = daysBetween(date, today)
+  if (days === 0) return TIME_COPY.todayAt(clock(date))
+  if (days === -1) return TIME_COPY.tomorrowAt(clock(date))
+  return TIME_COPY.dayAt(calendarDay(date, date.getFullYear() !== today.getFullYear()), clock(date))
 }
 
 /** A day and a time with seconds, the year only when it is not this one: 「10月25日 14:31:05」, 「2025年10月3日 09:00:12」. */

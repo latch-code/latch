@@ -694,6 +694,8 @@ export interface PendingSubmission {
   /** 从这里编辑 on a session's first message: the Host makes the new session from that session (`editOf`). */
   editOf?: { taskId: string }
   queue?: true
+  /** With `queue`, in a session at rest: the Host sends it once this time has come. */
+  sendAt?: string
   /** This session's team panel asked the Harness to delegate this turn. */
   teamRequest?: true
   /** This turn asks the session's agent to propose a team split (`propose_todos`) with an execution-side guide. */
@@ -886,6 +888,8 @@ function parsePendingSubmission(value: unknown): PendingSubmission | null {
   if (item.teamPresetId !== undefined && (typeof item.teamPresetId !== 'string' || item.teamSplit !== true)) return null
   if (item.stay !== undefined && (item.stay !== true || item.sessionId !== undefined)) return null
   if (item.steer !== undefined && item.steer !== true) return null
+  if (item.sendAt !== undefined && (typeof item.sendAt !== 'string' || Number.isNaN(Date.parse(item.sendAt)) || item.queue !== true))
+    return null
   if (item.resent !== undefined && (item.resent !== true || typeof item.sessionId !== 'string')) return null
   if (item.freshContext !== undefined && (item.freshContext !== true || typeof item.sessionId !== 'string')) return null
   if (item.worktree !== undefined && (worktreeStartOf(item.worktree) === undefined || item.sessionId !== undefined)) return null
@@ -949,6 +953,7 @@ function parsePendingSubmission(value: unknown): PendingSubmission | null {
     ...(item.itemProjectFolder === true ? { itemProjectFolder: true as const } : {}),
     ...(model ? { model } : {}),
     ...(item.queue === true ? { queue: true as const } : {}),
+    ...(typeof item.sendAt === 'string' ? { sendAt: item.sendAt } : {}),
     ...(item.teamRequest === true ? { teamRequest: true } : {}),
     ...(item.teamSplit === true ? { teamSplit: true as const } : {}),
     ...(typeof item.teamPresetId === 'string' ? { teamPresetId: item.teamPresetId } : {}),
@@ -1085,6 +1090,7 @@ export function submissionRequest(submission: PendingSubmission): { path: string
         requestId,
         ...(model ? { model } : {}),
         ...(submission.queue ? { queue: true } : {}),
+        ...(submission.sendAt ? { sendAt: submission.sendAt } : {}),
         ...(submission.teamRequest ? { teamRequest: true } : {}),
         ...(submission.teamSplit ? { teamSplit: true } : {}),
         ...(submission.teamPresetId ? { teamPresetId: submission.teamPresetId } : {}),

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { setLocale } from '../src/core/i18n.ts'
 import {
   absoluteTime,
   argumentView,
@@ -9,6 +10,7 @@ import {
   formatDuration,
   formatElapsed,
   formatTokens,
+  dueTime,
   messageTime,
   middleEllipsis,
   middleFit,
@@ -104,6 +106,25 @@ describe('client formatting', () => {
     expect(dayClockTime(localTime(9, 24, 14, 31), today)).toBe('10月24日 14:31:07')
     expect(dayClockTime(new Date(2025, 9, 3, 9, 0, 12).getTime(), today)).toBe('2025年10月3日 09:00:12')
     expect(absoluteTime(localTime(9, 24, 14, 32))).toBe('2026年10月24日 周六 14:32:07')
+  })
+
+  it('writes when something will go by itself, by how far ahead it is', () => {
+    const today = localTime(9, 24, 15, 0)
+    expect(dueTime(localTime(9, 24, 23, 59), today)).toBe('23:59')
+    expect(dueTime(localTime(9, 25, 0, 1), today)).toBe('明天 00:01')
+    expect(dueTime(localTime(9, 26, 9, 0), today)).toBe('10月26日 09:00')
+    expect(dueTime(new Date(2027, 0, 2, 9, 0).getTime(), today)).toBe('2027年1月2日 09:00')
+    // A little late, and over midnight: the day it was meant for.
+    expect(dueTime(localTime(9, 24, 14, 59), today)).toBe('14:59')
+    expect(dueTime(localTime(9, 23, 23, 59), today)).toBe('10月23日 23:59')
+    try {
+      setLocale('en')
+      expect(dueTime(localTime(9, 24, 23, 59), today)).toBe('at 23:59')
+      expect(dueTime(localTime(9, 25, 0, 1), today)).toBe('tomorrow at 00:01')
+      expect(dueTime(localTime(9, 26, 9, 0), today)).toMatch(/^on .*26.* at 09:00$/u)
+    } finally {
+      setLocale('zh-CN')
+    }
   })
 
   it('names tokens in words, with the exact counts and the parts the Host reported for the tooltip', () => {

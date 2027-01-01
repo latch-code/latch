@@ -44,6 +44,8 @@ export const MESSAGE_COPY = defineCopy(
     failedVoice: (voice: string) => `${voice} 没能回复：`,
     retry: '重试',
     pickUp: '继续',
+    retryAt: (time: string) => `${time} 重试`,
+    pickUpAt: (time: string) => `${time} 继续`,
     live: '正在生成的回复',
   },
   {
@@ -91,6 +93,8 @@ export const MESSAGE_COPY = defineCopy(
     failedVoice: (voice: string) => `${voice} could not reply. `,
     retry: 'Retry',
     pickUp: 'Continue',
+    retryAt: (time: string) => `Retry ${time}`,
+    pickUpAt: (time: string) => `Continue ${time}`,
     live: 'Reply in progress',
   },
 )

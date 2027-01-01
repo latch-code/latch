@@ -159,8 +159,9 @@ const COPY = defineCopy(
 
 /** What resending the latest turn takes, when this device may send now. */
 export interface RetryAccess {
-  /** The session is a full-access one: the confirmation says it will not ask before each step. */
   onResend: (prompt: string, teamRequest?: true) => void
+  /** Where the Host sends by itself at a later time and nothing waits for one here yet. */
+  later?: { busy: boolean; onSend: (prompt: string, at: string) => void }
 }
 
 type Question = NonNullable<TaskDetail['questions']>[number]
@@ -733,7 +734,13 @@ function sameTurnProps(a: TurnViewProps, b: TurnViewProps): boolean {
   return keys.every(key => {
     if (Object.is(a[key], b[key])) return true
     if (key === 'retry')
-      return a.retry !== undefined && b.retry !== undefined && a.retry.warning === b.retry.warning && a.retry.onPickUp === b.retry.onPickUp
+      return (
+        a.retry !== undefined
+        && b.retry !== undefined
+        && a.retry.warning === b.retry.warning
+        && a.retry.onPickUp === b.retry.onPickUp
+        && a.retry.later?.busy === b.retry.later?.busy
+      )
     if (key === 'chosen')
       return (
         a.chosen !== undefined && b.chosen !== undefined && a.chosen.model === b.chosen.model && a.chosen.reported === b.chosen.reported
@@ -764,7 +771,7 @@ function historyDetail(detail: TaskDetail): Record<string, unknown> {
   return { ...rest, summary: { ...summary, ...(live ? { live: phase } : {}) } }
 }
 
-const HISTORY_DATA = new Set(['detail', 'approvals', 'harness', 'login', 'speaker', 'changes', 'failureSteps', 'retry', 'teams'])
+const HISTORY_DATA = new Set(['detail', 'approvals', 'harness', 'login', 'speaker', 'changes', 'failureSteps', 'teams'])
 
 /** New props compare by identity unless they are one of the JSON values whose every field we already read. */
 function sameHistoryInputs(before: Record<string, unknown>, next: Record<string, unknown>): boolean {
@@ -1277,6 +1284,7 @@ const TurnView = memo(function TurnView({
                       {...(speaker ? { voice: speaker.name } : {})}
                       {...(again && onPickUp ? { onPickUp } : {})}
                       {...(again && onRetry && !(action && onPickUp) ? { onRetry } : {})}
+                      {...(retry?.later && block.message.errorCode === 'usage-limited' ? { later: retry.later } : {})}
                       {...(action && action.kind !== 'none' ? { action } : {})}
                     />
                   )
@@ -1692,12 +1700,22 @@ export const Transcript = memo(function Transcript({
   const pickUpLatest = useStableCallback(() => retry?.onResend(COPY.pickUpPrompt))
   const hasRetry = Boolean(retry)
   const pickUp = tail !== undefined && canPickUp(tail, detail.summary)
+  const sendLater = useStableCallback((at: string) => {
+    if (prompt) retry?.later?.onSend(pickUp ? COPY.pickUpPrompt : resendText(prompt), at)
+  })
+  // The Harness's own team request goes only as it is pressed.
+  const laterBusy = pickUp || !prompt?.teamRequest ? retry?.later?.busy : undefined
   const tailResend = useMemo(
     () =>
       !active && hasRetry && tail && prompt
-        ? { warning: resendWarning(sideEffects(tail)), onResend: resendLatest, ...(pickUp ? { onPickUp: pickUpLatest } : {}) }
+        ? {
+            warning: resendWarning(sideEffects(tail)),
+            onResend: resendLatest,
+            ...(pickUp ? { onPickUp: pickUpLatest } : {}),
+            ...(laterBusy === undefined ? {} : { later: { busy: laterBusy, onSend: sendLater } }),
+          }
         : undefined,
-    [active, hasRetry, tail, prompt, pickUp, resendLatest, pickUpLatest, locale],
+    [active, hasRetry, tail, prompt, pickUp, laterBusy, resendLatest, pickUpLatest, sendLater, locale],
   )
   const effectiveRevealId = revealMessageId ?? contextToolMessageId
   const hydration = useMemo<TranscriptHydration>(
@@ -1900,7 +1918,8 @@ export const Transcript = memo(function Transcript({
     onReveal: !!onReveal,
     onHandoff: !!onHandoff,
     onFailureStep: !!onFailureStep,
-    retry: retry ? { ...retry, onResend: true } : undefined,
+    // Only the latest turn can be sent again.
+    retry: undefined,
     projection,
     currentLiveId: liveId,
     records,

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Message, TaskDetail } from '@latch-code/protocol'
@@ -29,17 +29,28 @@ interface Scene {
   readOnly?: boolean
   otherAccount?: boolean
   canFork?: boolean
+  /** The Host sends by itself at a later time. */
+  later?: { busy: boolean }
 }
 
 /** The transcript of a session at rest, what its buttons say under the turn, and what they send. */
 function show(
-  { messages, summary, readOnly, otherAccount, canFork }: Scene,
-  run: (view: { labels: string[]; text: string; press: (label: string) => void; sent: string[]; steps: string[] }) => void,
+  { messages, summary, readOnly, otherAccount, canFork, later }: Scene,
+  run: (view: {
+    labels: string[]
+    text: string
+    press: (label: string) => void
+    sent: string[]
+    sentLater: [prompt: string, at: string][]
+    steps: string[]
+    redraw: (later: Scene['later']) => string[]
+  }) => void,
 ) {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
   const sent: string[] = []
+  const sentLater: [prompt: string, at: string][] = []
   const steps: string[] = []
   const detail: TaskDetail = {
     summary: { harnessId: 'codex', id: 's', title: 't', status: 'failed', updatedAt: AT, ...summary },
@@ -51,23 +62,32 @@ function show(
   const buttons = () => [
     ...host.querySelectorAll<HTMLButtonElement>('.run-end button, .message-system button, .turn-record button, .turn-retry-actions button'),
   ]
-  try {
+  const labels = () => buttons().map(button => button.textContent!.trim())
+  const onSend = (prompt: string, at: string) => sentLater.push([prompt, at])
+  const onResend = (prompt: string) => sent.push(prompt)
+  const props: ComponentProps<typeof Transcript> = {
+    detail,
+    approvals: [],
+    harnessName: 'Codex',
+    failureSteps: ['model'],
+    onFailureStep: step => steps.push(step),
+    ...(canFork ? { onFork: () => steps.push('fork') } : {}),
+    ...(otherAccount ? { otherAccount } : {}),
+  }
+  // Nothing else changes between two draws, so the row follows `later` by itself.
+  const draw = (later: Scene['later']) =>
     act(() =>
       root.render(
         createElement(Transcript, {
-          detail,
-          approvals: [],
-          harnessName: 'Codex',
-          failureSteps: ['model'],
-          onFailureStep: (step: string) => steps.push(step),
-          ...(canFork ? { onFork: () => steps.push('fork') } : {}),
-          ...(otherAccount ? { otherAccount } : {}),
-          ...(readOnly ? {} : { retry: { onResend: (prompt: string) => sent.push(prompt) } }),
+          ...props,
+          ...(readOnly ? {} : { retry: { onResend, ...(later ? { later: { ...later, onSend } } : {}) } }),
         }),
       ),
     )
+  try {
+    draw(later)
     run({
-      labels: buttons().map(button => button.textContent!.trim()),
+      labels: labels(),
       press: label =>
         act(() =>
           buttons()
@@ -75,8 +95,13 @@ function show(
             .click(),
         ),
       sent,
+      sentLater,
       steps,
       text: host.textContent!,
+      redraw: later => {
+        draw(later)
+        return labels()
+      },
     })
   } finally {
     act(() => root.unmount())
@@ -145,6 +170,47 @@ it('says when a limit ends only when the Harness said it and it lies ahead', () 
   show(said(inMinutes(150.5)), ({ text }) => expect(text).toContain('2 小时 30 分钟后重置'))
   show(said(inMinutes(-5)), ({ text }) => expect(text).not.toContain('重置'))
   show(said(), ({ text }) => expect(text).not.toContain('重置'))
+})
+
+it('goes on or tries again by itself once the limit has ended, where the Host can', () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2027, 0, 1, 12, 0) })
+  try {
+    const at = (day: number, hour: number, minute = 0) => new Date(2027, 0, day, hour, minute).toISOString()
+    const limited = (resetsAt?: string) => failure({ errorCode: 'usage-limited', ...(resetsAt ? { resetsAt } : {}) })
+    const later = { busy: false }
+    const today = at(1, 14, 31)
+    show({ messages: [asked, piece, limited(today)], later }, ({ labels, press, sent, sentLater, redraw }) => {
+      expect(labels).toEqual(['换个模型', '14:31 继续', '继续'])
+      press('14:31 继续')
+      expect(sentLater).toEqual([[PICK_UP, today]])
+      expect(sent).toEqual([])
+      // On its way the row stands still, and another press asks for nothing more. Then the queue has it.
+      expect(redraw({ busy: true })).toEqual(labels)
+      press('14:31 继续')
+      expect(sentLater).toHaveLength(1)
+      expect(redraw(undefined)).toEqual(['换个模型', '继续'])
+    })
+    show({ messages: [asked, limited(at(2, 3))], later }, ({ labels, press, sentLater }) => {
+      expect(labels).toEqual(['换个模型', '明天 03:00 重试', '重试'])
+      press('明天 03:00 重试')
+      expect(sentLater).toEqual([[asked.text, at(2, 3)]])
+    })
+    show({ messages: [asked, piece, limited(at(6, 9))], later }, ({ labels }) => expect(labels[1]).toBe('1月6日 09:00 继续'))
+
+    const team: Message = { ...asked, teamRequest: true }
+    for (const scene of [
+      { messages: [asked, piece, limited(at(1, 11, 59))], later },
+      { messages: [asked, piece, limited(at(10, 12))], later },
+      { messages: [asked, piece, limited()], later },
+      { messages: [asked, piece, limited(today)] },
+      { messages: [asked, piece, failure({ errorCode: 'service-busy', resetsAt: today })], later },
+      { messages: [asked, piece, limited(today)], later, readOnly: true },
+      { messages: [team, limited(today)], later },
+    ] satisfies Scene[])
+      show(scene, ({ labels }) => expect(labels.filter(label => /\d/u.test(label))).toEqual([]))
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('continues a full conversation in a new session, and tries a busy service again', () => {

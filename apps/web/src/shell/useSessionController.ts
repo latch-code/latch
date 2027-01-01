@@ -717,7 +717,11 @@ export function useSessionController({
       reading.show(sessionId)
     },
     onRefused: (sessionId, cause, resent) =>
-      stopSession(sessionId, cause, { from: 'send', ...(resent ? { prompt: resent.prompt, teamRequest: resent.teamRequest } : {}) }),
+      // What was to go later is not what 重试 sends at once: its button is still on the row.
+      stopSession(sessionId, cause, {
+        from: 'send',
+        ...(resent && !resent.sendAt ? { prompt: resent.prompt, teamRequest: resent.teamRequest } : {}),
+      }),
     // Not delivered, for certain: the text goes back where it was written, and the released rows say so.
     onReleased: (sent, restored) => {
       if (!sent.pluginCreation) markAttachmentTrayReleased(api, sent.sessionId ? `session:${sent.sessionId}` : 'new', COPY.released)
@@ -2990,11 +2994,11 @@ export function useSessionController({
     stopCode === undefined || stopLocksInput(stopCode)
       ? undefined
       : retryOfRefused(refusedInput, { draft: draftWritten ? draftStore.get() : '', attachments: attachmentDraft.items.length })
-  const resend = async (prompt: string, teamRequest?: true) => {
+  const resend = async (prompt: string, teamRequest?: true, sendAt?: string) => {
     if (selectedId === null || !(await settingsLanded(selectedId))) return
     clearAction(selectedId)
     clearUnverified(selectedId)
-    await submission.send({ prompt, ...(teamRequest ? { teamRequest } : {}) })
+    await submission.send({ prompt, ...(teamRequest ? { teamRequest } : {}), ...(sendAt ? { sendAt } : {}) }, sendAt ? 'queue' : undefined)
   }
   /** One of the Harness's own commands a button stands for, as the person's message; what is being written stays. */
   const sendCommand = async (command: string) => {
@@ -3212,18 +3216,31 @@ export function useSessionController({
       : undefined
   const providerName = useCallback((id: string) => findProvider(catalog, id)?.name, [catalog])
   // Resending the latest turn is the same as typing its prompt again: only where this device may send now.
+  // The session whose message for a later time is on its way: the row it was pressed on keeps its buttons until the
+  // queue shows it.
+  const [laterFor, setLaterFor] = useState<string | null>(null)
+  const askingLater = laterFor !== null && laterFor === selectedId
   const mayResend =
     selectedId !== null
     && !active
     && gate.kind === 'open'
     && sessionBlock === undefined
-    && submission.pending === null
-    && !submission.sending
+    && (askingLater || (submission.pending === null && !submission.sending))
   const resendLatest = useStableCallback((prompt: string, teamRequest?: true) => {
     void resend(prompt, teamRequest)
   })
+  const resendLater = useStableCallback((prompt: string, sendAt: string) => {
+    const id = selectedId
+    setLaterFor(id)
+    void resend(prompt, undefined, sendAt).finally(() => setLaterFor(current => (current === id ? null : current)))
+  })
+  const takesLater = catalog?.features?.sendLater === true && !current?.queue?.some(item => item.sendAt !== undefined)
   // The same object while nothing changes, so the transcript is not drawn again for another render of the shell.
-  const retry = useMemo(() => (mayResend ? { onResend: resendLatest } : undefined), [mayResend, resendLatest])
+  const retry = useMemo(
+    () =>
+      mayResend ? { onResend: resendLatest, ...(takesLater ? { later: { busy: askingLater, onSend: resendLater } } : {}) } : undefined,
+    [mayResend, resendLatest, takesLater, askingLater, resendLater],
+  )
   const retryFromWorkbench = (detail: TaskDetail) => {
     const user = detail.messages.findLast(opensTurn)
     const failure = detail.messages.findLast(message => message.role === 'system' && message.state === 'failed')

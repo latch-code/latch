@@ -6,7 +6,7 @@ import { MessageAttachments } from './MessageAttachments.tsx'
 import { createContext, Fragment, memo, use, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { TranscriptHydrationContext } from './transcriptHydration.ts'
 import { GitFork, RotateCcw } from 'lucide-react'
-import { splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
+import { SEND_LATER_MAX_MS, splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
 import { MessageContent, ReasoningContent } from '../MessageContent.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { CodeSideTextQuestion } from '../conversation/CodeSideQuestions.tsx'
@@ -14,12 +14,13 @@ import { ownTextStart, reasoningSections, type ReasoningSection } from '../conve
 import { parseDuration, parseTime, useHostNow, useMinuteValue, useTicker } from '../core/hostClock.ts'
 import { useLocale } from '../core/i18n.ts'
 import { resetWords } from '../usage/limits.ts'
-import { absoluteTime, formatDuration, messageTime } from '../format.ts'
+import { absoluteTime, dueTime, formatDuration, messageTime } from '../format.ts'
 import { useHeightTransition } from '../hooks/useHeightTransition.ts'
 import { useTallBubble } from '../hooks/useTallBubble.ts'
 import { usePacedText } from '../hooks/usePacedText.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import { MarkTile } from './BrandTile.tsx'
+import type { TurnRetry } from './TurnFooter.tsx'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { isolationBrief } from '../agents/helpers.ts'
 import { THOUGHT_WORDS } from '../agents/personWords.ts'
@@ -561,6 +562,21 @@ function ResetTime({ at }: { at: string }) {
   return words && <span className="message-reset">{words}</span>
 }
 
+/** 「14:31 继续」: the Host does it by itself once the limit has ended, which has to lie ahead and within its reach. */
+function SendLater({ at, pickUp, later }: { at: string; pickUp: boolean; later: NonNullable<TurnRetry['later']> }) {
+  const time = useMinuteValue(now => {
+    const left = Date.parse(at) - now
+    return left > 0 && left <= SEND_LATER_MAX_MS ? dueTime(Date.parse(at), now) : ''
+  })
+  return (
+    time && (
+      <Button size="xs" variant="ghost" loading={later.busy} onClick={() => later.onSend(at)}>
+        {pickUp ? COPY.pickUpAt(time) : COPY.retryAt(time)}
+      </Button>
+    )
+  )
+}
+
 /**
  * A note: a quiet record line (「已停止」, a model switch). One that reports a failure (a model-service error, an interrupted
  * run) is a failed row: a red ✕, its reason, and 重试 when this device may resend the turn.
@@ -569,12 +585,14 @@ function SystemNote({
   message,
   onRetry,
   onPickUp,
+  later,
   action,
   voice,
 }: {
   message: Message
   onRetry?: () => void
   onPickUp?: () => void
+  later?: TurnRetry['later'] | undefined
   voice?: string | undefined
   /** The failure's own next step, ahead of 重试 where both are offered. */
   action?: { label: string; run: () => void }
@@ -599,6 +617,7 @@ function SystemNote({
           {action.label}
         </Button>
       )}
+      {failed && later && message.resetsAt && <SendLater at={message.resetsAt} pickUp={onPickUp !== undefined} later={later} />}
       {failed && onPickUp && (
         <Button size="xs" variant="ghost" onClick={onPickUp}>
           {COPY.pickUp}
@@ -697,6 +716,7 @@ export const MessageRow = memo(
     onEdit,
     onRetry,
     onPickUp,
+    later,
     action,
     onHandoff,
     personalBubble = false,
@@ -726,6 +746,8 @@ export const MessageRow = memo(
     onRetry?: () => void
     /** Goes on with what the turn already did, from a failed note, ahead of 重试. */
     onPickUp?: () => void
+    /** 继续 or 重试 once the limit a failed note speaks of has ended. */
+    later?: TurnRetry['later']
     /** A failed note's own next step, ahead of 重试 where both are offered. */
     action?: { label: string; run: () => void }
     /** 交给代码任务… with this message chosen. */
@@ -750,7 +772,9 @@ export const MessageRow = memo(
         />
       )
     if (message.role === 'system')
-      return <SystemNote message={message} onRetry={onRetry} onPickUp={onPickUp} voice={voice} {...(action ? { action } : {})} />
+      return (
+        <SystemNote message={message} onRetry={onRetry} onPickUp={onPickUp} later={later} voice={voice} {...(action ? { action } : {})} />
+      )
     return (
       <AssistantMessage
         message={message}
@@ -775,6 +799,7 @@ export const MessageRow = memo(
     && a.onEdit === b.onEdit
     && a.onRetry === b.onRetry
     && a.onPickUp === b.onPickUp
+    && a.later === b.later
     && a.action?.label === b.action?.label
     && a.action?.run === b.action?.run
     && a.onHandoff === b.onHandoff

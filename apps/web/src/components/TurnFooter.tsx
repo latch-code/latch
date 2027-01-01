@@ -213,6 +213,8 @@ export interface TurnRetry {
   onResend: () => void
   /** Goes on from what the turn already did, ahead of 重试 (`canPickUp`). */
   onPickUp?: () => void
+  /** Either of the two at a later time, which the Host keeps. `busy`: it is on its way there. */
+  later?: { busy: boolean; onSend: (at: string) => void }
 }
 
 /**

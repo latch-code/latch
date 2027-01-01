@@ -1124,7 +1124,11 @@ export function ConversationView({
     // A prompt refused on its way back or stranded in the stopped session's queue goes along into the new session's draft.
     const ownDraft = submission.readDraft() || (refusedInput?.from === 'send' ? (refusedInput.prompt ?? '') : '')
     const queuedItems = (current.queue ?? []).filter(item => item.delivery === undefined)
-    const queuedTexts = queuedItems.map(item => item.text.trim()).filter(Boolean)
+    // One that only waits for its time to say 「继续」 here has nothing to say there.
+    const queuedTexts = queuedItems
+      .filter(item => item.sendAt === undefined || item.contentRevision)
+      .map(item => item.text.trim())
+      .filter(Boolean)
     const draft = [...queuedTexts, ownDraft].filter(Boolean).join('\n\n')
     // A Personal Agent's primary 1:1 chat stays in 我的 Agent: retire the stopped segment into inline history and carry its draft.
     if (

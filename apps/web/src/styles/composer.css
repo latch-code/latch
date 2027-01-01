@@ -2272,6 +2272,16 @@ button.prompt-chip {
 .prompt-queue-grip[draggable='true']:active {
   cursor: grabbing;
 }
+/* The item that waits for its time has no place in the order; its text starts where the others' does. */
+.prompt-queue-no-grip {
+  flex: none;
+  width: 24px;
+}
+@media (pointer: coarse) {
+  .prompt-queue-no-grip {
+    width: 44px;
+  }
+}
 .prompt-queue-content {
   flex: 1;
   min-width: 0;

@@ -22,7 +22,9 @@ import {
 } from '@latch-code/ui'
 import { ApiError, errorMessage, inlineError } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
+import { useMinuteValue } from '../core/hostClock.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { dueTime } from '../format.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import { VisibleText, escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { rowOf } from '../components/overlays.tsx'
@@ -41,6 +43,7 @@ const COPY = defineCopy(
     attachments: (count: number) => `${formatNumber(count)} 个附件`,
     paused: '已暂停 · 请确认队列',
     awaitingNextTurn: '下一轮完成后自动发送',
+    sendsAt: (time: string) => `${time} 发送`,
     deliveryUnknown: '发送结果未确认',
     checkQueue: '未发送 · 请检查排队内容',
     next: (count: number) => `接下来 · ${formatNumber(count)}`,
@@ -95,6 +98,7 @@ const COPY = defineCopy(
     attachments: (count: number) => (count === 1 ? '1 attachment' : `${formatNumber(count)} attachments`),
     paused: 'Paused · Confirm queue',
     awaitingNextTurn: 'Sends after next turn',
+    sendsAt: (time: string) => `Sends ${time}`,
     deliveryUnknown: 'Delivery unconfirmed',
     checkQueue: 'Unsent · Review the queue',
     next: (count: number) => `Up next · ${formatNumber(count)}`,
@@ -300,6 +304,10 @@ interface QueueSummary {
   unknown: PromptQueueItem | undefined
   dropped: PromptQueueItem | undefined
   parked: PromptQueueItem | undefined
+  /** The one that waits for its time (`sendAt`), listed last. */
+  timed: PromptQueueItem | undefined
+  /** The others, in the order they are sent. */
+  ordered: readonly PromptQueueItem[]
   clearKey: string
 }
 
@@ -314,6 +322,8 @@ function analyzeQueue(items: readonly PromptQueueItem[], revision: number): Queu
   let unknown: PromptQueueItem | undefined
   let dropped: PromptQueueItem | undefined
   let parked: PromptQueueItem | undefined
+  let timed: PromptQueueItem | undefined
+  const ordered: PromptQueueItem[] = []
   const droppedItems: PromptQueueItem[] = []
   const resumable: PromptQueueItem[] = []
   const ids: string[] = []
@@ -321,6 +331,11 @@ function analyzeQueue(items: readonly PromptQueueItem[], revision: number): Queu
 
   for (const item of items) {
     ids.push(item.id)
+    if (item.sendAt !== undefined) {
+      timed = item
+      continue
+    }
+    ordered.push(item)
     if (item.delivery) {
       allFreeOfDelivery = false
       if (item.delivery === 'sending') hasSending = true
@@ -361,6 +376,8 @@ function analyzeQueue(items: readonly PromptQueueItem[], revision: number): Queu
     unknown,
     dropped,
     parked,
+    timed,
+    ordered,
     clearKey: `${revision}:${ids.join(',')}`,
   }
 }
@@ -415,7 +432,7 @@ function SessionQueue({
   const revision = items[0]?.orderRevision ?? 0
   const analysis = useMemo(() => analyzeQueue(items, revision), [items, revision])
   const idle = !editingId && busy === null
-  const canOrder = queueControl && canSend && items.length > 1 && analysis.allFreeOfDelivery
+  const canOrder = queueControl && canSend && analysis.ordered.length > 1 && analysis.allFreeOfDelivery
   const {
     allFreeOfDelivery,
     clearKey,
@@ -428,10 +445,13 @@ function SessionQueue({
     unknown,
     dropped,
     parked,
+    timed,
+    ordered,
     hasWaitingFree,
     hasSending,
     hasUnknownDelivery,
   } = analysis
+  const due = useMinuteValue(now => (timed ? dueTime(Date.parse(timed.sendAt!), now) : ''))
   const confirmingClear = expanded && confirmClearKey === clearKey && idle
   // A refresh can unmount the drag source without ever delivering dragend.
   if (
@@ -439,8 +459,8 @@ function SessionQueue({
     && (!idle
       || !canOrder
       || drag.revision !== revision
-      || drag.order.length !== items.length
-      || items.some((item, i) => item.id !== drag.order[i]))
+      || drag.order.length !== ordered.length
+      || ordered.some((item, i) => item.id !== drag.order[i]))
   ) {
     setDrag(null)
   }
@@ -472,7 +492,7 @@ function SessionQueue({
     && (!item.attachmentCount || steerAttachments === true)
     && !item.delivery
     && item.state !== 'dropped'
-  const firstWaiting = items.find(item => item.state === 'waiting' && !item.delivery)
+  const firstWaiting = ordered.find(item => item.state === 'waiting' && !item.delivery)
   // The button stays in its place while its own request stops the run.
   const interrupting = items.find(item => busy === item.id + '/interrupt')
   const interruptId = (
@@ -515,9 +535,11 @@ function SessionQueue({
         ? COPY.paused
         : hasSending
           ? COPY.sending
-          : !running && hasWaitingFree
-            ? COPY.awaitingNextTurn
-            : undefined
+          : timed
+            ? COPY.sendsAt(due)
+            : !running && hasWaitingFree
+              ? COPY.awaitingNextTurn
+              : undefined
   const tone = unknown ? 'warn' : dropped ? 'error' : parked ? 'warn' : undefined
   const queueHealthy = !parked && !dropped && allFreeOfDelivery
   const error = notice && inlineError(notice.cause)
@@ -552,7 +574,7 @@ function SessionQueue({
       setBusy(null)
     }
   }
-  const move = (from: number, to: number, baseOrder = items.map(item => item.id), baseRevision = revision) => {
+  const move = (from: number, to: number, baseOrder = ordered.map(item => item.id), baseRevision = revision) => {
     if (!canOrder || !idle || changing.current || from === to) return
     const id = baseOrder[from]
     if (!id || !baseOrder[to]) return
@@ -721,11 +743,12 @@ function SessionQueue({
             const canSteer = steerable(item)
             const canInterrupt = item.id === interruptId
             const canRetry = !running && index === 0 && item.delivery === 'uncertain'
+            const waitsForTime = item.sendAt !== undefined
             const canSendNow =
               !running
-              && index === 0
               && !item.delivery
-              && ((queueHealthy && item.state === 'waiting') || (!canResumeApi && item.state === 'parked'))
+              && (waitsForTime
+                || (index === 0 && ((queueHealthy && item.state === 'waiting') || (!canResumeApi && item.state === 'parked'))))
             const rowBlocked = item.state === 'dropped' || item.delivery === 'uncertain' || item.delivery === 'steer-unknown'
             const neighbors = [
               { to: index - 1, label: COPY.up, icon: ArrowUp },
@@ -745,9 +768,9 @@ function SessionQueue({
                   {
                     id: 'order',
                     items:
-                      canOrder && index >= 0
+                      canOrder && index >= 0 && !waitsForTime
                         ? neighbors.flatMap(({ to, label, icon }) =>
-                            items[to] ? [{ id: items[to].id, label, icon, onSelect: () => move(index, to) }] : [],
+                            ordered[to] ? [{ id: ordered[to].id, label, icon, onSelect: () => move(index, to) }] : [],
                           )
                         : [],
                   },
@@ -773,7 +796,7 @@ function SessionQueue({
                 data-dragging={drag?.from === index ? '' : undefined}
                 data-drop={drag?.marker?.row === index ? drag.marker.edge : undefined}
                 onDragOver={event => {
-                  if (!drag || index < 0 || !event.dataTransfer.types.includes(QUEUE_DRAG)) return
+                  if (!drag || index < 0 || waitsForTime || !event.dataTransfer.types.includes(QUEUE_DRAG)) return
                   event.preventDefault()
                   event.dataTransfer.dropEffect = 'move'
                   const { marker } = insertion(event, drag.from, index)
@@ -788,13 +811,14 @@ function SessionQueue({
                   setDrag({ ...drag, marker: undefined })
                 }}
                 onDrop={event => {
-                  if (!drag || index < 0 || !event.dataTransfer.types.includes(QUEUE_DRAG)) return
+                  if (!drag || index < 0 || waitsForTime || !event.dataTransfer.types.includes(QUEUE_DRAG)) return
                   event.preventDefault()
                   event.stopPropagation()
                   move(drag.from, insertion(event, drag.from, index).to, drag.order, drag.revision)
                   setDrag(null)
                 }}>
-                {canOrder && index >= 0 ? (
+                {canOrder && waitsForTime && <span className="prompt-queue-no-grip" aria-hidden="true" />}
+                {canOrder && index >= 0 && !waitsForTime ? (
                   <Menu
                     label={COPY.actions}
                     context={rowOf('.prompt-queue-row')}
@@ -814,7 +838,7 @@ function SessionQueue({
                           }
                           event.dataTransfer.setData(QUEUE_DRAG, 'move')
                           event.dataTransfer.effectAllowed = 'move'
-                          setDrag({ from: index, order: items.map(entry => entry.id), revision })
+                          setDrag({ from: index, order: ordered.map(entry => entry.id), revision })
                         }}
                         onDragEnd={() => setDrag(null)}
                       />
@@ -834,6 +858,7 @@ function SessionQueue({
                       </span>
                     )}
                   </div>
+                  {waitsForTime && <QueueText reason text={COPY.sendsAt(due)} />}
                   {item.state === 'dropped' && <QueueText reason text={COPY.notSent(item.reason ?? COPY.changed)} />}
                   {(item.delivery === 'steer-unknown' || item.delivery === 'uncertain') && !item.reason && (
                     <QueueText reason text={COPY.deliveryUnknown} />
@@ -849,7 +874,7 @@ function SessionQueue({
                       <QueueText reason text={item.reason} />
                     ))}
                   {unsent?.id === item.id && <QueueText reason text={unsent.text} />}
-                  {canSend && canSteerRun && !canSteer && !canInterrupt && item.state === 'waiting' && !item.delivery && (
+                  {canSend && canSteerRun && !canSteer && !canInterrupt && !waitsForTime && item.state === 'waiting' && !item.delivery && (
                     <QueueText reason text={steerAttachmentsBlocked ? COPY.steerAttachmentsUnavailable : COPY.steerItemUnavailable} />
                   )}
                 </div>
