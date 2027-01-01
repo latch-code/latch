@@ -2368,10 +2368,11 @@ button.prompt-chip {
   font-size: var(--fs-meta);
 }
 /*
- * The cards nearest the input: the goal's, and above it what goes on in the background. A card's place opens by height with the 8px under it inside, so it takes back the
- * dock's gap; while it moves, the card is cut only at its foot and keeps its shadow.
+ * The cards nearest the input: the goal's, and above it what goes on in the background. They are one row of the dock,
+ * so an empty place takes no gap of its own. Each opens by height with the 8px under it inside, so the row takes back
+ * the dock's gap; while one moves, it is cut only at its foot and keeps its shadow.
  */
-.goal-strip-place {
+.goal-strips {
   margin-bottom: calc(-1 * var(--stack-gap));
 }
 .goal-strip-place:not([data-settled]) {

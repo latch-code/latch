@@ -472,9 +472,8 @@
   overflow-wrap: anywhere;
 }
 .message-system .message-reset {
-  flex-shrink: 0;
-  padding-block: calc((24px - var(--lh-ui-para)) / 2);
-  margin-left: var(--sp-8);
+  display: inline-block;
+  color: var(--muted);
 }
 .message-system .ui-button,
 .turn-record .ui-button {

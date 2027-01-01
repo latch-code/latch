@@ -1165,7 +1165,8 @@ export function SessionComposer({
         runId={current.summary.runId ?? current.summary.live?.runId}
         steerRunId={steer ? current.summary.runId : undefined}
         steerAttachments={current.steerAttachments}
-        interruptRunId={catalog?.features?.queueInterrupt && shell.cancelState === 'idle' ? current.summary.runId : undefined}
+        interruptRunId={catalog?.features?.queueInterrupt ? current.summary.runId : undefined}
+        stopping={shell.cancelState !== 'idle'}
         running={shell.active || current.approvals.length > 0}
         hasApprovals={current.approvals.length > 0}
         editingId={editing?.id}
@@ -1770,7 +1771,7 @@ export function SessionComposer({
         drawers={drawers}
         goal={
           home || selectedId === null ? undefined : (
-            <>
+            <div className="goal-strips">
               <BackgroundStrip
                 work={current?.summary.id === selectedId ? current.background : undefined}
                 {...(catalog?.features?.backgroundWork && access.scopes.has('view') ? { onStop: shell.stopBackground } : {})}
@@ -1780,7 +1781,7 @@ export function SessionComposer({
                 {...(gate.kind === 'read-only' ? {} : { onCommand: shell.sendCommand })}
                 blocked={goalBlocked}
               />
-            </>
+            </div>
           )
         }
         stepBack={approvals.length > 0 || answersQuestion}

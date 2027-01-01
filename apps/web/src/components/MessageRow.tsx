@@ -570,9 +570,8 @@ function SystemNote({
       </span>
       <p>
         {failed && voice && <VisibleText text={COPY.failedVoice(voice)} />}
-        {message.text}
+        {message.text} {failed && message.resetsAt && <ResetTime at={message.resetsAt} />}
       </p>
-      {failed && message.resetsAt && <ResetTime at={message.resetsAt} />}
       {failed && action && (
         <Button size="xs" variant="ghost" onClick={action.run}>
           {action.label}

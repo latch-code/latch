@@ -268,6 +268,8 @@ interface QueueDrawerProps {
   steerAttachments?: boolean | undefined
   /** The run that can be stopped for the first waiting item, where the Host does that. */
   interruptRunId?: string | undefined
+  /** The run was asked to stop: it takes nothing more, and nothing says so here. */
+  stopping?: boolean | undefined
   running: boolean
   hasApprovals?: boolean | undefined
   onEdit: ((id: string, content: QueuedPromptContent) => void) | undefined
@@ -375,6 +377,7 @@ function SessionQueue({
   steerRunId,
   steerAttachments,
   interruptRunId,
+  stopping = false,
   running,
   hasApprovals,
   onEdit,
@@ -474,9 +477,11 @@ function SessionQueue({
   const interrupting = items.find(item => busy === item.id + '/interrupt')
   const interruptId = (
     interrupting
-    ?? (canSend && running && interruptRunId !== undefined && firstWaiting && !steerable(firstWaiting) ? firstWaiting : undefined)
+    ?? (canSend && running && !stopping && interruptRunId !== undefined && firstWaiting && !steerable(firstWaiting)
+      ? firstWaiting
+      : undefined)
   )?.id
-  const showSteerUnavailable = canSend && running && !canSteerRun && hasWaitingFree && interruptId === undefined
+  const showSteerUnavailable = canSend && running && !stopping && !canSteerRun && hasWaitingFree && interruptId === undefined
   const canConfirm = canSend && canResumeApi && resumable.length > 0 && (!running || !!activeRunId)
   const sharedPauseRaw = resumable[0]?.reason ?? parked?.reason
   const sharedCause = trimConfirmSuffix(sharedPauseRaw)

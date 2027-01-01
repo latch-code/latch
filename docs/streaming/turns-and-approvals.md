@@ -106,6 +106,7 @@ Host 声明 `sessionWarm` 时，在空闲的外部 Harness 会话里打下第一
 
 - **附件占用与队列投影。** Host 按上传设备保留排队图片/文件占用，队列摘要仅下发附件计数，编辑时单独拉取引用（本机桌面端可查看手机已排队的非敏感图片；消息发布早于附件索引完成时凭占用记录与 SHA-256 核验读取，暂缺时 250 ms 重试一次）。`TaskDetail.queue` 按派发顺序给出 `id`、`text`、`queuedAt`、`state`（`waiting`/`parked`/`dropped`）、`orderRevision`、`canSteer` 与 `delivery`（`sending`/`uncertain`/`steer-unknown`）。iOS 请求携带 `x-latch-queue: preview-v1`，当队列总文本 >16,384 UTF-16 单元时按项裁剪预览并标 `textClipped`，编辑前拉取全文核对 `contentRevision`（仅在新操作遇 `queue-content-changed` 且操作与目标轮未变时自动刷新修订重试一次）。
 - **连续派发与转引导。** 入队不生成用户消息；当前轮正常完成且无待审批时由 Host 复核权限连续派发（手机退后台或关窗不中断），实际派发才生成带 `requestId` 与 `queuedAt` 的用户消息（读不到新轮次时结算已发项并暂停后续项，绝不重发）。运行中声明 `steer`（带附件需 `steerAttachments`）时，客户端携当前 `runId` 与 `contentRevision` 将队列项转为本轮 `steered` 消息，迟到请求不会误入下一轮。
+- **打断并发送。** Host 声明 `queueInterrupt` 时，运行中的轮收不下排在最前的等待项，网页和桌面端就在那一行提供它：`POST /tasks/:id/queue/:itemId/interrupt` 带 `runId` 与 `contentRevision`，停止真实结算后只派发这一项才答复（客户端等 60 秒，之后重新读取队列，不自动重发）。`409 queue-run-unsettled` 表示这一轮没有正常结束、该项没有发出，写在那一行里。
 
 ### 追加到运行中的一轮
 

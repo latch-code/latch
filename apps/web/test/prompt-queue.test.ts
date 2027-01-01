@@ -413,6 +413,10 @@ describe('queued follow-up presentation', () => {
       // A Host without it, a run that already stops, and one that takes the item.
       mount(queue, { interruptRunId: undefined })
       expect(buttons('打断并发送')).toEqual([])
+      expect(host.querySelector('.prompt-queue-steer-hint')).not.toBeNull()
+      mount(queue, { stopping: true })
+      expect(buttons('打断并发送')).toEqual([])
+      expect(host.querySelector('.prompt-queue-steer-hint')).toBeNull()
       mount([{ ...first, canSteer: true }], { steerRunId: 'run-1' })
       expect(buttons('打断并发送')).toEqual([])
       expect(buttons('引导')).toHaveLength(1)
@@ -420,7 +424,7 @@ describe('queued follow-up presentation', () => {
       act(() => buttons('打断并发送')[0]!.click())
       expect(calls).toEqual([['tasks/task/queue/w1/interrupt', { runId: 'run-1', contentRevision: 3 }]])
       // Its own request stops the run: the button keeps its place meanwhile, and nothing is asked twice.
-      mount(queue, { interruptRunId: undefined })
+      mount(queue, { stopping: true })
       expect(buttons('打断并发送')).toHaveLength(1)
       act(() => buttons('打断并发送')[0]!.click())
       expect(calls).toHaveLength(1)
