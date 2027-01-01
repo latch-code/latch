@@ -250,7 +250,7 @@ object SyntaxHighlighter {
 
     val spans = when {
       lang in setOf("diff", "patch") -> scanDiff(code)
-      lang in SHELL_LANGS -> tokenizeShell(code, boldProgram = true)
+      lang in SHELL_LANGS -> scanShell(code, boldProgram = true)
       lang in setOf("md", "markdown") -> scanMarkdownSource(code)
       else -> {
         val fam = familyOf(lang) ?: familyOf("kt")!!
@@ -264,8 +264,10 @@ object SyntaxHighlighter {
   fun tokenizeShell(command: String, boldProgram: Boolean = true): List<SyntaxSpan> {
     if (command.isEmpty()) return emptyList()
     val key = CacheKey(if (boldProgram) "__shell_b" else "__shell", command.length, command.hashCode(), command.take(40))
-    cache.get(key)?.let { return it }
+    return cache.get(key) ?: scanShell(command, boldProgram).also { cache.put(key, it) }
+  }
 
+  private fun scanShell(command: String, boldProgram: Boolean): List<SyntaxSpan> {
     val spans = ArrayList<SyntaxSpan>()
     var i = 0
     var expectCommand = true
@@ -336,7 +338,6 @@ object SyntaxHighlighter {
       spans.add(SyntaxSpan(i, end, role, bold = isBold))
       i = end
     }
-    cache.put(key, spans)
     return spans
   }
 
@@ -562,7 +563,8 @@ sealed interface InlineRun {
 }
 
 /**
- * Pre-computed rich Markdown blocks with stable content hash keys, pre-tokenized syntax spans, and layered Mermaid DAGs.
+ * Pre-computed rich Markdown blocks with pre-tokenized syntax spans and layered Mermaid DAGs. A `stableKey` is a block's
+ * place and kind, so it holds while the block is written: what is remembered of its content hangs on the content.
  */
 sealed interface RichBlock {
   val stableKey: String
@@ -575,13 +577,15 @@ sealed interface RichBlock {
   data class CodeFence(
     override val stableKey: String,
     val language: String,
-    val code: String,
     val closed: Boolean,
     val lineCount: Int,
-    val previewCode: String,
-    val previewSpans: List<SyntaxSpan>,
-    val fullSpans: List<SyntaxSpan>?,
-  ) : RichBlock
+    /** All of it. The first part is what a long block shows until it is opened. */
+    val parts: List<CodePart>,
+    /** While a long block is being written: its last lines, shown in place of the first. */
+    val newest: CodePart?,
+  ) : RichBlock {
+    val code: String get() = parts.joinToString("\n") { it.text }
+  }
   data class MermaidDiagram(
     override val stableKey: String,
     val kind: String, // "flowchart" | "sequence" | "state"
@@ -595,10 +599,7 @@ sealed interface RichBlock {
     val headers: List<List<InlineRun>>,
     val rows: List<List<List<InlineRun>>>,
   ) : RichBlock
-  /**
-   * Inline Generative UI fence (`latch-ui` / `latch-widget`). Its `stableKey` stays invariant across streaming chunks
-   * so Compose preserves user slider/tab/filter state (`dirtyKeys`) while tokens arrive.
-   */
+  /** Inline Generative UI fence (`latch-ui` / `latch-widget`). */
   data class GenerativeUi(
     override val stableKey: String,
     val language: String,
@@ -728,7 +729,7 @@ object RichMarkdownEngine {
    * complete stays on screen untouched when the reply ends.
    */
   fun parseGrowing(markdown: String, turnId: String = ""): List<RichBlock> =
-    buildRichBlocks(MarkdownParser.parseFull(markdown), keyPrefix = turnId.ifEmpty { "blk" }, cacheSyntax = true)
+    buildRichBlocks(MarkdownParser.parseFull(markdown), keyPrefix = turnId.ifEmpty { "blk" })
 
   /**
    * What a person typed: only complete code blocks are laid out, the rest stays as typed. As in the web's `fencedParts`,
@@ -761,7 +762,7 @@ object RichMarkdownEngine {
       }
       prose(prose, at)
       val language = lines[at].substring(fence).trim()
-      out.add(codeFence(id, out.size, MarkdownBlock.CodeFence(language, lines.subList(at + 1, end).joinToString("\n"), closed = true), cacheSyntax = true))
+      out.add(codeFence(id, out.size, MarkdownBlock.CodeFence(language, lines.subList(at + 1, end).joinToString("\n"), closed = true)))
       prose = end + 1
       at = prose
     }
@@ -770,67 +771,55 @@ object RichMarkdownEngine {
     return out
   }
 
-  private fun codeFence(keyPrefix: String, idx: Int, block: MarkdownBlock.CodeFence, cacheSyntax: Boolean): RichBlock.CodeFence {
-    val lines = block.code.split('\n')
-    val preview = if (lines.size > 18) lines.take(18).joinToString("\n") else block.code
-    val shouldCache = cacheSyntax && block.closed
-    val previewSpans = SyntaxHighlighter.tokenize(preview, block.language, cacheable = shouldCache)
-    val fullSpans = if (lines.size <= 18) previewSpans else if (shouldCache && block.code.length <= 24_000) {
-      SyntaxHighlighter.tokenize(block.code, block.language, cacheable = true)
-    } else null
-    return RichBlock.CodeFence(
-      stableKey = "$keyPrefix:code:$idx:${block.language}:${block.closed}:${block.code.hashCode()}",
-      language = block.language,
-      code = block.code,
-      closed = block.closed,
-      lineCount = lines.size,
-      previewCode = preview,
-      previewSpans = previewSpans,
-      fullSpans = fullSpans,
-    )
+  internal fun codeKey(keyPrefix: String, index: Int) = "$keyPrefix:code:$index"
+
+  private fun codeFence(keyPrefix: String, index: Int, block: MarkdownBlock.CodeFence): RichBlock.CodeFence {
+    val lines = CodeLines(block.language)
+    val code = block.code.split('\n')
+    (if (block.closed) code else code.dropLast(1)).forEach(lines::add)
+    return lines.block(codeKey(keyPrefix, index), block.closed, unfinished = if (block.closed) "" else code.last())
   }
 
   internal fun buildRichBlocks(
     rawBlocks: List<MarkdownBlock>,
     keyPrefix: String,
-    cacheSyntax: Boolean,
     startIndex: Int = 0,
   ): List<RichBlock> = rawBlocks.mapIndexed { offset, block ->
     val idx = startIndex + offset
     when (block) {
       is MarkdownBlock.Heading ->
-        RichBlock.Heading("$keyPrefix:h:$idx:${block.text.hashCode()}", block.level, parseInline(block.text), block.text)
+        RichBlock.Heading("$keyPrefix:h:$idx", block.level, parseInline(block.text), block.text)
       is MarkdownBlock.Paragraph ->
-        RichBlock.Paragraph("$keyPrefix:p:$idx:${block.text.hashCode()}", parseInline(block.text), block.text)
+        RichBlock.Paragraph("$keyPrefix:p:$idx", parseInline(block.text), block.text)
       is MarkdownBlock.Quote ->
-        RichBlock.Quote("$keyPrefix:q:$idx:${block.text.hashCode()}", parseInline(block.text), block.text)
+        RichBlock.Quote("$keyPrefix:q:$idx", parseInline(block.text), block.text)
       is MarkdownBlock.BulletList ->
         RichBlock.BulletList(
-          "$keyPrefix:ul:$idx:${block.items.hashCode()}",
+          "$keyPrefix:ul:$idx",
           block.items.map { RichListItem(parseInline(it.text), it.text, it.indent, it.checked) },
         )
       is MarkdownBlock.OrderedList ->
         RichBlock.OrderedList(
-          "$keyPrefix:ol:$idx:${block.items.hashCode()}",
+          "$keyPrefix:ol:$idx",
           block.start,
           block.items.map { RichListItem(parseInline(it.text), it.text, it.indent, it.checked) },
         )
       is MarkdownBlock.CodeFence -> {
         if (LatchUiParser.isFenceLanguage(block.language)) {
           RichBlock.GenerativeUi(
-            stableKey = "$keyPrefix:genui:$idx:${block.language.trim().lowercase()}",
+            stableKey = "$keyPrefix:genui:$idx",
             language = block.language.trim().lowercase(),
             source = block.code,
             closed = block.closed,
           )
         } else {
-          codeFence(keyPrefix, idx, block, cacheSyntax)
+          codeFence(keyPrefix, idx, block)
         }
       }
-      is MarkdownBlock.MermaidFence -> layoutMermaid("$keyPrefix:mmd:$idx:${block.source.hashCode()}", block)
+      is MarkdownBlock.MermaidFence -> layoutMermaid("$keyPrefix:mmd:$idx", block)
       is MarkdownBlock.Table ->
         RichBlock.Table(
-          stableKey = "$keyPrefix:tbl:$idx:${block.headers.hashCode()}:${block.rows.hashCode()}",
+          stableKey = "$keyPrefix:tbl:$idx",
           headers = block.headers.map(::parseInline),
           rows = block.rows.map { r -> r.map(::parseInline) },
         )
@@ -927,120 +916,6 @@ object RichMarkdownEngine {
       }
     }
     return seen.toList()
-  }
-}
-
-/**
- * Per-message incremental streaming Markdown parser matching iOS `PhoneRichText.stream` (`O(tail)` per tick!):
- * - Retains all closed leading `RichBlock`s **pointer-identically** across 30 Hz `PacedTextReveal` steps.
- * - Only parses the active tail suffix past the last safe closed block boundary (`\n\n` with balanced ``` fences
- *   where the suffix begins with an outermost heading, fence, or plain paragraph — never splitting a list or table!).
- */
-class StreamingMarkdownSession(private val streamKey: String = "live") {
-  private var committedPrefix: String = ""
-  private var committedBlocks: List<RichBlock> = emptyList()
-  private var lastInput: String = ""
-  private var lastResult: List<RichBlock> = emptyList()
-
-  fun reset() {
-    committedPrefix = ""
-    committedBlocks = emptyList()
-    lastInput = ""
-    lastResult = emptyList()
-  }
-
-  fun parseIncremental(markdown: String): List<RichBlock> {
-    if (markdown.isEmpty()) {
-      reset()
-      return emptyList()
-    }
-    if (markdown === lastInput || markdown == lastInput) return lastResult
-
-    if (committedPrefix.isNotEmpty() && !markdown.startsWith(committedPrefix)) {
-      committedPrefix = ""
-      committedBlocks = emptyList()
-    }
-
-    // Advance `committedPrefix` whenever new safe `\n\n` boundaries appear ahead of the active tail.
-    val nextCut = findSafeStreamingCut(markdown, minCut = committedPrefix.length)
-    if (nextCut > committedPrefix.length) {
-      val newlyClosedSlice = markdown.substring(committedPrefix.length, nextCut)
-      val newlyClosedRaw = MarkdownParser.parseFull(newlyClosedSlice)
-      val newlyClosedRich = RichMarkdownEngine.buildRichBlocks(
-        rawBlocks = newlyClosedRaw,
-        keyPrefix = "$streamKey:head",
-        cacheSyntax = true,
-        startIndex = committedBlocks.size,
-      )
-      committedBlocks = committedBlocks + newlyClosedRich
-      committedPrefix = markdown.substring(0, nextCut)
-    }
-
-    val tailText = markdown.substring(committedPrefix.length)
-    val tailBlocks = if (tailText.isBlank()) {
-      emptyList()
-    } else {
-      RichMarkdownEngine.buildRichBlocks(
-        rawBlocks = MarkdownParser.parseFull(tailText),
-        keyPrefix = "$streamKey:tail",
-        cacheSyntax = false,
-        startIndex = committedBlocks.size,
-      )
-    }
-
-    val combined = if (committedBlocks.isEmpty()) tailBlocks else committedBlocks + tailBlocks
-    lastInput = markdown
-    lastResult = combined
-    return combined
-  }
-
-  private fun findSafeStreamingCut(text: String, minCut: Int): Int {
-    // Only advance when the tail past `minCut` has grown past 240 chars so we batch closed blocks cleanly.
-    if (text.length - minCut < 240) return minCut
-    var searchFrom = text.length - 1
-    while (searchFrom > minCut) {
-      val split = text.lastIndexOf("\n\n", searchFrom)
-      if (split <= minCut) break
-      val candidateCut = split + 2
-      // `committedPrefix` (`[0, minCut)`) already ends at a line boundary with balanced fences,
-      // so scanning only `[minCut, candidateCut)` keeps cut discovery O(tail) instead of O(total).
-      if (candidateCut < text.length && isSafeTailStart(text, candidateCut) && hasBalancedCodeFences(text, minCut, candidateCut)) {
-        return candidateCut
-      }
-      searchFrom = split - 1
-    }
-    return minCut
-  }
-
-  private fun isSafeTailStart(text: String, cut: Int): Boolean {
-    var p = cut
-    while (p < text.length && (text[p] == '\n' || text[p] == '\r')) p++
-    if (p >= text.length) return false
-    val ch = text[p]
-    // Never cut immediately before a list continuation, blockquote, pipe table row, or indented block!
-    if (ch == '-' || ch == '*' || ch == '+' || ch == '>' || ch == '|' || ch == ' ' || ch == '\t') return false
-    if (ch.isDigit()) {
-      var d = p + 1
-      while (d < text.length && text[d].isDigit()) d++
-      if (d < text.length && text[d] == '.') return false
-    }
-    return true
-  }
-
-  private fun hasBalancedCodeFences(text: String, start: Int, end: Int): Boolean {
-    var fences = 0
-    var lineStart = start
-    while (lineStart < end) {
-      var p = lineStart
-      while (p < end && (text[p] == ' ' || text[p] == '\t')) p++
-      if (p + 3 <= end && text[p] == '`' && text[p + 1] == '`' && text[p + 2] == '`') {
-        fences++
-      }
-      val nl = text.indexOf('\n', lineStart)
-      if (nl < 0 || nl >= end) break
-      lineStart = nl + 1
-    }
-    return fences % 2 == 0
   }
 }
 

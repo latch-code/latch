@@ -81,7 +81,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -106,7 +105,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -118,12 +116,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -145,11 +140,8 @@ import codes.latch.android.model.mayRun
 import codes.latch.android.model.slashContext
 import codes.latch.android.theme.LatchColors
 import codes.latch.android.theme.LocalLatchColors
-import codes.latch.android.theme.LocalReducedMotion
 import codes.latch.core.AnsiSegment
 import codes.latch.core.AttachmentLabel
-import codes.latch.core.InlineRun
-import codes.latch.core.PacedTextReveal
 import codes.latch.core.ProjectedToolCall
 import codes.latch.core.ProjectedTurn
 import codes.latch.core.QuestionRecord
@@ -158,10 +150,7 @@ import codes.latch.core.RichBlock
 import codes.latch.core.SlashAction
 import codes.latch.core.SlashDecision
 import codes.latch.core.SlashMenus
-import codes.latch.core.StreamingMarkdownSession
 import codes.latch.core.SyntaxHighlighter
-import codes.latch.core.SyntaxSpan
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -2157,401 +2146,11 @@ private fun ToolWorkSegmentCard(
 }
 
 /**
- * Leaf-only streaming observer: collects `liveStreamFlow` INSIDE this leaf composable so `ConversationScreen`,
- * `LazyColumn`, `SettledTurnRow`s, and `PromptComposer` do **0** recompositions across 80+ streaming chunks!
- */
-@Composable
-private fun LiveStreamingTailObserver(
-  liveStreamFlow: StateFlow<LiveStreamSnapshot>,
-  isUserScrolling: Boolean,
-  isFollowingBottom: Boolean,
-  isZh: Boolean,
-  onKeepPinnedToBottom: () -> Unit,
-  onLiveComposed: ((parseMs: Double) -> Unit)?,
-) {
-  val live by liveStreamFlow.collectAsState()
-  if (!live.isRunning && live.text.isEmpty() && live.reasoning.isEmpty()) return
-
-  LiveStreamingReplyCard(
-    liveMessageId = live.messageId,
-    liveText = live.text,
-    liveReasoning = live.reasoning,
-    isRunning = live.isRunning,
-    isUserScrolling = isUserScrolling,
-    isFollowingBottom = isFollowingBottom,
-    isZh = isZh,
-    onKeepPinnedToBottom = onKeepPinnedToBottom,
-    onLiveComposed = onLiveComposed,
-  )
-}
-
-@Composable
-private fun LiveStreamingReplyCard(
-  liveMessageId: String?,
-  liveText: String,
-  liveReasoning: String,
-  isRunning: Boolean,
-  isUserScrolling: Boolean,
-  isFollowingBottom: Boolean,
-  isZh: Boolean,
-  onKeepPinnedToBottom: () -> Unit,
-  onLiveComposed: ((parseMs: Double) -> Unit)?,
-) {
-  val colors = LocalLatchColors.current
-  val reducedMotion = LocalReducedMotion.current
-  val pacer = remember(liveMessageId) { PacedTextReveal(targetWindowMs = 140L) }
-  val streamParser = remember(liveMessageId) { StreamingMarkdownSession(liveMessageId ?: "live") }
-  var shownText by remember(liveMessageId) { mutableStateOf(liveText) }
-
-  LaunchedEffect(liveText, reducedMotion, isUserScrolling) {
-    // When user is actively flinging or Reduce Motion is enabled, commit immediately without 30 Hz pacer churn!
-    pacer.updateTarget(liveText, immediate = reducedMotion || isUserScrolling)
-    val firstSnap = pacer.shownText()
-    if (firstSnap != shownText) {
-      shownText = firstSnap
-      if (isFollowingBottom) onKeepPinnedToBottom()
-    }
-    while (!isUserScrolling && pacer.displayedLength < pacer.targetText.length) {
-      delay(33L)
-      pacer.step(33L)
-      val nextSnap = pacer.shownText()
-      if (nextSnap != shownText) {
-        shownText = nextSnap
-        if (isFollowingBottom) onKeepPinnedToBottom()
-      }
-    }
-  }
-
-  val (blocks, parseMs) = remember(shownText) {
-    val t0 = System.nanoTime()
-    val parsed = streamParser.parseIncremental(shownText)
-    val ms = (System.nanoTime() - t0) / 1_000_000.0
-    parsed to ms
-  }
-  SideEffect { onLiveComposed?.invoke(parseMs) }
-
-  Column(
-    modifier = Modifier
-      .fillMaxWidth()
-      .testTag("live_streaming_card"),
-  ) {
-    if (liveReasoning.isNotBlank()) {
-      val reasonScroll = rememberScrollState()
-      LaunchedEffect(liveReasoning.length) {
-        if (!reasonScroll.isScrollInProgress) {
-          reasonScroll.scrollTo(reasonScroll.maxValue)
-        }
-      }
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(max = 180.dp)
-          .clip(RoundedCornerShape(10.dp))
-          .background(colors.sunken)
-          .verticalScroll(reasonScroll)
-          .padding(10.dp),
-      ) {
-        Text(
-          text = "${if (isZh) "思考中：" else "Thinking: "}$liveReasoning",
-          style = MaterialTheme.typography.bodySmall,
-          color = colors.muted,
-        )
-      }
-      Spacer(Modifier.height(8.dp))
-    }
-
-    if (blocks.isNotEmpty()) {
-      RichMarkdownBlocksView(blocks, isZh = isZh)
-    } else if (isRunning) {
-      Text(
-        text = if (isZh) "Agent 正在执行…" else "Agent is working…",
-        style = MaterialTheme.typography.bodyMedium,
-        color = colors.muted,
-      )
-    }
-  }
-}
-
-/**
- * Draws parsed blocks. Each is kept by its content, so a complete one is not drawn again while the reply grows. Code and
- * tables are kept by their place, as the reader opened and moved them.
- */
-@Composable
-fun RichMarkdownBlocksView(
-  blocks: List<RichBlock>,
-  confirmedFiles: Set<String> = emptySet(),
-  isZh: Boolean,
-  onOpenFile: ((String) -> Unit)? = null,
-  onFillPrompt: ((String) -> Unit)? = null,
-  onSendPrompt: ((String) -> Unit)? = null,
-) {
-  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    for ((index, block) in blocks.withIndex()) {
-      val place = when (block) {
-        is RichBlock.CodeFence -> "code:$index"
-        is RichBlock.Table -> "table:$index"
-        else -> block.stableKey
-      }
-      key(place) {
-        RichSingleBlockView(
-          block = block,
-          confirmedFiles = confirmedFiles,
-          isZh = isZh,
-          onOpenFile = onOpenFile,
-          onFillPrompt = onFillPrompt,
-          onSendPrompt = onSendPrompt,
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun RichSingleBlockView(
-  block: RichBlock,
-  confirmedFiles: Set<String>,
-  isZh: Boolean,
-  onOpenFile: ((String) -> Unit)?,
-  onFillPrompt: ((String) -> Unit)? = null,
-  onSendPrompt: ((String) -> Unit)? = null,
-) {
-  val colors = LocalLatchColors.current
-  val context = LocalContext.current
-
-  when (block) {
-    is RichBlock.Heading -> {
-      val style = when (block.level) {
-        1 -> MaterialTheme.typography.headlineSmall
-        2 -> MaterialTheme.typography.titleMedium
-        else -> MaterialTheme.typography.titleSmall
-      }
-      val annotated = remember(block.stableKey, colors.isDark) {
-        buildInlineRunsAnnotated(block.runs, colors, confirmedFiles)
-      }
-      Text(annotated, style = style, color = colors.ink)
-    }
-    is RichBlock.Paragraph -> {
-      val clickableFiles = remember(block.stableKey) {
-        block.runs.mapNotNull { (it as? InlineRun.Code)?.fileCandidate }.distinct()
-      }
-      val matchedFiles = remember(clickableFiles, confirmedFiles) {
-        if (clickableFiles.isEmpty() || confirmedFiles.isEmpty()) emptyList()
-        else clickableFiles.filter { it in confirmedFiles }
-      }
-      val annotated = remember(block.stableKey, colors.isDark, matchedFiles) {
-        buildInlineRunsAnnotated(block.runs, colors, if (matchedFiles.isEmpty()) emptySet() else confirmedFiles)
-      }
-      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(annotated, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-        if (matchedFiles.isNotEmpty()) {
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            matchedFiles.forEach { fp ->
-              Text(
-                text = "📄 ${fp.substringAfterLast('/')}",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.contentPathInk,
-                modifier = Modifier
-                  .clip(RoundedCornerShape(6.dp))
-                  .background(colors.contentChipWash)
-                  .border(0.5.dp, colors.lineStrong, RoundedCornerShape(6.dp))
-                  .clickable { onOpenFile?.invoke(fp) }
-                  .padding(horizontal = 8.dp, vertical = 3.dp),
-              )
-            }
-          }
-        }
-      }
-    }
-    is RichBlock.Quote -> {
-      val annotated = remember(block.stableKey, colors.isDark) {
-        buildInlineRunsAnnotated(block.runs, colors, confirmedFiles)
-      }
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .clip(RoundedCornerShape(8.dp))
-          .background(colors.sunken)
-          .padding(10.dp),
-      ) {
-        Box(modifier = Modifier.width(3.dp).height(22.dp).background(colors.lineStrong))
-        Spacer(Modifier.width(10.dp))
-        Text(annotated, style = MaterialTheme.typography.bodyMedium, color = colors.ink2)
-      }
-    }
-    is RichBlock.BulletList -> {
-      Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        block.items.forEachIndexed { idx, li ->
-          val itemFiles = remember(block.stableKey, idx) {
-            li.runs.mapNotNull { (it as? InlineRun.Code)?.fileCandidate }
-          }
-          val itemConfirmed = remember(itemFiles, confirmedFiles) {
-            if (itemFiles.isEmpty() || confirmedFiles.isEmpty()) emptySet()
-            else itemFiles.filterTo(HashSet()) { it in confirmedFiles }
-          }
-          val annotated = remember(block.stableKey, idx, colors.isDark, itemConfirmed) {
-            buildInlineRunsAnnotated(li.runs, colors, itemConfirmed)
-          }
-          Row(modifier = Modifier.padding(start = (li.indent * 14).dp)) {
-            val bullet = when (li.checked) {
-              true -> "☑ "
-              false -> "☐ "
-              null -> "• "
-            }
-            Text(bullet, color = colors.muted, style = MaterialTheme.typography.bodyLarge)
-            Text(annotated, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-          }
-        }
-      }
-    }
-    is RichBlock.OrderedList -> {
-      Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        block.items.forEachIndexed { idx, li ->
-          val itemFiles = remember(block.stableKey, idx) {
-            li.runs.mapNotNull { (it as? InlineRun.Code)?.fileCandidate }
-          }
-          val itemConfirmed = remember(itemFiles, confirmedFiles) {
-            if (itemFiles.isEmpty() || confirmedFiles.isEmpty()) emptySet()
-            else itemFiles.filterTo(HashSet()) { it in confirmedFiles }
-          }
-          val annotated = remember(block.stableKey, idx, colors.isDark, itemConfirmed) {
-            buildInlineRunsAnnotated(li.runs, colors, itemConfirmed)
-          }
-          Row(modifier = Modifier.padding(start = (li.indent * 14).dp)) {
-            Text("${block.start + idx}. ", color = colors.muted, style = MaterialTheme.typography.bodyLarge)
-            Text(annotated, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-          }
-        }
-      }
-    }
-    is RichBlock.CodeFence -> {
-      // A block that grows keeps its first line. Other code in its place starts closed.
-      var expanded by rememberSaveable(block.code.substringBefore('\n')) { mutableStateOf(false) }
-      var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-      val scroll = remember { NestedScrollDispatcher() }
-      val collapsible = block.lineCount > 18
-      val shownCode = if (collapsible && !expanded) block.previewCode else block.code
-      val annotatedCode = remember(block.stableKey, expanded, colors.isDark) {
-        val spans = if (collapsible && !expanded) {
-          block.previewSpans
-        } else {
-          block.fullSpans ?: SyntaxHighlighter.tokenize(block.code, block.language, cacheable = block.closed)
-        }
-        buildSyntaxAnnotatedString(shownCode, spans, colors)
-      }
-
-      Column(
-        modifier = Modifier
-          .nestedScroll(remember { object : NestedScrollConnection {} }, scroll)
-          .fillMaxWidth()
-          .clip(RoundedCornerShape(10.dp))
-          .background(colors.sunken)
-          .border(1.dp, colors.line, RoundedCornerShape(10.dp)),
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.raised)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "${block.language.ifBlank { "code" }} · ${block.lineCount} ${if (isZh) "行" else "lines"}",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.muted,
-            modifier = Modifier.weight(1f),
-          )
-          Text(
-            text = if (isZh) "复制" else "Copy",
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.accentInk,
-            modifier = Modifier.clickable {
-              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-              cm?.setPrimaryClip(ClipData.newPlainText("code", block.code))
-            },
-          )
-        }
-        HorizontalDivider(color = colors.line)
-        Text(
-          text = annotatedCode,
-          fontFamily = FontFamily.Monospace,
-          fontSize = 12.5.sp,
-          lineHeight = 19.sp,
-          onTextLayout = { layout = it },
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(12.dp),
-        )
-        if (collapsible) {
-          HorizontalDivider(color = colors.line)
-          TextButton(
-            onClick = {
-              // The list first moves back by what closing takes away above this button, so it stays under the finger.
-              layout?.takeIf { expanded && it.lineCount > 18 }?.let {
-                scroll.dispatchPostScroll(Offset.Zero, Offset(0f, it.size.height - it.getLineTop(18)), NestedScrollSource.SideEffect)
-              }
-              expanded = !expanded
-            },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
-          ) {
-            Text(
-              text = if (expanded) (if (isZh) "收起代码" else "Collapse") else (if (isZh) "展开全部 ${block.lineCount} 行" else "Expand all ${block.lineCount} lines"),
-              color = colors.accentInk,
-            )
-          }
-        }
-      }
-    }
-    is RichBlock.MermaidDiagram -> {
-      LayeredMermaidDiagramCard(block = block, isZh = isZh)
-    }
-    is RichBlock.GenerativeUi -> {
-      GenerativeUiFenceCard(
-        block = block,
-        isZh = isZh,
-        onFillPrompt = onFillPrompt,
-        onSendPrompt = onSendPrompt,
-        onOpenFile = onOpenFile,
-      )
-    }
-    is RichBlock.Table -> {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState())
-          .clip(RoundedCornerShape(8.dp))
-          .border(1.dp, colors.line, RoundedCornerShape(8.dp)),
-      ) {
-        Row(modifier = Modifier.background(colors.sunken).padding(horizontal = 10.dp, vertical = 8.dp)) {
-          block.headers.forEachIndexed { hIdx, hRuns ->
-            val hAnn = remember(hRuns, colors.isDark) {
-              buildInlineRunsAnnotated(hRuns, colors, confirmedFiles)
-            }
-            Text(hAnn, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall, color = colors.ink, modifier = Modifier.width(132.dp).padding(end = 8.dp))
-          }
-        }
-        block.rows.forEachIndexed { rIdx, r ->
-          HorizontalDivider(color = colors.line)
-          Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-            r.forEachIndexed { cIdx, cellRuns ->
-              val cAnn = remember(cellRuns, colors.isDark) {
-                buildInlineRunsAnnotated(cellRuns, colors, confirmedFiles)
-              }
-              Text(cAnn, style = MaterialTheme.typography.bodySmall, color = colors.ink2, modifier = Modifier.width(132.dp).padding(end = 8.dp))
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-/**
  * Multi-rank layered DAG Mermaid diagram renderer (`flowchart TD` / `flowchart LR` / `sequenceDiagram` / `stateDiagram`)
  * with horizontal & vertical rank support, edge labels, and source toggle.
  */
 @Composable
-private fun LayeredMermaidDiagramCard(
+internal fun LayeredMermaidDiagramCard(
   block: RichBlock.MermaidDiagram,
   isZh: Boolean,
 ) {
@@ -2658,70 +2257,6 @@ private fun MermaidNodeBox(label: String, colors: LatchColors) {
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
     )
-  }
-}
-
-private fun buildInlineRunsAnnotated(
-  runs: List<InlineRun>,
-  colors: LatchColors,
-  confirmedFiles: Set<String>,
-): AnnotatedString = buildAnnotatedString {
-  for (run in runs) {
-    when (run) {
-      is InlineRun.Plain -> append(run.text)
-      is InlineRun.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.ink)) {
-        append(run.text)
-      }
-      is InlineRun.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-        append(run.text)
-      }
-      is InlineRun.Code -> {
-        val isKnownFile = run.fileCandidate != null && run.fileCandidate in confirmedFiles
-        withStyle(
-          SpanStyle(
-            fontFamily = FontFamily.Monospace,
-            fontSize = 13.5.sp,
-            background = if (isKnownFile) colors.contentChipWash else colors.codeTint,
-            color = if (isKnownFile) colors.contentPathInk else colors.ink,
-          ),
-        ) {
-          append(" ${run.text} ")
-        }
-      }
-      is InlineRun.Link -> withStyle(SpanStyle(color = colors.accentInk, textDecoration = TextDecoration.Underline)) {
-        append(run.label)
-      }
-    }
-  }
-}
-
-private fun buildSyntaxAnnotatedString(
-  code: String,
-  spans: List<SyntaxSpan>,
-  colors: LatchColors,
-): AnnotatedString = buildAnnotatedString {
-  withStyle(SpanStyle(color = colors.syntaxColor(codes.latch.core.SyntaxRole.PLAIN))) {
-    append(code)
-  }
-  val len = code.length
-  for (sp in spans) {
-    val s = sp.start.coerceIn(0, len)
-    val e = sp.end.coerceIn(s, len)
-    if (s < e) {
-      addStyle(
-        SpanStyle(
-          color = colors.syntaxColor(sp.role),
-          fontWeight = if (sp.bold) FontWeight.SemiBold else FontWeight.Normal,
-          background = when (sp.role) {
-            codes.latch.core.SyntaxRole.DIFF_ADD -> colors.diffAddBg
-            codes.latch.core.SyntaxRole.DIFF_REMOVE -> colors.diffRemoveBg
-            else -> Color.Unspecified
-          },
-        ),
-        start = s,
-        end = e,
-      )
-    }
   }
 }
 

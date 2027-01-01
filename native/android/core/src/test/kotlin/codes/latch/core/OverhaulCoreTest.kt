@@ -289,10 +289,16 @@ class OverhaulCoreTest {
     val readings = (1..reply.length).map { RichMarkdownEngine.parseGrowing(reply.take(it), "m1") }
     // The last two, because a lone "2" is a line of its own until the rest of "2. …" makes it part of the list above.
     readings.zipWithNext { before, after -> assertEquals(before.dropLast(2), after.take((before.size - 2).coerceAtLeast(0))) }
-    // What is drawn is kept by a block's key, so new words have to change it.
+    // The composition stays in place. Its content, including the last cell, follows the new text.
     readings.zipWithNext { before, after ->
-      for ((old, new) in before.zip(after)) if (old.stableKey == new.stableKey) assertEquals(old, new)
+      for ((old, new) in before.zip(after)) if (old::class == new::class) assertEquals(old.stableKey, new.stableKey)
     }
+    val growing = RichMarkdownEngine.parseGrowing("First", "m1").single() as RichBlock.Paragraph
+    val updated = RichMarkdownEngine.parseGrowing("First reply", "m1").single() as RichBlock.Paragraph
+    assertEquals(growing.stableKey, updated.stableKey)
+    assertEquals(listOf(InlineRun.Plain("First reply")), updated.runs)
+    val table = readings.last().filterIsInstance<RichBlock.Table>().single()
+    assertEquals(listOf(InlineRun.Bold("不动")), table.rows.last().last())
     val settled = RichMarkdownEngine.parseSettled(reply, "m1")
     assertEquals(settled, readings.last())
     assertEquals(

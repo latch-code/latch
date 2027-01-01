@@ -591,17 +591,25 @@ object MarkdownParser {
     return if (fenceCount % 2 == 0) idx + 2 else 0
   }
 
-  fun parseFull(markdown: String): List<MarkdownBlock> {
+  /** [growing]: the line the last block begins on, when lines that follow could still belong to it. */
+  internal class Parsed(val blocks: List<MarkdownBlock>, val growing: Int?)
+
+  fun parseFull(markdown: String): List<MarkdownBlock> = parseLines(markdown).blocks
+
+  internal fun parseLines(markdown: String): Parsed {
     val lines = markdown.replace("\r\n", "\n").split("\n")
     val out = ArrayList<MarkdownBlock>()
+    var growing: Int? = null
     var i = 0
     while (i < lines.size) {
       val line = lines[i]
       val trimmed = line.trim()
       if (trimmed.isEmpty()) {
+        growing = null
         i++
         continue
       }
+      growing = i
       // Code / Mermaid fence
       if (trimmed.startsWith("```")) {
         val lang = trimmed.removePrefix("```").trim()
@@ -617,6 +625,7 @@ object MarkdownParser {
           codeLines.add(lines[i])
           i++
         }
+        if (closed) growing = null
         val code = codeLines.joinToString("\n")
         if (closed && lang.equals("mermaid", ignoreCase = true)) {
           val parsedMermaid = parseMermaid(code)
@@ -718,7 +727,7 @@ object MarkdownParser {
         out.add(MarkdownBlock.Paragraph(paraLines.joinToString("\n")))
       }
     }
-    return out
+    return Parsed(out, growing)
   }
 
   private fun splitTableRow(row: String): List<String> =
