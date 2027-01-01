@@ -517,18 +517,27 @@ describe('streaming render', () => {
     await old.getByText('上一轮已经答复').waitFor()
     expect(await old.locator('.thinking-line').count()).toBe(0)
     const messages = [...past, user]
+    const current = page.locator('[data-turn="user-wait"]')
+    const status = current.locator('.thinking-line')
+    await mkdir('test-results/reply-waiting', { recursive: true })
+    const tracking = detail(messages, { running: true, liveId: 'reply-wait' })
+    tracking.summary.live = preparing.summary.live
+    tracking.activity = { phase: 'tracking' }
+    await show(tracking)
+    await expect.poll(() => status.textContent()).toMatch(/^正在记录项目文件…0:1\d$/u)
+    await page.screenshot({ path: 'test-results/reply-waiting/tracking.png', animations: 'disabled' })
+    await show({ ...tracking, activity: { phase: 'starting' } })
+    await expect.poll(() => status.textContent()).toMatch(/^正在启动 夹具…0:1\d$/u)
+    await page.screenshot({ path: 'test-results/reply-waiting/starting.png', animations: 'disabled' })
     const waitingOnModel = detail(messages, { running: true, liveId: 'reply-wait', cursor: 2 })
     waitingOnModel.summary.live = { ...preparing.summary.live, activity: 'model' }
     await show(waitingOnModel)
-    const current = page.locator('[data-turn="user-wait"]')
-    const status = current.locator('.thinking-line')
     await expect.poll(() => status.textContent()).toMatch(/^思考中0:1\d$/u)
     // Under the author's line, where the reply's first words will start; the author's line itself says nothing.
     const [line, word] = await Promise.all([page.locator('.assistant-meta').last().boundingBox(), status.boundingBox()])
     expect(word!.y).toBeGreaterThanOrEqual(line!.y + line!.height - 1)
     expect(word!.x).toBeLessThan(line!.x + 8)
     expect(await page.locator('.assistant-meta-status').count()).toBe(0)
-    await mkdir('test-results/reply-waiting', { recursive: true })
     await page.screenshot({ path: 'test-results/reply-waiting/waiting.png', animations: 'disabled' })
     const writing = detail(messages, { running: true, liveId: 'reply-wait', liveText: '开始回答', cursor: 3 })
     writing.summary.live = waitingOnModel.summary.live
@@ -1448,6 +1457,11 @@ describe('streaming render', () => {
     )
     const pre = page.locator('.message-code pre')
     await pre.locator('.syn-keyword').first().waitFor()
+    const copy = page.locator('.message-code-copy')
+    await copy.focus()
+    await pre.hover()
+    await page.mouse.wheel(await pre.evaluate(element => element.scrollWidth), 0)
+    await expect.poll(() => pre.evaluate(element => element.scrollLeft + element.clientWidth >= element.scrollWidth - 1)).toBe(true)
     const measured = await pre.evaluate(element => {
       const style = getComputedStyle(element)
       const before = {
@@ -1455,8 +1469,8 @@ describe('streaming render', () => {
         scroll: element.scrollWidth,
         overflow: style.overflowX,
         hint: style.backgroundAttachment,
+        tabIndex: element.tabIndex,
       }
-      element.scrollLeft = element.scrollWidth
       const range = document.createRange()
       range.selectNodeContents(element.querySelector('code')!)
       const text = range.getBoundingClientRect(),
@@ -1472,6 +1486,9 @@ describe('streaming render', () => {
     expect(measured.scroll).toBeGreaterThan(measured.client)
     expect(measured.left).toBeGreaterThan(0)
     expect(measured.endInView).toBe(true)
+    expect(measured.tabIndex).toBe(-1)
+    expect(await pre.getAttribute('tabindex')).toBeNull()
+    expect(await copy.evaluate(element => document.activeElement === element)).toBe(true)
     const page_ = await page.evaluate(() => {
       const transcript = document.querySelector('.transcript')!
       return { doc: document.documentElement.scrollWidth - window.innerWidth, transcript: transcript.scrollWidth - transcript.clientWidth }
@@ -1769,7 +1786,7 @@ describe('streaming render', () => {
     await measures.dispose()
   })
 
-  it('browses to the oldest turn, previews it without moving the transcript, and restores each session’s marker', async () => {
+  it('scrolls to the oldest turn without taking focus, previews independently, and restores each session’s marker', async () => {
     await open()
     const rail = page.getByRole('navigation', { name: '会话定位' })
     await show(detail(prose(5, 2)))
@@ -1788,6 +1805,7 @@ describe('streaming render', () => {
     await expect.poll(() => markers.count()).toBe(300)
     await expect.poll(() => markerInView(newest)).toBe(true)
     expect(await newest.getAttribute('aria-current')).toBe('true')
+    expect(await rail.locator('button[tabindex="-1"]').count()).toBe(300)
 
     const track = rail.locator('.conversation-rail-track')
     const transcript = page.locator('.transcript')
@@ -1811,6 +1829,9 @@ describe('streaming render', () => {
     await transcript.hover()
     await expect.poll(() => markerInView(newest)).toBe(true)
 
+    await page.keyboard.press('Tab')
+    expect(await rail.locator('button:focus').count()).toBe(0)
+    const focused = await page.evaluateHandle(() => document.activeElement)
     await newest.hover()
     await page.mouse.wheel(0, -(await track.evaluate(element => element.scrollHeight)))
     await expect.poll(() => markerInView(oldest)).toBe(true)
@@ -1819,6 +1840,10 @@ describe('streaming render', () => {
     expect(await current.getAttribute('value')).toBe('user-299')
     await page.keyboard.press('Escape')
     await preview.waitFor({ state: 'detached' })
+    await markers.nth(1).hover()
+    await expect.poll(() => preview.textContent()).toContain('问题 1')
+    expect(await focused.evaluate(element => element === document.activeElement)).toBe(true)
+    await focused.dispose()
     await oldest.click()
     await expect.poll(() => turnOffset('user-0')).toBeGreaterThanOrEqual(0)
     const oldestOffset = await turnOffset('user-0')
@@ -1868,7 +1893,10 @@ describe('streaming render', () => {
     await page.evaluate(() => window.revealMessage('import-note'))
     await expect.poll(() => current.count()).toBe(0)
     expect(await rail.getByRole('button').count()).toBe(8)
-    await rail.getByRole('button').first().click()
+    const first = rail.getByRole('button').first()
+    expect(await first.getAttribute('value')).toBe('user-0')
+    expect(await rail.locator('button[tabindex="-1"]').count()).toBe(8)
+    await first.click()
     await expect.poll(() => current.getAttribute('value')).toBe('user-0')
     await page.evaluate(id => window.revealMessage(id), liveId)
     await expect.poll(() => turnOffset(liveId)).toBeCloseTo(24, 0)

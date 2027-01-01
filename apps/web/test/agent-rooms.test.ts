@@ -1374,6 +1374,20 @@ describe('agent rooms web model', () => {
     expect(reconciled.room.liveRevision).toBe(3)
     expect(reconciled.room.activeSpeakers).toHaveLength(1)
 
+    const saving = applyRoomLiveEvent(tick2, {
+      ...liveEvent,
+      liveRevision: 4,
+      activeSpeakers: [],
+      savingAgentIds: ['agt_1'],
+      messages: [],
+    })!
+    expect(saving.room.savingAgentIds).toEqual(['agt_1'])
+    expect(saving.messages[1]).toBe(tick2.messages[1])
+    expect(applyRoomLiveEvent(saving, liveEvent)).toBe(saving)
+    expect(
+      applyRoomLiveEvent(saving, { ...liveEvent, liveRevision: 5, activeSpeakers: [], messages: [] })?.room.savingAgentIds,
+    ).toBeUndefined()
+
     // On-demand worktree upgrade frame (`toolCount: 0`, `text: ''`, `liveActivity: '正在准备工作树…'`) clears prior tool steps.
     const upgrading = applyRoomLiveEvent(tick2, {
       ...liveEvent,
@@ -1418,6 +1432,7 @@ describe('agent rooms web model', () => {
     publishAgentRoomLive(here, JSON.stringify(liveEvent), 'inst_1')
     publishAgentRoomLive(here, JSON.stringify(liveEvent), 'inst_other')
     publishAgentRoomLive(here, JSON.stringify({ ...liveEvent, roomId: 'rm_other' }), 'inst_1')
+    publishAgentRoomLive(here, JSON.stringify({ ...liveEvent, savingAgentIds: [null] }), 'inst_1')
     publishAgentRoomLive(here, 'not-json', 'inst_1')
     // Another computer’s stream naming this room.
     publishAgentRoomLive({ scope: 'other:' }, JSON.stringify(liveEvent), 'inst_1')

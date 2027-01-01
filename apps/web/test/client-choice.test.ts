@@ -16,7 +16,7 @@ import {
 } from '@latch-code/protocol'
 import { readPending, submissionRequest, writePending, type PendingSubmission } from '../src/core/api.ts'
 import { conversationToken } from '../src/conversation/conversationDraft.ts'
-import { workspaceSections } from '../src/components/Pickers.tsx'
+import { projectGroups, workspaceSections } from '../src/components/Pickers.tsx'
 import { workspaceOptions } from '../src/components/pickerOptions.tsx'
 import {
   engineEntries,
@@ -212,6 +212,13 @@ describe('composer choice', () => {
     expect(worktreeProject(hosted, { ...choice, workspaceId: 'docs' }, false)).toBeUndefined()
     const without = (patch: Partial<typeof git>) => catalog({ workspaces: [{ ...git, ...patch }] })
     expect(worktreeProject(without({ branch: undefined }), choice, false)).toBeUndefined()
+    expect(
+      worktreeProject(without({ branch: undefined }), choice, false, {
+        from: 'selected-head',
+        folderIds: ['f1'],
+        selectionKey: 'a'.repeat(64),
+      })?.id,
+    ).toBe('api')
     expect(worktreeProject(without({ unavailable: '找不到这个文件夹' } as Partial<typeof git>), choice, false)).toBeUndefined()
     expect(worktreeProject(without({ folders: [git.folders[0]!, { id: 'f2', path: '/work/shared' }] }), choice, false)).toBeUndefined()
   })
@@ -827,6 +834,22 @@ describe('pending submissions', () => {
     store.set('k', JSON.stringify({ ...autoBody, autoTeamEdits: false }))
     expect(readPending('k')).toBeNull()
     // A worktree belongs to a new session only.
+    const selected = {
+      requestId: 'r1',
+      prompt: 'p',
+      mode: 'agent',
+      workspaceId: 'multi',
+      worktree: { from: 'selected-head', folderIds: ['web', 'api'], selectionKey: 'a'.repeat(64) },
+    } as const
+    store.set('k', JSON.stringify(selected))
+    expect(readPending('k')).toEqual(selected)
+    expect(submissionRequest(readPending('k')!)).toEqual({ path: 'tasks', body: selected })
+    for (const folderIds of [[], ['a', 'a'], ['../api'], [1], ['api', null], Array.from({ length: 9 }, (_, i) => String(i)), undefined]) {
+      store.set('k', JSON.stringify({ ...selected, worktree: { ...selected.worktree, folderIds } }))
+      expect(readPending('k')).toBeNull()
+    }
+    store.set('k', JSON.stringify({ ...selected, worktree: { ...selected.worktree, selectionKey: undefined } }))
+    expect(readPending('k')).toBeNull()
     store.set('k', JSON.stringify({ requestId: 'r1', prompt: 'p', sessionId: 's', worktree: true }))
     expect(readPending('k')).toBeNull()
     store.set('k', JSON.stringify({ requestId: 'r1', prompt: 'p', worktree: 'yes' }))
@@ -873,6 +896,21 @@ const task = (cwd?: string): TaskSummary => ({
 })
 
 describe('harness entries', () => {
+  it('lets a new agent draft narrow a large Git project without enabling plain or unavailable projects', () => {
+    const folders = [
+      { id: 'web', path: '/web' },
+      { id: 'api', path: '/api' },
+    ]
+    const git = { id: 'git', name: 'Git', path: '/web', folders: [{ ...folders[0], branch: 'main' }, folders[1]] }
+    const projects = catalog({ workspaces: [git, { ...git, id: 'plain', folders }, { ...git, id: 'gone', unavailable: '已移除' }] })
+    const harness = testHarness('standard', { kind: 'builtin', label: 'Latch', projectFolders: { access: 'all', max: 1 } })
+    expect(projectGroups(projects, { harness })[0].options[0].disabledReason).toContain('最多使用 1 个')
+    const options = projectGroups(projects, { harness, allowRepositorySelection: true })[0].options
+    expect(options[0].disabledReason).toBeUndefined()
+    expect(options[1].disabledReason).toContain('最多使用 1 个')
+    expect(options[2].disabledReason).toBe('已移除')
+  })
+
   it('applies multi-folder limits to Agent sessions while keeping chat independent of folders', () => {
     const limited = catalog({
       harnesses: [testHarness('standard', { kind: 'builtin', label: 'Latch 内置', projectFolders: { access: 'all', max: 1 } })],
@@ -890,9 +928,13 @@ describe('harness entries', () => {
     })
     const entries = engineEntries(limited, 'wide')
     expect(entries[0]?.disabledReason).toBe('最多 1 个文件夹，这个项目有 2 个')
-    expect(
-      startBlock({ catalog: limited } as AppSnapshot, { harnessId: 'standard', workspaceId: 'wide', mode: 'agent' })?.message,
-    ).toContain('最多使用 1 个')
+    expect(engineEntries(limited, 'wide', 1)[0]?.disabledReason).toBeUndefined()
+    expect(engineEntries(limited, 'wide', 2)[0]?.disabledReason).toContain('已选 2 个仓库')
+    const wide = snapshot({ catalog: limited })
+    expect(startBlock(wide, { harnessId: 'standard', workspaceId: 'wide', mode: 'agent' })?.message).toContain('最多使用 1 个')
+    expect(startBlock(wide, { harnessId: 'standard', workspaceId: 'wide', mode: 'agent' }, ['web'])?.message ?? '').not.toContain(
+      '最多使用',
+    )
   })
 
   it('keeps the default preset available and never silently substitutes another account', () => {

@@ -69,12 +69,15 @@ const COPY = defineCopy(
   {
     cannotStore: '无法保存待发送内容。请允许浏览器存储后重试，避免断线时重复提交。',
     pendingRestricted: '还有一条提交未确认。请在这台 Mac 上用具备完整权限的 Latch 处理后再发送。',
+    outsideSelection: '引用的文件不在所选仓库中。请勾选对应仓库，或移除文件引用后再发送。',
   },
   {
     cannotStore:
       'Could not save the outgoing message. Allow browser storage and try again to avoid sending it twice if the connection drops.',
     pendingRestricted:
       'A submission is still unconfirmed. Open Latch on the host computer with full access to resolve it before sending again.',
+    outsideSelection:
+      'A referenced file is outside the selected repositories. Select its repository or remove the reference before sending.',
   },
 )
 
@@ -416,7 +419,6 @@ export function useSubmission({
    */
   const [worktreePicked, setWorktreePicked] = useState<{ projectId: string | undefined; start: WorktreeStart | null } | null>(null)
   const [worktreeHabit, setWorktreeHabit] = useState<ReadonlySet<string>>(() => new Set(readWorktreeHabit(api, deviceId)))
-  const worktreeOffered = worktreeProject(catalog, choice, fork !== null) !== undefined
   // A start point names this project's branches and worktrees: it counts only for the project it was picked in, and
   // what is remembered is only whether to use one, from the current commit.
   const worktreeStart =
@@ -425,9 +427,12 @@ export function useSubmission({
       : choice.workspaceId !== undefined && worktreeHabit.has(choice.workspaceId)
         ? ({ from: 'head' } as const)
         : null
-  const worktree = worktreeOffered && worktreeStart ? worktreeStart : undefined
+  const worktree = worktreeStart && worktreeProject(catalog, choice, fork !== null, worktreeStart) ? worktreeStart : undefined
   const setWorktree = (start: WorktreeStart | undefined) => {
     setWorktreePicked({ projectId: choice.workspaceId, start: start ?? null })
+    const target = targetKeyFor(null, false)
+    const refusal = errorsByTarget.get(target)
+    if (refusal?.code === 'worktree-selection-changed' || refusal?.text === COPY.outsideSelection) setError('', target)
   }
   // A parked direct start keeps its own transient picks. Only the usual device preferences survive a reload.
   const parkedPicks = useRef(new Map<string, { stored: typeof stored; draft: typeof draftPick; tree: typeof worktreePicked }>())
@@ -722,6 +727,15 @@ export function useSubmission({
       return false
     if (resend !== undefined && (targetSessionId === null || !resend.prompt.trim())) return false
     if (!retry && targetSessionId === null && !pluginCreation && missingWorkspace && choice.workspaceId === missingWorkspace) return false
+    if (
+      !retry
+      && targetSessionId === null
+      && worktree?.from === 'selected-head'
+      && fileRefs?.some(ref => !worktree.folderIds.includes(ref.root))
+    ) {
+      setError(COPY.outsideSelection, target)
+      return false
+    }
     if (
       originTarget?.conversationRefIds?.length
       && (targetSessionId !== null || fork || itemRef.current || pluginCreation || choice.mode !== 'agent')

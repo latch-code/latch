@@ -8,7 +8,7 @@ import type { ConnectionStatus } from '../core/useHarness.ts'
 import { notificationDescription } from '../core/notificationCenter.ts'
 import { useSteady } from '../hooks/useSteady.ts'
 import { activityWords, runningWords, waitWords, type ApprovalHint, type RowMark, type RowStatus } from '../sessions.ts'
-import { runClock, runElapsed } from '../conversation.ts'
+import { phaseText, runClock, runElapsed } from '../conversation.ts'
 import { SESSION_LIST_COPY } from './sessionList.copy.ts'
 import { personActivity, THOUGHT_WORDS } from '../agents/personWords.ts'
 
@@ -64,20 +64,30 @@ export function RunClock({ live, named = false }: { live: RunLive; named?: boole
 }
 
 /**
- * The live turn before its words arrive, where they will be: a small grey turning ring and how long it has run. It says nothing of what the Harness waits on; a tool's own row says that when there is one.
+ * The live turn before its words arrive. File tracking and session startup precede the prompt itself.
  * 我的 Agent says what it is doing as a person does (在准备, 在想, 在跑命令), never 思考中.
  * While the Harness says its service holds the turn in a queue, it says so, with the place when there is one; the
  * program's own words only on hover.
  */
-export function ThinkingLine({ live, person = false }: { live: RunLive | undefined; person?: boolean }) {
+export function ThinkingLine({
+  live,
+  person = false,
+  preparing,
+}: {
+  live: RunLive | undefined
+  person?: boolean
+  preparing?: { tracking: boolean; harness: string } | undefined
+}) {
   const queue = live?.harnessQueue
   const words = queue
     ? queue.position === undefined
       ? COPY.queued
       : COPY.queuedAt(queue.position)
     : person
-      ? (personActivity(live)?.words ?? THOUGHT_WORDS.live)
-      : COPY.thinking
+      ? (personActivity(preparing ? { activity: 'starting' } : live)?.words ?? THOUGHT_WORDS.live)
+      : preparing
+        ? phaseText(preparing.tracking ? { kind: 'tracking' } : { kind: 'starting', slow: false }, preparing.harness)
+        : COPY.thinking
   return (
     <div className="thinking-line" role="status">
       <Spinner size={12} />

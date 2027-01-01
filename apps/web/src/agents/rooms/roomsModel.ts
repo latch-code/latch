@@ -151,6 +151,8 @@ export const ROOM_COPY = defineCopy(
     mentionHint: '发消息，@ 点名请成员回应…',
     postOnly: '仅发到聊天室，没有成员会回应。@ 一位成员请它回应',
     busyRelay: '点名的成员还在回应。请等本轮结束，或只点名一位成员补充。',
+    savingReply: (name: string) => `正在保存 ${name} 的回应，请稍后发送。`,
+    saving: '正在保存回应…',
     responderAll: '所有成员同时回应',
     responderParallel: (names: readonly string[]) => `${names.join('、')} 同时回应`,
     addressed: (names: readonly string[]) => '发给 ' + names.join('、'),
@@ -409,6 +411,8 @@ export const ROOM_COPY = defineCopy(
     mentionHint: 'Post a message, @mention members to ask for a reply…',
     postOnly: 'Posted to the room only; no member will answer. @mention one to ask it',
     busyRelay: 'A named member is still replying. Wait for the turn to finish, or mention just one member to add to it.',
+    savingReply: name => `Saving ${name}’s reply. Send when it’s ready.`,
+    saving: 'Saving reply…',
     responderAll: 'All members will answer at the same time',
     responderParallel: (names: readonly string[]) => `${names.join(', ')} will answer at the same time`,
     addressed: (names: readonly string[]) => 'Send to ' + names.join(', '),
@@ -1150,12 +1154,13 @@ export function applyRoomLiveEvent(previous: AgentRoomDetail | undefined, event:
         })
       : previous.members
 
-  const { activeSpeaker: _oldPrimary, activeSpeakers: _oldSpeakers, ...roomBase } = previous.room
+  const { activeSpeaker: _oldPrimary, activeSpeakers: _oldSpeakers, savingAgentIds: _oldSaving, ...roomBase } = previous.room
   // Keep `room.revision` strictly at the last authoritative HTTP-fetched revision so structural changes
   // (settled replies, failures, new messages) ALWAYS trigger one incremental `?after=` delta fetch.
   const nextRoom: AgentRoomSummary = {
     ...roomBase,
     liveRevision: Math.max(previous.room.liveRevision ?? 0, event.liveRevision),
+    ...(event.savingAgentIds?.length ? { savingAgentIds: event.savingAgentIds } : {}),
     ...(event.activeSpeakers.length > 0 ? { activeSpeaker: event.activeSpeakers[0], activeSpeakers: event.activeSpeakers } : {}),
   }
   return {
@@ -1225,6 +1230,15 @@ export function isUnsettledLocalRoomStatus(status: AgentRoomMessage['status']): 
   return status === 'sending' || status === 'running' || status === 'waiting-approval'
 }
 
+export function isSavingRoomReply(message: AgentRoomMessage, saving: readonly string[] | undefined): boolean {
+  return (
+    !!saving
+    && !message.remote
+    && message.author.kind === 'agent'
+    && isUnsettledLocalRoomStatus(message.status)
+    && saving.includes(message.author.agentId)
+  )
+}
 const heldStamp = (room: Pick<AgentRoomSummary, 'held'>) => room.held?.join(',') ?? ''
 
 function activeSpeakersStamp(summary: Pick<AgentRoomSummary, 'activeSpeaker' | 'activeSpeakers'> | undefined): string {
@@ -1243,6 +1257,7 @@ function hasOrphanedLocalRow(detail: Pick<AgentRoomDetail, 'room' | 'messages'>)
       !m.remote
       && m.author.kind === 'agent'
       && isUnsettledLocalRoomStatus(m.status)
+      && !detail.room.savingAgentIds?.includes(m.author.agentId)
       && (speakerMsgIds.size > 0 ? !speakerMsgIds.has(m.id) : !speakerAgentIds.has(m.author.agentId)),
   )
 }

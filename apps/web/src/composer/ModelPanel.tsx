@@ -1216,6 +1216,7 @@ export function sessionAccountBoard(
 export interface DraftBoardProps {
   catalog: HostCatalog
   choice: ComposerChoice
+  selectedCount?: number | undefined
   onChoice: (patch: Partial<ComposerChoice>) => void
   access: Access
   disabled: boolean
@@ -1233,6 +1234,7 @@ export interface DraftBoardProps {
 function useDraftBoard({
   catalog,
   choice,
+  selectedCount,
   onChoice,
   access,
   disabled,
@@ -1246,7 +1248,7 @@ function useDraftBoard({
   const [typing, setTyping] = useState(false)
   const [panelOpen, setPanelOpen] = useState(false)
   const preferences = useModelPreferences()
-  const entries = engineEntries(catalog, choice.workspaceId)
+  const entries = engineEntries(catalog, choice.workspaceId, selectedCount)
   const listedHarness = entries.find(entry => entry.harness.id === choice.harnessId)?.harness
   const fallbackHarness =
     !listedHarness && chooseAccount === 'shared' ? catalog.harnesses.find(item => item.id === choice.harnessId) : undefined

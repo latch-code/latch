@@ -2546,6 +2546,43 @@ button.prompt-chip {
   gap: var(--sp-8);
 }
 
+/* In the same layer as the start point, with a fixed header and action above and below the scrollable list. */
+.worktree-repositories {
+  grid-template-columns: minmax(0, 1fr);
+}
+.worktree-repositories .permission-list-head > span {
+  flex: 1;
+}
+.worktree-repositories .worktree-start-list {
+  max-height: min(264px, 42dvh);
+}
+.worktree-repositories .worktree-start-row {
+  display: flex;
+  cursor: pointer;
+}
+.worktree-repositories .worktree-start-label {
+  min-width: 0;
+  flex: 1;
+}
+.worktree-repositories .worktree-start-meta {
+  max-width: 56%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.worktree-repositories > footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--sp-4) var(--sp-8);
+}
+@media (max-width: 767.98px), (pointer: coarse) {
+  .worktree-repositories .worktree-start-row,
+  .worktree-repositories .ui-button,
+  .worktree-repositories .ui-icon-button {
+    min-height: var(--touch);
+    min-width: var(--touch);
+  }
+}
+
 /* Footer & multi-repo preflight preview inside the FolderControl dropdown */
 .worktree-footer {
   display: grid;
@@ -2581,6 +2618,10 @@ button.prompt-chip {
 }
 .worktree-bundle-preview-meta {
   flex-shrink: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted);
   font-family: var(--mono);
 }
@@ -2588,9 +2629,12 @@ button.prompt-chip {
   color: var(--red);
 }
 
-/* Compact multi-repo count pill in the session top bar */
+/* A single repository name or the count of slots in a bundle. */
 .topbar-crumb-repos {
   flex-shrink: 0;
+  max-width: min(14ch, 45%);
+  overflow: hidden;
+  text-overflow: ellipsis;
   margin-left: var(--sp-6);
   padding: 0 var(--sp-6);
   border-radius: var(--r-full);

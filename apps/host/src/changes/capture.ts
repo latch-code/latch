@@ -35,14 +35,15 @@ export interface CaptureContext {
 const digestOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 async function readExactly(handle: FileHandle, size: number): Promise<Uint8Array | undefined> {
-  // One byte more than expected shows a file that grew while being read.
+  // Ask for an extra byte to catch growth, but don't issue a separate EOF read on every stable file.
+  // The caller verifies size and timestamps again on the same handle after the read.
   const buffer = Buffer.alloc(size + 1)
   let offset = 0
-  while (offset < buffer.length) {
+  do {
     const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset)
     if (!bytesRead) break
     offset += bytesRead
-  }
+  } while (offset < size)
   return offset === size ? buffer.subarray(0, size) : undefined
 }
 

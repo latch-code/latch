@@ -141,6 +141,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   members,
   activeSpeakerCount,
   speakingLocalIds,
+  savingLocalIds = '',
   localReplies = '',
   directMentions = false,
   allRoomAgents,
@@ -180,6 +181,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   activeSpeakerCount: number
   /** Comma-joined ids of local members answering right now. A string so streaming updates never re-render the composer. */
   speakingLocalIds: string
+  /** Local replies being recorded are not running turns and cannot be interrupted or steered. */
+  savingLocalIds?: string
   /** Stable pairs of local member and message IDs, excluding streamed text. */
   localReplies?: string
   directMentions?: boolean
@@ -554,15 +557,23 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const startsRemote =
     recipients.directs.length > 0
     || (unaddressed ? defaultReply.ids : recipients.targets).some(id => allRoomAgents.find(agent => agent.id === id)?.workComputer)
+  // The Host queues default replies and group mentions. Only direct sends need to wait for a saved reply.
+  const savingTarget =
+    savingLocalIds && !unaddressed && !waitForMentions && !pendingUnknown
+      ? recipients.targets.find(id => savingLocalIds.split(',').includes(id))
+      : undefined
+  const savingMember = savingTarget ? allRoomAgents.find(agent => agent.id === savingTarget) : undefined
   const addressProblem = recipients.ambiguous
     ? ROOM_COPY.ambiguousAddress(recipients.ambiguous)
     : recipients.unknown && (plan || textRouting)
       ? ROOM_COPY.unknownAddress(recipients.unknown)
-      : busyPlan
-        ? ROOM_COPY.busyRelay
-        : attachments.items.length && startsRemote
-          ? ROOM_COPY.remoteNoFiles
-          : undefined
+      : savingMember
+        ? ROOM_COPY.savingReply(roomMemberLabel(savingMember, allRoomAgents))
+        : busyPlan
+          ? ROOM_COPY.busyRelay
+          : attachments.items.length && startsRemote
+            ? ROOM_COPY.remoteNoFiles
+            : undefined
   const sendable =
     !pendingUnknown && !addressProblem && canWrite && !sending && !steering && !dictating && !attachments.preparing && hasContent
 
@@ -1100,7 +1111,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
         {addressProblem && !(showSuggestPopover && mentionTrigger?.kind === 'agent' && mentionCount > 0) && (
           <div className="agent-room-responder-hint">
-            <p className="collab-warn collab-address" role="status">
+            <p className={savingMember ? 'agent-room-responder-line' : 'collab-warn collab-address'} role="status">
               <VisibleText text={addressProblem} />
             </p>
             {chooseResponders}
@@ -1272,13 +1283,15 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                       {ROOM_COPY.cancel}
                     </Button>
                   ) : (
-                    <Tooltip side="bottom" content={responder?.interrupts ? ROOM_COPY.interruptSend : ROOM_COPY.send}>
+                    <Tooltip
+                      side="bottom"
+                      content={savingMember ? addressProblem : responder?.interrupts ? ROOM_COPY.interruptSend : ROOM_COPY.send}>
                       <button
                         type="submit"
                         className="send-button"
                         aria-label={responder?.interrupts ? ROOM_COPY.interruptSend : ROOM_COPY.send}
                         aria-disabled={!sendable || undefined}
-                        aria-busy={sending || undefined}
+                        aria-busy={sending || !!savingMember || undefined}
                         onClick={event => {
                           if (!sendable) event.preventDefault()
                         }}>

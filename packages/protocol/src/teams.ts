@@ -1,5 +1,5 @@
 import type { FileMention } from './file-refs.ts'
-import type { ModelRef } from './settings.ts'
+import type { ModelRef, WorktreeStart } from './settings.ts'
 import type { TeamPreset } from './team-presets.ts'
 
 /**
@@ -317,14 +317,7 @@ export interface TeamLeadStartInput {
   model?: ModelRef
   config?: TeamStartConfig
   ownModel?: true
-  worktree?:
-    | true
-    | { from: 'head' }
-    | { from: 'verified-head'; folderId: string; expectedCommit: string }
-    | { from: 'pr'; number: number; repository: string; commit: string; proof: string }
-    | { from: 'commit'; ref: string }
-    | { from: 'branch'; branch: string }
-    | { from: 'reuse'; name: string }
+  worktree?: true | WorktreeStart
   fileRefs?: FileMention[]
   attachmentIds?: string[]
 }

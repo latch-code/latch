@@ -249,6 +249,8 @@ export interface AgentRoomLiveEvent {
   revision: number
   liveRevision: number
   activeSpeakers: AgentRoomActiveSpeaker[]
+  /** Local replies being saved after execution stopped. These members cannot be interrupted. */
+  savingAgentIds?: string[]
   messages: AgentRoomLiveMessageOverlay[]
 }
 
@@ -331,6 +333,8 @@ export interface AgentRoomSummary {
   activeSpeaker?: AgentRoomActiveSpeaker
   /** All members currently executing in parallel in this room. */
   activeSpeakers?: AgentRoomActiveSpeaker[]
+  /** Live only. Absent when no local member is still saving a reply, or on an older Host. */
+  savingAgentIds?: string[]
   waiting?: AgentRoomWaiting[]
   /**
    * The room's own messages, oldest first, that say a next step has not begun and is the person's to continue:

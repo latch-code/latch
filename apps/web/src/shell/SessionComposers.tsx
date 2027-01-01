@@ -286,6 +286,7 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
       value={project?.id ?? (choice.projectSkipped ? 'default' : undefined)}
       disabled={newChoicesLocked}
       harness={catalog.harnesses.find(item => item.id === choice.harnessId)}
+      allowRepositorySelection={choice.mode === 'agent' && !shell.submission.fork}
       onManage={owner || shell.remoteControl ? () => openSettings('workspaces') : undefined}
       onCreate={createProject}
       onChange={id => {
@@ -949,7 +950,8 @@ export function SessionComposer({
     : configRequest?.unknown && configRequest.blocksSend === 'model'
       ? REASONING_COPY.unknown
       : undefined
-  const worktreeOffer = selectedId === null ? worktreeProject(catalog, choice, submission.fork !== null) : undefined
+  const worktreeOffer = selectedId === null ? worktreeProject(catalog, choice, submission.fork !== null, submission.worktree) : undefined
+  const selectedCount = worktreeOffer && submission.worktree?.from === 'selected-head' ? submission.worktree.folderIds.length : undefined
   const branchSwitchable = canSwitchBranch(shell.snapshot, shell.access, shell.connection)
   const status = (() => {
     // A session's input has no status line: where it works and what it used are the title row's. Only a route that
@@ -1944,6 +1946,7 @@ export function SessionComposer({
                 <ComposerControl name="harness">
                   <DraftHarnessControl
                     catalog={startingChoice?.catalog ?? catalog}
+                    selectedCount={selectedCount}
                     choice={displayedChoice}
                     onChoice={submission.updateChoice}
                     access={access}
@@ -1987,6 +1990,7 @@ export function SessionComposer({
                 {selectedId === null || awaitingSummary ? (
                   <DraftModelControl
                     lazy
+                    selectedCount={selectedCount}
                     chooseAccount={!personalAgentChat}
                     withLevel
                     catalog={startingChoice?.catalog ?? delegationStart?.catalog ?? catalog}

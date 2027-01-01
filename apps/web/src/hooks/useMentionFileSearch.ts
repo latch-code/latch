@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { isFileReference, type FileContext, type FileMention } from '@latch-code/protocol'
+import { isFileReference, type FileContext, type FileMention, type WorktreeStart } from '@latch-code/protocol'
 import { ApiError, errorMessage, MessageError } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
@@ -66,13 +66,21 @@ export function heldMatches<T extends { path: string; root?: string; directory?:
   })
 }
 
-export function useMentionFileSearch(context: FileContext | undefined, query: string, options?: { directories?: boolean }) {
+export function useMentionFileSearch(
+  context: FileContext | undefined,
+  query: string,
+  options?: {
+    directories?: boolean
+    worktree?: Extract<WorktreeStart, { from: 'selected-head' }> | undefined
+  },
+) {
   const api = useApi()
   const includeDirectories = options?.directories === true
   const path = context && fileRoute(context, 'search')
   const harnessId = context?.kind === 'workspace' ? context.harnessId : undefined
-  const scope = path && api.scope + JSON.stringify(includeDirectories ? [path, harnessId, true] : [path, harnessId])
-  const key = path && api.scope + JSON.stringify(includeDirectories ? [path, harnessId, query, true] : [path, harnessId, query])
+  const worktree = context?.kind === 'workspace' ? options?.worktree : undefined
+  const scope = path && api.scope + JSON.stringify([path, harnessId, includeDirectories, worktree])
+  const key = scope && JSON.stringify([scope, query])
   const held = useRef<{ scope: string; files: MentionFile[] } | undefined>(undefined)
   const [result, setResult] = useState<{ key: string; search: Search }>()
   const request = useRef<{ key: string; read(cursor?: string): void } | undefined>(undefined)
@@ -107,6 +115,7 @@ export function useMentionFileSearch(context: FileContext | undefined, query: st
           method: 'POST',
           body: {
             ...(harnessId === undefined ? {} : { harnessId }),
+            ...(worktree ? { worktree } : {}),
             q: query,
             page: true,
             limit: PAGE_SIZE,
@@ -175,7 +184,7 @@ export function useMentionFileSearch(context: FileContext | undefined, query: st
       controller.abort()
       request.current = undefined
     }
-  }, [path, harnessId, query, key, scope, includeDirectories, api])
+  }, [path, harnessId, query, key, scope, includeDirectories, api, worktree])
   const readMore = useCallback(
     (cursor?: string) => {
       if (request.current && request.current.key === key) request.current.read(cursor)

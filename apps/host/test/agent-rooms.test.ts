@@ -3069,6 +3069,19 @@ describe('Host Agent Chat Rooms integration', () => {
     expect(settledFlip.summaryChanged).toBe(true)
   })
 
+  it('names the member whose turn has ended only until its reply has been recorded', SLOW, async () => {
+    const { read, agentId, release } = await setupUnrecordedReply()
+    try {
+      const saving = await read()
+      expect(saving.room.savingAgentIds).toEqual([agentId])
+      expect(saving.room.activeSpeakers ?? []).toEqual([])
+    } finally {
+      release()
+    }
+    await expect.poll(async () => (await read()).messages.at(-1)?.status).toBe('completed')
+    expect((await read()).room.savingAgentIds).toBeUndefined()
+  })
+
   it('closes only after a finished reply is written to its room', SLOW, async () => {
     const { host, roomId, release, folder } = await setupUnrecordedReply()
     const closing = host.host.close().then(() => 'closed')

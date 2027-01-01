@@ -10,7 +10,7 @@ import { AGENT_PRESETS, type AppSnapshot, type TaskDetail } from '@latch-code/pr
 import { FAKE_ACP_AGENT, installFakeGh } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { phoneStartScreen, noHorizontalOverflow, tooltipText } from './helpers/layout.ts'
+import { motionEnded, phoneStartScreen, noHorizontalOverflow, tooltipText } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
 const OUT = 'test-results/worktrees'
@@ -371,5 +371,197 @@ it('starts a PR review from the verified fork head and binds its selection to on
     await browser.close()
     await host.close()
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('selects just the repositories for a new worktree, keeps the draft on dismissal and shows preparation until accepted', async () => {
+  const host = await startTestHost()
+  const browser = await chromium.launch(browserLaunchOptions())
+  let release: (() => void) | undefined
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const paths = ['frontend', 'backend', 'documentation'].map(name => join(host.root, name))
+    for (const path of paths) {
+      await mkdir(path)
+      const run = (...args: string[]) =>
+        execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], {
+          cwd: path,
+          env: { PATH: process.env.PATH, HOME: host.root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+          stdio: 'pipe',
+        })
+      run('init', '-q', '-b', path === paths[1] ? 'feature/account-preferences' : 'main')
+      await writeFile(join(path, 'notes.txt'), 'first\n')
+      run('add', '-A')
+      run('commit', '-qm', 'init')
+    }
+    const added = await owner.addFolders({ name: '账户中心', paths })
+    expect(added.status).toBe(201)
+    const { workspace }: { workspace: { id: string; folders: Array<{ id: string }> } } = await added.json()
+    const prompt = '检查账户设置接口的错误提示'
+    for (const [width, height] of [
+      [320, 720],
+      [768, 1024],
+      [1440, 900],
+    ] as const) {
+      const page = await browser.newPage({ locale: 'zh-CN', viewport: { width, height }, hasTouch: width < 1024, reducedMotion: 'reduce' })
+      page.setDefaultTimeout(12_000)
+      await enrollBrowser(page, host, { name: `多仓选择 ${width}`, dataScope: 'all' })
+      await phoneStartScreen(page)
+      await page
+        .getByRole('button', { name: /^项目：/u })
+        .first()
+        .click()
+      await choice(page, /账户中心/u).click()
+      const editor = page.getByRole('textbox', { name: '新会话消息', exact: true })
+      await editor.fill(prompt)
+      const trigger = page.getByRole('button', { name: /^文件夹：/u }).first()
+      const select = async () => {
+        await trigger.click()
+        await page.getByText('选择仓库', { exact: true }).click()
+      }
+      const panel = page.locator('.worktree-repositories')
+      const boxes = panel.getByRole('checkbox')
+      const selected = panel.getByRole('checkbox', { checked: true })
+      await select()
+      await expect.poll(() => selected.count()).toBe(3)
+      if (width === 1440) {
+        await expect.poll(() => boxes.first().evaluate(element => document.activeElement === element)).toBe(true)
+        await page.keyboard.press('Space')
+        await expect.poll(() => selected.count()).toBe(2)
+        await page.keyboard.press('Escape')
+        await expect.poll(() => trigger.evaluate(element => document.activeElement === element)).toBe(true)
+      } else {
+        await boxes.first().uncheck()
+        await panel.getByRole('button', { name: '返回文件夹选项' }).click()
+        await choice(page, /当前文件夹/u).click()
+      }
+      await expect.poll(() => trigger.innerText()).toContain('当前文件夹')
+      await select()
+      await expect.poll(() => selected.count()).toBe(3)
+      await panel.getByRole('button', { name: '取消全选' }).click()
+      expect(await selected.count()).toBe(0)
+      const done = panel.getByRole('button', { name: /^完成/u })
+      expect(await done.getAttribute('aria-disabled')).toBe('true')
+      await panel.getByRole('button', { name: '全选', exact: true }).click()
+      expect(await selected.count()).toBe(3)
+      await boxes.first().uncheck()
+      await boxes.last().uncheck()
+      expect(await selected.first().getAttribute('aria-label')).toBe('backend')
+      await page.mouse.move(1, 1)
+      await motionEnded(page)
+      await noHorizontalOverflow(page, panel)
+      if (width < 1024) expect((await panel.locator('.worktree-start-row').first().boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await page.screenshot({ path: `${OUT}/select-repos-${width}-${colorScheme}.png`, animations: 'disabled' })
+      }
+      await done.click()
+      await expect.poll(() => trigger.innerText()).toContain('新工作树 · 1/3 仓库')
+      expect(await promptValue(editor)).toBe(prompt)
+      await page.screenshot({ path: `${OUT}/selected-draft-${width}.png`, animations: 'disabled' })
+      if (width === 1440) {
+        // All three repositories have a notes.txt. A reference must keep the identity of the repository the user saw.
+        const search = page.waitForResponse(response => response.url().endsWith(`/workspaces/${workspace.id}/files/search`))
+        await editor.fill(`${prompt} @notes`)
+        expect((await search).request().postDataJSON()).toMatchObject({ worktree: { from: 'selected-head', folderIds: ['backend'] } })
+        const notes = page.getByRole('option', { name: /notes\.txt/u })
+        await expect.poll(() => notes.count()).toBe(1)
+        await notes.click()
+        await expect.poll(() => promptValue(editor)).toContain('@backend:notes.txt')
+        await select()
+        await panel.getByRole('checkbox', { name: 'frontend' }).check()
+        await panel.getByRole('checkbox', { name: 'backend' }).uncheck()
+        await done.click()
+        await editor.press('Enter')
+        await page
+          .getByText(/引用的文件不在所选仓库中/u)
+          .first()
+          .waitFor()
+        expect(await promptValue(editor)).toContain('@backend:notes.txt')
+        expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(0)
+        await editor.fill(prompt)
+        await select()
+        await panel.getByRole('checkbox', { name: 'frontend' }).uncheck()
+        await panel.getByRole('checkbox', { name: 'backend' }).check()
+        await done.click()
+      }
+      await select()
+      await expect.poll(() => selected.count()).toBe(1)
+      expect(await selected.first().getAttribute('aria-label')).toBe('backend')
+      // Select all still pins the project the user saw. A later edit must not silently widen that selection.
+      if (width === 1440) await panel.getByRole('button', { name: '全选' }).click()
+      await done.click()
+      await noHorizontalOverflow(page)
+      if (width !== 1440) {
+        await page.close()
+        continue
+      }
+      // The same folder names can be re-ordered or replaced while a draft is open. Reconfirm the selection, not the prompt.
+      await owner.json(`workspaces/${workspace.id}`, {
+        method: 'PATCH',
+        body: { order: workspace.folders.map(folder => folder.id).toReversed() },
+      })
+      const refusal = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/tasks'))
+      await editor.press('Enter')
+      expect((await refusal).status()).toBe(409)
+      await page
+        .getByText(/请打开「新工作树」重新选择仓库/u)
+        .first()
+        .waitFor()
+      expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(0)
+      expect(await promptValue(editor)).toBe(prompt)
+      await page.screenshot({ path: `${OUT}/selection-changed.png`, animations: 'disabled' })
+      await select()
+      await panel.getByText('仓库列表已变更，请重新选择。').waitFor()
+      expect(await selected.count()).toBe(0)
+      await panel.getByRole('checkbox', { name: 'backend' }).check()
+      await done.click()
+      await expect.poll(() => page.getByText(/请打开「新工作树」重新选择仓库/u).count()).toBe(0)
+      const attempts: unknown[] = []
+      await page.route('**/link/api/tasks', async route => {
+        if (route.request().method() === 'POST') {
+          attempts.push(route.request().postDataJSON())
+          if (attempts.length === 1) {
+            await gate
+            // The first attempt never reaches the Host. Only a retry of that same selection can resolve it.
+            await route.abort('failed')
+            return
+          }
+        }
+        await route.continue()
+      })
+      await editor.press('Enter')
+      await page.getByText('正在准备工作树…', { exact: true }).waitFor()
+      await page.screenshot({ path: `${OUT}/preparing-tree.png` })
+      release?.()
+      const retry = page.getByRole('button', { name: '重试这次提交', exact: true })
+      await retry.waitFor()
+      expect(attempts).toHaveLength(1)
+      expect(attempts[0]).toMatchObject({
+        requestId: expect.any(String),
+        prompt,
+        worktree: { from: 'selected-head', folderIds: ['backend'], selectionKey: expect.any(String) },
+      })
+      expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(0)
+      await retry.click()
+      await page.locator('.topbar-crumb-worktree').waitFor()
+      expect(attempts).toEqual([attempts[0], attempts[0]])
+      await expect.poll(() => page.locator('.topbar-crumb-repos').innerText()).toBe('backend')
+      const session = (await owner.json<AppSnapshot>('snapshot')).tasks[0]
+      expect(session.worktrees?.map(slot => slot.folderId)).toEqual(['backend'])
+      expect(session.folders?.map(folder => folder.id)).toEqual(['backend'])
+      expect(session.cwd).not.toBe(paths[1])
+      await expect.poll(() => page.locator('.transcript .user-bubble').getByText(prompt, { exact: true }).count()).toBe(1)
+      await motionEnded(page)
+      await page.screenshot({ path: `${OUT}/selected-session.png`, animations: 'disabled' })
+      await page.close()
+    }
+  } finally {
+    release?.()
+    await browser.close()
+    await host.close()
   }
 })

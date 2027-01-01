@@ -75,7 +75,7 @@ sources:
 
 源码：[useSubmission.ts](../../apps/web/src/hooks/useSubmission.ts)、[sendingMessage.ts](../../apps/web/src/core/sendingMessage.ts)。
 
-- **原位临时气泡与无缝首轮。** 提交后立即在原位渲染临时气泡与内存媒体预览（满 500 ms 才显示「发送中…」），待 Host 消息列表出现相同 `requestId` 的消息后无缝接替（排队入队不画临时气泡；看板「新建」带 `stay` 留在看板；待办「开始」带 `itemId` 与 `baseRevision` 发往 `POST /work/items/:id/start`；待办讨论发言在讨论流内独立管理同一 `requestId`）。网页与桌面端非排队创建与发送附带 `x-latch-include: detail`，Host 在回执内联同权限投影的 `detail`，使起始页在不重建容器与编辑器的前提下原地接续会话，并在首轮就绪前按 `TaskDetail.startChoices` 显示所选署名、模型与权限。
+- **原位临时气泡与无缝首轮。** 提交后立即在原位渲染临时气泡与内存媒体预览（满 500 ms 才显示「发送中…」，工作树请求显示「正在准备工作树…」），待 Host 消息列表出现相同 `requestId` 的消息后无缝接替（排队入队不画临时气泡；看板「新建」带 `stay` 留在看板；待办「开始」带 `itemId` 与 `baseRevision` 发往 `POST /work/items/:id/start`；待办讨论发言在讨论流内独立管理同一 `requestId`）。网页与桌面端非排队创建与发送附带 `x-latch-include: detail`，Host 在回执内联同权限投影的 `detail`，使起始页在不重建容器与编辑器的前提下原地接续会话，并在首轮就绪前按 `TaskDetail.startChoices` 显示所选署名、模型与权限。
 - **单目标隔离与结果未知结算。** 每个目标（各现有会话、新会话、创造模式、各 Agent 首聊）独立维护至多 1 条未确认提交，仅锁定自身输入框，互不阻塞；设备 `offline` 时禁发新请求；重连后自动逐条重读目标会话核对，未列出则以原 `requestId` 自动重试一次（多窗口下通过 `latch.pending.<origin>.<deviceId>.sending` 的 20 秒租约互斥，避免并发重发或误删他窗记录，结算后经 `storage` 同步清理）。结果未知仅由两件事终结：
   1. **Host 证据**：会话消息列表出现该 `requestId`（唯一例外是 Host 返回 `503 attachment-publish-unknown` 时客户端静默同号补发一次完成附件绑定）。
   2. **用户放弃**：先重读一次会话，若已列出则按已送达结算；确未列出才删除本地待发记录，将文字退回原输入框并清空已被 `attachment-claimed` 占用的附件提示重加。此后再次发送视为全新消息、分配新 `requestId`。

@@ -26,6 +26,7 @@ import {
   draftConfig,
   draftStart,
   findHarness,
+  harnessFolderLimit,
   harnessName,
   readChoice,
   resolveChoice,
@@ -301,8 +302,15 @@ export function TeamStartComposer({
           : undefined
 
   const destination = shell.homeComposerState.block
+  const selectedCount = submission.worktree?.from === 'selected-head' ? submission.worktree.folderIds.length : undefined
+  const leadLimit = harnessFolderLimit(
+    catalog.workspaces.find(project => project.id === choice.workspaceId),
+    leadHarness,
+    selectedCount,
+  )
   const blockReason =
     figures.issue?.message
+    ?? leadLimit
     ?? (offline
       ? CONNECTION_COPY.offline
       : destination?.kind === 'project-required'
@@ -453,6 +461,7 @@ export function TeamStartComposer({
             <ComposerControl name="harness">
               <DraftHarnessControl
                 catalog={catalog}
+                selectedCount={selectedCount}
                 choice={resolvedLeadChoice}
                 onChoice={updateLeadChoice}
                 access={access}
@@ -470,6 +479,7 @@ export function TeamStartComposer({
             <ComposerControl name="model">
               <DraftModelControl
                 chooseAccount
+                selectedCount={selectedCount}
                 withLevel
                 catalog={catalog}
                 choice={resolvedLeadChoice}

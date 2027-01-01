@@ -134,6 +134,7 @@ sources:
 ### 会话与项目、自有文件夹与禁止路径
 
 - **创建冻结与多文件夹下发。** `POST /tasks` 校验 `HarnessInfo.projectFolders.max`（超限 409 `harness-folder-limit`），将文件夹集合计入 L3 启动审计指纹（仅声明 `projectFolders: 'all'` 的驱动收到全部文件夹与 `projects()` 复核钩子，其余只收主文件夹 `cwd`）。运行或待批会话占用的文件夹禁止移除（409 `workspace-in-use`）；文件夹后续被移出或替换时续聊返回 409 `workspace-changed`。
+- **限定工作树范围。** 多文件夹项目可在各仓库当前提交上建立所选工作树。Host 按登记顺序筛选，第一项为默认启动目录，另指定的启动目录也须勾选。文件夹上限按本次选择计。发送时仍复核项目可用性和全部目录的嵌套、同仓关系，仅对所选仓库运行工作树预检的 Git 命令。只有被选中的独立 Git 根目录进入会话、快照与文件监听，单选也保留文件夹 ID 和工作树组标记。原项目文件夹、同仓别名及非 Git 目录不会补入。
 - **会话自有文件夹与启动目录分级。** 未指定 `--workspace` 时（`catalog.sessionFolders`），无项目的 Agent 模式新会话在启动目录下按 `(deviceId, requestId)` 幂等创建 `0700` `<yyyymmdd>-<4 位十六进制>` 目录（记入 `session-folders.json`，建成后永不自动删除，桌面端可经 `via: 'session'` 存为新项目）。macOS 因 APFS 重启可能改变 `st_dev`，在 `session-folders.json`、`general-home.json`（含通用旧家经 `latch-home` 同卷按描述符独占迁移记录）与托管账号目录中持久校验 `VolumeUUID` + 三层 inode。`classifyDefaultWorkspace` 将位于数据目录内的启动目录限制为仅内置 Harness 可用（ACP 拒 409 `workspace-inside-data`），命中 `sensitive` 重叠时拒绝启动 Host。
 - **工作区工具禁止路径。** 内置文件工具严禁读写或列出 `PRIVATE_ENTRIES`（及 `TRANSIENT_PREFIXES`）、运行目录、Agent 安装目录、TLS 私钥与 `DENY_READ_HOME_PATHS`；写入 `isProtectedWorkspacePath`（`.git`、`.github/workflows`、`.env*`、`.pth`）、程序目录或项目外路径一律升为 R2。
 

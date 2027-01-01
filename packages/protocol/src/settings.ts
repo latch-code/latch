@@ -184,6 +184,8 @@ export interface WorkspaceInfo {
  */
 export type WorktreeStart =
   | { from: 'head' }
+  /** Only these repositories, from their own HEADs, in project order. Never fall back to a source folder. */
+  | { from: 'selected-head'; folderIds: string[]; selectionKey: string }
   | { from: 'verified-head'; folderId: string; expectedCommit: string }
   | { from: 'commit'; ref: string }
   | { from: 'pr'; number: number; repository: string; commit: string; proof: string }
@@ -243,6 +245,8 @@ export interface WorktreeFolderBase {
 
 /** `GET workspaces/:id/worktree`: where a new worktree of the project's folder(s) would start, and the other start points. */
 export interface WorktreeBase {
+  /** A Host supporting repository selection binds the pick to this exact project folder list. */
+  selectionKey?: string
   /** The primary Git folder's branch, as the Host shows branches; absent when HEAD is detached. */
   branch?: string
   /** The commit HEAD names (primary Git folder). */

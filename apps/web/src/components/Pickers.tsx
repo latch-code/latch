@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { FolderPlus } from 'lucide-react'
 import type { AppSnapshot, HarnessInfo, HostCatalog, ModelRef, SessionConfigOption, TaskMode, WorkspaceInfo } from '@latch-code/protocol'
 import { useApi } from '../core/hostScope.tsx'
-import { findProvider, noProjectLine, pinnedChoice, startableWorkspaces } from '../composerChoice.ts'
+import { findProvider, noProjectLine, pinnedChoice, projectGitFolderCount, startableWorkspaces } from '../composerChoice.ts'
 import {
   fuzzyModelMatch,
   getModelPreferences,
@@ -318,10 +318,12 @@ export function projectGroups(
   catalog: HostCatalog,
   {
     harness,
+    allowRepositorySelection,
     recent = [],
     defaultLocation,
   }: {
     harness?: HarnessInfo | undefined
+    allowRepositorySelection?: boolean
     recent?: readonly string[] | undefined
     defaultLocation?: { label: string; description: string } | undefined
   } = {},
@@ -338,6 +340,7 @@ export function projectGroups(
       ?? (harness?.projectFolders?.access === 'all'
       && harness.projectFolders.max !== undefined
       && projectFolders(workspace).length > harness.projectFolders.max
+      && !(allowRepositorySelection && projectGitFolderCount(workspace) > 0)
         ? COPY.folderLimit(harness.capabilities.display.label, harness.projectFolders.max)
         : undefined),
     tag: workspace.codeRoot ? (
@@ -384,6 +387,7 @@ export function projectGroups(
 export function ProjectPicker({
   catalog,
   harness,
+  allowRepositorySelection = false,
   access,
   headless = false,
   variant,
@@ -402,6 +406,7 @@ export function ProjectPicker({
 }: {
   catalog: HostCatalog
   harness?: HarnessInfo | undefined
+  allowRepositorySelection?: boolean
   access?: Pick<DeviceAccess, 'local' | 'legacy'>
   headless?: boolean
   variant?: 'row'
@@ -428,7 +433,7 @@ export function ProjectPicker({
   const workspaces = catalog.workspaces
   const [open, setOpen] = useState(false)
   const computer = useComputerName(open && !onCreate)
-  const groups = projectGroups(catalog, { harness, recent, defaultLocation })
+  const groups = projectGroups(catalog, { harness, allowRepositorySelection, recent, defaultLocation })
   const searchable = workspaces.filter(workspace => workspace.id !== 'default').length > PROJECT_SEARCH_FROM
   const chosen = inline ? workspaces.find(item => item.id === value && item.id !== 'default') : undefined
   return (

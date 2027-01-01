@@ -1080,6 +1080,8 @@ const TurnView = memo(function TurnView({
       : undefined)
   const between = !committedClock && !reasoningNow && !awaitingSubagents
   const thinking = (queued || (!hasAnswer && !awaitingSubagents)) && !clockPlace ? live : undefined
+  // Standard reports tracking as "model" in its summary, external Harnesses as "starting". The detail distinguishes it.
+  const tracking = status?.detail.activity?.phase === 'tracking'
   const voice = speaker?.name ?? engine ?? harnessName
   const endVoice = summary?.runEnd?.reason === 'login-required' ? harnessName : voice
   const runEnd = summary && !trailingLive && latest ? runEndLine(summary, endVoice) : undefined
@@ -1286,7 +1288,17 @@ const TurnView = memo(function TurnView({
             </div>
           )}
           {source?.delivery}
-          {thinking && <ThinkingLine live={thinking} person={speaker !== undefined} />}
+          {thinking && (
+            <ThinkingLine
+              live={thinking}
+              person={personal}
+              preparing={
+                (tracking || thinking.activity === 'starting') && !queued && status && !status.cancelling
+                  ? { tracking, harness: status.harness }
+                  : undefined
+              }
+            />
+          )}
           {!trailingLive && (
             <TurnCards
               sessionId={rowContext.sessionId}
