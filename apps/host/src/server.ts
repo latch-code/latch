@@ -705,7 +705,7 @@ import {
   type WorkspaceRecord,
 } from './config.ts'
 import type { HarnessKind } from './harness-trust.ts'
-import { HarnessHub, runEndOutline, type HubCreateInput } from './hub.ts'
+import { countActivity, HarnessHub, runEndOutline, type HubCreateInput } from './hub.ts'
 import { BoardDelivery, boardPlace, type DeliveryTarget } from './board.ts'
 import {
   checkedAcceptance,
@@ -872,6 +872,7 @@ const LEGACY_PROVIDER_ID = 'openai-compatible'
 const STANDARD = 'standard'
 /** An Agent's chat is warmed at most once in this long, however often a page opens it. */
 const AGENT_WARM_EVERY_MS = 30_000
+const SESSION_WARM_EVERY_MS = 60_000
 /** Warm-ups a minute from one device and from all of them, whichever Agents they name. */
 const AGENT_WARM_LIMITS = { device: 6, all: 20 } as const
 const AUTO_TEAM_TTL_MS = 10 * 60_000
@@ -1323,12 +1324,19 @@ const decisionSchema = z.strictObject({
   requestId: requestIdSchema.optional(),
 })
 /** Both optional so a page loaded before them can still stop a run; such a cancel stops whatever is running. */
-const cancelSchema = z.strictObject({
-  requestId: requestIdSchema.optional(),
-  runId: z.string().regex(RUN_ID).optional(),
-})
+const cancelSchema = z
+  .strictObject({
+    requestId: requestIdSchema.optional(),
+    runId: z.string().regex(RUN_ID).optional(),
+    /** `CancelOptions.force`. */
+    force: z.literal(true).optional(),
+  })
+  .refine(input => !input.force || input.runId !== undefined, '强制停止要指明这一轮')
 /** A subagent row's message ID. */
 const stopSubagentSchema = z.strictObject({ subagentId: opaqueId })
+/** `BackgroundWork.id`, as the Harness's driver gave it. */
+const stopBackgroundSchema = z.strictObject({ workId: z.string().min(1).max(256) })
+const warmSchema = z.strictObject({})
 /** 停 on 「操控这台 Mac」 in one session: nothing to say. */
 const computerStopSchema = z.strictObject({}).optional()
 /** Names the threshold the person saw, so a retry or a second device cannot double it again. */
@@ -19118,6 +19126,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         configReceipts: true,
         configCheck: true,
         runLiveness: true,
+        backgroundWork: true,
+        forceStop: true,
+        sessionWarm: true,
         pinnedDefaults: true,
         worktreeLifecycle: true,
         worktreeCleanupReceipts: true,
@@ -19864,7 +19875,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       input: z.infer<typeof cancelSchema>,
       res: ServerResponse,
     ): Promise<CancelReceipt> {
-      const { requestId, runId } = input
+      const { requestId, runId, force } = input
       // A driver that cannot list its sessions must not keep a run from being stopped: the driver checks runId itself.
       const before = await hub!.summary(sessionId).catch(() => undefined)
       let outcome: CancelOutcome = 'ended'
@@ -19878,7 +19889,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       } else {
         // A cancel without runId keeps its earlier meaning: stop whatever is running, if anything.
         await audited(
-          { action: 'task.cancelled', actor: actorOf(caller), target: sessionId, detail: { sessionId, ...(runId ? { runId } : {}) } },
+          {
+            action: 'task.cancelled',
+            actor: actorOf(caller),
+            target: sessionId,
+            detail: { sessionId, ...(runId ? { runId } : {}), ...(force ? { forced: true as const } : {}) },
+          },
           res,
         )
         const auto = autoTeamTurns.get(sessionId)
@@ -19890,7 +19906,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         // Before the cancel, which can settle the session and let the queue send its next item.
         await promptQueues.stopped(sessionId).catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
-        const cancelled = await hub!.cancel(sessionId, runId === undefined ? undefined : { runId })
+        const cancelled = await hub!.cancel(sessionId, runId === undefined ? undefined : { runId, ...(force ? { force } : {}) })
         const stopped = cancelled === true || (cancelled === undefined && (!before || ACTIVE_STATUSES.has(before.status)))
         outcome = stopped ? 'stopped' : 'ended'
         // A different run id afterwards means another run began once this one settled.
@@ -21578,7 +21594,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (path === '/link/api/host-info' && method === 'GET') {
         if (!isLocalListener(listener.listener)) throw new AppError(404, 'not-found', '接口不存在')
-        const [{ running, waiting }, presenceView] = await Promise.all([hub!.activityCounts(), presenceStatus()])
+        const [activity, presenceView] = await Promise.all([hub!.activityCounts(), presenceStatus()])
         const info: HostInfo = {
           product: 'Latch',
           version: LATCH_VERSION,
@@ -21590,8 +21606,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           tlsOrigin: tlsOrigin ?? null,
           devMode: !RELEASE,
           presence: presenceView,
-          activeSessions: running + waiting,
-          activity: { running, waiting },
+          activeSessions: activity.running + activity.waiting,
+          activity,
           scheduleWake: scheduleWake(),
           protocol: HOST_PROTOCOL,
           ...(modelGateway.listeningPort === undefined ? {} : { modelGatewayPort: modelGateway.listeningPort }),
@@ -24033,10 +24049,44 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return new AppError(409, 'queue-context-changed', 'Agent 的设置已改变，请移除此项后重新加入队列。')
     }
     /** 通用's instructions and memories go only to a device that could read them, or its model's reply would carry them there. */
-    /** When each Agent's chat was last warmed, and the recent warm-ups per device and in all: a page cannot drive starts. */
+    /** When each Agent's chat or session was last warmed, and the recent warm-ups per device and in all: a page cannot drive starts. */
     const warmedAt = new Map<string, number>()
     const warmsBy = new Map<string, number[]>()
     let warmsAll: number[] = []
+    /** Counts a warm-up of `key` by this device, unless one was too recent or there were too many. */
+    function takeWarm(key: string, everyMs: number, deviceId: string): boolean {
+      const at = now(),
+        recent = (times: number[] | undefined) => (times ?? []).filter(time => at - time < 60_000)
+      const mine = recent(warmsBy.get(deviceId))
+      warmsAll = recent(warmsAll)
+      if (at - (warmedAt.get(key) ?? 0) < everyMs) return false
+      if (mine.length >= AGENT_WARM_LIMITS.device || warmsAll.length >= AGENT_WARM_LIMITS.all) return false
+      warmedAt.set(key, at)
+      if (warmedAt.size > 256) warmedAt.delete(warmedAt.keys().next().value!)
+      warmsBy.set(deviceId, [...mine, at])
+      if (warmsBy.size > 256) warmsBy.delete(warmsBy.keys().next().value!)
+      warmsAll.push(at)
+      return true
+    }
+    /**
+     * Starts the process of a session at rest while the person writes (`Bridge.warm`): what a prompt may reach, audited
+     * first, and nothing goes to the model. Says only whether a start was asked for, never why not.
+     */
+    async function warmSession(caller: DeviceCaller, sessionId: string): Promise<boolean> {
+      await assertSessionAccess(caller, sessionId)
+      if (!hub!.canWarm(sessionId) || !(await chatTakesTurn(sessionId))) return false
+      try {
+        assertWritable(sessionId)
+        await assertSessionWorkspace(sessionId)
+      } catch {
+        return false
+      }
+      if (!takeWarm(sessionId, SESSION_WARM_EVERY_MS, caller.device.id)) return false
+      await audited({ action: 'task.warm.requested', actor: actorOf(caller), target: sessionId, detail: { sessionId } })
+      recheck(caller, 'run')
+      void hub!.warm(sessionId).catch(() => false)
+      return true
+    }
     /**
      * Starts the process of an Agent's one chat before the person's next message (`Bridge.warm`). The route already
      * required `run` and data scope `all`; the session is only ever the Host's own chat slot for that Agent, never one a
@@ -24054,19 +24104,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const sessionId = chat.sessionId
       if (hub!.agentOf(sessionId)?.customAgentId !== owner || hub!.personalOf(sessionId)) return false
       const device = caller.device?.id
-      if (!device) return false
-      const at = now(),
-        recent = (times: number[] | undefined) => (times ?? []).filter(time => at - time < 60_000)
-      const mine = recent(warmsBy.get(device))
-      warmsAll = recent(warmsAll)
-      if (at - (warmedAt.get(owner) ?? 0) < AGENT_WARM_EVERY_MS) return false
-      if (mine.length >= AGENT_WARM_LIMITS.device || warmsAll.length >= AGENT_WARM_LIMITS.all) return false
+      if (!device || !takeWarm(owner, AGENT_WARM_EVERY_MS, device)) return false
       await audited({ action: 'agent.warm.requested', actor: actorOf(caller), target: owner, detail: { customAgentId: owner, sessionId } })
-      warmedAt.set(owner, at)
-      if (warmedAt.size > 256) warmedAt.delete(warmedAt.keys().next().value!)
-      warmsBy.set(device, [...mine, at])
-      if (warmsBy.size > 256) warmsBy.delete(warmsBy.keys().next().value!)
-      warmsAll.push(at)
       void (async () => {
         await assertSessionWorkspace(sessionId)
         if (!customAgents.isSwitching(sessionId) && !customAgents.isRetired(owner, sessionId)) await hub!.warm(sessionId)
@@ -25193,6 +25232,29 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(409, 'subagent-not-stoppable', '这个子 Agent 已经结束，或它的 Harness 不能单独停止它。')
         }
         json(res, { accepted: true })
+        return true
+      }
+      if (method === 'POST' && action === 'stop-background') {
+        // As a subagent's stop: it only narrows.
+        requireScope(caller, 'view')
+        limits.classC.take(caller.device.id)
+        const { workId } = stopBackgroundSchema.parse(await jsonBody(req))
+        const seq = await audited({ action: 'task.background.stopped', actor: actorOf(caller), target: id, detail: { sessionId: id } }, res)
+        let stopped = false
+        try {
+          stopped = await hub!.stopBackground(id, workId)
+        } finally {
+          if (!stopped) auditFailed(seq, caller)
+        }
+        if (!stopped) throw new AppError(409, 'background-not-stoppable', '它已经结束，或它的 Harness 不能单独停止它。')
+        json(res, { accepted: true })
+        return true
+      }
+      if (method === 'POST' && action === 'warm') {
+        requireScope(caller, 'run')
+        limits.classC.take(caller.device.id)
+        warmSchema.parse(await jsonBody(req))
+        json(res, { accepted: await warmSession(caller, id) })
         return true
       }
       if (method === 'POST' && action === 'computer-stop') {
@@ -27268,17 +27330,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         requireScope(caller, 'run')
         requireDesktop(caller)
         const busy = async () => {
-          const tasks = await hub!.listTasks()
           return {
-            running: tasks.filter(task => task.status === 'running').length,
-            waiting: tasks.filter(task => task.status === 'waiting-approval').length,
+            ...countActivity(await hub!.listTasks()),
             unknown: pendingWrites(),
             queued: promptQueues.pending(),
             ...terminals.activity(),
           }
         }
+        // Commands left running are only named: a development server would hold an install back for good.
         const blocking = (counts: Awaited<ReturnType<typeof busy>>) =>
-          counts.running + counts.waiting + counts.unknown + counts.queued + counts.terminals
+          counts.running + counts.waiting + counts.backgroundTasks + counts.unknown + counts.queued + counts.terminals
         // A window the desktop app stopped renewing (or a commit it did not follow up) ends here, plugin plan and all.
         await expireCommit()
         if (path.endsWith('/commit')) {
@@ -28794,7 +28855,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return
       }
       const task = path.match(
-        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|attend|computer-stop|conversation-references|browser-origins|side-questions|history))?$/,
+        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|stop-background|warm|attend|computer-stop|conversation-references|browser-origins|side-questions|history))?$/,
       )
       if (task && (await handleTask(req, res, caller, safeDecode(task[1]!), task[2], method))) return
       const approval = path.match(/^\/link\/api\/approvals\/([^/]+)$/)

@@ -87,6 +87,8 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'task.model.fallback': ['sessions', '改用备用模型'],
   'task.approval-auto-rejected': ['sessions', '自动拒绝审批'],
   'task.subagent.stopped': ['sessions', '停止子 Agent'],
+  'task.background.stopped': ['sessions', '停止后台工作'],
+  'task.warm.requested': ['sessions', '预先启动 Harness'],
   'task.tool.judged': ['sessions', '判定工具风险'],
   'task.turn.self-started': ['sessions', 'Harness 自己开始一轮'],
   'task.conversation-reference.prepared': ['sessions', '准备新会话引用'],

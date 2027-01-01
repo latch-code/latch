@@ -133,8 +133,7 @@ it('shows why a command was refused, and drives a goal by its buttons beside an 
   }
 })
 
-// Skipped until the Host declares `backgroundWork` and the fake Codex leaves a command running after its turn.
-it.skip('shows a command that outlives its turn, and its stop takes it away without moving anything else', async () => {
+it('shows a command that outlives its turn, and its stop takes it away without moving anything else', async () => {
   const { host, owner, close } = await codexHost()
   const browser = await chromium.launch(browserLaunchOptions())
   try {

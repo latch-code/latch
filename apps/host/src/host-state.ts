@@ -5,7 +5,7 @@ import { link, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, unlink,
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
-import { AppError } from '@latch-code/sdk'
+import { AppError, type ActivityCounts } from '@latch-code/sdk'
 import { bootTime, sameBoot, writeFileAtomic } from '@latch-code/core/node-kit'
 import { cliStopCommand } from './distribution.ts'
 
@@ -404,7 +404,7 @@ export interface HostInfo {
   /** Sessions running or waiting for an approval. */
   activeSessions: number
   /** The same, split; absent from older Hosts. */
-  activity?: { running: number; waiting: number }
+  activity?: ActivityCounts
   /**
    * For the desktop app's 「到点前后保持唤醒」: the earliest due time of a schedule whose Agent asked for it, and how many
    * of those scheduled runs go on (each for at most the hold); absent from older Hosts.
@@ -444,7 +444,14 @@ const hostInfoSchema = z.object({
     installedHelper: z.literal(true).optional(),
   }),
   activeSessions: z.number().int().nonnegative(),
-  activity: z.object({ running: z.number().int().nonnegative(), waiting: z.number().int().nonnegative() }).optional(),
+  activity: z
+    .object({
+      running: z.number().int().nonnegative(),
+      waiting: z.number().int().nonnegative(),
+      backgroundTasks: z.number().int().nonnegative().optional(),
+      backgroundCommands: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
   scheduleWake: z.object({ next: z.string().datetime().optional(), running: z.number().int().nonnegative() }).optional(),
   protocol: z.number().int().positive().optional(),
   modelGatewayPort: z.number().int().min(1).max(65_535).optional(),

@@ -91,6 +91,21 @@ function approval(id: string, sessionId: string): Approval {
   return { id, sessionId, toolName: 'write', reason: 'fixture', requestedAt: new Date().toISOString() }
 }
 
+it('adds up what every driver counts, and counts the sessions of one that does not', async () => {
+  const counting = external([], [], { activityCounts: () => ({ running: 1, waiting: 2, backgroundTasks: 3, backgroundCommands: 4 }) })
+  const older = external([], [], { activityCounts: () => ({ running: 1, waiting: 0 }) })
+  const listing = external([
+    { ...summary('busy', 'running'), background: { tasks: 1, commands: 1 } },
+    { ...summary('tasks'), background: { tasks: 1, commands: 1 } },
+    { ...summary('commands'), background: { tasks: 0, commands: 2 } },
+  ])
+  const { hub: value } = await hub()
+  await value.attach(driver('counting'), mount(counting.bridge))
+  await value.attach(driver('older'), mount(older.bridge))
+  await value.attach(driver('listing'), mount(listing.bridge))
+  expect(await value.activityCounts()).toEqual({ running: 3, waiting: 2, backgroundTasks: 4, backgroundCommands: 5 })
+})
+
 it('tells the driver of a name the person gives, and drops it once they name the session in the harness', async () => {
   const titleChanged = vi.fn(async () => {})
   const source = external([{ ...summary('named'), title: 'From the harness' }], [], { titleChanged })

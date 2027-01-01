@@ -41,7 +41,7 @@ sources:
 `POST /link/api/tasks/:id/cancel` 接收 `{ requestId?, runId?, force? }`。客户端始终携带持久 `requestId` 与当前所见 `runId`（未知时复用同一 `requestId`，运行切换后换新 ID）：
 
 - **指名停止与先审计后核对。** `runId` 与当前运行不符（或当前无运行）时 Host 不停止任何任务，直接返回 `outcome: 'ended'`（若正是刚结束的那一轮则附结束 `status`），页面立即解除「正在停止」并说明是本轮已结束还是新一轮已在运行。指名运行仍在进行时，Host 先写 `task.cancelled` 审计再将 `runId` 交 Driver 原子核对，确保审计间隙刚启动的新一轮绝不会被误停。
-- **结算回执与强制停止。** 执行端真实结算后返回 `{ accepted: true, receipt: { sessionId, requestId?, runId?, outcome: 'stopped' | 'ended', status?, at } }` 并随 `sessions-meta.json` 持久化（同设备同 `requestId` 跨重启重发回 `replay: true`，篡改 `runId` 回 `409 request-conflict`，并发同号请求共享同一结算）。若因超时触发 `forced-stop`，回执附 `runEnd` 与 `unknownResultCount`，但不含命令文本（因原生客户端在正文窗口外亦可取消）。
+- **结算回执与强制停止。** 执行端真实结算后返回 `{ accepted: true, receipt: { sessionId, requestId?, runId?, outcome: 'stopped' | 'ended', status?, at } }` 并随 `sessions-meta.json` 持久化（同设备同 `requestId` 跨重启重发回 `replay: true`，篡改 `runId` 回 `409 request-conflict`，并发同号请求共享同一结算）。若因超时触发 `forced-stop`，回执附 `runEnd` 与 `unknownResultCount`，但不含命令文本（因原生客户端在正文窗口外亦可取消）。人不愿再等时另发一次带 `force: true` 与新 `requestId` 的停止（必须指明 `runId`），Host 原样交给 Driver 并在审计记 `forced`。
 - **立即结束。** Host 声明 `forceStop` 时，网页和桌面端在停止满 5 秒后提供「立即结束」。它是另一个请求：带 `force: true`、同一 `runId` 和自己的 `requestId`，原来的停止请求照常等待答复。没有答复时同号重发。`Esc Esc` 只发普通停止。
 
 ### 预先启动

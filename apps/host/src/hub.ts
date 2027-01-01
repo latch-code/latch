@@ -34,6 +34,7 @@ import type {
 } from '@latch-code/protocol'
 import {
   AppError,
+  type ActivityCounts,
   selectConversationText,
   selectRows,
   type ConversationSelection,
@@ -302,6 +303,18 @@ export function listedRun(live: RunLive): RunLive {
     // The program's words and its place are the session's: the list says only that it waits in a queue.
     ...(harnessQueue ? { harnessQueue: {} } : {}),
   }
+}
+
+/** Sessions by what they do now, each in one place only (`ActivityCounts`). */
+export function countActivity(tasks: readonly Pick<TaskSummary, 'status' | 'background'>[]): Required<ActivityCounts> {
+  const counts = { running: 0, waiting: 0, backgroundTasks: 0, backgroundCommands: 0 }
+  for (const { status, background } of tasks) {
+    if (status === 'running') counts.running++
+    else if (status === 'waiting-approval') counts.waiting++
+    else if (background?.tasks) counts.backgroundTasks++
+    else if (background?.commands) counts.backgroundCommands++
+  }
+  return counts
 }
 
 function listed(task: TaskSummary): TaskSummary {
@@ -892,17 +905,14 @@ export class HarnessHub implements Bridge {
     return merged.sort(compareIsoDesc)
   }
 
-  /** Lightweight running/waiting counts for `host-info`, skipping presentation, branch reads and sorting. */
-  async activityCounts(): Promise<{ running: number; waiting: number }> {
-    let running = 0
-    let waiting = 0
+  /** Lightweight counts for `host-info`, skipping presentation, branch reads and sorting. */
+  async activityCounts(): Promise<Required<ActivityCounts>> {
+    const all: ActivityCounts[] = []
     const slow: Member[] = []
     for (const member of this.members()) {
       if (member.bridge.activityCounts) {
         try {
-          const counts = await Promise.resolve(member.bridge.activityCounts())
-          running += counts.running
-          waiting += counts.waiting
+          all.push(await member.bridge.activityCounts())
           continue
         } catch {
           // Fall back to bounded discovery if a driver's fast counter threw.
@@ -911,15 +921,16 @@ export class HarnessHub implements Bridge {
       slow.push(member)
     }
     if (slow.length > 0) {
-      for (const [member, tasks] of await this.discover(slow, 500)) {
-        for (const task of tasks) {
-          if (this.routes.get(task.id) !== member.driver.id) continue
-          if (task.status === 'running') running++
-          else if (task.status === 'waiting-approval') waiting++
-        }
-      }
+      for (const [member, tasks] of await this.discover(slow, 500))
+        all.push(countActivity(tasks.filter(task => this.routes.get(task.id) === member.driver.id)))
     }
-    return { running, waiting }
+    const sum = (key: keyof ActivityCounts) => all.reduce((total, counts) => total + (counts[key] ?? 0), 0)
+    return {
+      running: sum('running'),
+      waiting: sum('waiting'),
+      backgroundTasks: sum('backgroundTasks'),
+      backgroundCommands: sum('backgroundCommands'),
+    }
   }
 
   /**
@@ -2232,6 +2243,12 @@ export class HarnessHub implements Bridge {
     return member.bridge.cancelSubagent(sessionId, subagentId)
   }
 
+  /** Stops one piece of the session's background work; see `Bridge.stopBackground`. */
+  async stopBackground(sessionId: string, workId: string): Promise<boolean> {
+    const { bridge } = await this.route(sessionId)
+    return bridge.stopBackground ? bridge.stopBackground(sessionId, workId) : false
+  }
+
   async markOutsideContent(sessionId: string, origin?: MessageOrigin): Promise<void> {
     this.options.outsideContent?.(sessionId, 'mark')
     const { bridge } = await this.route(sessionId)
@@ -2276,6 +2293,11 @@ export class HarnessHub implements Bridge {
     } catch {
       return undefined
     }
+  }
+
+  /** Whether the session's Harness has a process to start ahead of a turn. */
+  canWarm(sessionId: string): boolean {
+    return typeof this.owner(sessionId)?.bridge?.warm === 'function'
   }
 
   /** Starts a settled session's process ahead of its next turn (`Bridge.warm`); false when its driver has none or declined. */
@@ -2706,6 +2728,7 @@ export class HarnessHub implements Bridge {
       live,
       modelRoute,
       account,
+      background,
       ...rest
     } = summary
     const meta = this.meta.get(summary.id)
@@ -2722,6 +2745,8 @@ export class HarnessHub implements Bridge {
         ? { live: this.withQueue(summary.id, this.silence.evaluate(summary.id, live)) }
         : {}),
       ...(modelRoute ? { modelRoute: this.routeOf(modelRoute) } : {}),
+      // Numbers only, whatever the driver put with them: what runs is for the session's detail.
+      ...(background ? { background: { tasks: background.tasks, commands: background.commands } } : {}),
       // Only the Host's ACP drivers run as another account, and only one the Host handed them.
       ...(typeof account === 'string' && account !== harnessId && this.entries.get(harnessId)?.trust.kind === 'acp' ? { account } : {}),
       harnessId,

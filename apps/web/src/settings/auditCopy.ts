@@ -88,6 +88,8 @@ const actionLabels: Readonly<Record<string, string>> = {
   'task.model.fallback': 'Used fallback model',
   'task.approval-auto-rejected': 'Automatically denied approval',
   'task.subagent.stopped': 'Stopped sub-agent',
+  'task.background.stopped': 'Stopped background work',
+  'task.warm.requested': 'Prestarted Harness',
   'task.tool.judged': 'Assessed tool risk',
   'task.turn.self-started': 'Harness started a turn by itself',
   'task.conversation-reference.prepared': 'Prepared a reference for a new session',
