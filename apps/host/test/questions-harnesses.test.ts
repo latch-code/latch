@@ -186,7 +186,8 @@ test("puts a pi extension's select and input on the question card, and pi gets t
   expect(select.questions[0]).toMatchObject({ label: 'Which branch?', options: [{ label: 'main' }, { label: 'dev' }] })
   await expect.poll(async () => (await detail()).questions?.[0]?.id ?? select.id, SLOW).not.toBe(select.id)
   const input = await answer([{ questionId: 'q0', optionIds: [], other: 'tidy-up' }])
-  expect(input.questions[0]).toMatchObject({ label: 'Name the change', options: [] })
+  // What the extension put in the empty field is part of the question: the card has no such field.
+  expect(input.questions[0]).toMatchObject({ label: 'Name the change：short name', options: [] })
   await expect.poll(async () => (await detail()).summary.status, SLOW).toBe('idle')
   expect((await detail()).messages.filter(message => message.role === 'assistant').at(-1)?.text).toBe('dialog: dev / tidy-up')
 })

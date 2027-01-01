@@ -97,7 +97,10 @@ const openedWith = (commands: unknown[] = []): ReplayEntry[] => [
   ...gateRead('ask', '', commands),
 ]
 const opened = openedWith()
-const stats: ReplayEntry[] = [out('get_session_stats'), answer('get_session_stats', { tokens: { input: 10, output: 2 }, cost: 0.001 })]
+const counted: ReplayEntry[] = [out('get_session_stats'), answer('get_session_stats', { tokens: { input: 10, output: 2 }, cost: 0.001 })]
+/** Read after every turn: where pi is, and the session's usage. */
+const readIn = (state: unknown): ReplayEntry[] => [out('get_state'), answer('get_state', state), ...counted]
+const stats = readIn(STATE)
 
 async function transcript(scenario: string, steps: ReplayHeader['steps'], entries: ReplayEntry[]): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'latch-pi-'))
@@ -164,7 +167,7 @@ async function piFixture(entries: ReplayEntry[], host: Pick<HarnessHostOptions, 
   return { root, bridge, status, settledDetail }
 }
 
-const commandReply = (message: string): ReplayEntry[] => [
+const commandReply = (message: string, state: unknown = STATE): ReplayEntry[] => [
   out('prompt', { message }),
   answer('prompt', { disposition: 'started' }),
   event('agent_start'),
@@ -172,7 +175,7 @@ const commandReply = (message: string): ReplayEntry[] => [
   event('message_end', { message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], stopReason: 'stop' } }),
   event('agent_end', { messages: [], willRetry: false }),
   event('agent_settled', { aborted: false }),
-  ...stats,
+  ...readIn(state),
 ]
 
 describe('pi retries through the gateway', () => {
@@ -266,9 +269,11 @@ describe('pi over its own RPC', () => {
     const { bridge, root, status, settledDetail } = await piFixture(entries)
     const { sessionId } = await bridge.createTask({ prompt: 'Hello', requestId: 'first', cwd: root })
     const listed = (await settledDetail(sessionId)).commands!
-    expect(listed).toHaveLength(200)
-    expect(listed.slice(0, 4)).toEqual([
+    expect(listed).toHaveLength(226)
+    expect(listed.slice(0, 6)).toEqual([
       expect.objectContaining({ name: 'compact', idleOnly: true }),
+      expect.objectContaining({ name: 'name', idleOnly: true }),
+      expect.objectContaining({ name: 'export', idleOnly: true }),
       { name: 'inspect', description: 'Inspect the public plan', idleOnly: true },
       { name: 'plan-note', description: 'Expand the plan' },
       { name: 'skill:public-note', description: 'Read the public note' },
@@ -653,7 +658,7 @@ describe('pi over its own RPC', () => {
   })
 
   it('starts a new pi session in the same process for a new context, on the same model and thinking', async () => {
-    const turn = (text: string, reply: string): ReplayEntry[] => [
+    const turn = (text: string, reply: string, sessionFile = FILE): ReplayEntry[] => [
       out('prompt', { message: text }),
       answer('prompt', { disposition: 'started' }),
       event('agent_start'),
@@ -662,7 +667,7 @@ describe('pi over its own RPC', () => {
       event('message_end', { message: { role: 'assistant', content: [{ type: 'text', text: reply }], stopReason: 'stop' } }),
       event('agent_end', { messages: [], willRetry: false }),
       event('agent_settled', { aborted: false }),
-      ...stats,
+      ...readIn({ ...STATE, sessionFile }),
     ]
     const next = FILE.replace('_1.jsonl', '_2.jsonl')
     const path = await transcript(
@@ -680,7 +685,7 @@ describe('pi over its own RPC', () => {
         out('get_available_thinking_levels'),
         answer('get_available_thinking_levels', { levels: ['off', 'low', 'medium', 'high'] }),
         ...gateRead('ask'),
-        ...turn('Again', 'two'),
+        ...turn('Again', 'two', next),
       ],
     )
     const { detail, status } = await replayTranscript(path, cleanups)
@@ -693,7 +698,7 @@ describe('pi over its own RPC', () => {
     expect(detail.messages.filter(message => message.role === 'assistant').map(message => message.thinking)).toEqual(['中', '中'])
   })
 
-  it("stops a /compact with pi's abort, and refuses to add one to a running turn", async () => {
+  it("stops a /compact with pi's abort, and leaves one added to a running turn for a turn of its own", async () => {
     const first = (text: string, reply: string): ReplayEntry[] => [
       out('prompt', { message: text }),
       answer('prompt', { disposition: 'started' }),
@@ -738,12 +743,12 @@ describe('pi over its own RPC', () => {
     const bridge = await openBridge(driver, { dataDir: join(root, 'data'), workspace: root, tmpRoot: join(root, 'tmp') }, cleanups)
     const { sessionId } = await bridge.createTask({ prompt: 'Say hello', requestId: 'first', cwd: root })
     await expect.poll(async () => (await bridge.detail(sessionId)).summary.status, { timeout: 5_000 }).toBe('idle')
-    expect((await bridge.detail(sessionId)).commands).toEqual([expect.objectContaining({ name: 'compact', idleOnly: true })])
+    expect((await bridge.detail(sessionId)).commands).toContainEqual(expect.objectContaining({ name: 'compact', idleOnly: true }))
 
     await bridge.prompt(sessionId, '/compact  Keep the plan ', 'compact')
     const rows = async () => (await bridge.detail(sessionId)).messages.map(message => `${message.role}:${message.text}`)
     await expect.poll(rows, { timeout: 5_000 }).toContain('system:pi 正在压缩上下文…')
-    await expect(bridge.steer!(sessionId, '/compact', 'added')).rejects.toThrow(/没有接受这条追加/u)
+    expect(await bridge.steer!(sessionId, '/compact', 'added')).toBe('prompt-required')
     await bridge.cancel(sessionId)
     await expect.poll(async () => (await bridge.detail(sessionId)).summary.status, { timeout: 5_000 }).toBe('cancelled')
     expect((await rows()).slice(2)).toEqual(['user:/compact  Keep the plan ', 'system:pi 已取消压缩上下文'])
@@ -792,6 +797,8 @@ describe('pi over its own RPC', () => {
       event('compaction_end', { reason: 'threshold', aborted: false, willRetry: false }),
       event('agent_end', { messages: [], willRetry: false }),
       event('agent_settled', { aborted: false }),
+      out('get_state'),
+      answer('get_state', STATE),
       out('get_session_stats'),
       answer('get_session_stats', { contextUsage: { tokens: used, contextWindow: 200_000 } }),
     ]
@@ -1917,7 +1924,7 @@ function handle(cmd) {
       out('get_available_thinking_levels'),
       answer('get_available_thinking_levels', { levels: ['off', 'medium'] }),
       ...gateRead('ask'),
-      ...commandReply('hi'),
+      ...commandReply('hi', bigState),
     ]
     const { bridge, root, settledDetail } = await piFixture(entries)
     const { sessionId } = await bridge.createTask({ prompt: 'hi', requestId: 'many-models', cwd: root })
@@ -1972,7 +1979,7 @@ function handle(cmd) {
       answer('set_thinking_level'),
       out('get_state'),
       answer('get_state', { ...STATE, model: ALT_MODEL, thinkingLevel: 'high' }),
-      ...commandReply('Earlier conversation\n\nFirst message'),
+      ...commandReply('Earlier conversation\n\nFirst message', { ...STATE, model: ALT_MODEL, thinkingLevel: 'high' }),
     ]
     const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-pi-warm-reset-')))
     cleanups.push(() => rm(root, { recursive: true, force: true }))
