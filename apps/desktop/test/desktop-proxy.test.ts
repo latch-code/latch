@@ -2956,7 +2956,19 @@ describe('desktop Host verification (CommonJS)', () => {
       { activeSessions: 3, activity: { running: 1, waiting: 2 } },
     )
     expect(await hostModule.inspectHostState(counted.state)).toMatchObject({ ok: true, info: { activity: { running: 1, waiting: 2 } } })
-    for (const activity of [{ running: 'many' }, { running: -1, waiting: 0 }, { running: 0, waiting: -2 }, [0, 0]]) {
+    const background = { running: 0, waiting: 0, backgroundTasks: 1, backgroundCommands: 2 }
+    const busy = await hostInfoServer({ pid: process.pid, hostId: HOST_ID, instanceId }, { activity: background })
+    expect(await hostModule.inspectHostState(busy.state)).toMatchObject({ ok: true, info: { activity: background } })
+    for (const activity of [
+      { running: 'many' },
+      { running: -1, waiting: 0 },
+      { running: 0, waiting: -2 },
+      [0, 0],
+      { ...background, backgroundTasks: '1' },
+      { ...background, backgroundTasks: -1 },
+      { ...background, backgroundCommands: null },
+      { ...background, backgroundCommands: 1.5 },
+    ]) {
       const malformed = await hostInfoServer({ pid: process.pid, hostId: HOST_ID, instanceId }, { activity })
       expect(await hostModule.inspectHostState(malformed.state), JSON.stringify(activity)).toMatchObject({
         ok: false,

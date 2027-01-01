@@ -276,11 +276,16 @@ function readBody(stream, limit, { timeoutMs, signal } = {}) {
   })
 }
 
-/** `{ running, waiting }` with non-negative integer counts, as hostInfoSchema in host-state.ts requires. */
+/** Match hostInfoSchema. Older Hosts omit the two background counts. */
 function isActivity(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const count = item => Number.isInteger(item) && item >= 0
-  return count(value.running) && count(value.waiting)
+  return (
+    count(value.running)
+    && count(value.waiting)
+    && (value.backgroundTasks === undefined || count(value.backgroundTasks))
+    && (value.backgroundCommands === undefined || count(value.backgroundCommands))
+  )
 }
 
 function isScheduleWake(value) {
