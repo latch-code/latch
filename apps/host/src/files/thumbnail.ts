@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { sha256Hex } from '@latch-code/core/node-kit'
+import type { AttachmentRef } from '@latch-code/protocol'
 
 const execFileAsync = promisify(execFile)
 
@@ -19,6 +20,14 @@ const ALLOWED_MIMES: Record<string, string> = {
 }
 export const THUMBNAIL_SOURCE_BYTES = 20 * 1024 * 1024
 const MAX_THUMB_BYTES = 1024 * 1024
+/**
+ * What a picture on its way to a Harness or a model may be: its longest side, and its bytes, which base64 makes 4.5 MiB.
+ * Some services refuse a larger one, and with it every later turn of the session, whose history then holds it.
+ */
+const MODEL_IMAGE_PIXELS = 2000
+/** The longest side of a picture that goes as it is because nothing here makes it smaller: no service takes more. */
+export const MODEL_IMAGE_MOST_PIXELS = 8000
+const MODEL_IMAGE_BYTES = (4.5 * 1024 * 1024 * 3) / 4
 const CACHE_MAX_ENTRIES = 160
 const CACHE_MAX_BYTES = 24 * 1024 * 1024
 const MAX_CONCURRENCY = 3
@@ -59,7 +68,6 @@ function cacheGet(key: string): Buffer | undefined {
 }
 
 function cachePut(key: string, value: Buffer): void {
-  if (value.length > MAX_THUMB_BYTES) return
   const existing = cache.get(key)
   if (existing) {
     cacheBytes -= existing.length
@@ -94,7 +102,13 @@ function isJpeg(bytes: Buffer): boolean {
   return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
 }
 
-async function renderWithSips(source: Buffer, ext: string, maxPixels: ThumbnailSize): Promise<Buffer | undefined> {
+interface Rendering {
+  maxPixels: number
+  quality: number
+  maxBytes: number
+}
+
+async function renderWithSips(source: Buffer, ext: string, { maxPixels, quality, maxBytes }: Rendering): Promise<Buffer | undefined> {
   if (process.platform !== 'darwin' || source.length === 0 || source.length > THUMBNAIL_SOURCE_BYTES) return undefined
   const base = join(tmpdir(), 'latch-thumb-')
   const dir = await mkdtemp(base)
@@ -103,24 +117,18 @@ async function renderWithSips(source: Buffer, ext: string, maxPixels: ThumbnailS
     const inputPath = join(dir, `in.${ext}`)
     const outputPath = join(dir, 'out.jpg')
     await writeFile(inputPath, source, { mode: 0o600 })
-    const encode = async (quality: number): Promise<Buffer | undefined> => {
+    const encode = async (formatOptions: number): Promise<Buffer | undefined> => {
       await execFileAsync(
         SIPS_PATH,
-        ['-Z', String(maxPixels), '-s', 'format', 'jpeg', '-s', 'formatOptions', String(quality), inputPath, '--out', outputPath],
+        ['-Z', String(maxPixels), '-s', 'format', 'jpeg', '-s', 'formatOptions', String(formatOptions), inputPath, '--out', outputPath],
         { env: {}, timeout: SIPS_TIMEOUT_MS, maxBuffer: 64 * 1024 },
       )
       const out = await readFile(outputPath)
       return isJpeg(out) && out.length > 0 ? out : undefined
     }
-    const primaryQuality = maxPixels <= 360 ? 72 : 78
-    let out = await encode(primaryQuality)
-    if (!out) return undefined
-    if (out.length > MAX_THUMB_BYTES && primaryQuality > 60) {
-      out = await encode(60)
-      if (!out) return undefined
-    }
-    if (out.length > MAX_THUMB_BYTES) return undefined
-    return out
+    let out = await encode(quality)
+    if (out && out.length > maxBytes) out = await encode(60)
+    return out && out.length <= maxBytes ? out : undefined
   } catch {
     return undefined
   } finally {
@@ -132,15 +140,38 @@ async function renderWithSips(source: Buffer, ext: string, maxPixels: ThumbnailS
  * Produces a bounded, cached JPEG thumbnail in an isolated `/usr/bin/sips` subprocess (empty env, private temp dir,
  * strict byte caps). Returns undefined if unavailable so callers can gracefully fall back.
  */
-export async function thumbnailOf(options: {
+export function thumbnailOf(options: {
   etag: string
   mime: string
   maxPixels: ThumbnailSize
   readSource: () => Promise<Buffer | undefined>
 }): Promise<Buffer | undefined> {
+  const { maxPixels } = options
+  return rendered(options, { maxPixels, quality: maxPixels <= 360 ? 72 : 78, maxBytes: MAX_THUMB_BYTES })
+}
+
+/** Whether a Harness or a model gets this picture as it is; with `most`, one that cannot be made smaller. */
+export function fitsModel({ size, width = 0, height = 0 }: AttachmentRef, most = MODEL_IMAGE_PIXELS): boolean {
+  return size <= MODEL_IMAGE_BYTES && Math.max(width, height) <= most
+}
+
+/** The JPEG a Harness or a model gets in place of a picture that does not fit; undefined where none can be made. */
+export function modelImage(ref: AttachmentRef, readSource: () => Promise<Buffer | undefined>): Promise<Buffer | undefined> {
+  // `sips -Z` also enlarges, which a small but heavy picture must not be.
+  const longest = Math.max(ref.width ?? 0, ref.height ?? 0) || MODEL_IMAGE_PIXELS
+  return rendered(
+    { etag: ref.sha256, mime: ref.mime, readSource },
+    { maxPixels: Math.min(MODEL_IMAGE_PIXELS, longest), quality: 85, maxBytes: MODEL_IMAGE_BYTES },
+  )
+}
+
+async function rendered(
+  options: { etag: string; mime: string; readSource: () => Promise<Buffer | undefined> },
+  rendering: Rendering,
+): Promise<Buffer | undefined> {
   const ext = ALLOWED_MIMES[options.mime.toLowerCase()]
   if (!ext || process.platform !== 'darwin') return undefined
-  const key = sha256Hex(`${options.etag}:${options.maxPixels}:${ext}`)
+  const key = sha256Hex(`${options.etag}:${rendering.maxPixels}:${rendering.maxBytes}:${ext}`)
   const hit = cacheGet(key)
   if (hit) return hit
   const existing = inflight.get(key)
@@ -152,7 +183,7 @@ export async function thumbnailOf(options: {
       if (again) return again
       const source = await options.readSource()
       if (!source || source.length === 0 || source.length > THUMBNAIL_SOURCE_BYTES) return undefined
-      const rendered = await renderWithSips(source, ext, options.maxPixels)
+      const rendered = await renderWithSips(source, ext, rendering)
       if (rendered) cachePut(key, rendered)
       return rendered
     } finally {

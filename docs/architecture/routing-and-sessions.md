@@ -150,7 +150,7 @@ Host 从当前会话原始助手消息中的 `suggestedQuestions` 生成独立�
 
 ## 附件内容与 Agent 领域
 
-会话历史仅存附件元数据引用，私有存储、分片校验与 `0700`/`0600` 按路径交付副本规则见 [附件](security-rules.md#附件)；我的 Agent 与团队交接见 [我的 Agent、按事件自动开始与团队协作](agents-and-teams.md)。`apps/host/src/agent-relay.ts` 预留了单消息跨多 Agent 顺序转交的纯规则（最多 3 次、中途配置变化即停、等真实结算才确认停止），当前尚未接入任何路由。
+会话历史仅存附件元数据引用，私有存储、分片校验与 `0700`/`0600` 按路径交付副本规则见 [附件](security-rules.md#附件)。直接交给 Harness 或模型的图片最长边不超过 2000 像素、base64 后不超过 4.5 MiB：超限的由 `files/thumbnail.ts` 用 `sips` 缩成 JPEG 再送，会话里仍是原图；限内的逐字节原样送。缩不了时（非 macOS 或读不出），最长边 8000 像素以内且不超过 4.5 MiB 的原样送，更大的在发送前拒 413 `attachment-too-large`。我的 Agent 与团队交接见 [我的 Agent、按事件自动开始与团队协作](agents-and-teams.md)。`apps/host/src/agent-relay.ts` 预留了单消息跨多 Agent 顺序转交的纯规则（最多 3 次、中途配置变化即停、等真实结算才确认停止），当前尚未接入任何路由。
 
 ## 会话配置修改回执
 

@@ -819,6 +819,7 @@ import { ShortcutsStore } from './shortcuts.ts'
 import { createSessionRoutes } from './session-routes.ts'
 import { createFileRoutes } from './files/index.ts'
 import { FileDirectoryReader } from './files/directory.ts'
+import { fitsModel, MODEL_IMAGE_MOST_PIXELS, modelImage } from './files/thumbnail.ts'
 import { FileReferenceStore } from './files/reference-store.ts'
 import { actorPrincipalId, installIdOf, officialLarkConversations, PluginAssets } from './plugin-assets.ts'
 import { cliPluginRequest } from './routes/cli-plugins.ts'
@@ -5019,8 +5020,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!ids?.length) return []
       const refs = attachmentStore.refs(caller.device.id, ids, sessionId, creationRequestId),
         caps = await attachmentCapabilities(caller, selection, sessionId)
-      for (const ref of refs) assertAttachmentCapability(ref, caps)
+      for (const ref of refs) {
+        assertAttachmentCapability(ref, caps)
+        // Before anything is sent: a service that refuses a picture in the history refuses every later turn.
+        if (ref.kind !== 'image' || !(caps.images || caps.pending) || fitsModel(ref) || (await smallerImage(ref))) continue
+        if (!fitsModel(ref, MODEL_IMAGE_MOST_PIXELS))
+          throw new AppError(
+            413,
+            'attachment-too-large',
+            `「${ref.name}」太大，这台电脑不能缩小它。请换成最长边 ${MODEL_IMAGE_MOST_PIXELS} 像素、3.3 MB 以内的图片。`,
+          )
+      }
       return refs
+    }
+    function smallerImage(ref: AttachmentRef): Promise<Buffer | undefined> {
+      return modelImage(ref, async () => Buffer.from((await attachmentStore.read(ref)).data))
     }
 
     async function queuedAttachmentRefs(
@@ -16656,6 +16670,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             },
             readAttachment: async (ref, signal) => {
               signal?.throwIfAborted()
+              // A person's picture that cannot be made smaller was refused with its message. One from a tool, or from
+              // before that check, goes as it is.
+              const smaller = ref.kind === 'image' && !fitsModel(ref) ? await smallerImage(ref) : undefined
+              signal?.throwIfAborted()
+              if (smaller) return { type: 'image', mimeType: 'image/jpeg', data: smaller.toString('base64') }
               const content = await attachmentStore.read(ref)
               signal?.throwIfAborted()
               return content.ref.kind === 'image'
