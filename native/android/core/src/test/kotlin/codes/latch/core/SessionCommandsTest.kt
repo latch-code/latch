@@ -204,6 +204,7 @@ class SessionCommandsTest {
     assertNull(gate.begin(detail()))
     for (more in listOf(
       ""","commands":[{"name":"compact"}]""", ""","goal":{"objective":"Ship","status":"active"}""", ""","clearContext":true""", ""","contextCleared":true""",
+      ""","background":[{"id":"b1","kind":"command","label":"pnpm dev"}]""",
     )) assertNotNull(more, gate.begin(detail(more)))
     for (more in listOf(""""runEnd":{"reason":"process-exited"}""", """"runOutcome":"failed"""", """"board":{"reason":"done"}"""))
       assertNotNull(more, gate.begin(json("""{"summary":{"id":"s1","status":"completed",$more},"messages":[]}""").jsonObject))
@@ -220,5 +221,13 @@ class SessionCommandsTest {
     assertNull(NativeHostRefusal.words(NativeFailureCode.CHANGED_ELSEWHERE, "command-refused", json("""{"error":"command-refused"}""")))
     assertNull(NativeHostRefusal.words(NativeFailureCode.CHANGED_ELSEWHERE, "command-refused", json("""{"message":"${"x".repeat(401)}"}""")))
     assertEquals("a\\u{202E}b", NativeHostRefusal.words(NativeFailureCode.CHANGED_ELSEWHERE, "queue-full", json("""{"message":"a\u202Eb"}""")))
+  }
+
+  @Test
+  fun aRefusalIsSaidInTheLanguageOfTheScreen() {
+    assertEquals("它已经结束，或者不能单独停止。", NativeHostRefusal.spoken("background-not-stoppable", isZh = true))
+    assertEquals("It has already ended, or cannot be stopped by itself.", NativeHostRefusal.spoken("background-not-stoppable", isZh = false))
+    assertNull(NativeHostRefusal.spoken("queue-full", isZh = true))
+    assertNull(NativeHostRefusal.spoken(null, isZh = true))
   }
 }

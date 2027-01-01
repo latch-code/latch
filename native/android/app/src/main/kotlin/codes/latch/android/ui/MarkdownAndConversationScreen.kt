@@ -188,6 +188,7 @@ fun ConversationScreen(
   onMarkClearing: (Boolean) -> Unit = {},
   onGoalCommand: (String) -> Unit = {},
   onStartBeside: (prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) -> Unit = { _, _, _, _ -> },
+  onStopBackground: (workId: String) -> Unit = {},
   onSendOnward: (text: String, at: Long?) -> Unit = { _, _ -> },
   onContinueElsewhere: (upTo: String, prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) -> Unit = { _, _, _, _, _ -> },
   onNotice: (String) -> Unit = {},
@@ -541,6 +542,9 @@ fun ConversationScreen(
     )
 
     val facts = state.sessionFacts
+    facts?.background?.takeIf { it.isNotEmpty() }?.let { work ->
+      BackgroundStrip(work, state.backgroundStops, isZh, onStopBackground.takeIf { "backgroundWork" in state.features })
+    }
     facts?.goal?.let { goal ->
       GoalStrip(
         goal = goal,

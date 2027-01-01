@@ -1545,6 +1545,10 @@ class LatchWorkspaceClient(
     return res.json!!.jsonObject
   }
 
+  /** Its ID names the request: asked again after no answer, it is the same one. */
+  suspend fun stopBackground(sessionId: String, workId: String) =
+    requireOk(transport.requestJson("POST", "/link/api/tasks/$sessionId/stop-background", buildJsonObject { put("workId", workId) }))
+
   suspend fun resolveApproval(
     approvalId: String,
     decision: String, // "allow" | "reject" (accepts "approve" alias)

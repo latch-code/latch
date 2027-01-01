@@ -1,6 +1,7 @@
 package codes.latch.android.model
 
 import androidx.compose.runtime.Immutable
+import codes.latch.core.BackgroundWork
 import codes.latch.core.SessionCommand
 import codes.latch.core.SessionGoal
 import codes.latch.core.SlashAction
@@ -20,6 +21,7 @@ data class SessionFacts(
   val clearContext: Boolean = false,
   /** The earlier context is gone already: the next message starts a new one whether or not it asks. */
   val contextCleared: Boolean = false,
+  val background: List<BackgroundWork> = emptyList(),
   /** How the latest turn ended, where something can lead on from it. */
   val end: TurnEnd? = null,
 ) {
@@ -29,6 +31,7 @@ data class SessionFacts(
       goal = SessionGoal.read(detail["goal"]),
       clearContext = detail["clearContext"] == JsonPrimitive(true),
       contextCleared = detail["contextCleared"] == JsonPrimitive(true),
+      background = BackgroundWork.list(detail["background"]),
       end = TurnEnd.read(detail, messages),
     )
   }

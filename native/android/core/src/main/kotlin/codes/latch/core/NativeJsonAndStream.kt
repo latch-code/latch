@@ -1118,6 +1118,13 @@ object NativeHostRefusal {
     "queue-item-invalid", "queue-writers-unknown", "queue-attachments-unsupported", "queue-run-changed",
     "steer-failed", "steer-unavailable", "command-queued", "command-refused", "clear-context-unsupported",
   )
+
+  /** What the clients say of a refusal in words of their own (`securityCopy.ts`). */
+  fun spoken(code: String?, isZh: Boolean): String? = when (code) {
+    "background-not-stoppable" -> if (isZh) "它已经结束，或者不能单独停止。" else "It has already ended, or cannot be stopped by itself."
+    else -> null
+  }
+
   private val generic = setOf(NativeFailureCode.CHANGED_ELSEWHERE, NativeFailureCode.UNAVAILABLE, NativeFailureCode.BUSY)
 
   /** The Host's own sentence in place of a generic one, never of an access, session or delivery state the caller acts on. */

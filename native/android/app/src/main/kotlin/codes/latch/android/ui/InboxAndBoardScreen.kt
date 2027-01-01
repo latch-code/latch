@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -78,6 +79,7 @@ import codes.latch.android.model.SessionSummaryItem
 import codes.latch.android.model.WorkBoardItem
 import codes.latch.android.model.WorkProposalItem
 import codes.latch.android.theme.LocalLatchColors
+import codes.latch.core.BackgroundWork
 import codes.latch.core.NativeConnectionMode
 import codes.latch.core.PendingControlRecord
 
@@ -1154,6 +1156,8 @@ private fun SessionRowCard(
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f),
             )
+            if (session.background > 0) Icon(Icons.Outlined.Layers, BackgroundWork.words(session.background, isZh),
+              Modifier.padding(start = 6.dp).size(14.dp), colors.muted)
             if (session.relativeTime.isNotEmpty()) {
               Spacer(Modifier.width(6.dp))
               Text(

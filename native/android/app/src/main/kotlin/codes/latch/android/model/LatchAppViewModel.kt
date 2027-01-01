@@ -24,6 +24,7 @@ import codes.latch.core.SessionSend
 import codes.latch.core.AppliedSseCursor
 import codes.latch.core.AttachmentLabel
 import codes.latch.core.BoardWait
+import codes.latch.core.BackgroundWork
 import codes.latch.core.ConversationProjectionGate
 import codes.latch.core.SessionEvidence
 import codes.latch.core.SessionFollow
@@ -37,6 +38,7 @@ import codes.latch.core.NativeDiscoveryWire
 import codes.latch.core.NativeEnrollmentClient
 import codes.latch.core.NativeException
 import codes.latch.core.NativeFailureCode
+import codes.latch.core.NativeHostRefusal
 import codes.latch.core.NativeNetworkChangeFilter
 import codes.latch.core.NativePathDialer
 import codes.latch.core.NativePathKind
@@ -134,6 +136,8 @@ data class SessionSummaryItem(
   val permissionLevel: String? = null,
   val boardGroup: String? = null,
   val evidenceProject: String? = null,
+  /** What its Harness still goes on with while it is at rest. */
+  val background: Int = 0,
 )
 
 @Immutable
@@ -571,6 +575,8 @@ data class LatchUiState(
   val promptTemplates: List<PromptTemplate> = emptyList(),
   /** Of the open conversation; null until a live record of it has come. */
   val sessionFacts: SessionFacts? = null,
+  /** Background work whose stop is on its way, or was taken and is not yet in the Harness's list. */
+  val backgroundStops: Set<String> = emptySet(),
   /** Sessions whose next message starts a new context. Nothing of it has reached the Host. */
   val clearingSessions: Set<String> = emptySet(),
   val sessions: List<SessionSummaryItem> = emptyList(),
@@ -845,7 +851,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         agentMemories = emptyList(), agentMemoryProposals = emptyList(), agentBatches = emptyList(),
         personalAgents = emptyList(), automations = emptyList(), agentInstructions = null, agentRequest = null,
         agentProfileLoading = false, agentProfileError = false,
-        sessionFacts = null, promptTemplates = emptyList(),
+        sessionFacts = null, backgroundStops = emptySet(), promptTemplates = emptyList(),
         drafts = if (background) it.drafts else it.drafts.filterKeys { id -> !id.startsWith("agent_") && id !in privateDraftIds },
         retainedPrivateDraftIds = if (background) privateDraftIds else emptySet(),
         activeQuestions = emptyList(),
@@ -1823,6 +1829,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         liveText = "",
         liveReasoning = "",
         sessionFacts = null,
+        backgroundStops = emptySet(),
         selectedDiffPath = null,
         selectedDiffText = null,
         selectedDiffLines = emptyList(),
@@ -2297,6 +2304,23 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       }
     }
   }
+
+  fun stopBackground(sessionId: String, workId: String) {
+    val client = workspaceClient ?: return
+    if (_uiState.value.conversationId != sessionId || workId in _uiState.value.backgroundStops) return
+    _uiState.update { it.copy(backgroundStops = it.backgroundStops + workId) }
+    viewModelScope.launch {
+      try {
+        withContext(Dispatchers.IO) { client.stopBackground(sessionId, workId) }
+      } catch (error: NativeException) {
+        // Refused or unanswered, it can be pressed again.
+        _uiState.update { it.copy(backgroundStops = it.backgroundStops - workId) }
+        if (workspaceClient === client) postToast(said(error), isError = true)
+      }
+    }
+  }
+
+  private fun said(error: NativeException): String = NativeHostRefusal.spoken(error.hostErrorCode, _uiState.value.isZh) ?: error.message
 
   fun retryPendingControl(control: PendingControlRecord) {
     if (control !in _uiState.value.pendingControls) return
@@ -3509,6 +3533,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         permissionLevel = t["level"]?.str() ?: t["permissionLevel"]?.str(),
         boardGroup = (t["board"] as? JsonObject)?.takeIf { it["card"]?.bool() == true }?.get("group")?.str(),
         evidenceProject = (wsId ?: "default").takeIf { lookup && it in projectMap && SessionEvidence.eligible(t) },
+        background = BackgroundWork.count(t),
       )
     }
 
@@ -3839,6 +3864,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             title = summaryObj["title"]?.str()?.ifBlank { s.title } ?: s.title,
             waitKind = BoardWait.waitKindOf(summaryObj, hasApproval = approvals.isNotEmpty()),
             runId = summaryObj["runId"]?.str() ?: (summaryObj["live"] as? JsonObject)?.get("runId")?.str(),
+            background = BackgroundWork.count(summaryObj),
           )
         } else s
       }
@@ -3859,6 +3885,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         activeQuestions = questions,
         queuedPrompts = if (shown) queue else emptyList(),
         sessionFacts = facts.takeIf { shown },
+        // Once the list says that it stops, the list says the rest too.
+        backgroundStops = prev.backgroundStops - facts?.background.orEmpty().filter { it.stopping }.map { it.id }.toSet(),
         clearingSessions = prev.clearingSessions.keptFor(sid, facts, isRunning),
       )
     }

@@ -1095,7 +1095,7 @@ class ConversationProjectionGate {
       summary?.get("runId") ?: (summary?.get("live") as? JsonObject)?.get("runId"), detail["liveMessageId"],
       detail["messages"] ?: detail["rows"], detail["messageWindow"],
       detail["approvals"], detail["questions"], detail["queue"], detail["queueRevision"],
-      detail["commands"], detail["goal"], detail["clearContext"], detail["contextCleared"],
+      detail["commands"], detail["goal"], detail["clearContext"], detail["contextCleared"], detail["background"],
       summary?.get("runEnd"), summary?.get("runOutcome"), summary?.get("board"),
     )
     if (!force && current?.cached == cached && current?.fields == fields) return null
