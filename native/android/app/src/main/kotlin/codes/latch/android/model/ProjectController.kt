@@ -175,7 +175,10 @@ class ProjectController internal constructor(
     fun valid() = read.visible() && read.access.full && state.value.projectRoomId == room.id &&
       state.value.projectRooms.any { it.id == room.id && it.projectId == room.projectId }
     if (!valid()) throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
-    val result = withContext(Dispatchers.IO) { read.client.projectRoom(room.projectId, room.id, before) }
+    // Reading the page lays its replies out as well, so both stay off the main thread.
+    val (result, page) = withContext(Dispatchers.IO) {
+      read.client.projectRoom(room.projectId, room.id, before).let { it to ProjectRoomPage.read(it) }
+    }
     currentCoroutineContext().ensureActive()
     if (!valid()) throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
     val questions = if (before == null) {
@@ -201,7 +204,7 @@ class ProjectController internal constructor(
       state.update { if (valid()) it.copy(projectRoomQuestions = loaded) else it }
       loaded
     } else emptyList()
-    return ProjectRoomPage.read(result, questions)
+    return page.copy(questions = questions)
   }
 
   fun controlRoom(room: ProjectRoom, action: String, messageId: String? = null) {

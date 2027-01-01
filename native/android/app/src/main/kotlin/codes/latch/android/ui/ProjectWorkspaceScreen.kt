@@ -20,10 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -57,14 +53,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -73,6 +73,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import codes.latch.android.model.CodeSubView
 import codes.latch.android.model.LatchAppViewModel
@@ -90,6 +91,8 @@ import codes.latch.core.NativeException
 import codes.latch.core.NativeFailureCode
 import codes.latch.core.SecurityText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 private enum class ProjectTab { CHAT, TASKS, FILES }
 private data class ProjectCard(val title: String, val group: String, val item: WorkBoardItem? = null,
@@ -150,6 +153,7 @@ fun ProjectWorkspaceScreen(state: LatchUiState, model: LatchAppViewModel, modifi
   var tab by remember(id, access) { mutableStateOf(ProjectTab.CHAT) }
   val taskList = remember(id, access) { LazyListState() }
   val reader = remember(id, access, lead?.milestone) { ProjectReader() }
+  val kept = rememberSaveableStateHolder()
   var settings by remember(id, access) { mutableStateOf(false) }
   var reading by remember(id, access, detail?.lead?.revision) { mutableStateOf<ProjectRequests.Page?>(null) }
   var start by remember(id, access) { mutableStateOf(false) }
@@ -274,8 +278,10 @@ fun ProjectWorkspaceScreen(state: LatchUiState, model: LatchAppViewModel, modifi
               Text(if (zh) "查看 ${cards.size} 项任务" else "View ${cards.size} tasks")
             }
           }
-        } else ProjectDiscussion(state, model, detail, waiting, reader, links, openCard,
-          history = { reading = it }, showTasks = { tab = ProjectTab.TASKS })
+        } else kept.SaveableStateProvider("$id:${lead.milestone}") {
+          ProjectDiscussion(state, model, detail, waiting, reader, links, openCard,
+            history = { reading = it }, showTasks = { tab = ProjectTab.TASKS })
+        }
       }
       ProjectTab.TASKS -> LazyColumn(Modifier.fillMaxSize(), state = taskList, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((group, title) in listOf("waiting" to (if (zh) "等你处理" else "Needs you"), "running" to (if (zh) "进行中" else "Running"),
@@ -360,8 +366,10 @@ private fun ProjectSpoken(message: ProjectMessage, zh: Boolean) {
     Column(if (message.mine) Modifier.padding(start = 40.dp).clip(RoundedCornerShape(16.dp)).background(c.sunken).padding(14.dp) else Modifier) {
       if (message.outside) Text(if (zh) "交回的外部资料" else "Returned external material", color = c.muted,
         style = MaterialTheme.typography.labelMedium)
-      if (message.text.length > 64_000) Text(if (zh) "较长的消息仅显示末尾" else "Showing the end of a long message", color = c.muted)
-      Text(message.text.takeLast(64_000).dropWhile { it.isLowSurrogate() }, color = c.ink, style = MaterialTheme.typography.bodyLarge)
+      if (message.cut) Text(if (zh) "较长的消息仅显示末尾" else "Showing the end of a long message", color = c.muted)
+      val blocks = remember(message) { message.blocks() }
+      if (blocks.isNotEmpty()) RichMarkdownBlocksView(blocks, isZh = zh)
+      else Text(message.text.takeLast(ProjectMessage.SHOWN).dropWhile { it.isLowSurrogate() }, color = c.ink, style = MaterialTheme.typography.bodyLarge)
     }
   }
 }
@@ -452,14 +460,34 @@ private fun ProjectStartCheck(state: LatchUiState, detail: ProjectDetail, submit
   )
 }
 
-/** Kept with the project, not the visible tab. A drag takes precedence over live reply growth. */
-private class ProjectReader : NestedScrollConnection {
+/** Kept with the project, not the visible tab. Whoever is at the end stays there as replies grow. What the reader scrolls to or opens stays put. */
+private class ProjectReader {
   val list = LazyListState()
-  var following by mutableStateOf(true)
+  var away by mutableStateOf(false)
+    private set
+  private var last = 0
+  private var space: Constraints? = null
 
-  override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-    if (source == NestedScrollSource.UserInput && available.y > 2f) following = false
-    return Offset.Zero
+  /** Has to come before the list lays out what is new. Only until then does it know whether the reader was at the end. */
+  fun keep(last: Int) {
+    this.last = last
+    if (!list.canScrollForward) latest()
+  }
+
+  fun latest() = list.requestScrollToItem(last)
+
+  /** The keyboard and the rows below the list take space from it. */
+  fun window() = Modifier.layout { measurable, constraints ->
+    if (constraints != space) Snapshot.withoutReadObservation { if (!list.canScrollForward) latest() }
+    space = constraints
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+  }
+
+  /** Away only once it lasts. Closing something scrolls before it shrinks, and the notice of a card first has to come into sight. */
+  suspend fun watch() = snapshotFlow { list.canScrollForward }.collectLatest { more ->
+    if (more) delay(400)
+    away = more
   }
 }
 
@@ -477,21 +505,12 @@ private fun ProjectDiscussion(
   val text = state.projectDrafts[id].orEmpty()
   val writable = access.writable && !state.projectBusy && state.pendingWrite == null && !lead.startPending && id !in state.unavailableProjects
   val asyncDraft = rememberAsyncQuestionDraft(state, lead.sessionId, detail.questions)
-  val list = reader.list
   val rows = detail.messages
-  LaunchedEffect(reader) {
-    snapshotFlow {
-      val last = list.layoutInfo.totalItemsCount - 1
-      if (last < 0 || list.isScrollInProgress) null else Triple(last, list.canScrollForward, reader.following)
-    }.collect { current ->
-      if (current == null || list.isScrollInProgress) return@collect
-      val (end, more, following) = current
-      if (!more) reader.following = true
-      else if (following && reader.following) list.scrollToItem(end)
-    }
-  }
+  // Counts every row there can be. Past the last one the list takes the last one.
+  SideEffect { reader.keep(rows.size + detail.approvals.size + detail.questions.size + 2) }
+  LaunchedEffect(reader) { reader.watch() }
   Column(Modifier.fillMaxSize()) {
-    LazyColumn(Modifier.weight(1f).fillMaxWidth().nestedScroll(reader).testTag("project_feed"), state = list,
+    LazyColumn(Modifier.weight(1f).fillMaxWidth().then(reader.window()).testTag("project_feed"), state = reader.list,
       contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
       item {
         Text(lead.name.orEmpty() + "  ·  " + (if (zh) "第 " + lead.milestone + " 期" else "Milestone " + lead.milestone),
@@ -561,11 +580,11 @@ private fun ProjectDiscussion(
       item { Box(Modifier.size(1.dp)) }
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
-      if (waiting > 0 || !reader.following) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+      if (waiting > 0 || reader.away) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         if (waiting > 0) TextButton(onClick = showTasks) {
           Text(if (zh) "$waiting 项等你处理" else if (waiting == 1) "1 needs you" else "$waiting need you", color = c.amber)
         }
-        if (!reader.following) TextButton(onClick = { reader.following = true }, modifier = Modifier.testTag("project_latest")) {
+        if (reader.away) TextButton(onClick = reader::latest, modifier = Modifier.testTag("project_latest")) {
           Text(if (zh) "回到最新" else "Latest", color = c.ink)
         }
       }
@@ -591,7 +610,7 @@ private fun ProjectDiscussion(
           }
         } else {
           Button(onClick = {
-            reader.following = true
+            reader.latest()
             model.projects.submit(id, lead.revision, ProjectAction.Message(text))
           },
             enabled = writable && !lead.running && !lead.unavailable && text.isNotBlank() && text.length <= 16_000,

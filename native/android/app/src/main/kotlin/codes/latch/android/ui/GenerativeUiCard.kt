@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -60,6 +63,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,7 +102,7 @@ fun GenerativeUiFenceCard(
   isZh: Boolean,
   onFillPrompt: ((String) -> Unit)? = null,
   onSendPrompt: ((String) -> Unit)? = null,
-  onOpenFile: (String) -> Unit = {},
+  onOpenFile: ((String) -> Unit)? = null,
 ) {
   val colors = LocalLatchColors.current
   val isWidget = block.language == "latch-widget"
@@ -188,7 +192,7 @@ fun ProjectedUiCardView(
   isZh: Boolean,
   onFillPrompt: ((String) -> Unit)? = null,
   onSendPrompt: ((String) -> Unit)? = null,
-  onOpenFile: (String) -> Unit = {},
+  onOpenFile: ((String) -> Unit)? = null,
 ) {
   GenerativeUiCardBody(
     document = card.document,
@@ -211,7 +215,7 @@ private fun GenerativeUiCardBody(
   isZh: Boolean,
   onFillPrompt: ((String) -> Unit)?,
   onSendPrompt: ((String) -> Unit)?,
-  onOpenFile: (String) -> Unit,
+  onOpenFile: ((String) -> Unit)?,
 ) {
   val colors = LocalLatchColors.current
   val context = LocalContext.current
@@ -374,7 +378,7 @@ private fun DeclarativeUiView(
   isZh: Boolean,
   onFillPrompt: ((String) -> Unit)?,
   onSendPrompt: ((String) -> Unit)?,
-  onOpenFile: (String) -> Unit,
+  onOpenFile: ((String) -> Unit)?,
 ) {
   val colors = LocalLatchColors.current
   val context = LocalContext.current
@@ -399,13 +403,21 @@ private fun DeclarativeUiView(
     state[key] = value
   }
 
+  fun copyInstead(prompt: String) {
+    copyPlain(context, prompt)
+    feedback = if (isZh) "当前只读，已复制到剪贴板" else "Read-only; copied instead"
+  }
+
   fun runAction(action: LatchUiAction) {
     when (action) {
       is LatchUiAction.Copy -> {
         copyPlain(context, LatchUiExpression.resolveTemplate(action.text, state))
         feedback = if (isZh) "已复制" else "Copied"
       }
-      is LatchUiAction.OpenFile -> onOpenFile(action.path)
+      is LatchUiAction.OpenFile -> if (onOpenFile != null) onOpenFile(action.path) else {
+        copyPlain(context, action.path)
+        feedback = if (isZh) "已复制路径" else "Path copied"
+      }
       is LatchUiAction.OpenUrl -> {
         if (LatchUiParser.isSafeExternalUrl(action.url)) {
           runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(action.url))) }
@@ -421,10 +433,7 @@ private fun DeclarativeUiView(
         if (onFillPrompt != null) {
           onFillPrompt(prompt)
           feedback = null
-        } else {
-          copyPlain(context, prompt)
-          feedback = if (isZh) "当前只读，已复制到剪贴板" else "Read-only; copied instead"
-        }
+        } else copyInstead(prompt)
       }
       is LatchUiAction.SendPrompt -> {
         val prompt = LatchUiExpression.resolveTemplate(action.prompt, state).trim()
@@ -433,7 +442,7 @@ private fun DeclarativeUiView(
           feedback = if (isZh) "请勿发送密钥或凭据。" else "Do not send secrets or credentials."
           return
         }
-        pendingSend = prompt
+        if (onSendPrompt != null || onFillPrompt != null) pendingSend = prompt else copyInstead(prompt)
       }
     }
   }
@@ -503,7 +512,11 @@ private fun DeclarativeUiView(
     }
 
     feedback?.let { msg ->
-      Text(msg, style = MaterialTheme.typography.labelSmall, color = colors.muted)
+      // It comes in below the button that was pressed, perhaps out of sight. What little follows it comes along, so the end stays the end.
+      val sight = remember { BringIntoViewRequester() }
+      val reach = with(LocalDensity.current) { 64.dp.toPx() }
+      LaunchedEffect(msg) { sight.bringIntoView(Rect(0f, 0f, 1f, reach)) }
+      Text(msg, Modifier.bringIntoViewRequester(sight), style = MaterialTheme.typography.labelSmall, color = colors.muted)
     }
   }
 }
