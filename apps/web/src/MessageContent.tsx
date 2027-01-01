@@ -16,6 +16,7 @@ import {
 import { useLasting, useMounted } from './hooks/useMounted.ts'
 import Markdown, { type Components, type Options, type UrlTransform } from 'react-markdown'
 import { gfm } from './markdown/gfm.ts'
+import { withEmphasizedAutolinks } from './markdown/emphasizedAutolinks.ts'
 import remarkMath from 'remark-math'
 import { HighlightedCode, hasHighlightedTokens } from './preview/HighlightedCode.tsx'
 import { MathFormula } from './preview/MathFormula.tsx'
@@ -69,7 +70,7 @@ import {
 } from '@latch-code/ui'
 import { InlineColorCode } from './components/InlineColorCode.tsx'
 import { parseInlineColor } from './markdown/inlineColor.ts'
-import { webLinks } from './webLinks.ts'
+import { WEB_LINK_BOUNDARY, webLinks } from './webLinks.ts'
 import { GenerativeUiFence } from './generative-ui/GenerativeUiCard.tsx'
 import { defineCopy, plural, useLocale } from './core/i18n.ts'
 import { useApi } from './core/hostScope.tsx'
@@ -211,7 +212,8 @@ function cjkAutolinks() {
         const start = node.position?.start.offset
         const end = node.position?.end.offset
         const isBareLiteral = /^https?:\/\//iu.test(raw) && start !== undefined && end !== undefined && end - start === raw.length
-        if (isBareLiteral) {
+        // Only rescan a GFM link if webLinks could split it or trim its end.
+        if (isBareLiteral && (WEB_LINK_BOUNDARY.test(raw) || /[)\]]|[.,;:!?]$/u.test(raw))) {
           const split = splitProseAutolinks(raw)
           if (split && (split.length > 1 || (split[0]?.type === 'link' && split[0].url !== raw))) {
             replacement = split
@@ -1471,7 +1473,7 @@ export function renderReplyMarkdown(
   return renderMarkdown({
     children: source,
     // A file's preview renders the document and has its source a press away; a reply has no other copy of its words.
-    remarkPlugins: plugins,
+    remarkPlugins: withEmphasizedAutolinks(plugins, source),
     remarkRehypeOptions: options.remarkRehypeOptions,
     components: options.components,
     urlTransform: safeUrl,
@@ -1673,7 +1675,7 @@ export const DeliveredMarkdown = memo(function DeliveredMarkdown({ text }: { tex
         ? null
         : renderMarkdown({
             children: text,
-            remarkPlugins: [gfm, limitDepth, cjkAutolinks],
+            remarkPlugins: withEmphasizedAutolinks([gfm, limitDepth, cjkAutolinks], text),
             urlTransform: deliveredUrl,
             components: deliveredComponents,
             allowElement: node => {
