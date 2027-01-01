@@ -14,6 +14,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveMarkdownTest {
+  @Test
+  fun aCorrectedReplyWithTheSameLengthAndHashUsesItsOwnText() {
+    val before = RichMarkdownEngine.parseSettled("Aa", "corrected")
+    val after = RichMarkdownEngine.parseSettled("BB", "corrected")
+    assertEquals("Aa", (before.single() as RichBlock.Paragraph).rawText)
+    assertEquals("BB", (after.single() as RichBlock.Paragraph).rawText)
+    assertSame(after, RichMarkdownEngine.parseSettled("BB", "corrected"))
+  }
+
   private val reply = """
     # Title
     A first paragraph with `code`

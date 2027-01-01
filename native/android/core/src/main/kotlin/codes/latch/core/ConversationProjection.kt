@@ -624,7 +624,7 @@ data class RichListItem(
 )
 
 object RichMarkdownEngine {
-  private val settledCache = BoundedLruCache<String, List<RichBlock>>(256)
+  private val settledCache = BoundedLruCache<Pair<String, String>, List<RichBlock>>(256)
   private val TYPED_FENCE = Regex("^(`{3,})[^`]*$")
   private val FILE_PATH_CANDIDATE = Regex("^(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+(?:#L\\d+(?:-L?\\d+)?)?$|^[A-Za-z0-9._-]+\\.(?:kt|kts|swift|ts|tsx|js|jsx|json|md|py|go|rs|toml|yaml|yml|css|html|sh|xml|sql|gradle)$")
 
@@ -723,12 +723,11 @@ object RichMarkdownEngine {
   /** Memoized parse for settled turns (safe to pre-warm on `Dispatchers.Default` and read in O(1) on Main). */
   fun parseSettled(markdown: String, turnId: String = ""): List<RichBlock> {
     if (markdown.isEmpty()) return emptyList()
-    val cacheKey = "$turnId:${markdown.length}:${markdown.hashCode()}"
+    if (markdown.length > 65_536) return parseGrowing(markdown, turnId)
+    val cacheKey = turnId to markdown
     settledCache.get(cacheKey)?.let { return it }
     val built = parseGrowing(markdown, turnId)
-    if (markdown.length <= 65_536) {
-      settledCache.put(cacheKey, built)
-    }
+    settledCache.put(cacheKey, built)
     return built
   }
 

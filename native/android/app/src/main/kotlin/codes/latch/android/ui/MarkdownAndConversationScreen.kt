@@ -364,6 +364,9 @@ fun ConversationScreen(
     )
 
     val visibleTurns = rememberFoundTurns(sessionId, state.projectedTurns, findQuery, isZh)
+    // Only the current reply shares expansion state as it moves from the live tail into history.
+    val lastTurn = state.projectedTurns.lastOrNull()?.id
+    val openedCode = remember(state.activeHostId, sessionId, state.contentWindowOpen, lastTurn) { mutableMapOf<String, String>() }
     val totalListCount = visibleTurns.size + 1 // +1 for leaf-isolated `live_streaming_tail` slot
 
     // Restore saved anchor or jump to latest on initial session open
@@ -493,6 +496,7 @@ fun ConversationScreen(
             onMoveToBackground = onMoveToBackground.takeIf { "moveToBackground" in state.features && state.mayRun },
             onComposed = onSettledTurnComposed,
             onOpened = onOpened,
+            openedCode = openedCode.takeIf { turn.id == lastTurn },
           )
           TurnEndView(
             turn = turn,
@@ -529,6 +533,7 @@ fun ConversationScreen(
             },
             onLiveComposed = onLiveTailComposed,
             onOpened = onOpened,
+            openedCode = openedCode,
           )
         }
       }
@@ -1835,6 +1840,7 @@ private fun ProjectedTurnRow(
   onMoveToBackground: ((messageId: String, settled: () -> Unit) -> Unit)?,
   onComposed: (() -> Unit)?,
   onOpened: () -> Unit,
+  openedCode: MutableMap<String, String>?,
 ) {
   SideEffect { onComposed?.invoke() }
   val colors = LocalLatchColors.current
@@ -2024,6 +2030,7 @@ private fun ProjectedTurnRow(
         onFillPrompt = onFillPrompt,
         onSendPrompt = onSendPrompt,
         onOpened = onOpened,
+        openedCode = openedCode,
       )
     }
 

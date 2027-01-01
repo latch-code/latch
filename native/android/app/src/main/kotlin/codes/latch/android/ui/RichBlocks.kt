@@ -77,6 +77,7 @@ fun RichMarkdownBlocksView(
   onFillPrompt: ((String) -> Unit)? = null,
   onSendPrompt: ((String) -> Unit)? = null,
   onOpened: () -> Unit = {},
+  openedCode: MutableMap<String, String>? = null,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
     for (block in blocks) {
@@ -89,6 +90,7 @@ fun RichMarkdownBlocksView(
           onFillPrompt = onFillPrompt,
           onSendPrompt = onSendPrompt,
           onOpened = onOpened,
+          openedCode = openedCode,
         )
       }
     }
@@ -104,6 +106,7 @@ private fun RichSingleBlockView(
   onFillPrompt: ((String) -> Unit)? = null,
   onSendPrompt: ((String) -> Unit)? = null,
   onOpened: () -> Unit = {},
+  openedCode: MutableMap<String, String>? = null,
 ) {
   val colors = LocalLatchColors.current
 
@@ -184,7 +187,7 @@ private fun RichSingleBlockView(
         block.items.forEachIndexed { idx, item -> ListItemRow("${block.start + idx}. ", item, confirmedFiles) }
       }
     }
-    is RichBlock.CodeFence -> CodeBlock(block, isZh, onOpened)
+    is RichBlock.CodeFence -> CodeBlock(block, isZh, onOpened, openedCode)
     is RichBlock.MermaidDiagram -> {
       LayeredMermaidDiagramCard(block = block, isZh = isZh)
     }
@@ -250,14 +253,15 @@ private val CodeStyle = TextStyle(
   lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
 )
 
-/** Code somebody opened, by the hash of its first part: it stays open when the finished reply takes the live one's place. */
-private val openedCode = HashSet<Int>()
-
 @Composable
-private fun CodeBlock(block: RichBlock.CodeFence, isZh: Boolean, onOpened: () -> Unit) {
+private fun CodeBlock(block: RichBlock.CodeFence, isZh: Boolean, onOpened: () -> Unit, openedCode: MutableMap<String, String>?) {
   val colors = LocalLatchColors.current
   val context = LocalContext.current
-  var expanded by rememberSaveable { mutableStateOf(block.parts.firstOrNull().hashCode() in openedCode) }
+  // A live message and its settled turn have different prefixes but the same block position.
+  val position = block.stableKey.substringAfterLast(':')
+  var expanded by rememberSaveable(block.stableKey) {
+    mutableStateOf(block.parts.size > 1 && openedCode?.get(position) == block.parts.first().text)
+  }
   val newest = block.newest.takeIf { !expanded }
   val scroll = remember { NestedScrollDispatcher() }
   var firstHeight by remember { mutableIntStateOf(0) }
@@ -323,12 +327,11 @@ private fun CodeBlock(block: RichBlock.CodeFence, isZh: Boolean, onOpened: () ->
             scroll.dispatchPostScroll(Offset.Zero, Offset(0f, (fullHeight - firstHeight).toFloat()), NestedScrollSource.SideEffect)
           }
           expanded = !expanded
-          val code = block.parts.first().hashCode()
           if (expanded) {
-            openedCode.add(code)
+            openedCode?.put(position, block.parts.first().text)
             onOpened()
           } else {
-            openedCode.remove(code)
+            openedCode?.remove(position)
           }
         },
         modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
