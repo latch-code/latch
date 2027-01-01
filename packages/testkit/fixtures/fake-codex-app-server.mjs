@@ -58,6 +58,20 @@
 // hooks hooks/list reports for every folder (JSON array of `HookMetadata`). A turn `system-error` reports an error and the
 // thread's `systemError` status and never completes; `system-quiet` reports the status alone and completes later. Threads carry a `source` (`vscode`; FAKE_CODEX_EXEC_THREADS is a
 // JSON array of `exec` threads listed only for `sourceKinds: ["exec"]`).
+//
+// Goals (0.180): thread/goal/set|get|clear keep a goal on the thread, loaded or not. While it is active a turn begins
+// when it is set, after each turn that completes and when the thread is resumed, except in plan mode; in a fork with
+// `deferGoalContinuation` none does until another turn ran there or the goal was cleared and set. An interrupted turn
+// begins none and a failed one blocks the goal. Such a turn has no user message, plays the goal's text, runs on the
+// thread's settings, and ends the goal after FAKE_CODEX_GOAL_TURNS of them (default 2). FAKE_CODEX_GOALS=off refuses the
+// requests, `idle` begins no turn and `stuck` pauses no goal.
+//
+// review/start is interrupted only by the ID of its `turn/started` and reports its items under the ID it answered, as
+// 0.180 does; a review whose words hold `slow` runs until then, and
+// with FAKE_CODEX_REVIEW=none there is none. FAKE_CODEX_SETTINGS=ignored: thread/settings/update
+// changes nothing, and with `none` Codex does not have it. `notices <JSON>` sends each `[method, params]` of the array as a notification of the thread, and
+// FAKE_CODEX_START_NOTICES does so once the process is initialized. `progress` calls an MCP tool that reports progress
+// and ends FAKE_CODEX_PROGRESS_MS later (default 150).
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -251,7 +265,7 @@ const shown = thread => ({
   id: thread.id,
   sessionId: thread.id,
   cwd: thread.cwd,
-  name: null,
+  name: thread.name ?? null,
   preview: thread.preview ?? '',
   createdAt: thread.createdAt,
   updatedAt: thread.updatedAt,
@@ -426,6 +440,18 @@ async function play(text) {
     return reply('Finished', 'final_answer')
   }
   if (word === 'echo') return reply(`echo: ${text}`)
+  if (word === 'notices') {
+    for (const [method, params] of JSON.parse(text.slice(word.length))) notify(method, { threadId: thread.id, turnId: turn.id, ...params })
+    return reply('noticed')
+  }
+  if (word === 'progress') {
+    const call = { type: 'mcpToolCall', id: `mcp-${randomUUID()}`, server: 'docs', tool: 'index', arguments: {} }
+    const done = item({ ...call, status: 'inProgress' }, () => ({ ...call, status: 'completed', result: { content: [] } }))
+    notify('item/mcpToolCall/progress', { threadId: thread.id, turnId: turn.id, itemId: call.id, message: 'page 3 of 9' })
+    await sleep(Number(env.FAKE_CODEX_PROGRESS_MS ?? 150))
+    done()
+    return reply('indexed')
+  }
   // `image unannounced`: the picture's item completes without ever having been started, in the middle of a message
   // (`before ` … `after`), so its completion is the first a client hears of it.
   if (word === 'image' && text.trim().split(/\s+/u)[1] === 'unannounced') {
@@ -1288,17 +1314,83 @@ function reportTokenUsage(turnId, calls, { used = 30, extraInput = 0 } = {}) {
   })
 }
 
+/** What Codex answers a request it does not have. */
+const unknownVariant = method =>
+  Object.assign(new Error(`Invalid request: unknown variant \`${method}\`, expected one of \`initialize\``), { code: -32600 })
+
+const GOAL_TURNS = Number(env.FAKE_CODEX_GOAL_TURNS ?? 2)
+const goalShown = record => ({
+  goal: record.goal
+    ? {
+        threadId: record.id,
+        objective: record.goal.objective,
+        status: record.goal.status,
+        tokenBudget: record.goal.tokenBudget ?? null,
+        tokensUsed: record.goal.turns,
+      }
+    : null,
+})
+function announceGoal(record, turnId = null) {
+  if (record.goal) notify('thread/goal/updated', { threadId: record.id, turnId, ...goalShown(record) })
+  else notify('thread/goal/cleared', { threadId: record.id })
+}
+/** The turn a goal begins by itself on an idle loaded thread. */
+function goOn() {
+  if (
+    env.FAKE_CODEX_GOALS === 'idle'
+    || turn
+    || thread?.goal?.status !== 'active'
+    || thread.goal.deferred
+    || thread.collaboration === 'plan'
+  )
+    return
+  turn = { id: `turn-${randomUUID()}`, items: [], steered: [], policy: thread.policy ?? {}, cancelled: false, goal: true }
+  log('goal-turn', { turnId: turn.id, policy: thread.policy })
+  void runTurn([{ type: 'text', text: thread.goal.objective }])
+}
+
+async function review(answered, target) {
+  const running = turn
+  const report = (method, item) => notify(method, { threadId: thread.id, turnId: answered, item })
+  const whole = item => {
+    report('item/started', item)
+    report('item/completed', item)
+  }
+  const said = target.type === 'custom' ? target.instructions : 'current changes'
+  whole({ type: 'enteredReviewMode', id: `entered-${answered}`, review: said })
+  notify('turn/started', { threadId: thread.id, turn: { id: running.id, status: 'inProgress', items: [] } })
+  whole({ type: 'userMessage', id: `user-${answered}`, clientId: null, content: [{ type: 'text', text: `Review: ${said}` }] })
+  report('item/started', { type: 'agentMessage', id: `raw-${answered}`, text: '' })
+  if (said.includes('slow'))
+    await new Promise(resolve => {
+      running.interrupt = resolve
+    })
+  else await sleep(20)
+  const text = running.cancelled ? 'Review was interrupted.' : `Reviewed ${said}: no findings.`
+  whole({ type: 'exitedReviewMode', id: `exited-${answered}`, review: text })
+  const message = { type: 'agentMessage', id: `msg-${answered}`, text }
+  whole(message)
+  const status = running.cancelled ? 'interrupted' : 'completed'
+  thread.turns.push({ id: answered, status, items: [message] })
+  save(thread)
+  turn = undefined
+  notify('turn/completed', { threadId: thread.id, turn: { id: answered, status, error: null, items: [] } })
+  running.settled?.()
+  if (status === 'completed') goOn()
+}
+
 async function runTurn(input, clientId = null) {
   const text = input.flatMap(part => (part.type === 'text' ? [part.text] : [])).join('\n')
   if (text === 'skills-changed') notify('skills/changed', {})
   turn.text = text
   // As Codex 0.169: `clientUserMessageId` stays on the turn's user message, unless FAKE_CODEX_NO_CLIENT_ID drops it.
-  turn.items.push({
-    type: 'userMessage',
-    id: `user-${randomUUID()}`,
-    clientId: env.FAKE_CODEX_NO_CLIENT_ID === '1' ? null : clientId,
-    content: input,
-  })
+  if (!turn.goal)
+    turn.items.push({
+      type: 'userMessage',
+      id: `user-${randomUUID()}`,
+      clientId: env.FAKE_CODEX_NO_CLIENT_ID === '1' ? null : clientId,
+      content: input,
+    })
   notify('turn/started', { threadId: thread.id, turn: { id: turn.id, status: 'inProgress', items: [] } })
   let outcome
   try {
@@ -1330,6 +1422,13 @@ async function runTurn(input, clientId = null) {
   thread.turns.push({ id: turn.id, items: turn.items, status })
   thread.preview ||= text.slice(0, 80)
   thread.updatedAt = now()
+  if (thread.goal) delete thread.goal.deferred
+  if (thread.goal?.status === 'active') {
+    thread.goal.turns += turn.goal ? 1 : 0
+    if (status === 'failed') thread.goal.status = 'blocked'
+    else if (status === 'completed' && turn.goal && thread.goal.turns >= GOAL_TURNS) thread.goal.status = 'complete'
+    announceGoal(thread, turn.id)
+  }
   save(thread)
   const done = turn
   turn = undefined
@@ -1342,6 +1441,7 @@ async function runTurn(input, clientId = null) {
     turn: { id: done.id, status, error: typeof outcome === 'object' ? outcome.error : null, items: [] },
   })
   done.settled?.()
+  if (status === 'completed') goOn()
 }
 
 function opened(record) {
@@ -1428,6 +1528,78 @@ async function handle(method, params) {
           })),
         nextCursor: null,
       }
+    case 'thread/backgroundTerminals/clean':
+      for (const entry of terminals.values()) if (entry.threadId === params.threadId) process.kill(-entry.child.pid, 'SIGKILL')
+      return {}
+    case 'thread/goal/get':
+    case 'thread/goal/set':
+    case 'thread/goal/clear': {
+      if (env.FAKE_CODEX_GOALS === 'off') throw Object.assign(new Error('goals feature is disabled'), { code: -32600 })
+      const found = thread?.id === params.threadId ? thread : threads()[params.threadId]
+      if (!found) throw Object.assign(new Error(`thread not found: ${params.threadId}`), { code: -32600 })
+      if (method === 'thread/goal/get') return goalShown(found)
+      if (env.FAKE_CODEX_GOALS === 'stuck' && params.status === 'paused') return goalShown(found)
+      const had = found.goal
+      if (method === 'thread/goal/clear') delete found.goal
+      else if (params.objective)
+        found.goal = {
+          ...had,
+          tokenBudget: params.tokenBudget,
+          objective: params.objective,
+          status: params.status ?? had?.status ?? 'active',
+          turns: 0,
+        }
+      else if (had) found.goal.status = params.status
+      else throw Object.assign(new Error(`cannot update goal for thread ${params.threadId}: no goal exists`), { code: -32600 })
+      if (thread?.id === found.id) thread = found
+      save(found)
+      setImmediate(() => {
+        announceGoal(found)
+        if (found === thread) goOn()
+      })
+      return method === 'thread/goal/clear' ? { cleared: had !== undefined } : goalShown(found)
+    }
+    case 'thread/name/set': {
+      const name = params.name.trim()
+      if (!name) throw Object.assign(new Error('thread name must not be empty'), { code: -32600 })
+      const found = thread?.id === params.threadId ? thread : threads()[params.threadId]
+      found.name = name
+      save(found)
+      setImmediate(() => notify('thread/name/updated', { threadId: found.id, threadName: name }))
+      return {}
+    }
+    case 'thread/settings/update': {
+      if (env.FAKE_CODEX_SETTINGS === 'none') throw unknownVariant(method)
+      const refused = forbidden(params)
+      if (refused)
+        throw Object.assign(new Error(`invalid thread settings override: ${refused} is not allowed by requirements`), { code: -32600 })
+      if (env.FAKE_CODEX_SETTINGS === 'ignored') return {}
+      thread.model = params.model ?? thread.model
+      thread.effort = params.effort ?? thread.effort
+      thread.collaboration = params.collaborationMode?.mode ?? thread.collaboration
+      const { approvalPolicy, approvalsReviewer, sandboxPolicy } = params
+      thread.policy = { ...thread.policy, approvalPolicy, approvalsReviewer, sandboxPolicy }
+      save(thread)
+      const threadSettings = {
+        cwd: thread.cwd,
+        model: thread.model,
+        effort: thread.effort,
+        activePermissionProfile: null,
+        approvalPolicy,
+        approvalsReviewer,
+        sandboxPolicy,
+      }
+      setImmediate(() => notify('thread/settings/updated', { threadId: thread.id, threadSettings }))
+      return {}
+    }
+    case 'review/start': {
+      if (env.FAKE_CODEX_REVIEW === 'none') throw unknownVariant(method)
+      if (!thread || params.threadId !== thread.id || turn) throw Object.assign(new Error('thread not idle'), { code: -32600 })
+      turn = { id: `turn-${randomUUID()}`, items: [], steered: [], cancelled: false }
+      const answered = `turn-${randomUUID()}`
+      setImmediate(() => void review(answered, params.target))
+      return { turn: { id: answered, status: 'inProgress', items: [], error: null }, reviewThreadId: thread.id }
+    }
     case 'thread/backgroundTerminals/terminate': {
       if (env.FAKE_CODEX_TERMINALS === 'none') throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 })
       const entry = terminals.get(params.processId)
@@ -1494,6 +1666,7 @@ async function handle(method, params) {
     }
     case 'initialize':
       if (env.FAKE_ACP_INIT_AUTH === '1') throw Object.assign(new Error('Authentication required'), { code: -32000 })
+      for (const [method, params] of JSON.parse(env.FAKE_CODEX_START_NOTICES ?? '[]')) setImmediate(() => notify(method, params))
       return { userAgent: `latch/${VERSION} (fake)`, codexHome: dirname(IMAGE_DIR), platformFamily: 'unix', platformOs: 'macos' }
     case 'config/read': {
       const flags = Object.fromEntries(Object.keys(overrides).map(key => [key, { name: { type: 'sessionFlags' }, version: 'flags' }]))
@@ -1644,6 +1817,10 @@ async function handle(method, params) {
       threadMcp = Object.keys(params.config?.mcp_servers ?? {})
       threadWindow = params.config?.model_context_window
       announceMcp(found.id)
+      setImmediate(() => {
+        announceGoal(found)
+        goOn()
+      })
       return opened(found)
     }
     // As Codex 0.169: a fork may name another provider; it is a new thread with the source's turns.
@@ -1671,6 +1848,9 @@ async function handle(method, params) {
       threadMcp = Object.keys(params.config?.mcp_servers ?? {})
       threadWindow = params.config?.model_context_window
       announceMcp(thread.id)
+      if (thread.goal) thread.goal.deferred = params.deferGoalContinuation === true
+      save(thread)
+      setImmediate(goOn)
       return opened(thread)
     }
     case 'thread/archive': {
@@ -1768,6 +1948,7 @@ async function handle(method, params) {
       if (params.effort) thread.effort = params.effort
       if (params.serviceTier !== undefined) thread.tier = params.serviceTier
       thread.policy = params
+      thread.collaboration = params.collaborationMode?.mode ?? thread.collaboration
       save(thread)
       const id = turn.id
       // A slow answer: a stop sent meanwhile learns the turn's ID from this answer and again from `turn/started`.

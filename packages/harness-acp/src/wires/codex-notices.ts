@@ -1,0 +1,103 @@
+/**
+ * What Codex says beside its answer: warnings, a model it moved the turn to, a hook that stopped something. Each is one
+ * line of the conversation, said once in a turn.
+ */
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { clip } from '../mapping.ts'
+import { isRecord } from './process.ts'
+
+export interface CodexNotice {
+  severity: 'info' | 'warning'
+  title: string
+  description?: string
+}
+
+/** What is kept for the next turn, and what one turn may say. */
+const HELD = 8
+const PER_TURN = 20
+
+const words = (value: unknown, limit: number) => (typeof value === 'string' ? clip(redactKnownSecrets(value.trim()), limit) : '')
+
+/** A first line and what follows it. */
+function lines(message: unknown, details?: unknown): Pick<CodexNotice, 'title' | 'description'> | undefined {
+  const [title = '', ...rest] = words(message, 2_000).split('\n')
+  if (!title.trim()) return undefined
+  const description = [rest.join('\n').trim(), words(details, 2_000)].filter(Boolean).join('\n')
+  return { title: clip(title.trim(), 300), ...(description ? { description: clip(description, 2_000) } : {}) }
+}
+
+const HOOK_ENDED: Readonly<Record<string, string>> = { failed: '失败', blocked: '拦下了这一步' }
+
+/** Undefined for a notification that is none of these, or that cannot be read. */
+export function codexNotice(method: string, params: Record<string, unknown>): CodexNotice | undefined {
+  switch (method) {
+    case 'model/rerouted': {
+      const from = words(params.fromModel, 100)
+      const to = words(params.toModel, 100)
+      return from && to ? { severity: 'info', title: `模型从 ${from} 换成了 ${to}` } : undefined
+    }
+    case 'warning':
+    case 'guardianWarning': {
+      const said = lines(params.message)
+      return said && { severity: 'warning', ...said }
+    }
+    case 'configWarning': {
+      const said = lines(params.summary, params.details)
+      return said && { severity: 'warning', ...said }
+    }
+    case 'deprecationNotice': {
+      // One that names the protocol's requests is about the client, which is Latch.
+      if (typeof params.summary === 'string' && /`thread\/[a-z]/iu.test(params.summary)) return undefined
+      const said = lines(params.summary, params.details)
+      return said && { severity: 'warning', ...said }
+    }
+    case 'hook/completed': {
+      const run = isRecord(params.run) ? params.run : {}
+      const ended = typeof run.status === 'string' && Object.hasOwn(HOOK_ENDED, run.status) ? HOOK_ENDED[run.status] : undefined
+      if (!ended) return undefined
+      const event = typeof run.eventName === 'string' && /^[A-Za-z]{1,40}$/u.test(run.eventName) ? ` ${run.eventName}` : ''
+      const entries = Array.isArray(run.entries) ? run.entries.slice(0, 20).filter(isRecord) : []
+      const said = entries
+        .filter(entry => entry.kind !== 'context')
+        .map(entry => words(entry.text, 500))
+        .filter(Boolean)
+        .join('\n')
+      const description = said || words(run.statusMessage, 500)
+      return { severity: 'warning', title: `钩子${event} ${ended}`, ...(description ? { description: clip(description, 2_000) } : {}) }
+    }
+  }
+}
+
+export class CodexNotices {
+  private running = false
+  private readonly held: CodexNotice[] = []
+  private readonly inTurn = new Set<string>()
+  /** What it says while no turn runs is about how it started: once for the process, with the turn that follows. */
+  private readonly outside = new Set<string>()
+
+  constructor(private readonly say: (notice: CodexNotice) => void) {}
+
+  add(notice: CodexNotice): void {
+    const key = JSON.stringify([notice.title, notice.description])
+    if (this.outside.has(key)) return
+    if (!this.running) {
+      if (this.held.length >= HELD) return
+      this.outside.add(key)
+      this.held.push(notice)
+      return
+    }
+    if (this.inTurn.has(key) || this.inTurn.size >= PER_TURN) return
+    this.inTurn.add(key)
+    this.say(notice)
+  }
+
+  turnBegan(): void {
+    this.running = true
+    this.inTurn.clear()
+    for (const notice of this.held.splice(0)) this.say(notice)
+  }
+
+  turnEnded(): void {
+    this.running = false
+  }
+}

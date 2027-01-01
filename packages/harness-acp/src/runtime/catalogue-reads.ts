@@ -40,7 +40,7 @@ import { clip, configFromOptions, foldConfig } from '../mapping.ts'
 import type { ProjectConfig } from '../project-config.ts'
 import { configUpdate, sessionState } from '../protocol.ts'
 import { hooksReport } from '../wires/codex-hooks.ts'
-import { COMPACT as CODEX_COMPACT } from '../wires/codex.ts'
+import { CODEX_COMMANDS, TURN_COMMANDS as CODEX_TURN_COMMANDS } from '../wires/codex-commands.ts'
 import { isRecord } from '../wires/process.ts'
 import type { CommandReads } from './commands.ts'
 import { hiddenConfig, isModeOption, latchMarks, type RuntimeContext } from './context.ts'
@@ -69,7 +69,7 @@ interface CatalogueReadsHost {
   readonly holds: Map<string, number>
   readonly writePump: Pick<WritePump, 'markMeta' | 'headerUnwritten'>
   readonly ownMcpReads: Pick<OwnMcpReads, 'reportsOwnMcp' | 'noteOwnMcp'>
-  readonly commandReads: Pick<CommandReads, 'readCommands'>
+  readonly commandReads: Pick<CommandReads, 'readCommands' | 'shownCommands'>
   readonly sessionCleanup: Pick<SessionCleanup, 'deleteByCommand'>
   now(): string
   ready(): Promise<void>
@@ -433,7 +433,7 @@ export class CatalogueReads {
             definitionHash,
             ...(configHash ? { configHash } : {}),
             reportedAt: at,
-            commands: direct ? [{ ...CODEX_COMPACT, idleOnly: true }] : null,
+            commands: (direct && this.host.commandReads.shownCommands(CODEX_COMMANDS, CODEX_TURN_COMMANDS)?.commands) || null,
           }
           this.host.onCatalogueUpdated()
         }

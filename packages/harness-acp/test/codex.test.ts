@@ -93,7 +93,10 @@ async function computer(
   env: Record<string, string> = {},
   extra: string[] = [],
   options: AcpAgentOptions = {},
-  host: Pick<HarnessHostOptions, 'toolGateway' | 'modelGateway' | 'saveAttachment' | 'readAttachment' | 'turnEnded'> = {},
+  host: Pick<
+    HarnessHostOptions,
+    'toolGateway' | 'modelGateway' | 'saveAttachment' | 'readAttachment' | 'turnEnded' | 'titledInHarness'
+  > = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-codex-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
@@ -515,7 +518,7 @@ describe('Codex over its app-server', () => {
     )
     const detail = await until(bridge, sessionId, value => value.summary.status === 'idle')
     expect(detail.skills).toEqual([{ name: 'public-work', description: 'Public work', invocation: '$public-work', scope: 'project' }])
-    expect(detail.commands?.map(command => command.name)).toEqual(['compact'])
+    expect(detail.commands?.map(command => command.name)).toEqual(['compact', 'goal', 'review', 'init', 'rename', 'plan', 'ps', 'stop'])
     expect(JSON.stringify(detail)).not.toContain(privatePath)
     const log = await fixture.log()
     expect(log.filter(row => row.method === 'skills/list').map(row => row.params)).toEqual([{ cwds: [fixture.main], forceReload: true }])
@@ -1581,24 +1584,26 @@ describe('Codex over its app-server', () => {
   })
 
   it.each(['/review', '/review check the public plan'])(
-    'refuses %s locally without a model turn or consuming the pending brief',
+    'refuses %s outside read-only, without a model turn or consuming the pending brief',
     async prompt => {
       const t = await computer()
       const bridge = await t.open()
       const brief = { segments: [{ source: 'user' as const, text: 'PUBLIC REVIEW BRIEF' }] }
       const agentContext = { agent: { customAgentId: 'agt_review' }, instructions: '', brief, revision: 'a'.repeat(64) }
-      const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+      const config = [{ configId: 'mode', value: 'workspace-write' }]
+      const { launchHash } = await bridge.launchPreview!({ cwd: t.main, config })
       const { sessionId: id } = await bridge.createTask({
         prompt,
         requestId: rid(),
         cwd: t.main,
+        config,
         expectedLaunchHash: launchHash,
         agentContext,
       })
       const refused = await settled(bridge, id)
       expect(refused.summary.status).toBe('failed')
-      expect(said(refused, 'system')).toContain('原生审阅不会先询问')
-      expect(refused.commands?.some(command => command.name === 'review')).toBe(false)
+      // Latch refuses it, so Codex is not said to have returned an error.
+      expect(said(refused, 'system')).toBe('Codex 审阅时不会询问，只能在「Read Only」权限下运行。请在「权限」里换过去再发送。')
       expect(refused.messages.find(message => message.role === 'user')?.agentBrief).toBeUndefined()
       expect(sent(await t.log(), 'turn/start')).toHaveLength(0)
       expect(sent(await t.log(), 'review/start')).toHaveLength(0)
@@ -1612,12 +1617,83 @@ describe('Codex over its app-server', () => {
     },
   )
 
+  it('refuses a command it does not run, with the control for it, and sends the model none', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, 'echo hello')
+    await settled(bridge, id)
+    const refusals = [
+      ['/model gpt-x', '只能在终端里使用'],
+      ['/permissions', '只能在终端里使用'],
+      ['/mcp', '只能在终端里使用'],
+      ['/mcp login docs', '登录'],
+      ['/plugins', '扩展'],
+      ['/memories', '设置'],
+      ['/feedback', '外部'],
+    ] as const
+    for (const [prompt, why] of refusals) {
+      const refused = await bridge.prompt(id, prompt, rid()).then(
+        async () => said(await settled(bridge, id), 'system'),
+        (error: Error) => error.message,
+      )
+      expect(refused, prompt).toContain(why)
+    }
+    expect(sent(await t.log(), 'turn/start')).toHaveLength(1)
+  })
+
+  it('shows a goal as one run, stops it with its turns, and has it resting after a restart', async () => {
+    const t = await computer()
+    let bridge = await t.open()
+    const id = await start(bridge, t.main, '/goal sleep')
+    const working = await until(bridge, id, detail => detail.goal?.status === 'active')
+    expect(working.summary.status).toBe('running')
+    await vi.waitFor(async () => expect((await t.log()).filter(entry => entry.event === 'goal-turn')).toHaveLength(1), { timeout: 5_000 })
+    await bridge.cancel(id)
+    const stopped = await settled(bridge, id)
+    expect(stopped.goal).toMatchObject({ objective: 'sleep', status: 'paused', commands: { resume: '/goal resume', clear: '/goal clear' } })
+    await bridge.close()
+    bridge = await t.open()
+    await bridge.prompt(id, '/goal', rid())
+    const asked = await settled(bridge, id)
+    expect(said(asked, 'system')).toContain('目标已暂停\nsleep')
+    expect(asked.goal?.status).toBe('paused')
+    await bridge.prompt(id, '/goal clear', rid())
+    expect((await until(bridge, id, detail => detail.summary.status === 'idle' && !detail.goal)).goal).toBeUndefined()
+    expect((await t.log()).filter(entry => entry.event === 'goal-turn')).toHaveLength(1)
+    expect(sent(await t.log(), 'turn/start')).toHaveLength(0)
+  })
+
+  it('pauses a goal while its turn runs, and a stop then says nothing of a pause Codex did not read', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, '/goal sleep')
+    await vi.waitFor(async () => expect((await t.log()).filter(entry => entry.event === 'goal-turn')).toHaveLength(1), { timeout: 5_000 })
+    expect(await bridge.steer!(id, '/goal pause', rid())).toBe('injected')
+    expect((await until(bridge, id, detail => detail.goal?.status === 'paused')).summary.status).toBe('running')
+    await bridge.cancel(id)
+    const stopped = await settled(bridge, id)
+    expect(stopped.summary.status).toBe('cancelled')
+    expect(said(stopped, 'system')).not.toContain('可能没有读到')
+  })
+
+  it('keeps the plan mode /plan chose, in the menu and for the next message', async () => {
+    const t = await computer({ FAKE_CODEX_COLLABORATION: '1' })
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, '/plan')
+    const chosen = await settled(bridge, id)
+    expect(chosen.summary.status).toBe('idle')
+    expect(chosen.config?.find(option => option.currentValue === 'plan')).toBeDefined()
+    await bridge.prompt(id, 'echo the steps', rid())
+    await settled(bridge, id)
+    expect(sent(await t.log(), 'turn/start').map(entry => entry.params?.collaborationMode)).toMatchObject([{ mode: 'plan' }])
+  })
+
   it('does not send /review as steering text during another turn', async () => {
     const t = await computer()
     const bridge = await t.open()
     const id = await start(bridge, t.main, 'sleep until told')
     await vi.waitFor(async () => expect(sent(await t.log(), 'turn/start')).toHaveLength(1), { timeout: 5_000 })
-    await expect(bridge.steer!(id, '/review the public plan', rid())).rejects.toThrow('没有接受这条追加')
+    expect(await bridge.steer!(id, '/review the public plan', rid())).toBe('prompt-required')
     expect(sent(await t.log(), 'turn/steer')).toHaveLength(0)
     expect(sent(await t.log(), 'review/start')).toHaveLength(0)
     await bridge.cancel(id)
@@ -2089,6 +2165,30 @@ describe('Codex over its app-server', () => {
     expect(steered!.params!.expectedTurnId).toEqual(expect.stringMatching(/^turn-/u))
     await bridge.cancel(id)
     await settled(bridge, id)
+  })
+
+  it('takes a name typed as a command during a turn as the person’s own, and no name Codex reports by itself', async () => {
+    const titledInHarness = vi.fn()
+    const t = await computer({}, [], {}, { titledInHarness })
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, 'sleep until told')
+    await vi.waitFor(async () => expect(sent(await t.log(), 'turn/start')).toHaveLength(1), { timeout: 5_000 })
+    expect(await bridge.steer!(id, '/rename  Release notes', rid())).toBe('injected')
+    expect((await bridge.detail(id)).summary).toMatchObject({ status: 'running', title: 'Release notes' })
+    expect(titledInHarness).toHaveBeenCalledExactlyOnceWith(id)
+    expect(sent(await t.log(), 'turn/steer')).toHaveLength(0)
+    await bridge.cancel(id)
+    await settled(bridge, id)
+  })
+
+  it('offers its commands before any session, as a session does', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    expect(await bridge.readCatalogue!({ auto: false })).toEqual({ ran: true })
+    const before = (await bridge.commandCatalogue!({ ownOnly: true }))!.catalogue.commands
+    expect(before).toContainEqual(expect.objectContaining({ name: 'stop', aliases: ['clean'] }))
+    const id = await start(bridge, t.main, 'hello')
+    expect((await settled(bridge, id)).commands).toEqual(before)
   })
 
   it('adds a captionless queued image to the same turn once and persists only its reference', async () => {

@@ -1,0 +1,197 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { SET_TITLE_METHOD } from '../src/protocol.ts'
+import { setCodexStopLimits } from '../src/wires/codex.ts'
+import { codexHome, waitFor } from './helpers/codex-wire.ts'
+
+afterEach(() => setCodexStopLimits(undefined))
+
+const running = async (home: Awaited<ReturnType<typeof codexHome>>, method = 'turn/start') =>
+  waitFor(async () => expect((await home.sent(method)).length).toBeGreaterThan(0))
+
+describe('/review', () => {
+  it('runs on the permission chosen now, and says its result once', async () => {
+    const home = await codexHome()
+    const codex = await home.start()
+    await codex.open()
+    await codex.choose('mode', 'workspace-write')
+    await codex.prompt('echo hello')
+    await codex.choose('mode', 'read-only')
+    const before = codex.text()
+    await expect(codex.prompt('/review the names')).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(codex.text().slice(before.length)).toBe('Reviewed the names: no findings.')
+    expect(await home.order('thread/settings/update', 'thread/resume', 'review/start')).toEqual([
+      'thread/settings/update',
+      'thread/resume',
+      'review/start',
+    ])
+    expect((await home.sent('thread/settings/update'))[0]?.params?.sandboxPolicy).toEqual({ type: 'readOnly', networkAccess: false })
+    await codex.prompt('/review')
+    expect((await home.sent('review/start')).map(entry => entry.params?.target)).toEqual([
+      { type: 'custom', instructions: 'the names' },
+      { type: 'uncommittedChanges' },
+    ])
+    await expect(codex.prompt('echo after')).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('runs in a permission other than read-only neither when chosen nor when Codex still has it', async () => {
+    const home = await codexHome({ FAKE_CODEX_SETTINGS: 'ignored' })
+    const codex = await home.start()
+    await codex.open()
+    await codex.choose('mode', 'workspace-write')
+    await expect(codex.prompt('/review')).rejects.toThrow('只能在「Read Only」权限下运行')
+    await codex.prompt('echo hello')
+    await codex.choose('mode', 'read-only')
+    await expect(codex.prompt('/review')).rejects.toThrow('没有运行 /review')
+    expect(await home.sent('review/start')).toHaveLength(0)
+  })
+
+  it('is stopped by the turn it started, takes no message meanwhile and leaves no words of its own', async () => {
+    const home = await codexHome()
+    const codex = await home.start()
+    await codex.open()
+    const review = codex.prompt('/review slow parts')
+    await running(home, 'review/start')
+    await expect(codex.steer('and this')).resolves.toEqual({ outcome: 'promptRequired' })
+    codex.cancel()
+    await expect(review).resolves.toEqual({ stopReason: 'cancelled' })
+    expect(codex.text()).toBe('')
+    expect(await home.sent('turn/interrupt')).toHaveLength(1)
+  })
+
+  it('says so when this Codex has none', async () => {
+    const codex = await (await codexHome({ FAKE_CODEX_REVIEW: 'none' })).start()
+    await codex.open()
+    await expect(codex.prompt('/review')).rejects.toThrow('这个 Codex 不支持 /review')
+  })
+})
+
+describe('/init, /plan and /rename', () => {
+  it('asks for an AGENTS.md in one ordinary turn', async () => {
+    const home = await codexHome()
+    const codex = await home.start()
+    await codex.open()
+    await expect(codex.prompt('/init now')).rejects.toThrow('不接受参数或附件')
+    await codex.prompt('/init')
+    const [turn, ...more] = await home.sent('turn/start')
+    expect(more).toEqual([])
+    expect((turn!.params!.input as Array<{ text: string }>)[0]!.text).toMatch(/^Write an AGENTS\.md/u)
+  })
+
+  it('switches to plan mode, and sends the words that follow in it', async () => {
+    const home = await codexHome({ FAKE_CODEX_COLLABORATION: '1' })
+    const codex = await home.start()
+    await codex.open()
+    await expect(codex.prompt('/plan')).resolves.toEqual({ stopReason: 'end_turn' })
+    expect(await home.sent('turn/start')).toHaveLength(0)
+    const options = codex.of('config_option_update').at(-1)!.configOptions as Array<{ id: string; currentValue: string }>
+    expect(options.find(option => option.currentValue === 'plan')).toBeDefined()
+    await codex.prompt('/plan echo the steps')
+    const [turn] = await home.sent('turn/start')
+    expect(turn!.params).toMatchObject({ input: [{ type: 'text', text: 'echo the steps' }], collaborationMode: { mode: 'plan' } })
+  })
+
+  it('refuses /plan on a Codex without the mode, and sends nothing', async () => {
+    const home = await codexHome()
+    const codex = await home.start()
+    await codex.open()
+    await expect(codex.prompt('/plan echo the steps')).rejects.toThrow('没有规划模式')
+    expect(await home.sent('turn/start')).toHaveLength(0)
+  })
+
+  it('renames the thread, by itself and during a turn, and for Latch', async () => {
+    const home = await codexHome()
+    const codex = await home.start()
+    await codex.open()
+    await expect(codex.prompt('/rename')).rejects.toThrow('写上新名称')
+    await codex.prompt('/rename  the   first name')
+    const turn = codex.prompt('sleep')
+    await running(home)
+    await expect(codex.steer('/rename second')).resolves.toEqual({ outcome: 'injected' })
+    codex.cancel()
+    await turn
+    await codex.wire.request(SET_TITLE_METHOD, { sessionId: codex.sessionId, title: 'third' }, 5_000)
+    expect((await home.sent('thread/name/set')).map(entry => entry.params?.name)).toEqual(['the first name', 'second', 'third'])
+    await waitFor(() => expect(codex.of('session_info_update').at(-1)?.title).toBe('third'))
+    expect(new Set(codex.of('session_info_update').map(update => update.title))).toEqual(new Set(['the first name', 'second', 'third']))
+    expect(await home.sent('turn/start')).toHaveLength(1)
+  })
+})
+
+describe('/ps and /stop', () => {
+  it('list and end the background commands of the thread, in a running turn too', async () => {
+    const home = await codexHome()
+    const codex = await home.start({}, { request: async () => ({ outcome: { outcome: 'selected', optionId: 'accept' } }) })
+    await codex.open()
+    const none = '没有后台命令'
+    await codex.prompt('/ps')
+    await codex.prompt('/stop')
+    expect(codex.lines()).toEqual([none, none])
+    expect(await home.sent('thread/backgroundTerminals/clean')).toHaveLength(0)
+    const turn = codex.prompt('hold')
+    await waitFor(async () => expect((await home.log()).some(entry => entry.event === 'command-started')).toBe(true))
+    await expect(codex.steer('/ps')).resolves.toEqual({ outcome: 'injected' })
+    expect(codex.lines().at(-1)).toBe('1 个后台命令在运行\n- sleep 40')
+    await expect(codex.steer('/clean')).resolves.toEqual({ outcome: 'injected' })
+    expect(codex.lines().at(-1)).toBe('已结束 1 个后台命令')
+    await waitFor(async () => expect((await home.log()).some(entry => entry.event === 'command-ended')).toBe(true))
+    codex.cancel()
+    await turn
+  })
+})
+
+describe('what Codex says beside its answer', () => {
+  const said = (events: unknown[]) => `notices ${JSON.stringify(events)}`
+  const hook = (run: Record<string, unknown>) => [
+    'hook/completed',
+    { run: { eventName: 'preToolUse', entries: [], statusMessage: null, ...run } },
+  ]
+
+  it('is said once in a turn, and again in the next', async () => {
+    const codex = await (await codexHome()).start()
+    await codex.open()
+    const warning = ['warning', { message: 'Low disk\nFree some space' }]
+    await codex.prompt(said([warning, warning, ['model/rerouted', { fromModel: 'gpt-a', toModel: 'gpt-b', reason: 'highRisk' }]]))
+    expect(codex.lines()).toEqual(['Low disk\nFree some space', '模型从 gpt-a 换成了 gpt-b'])
+    await codex.prompt(said([warning, ['guardianWarning', { message: 'Too many refusals' }]]))
+    expect(codex.lines().slice(2)).toEqual(['Low disk\nFree some space', 'Too many refusals'])
+  })
+
+  it('names a hook that failed or stopped something, and no other', async () => {
+    const codex = await (await codexHome()).start()
+    await codex.open()
+    await codex.prompt(
+      said([
+        hook({ status: 'completed', entries: [{ kind: 'context', text: 'added words' }] }),
+        hook({ status: 'blocked', entries: [{ kind: 'feedback', text: 'Not on this branch' }] }),
+        hook({ status: 'failed', eventName: 'stop\nnow', statusMessage: 'exit 1' }),
+        ['somethingNew/happened', { message: 'unknown' }],
+        ['deprecationNotice', { summary: 'Reading it whole is deprecated; page with `thread/turns/list`.' }],
+      ]),
+    )
+    expect(codex.lines()).toEqual(['钩子 preToolUse 拦下了这一步\nNot on this branch', '钩子 失败\nexit 1'])
+  })
+
+  it('keeps what it says at the start for the first turn, and says it once however it repeats', async () => {
+    const config = { summary: 'Unknown key', details: 'colour', path: '/private/config.toml' }
+    const start = [
+      ['configWarning', config],
+      ['warning', { message: 'Unknown key\ncolour' }],
+    ]
+    const codex = await (await codexHome({ FAKE_CODEX_START_NOTICES: JSON.stringify(start) })).start()
+    await codex.open()
+    expect(codex.lines()).toEqual([])
+    await codex.prompt('echo one')
+    await codex.prompt(said([['configWarning', config]]))
+    expect(codex.lines()).toEqual(['Unknown key\ncolour'])
+  })
+
+  it('shows what an MCP server says of its progress on the call’s row until the call ends', async () => {
+    const codex = await (await codexHome()).start()
+    await codex.open()
+    await codex.prompt('progress')
+    const [call] = codex.of('tool_call')
+    const rows = codex.of('tool_call_update').filter(update => update.toolCallId === call!.toolCallId)
+    expect(rows[0]).toMatchObject({ status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: 'page 3 of 9' } }] })
+    expect(rows.at(-1)).toMatchObject({ status: 'completed', content: [] })
+  })
+})
