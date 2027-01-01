@@ -87,6 +87,15 @@ export function hasUnsettledChildren(live: Live | undefined, taskId: string): bo
   return false
 }
 
+/** A subagent that says nothing for this long keeps no process: it may be lost. */
+const CHILD_SILENCE_MS = 60 * 60_000
+
+/** Whether an idle process waits `ms` more for a subagent that it announced and nobody is stopping. */
+export const waitsForChild = (live: Live, taskId: string, now: number, ms: number): boolean =>
+  [...live.children.values()].some(
+    ({ taskId: owner, ended, stopping, heardAt = 0 }) => owner === taskId && !ended && !stopping && now + ms <= heardAt + CHILD_SILENCE_MS,
+  )
+
 /**
  * Settles every subagent row that still says it is working, with its unfinished calls, and every call that still runs,
  * once the process that ran them is gone: nobody can say what they did. Returns how many rows it settled.

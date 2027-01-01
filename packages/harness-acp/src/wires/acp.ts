@@ -397,6 +397,10 @@ export class AcpWire implements AgentWire {
     })
   }
 
+  noteCommands(): void {
+    void this.process.noteStrays()
+  }
+
   async stopBackground(sessionId: string, workId: string): Promise<void> {
     const cancel = this.v2?.cancelWork(sessionId, workId)
     if (cancel) await this.send(cancel.method, cancel.params, WORK_STOP_MS)

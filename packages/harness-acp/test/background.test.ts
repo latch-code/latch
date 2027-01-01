@@ -4,12 +4,13 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { HARNESS_PROFILES, type HarnessProfile } from '../src/profiles/index.ts'
 import { BACKGROUND_UPDATE } from '../src/protocol.ts'
 import type { AcpDialect, DialectIo } from '../src/wires/dialect.ts'
-import { fakeAgent, settled, until } from './helpers/fake-bridge.ts'
+import { AgentProcess, groupAlive, killProcess } from '../src/wires/process.ts'
+import { alive, fakeAgent, settled, until } from './helpers/fake-bridge.ts'
 
 const SECRET = `lmg1.${'s'.repeat(43)}`
 
 /** A session whose turn is over, of a harness whose own reports the test makes up. */
-async function fixture(dialect: Partial<AcpDialect> = {}) {
+async function fixture(dialect: Partial<AcpDialect> = {}, env: Record<string, string> = {}) {
   const profiles = HARNESS_PROFILES as Map<string, HarnessProfile>
   const grok = profiles.get('grok')!
   let io!: DialectIo
@@ -29,7 +30,7 @@ async function fixture(dialect: Partial<AcpDialect> = {}) {
     },
   })
   onTestFinished(() => void profiles.set('grok', grok))
-  const fake = await fakeAgent({ FAKE_ACP_CAPS: 'resume' }, {}, { presetId: 'grok' })
+  const fake = await fakeAgent({ FAKE_ACP_CAPS: 'resume', ...env }, {}, { presetId: 'grok' })
   const bridge = await fake.open()
   const id = await fake.start(bridge, 'echo hello')
   const { summary } = await settled(bridge, id)
@@ -38,6 +39,20 @@ async function fixture(dialect: Partial<AcpDialect> = {}) {
   const report = (...work: unknown[]) => io.report(BACKGROUND_UPDATE, { sessionId: acpSessionId, work })
   return { fake, bridge, id, runId: summary.runId, notices, report }
 }
+
+it('keeps the process for a subagent at work, for an hour after it was last heard of', async () => {
+  let now = Date.now()
+  const fake = await fakeAgent({ FAKE_ACP_CAPS: 'resume' }, { idleMs: 50 })
+  const bridge = await fake.open({ clock: () => now })
+  const update = { sessionUpdate: 'subagent_update', sessionId: 'kid', title: 'kid', state: { state: 'running' } }
+  const id = await fake.start(bridge, `steps ${JSON.stringify([{ update }, { say: 'begun' }])}`)
+  await settled(bridge, id)
+  const { pid } = (await fake.log())[0]!
+  await new Promise(resolve => setTimeout(resolve, 400))
+  expect(alive(pid)).toBe(true)
+  now += 60 * 60_000
+  await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 5_000 })
+})
 
 describe('work a harness goes on with in the background', () => {
   it('is listed as it was last reported, told of once, and no part of a turn', async () => {
@@ -84,6 +99,21 @@ describe('work a harness goes on with in the background', () => {
     await bridge.close()
     for (const file of await readdir(fake.dataDir, { recursive: true }))
       expect(await readFile(join(fake.dataDir, file), 'utf8').catch(() => '')).not.toContain('a command of its own')
+  })
+
+  it('ends with an agent that crashes where it is a command', async () => {
+    const noted = vi.spyOn(AgentProcess.prototype, 'noteStrays')
+    onTestFinished(() => noted.mockRestore())
+    const { fake, report } = await fixture({}, { FAKE_ACP_GRANDCHILD: 'detached' })
+    const started = (await fake.log()).find(entry => entry.event === 'grandchild')!
+    const command = started.grandchild as number
+    onTestFinished(() => killProcess(command, command))
+    report({ id: 'timer', kind: 'timer', label: 'timer' })
+    expect(noted).not.toHaveBeenCalled()
+    report({ id: 'command', kind: 'command', label: 'npm run dev' })
+    await noted.mock.results[0]!.value
+    process.kill(started.pid, 'SIGKILL')
+    await vi.waitFor(() => expect(groupAlive(command)).toBe(false), { timeout: 5_000 })
   })
 
   it('counts a settled session by what ends by itself before its commands, and no timer', async () => {

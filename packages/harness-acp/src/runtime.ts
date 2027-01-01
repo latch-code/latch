@@ -269,6 +269,7 @@ import {
   digest,
   editableChildRow,
   hasUnsettledChildren,
+  waitsForChild,
   isActive,
   isObject,
   settleLostSubagents,
@@ -311,7 +312,7 @@ import {
 } from './runtime/launch.ts'
 import { OwnMcpReads } from './runtime/own-mcp.ts'
 import { TEAM_STARTING } from './runtime/own-tools.ts'
-import { Background } from './runtime/background.ts'
+import { Background, joinNotes } from './runtime/background.ts'
 import { OwnTurns } from './runtime/own-turns.ts'
 import { originChanged, processOrigin } from './runtime/process-origin.ts'
 import { Proposals } from './runtime/proposals.ts'
@@ -828,6 +829,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
             })
           }
         }
+        this.background.recover(task)
         if (task.summary.status !== 'running' && task.summary.status !== 'waiting-approval') {
           // A turn that went idle leaves a subagent that is still working as it is (`finishTurn`), for the exit of its
           // process to settle (`onExit`). No process outlives the Host, so one that was stopped without seeing that
@@ -2302,7 +2304,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
         if (options.generativeUi && !options.consultation) await this.enableGenerativeUi(sessionId)
         // The digest as it stands now; a turn sends it only when it differs from the last one this context carried.
-        if (acceptsContext && supplied?.note) this.task(sessionId).acp.note = supplied.note
+        if (acceptsContext && supplied?.note) this.task(sessionId).acp.note = joinNotes(this.task(sessionId).acp.note, supplied.note)
         // Reattach and confirm the mode before recording, so a refused turn leaves no side effects. A stop meanwhile is no
         // refusal: the prompt is recorded as sent and stopped before it reached the agent, as a new session's is.
         let binding = run.cancelRequested
@@ -6068,7 +6070,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.notify(live.key)
       }
       this.releaseTools(live.key)
-      if (live.backgroundWork?.length || live.standingBackgroundTasks?.size) this.notify(live.key)
+      this.background.gone(live, task)
     }
     live.tools?.close()
     const authChanged = this.auth.forget(live)
@@ -7239,6 +7241,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           })
           return
         }
+        if (waitsForChild(live, key, this.clock(), this.idleFor(key))) return this.scheduleIdle(key)
         // A stop sent after the turn that the subagent never answered is over with its process.
         for (const child of live.children.values()) delete child.stopping
         void live.wire.stop('stop', this.limits.stopGraceMs)

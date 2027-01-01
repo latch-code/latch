@@ -409,7 +409,11 @@ log('start', {
 if (env.FAKE_ACP_DUMP_ENV === '1') log('env', { env: { ...env } })
 if (env.FAKE_ACP_IGNORE_TERM) process.on('SIGTERM', () => log('sigterm-ignored'))
 if (env.FAKE_ACP_GRANDCHILD) {
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+  // `detached`: in a group of its own.
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+    detached: env.FAKE_ACP_GRANDCHILD === 'detached',
+  })
   log('grandchild', { grandchild: child.pid })
 }
 if (env.FAKE_ACP_STARTUP_NOISE) process.stdout.write('fake agent starting (not json)\n')

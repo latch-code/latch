@@ -1309,6 +1309,10 @@ export class CodexWire implements AgentWire {
     return this.left.recheck(stopLimits.commandMs)
   }
 
+  noteCommands(): void {
+    void this.process.noteStrays()
+  }
+
   stopBackground(_sessionId: string, workId: string): Promise<void> {
     return this.left.terminate(workId, stopLimits.commandMs)
   }

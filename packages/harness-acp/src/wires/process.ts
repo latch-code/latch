@@ -118,14 +118,17 @@ const CLOSE_FALLBACK_MS = 2_000
 const OUTPUT_END_MS = 250
 const PROCESS_LIST_MS = 2_000
 
-/** `pid ppid pgid` lines of every process, or undefined when they cannot be read. Replaced in tests. */
+/** `pid ppid pgid` and the start time of every process, a line each, or undefined when they cannot be read. Replaced in tests. */
 type Lister = (timeoutMs: number) => Promise<string | undefined>
 const psListing: Lister = timeoutMs =>
   new Promise(resolve => {
     if (process.platform === 'win32') return resolve(undefined)
     // A fixed program with no inherited environment, as other system reads here run.
-    execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,pgid='], { env: {}, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) =>
-      resolve(error ? undefined : stdout),
+    execFile(
+      '/bin/ps',
+      ['-A', '-o', 'pid=,ppid=,pgid=,lstart='],
+      { env: {}, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout) => resolve(error ? undefined : stdout),
     )
   })
 let lister: Lister = psListing
@@ -135,18 +138,38 @@ export function setProcessLister(next: Lister | undefined): void {
   lister = next ?? psListing
 }
 
+interface ListedProcess {
+  ppid: number
+  pgid: number
+  /** To the second, as `ps` writes it: with its PID it tells a process from another that was given the PID later. */
+  start: string
+}
+
+async function listProcesses(timeoutMs = PROCESS_LIST_MS): Promise<Map<number, ListedProcess> | undefined> {
+  const listing = await lister(Math.max(1, Math.min(timeoutMs, PROCESS_LIST_MS)))
+  if (listing === undefined) return undefined
+  const listed = new Map<number, ListedProcess>()
+  for (const line of listing.split('\n')) {
+    const [pid, ppid, pgid, ...start] = line.trim().split(/\s+/u)
+    if (Number(pid) && Number(ppid) && Number(pgid))
+      listed.set(Number(pid), { ppid: Number(ppid), pgid: Number(pgid), start: start.join(' ') })
+  }
+  return listed
+}
+
 /**
  * The processes below `root`, each with its process group, from one listing. Undefined when the listing could not be
  * read (no `ps`, Windows, a failure or timeout): a caller then cannot tell what is the agent's, and kills nothing by pid.
  */
 export async function descendants(root: number, timeoutMs = PROCESS_LIST_MS): Promise<Map<number, number> | undefined> {
-  const listing = await lister(Math.max(1, Math.min(timeoutMs, PROCESS_LIST_MS)))
-  if (listing === undefined) return undefined
+  const listed = await listProcesses(timeoutMs)
+  return listed && below(listed, root)
+}
+
+function below(listed: ReadonlyMap<number, ListedProcess>, root: number): Map<number, number> {
   const found = new Map<number, number>()
   const children = new Map<number, Array<{ pid: number; pgid: number }>>()
-  for (const line of listing.split('\n')) {
-    const [pid, ppid, pgid] = line.trim().split(/\s+/u).map(Number)
-    if (!pid || !ppid || !pgid) continue
+  for (const [pid, { ppid, pgid }] of listed) {
     let list = children.get(ppid)
     if (!list) {
       list = []
@@ -193,26 +216,43 @@ const LIFELINE_GRACE_SECONDS = 2
  * one to stop it. So each agent has a watcher: a POSIX `sh` in a session of its own that only reads the pipe the Host
  * holds. `done` on it is the Host saying the agent's leader has exited, and the watcher goes. The pipe ending without
  * it means the Host is gone: the agent's group (`$1`) gets SIGTERM and, if any of it is left after the grace, SIGKILL.
+ * What the agent started in groups of their own is looked up before that, while it is still their parent, and killed
+ * last if the agent has not ended it: only a process whose PID, group and start time are still those.
  *
  * While the Host lives the watcher signals nothing, so every stop keeps its own signals, order and exit reason. It is
  * told `done` the moment the leader exits, since the group's ID may be given to another process once the group is empty.
- * Nothing is looked up by pid: the group is the one the Host itself signals.
+ * The group is the one the Host itself signals.
  *
  * The grace is counted with `sleep`, the only way a POSIX `sh` has to wait. Where `sleep` cannot run (it is not in the
  * watcher's PATH, or the system refuses to start it) a loop that went on would spend the grace in an instant and KILL
- * at once, so the watcher stops there instead: the group has had its SIGTERM and gets no SIGKILL.
+ * at once, so the watcher stops there instead: the group has had its SIGTERM and gets no SIGKILL. Without `ps` or `awk`
+ * nothing is known of other groups, and they are left alone.
  */
 export const LIFELINE_SCRIPT = [
   'IFS= read -r said',
   '[ "$said" = done ] && exit 0',
-  'kill -s TERM -- "-$1" 2>/dev/null || exit 0',
+  // Lines of `pid pgid start`.
+  `strays=$(ps -A -o pid=,ppid=,pgid=,lstart= 2>/dev/null | awk -v root="$1" '
+    { parent[$1] = $2; group[$1] = $3; start[$1] = $4 " " $5 " " $6 " " $7 " " $8 }
+    END {
+      for (pid in parent) {
+        at = pid
+        for (n = 0; n < 64 && at != root && at in parent; n++) at = parent[at]
+        if (at == root && group[pid] != root) print pid, group[pid], start[pid]
+      }
+    }' 2>/dev/null)`,
+  'kill -s TERM -- "-$1" 2>/dev/null',
   'n=0',
-  `while [ "$n" -lt ${LIFELINE_GRACE_SECONDS} ]; do`,
+  `while [ "$n" -lt ${LIFELINE_GRACE_SECONDS} ] && kill -s 0 -- "-$1" 2>/dev/null; do`,
   '  sleep 1 2>/dev/null || exit 0',
-  '  kill -s 0 -- "-$1" 2>/dev/null || exit 0',
   '  n=$((n + 1))',
   'done',
-  'kill -s KILL -- "-$1" 2>/dev/null',
+  'kill -s 0 -- "-$1" 2>/dev/null && kill -s KILL -- "-$1" 2>/dev/null',
+  `printf '%s\\n' "$strays" | while read -r pid known; do`,
+  '  [ -n "$pid" ] && [ "$(echo $(ps -o pgid=,lstart= -p "$pid" 2>/dev/null))" = "$known" ] || continue',
+  '  [ "${known%% *}" = "$pid" ] && pid="-$pid"',
+  '  kill -s KILL -- "$pid" 2>/dev/null',
+  'done',
 ].join('\n')
 let lifelineFailureLogged = false
 
@@ -293,6 +333,8 @@ export class AgentProcess {
   private outputEnd?: NodeJS.Timeout
   /** It was ended for having closed its stdout, which reads as an exit of its own. */
   private gaveUp = false
+  /** What it was last seen to run in groups of their own (`noteStrays`). */
+  private noted: Array<[pid: number, known: ListedProcess]> = []
 
   private constructor(
     private readonly child: ChildProcessWithoutNullStreams,
@@ -469,6 +511,27 @@ export class AgentProcess {
     for (const [stray, pgid] of below ?? []) if (pgid !== pid) killProcess(stray, pgid)
   }
 
+  /**
+   * Notes what runs below the agent in groups of their own, for `endNoted`: once an agent has crashed nothing tells
+   * them from anyone else's. Called when it is known to leave a command running, which is seldom.
+   */
+  async noteStrays(): Promise<void> {
+    const pid = this.child.pid
+    if (pid === undefined || this.leaderExited) return
+    const listed = await listProcesses()
+    if (!listed || this.leaderExited) return
+    this.noted = [...below(listed, pid)].flatMap(([stray, pgid]) => (pgid === pid ? [] : [[stray, listed.get(stray)!]]))
+  }
+
+  /** Ends what a crashed agent left of those: only what is still the process that was noted. */
+  private async endNoted(): Promise<void> {
+    const listed = this.noted.length ? await listProcesses() : undefined
+    for (const [pid, { pgid, start }] of this.noted) {
+      const now = listed?.get(pid)
+      if (start && now?.start === start && now.pgid === pgid) killProcess(pid, pgid)
+    }
+  }
+
   private async waitFor(ms: number): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined
     const timeout = new Promise<false>(resolve => {
@@ -584,6 +647,7 @@ export class AgentProcess {
     this.exitSignal = signal
     // Helpers left in the group are orphans of a dead agent.
     this.signalGroup('SIGKILL')
+    if (!this.reason && code !== 0) void this.endNoted()
     // The group is dealt with, and its ID is the agent's no longer.
     this.lifeline?.end('done\n')
     this.lifeline = undefined

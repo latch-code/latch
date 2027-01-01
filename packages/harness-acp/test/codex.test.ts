@@ -1,5 +1,5 @@
 // Codex over its own app-server (`wires/codex.ts`), driven against the fake app-server: no network, no model.
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -38,7 +38,7 @@ import { codexOptions, gatewayEffortOption } from '../src/codex-models.ts'
 import { configFromOptions } from '../src/mapping.ts'
 import { MCP_STATUS_METHOD } from '../src/protocol.ts'
 import { IMAGE_NOT_MADE, settleToolMessage } from '../src/mapping.ts'
-import { RequestTimeout, setProcessLister } from '../src/wires/process.ts'
+import { groupAlive, RequestTimeout, setProcessLister } from '../src/wires/process.ts'
 import { cliTree, seedCliFiles } from './helpers/cli-config.ts'
 import { storedState, storedText, writeStoredState } from './helpers/stored.ts'
 
@@ -2019,6 +2019,93 @@ describe('Codex over its app-server', () => {
       const { bridge, id, detail } = await left('hold leave', { FAKE_CODEX_TERMINALS: 'ignore' })
       expect(await bridge.stopBackground!(id, detail.background![0]!.id)).toBe(false)
       expect((await bridge.detail(id)).background).toEqual(detail.background)
+    })
+
+    const LOST = '这些后台命令已随上一个进程结束，没有在运行：\n- sleep 40'
+    const inputs = async (t: Awaited<ReturnType<typeof computer>>) =>
+      sent(await t.log(), 'turn/start').map(entry => (entry.params!.input as Array<{ text: string }>).map(({ text }) => text))
+
+    it('ends with a Codex that crashed, and the next message says so once', async () => {
+      let listings = 0
+      setProcessLister(
+        () =>
+          new Promise(resolve => {
+            execFile('/bin/ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart='], { maxBuffer: 16 << 20 }, (error, stdout) => {
+              listings++
+              resolve(error ? undefined : stdout)
+            })
+          }),
+      )
+      cleanups.push(() => setProcessLister(undefined))
+      const { t, bridge, id, again } = await left('hold leave')
+      const log = (await t.log()) as Array<LogEntry & { osPid?: number; pid: number }>
+      const { osPid } = log.find(entry => entry.event === 'command-started')!
+      await vi.waitFor(() => expect(listings).toBeGreaterThan(0), { timeout: 5_000 })
+      process.kill(log.find(entry => entry.method === 'turn/start')!.pid, 'SIGKILL')
+      await vi.waitFor(() => expect(groupAlive(osPid!)).toBe(false), { timeout: 5_000 })
+      const gone = await until(bridge, id, now => now.background === undefined)
+      expect(rows(gone)).toMatchObject([UNKNOWN])
+      // Nothing is sent by itself.
+      expect(await inputs(t)).toEqual([['hold leave']])
+      await again('echo next')
+      await again('echo last')
+      expect(await inputs(t)).toEqual([['hold leave'], [LOST, 'echo next'], ['echo last']])
+    })
+
+    it('is named again when the same command is lost again', async () => {
+      const { t, bridge, id, again } = await left('hold leave')
+      const crash = async () => {
+        process.kill((await t.log()).filter(entry => entry.method === 'turn/start').at(-1)!.pid!, 'SIGKILL')
+        await until(bridge, id, now => now.background === undefined)
+      }
+      await crash()
+      await again('echo between')
+      await bridge.prompt(id, 'hold leave', rid())
+      await until(bridge, id, detail => detail.summary.status === 'waiting-approval')
+      await bridge.decide((await bridge.detail(id)).approvals[0]!.id, 'allow')
+      await settled(bridge, id)
+      await crash()
+      await again('echo next')
+      expect(await inputs(t)).toEqual([['hold leave'], [LOST, 'echo between'], ['hold leave'], [LOST, 'echo next']])
+    })
+
+    it.each([
+      ['between turns', 'hold leave', 'idle'],
+      ['on a subagent', 'hold leave sub', 'idle'],
+      ['during a later turn', 'hold leave', 'running'],
+    ])('is named in the next message after the Host went without a word %s, beside a note that waited', async (_, prompt, status) => {
+      const { t, bridge, id } = await left(prompt)
+      const dataDir = join(t.root, 'data')
+      // As the Host left it: the turn is over, its command is not.
+      const state = await vi.waitFor(
+        async () => {
+          const now = await storedState(dataDir)
+          expect(now.tasks[id].summary.status).toBe('idle')
+          return now
+        },
+        { timeout: 5_000 },
+      )
+      await bridge.close()
+      const waiting = { key: 'a'.repeat(64), segments: [{ source: 'latch', text: 'said before' }] }
+      const task = (state.tasks as Record<string, { acp: object; summary: object; messages: object[] }>)[id]!
+      Object.assign(task.acp, { note: waiting })
+      Object.assign(task.summary, { status })
+      if (status === 'running') {
+        const [asked, command] = [
+          task.messages.find(row => 'role' in row && row.role === 'user')!,
+          task.messages.find(row => 'tool' in row)!,
+        ]
+        task.messages.push(
+          { ...asked, id: randomUUID() },
+          { ...command, id: randomUUID(), tool: { kind: 'execute', title: 'in the turn' } },
+        )
+      }
+      await writeStoredState(dataDir, state)
+      const reopened = await t.open()
+      expect(rows(await reopened.detail(id))[0]).toMatchObject(UNKNOWN)
+      await reopened.prompt(id, 'echo next', rid())
+      await settled(reopened, id)
+      expect((await inputs(t)).at(-1)).toEqual([`said before\n${LOST}`, 'echo next'])
     })
 
     it('reads every page of the list, once for a turn', async () => {

@@ -8393,7 +8393,8 @@ describe('ACP subagents', () => {
   })
 
   it('asks for a subagent that goes on after its turn, keeps its process for the answer, and lets a stop answer it', async () => {
-    const fixture = await setup({ FAKE_ACP_CAPS: 'resume' }, { idleMs: 150 })
+    let now = Date.now()
+    const fixture = await setup({ FAKE_ACP_CAPS: 'resume' }, { idleMs: 150 }, {}, { clock: () => now })
     const bridge = await fixture.open()
     const { sessionId } = await bridge.createTask({ prompt: 'delegate late', requestId: rid() })
     const waiting = await until(bridge, sessionId, detail => detail.approvals.length === 1)
@@ -8419,7 +8420,8 @@ describe('ACP subagents', () => {
         ]),
       { timeout: 5_000, interval: 20 },
     )
-    // Idle again, the process stops as any idle one does.
+    // The subagent never said that it ended: an hour after its last word the process stops as any idle one does.
+    now += 60 * 60_000
     await vi.waitFor(async () => expect((await fixture.log()).some(entry => entry.event === 'stdin-end')).toBe(true), {
       timeout: 5_000,
       interval: 20,

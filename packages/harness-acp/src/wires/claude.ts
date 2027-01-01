@@ -1567,6 +1567,10 @@ export class ClaudeWire implements AgentWire {
     this.update(session, { sessionUpdate: BACKGROUND_UPDATE, work: [...tasks, ...session.timers.map(({ work }) => work)] })
   }
 
+  noteCommands(): void {
+    void this.session?.process?.noteStrays()
+  }
+
   stopBackground(_sessionId: string, workId: string): Promise<void> {
     return this.session?.query.stopTask(workId) ?? Promise.reject(new Error('no session'))
   }

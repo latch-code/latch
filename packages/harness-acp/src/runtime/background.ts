@@ -1,7 +1,8 @@
 /** What a session's agent goes on with once the turn that began it is over. */
 import { isDeepStrictEqual } from 'node:util'
-import { BACKGROUND_LIMIT, type BackgroundCount, type BackgroundWork } from '@latch-code/protocol'
-import { settleTool, toolMessage, truncateUnits, type ToolState } from '../mapping.ts'
+import { sha256Hex } from '@latch-code/core/node-kit'
+import { BACKGROUND_LIMIT, type AgentNote, type BackgroundCount, type BackgroundWork } from '@latch-code/protocol'
+import { settleTool, toolMessage, toolRowMayHaveRun, truncateUnits, type ToolState } from '../mapping.ts'
 import { backgroundWork } from '../protocol.ts'
 import { upsertStep, type Child } from '../subagents.ts'
 import type { RuntimeContext } from './context.ts'
@@ -17,6 +18,17 @@ export const workLabel = (text: string, redact: (text: string) => string): strin
       .trim(),
     200,
   )
+
+const LOST_COMMANDS = '这些后台命令已随上一个进程结束，没有在运行：'
+const LOST_NAMED = 10
+
+const noteOf = (segments: AgentNote['segments']): AgentNote => ({ key: sha256Hex(JSON.stringify(segments)), segments })
+
+/** The Host's note as it stands now, with what the waiting one says of commands that ended. */
+export function joinNotes(waiting: AgentNote | undefined, next: AgentNote): AgentNote {
+  const lost = waiting?.segments.filter(({ text }) => text.startsWith(LOST_COMMANDS)) ?? []
+  return lost.length ? noteOf([...next.segments, ...lost]) : next
+}
 
 /** Oldest first, and what does not say since when last. */
 function byAge(a: BackgroundWork, b: BackgroundWork): number {
@@ -126,9 +138,49 @@ export class Background {
     }
   }
 
+  /** The process is gone, and what it went on with. */
+  gone(live: Live, task: AcpTask | undefined): void {
+    if (!live.backgroundWork?.length && !live.standingBackgroundTasks?.size) return
+    if (task) {
+      const commands = (live.backgroundWork ?? []).flatMap(({ kind, label }) => (kind === 'command' ? [label] : []))
+      this.lost(task, commands)
+      this.host.mark(live.key, { keepCaches: true })
+    }
+    this.host.notify(live.key)
+  }
+
+  /** As `gone`, for a Host that stopped without seeing it, before it settles the rows of `task`: those of earlier turns. */
+  recover(task: AcpTask): void {
+    if (this.context.selection.profile?.wire !== 'codex') return
+    const open = task.summary.status === 'running' || task.summary.status === 'waiting-approval'
+    const earlier = open
+      ? task.messages.slice(
+          0,
+          task.messages.findLastIndex(({ role }) => role === 'user'),
+        )
+      : task.messages
+    this.lost(
+      task,
+      earlier
+        .flatMap(row => [row, ...(row.subagent?.steps ?? [])])
+        .flatMap(row => (row.tool?.kind === 'execute' && row.tool.title && toolRowMayHaveRun(row) ? [row.tool.title] : [])),
+    )
+  }
+
+  /** Codex does not learn that its commands ended with its last process, so the next message of the person says it. */
+  private lost(task: AcpTask, commands: string[]): void {
+    if (this.context.selection.profile?.wire !== 'codex' || !commands.length) return
+    const named = commands.slice(0, LOST_NAMED).map(command => `- ${workLabel(command, this.context.redact)}`)
+    const more = commands.length > LOST_NAMED ? [`- 以及另外 ${commands.length - LOST_NAMED} 条`] : []
+    // The same commands may be lost again.
+    delete task.acp.noteSent
+    task.acp.note = noteOf([...(task.acp.note?.segments ?? []), { source: 'latch', text: [LOST_COMMANDS, ...named, ...more].join('\n') }])
+  }
+
   private replace(task: AcpTask, live: Live, work: BackgroundWork[]): void {
     if (isDeepStrictEqual(work, live.backgroundWork ?? [])) return
     live.backgroundWork = work
+    if (work.some(({ kind }) => kind === 'command')) live.wire.noteCommands?.()
     this.host.notify(task.summary.id)
   }
 

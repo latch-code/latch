@@ -500,6 +500,7 @@ export class SubagentRows {
     if (child) {
       // A session is never re-parented, and one Latch already serves is no subagent.
       if (child.parent !== parent || child.taskId !== task.summary.id) return
+      child.heardAt = this.context.clock()
       delete child.ended
       if (callId) child.parentCallId = callId
       if (meta?.expectedChildSuffix) child.expectedChildSuffix = meta.expectedChildSuffix
@@ -531,6 +532,7 @@ export class SubagentRows {
         taskId: task.summary.id,
         title: subagentTitle(update.title, this.context.redact),
         depth: (parent?.depth ?? 0) + 1,
+        heardAt: this.context.clock(),
         tools: new Map(),
         loose: new Map(),
         ...(existingRow ? { messageId: existingRow.id } : {}),
@@ -657,6 +659,7 @@ export class SubagentRows {
   onChildUpdate(live: Live, child: Child, raw: { sessionUpdate: string }): void {
     const task = this.host.state.tasks[child.taskId]
     if (!task) return
+    child.heardAt = this.context.clock()
     const row = reportedRow(task, child)
     // Masked as the session's own updates are (`onUpdate`): a subagent may echo a Latch MCP server's secret too.
     const update = maskKnownSecretsIn(this.context.selection.profile?.normalizeUpdate?.(raw) ?? raw)

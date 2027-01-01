@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { setKnownSecrets } from '@latch-code/core/node-kit'
 import {
   assertCommandVersion,
@@ -23,7 +23,7 @@ import {
   type ClaudeQueryFunction,
   type ClaudeSpawnOptions,
 } from '../src/wires/claude.ts'
-import { ConnectionClosed, type ExitInfo, type SpawnSpec } from '../src/wires/process.ts'
+import { AgentProcess, ConnectionClosed, groupAlive, killProcess, type ExitInfo, type SpawnSpec } from '../src/wires/process.ts'
 import { RpcError, TOKENS_UPDATE } from '../src/protocol.ts'
 import { claudeErrorQuota, claudeUsageQuota, claudeUsageRead } from '../src/quota.ts'
 import { ForkRefused, type WireHandlers } from '../src/wires/types.ts'
@@ -569,6 +569,28 @@ describe('the claude process', () => {
     expect(info.reason).toBe('stop')
     expect(() => process.kill(-pid, 0)).toThrow()
     expect(h.exits).toHaveLength(1)
+  })
+
+  it('ends the commands it was known to go on with once it crashes', async () => {
+    const h = harness(undefined, { ...SPEC, command: process.execPath })
+    await h.wire.request('session/new', { cwd: tmpdir(), mcpServers: [] })
+    const spawn = h.queries[0]!.options.spawnClaudeCodeProcess as (options: ClaudeSpawnOptions) => { stdout: NodeJS.ReadableStream }
+    const script = `
+      const { pid } = require('node:child_process').spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' })
+      process.stdout.write(JSON.stringify([process.pid, pid]) + '\\n')
+      setInterval(() => {}, 1000)`
+    const child = spawn({ ...printer(new AbortController().signal), args: ['-e', script] })
+    let printed = ''
+    child.stdout.on('data', (chunk: Buffer) => (printed += chunk.toString('utf8')))
+    await vi.waitFor(() => expect(printed).toContain('\n'))
+    const [claude, command] = JSON.parse(printed) as [number, number]
+    onTestFinished(() => killProcess(command, command))
+    const noted = vi.spyOn(AgentProcess.prototype, 'noteStrays')
+    onTestFinished(() => noted.mockRestore())
+    h.wire.noteCommands!()
+    await noted.mock.results[0]!.value
+    process.kill(claude, 'SIGKILL')
+    await vi.waitFor(() => expect(groupAlive(command)).toBe(false), { timeout: 5_000 })
   })
 
   it('stops at once when no session has started claude yet', async () => {

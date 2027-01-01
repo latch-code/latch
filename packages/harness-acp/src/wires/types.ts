@@ -133,6 +133,8 @@ export interface AgentWire {
   recheckCalls?(): Promise<void>
   /** Stops one piece of the work it reported as stoppable (`BACKGROUND_UPDATE`). Resolves once the agent took the stop; rejects if it refused. */
   stopBackground?(sessionId: string, workId: string): Promise<void>
+  /** It is known to go on with commands now: notes which processes those are, for should it crash and leave them. */
+  noteCommands?(): void
   hasActiveCodexMember?(threadId?: string): boolean
   reconcileCodexTeam?(savedMember?: (rootThreadId: string, childThreadId: string, childTurnId?: string) => boolean): void
 }

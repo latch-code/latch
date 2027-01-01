@@ -88,6 +88,8 @@ export interface Child {
   status?: Subagent['status']
   /** It said it stopped by the end of a turn, and has reported nothing since. */
   ended?: boolean
+  /** When it was last heard of, on the Host's clock. */
+  heardAt?: number
   depth: number
   tools: Map<string, ToolState>
   /** Its calls with no row, kept for their requests and what was decided. */
