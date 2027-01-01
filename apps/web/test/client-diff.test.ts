@@ -1,4 +1,6 @@
+import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
+import { forAll, gen } from '@latch-code/testkit/property'
 import { compactLines, diffCounts, diffLines, openedGap, previousState, splitLines, wordHighlights, wordRanges } from '../src/diff.ts'
 
 const numbered = (count: number, change?: (index: number) => string | undefined) =>
@@ -116,15 +118,65 @@ describe('line diff', () => {
     expect(diff.hunks).toHaveLength(1)
   })
 
-  it('pairs common lines in a changed middle up to 250,000 table cells, and replaces it whole beyond', () => {
-    const side = (prefix: string, half: number) => [
-      ...Array.from({ length: half }, (_, index) => `${prefix}${index}`),
-      'same',
-      ...Array.from({ length: half }, (_, index) => `${prefix}${half + index}`),
-    ]
-    const at = (half: number) => diffLines(side('a', half).join('\n'), side('b', half).join('\n'))
-    expect(at(240)).toMatchObject({ added: 480, removed: 480 })
-    expect(at(300)).toMatchObject({ added: 601, removed: 601 })
+  it('agrees with the shared cases, in the lines and in the counts of a folded row', async () => {
+    type Run = [text: string, from?: number, to?: number]
+    const { cases } = JSON.parse(await readFile('packages/testkit/vectors/line-diff-v1.json', 'utf8')) as {
+      cases: Array<{
+        name: string
+        old: Run[]
+        new: Run[]
+        oldFinalNewline?: false
+        newFinalNewline?: false
+        added: number
+        removed: number
+        hunks: number[][]
+      }>
+    }
+    const write = (runs: Run[], finalNewline = true) => {
+      const text = runs
+        .flatMap(([line, from = 0, to = from]) =>
+          Array.from({ length: to - from + 1 }, (_, index) => line.replace('#', String(from + index))),
+        )
+        .map(line => line + '\n')
+        .join('')
+      return finalNewline ? text : text.slice(0, -1)
+    }
+    for (const item of cases) {
+      const oldText = write(item.old, item.oldFinalNewline)
+      const newText = write(item.new, item.newFinalNewline)
+      const { added, removed, hunks } = diffLines(oldText, newText)
+      const ranges = hunks.map(hunk => [hunk.oldStart, hunk.oldLines, hunk.newStart, hunk.newLines])
+      expect({ name: item.name, added, removed, hunks: ranges }).toEqual({
+        name: item.name,
+        added: item.added,
+        removed: item.removed,
+        hunks: item.hunks,
+      })
+      expect({ name: item.name, ...diffCounts({ path: 'a.ts', oldText, newText }) }).toEqual({ name: item.name, added, removed })
+    }
+  })
+
+  it('finds the shortest edit, removals first, and lines that read back as both texts', () => {
+    const side = gen.array(gen.constantFrom('a', 'b', 'c', 'd'), { max: 12 })
+    forAll(
+      gen.tuple(side, side),
+      ([before, after]) => {
+        // The longest common subsequence, by the textbook table.
+        const table = Array.from({ length: before.length + 1 }, () => new Array<number>(after.length + 1).fill(0))
+        for (let i = before.length - 1; i >= 0; i--)
+          for (let j = after.length - 1; j >= 0; j--)
+            table[i]![j] = before[i] === after[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!)
+        const common = table[0]![0]!
+        const view = diffLines(before.join('\n'), after.join('\n'), 100)
+        expect([view.removed, view.added]).toEqual([before.length - common, after.length - common])
+        const lines = view.hunks.flatMap(hunk => hunk.lines)
+        if (!lines.length) return
+        expect(lines.filter(line => line.kind !== 'add').map(line => line.text)).toEqual(before)
+        expect(lines.filter(line => line.kind !== 'remove').map(line => line.text)).toEqual(after)
+        expect(lines.some((line, index) => line.kind === 'remove' && lines[index - 1]?.kind === 'add')).toBe(false)
+      },
+      { runs: 400 },
+    )
   })
 })
 

@@ -162,6 +162,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | `task-delta-v1.json`、`slash-match-v1.json`、`shell-unwrap-v1.json` | TypeScript、Swift（`native-swift.test.ts`）与 Kotlin（`:core:test`） |
 | `board-v1.json` | 等待人工判定：Host `waitKindOf`、Web `waitsOnYou`、桌面端 `attentionOf` 与原生核心 |
 | `room-fold-v1.json` | 聊天室一轮里收起哪些步骤：Web、Swift 核心与 Android |
+| `line-diff-v1.json` | Web（`client-diff.test.ts`） |
 
 ### 文件内的约定
 
