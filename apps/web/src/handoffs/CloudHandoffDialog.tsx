@@ -958,49 +958,52 @@ export function CloudHandoffDialog({ shell, source, onClose }: { shell: ShellSta
               <Icon
                 icon={handoffNeedsLook(trailProgress) ? AlertCircle : trailProgress === 'offline' ? CloudOff : CheckCircle2}
                 size={14}
+                className="cloud-handoff-trail-icon"
               />
-              <span className="cloud-handoff-trail-text" role="status">
-                {trail.unconfirmed
-                  ? verdict?.outcome === 'asking'
-                    ? COPY.trailVerifying(unconfirmedName)
-                    : verdict?.outcome === 'unreachable'
-                      ? COPY.trailUnreachable(dateTime(trail.at), unconfirmedName)
-                      : verdict?.outcome === 'unknown'
-                        ? COPY.trailStillUnknown(unconfirmedName)
-                        : COPY.trailUnconfirmed(dateTime(trail.at), unconfirmedName)
-                  : COPY.trailLine(
-                      dateTime(trail.at),
-                      trailComputer?.name ?? trail.hostName,
-                      trail.mode === 'agent',
-                      handoffProgressText(trailProgress, trail.mode),
-                    )}
-              </span>
-              {trail.unconfirmed && (
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  loading={verdict?.outcome === 'asking'}
-                  onClick={verifyTrail}
-                  data-cloud-handoff-verify>
-                  {COPY.trailVerify}
-                </Button>
-              )}
-              {trailComputer && (
-                <Button size="xs" variant={handoffNeedsLook(trailProgress) ? 'primary' : 'secondary'} onClick={openTrail}>
-                  {COPY.trailOpen}
-                </Button>
-              )}
-              <Tooltip content={COPY.trailForgetTip}>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => {
-                    dropVerdict()
-                    forgetCloudHandoffTrail(sourceKey)
-                  }}>
-                  {COPY.trailForget}
-                </Button>
-              </Tooltip>
+              <div className="cloud-handoff-trail-body">
+                <span className="cloud-handoff-trail-text" role="status">
+                  {trail.unconfirmed
+                    ? verdict?.outcome === 'asking'
+                      ? COPY.trailVerifying(unconfirmedName)
+                      : verdict?.outcome === 'unreachable'
+                        ? COPY.trailUnreachable(dateTime(trail.at), unconfirmedName)
+                        : verdict?.outcome === 'unknown'
+                          ? COPY.trailStillUnknown(unconfirmedName)
+                          : COPY.trailUnconfirmed(dateTime(trail.at), unconfirmedName)
+                    : COPY.trailLine(
+                        dateTime(trail.at),
+                        trailComputer?.name ?? trail.hostName,
+                        trail.mode === 'agent',
+                        handoffProgressText(trailProgress, trail.mode),
+                      )}
+                </span>
+                {trail.unconfirmed && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    loading={verdict?.outcome === 'asking'}
+                    onClick={verifyTrail}
+                    data-cloud-handoff-verify>
+                    {COPY.trailVerify}
+                  </Button>
+                )}
+                {trailComputer && (
+                  <Button size="xs" variant={handoffNeedsLook(trailProgress) ? 'primary' : 'secondary'} onClick={openTrail}>
+                    {COPY.trailOpen}
+                  </Button>
+                )}
+                <Tooltip content={COPY.trailForgetTip}>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => {
+                      dropVerdict()
+                      forgetCloudHandoffTrail(sourceKey)
+                    }}>
+                    {COPY.trailForget}
+                  </Button>
+                </Tooltip>
+              </div>
             </div>
           )}
           {submitError && !inspectError && <InlineNotice tone="error">{submitError}</InlineNotice>}
@@ -1041,6 +1044,7 @@ export function CloudHandoffDialog({ shell, source, onClose }: { shell: ShellSta
               </div>
               <SegmentedControl
                 label={COPY.mode}
+                size="md"
                 value={activeMode}
                 disabled={locked}
                 onValueChange={(next: HandoffMode) => {
@@ -1058,14 +1062,14 @@ export function CloudHandoffDialog({ shell, source, onClose }: { shell: ShellSta
 
           {lid && targetOnline && (
             <LidCheckPanel
-              key={`${effectiveHostId}:${lid.verdict}`}
+              key={effectiveHostId}
               check={lid}
               busy={inspecting}
               {...(locked ? {} : { onRecheck: () => setInspectSeq(n => n + 1) })}
             />
           )}
 
-          {inspecting && (
+          {inspecting && inspected?.hostId !== effectiveHostId && (
             <div className="cloud-handoff-loading" role="status">
               <Spinner size={14} />
               <span>{COPY.inspecting}</span>

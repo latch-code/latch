@@ -1,14 +1,14 @@
-import { useId, useState } from 'react'
-import { Icon } from '@latch-code/ui'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { Icon, Spinner } from '@latch-code/ui'
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, CircleHelp } from 'lucide-react'
 import { defineCopy } from '../core/i18n.ts'
-import { hereComputer } from '../core/securityCopy.ts'
+import { beforeHan, hereComputer } from '../core/securityCopy.ts'
 import type { LidCheck, LidCheckItem } from './lidCheck.ts'
 
 const COPY = defineCopy(
   {
-    ready: () => `合上${hereComputer()}后，手机仍能收到审批并回答。`,
-    notReady: () => `合上${hereComputer()}后，任务一遇到审批或提问就会停住，直到你回到电脑前。`,
+    ready: () => `合上${beforeHan(hereComputer())}后，手机仍能收到审批并回答。`,
+    notReady: () => `合上${beforeHan(hereComputer())}后，任务一遇到审批或提问就会停住，直到你回到电脑前。`,
     unknown: '那台电脑的 Latch 较旧，无法确认合盖后手机能否收到审批。',
     show: (count: number) => `查看 ${count} 项`,
     hide: '收起',
@@ -22,8 +22,9 @@ const COPY = defineCopy(
       alertsChannel: '已有推送通道（Bark、ntfy 或 Webhook）。它推不推审批，看那台电脑上这条通道的设置。',
     },
     missing: {
-      stays: () => `已设为登录时启动，但退出登录后不保留，${hereComputer()}断开后 Latch 可能停止。在「设置 › 电脑」里重新配置常驻。`,
-      staysUnavailable: () => `没有配置成功，${hereComputer()}断开后 Latch 可能停止。在「设置 › 电脑」里查看原因。`,
+      stays: () =>
+        `已设为登录时启动，但退出登录后不保留，${beforeHan(hereComputer())}断开后 Latch 可能停止。在「设置 › 电脑」里重新配置常驻。`,
+      staysUnavailable: () => `没有配置成功，${beforeHan(hereComputer())}断开后 Latch 可能停止。在「设置 › 电脑」里查看原因。`,
       relay: '未配置，手机只有和它在同一网络时才连得上。在那台电脑的「设置 › 连接转发」添加。',
       relayDown: '已配置但没连上。在那台电脑的「设置 › 连接转发」里测试。',
       phone: '没有能审批的手机 App 和这台电脑配对。手机要和每台电脑各配对一次，在那台电脑的「设置 › 设备」里添加。',
@@ -76,34 +77,74 @@ function detail(item: LidCheckItem): string {
  */
 export function LidCheckPanel({ check, onRecheck, busy = false }: { check: LidCheck; onRecheck?: () => void; busy?: boolean }) {
   const [open, setOpen] = useState(check.verdict !== 'ready')
+  const [prevVerdict, setPrevVerdict] = useState(check.verdict)
+  const toggleRef = useRef<HTMLButtonElement>(null)
+  const recheckFocused = useRef(false)
+  if (prevVerdict !== check.verdict) {
+    setPrevVerdict(check.verdict)
+    setOpen(check.verdict !== 'ready')
+  }
+  useLayoutEffect(() => {
+    if (check.verdict === 'ready' && recheckFocused.current) {
+      recheckFocused.current = false
+      toggleRef.current?.focus()
+    }
+  }, [check.verdict])
   const listId = useId()
   const sentence = check.verdict === 'ready' ? COPY.ready() : check.verdict === 'not-ready' ? COPY.notReady() : COPY.unknown
   return (
     <div className="cloud-handoff-lid" data-lid-check={check.verdict}>
       <div className="cloud-handoff-lid-head">
-        <Icon icon={check.verdict === 'ready' ? CheckCircle2 : check.verdict === 'not-ready' ? AlertCircle : CircleHelp} size={14} />
+        <Icon
+          icon={check.verdict === 'ready' ? CheckCircle2 : check.verdict === 'not-ready' ? AlertCircle : CircleHelp}
+          size={14}
+          className="cloud-handoff-lid-icon"
+        />
         <span className="cloud-handoff-lid-verdict">{sentence}</span>
-        <button
-          type="button"
-          className="cloud-handoff-lid-toggle"
-          aria-expanded={open}
-          aria-controls={listId}
-          onClick={() => setOpen(value => !value)}>
-          <Icon icon={open ? ChevronDown : ChevronRight} size={12} />
-          {open ? COPY.hide : COPY.show(check.items.length)}
-        </button>
-        {/* What the list names is repaired on the other computer: the person comes back and asks again. */}
-        {onRecheck && check.verdict !== 'ready' && (
-          <button type="button" className="cloud-handoff-lid-toggle" disabled={busy} onClick={onRecheck} data-lid-recheck="">
-            {COPY.recheck}
+        <div className="cloud-handoff-lid-actions">
+          <button
+            ref={toggleRef}
+            type="button"
+            className="cloud-handoff-lid-toggle"
+            aria-expanded={open}
+            aria-controls={listId}
+            onClick={() => setOpen(value => !value)}>
+            <Icon icon={open ? ChevronDown : ChevronRight} size={12} />
+            {open ? COPY.hide : COPY.show(check.items.length)}
           </button>
-        )}
+          {/* What the list names is repaired on the other computer: the person comes back and asks again. */}
+          {onRecheck && check.verdict !== 'ready' && (
+            <button
+              type="button"
+              className="cloud-handoff-lid-toggle"
+              aria-busy={busy || undefined}
+              aria-disabled={busy || undefined}
+              data-pending={busy ? '' : undefined}
+              data-lid-recheck=""
+              onFocus={() => {
+                recheckFocused.current = true
+              }}
+              onBlur={() => {
+                if (!busy) recheckFocused.current = false
+              }}
+              onClick={() => {
+                if (!busy) onRecheck()
+              }}>
+              <span className="cloud-handoff-lid-recheck-words">{COPY.recheck}</span>
+              {busy && <Spinner size={12} className="cloud-handoff-lid-spinner" />}
+            </button>
+          )}
+        </div>
       </div>
       {open && (
         <ul id={listId} className="cloud-handoff-lid-list">
           {check.items.map(item => (
             <li key={item.id} data-lid-item={item.id} data-state={item.state}>
-              <Icon icon={item.state === 'ok' ? CheckCircle2 : item.state === 'missing' ? AlertCircle : CircleHelp} size={12} />
+              <Icon
+                icon={item.state === 'ok' ? CheckCircle2 : item.state === 'missing' ? AlertCircle : CircleHelp}
+                size={14}
+                className="cloud-handoff-lid-icon"
+              />
               <span className="cloud-handoff-lid-label">{COPY.label[item.id]}</span>
               <span className="cloud-handoff-lid-detail">{detail(item)}</span>
             </li>
