@@ -34,7 +34,7 @@
 // added with turn/steer is replied to in the same turn.
 //
 // Its own MCP servers: FAKE_CODEX_MCP is a JSON array of `McpServerStatus` (default none), which mcpServerStatus/list
-// pages (by `limit`) together with the thread's `config.mcp_servers`, as Codex lists both. With no thread it lists only
+// pages (by `limit`) together with the thread's `config["mcp_servers.<name>"]`, as Codex lists both. With no thread it lists only
 // the configured names, each without a runtimeStatus, and leaves out those marked `threadOnly` (a plugin's), as Codex
 // 0.167 does. Once a thread opens, each of its own servers reports `starting`, then `ready`, or `failed` for one
 // whose runtimeStatus is `failed` (with `reauthenticationRequired` for `authenticationRequired`). FAKE_CODEX_MCP_LIMIT
@@ -1489,6 +1489,13 @@ function opened(record) {
 const ownMcp = env.FAKE_CODEX_MCP ? JSON.parse(env.FAKE_CODEX_MCP) : []
 /** The thread's Latch servers, which Codex lists beside its own. */
 let threadMcp = []
+// The thread's own servers come one key each, and Codex merges each with its own configuration's of that name.
+function givenServers(params) {
+  const own = JSON.parse(env.FAKE_CODEX_CONFIG ?? '{}').mcp_servers ?? {}
+  const names = Object.keys(params.config ?? {}).flatMap(key => (key.startsWith('mcp_servers.') ? [key.slice('mcp_servers.'.length)] : []))
+  if (names.some(name => own[name]?.url)) throw Object.assign(new Error('url is not supported for stdio'), { code: -32600 })
+  return names
+}
 /** The `model_context_window` the thread was opened or resumed with. */
 let threadWindow
 
@@ -1785,6 +1792,7 @@ async function handle(method, params) {
       return { data: data.slice(start, start + 2), nextCursor: next }
     }
     case 'thread/start': {
+      await sleep(Number(env.FAKE_CODEX_THREAD_MS ?? 0))
       const refused = forbidden(params)
       if (refused) throw Object.assign(new Error(`invalid config override: ${refused} is not allowed by requirements`), { code: -32600 })
       if (
@@ -1819,7 +1827,7 @@ async function handle(method, params) {
         preview: '',
       }
       save(thread)
-      threadMcp = Object.keys(params.config?.mcp_servers ?? {})
+      threadMcp = givenServers(params)
       threadWindow = params.config?.model_context_window
       announceMcp(thread.id)
       return opened(thread)
@@ -1845,7 +1853,7 @@ async function handle(method, params) {
         thread.model = params.model
         save(thread)
       }
-      threadMcp = Object.keys(params.config?.mcp_servers ?? {})
+      threadMcp = givenServers(params)
       threadWindow = params.config?.model_context_window
       announceMcp(found.id)
       setImmediate(() => {
@@ -1876,7 +1884,7 @@ async function handle(method, params) {
         updatedAt: now(),
       }
       save(thread)
-      threadMcp = Object.keys(params.config?.mcp_servers ?? {})
+      threadMcp = givenServers(params)
       threadWindow = params.config?.model_context_window
       announceMcp(thread.id)
       if (thread.goal) thread.goal.deferred = params.deferGoalContinuation === true

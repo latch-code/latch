@@ -280,7 +280,7 @@ it('keeps no name a person gave a server, no result of a tool, no metadata, byte
         params: {
           cwd: HOME,
           model: MODEL,
-          config: { mcp_servers: { [PERSON]: { command: 'npx', args: ['-y', TICKET], env: { API_KEY: ENV_VALUE } } } },
+          config: { [`mcp_servers.${PERSON}`]: { command: 'npx', args: ['-y', TICKET], env: { API_KEY: ENV_VALUE } } },
         },
       },
     ],

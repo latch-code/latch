@@ -1746,8 +1746,8 @@ describe('Codex over its app-server', () => {
     const bridge = await t.open()
     const id = await start(bridge, t.main, 'echo hello')
     await settled(bridge, id)
-    const started = sent(await t.log(), 'thread/start')[0]!.params as { config: { mcp_servers: Record<string, any> } }
-    const server = started.config.mcp_servers['latch-browser']
+    const started = sent(await t.log(), 'thread/start')[0]!.params as { config: Record<string, any> }
+    const server = started.config['mcp_servers.latch-browser']
     expect(server).toMatchObject({ command: process.execPath, env: {} })
     expect(server.args.slice(-2)).toEqual(['/tmp/latch-test/tools/gateway.sock', leases[0]!.tokenFile])
     // Codex may keep the thread's config in its own files: only the paths are in it.
@@ -1757,8 +1757,8 @@ describe('Codex over its app-server', () => {
     const again = await t.open()
     await again.prompt(id, 'echo again', rid())
     await settled(again, id)
-    const resumed = sent(await t.log(), 'thread/resume')[0]!.params as { config: { mcp_servers: Record<string, any> } }
-    expect(resumed.config.mcp_servers['latch-browser'].args.at(-1)).toBe(leases[1]!.tokenFile)
+    const resumed = sent(await t.log(), 'thread/resume')[0]!.params as { config: Record<string, any> }
+    expect(resumed.config['mcp_servers.latch-browser'].args.at(-1)).toBe(leases[1]!.tokenFile)
   })
 
   it('gives the thread each of Latch’s MCP servers as a latch-mcp bridge: paths only, no secret, a longer start', async () => {
@@ -1782,13 +1782,24 @@ describe('Codex over its app-server', () => {
     const bridge = await t.open()
     const id = await start(bridge, t.main, 'echo hello')
     await settled(bridge, id)
-    const started = sent(await t.log(), 'thread/start')[0]!.params as { config: { mcp_servers: Record<string, any> } }
-    const server = started.config.mcp_servers.github
+    const started = sent(await t.log(), 'thread/start')[0]!.params as { config: Record<string, any> }
+    const server = started.config['mcp_servers.github']
     expect(server).toMatchObject({ command: process.execPath, env: {}, startup_timeout_sec: 60 })
     expect(server.args.slice(-2)).toEqual(['/tmp/latch-test/tools/gateway.sock', '/tmp/latch-test/tools/github.lbt'])
     expect(JSON.stringify(started)).not.toContain('lbt1.')
     await bridge.close()
     expect(closed).toEqual(['github'])
+  })
+
+  it('names the servers it handed over when Codex does not open the thread in time', async () => {
+    const lease = { socketPath: '/tmp/s', tokenFile: '/tmp/t', token: `lbt1.${'g'.repeat(43)}`, close: () => {} }
+    const toolGateway: ToolGateway = { open: () => undefined, openMcp: async () => [{ name: 'github', ...lease }] }
+    const t = await computer({ FAKE_CODEX_THREAD_MS: '60000' }, [], { sessionSetupTimeoutMs: 400 }, { toolGateway })
+    const bridge = await t.open()
+    const failed = await settled(bridge, await start(bridge, t.main, 'echo hello'))
+    expect(failed.messages.filter(message => message.role === 'system').map(message => message.text)).toEqual([
+      expect.stringMatching(/没有完成建立会话.*可能是 MCP 服务器启动太慢：github。/u),
+    ])
   })
 
   it('puts Codex’s approvals to the person with one-time answers, and tells Codex what they chose', async () => {
@@ -3251,6 +3262,17 @@ describe('Codex over its app-server', () => {
     await expect(bridge.prompt(id, 'echo two', rid())).rejects.toMatchObject({
       code: 'agent-refused',
       message: 'Codex 返回错误：thread is in use by another client',
+    })
+  })
+
+  it('says so when another process writes the thread it resumes', async () => {
+    const t = await computer({ FAKE_CODEX_RESUME_ERROR: 'thread th1 already has an active writer' }, [], { idleMs: 300 })
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, 'echo one')
+    await settled(bridge, id)
+    await vi.waitFor(async () => expect((await t.log()).some(entry => entry.event === 'exit')).toBe(true), { timeout: 5_000 })
+    await expect(bridge.prompt(id, 'echo two', rid())).rejects.toMatchObject({
+      message: '这个会话正在别处打开（例如终端里的 Codex）。先在那里退出再接入。',
     })
   })
 

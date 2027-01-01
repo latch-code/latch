@@ -139,6 +139,33 @@ describe('/ps and /stop', () => {
   })
 })
 
+describe('the MCP servers a thread is given', () => {
+  const given = ['latch-skills', 'docs', 'tickets'].map(name => ({ name, command: 'node', args: [], env: [] }))
+
+  it('leaves out one Codex already has under that name in another way, and says whose is used', async () => {
+    const own = { docs: { url: 'https://example.com/mcp' }, tickets: { command: 'npx' }, other: { url: 'https://example.com/o' } }
+    const home = await codexHome({ FAKE_CODEX_CONFIG: JSON.stringify({ mcp_servers: own }) })
+    const codex = await home.start()
+    const { sessionId } = await codex.open('session/new', { mcpServers: given })
+    const passed = ['mcp_servers.latch-skills', 'mcp_servers.tickets']
+    expect(Object.keys((await home.sent('thread/start'))[0]!.params!.config as object)).toEqual(passed)
+    await codex.prompt('echo hi')
+    expect(codex.lines()).toEqual(['MCP 服务器「docs」用的是 Codex 自己配置里的那个'])
+    // Said as the session starts, not each time its process does.
+    const again = await home.start()
+    await again.open('session/resume', { sessionId, mcpServers: given })
+    expect(Object.keys((await home.sent('thread/resume'))[0]!.params!.config as object)).toEqual(passed)
+    await again.prompt('echo hi')
+    expect(again.lines()).toEqual([])
+  })
+
+  it('reads the configuration only for servers of the person’s', async () => {
+    const home = await codexHome()
+    await (await home.start()).open('session/new', { mcpServers: given.slice(0, 1) })
+    expect(await home.sent('config/read')).toEqual([])
+  })
+})
+
 describe('a wait Codex chose', () => {
   const wait = (id: string, durationMs: number) => ({ item: { type: 'sleep', id, durationMs } })
   const rows = (codex: { of(kind: string): Update[] }) =>

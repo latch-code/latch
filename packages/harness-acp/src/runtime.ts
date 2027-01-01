@@ -6536,7 +6536,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         // The turn fails once the process is gone, as after an initialize that timed out: stdin closed, then signals.
         if (this.lives.get(taskId) === live) this.lives.delete(taskId)
         await wire.stop('stop', this.limits.stopGraceMs)
-        throw this.handshakeTimeout(method, error.afterMs ?? setupMs)
+        const given = (mcpServers as Array<{ name: string }>).map(server => server.name).filter(name => !name.startsWith('latch-'))
+        throw this.handshakeTimeout(method, error.afterMs ?? setupMs, given)
       })
     }
     const task = this.task(taskId)
@@ -7230,9 +7231,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   /**
    * The refusal for an agent that did not answer `initialize` or opening a session in time; its process is already
-   * being stopped. Often a version too old for the arguments the preset passes, so the line says where to look.
+   * being stopped. Often a version too old for the arguments the preset passes, so the line says where to look; some
+   * wait for the MCP servers they were given (`servers`) too.
    */
-  private handshakeTimeout(method: string, ms: number): AppError {
+  private handshakeTimeout(method: string, ms: number, servers: string[] = []): AppError {
     this.health.counters.handshakeTimeouts++
     const seconds = Math.max(1, Math.round(ms / 1000))
     const step =
@@ -7242,13 +7244,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
           ? '建立会话'
           : '启动设置'
     const minimum = this.selection.profile?.minimumVersion?.minimum
+    const waited = servers.length ? `可能是 MCP 服务器启动太慢：${clip(servers.join('、'), 200)}。` : ''
     const hint =
       step === '启动握手'
         ? minimum
           ? `确认它是 ${minimum} 或更高版本、能在终端里正常运行后重试。`
           : '确认它能在终端里正常运行后重试。'
         : '检查网络连接与它的 MCP 或扩展配置，确认能在终端里正常运行后重试。'
-    return new AppError(504, 'agent-handshake-timeout', `${this.agent.name} ${seconds} 秒内没有完成${step}（${method}），已停止它。${hint}`)
+    return new AppError(
+      504,
+      'agent-handshake-timeout',
+      `${this.agent.name} ${seconds} 秒内没有完成${step}（${method}），已停止它。${waited}${hint}`,
+    )
   }
 
   /** An agent may read its login once at startup, so a retry after logging in has to reach a new process. */

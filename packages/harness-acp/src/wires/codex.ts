@@ -36,6 +36,7 @@ import {
   tierValue,
   type CodexModels,
 } from '../codex-models.ts'
+import { sessionBusy } from '../history.ts'
 import { clip, clipOutput, truncateUnits } from '../mapping.ts'
 import { privateQuestion, suggestedQuestions } from '../questions.ts'
 import { generatedImage, generatedImageNote, savedImagePath } from './codex-images.ts'
@@ -248,6 +249,8 @@ const forkParams = z.object({
   mcpServers: z.array(z.unknown()).optional(),
   additionalDirectories: z.array(text.max(4096)).max(64).optional(),
 })
+/** The servers of Codex's effective configuration (`config/read`), for their names and kinds. */
+const configuredServers = z.object({ config: z.object({ mcp_servers: z.record(z.string(), z.unknown()) }) })
 const sessionParams = z.object({
   sessionId: text.optional(),
   collaboration: z.enum(['plan', 'default']).optional(),
@@ -373,6 +376,9 @@ function isToolApproval(params: Record<string, unknown>): boolean {
   return isRecord(params._meta) && params._meta.codex_approval_kind === 'mcp_tool_call'
 }
 
+/** Codex's words when another process has the thread open. */
+const ACTIVE_WRITER = /\balready has an active writer\b/u
+
 /** Codex's refusal as the runtime reads it: its words for an unknown thread are a lost session, the rest keep their reason. */
 function notFound(error: unknown): never {
   if (error instanceof RpcError && NOT_FOUND.test(error.message)) throw new RpcError(RPC.notFound, 'Session not found')
@@ -405,7 +411,8 @@ function turnSettings(mode: Mode, cwd: string, folders: readonly string[]): Reco
 }
 
 /**
- * What a thread starts or resumes with: the mode's settings in the thread's own words, and MCP servers as Codex config.
+ * What a thread starts or resumes with: the mode's settings in the thread's own words, and MCP servers as Codex config,
+ * one key each: a whole `mcp_servers` would take away those the person gave Codex as arguments.
  * A setting this computer's Codex policy refuses is left out, so Codex opens the thread on what its policy allows; no
  * turn runs on it, as every turn names the mode's settings and a refused mode sends none (`prompt`).
  */
@@ -419,21 +426,19 @@ function threadSettings(mode: Mode, cwd: string, servers: Array<z.infer<typeof m
     ...(allowed(policy?.sandboxes, settings.sandbox) ? { sandbox: settings.sandbox } : {}),
     ...(servers.length
       ? {
-          config: {
-            mcp_servers: Object.fromEntries(
-              servers.map(server => [
-                server.name,
-                {
-                  command: server.command,
-                  args: server.args,
-                  env: Object.fromEntries(server.env.map(item => [item.name, item.value])),
-                  // A Latch MCP server's bridge starts the person's command, and `npx` fetching a package often takes
-                  // longer than Codex's default 10 s; Latch's own servers start at once.
-                  ...(server.name.startsWith('latch-') ? {} : { startup_timeout_sec: 60 }),
-                },
-              ]),
-            ),
-          },
+          config: Object.fromEntries(
+            servers.map(server => [
+              `mcp_servers.${server.name}`,
+              {
+                command: server.command,
+                args: server.args,
+                env: Object.fromEntries(server.env.map(item => [item.name, item.value])),
+                // A Latch MCP server's bridge starts the person's command, and `npx` fetching a package often takes
+                // longer than Codex's default 10 s; Latch's own servers start at once.
+                ...(server.name.startsWith('latch-') ? {} : { startup_timeout_sec: 60 }),
+              },
+            ]),
+          ),
         }
       : {}),
   }
@@ -1122,6 +1127,11 @@ export class CodexWire implements AgentWire {
     this.folders = parsed.data.additionalDirectories ?? []
     // Probe alongside the startup reads. The methods are experimental and not all app-servers expose them.
     const modes = this.send('collaborationMode/list', {}, Math.min(timeoutMs ?? 1500, 1500), signal).then(codexCollaboration, () => false)
+    // An error may quote private values: only the fact that nothing was read goes on.
+    const reading =
+      this.route || this.servers.some(server => !server.name.startsWith('latch-'))
+        ? this.send('config/read', { cwd: this.cwd, includeLayers: false }, timeoutMs, signal).catch(() => undefined)
+        : undefined
     // A session on a route runs on Latch's provider with the gateway's token: Codex's own account is not what answers,
     // so its absence refuses nothing.
     if (this.route) {
@@ -1146,21 +1156,22 @@ export class CodexWire implements AgentWire {
       throw new LatchError('Codex 没有报告规划模式，未发送本轮输入。请核对 Codex 版本。')
     this.collaboration = supportsCollaboration ? (parsed.data.collaboration ?? 'default') : undefined
     this.collaborationPicked = parsed.data.collaboration !== undefined
+    const configured = await reading
+    // Codex merges the two: one started by a command here and reached by an address there is neither, and it opens no thread.
+    const own = configuredServers.safeParse(configured).data?.config.mcp_servers ?? {}
+    const remote = ({ name }: { name: string }) => Object.hasOwn(own, name) && isRecord(own[name]) && own[name].url != null
+    if (kind !== 'resume')
+      for (const { name } of this.servers.filter(remote))
+        this.notices.add({ severity: 'info', title: `MCP 服务器「${name}」用的是 Codex 自己配置里的那个` })
+    this.servers = this.servers.filter(server => !remote(server))
     const settings = threadSettings(this.mode, this.cwd, this.servers, this.policy)
     if (this.route) {
       // Refused here, with why, rather than by Codex when the thread opens or its first turn starts.
       const forced = codexProviderRefusal(this.policy)
       if (forced) throw new LatchError(forced)
-      let environment: Record<string, unknown> | undefined
-      let configured: unknown
-      try {
-        configured = await this.send('config/read', { cwd: this.cwd, includeLayers: false }, timeoutMs, signal)
-        environment = codexGatewayEnvironment(configured)
-      } catch {
-        // A configuration error may quote private values. Only the fact that no safe policy was read leaves this wire.
-      }
       const clash = codexGatewayClash(configured)
       if (clash) throw new LatchError(clash)
+      const environment = codexGatewayEnvironment(configured)
       if (!environment) throw new LatchError('无法读取 Codex 的命令环境规则，未打开会话。', RPC.internal)
       // `model_context_window`: the window Codex assumes for the thread's model, which it knows nothing of on Latch's
       // provider; without it Codex takes a default far larger than many services' models and compacts only after the
@@ -1242,7 +1253,13 @@ export class CodexWire implements AgentWire {
       await this.goal.read(threadId)
       await this.goal.rest(threadId)
       // Loaded first: Codex reads only a thread it has loaded. Its replay then comes before the answer, as ACP's does.
-      answer = await this.send('thread/resume', { threadId, ...settings, excludeTurns: true }, timeoutMs, signal).catch(notFound)
+      answer = await this.send('thread/resume', { threadId, ...settings, excludeTurns: true }, timeoutMs, signal).catch(
+        (error: unknown) => {
+          // An import (`load`) tells this apart itself.
+          if (kind === 'resume' && error instanceof RpcError && ACTIVE_WRITER.test(error.message)) throw sessionBusy('Codex')
+          return notFound(error)
+        },
+      )
       if (kind === 'load') await this.replay(threadId, timeoutMs, signal)
     }
     const read = opened.safeParse(answer)
