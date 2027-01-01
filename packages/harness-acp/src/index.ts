@@ -52,6 +52,7 @@ export {
   presetRecord,
   setLoginPrograms,
 } from './login.ts'
+export { loginFinished } from './runtime/finished-logins.ts'
 export { accountEnvironment } from './environment.ts'
 export { loadLoginShell, loginShellValues } from './login-shell.ts'
 export { compareVersions, onVersionChange } from './version.ts'

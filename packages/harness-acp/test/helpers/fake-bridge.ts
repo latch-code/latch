@@ -53,7 +53,7 @@ async function activate(plugin: HarnessPlugin): Promise<HarnessDriver> {
 export async function fakeAgent(
   env: Record<string, string> = {},
   options: AcpAgentOptions = {},
-  definition: { presetId?: string; args?: string[] } = {},
+  definition: { presetId?: string; command?: string; args?: string[] } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'latch-acp-fake-'))
   onTestFinished(() => rm(root, { recursive: true, force: true }))

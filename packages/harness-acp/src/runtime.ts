@@ -258,6 +258,7 @@ import {
   steerUnknown,
   workspaceChanged,
 } from './runtime/errors.ts'
+import { onLoginFinished } from './runtime/finished-logins.ts'
 import { ExternalSessions } from './runtime/external-sessions.ts'
 import { deletesWithoutStart, SessionCleanup } from './runtime/forget.ts'
 import {
@@ -310,6 +311,7 @@ import {
 import { OwnMcpReads } from './runtime/own-mcp.ts'
 import { TEAM_STARTING } from './runtime/own-tools.ts'
 import { OwnTurns } from './runtime/own-turns.ts'
+import { originChanged, processOrigin } from './runtime/process-origin.ts'
 import { Proposals } from './runtime/proposals.ts'
 import { QuotaReads } from './runtime/quota-reads.ts'
 import { rejection, Requests } from './runtime/requests.ts'
@@ -436,6 +438,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly auth: AuthFacts
   private readonly profile?: AcpPermissionProfile
   private readonly clock: () => number
+  private readonly stopFollowingLogins: () => void
   /** What the code in `runtime/` that only reads this configuration takes. */
   private readonly context: RuntimeContext
   readonly runs = new Map<string, Run>()
@@ -571,6 +574,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     this.selection = selectProfile(agent)
     this.auth = authFacts(agent, true)
+    this.stopFollowingLogins = onLoginFinished(id => this.releaseAfterLogin(id))
     this.profile = this.selection.profile?.permission
     this.clock = options.clock ?? Date.now
     this.context = {
@@ -854,6 +858,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return (this.closing ??= (async () => {
       this.closed = true
       this.clearPauseTimer()
+      this.stopFollowingLogins()
       this.lifetime.abort()
       for (const timer of this.proposals.proposalWatches.values()) clearTimeout(timer)
       this.proposals.proposalWatches.clear()
@@ -5418,8 +5423,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
             && this.canReloadConfig(live)
           const toolsStale = this.toolsStaleOn(live) && this.canReloadConfig(live)
           const processSettingsStale = this.processSettingsStaleOn(task, live) && this.canReloadConfig(live)
+          const originStale = originChanged(live.origin) && this.canReloadConfig(live)
           const wedgedSetup = live.wire.hasUnansweredCancel === true && (!live.sessions.size || this.canReloadConfig(live))
-          if (live.consultationRun === consultationId && !configStale && !toolsStale && !processSettingsStale && !wedgedSetup) return live
+          const stale = configStale || toolsStale || processSettingsStale || originStale || wedgedSetup
+          if (live.consultationRun === consultationId && !stale) return live
           await waitFor(live.wire.stop('stop', this.limits.stopGraceMs))
         }
         // A process being stopped would drop new requests; start its successor only once it is gone.
@@ -5605,6 +5612,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     let live!: Live
     let wire: AgentWire
     const startedAt = this.clock()
+    const origin = processOrigin(command)
     const trace = this.openTrace(key)
     let selectedModel: string | undefined
     let savedEffort: string | undefined
@@ -5694,6 +5702,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       ...(this.warming.has(key) && !this.runs.has(key) ? { warmOnly: true as const } : {}),
       wire,
       startedAt,
+      origin,
       ...(trace ? { trace } : {}),
       ...(cacheDirectory ? { commandCache: { directory: cacheDirectory, confirmed: structuredClone(confirmed), ordinal: 0 } } : {}),
       ...(gateway ? { gateway } : {}),
@@ -7063,6 +7072,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** An agent may read its login once at startup, so a retry after logging in has to reach a new process. */
   forgetProcessAfterAuth(live: Live | undefined): void {
     if (live) void live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
+  }
+
+  /** The same for every idle process of the definition whose login is over: each would fail its next turn once. */
+  private releaseAfterLogin(definitionId: string): void {
+    for (const live of this.lives.values()) {
+      if (live.gateway || (live.account ?? this.agent.id) !== definitionId || !this.canReloadConfig(live)) continue
+      void this.releaseIdle(live.key).catch(() => {})
+    }
   }
 
   private authMessage(live?: Live): string {

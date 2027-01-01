@@ -37,6 +37,7 @@ import type { SessionOpening } from '../telemetry.ts'
 import { GENERATED_IMAGE_BYTES } from '../wires/codex-images.ts'
 import type { ProtocolTrace } from '../wires/trace.ts'
 import type { AgentWire } from '../wires/types.ts'
+import type { ProcessOrigin } from './process-origin.ts'
 
 export interface RowSnapshot {
   revision: number
@@ -132,6 +133,7 @@ export interface Live {
   /** When its start began, in clock milliseconds, and how long it took to the end of its handshake. */
   startedAt: number
   handshakeMs?: number
+  origin: ProcessOrigin
   /** Its protocol trace, where the owner turned tracing on (`AcpAgentOptions.protocolTrace`). */
   trace?: ProtocolTrace
   /** Attachment input went to the wire, even if its acknowledgment was lost and no message records it. */

@@ -51,7 +51,7 @@ export function forgetVersions(): void {
 }
 
 /** The file's identity: an upgrade replaces it. */
-function stampOf(path: string): string | undefined {
+export function stampOf(path: string): string | undefined {
   try {
     const stats = statSync(path)
     return `${stats.dev}:${stats.ino}:${stats.mtimeMs}:${stats.size}`
