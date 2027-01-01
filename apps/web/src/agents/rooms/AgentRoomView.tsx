@@ -2595,8 +2595,13 @@ export function AgentRoomView({
       },
       onKept: () => {
         const el = scrollRef.current
+        if (!el) return
+        // While a pane width moves, the room holds the line that is read. Folding may have taken it away, so it is read again.
+        if (resizeAnchorRef.current && streamRef.current) {
+          resizeAnchorRef.current = roomReading(el, streamRef.current, firstMessageId)
+        }
         const waiting = prependAnchorRef.current
-        if (!el || !waiting) return
+        if (!waiting) return
         // An older page that came with this change is made up for. One still on its way counts from here.
         prependAnchorRef.current = waiting.firstId === firstMessageId ? { ...waiting, height: el.scrollHeight, top: el.scrollTop } : null
       },
