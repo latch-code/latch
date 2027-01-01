@@ -2260,6 +2260,19 @@ export class HarnessHub implements Bridge {
     }
   }
 
+  /** Returns the permanent stop code when a session can no longer accept input, or undefined when it remains usable. */
+  async sessionStopReason(sessionId: string): Promise<string | undefined> {
+    try {
+      const { bridge } = await this.route(sessionId)
+      if (bridge.sessionStopReason) return await bridge.sessionStopReason(sessionId)
+      const head = bridge.taskHead ? await bridge.taskHead(sessionId) : await bridge.detail(sessionId)
+      if (head.permission?.drift || head.summary.permissionDrift) return 'permission-drift'
+      return undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /** Starts a settled session's process ahead of its next turn (`Bridge.warm`); false when its driver has none or declined. */
   async warm(sessionId: string): Promise<boolean> {
     const { bridge } = await this.route(sessionId)

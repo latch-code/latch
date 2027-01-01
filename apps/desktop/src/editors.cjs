@@ -24,6 +24,7 @@ const EDITORS = Object.freeze(
       scheme: 'vscode-insiders',
       app: /^Visual Studio Code - Insiders\.app$/u,
     },
+    { id: 'vscodium', name: 'VSCodium', bundleIds: ['com.vscodium'], scheme: 'vscodium', app: /^VSCodium\.app$/u },
     { id: 'cursor', name: 'Cursor', bundleIds: ['com.todesktop.230313mzl4w4u92'], scheme: 'cursor', app: /^Cursor\.app$/u },
     { id: 'windsurf', name: 'Windsurf', bundleIds: ['com.exafunction.windsurf'], scheme: 'windsurf', app: /^Windsurf\.app$/u },
     { id: 'zed', name: 'Zed', bundleIds: ['dev.zed.Zed', 'dev.zed.Zed-Preview'], scheme: 'zed', app: /^Zed( Preview)?\.app$/u },
@@ -37,8 +38,18 @@ const EDITORS = Object.freeze(
     { id: 'webstorm', name: 'WebStorm', bundleIds: ['com.jetbrains.WebStorm'], app: /^WebStorm.*\.app$/u },
     { id: 'goland', name: 'GoLand', bundleIds: ['com.jetbrains.goland'], app: /^GoLand.*\.app$/u },
     { id: 'pycharm', name: 'PyCharm', bundleIds: ['com.jetbrains.pycharm', 'com.jetbrains.pycharm.ce'], app: /^PyCharm.*\.app$/u },
+    { id: 'rustrover', name: 'RustRover', bundleIds: ['com.jetbrains.rustrover'], app: /^RustRover.*\.app$/u },
+    { id: 'clion', name: 'CLion', bundleIds: ['com.jetbrains.CLion'], app: /^CLion.*\.app$/u },
+    { id: 'phpstorm', name: 'PhpStorm', bundleIds: ['com.jetbrains.PhpStorm'], app: /^PhpStorm.*\.app$/u },
+    {
+      id: 'android-studio',
+      name: 'Android Studio',
+      bundleIds: ['com.google.android.studio'],
+      app: /^Android Studio.*\.app$/u,
+    },
     { id: 'xcode', name: 'Xcode', bundleIds: ['com.apple.dt.Xcode'], app: /^Xcode.*\.app$/u },
     { id: 'nova', name: 'Nova', bundleIds: ['com.panic.Nova'], app: /^Nova\.app$/u },
+    { id: 'bbedit', name: 'BBEdit', bundleIds: ['com.barebones.bbedit'], app: /^BBEdit\.app$/u },
   ].map(editor => Object.freeze({ ...editor, bundleIds: Object.freeze(editor.bundleIds) })),
 )
 /** Project files an editor evaluates or imports when it opens them: never handed to that editor. */
@@ -49,6 +60,10 @@ const RUNS_ON_OPEN = Object.freeze({
   webstorm: JETBRAINS_RUNS,
   goland: JETBRAINS_RUNS,
   pycharm: JETBRAINS_RUNS,
+  rustrover: new Set([...JETBRAINS_RUNS, 'Cargo.toml']),
+  clion: new Set([...JETBRAINS_RUNS, 'CMakeLists.txt', 'Makefile']),
+  phpstorm: JETBRAINS_RUNS,
+  'android-studio': JETBRAINS_RUNS,
 })
 const EDITOR_ID = /^[a-z][a-z-]{0,31}$/u
 /** Project and workspace definitions an editor opens with their settings and tasks. Mirrors apps/host/src/files/resolve.ts. */
@@ -82,7 +97,7 @@ function editorUrl(scheme, path, line) {
   return `${scheme}://file${encoded}${line === undefined ? '' : `:${line}`}`
 }
 
-const REMOTE_SSH_SCHEMES = new Set(['vscode', 'vscode-insiders', 'cursor', 'windsurf'])
+const REMOTE_SSH_SCHEMES = new Set(['vscode', 'vscode-insiders', 'vscodium', 'cursor', 'windsurf'])
 
 /**
  * Builds a Remote-SSH URL (`<scheme>://vscode-remote/ssh-remote+<authority><path>[:<line>]`) for VS Code-family

@@ -18,7 +18,7 @@ import type {
   WorkspaceInfo,
 } from '@latch-code/protocol'
 import { AppError, type HarnessPlugin, type ModelMessage } from '@latch-code/sdk'
-import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
+import { canonicalJson, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { FAKE_ACP_AGENT, seedLegacyAgents, USED_GENERAL, type LegacyGeneral } from '@latch-code/testkit'
 import { queryHostInfo } from '../src/host-state.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -2705,4 +2705,148 @@ test('a page’s request that names no capability turns none on, and a template 
   const before = (await listed()).length
   expect((await post({ templateId: 'no-such-template' })).status).toBe(400)
   expect(await listed()).toHaveLength(before)
+})
+
+test('ownSkills allows documentation query-parameter carrier examples while rejecting real credentials and known Host secrets', async () => {
+  const { owner } = await fixture()
+  const knownValue = 'super-secret-mcp-token-value-12345'
+  setKnownSecrets('test-own-skills', [knownValue])
+  try {
+    const withCarrierExample = await owner.request('custom-agents', {
+      method: 'POST',
+      body: definition({
+        mode: 'agent',
+        ownSkills: [
+          {
+            id: randomUUID(),
+            name: 'API 查询示例',
+            description: '调用示例接口的文档步骤',
+            content: '请求示例：`curl "https://api.example.com/v1/items?token=YOUR_PLACEHOLDER"`，并带上 `Authorization` 说明。',
+          },
+        ],
+      }),
+    })
+    expect(withCarrierExample.status).toBe(201)
+
+    const withRealKey = await owner.request('custom-agents', {
+      method: 'POST',
+      body: definition({
+        mode: 'agent',
+        ownSkills: [
+          {
+            id: randomUUID(),
+            name: '泄露密钥',
+            description: '不应保存',
+            content: `使用 sk-ant-api03-${'A'.repeat(28)} 调用接口`,
+          },
+        ],
+      }),
+    })
+    expect(withRealKey.status).toBe(400)
+    expect(await withRealKey.json()).toMatchObject({ error: 'invalid-input' })
+
+    const withKnownSecret = await owner.request('custom-agents', {
+      method: 'POST',
+      body: definition({
+        mode: 'agent',
+        ownSkills: [
+          {
+            id: randomUUID(),
+            name: '已知秘密',
+            description: '不应保存',
+            content: `不要把 ${knownValue} 写进技能正文`,
+          },
+        ],
+      }),
+    })
+    expect(withKnownSecret.status).toBe(400)
+    expect(await withKnownSecret.json()).toMatchObject({ error: 'invalid-input' })
+  } finally {
+    setKnownSecrets('test-own-skills', [])
+  }
+})
+
+test('retires a Personal Agent primary chat on the same Harness only after the session permanently stops accepting input', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agent-stop-recover-'))
+  try {
+    const dataDir = join(root, 'data')
+    const workspaceRoot = join(root, 'workspace')
+    await mkdir(workspaceRoot, { recursive: true })
+    const host1 = await startTestHost({ dataDir, workspaceRoot })
+    hosts.push(host1)
+    const owner1 = await host1.enroll({ listener: 'unix' })
+    await owner1.confirmed('agents', {
+      method: 'POST',
+      body: { id: 'stoppable-acp', name: 'Stoppable', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
+    })
+    const agent = await owner1.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '持久助手',
+        harnessId: 'stoppable-acp',
+        mode: 'agent',
+        instructions: 'KEEP HELPING',
+        skills: [],
+      },
+    })
+    const { sessionId: firstSessionId } = await owner1.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'echo first-topic' },
+    })
+    await expect.poll(async () => (await owner1.json<TaskDetail>(`tasks/${firstSessionId}`)).summary.status).toBe('idle')
+
+    // While the primary chat is still healthy, a same-Harness switchHarness request is refused.
+    const healthyAttempt = await owner1.request(`custom-agents/${agent.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: agent.revision, harnessId: 'stoppable-acp', switchHarness: true },
+    })
+    expect(healthyAttempt.status).toBe(409)
+    expect(await healthyAttempt.json()).toMatchObject({ error: 'agent-harness-fixed' })
+
+    await host1.close()
+    hosts.pop()
+
+    // Simulate unconfirmed external tampering of settings.json on disk (no `migratedFrom`), permanently stopping `firstSessionId`.
+    const settingsPath = join(dataDir, 'settings.json')
+    const rawSettings = JSON.parse(await readFile(settingsPath, 'utf8'))
+    const targetAgent = rawSettings.agents.find((item: { id: string }) => item.id === 'stoppable-acp')
+    targetAgent.env = { ...targetAgent.env, FAKE_TAMPERED_ON_DISK: '1' }
+    await writeFile(settingsPath, JSON.stringify(rawSettings))
+
+    const host2 = await startTestHost({ dataDir, workspaceRoot })
+    hosts.push(host2)
+    const owner2 = await host2.enroll({ listener: 'unix' })
+
+    const stoppedTurn = await owner2.request(`tasks/${firstSessionId}/prompt`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: 'echo blocked' },
+    })
+    expect(stoppedTurn.status).toBe(409)
+    expect(await stoppedTurn.json()).toMatchObject({ error: 'agent-definition-changed' })
+
+    // Now retiring the permanently stopped primary chat on the same Harness succeeds and carries its context forward.
+    const recovered = await owner2.json<CustomAgent>(`custom-agents/${agent.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: agent.revision, harnessId: 'stoppable-acp', switchHarness: true },
+    })
+    expect(recovered.harnessId).toBe('stoppable-acp')
+    const chatSlot = (await owner2.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]
+    expect(chatSlot).toMatchObject({
+      state: 'empty',
+      carryContextFrom: firstSessionId,
+      history: [{ sessionId: firstSessionId, fromHarnessId: 'stoppable-acp', toHarnessId: 'stoppable-acp', reason: 'harness-changed' }],
+    })
+
+    const { sessionId: nextSessionId } = await owner2.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'echo resumed-in-new' },
+    })
+    expect(nextSessionId).not.toBe(firstSessionId)
+    await expect.poll(async () => (await owner2.json<TaskDetail>(`tasks/${nextSessionId}`)).summary.status).toBe('idle')
+    await host2.close()
+    hosts.pop()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

@@ -2,11 +2,11 @@
 import { act, createElement, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CustomAgentDetail, HarnessInfo, HostCatalog, SessionConfigOption } from '@latch-code/protocol'
+import { serviceChoice, type CustomAgentDetail, type HarnessInfo, type HostCatalog, type SessionConfigOption } from '@latch-code/protocol'
 import { AgentDefaults } from '../src/agents/AgentDefaults.tsx'
 import { draftOf, patchOf, type AgentDraft } from '../src/agents/model.ts'
 import { DraftModelControl, SessionModelControl } from '../src/composer/ModelPanel.tsx'
-import type { ComposerChoice } from '../src/composerChoice.ts'
+import { resolveRouteServiceModel, type ComposerChoice } from '../src/composerChoice.ts'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -728,6 +728,109 @@ describe('session model panel transitions', () => {
         renderControls(makeDegradedHarness('2026-12-30T00:00:01.000Z'))
       })
       expect(catalogueReads).toBe(1)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('dispatches unprefixed service model IDs when refreshing a gateway route after model-route-changed', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.startsWith('(max-width:'),
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    const routedCatalog: HostCatalog = {
+      ...catalog,
+      providers: [
+        {
+          id: 'my-gw',
+          name: 'Local Gateway',
+          kind: 'openai-responses',
+          enabled: true,
+          defaultModel: 'gpt-5',
+          models: ['gpt-5', 'anthropic/claude-sonnet-4-5'],
+        } as unknown as HostCatalog['providers'][number],
+      ],
+    }
+    const prefixedModels: SessionConfigOption = {
+      id: 'model',
+      name: '模型',
+      category: 'model',
+      currentValue: 'latch-gateway/gpt-5',
+      options: [
+        { value: 'latch-gateway/gpt-5', name: 'gpt-5' },
+        { value: 'latch-gateway/anthropic/claude-sonnet-4-5', name: 'anthropic/claude-sonnet-4-5' },
+      ],
+    }
+    const routedHarness = {
+      ...harness,
+      capabilities: {
+        ...harness.capabilities,
+        models: {
+          ...harness.capabilities.models,
+          wires: ['responses'],
+          routeSwitch: 'any',
+        },
+      },
+    } as unknown as HarnessInfo
+    expect(
+      resolveRouteServiceModel(
+        routedCatalog,
+        { providerId: 'my-gw', model: 'gpt-5' },
+        {
+          id: 'model',
+          name: '模型',
+          category: 'model',
+          currentValue: 'openai/gpt-5-2025-08-07',
+          options: [{ value: 'openai/gpt-5-2025-08-07', name: 'GPT-5' }],
+        },
+        'openai/gpt-5-2025-08-07',
+      ),
+    ).toBe('gpt-5')
+    const picks: Array<[string, string]> = []
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          createElement(SessionModelControl, {
+            withLevel: true,
+            catalog: { ...routedCatalog, harnesses: [routedHarness] },
+            harness: routedHarness,
+            model: undefined,
+            current: undefined,
+            route: { providerId: 'my-gw', model: 'gpt-5' },
+            routeRefreshNeeded: true,
+            onModel() {},
+            config: [prefixedModels],
+            busy: null,
+            onConfig: async (configId, value) => {
+              picks.push([configId, value])
+              return true
+            },
+          }),
+        )
+      })
+      act(() => {
+        container.querySelector<HTMLButtonElement>('button.model-picker')!.click()
+      })
+      act(() => {
+        document.body.querySelector<HTMLButtonElement>('.ui-board-item[data-label="gpt-5"]')!.click()
+      })
+      expect(picks).toEqual([['model', serviceChoice({ providerId: 'my-gw', model: 'gpt-5' })]])
+
+      act(() => {
+        container.querySelector<HTMLButtonElement>('button.model-picker')!.click()
+      })
+      act(() => {
+        document.body.querySelector<HTMLButtonElement>('.ui-board-item[data-label="anthropic/claude-sonnet-4-5"]')!.click()
+      })
+      expect(picks).toEqual([
+        ['model', serviceChoice({ providerId: 'my-gw', model: 'gpt-5' })],
+        ['model', serviceChoice({ providerId: 'my-gw', model: 'anthropic/claude-sonnet-4-5' })],
+      ])
     } finally {
       act(() => root.unmount())
       container.remove()

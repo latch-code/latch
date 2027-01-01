@@ -42,6 +42,7 @@ import {
   findProvider,
   harnessName,
   harnessPicks,
+  resolveRouteServiceModel,
   sameModel,
   servicePick,
   sharedStoreAccounts,
@@ -724,7 +725,7 @@ function harnessBoard({
   onOpenChange?: ((open: boolean) => void) | undefined
   service?:
     | { picked?: ModelRef | undefined; onPick?: (model: ModelRef | undefined) => void }
-    | { session: true; route?: TaskSummary['modelRoute'] }
+    | { session: true; route?: TaskSummary['modelRoute']; routeRefreshNeeded?: boolean | undefined }
   computer?: string | undefined
   defaultModel?: string | undefined
   /** Raw stored picks before unoffered values fall back to `option.currentValue`, so re-picking the default replaces stale values. */
@@ -747,7 +748,7 @@ function harnessBoard({
   const name = harness ? harnessName(harness) : 'Harness'
   const reportedOr = modelOption ? agentConfigLabel(modelOption) || reported : reported
   const picked = service && 'picked' in service ? service.picked : undefined
-  const session = service && 'session' in service ? { route: service.route } : undefined
+  const session = service && 'session' in service ? { route: service.route, routeRefreshNeeded: service.routeRefreshNeeded } : undefined
   const pickedProvider = findProvider(catalog, picked?.providerId ?? session?.route?.providerId)
   const text = picked ? picked.model : (reportedOr ?? REASONING_COPY.defaultModel)
   const note = noteOverride === null ? undefined : (noteOverride ?? unreportedModelNote(name, true, config))
@@ -852,6 +853,13 @@ function harnessBoard({
     // In a session, another service's model or the Harness's own while on a service moves the session there.
     if (session && parseModelChoice(next)) {
       if (modelOption && !blocked) void onConfig(modelOption.id, next)
+      return
+    }
+    // Re-selecting or changing models on the active gateway service after `model-route-changed` dispatches a route refresh
+    // using the service's own model ID rather than a Harness-prefixed option value.
+    if (session?.route && session.routeRefreshNeeded && modelOption && !blocked) {
+      const model = resolveRouteServiceModel(catalog, session.route, modelOption, next)
+      void onConfig(modelOption.id, serviceValue({ providerId: session.route.providerId, model }))
       return
     }
     const ref = serviceRef(next)
@@ -1509,6 +1517,8 @@ export type SessionBoardProps = AgentConfigState & {
   locked?: string | undefined
   /** The service the session's requests go to through Latch, fixed when it started. */
   route?: TaskSummary['modelRoute']
+  /** True when the session hit `model-route-changed` and the running Harness supports refreshing the route in place. */
+  routeRefreshNeeded?: boolean | undefined
   catalog: HostCatalog
   harness: HarnessInfo | undefined
   model: ModelRef | undefined
@@ -1590,6 +1600,7 @@ function useSessionBoard({
   onManageModels,
   locked,
   route,
+  routeRefreshNeeded,
   computer,
   accounts,
   accountReads,
@@ -1783,7 +1794,7 @@ function useSessionBoard({
           ),
         }
       : {}),
-    service: { session: true, route },
+    service: { session: true, route, routeRefreshNeeded },
     computer,
     thinking: {
       option,

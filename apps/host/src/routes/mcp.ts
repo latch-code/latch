@@ -1328,11 +1328,15 @@ export function createMcpRoutes(context: RouteContext, deps: McpRouteDeps): Rout
         if (!MCP_ID.test(id)) throw missing()
         const input = patchSchema.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
         const { requestId: _, baseRevision: __, ...change } = input
-        // 停用 narrows what agents get: any device that may manage this Host may do it, wherever it is.
-        const disableOnly = canonicalJson(change) === canonicalJson({ enabled: false })
         // Dismissing a note changes nothing an agent gets.
         const seenOnly = canonicalJson(change) === canonicalJson({ defaultsSeen: true })
-        if (!disableOnly && !seenOnly) context.requireLocal(caller)
+        // Remote admin devices may only dismiss `defaultsSeen` or submit pure permission-narrowing updates (`enabled: false`,
+        // adding `disabledTools`, narrowing `scope`). Anything touching specs, secrets, names or `enabled: true` requires this Mac.
+        const remoteNarrowCandidate =
+          Object.keys(change).length > 0
+          && Object.keys(change).every(key => key === 'enabled' || key === 'disabledTools' || key === 'scope')
+          && (change.enabled === undefined || change.enabled === false)
+        if (!seenOnly && !remoteNarrowCandidate) context.requireLocal(caller)
         if (input.defaultsSeen && !seenOnly) throw new AppError(400, 'mcp-defaults-seen', '这一项只能单独提交')
         context.recheck(caller, 'admin')
         const done = store.receipt(caller.device.id, input.requestId, input)
@@ -1342,6 +1346,17 @@ export function createMcpRoutes(context: RouteContext, deps: McpRouteDeps): Rout
         }
         const current = store.get(id)
         if (!current) throw missing()
+        if (!seenOnly) {
+          const keepsDisabledTools =
+            change.disabledTools === undefined || current.disabledTools.every(tool => change.disabledTools!.includes(tool))
+          const narrowsScope =
+            change.scope === undefined
+            || (!change.scope.all
+              && (current.scope.all
+                || (change.scope.agents.every(item => current.scope.agents.includes(item))
+                  && change.scope.projects.every(item => current.scope.projects.includes(item)))))
+          if (!keepsDisabledTools || !narrowsScope) context.requireLocal(caller)
+        }
         if (current.revision !== input.baseRevision) throw changed()
         if (seenOnly) {
           if (current.transport !== 'stdio' || !current.defaultsMoved) {

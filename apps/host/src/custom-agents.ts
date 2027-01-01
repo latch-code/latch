@@ -87,6 +87,7 @@ import { AppError, type MemoryRecallResult, type RecalledMemory } from '@latch-c
 import {
   canonicalJson,
   containsSecret,
+  maskKnownSecrets,
   RECALL_LIMITS,
   recallExcerpt,
   recallMemories,
@@ -226,7 +227,7 @@ const ownSkill = z
     description: z.string().trim().min(1).max(PERSONAL_SKILL_LIMITS.description).refine(printable),
     content: z.string().trim().min(1).max(PERSONAL_SKILL_LIMITS.content),
   })
-  .refine(skill => ![skill.name, skill.description, skill.content].some(looksSecret), '技能中含有凭据。')
+  .refine(skill => ![skill.name, skill.description, skill.content].some(skillContainsSecret), '技能中含有凭据。')
 const ownSkills = z
   .array(ownSkill)
   .max(PERSONAL_SKILL_LIMITS.count)
@@ -1119,7 +1120,11 @@ interface MutationPlan {
   retiredSession?: string
 }
 
-export type PrepareAgentSwitch = (agent: CustomAgent, sessionId?: string) => Promise<HarnessInfo>
+export type PrepareAgentSwitch = (
+  agent: CustomAgent,
+  sessionId?: string,
+  options?: { sameHarnessRecovery?: boolean },
+) => Promise<HarnessInfo>
 
 interface Options {
   dataDir: string
@@ -1935,8 +1940,11 @@ export class CustomAgents {
       if (found.revision !== parsed.baseRevision) throw changed()
       const before = structuredClone(found)
       const from = found.harnessId
-      const switching =
+      const harnessChanged =
         parsed.harnessId !== undefined && parsed.harnessId !== from && !this.options.canSwitchAccount?.(from, parsed.harnessId)
+      const sameHarnessRecovery =
+        parsed.switchHarness === true && !harnessChanged && (parsed.harnessId === undefined || parsed.harnessId === from)
+      const switching = harnessChanged || sameHarnessRecovery
       if (switching && (!parsed.switchHarness || !prepareSwitch)) throw harnessFixed()
       const slot = state.chats[id]
       if (parsed.clearCarryContext) {
@@ -1946,6 +1954,7 @@ export class CustomAgents {
       if (switching) {
         if (!slot) throw new AppError(503, 'agent-chat-history-unknown', '旧对话尚未核对完成，请稍后再试。')
         if (slot.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这个 Agent 的对话还在确认是否开始。')
+        if (sameHarnessRecovery && slot.state !== 'ready') throw harnessFixed()
         if (found.workComputer || parsed.workComputer)
           throw new AppError(409, 'agent-work-computer', '请到 Agent 工作的电脑上切换运行方式。')
         if (slot.state === 'ready') {
@@ -2007,12 +2016,14 @@ export class CustomAgents {
         found.reach = { mode: 'listed', people: listed.filter(person => nextReach.people.includes(person.id)) }
       }
       assign(found, 'notifications', nextNotifications)
-      assign(found, 'model', switching ? (nextModel ?? null) : nextModel)
-      assign(found, 'engineOptions', switching ? (nextOptions ?? null) : nextOptions)
+      assign(found, 'model', harnessChanged ? (nextModel ?? null) : nextModel)
+      assign(found, 'engineOptions', harnessChanged ? (nextOptions ?? null) : nextOptions)
       assign(found, 'tools', nextTools)
       assign(found, 'defaultProjectId', project)
-      const target = switching ? await prepareSwitch!(found, retiring) : undefined
-      if (target) resetAgentOptions(found, target)
+      const target = switching
+        ? await prepareSwitch!(found, retiring, sameHarnessRecovery ? { sameHarnessRecovery: true } : undefined)
+        : undefined
+      if (target && harnessChanged) resetAgentOptions(found, target)
       if (target && slot?.state === 'ready') {
         const label = switchedModelLabel(found, target)
         const records = slot.history ?? []
@@ -2041,7 +2052,7 @@ export class CustomAgents {
         canConsultDeepSeek: deepSeek,
         canConsultLocalAgents: local,
         useOwnPermissionsForConsultations:
-          ownPermissions ?? (target && target.id !== 'standard' && !target.textOnlyConsultations ? false : undefined),
+          ownPermissions ?? (target && harnessChanged && target.id !== 'standard' && !target.textOnlyConsultations ? false : undefined),
         canDispatchCode: dispatchCode,
         canSearchWeb: searchWeb,
         canUseGitHub: useGitHub,
@@ -2464,7 +2475,12 @@ export class CustomAgents {
           'agent-skill-invalid',
           `content must be 1 to ${PERSONAL_SKILL_LIMITS.content} characters, reason at most 500.`,
         )
-      if (looksSecret(text) || looksSecret(why) || looksSecret(parsedSkill.data.name) || looksSecret(parsedSkill.data.description))
+      if (
+        skillContainsSecret(text)
+        || skillContainsSecret(why)
+        || skillContainsSecret(parsedSkill.data.name)
+        || skillContainsSecret(parsedSkill.data.description)
+      )
         throw new AppError(422, 'agent-memory-secret', 'It looks like a secret or credential, so it was not proposed.')
       if (!skillProposalText.safeParse({ content: text, ...(why ? { reason: why } : {}) }).success)
         throw new AppError(400, 'agent-skill-invalid', 'The skill content has hidden or control characters, so it was not proposed.')
@@ -3333,6 +3349,14 @@ export class CustomAgents {
 /** What a memory must never hold: anything `redactSecrets` would hide, or a credential by its own shape. */
 export function looksSecret(text: string): boolean {
   return redactSecrets(text) !== text || containsSecret(text)
+}
+
+/**
+ * Skill manuals (`ownSkills` / `propose_skill`) mirror repository `SKILL.md` checks: real credentials and configured
+ * Host secrets are refused, while documentation query-parameter carrier examples remain usable.
+ */
+function skillContainsSecret(text: string): boolean {
+  return containsSecret(text) || maskKnownSecrets(text) !== text
 }
 
 const REMEMBER_PREFIX = /^\s*(?:请记住|记住|remember\b)[\s:：,，、]*/iu

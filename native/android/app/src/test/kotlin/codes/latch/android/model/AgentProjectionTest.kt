@@ -133,4 +133,29 @@ class AgentProjectionTest {
     assertEquals(state.drafts, agentDrafts(state.copy(agentRequest = "sending"), listOf(ready), true))
     assertEquals(mapOf("code" to "Other"), agentDrafts(occupied.copy(personalAgents = listOf(ready)), emptyList(), false))
   }
+
+  @Test fun purgesRetainedBackgroundPrivateDraftsOnScopeLossOrAgentRemovalWhilePreservingActiveOnes() {
+    val ready = roster().single { it.id == id }
+    val key = "agent_$id"
+    val backgrounded = LatchUiState(
+      activeHostId = "host",
+      connectionState = "direct",
+      projectAccess = null,
+      contentWindowOpen = false,
+      privacyCurtainVisible = true,
+      personalAgents = emptyList(),
+      retainedPrivateDraftIds = setOf("main", "deleted-chat"),
+      drafts = mapOf("main" to "Secret chat draft", "deleted-chat" to "Removed agent draft", key to "Unsent first", "code" to "Code draft"),
+    )
+    // Returning with `same = true` keeps `main` (still active), drops `deleted-chat` (agent gone), and keeps `code`.
+    assertEquals(
+      mapOf("main" to "Secret chat draft", key to "Unsent first", "code" to "Code draft"),
+      agentDrafts(backgrounded, listOf(ready), true),
+    )
+    // Returning after scope downgrade (`same = false`) purges every `agent_*` and `retainedPrivateDraftIds` entry.
+    assertEquals(
+      mapOf("code" to "Code draft"),
+      agentDrafts(backgrounded, emptyList(), false),
+    )
+  }
 }

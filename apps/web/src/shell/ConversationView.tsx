@@ -48,7 +48,7 @@ import {
 import { PrFollowNotice, usePrFollowNotice } from '../panel/delivery/PrFollow.tsx'
 import { ConnectionBanners } from './ConnectionBanners.tsx'
 import { DEVICE_FAILURE_STEPS, OWNER_FAILURE_STEPS, SendingBubble, SessionComposer, takeFailureStep } from './SessionComposers.tsx'
-import type { FailureStep } from '../conversation/failureAction.ts'
+import { FAILURE_ACTION_LABEL, type FailureStep } from '../conversation/failureAction.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { SourceHandoffDock, type HandoffRequest } from '../handoffs/SourceHandoff.tsx'
 import { TargetHandoffDock } from '../handoffs/TargetHandoff.tsx'
@@ -91,6 +91,7 @@ import { useSessionReviews } from '../conversation/useSessionReviews.ts'
 import { CodeSideQuestionHistory } from '../conversation/CodeSideQuestions.tsx'
 import { useTopicResults } from '../agents/TopicResults.tsx'
 import { agentDeliveryWords, findAgent, speakerOf } from '../agents/model.ts'
+import { useExecutionWrites } from '../agents/useExecutionWrites.ts'
 import { loginSurface } from '../panel/terminal/loginRuns.ts'
 import { useOpenedMark } from '../core/attend.ts'
 import { hasCatalogueTokens, peekHarnessCommands, useHarnessCommands } from '../hooks/useHarnessCommands.ts'
@@ -413,6 +414,8 @@ export function ConversationView({
     [customAgents, generalAgent, agent, generalChat],
   )
   const projectOwner = current && isPersonalChat(snapshot, current.summary) ? topicOwner(current.summary) : undefined
+  const executionWrites = useExecutionWrites(shell, projectOwner ?? '')
+  const [retiringPersonalChat, setRetiringPersonalChat] = useState(false)
   // Follow a switch made on another device only from the primary chat the person was already viewing.
   // A deliberately opened historical record, a pending write or an unsent draft stays where it is.
   const lastPrimary = useRef<{ owner: string; sessionId: string; authority: string } | null>(null)
@@ -1105,7 +1108,60 @@ export function ConversationView({
   )
   // Same engine, same project, in a fork when the Host can make one; what was being written goes along.
   const continueInNew = () => {
-    if (!current || !catalog?.features?.fork || !access.scopes.has('run')) {
+    if (!current || !access.scopes.has('run')) {
+      startNew()
+      return
+    }
+    // A prompt refused on its way back or stranded in the stopped session's queue goes along into the new session's draft.
+    const ownDraft = submission.readDraft() || (refusedInput?.from === 'send' ? (refusedInput.prompt ?? '') : '')
+    const queuedItems = (current.queue ?? []).filter(item => item.delivery === undefined)
+    const queuedTexts = queuedItems.map(item => item.text.trim()).filter(Boolean)
+    const draft = [...queuedTexts, ownDraft].filter(Boolean).join('\n\n')
+    // A Personal Agent's primary 1:1 chat stays in 我的 Agent: retire the stopped segment into inline history and carry its draft.
+    if (
+      projectOwner
+      && personalAgent
+      && !personalAgent.workComputer
+      && catalog?.features?.agentHarnessSwitch
+      && snapshot.device.dataScope === 'all'
+    ) {
+      if (retiringPersonalChat || executionWrites.saving) return
+      setRetiringPersonalChat(true)
+      const stoppedId = current.summary.id
+      const preserveDrainedDraft = () => {
+        if (!draft) return
+        submission.setDraft(draft)
+        shell.firstChatDrafts.save(projectOwner, draft, true)
+      }
+      void (async () => {
+        let drainedAny = false
+        try {
+          for (const item of queuedItems) {
+            await shell.api(`tasks/${encodeURIComponent(stoppedId)}/queue/${encodeURIComponent(item.id)}`, { method: 'DELETE' })
+            drainedAny = true
+          }
+          const updated = await executionWrites.submit({
+            baseRevision: personalAgent.revision,
+            harnessId: personalAgent.harnessId,
+            switchHarness: true,
+          })
+          if (!updated) {
+            if (drainedAny) preserveDrainedDraft()
+            return
+          }
+          if (draft) shell.firstChatDrafts.save(projectOwner, draft, true)
+          submission.setDraft('')
+          shell.openMyAgent({ id: projectOwner })
+        } catch (error) {
+          if (drainedAny) preserveDrainedDraft()
+          shell.setToast({ text: errorMessage(error), tone: 'error' })
+        } finally {
+          setRetiringPersonalChat(false)
+        }
+      })()
+      return
+    }
+    if (!catalog?.features?.fork) {
       startNew()
       return
     }
@@ -1114,8 +1170,6 @@ export function ConversationView({
       startNew()
       return
     }
-    // A prompt refused on its way back never sat in the input, so it goes along in place of the empty one.
-    const draft = submission.readDraft() || (refusedInput?.from === 'send' ? (refusedInput.prompt ?? '') : '')
     choose(null)
     submission.setFork({
       taskId: current.summary.id,
@@ -1472,7 +1526,12 @@ export function ConversationView({
                           {SHELL_COPY.rebuild}
                         </Button>
                       )}
-                      <Button size="xs" onClick={continueInNew}>
+                      {stopCode === 'agent-definition-changed' && access.admin && (
+                        <Button size="xs" onClick={() => takeFailureStep('harness', openSettings)}>
+                          {FAILURE_ACTION_LABEL.harness}
+                        </Button>
+                      )}
+                      <Button size="xs" loading={retiringPersonalChat || executionWrites.saving} onClick={continueInNew}>
                         {RECOVERY_COPY.continueInNew}
                       </Button>
                     </p>

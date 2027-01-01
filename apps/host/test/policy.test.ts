@@ -283,6 +283,27 @@ describe('isLowering', () => {
       { path: 'presence.backend', before: 'macos-helper', after: 'none' },
     ])
   })
+
+  it('treats turning off auto-approve rules and shortening unattended approval TTLs as lowering', () => {
+    const relaxed = edit(base, draft => {
+      draft.unattended.allowAutoApproveRules = true
+      draft.unattended.approvalTtlHours = { standard: 24, acp: 4 }
+    })
+    expect(isLowering(base, relaxed)).toBe(false)
+    const tightened = edit(relaxed, draft => {
+      draft.unattended.allowAutoApproveRules = false
+      draft.unattended.approvalTtlHours = { standard: 4, acp: 1 }
+    })
+    expect(isLowering(relaxed, tightened)).toBe(true)
+    expect(
+      isLowering(
+        tightened,
+        edit(tightened, draft => {
+          draft.unattended.approvalTtlHours.acp = 2
+        }),
+      ),
+    ).toBe(false)
+  })
 })
 
 describe('PolicyStore', () => {

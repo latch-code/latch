@@ -2,6 +2,7 @@ import {
   AGENT_PRESETS,
   LADDER_MODE,
   MODEL_EFFORT,
+  modelIdKey,
   pairRoute,
   type AgentPreset,
   type AppSnapshot,
@@ -444,6 +445,39 @@ export function withOwnDefault(picks: Record<string, string> | undefined, modelO
 /** The models a service offers a session: its list, else its default. */
 export const serviceModels = (provider: Pick<ProviderSummary, 'models' | 'defaultModel'>): string[] =>
   provider.models.length ? provider.models : [provider.defaultModel]
+
+/**
+ * Maps a session's Harness-reported model option `value` (which may carry a Harness gateway prefix such as `latch/` or
+ * `latch-gateway/`, or a vendor/date variant) back to the active service's declared model ID for route refreshes.
+ */
+export function resolveRouteServiceModel(
+  catalog: HostCatalog | undefined,
+  route: NonNullable<TaskSummary['modelRoute']>,
+  option: SessionConfigOption | undefined,
+  value: string,
+): string {
+  const provider = findProvider(catalog, route.providerId)
+  const models = provider ? serviceModels(provider) : []
+  if (value === option?.currentValue && (!models.length || models.includes(route.model))) return route.model
+  if (!models.length) return value === option?.currentValue ? route.model : value
+  const exact = models.find(model => model === value)
+  if (exact !== undefined) return exact
+  const item = option?.options.find(candidate => candidate.value === value)
+  if (item) {
+    const byName = models.find(model => model === item.name)
+    if (byName !== undefined) return byName
+  }
+  const byPrefix = models.find(model => value.endsWith(`/${model}`))
+  if (byPrefix !== undefined) return byPrefix
+  const valueKey = modelIdKey(value)
+  const nameKey = item ? modelIdKey(item.name) : undefined
+  const byKey = models.find(model => {
+    const key = modelIdKey(model)
+    return key === valueKey || (nameKey !== undefined && key === nameKey)
+  })
+  if (byKey !== undefined) return byKey
+  return value === option?.currentValue ? route.model : value
+}
 
 /** The service model a draft picked for a Harness with its own models, while Latch can still forward that pair. */
 export function servicePick(

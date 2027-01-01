@@ -2046,6 +2046,10 @@ export function SessionComposer({
                     onManageModels={manageProviders}
                     locked={gate.kind === 'read-only' ? gate.text : undefined}
                     route={summary.modelRoute}
+                    routeRefreshNeeded={
+                      (submission.errorCode === 'model-route-changed' || current?.messages.at(-1)?.errorCode === 'model-route-changed')
+                      && Boolean(runningInfo?.capabilities.models.routeSwitch)
+                    }
                     computer={computer}
                     accounts={composerAccounts}
                     accountReads={visible && shell.connection === 'connected' ? { access, onRead: refresh } : undefined}

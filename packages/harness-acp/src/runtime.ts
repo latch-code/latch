@@ -271,6 +271,7 @@ import {
   gatewayThinkingAllowed,
   governedThinking,
   launchOf,
+  matchesLegacyCompatibleLaunch,
   noteGatewayThinking,
   projectConfig,
   projectConfigChanged,
@@ -1844,6 +1845,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           ...(create.outsideContent ? { outsideRead: true as const } : {}),
           launchHash: launch.hash,
           definitionHash: launch.definitionHash,
+          bindingHash: launch.bindingHash,
           ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
           ...(this.selection.profile ? { profilePresetId: this.selection.profile.presetId } : {}),
           ...(scope?.passed ? { folders: [...scope.passed.paths], folderVia: scope.passed.via } : {}),
@@ -1929,6 +1931,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ...(create.outsideContent ? { outsideRead: true as const } : {}),
         launchHash: launch.hash,
         definitionHash: launch.definitionHash,
+        bindingHash: launch.bindingHash,
         ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
         ...(this.selection.profile ? { profilePresetId: this.selection.profile.presetId } : {}),
         ...(scope?.passed ? { folders: [...scope.passed.paths], folderVia: scope.passed.via } : {}),
@@ -2001,6 +2004,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         turnSeq: 0,
         launchHash: launch.hash,
         definitionHash: launch.definitionHash,
+        bindingHash: launch.bindingHash,
         ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
         ...(this.selection.profile ? { profilePresetId: this.selection.profile.presetId } : {}),
         ...(scope?.passed ? { folders: [...scope.passed.paths], folderVia: scope.passed.via } : {}),
@@ -2959,14 +2963,26 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (!(error instanceof AppError && error.code === 'harness-account-unavailable') || !task.acp.accountBase) throw error
       const base = this.currentLaunch(project, folders, from, task.acp.launchMode)
       const recordedDefinition = task.acp.definitionHash ?? task.acp.launchHash
-      const canMigrate =
-        this.agent.migratedFrom?.command === this.agent.command
-        || Boolean(this.agent.migratedFrom?.confirmedCommand?.includes('fnm_multishells'))
+      const canMigrate = Boolean(this.agent.migratedFrom)
       const earlierBase = canMigrate ? earlierLaunch(this.context, project, folders, from, task.acp.launchMode) : undefined
+      const legacyOwnerConfirmed =
+        task.acp.bindingHash === undefined
+          ? {
+              ...confirmedOf(task.acp),
+              account: undefined,
+              ...(task.acp.definitionHash === undefined ? { launchHash: task.acp.accountBase } : {}),
+            }
+          : undefined
       if (
         base.definitionHash !== recordedDefinition
         && base.hash !== task.acp.accountBase
-        && (!earlierBase || (earlierBase.definitionHash !== recordedDefinition && earlierBase.hash !== task.acp.accountBase))
+        && (task.acp.bindingHash === undefined || base.bindingHash !== task.acp.bindingHash)
+        && (!legacyOwnerConfirmed
+          || !matchesLegacyCompatibleLaunch(this.context, base.command, this.agent.args, this.selection, legacyOwnerConfirmed, project))
+        && (!earlierBase
+          || (earlierBase.definitionHash !== recordedDefinition
+            && earlierBase.hash !== task.acp.accountBase
+            && (task.acp.bindingHash === undefined || earlierBase.bindingHash !== task.acp.bindingHash)))
       )
         throw definitionChanged()
     }
@@ -2993,6 +3009,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       route: acp.route,
       launchHash: acp.launchHash,
       definitionHash: acp.definitionHash,
+      bindingHash: acp.bindingHash,
       routeModelSet: acp.routeModelSet,
       routeThinking: acp.routeThinking,
       launchThinking: acp.launchThinking,
@@ -3060,7 +3077,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         else delete acp.account
         if (base) acp.accountBase = base.hash
         else delete acp.accountBase
-        acp.definitionHash ??= launch.definitionHash
+        acp.definitionHash = launch.definitionHash
+        acp.bindingHash = launch.bindingHash
         acp.launchHash = launch.hash
         if (leaving || wanted !== option.currentValue) delete acp.launchThinking
         if (!sameStore) {
@@ -3173,7 +3191,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       else delete acp.account
       if (base) acp.accountBase = base.hash
       else delete acp.accountBase
-      acp.definitionHash ??= launch.definitionHash
+      acp.definitionHash = launch.definitionHash
+      acp.bindingHash = launch.bindingHash
       acp.launchHash = launch.hash
       // Thinking set for the model stays with it; another model, or the harness's own login, has its own default.
       if (leaving || wanted !== option.currentValue) delete acp.launchThinking
@@ -3598,14 +3617,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
   ): Promise<Launch> {
     assertConfirmed(confirmed)
     assertAccountWorkspace(this.envAccount(confirmed.account), cwd, confirmed.folders?.paths)
-    const canCarryMoved =
-      !confirmed.account
-      || this.agent.migratedFrom?.command === this.agent.command
-      || Boolean(this.agent.migratedFrom?.confirmedCommand?.includes('fnm_multishells'))
+    const canCarryMoved = !confirmed.account || Boolean(this.agent.migratedFrom)
     if (options?.strictProjectConfig) {
       const project = options.preloaded ?? (await projectConfig(this.context, cwd, confirmed.folders))
       const launch = this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
-      if (launch.hash === confirmed.launchHash || (canCarryMoved && this.carryMoved(confirmed, launch, project)))
+      if (
+        launch.hash === confirmed.launchHash
+        || this.carryCompatible(confirmed, launch, project)
+        || (canCarryMoved && this.carryMoved(confirmed, launch, project))
+      )
         return nextMode === undefined
           ? launch
           : launchOf(
@@ -3620,12 +3640,17 @@ export class AgentRuntime implements Bridge, SizedBridge {
               this.bindingOf(confirmed.account),
             )
       throw launch.definitionHash === (confirmed.definitionHash ?? confirmed.launchHash)
+        || (confirmed.bindingHash !== undefined && launch.bindingHash === confirmed.bindingHash)
         ? projectConfigChanged(this.context)
         : definitionChanged()
     }
     const launch = this.currentLaunch(options?.preloaded, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
     const recorded = confirmed.definitionHash ?? confirmed.launchHash
-    if (launch.definitionHash !== recorded && (!canCarryMoved || !this.carryMovedDefinition(confirmed))) {
+    if (
+      launch.definitionHash !== recorded
+      && !this.carryCompatibleDefinition(confirmed, launch)
+      && (!canCarryMoved || !this.carryMovedDefinition(confirmed))
+    ) {
       throw definitionChanged()
     }
     return nextMode === undefined
@@ -3643,23 +3668,137 @@ export class AgentRuntime implements Bridge, SizedBridge {
         )
   }
 
+  async sessionStopReason(sessionId: string): Promise<string | undefined> {
+    await this.ready()
+    const task = Object.hasOwn(this.state.tasks, sessionId) ? this.state.tasks[sessionId] : undefined
+    if (!task) return undefined
+    if (task.messages.at(-1)?.errorCode === 'harness-session-lost') return 'harness-session-lost'
+    try {
+      this.assertUsable(task)
+      return undefined
+    } catch (error) {
+      if (
+        error instanceof AppError
+        && (error.code === 'permission-drift' || error.code === 'agent-definition-changed' || error.code === 'l3-confirmation-missing')
+      )
+        return error.code
+      return undefined
+    }
+  }
+
   /**
    * Input to an existing session: refused after drift, without a launch on record, or once the definition changed.
    */
   assertUsable(task: AcpTask): void {
     if (task.acp.drift) throw permissionDrift()
-    assertConfirmed(confirmedOf(task.acp))
+    const confirmed = confirmedOf(task.acp)
+    assertConfirmed(confirmed)
+    let account: AccountBindingRecord | undefined
+    let accountUnavailable = false
+    try {
+      account = this.bindingOf(confirmed.account)
+    } catch (error) {
+      if (!(error instanceof AppError && error.code === 'harness-account-unavailable')) throw error
+      accountUnavailable = true
+    }
     const recorded = task.acp.definitionHash ?? task.acp.launchHash
-    if (this.currentLaunch().definitionHash !== recorded && earlierLaunch(this.context)?.definitionHash !== recorded)
-      throw definitionChanged()
+    const legacyLaunchHash = accountUnavailable ? task.acp.accountBase : task.acp.launchHash
+    const current = this.currentLaunch(
+      undefined,
+      confirmed.folders,
+      confirmed.route,
+      confirmed.launchMode,
+      accountUnavailable ? undefined : confirmed.account,
+    )
+    if (
+      current.definitionHash === recorded
+      || (task.acp.definitionHash === undefined && legacyLaunchHash !== undefined && current.hash === legacyLaunchHash)
+    )
+      return
+    if (task.acp.bindingHash !== undefined && current.bindingHash === task.acp.bindingHash) return
+    const legacyConfirmed =
+      accountUnavailable && task.acp.definitionHash === undefined
+        ? legacyLaunchHash !== undefined
+          ? { ...confirmed, account: undefined, launchHash: legacyLaunchHash }
+          : undefined
+        : accountUnavailable
+          ? { ...confirmed, account: undefined }
+          : confirmed
+    if (
+      legacyConfirmed
+      && matchesLegacyCompatibleLaunch(this.context, current.command, this.agent.args, this.selection, legacyConfirmed, undefined, account)
+    )
+      return
+    const earlier = earlierLaunch(this.context, undefined, confirmed.folders, confirmed.route, confirmed.launchMode, account)
+    if (
+      earlier
+      && (earlier.definitionHash === recorded
+        || (legacyLaunchHash !== undefined && earlier.hash === legacyLaunchHash)
+        || (task.acp.bindingHash !== undefined && earlier.bindingHash === task.acp.bindingHash))
+    )
+      return
+    throw definitionChanged()
   }
 
   /**
-   * A session confirmed on exactly the definition this one was moved from goes on with this one. The only difference
-   * the Host accepts is its own audited move from a preset's adapter to the preset's own program (the adapter drove that
-   * same program): the stored fingerprint must equal the earlier definition's launch computed now, with the project
-   * configuration, folders, route and mode as they are today, so any other change still refuses the session. A
-   * definition the person changed afterwards has no `migratedFrom`, and nothing a session or a device sends reaches here.
+   * Carries forward sessions whose owner-confirmed execution binding (`command`, `args`, `env`, `accountDirectory`,
+   * `sharedSessions`, `presetId`) is unchanged, when only Host profile metadata (`profileVersion`, `inheritEnv`,
+   * `programs`) or CLI background `runningCode` evolved.
+   */
+  private carryCompatible(confirmed: Confirmed, launch: Launch, project: ProjectConfig | undefined): boolean {
+    const account = this.bindingOf(confirmed.account)
+    // With `strictProjectConfig`, the recorded full launch hash must match the exact current project digest and session parts.
+    if (confirmed.bindingHash !== undefined && launch.bindingHash !== confirmed.bindingHash) return false
+    if (
+      !matchesLegacyCompatibleLaunch(this.context, launch.command, this.agent.args, this.selection, confirmed, project, account, {
+        strictFullHash: true,
+      })
+    )
+      return false
+    const base = confirmed.account ? this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode) : undefined
+    for (const task of Object.values(this.state.tasks)) {
+      if (task.acp.launchHash !== confirmed.launchHash) continue
+      task.acp.launchHash = launch.hash
+      task.acp.definitionHash = launch.definitionHash
+      task.acp.bindingHash = launch.bindingHash
+      if (base && task.acp.accountBase !== undefined) task.acp.accountBase = base.hash
+    }
+    this.mark()
+    return true
+  }
+
+  private carryCompatibleDefinition(confirmed: Confirmed, launch: Launch): boolean {
+    const recorded = confirmed.definitionHash ?? confirmed.launchHash
+    const account = this.bindingOf(confirmed.account)
+    const sameBinding =
+      confirmed.bindingHash !== undefined
+        ? launch.bindingHash === confirmed.bindingHash
+        : matchesLegacyCompatibleLaunch(this.context, launch.command, this.agent.args, this.selection, confirmed, undefined, account)
+    if (!sameBinding) return false
+    let updated = false
+    for (const task of Object.values(this.state.tasks)) {
+      const taskRecorded = task.acp.definitionHash ?? task.acp.launchHash
+      if (taskRecorded !== recorded && (confirmed.bindingHash === undefined || task.acp.bindingHash !== confirmed.bindingHash)) continue
+      try {
+        const taskFolders = storedFolders(task.acp)
+        const taskLaunch = this.currentLaunch(undefined, taskFolders, task.acp.route, task.acp.launchMode, task.acp.account)
+        if (task.acp.account && task.acp.accountBase !== undefined) {
+          task.acp.accountBase = this.currentLaunch(undefined, taskFolders, task.acp.route, task.acp.launchMode).hash
+        }
+        task.acp.launchHash = taskLaunch.hash
+        task.acp.definitionHash = taskLaunch.definitionHash
+        task.acp.bindingHash = taskLaunch.bindingHash
+        updated = true
+      } catch {
+        // Another session's removed account or unsupported route must not block this session from migrating.
+      }
+    }
+    if (updated) this.mark()
+    return true
+  }
+
+  /**
+   * A session confirmed on exactly the definition this one was moved from goes on with this one.
    */
   private carryMoved(confirmed: Confirmed, launch: Launch, project: ProjectConfig | undefined): boolean {
     const earlier = earlierLaunch(
@@ -3677,6 +3816,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // The record alone: the session did nothing, so its place in the list and its revision stay.
       task.acp.launchHash = launch.hash
       task.acp.definitionHash = launch.definitionHash
+      task.acp.bindingHash = launch.bindingHash
       if (base && task.acp.accountBase !== undefined) task.acp.accountBase = base.hash
     }
     this.mark()
@@ -3693,10 +3833,17 @@ export class AgentRuntime implements Bridge, SizedBridge {
       confirmed.launchMode,
       this.bindingOf(confirmed.account),
     )
-    if (!earlier || (earlier.definitionHash !== recorded && earlier.hash !== confirmed.launchHash)) return false
+    if (
+      !earlier
+      || (earlier.definitionHash !== recorded
+        && earlier.hash !== confirmed.launchHash
+        && (confirmed.bindingHash === undefined || earlier.bindingHash !== confirmed.bindingHash))
+    )
+      return false
     let updated = false
     for (const task of Object.values(this.state.tasks)) {
-      if ((task.acp.definitionHash ?? task.acp.launchHash) !== recorded) continue
+      const taskRecorded = task.acp.definitionHash ?? task.acp.launchHash
+      if (taskRecorded !== recorded && (confirmed.bindingHash === undefined || task.acp.bindingHash !== confirmed.bindingHash)) continue
       try {
         const taskFolders = storedFolders(task.acp)
         const taskLaunch = this.currentLaunch(undefined, taskFolders, task.acp.route, task.acp.launchMode, task.acp.account)
@@ -3705,6 +3852,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
         task.acp.launchHash = taskLaunch.hash
         task.acp.definitionHash = taskLaunch.definitionHash
+        task.acp.bindingHash = taskLaunch.bindingHash
         updated = true
       } catch {
         // Another session's removed account or unsupported route must not block this session from migrating.
@@ -5160,7 +5308,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       })
       command = finalLaunch.command
       if (taskNow && preloaded && finalLaunch.hash !== taskNow.acp.launchHash) {
-        taskNow.acp.definitionHash ??= finalLaunch.definitionHash
+        taskNow.acp.definitionHash = finalLaunch.definitionHash
+        taskNow.acp.bindingHash = finalLaunch.bindingHash
         taskNow.acp.launchHash = finalLaunch.hash
         if (taskNow.acp.account) {
           taskNow.acp.accountBase = this.currentLaunch(preloaded, confirmed.folders, confirmed.route, confirmed.launchMode).hash

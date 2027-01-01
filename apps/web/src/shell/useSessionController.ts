@@ -9,6 +9,7 @@ import {
   isStatefulNotificationKind,
   parseModelChoice,
   readsProjectFiles,
+  serviceChoice,
   type AppSnapshot,
   type HostNotificationItem,
   type NotificationCategory,
@@ -96,6 +97,7 @@ import {
   findHarness,
   findProvider,
   harnessName as harnessLabel,
+  resolveRouteServiceModel,
   runningHarness,
   sessionHarness,
   sessionModel,
@@ -580,8 +582,9 @@ export function useSessionController({
       const code = cause.code
       setStopped(previous => new Map(previous).set(sessionId, code))
       setRefused(previous => new Map(previous).set(sessionId, what))
-      // The lost-session notice explains what went wrong and offers recovery in place of a second generic error.
-      if (code === 'harness-session-lost') return true
+      // Any input-locking stop notice owns the recovery guidance above the composer so a duplicate error banner with a
+      // dead Retry button does not appear underneath it.
+      if (stopLocksInput(code)) return true
     }
   }
   const clearHomeRefused = (sessionId: string) =>
@@ -2458,9 +2461,28 @@ export function useSessionController({
   ): Promise<boolean> => {
     if (selectedId === null) return false
     const { inPlace, ...configMove } = options ?? {}
-    const permission = current?.config?.find(option => option.id === configId)?.category === 'mode'
-    const request = beginConfig(selectedId, configId, value, permission ? { ...configMove, blocksSend: 'permission' } : configMove)
-    return request ? sendConfig(selectedId, request, undefined, inPlace ?? false) : false
+    const option = current?.config?.find(item => item.id === configId)
+    const permission = option?.category === 'mode'
+    const route = current?.summary.modelRoute
+    const targetError = sessionTarget ? submission.errorCodeFor(sessionTarget) : undefined
+    const routeRefreshNeeded = targetError === 'model-route-changed' || current?.messages.at(-1)?.errorCode === 'model-route-changed'
+    const effectiveValue =
+      !configMove.account
+      && !configMove.reseed
+      && option?.category === 'model'
+      && route
+      && Boolean(runningInfo?.capabilities.models.routeSwitch)
+      && !parseModelChoice(value)
+      && routeRefreshNeeded
+        ? serviceChoice({ providerId: route.providerId, model: resolveRouteServiceModel(catalog, route, option, value) })
+        : value
+    const request = beginConfig(selectedId, configId, effectiveValue, permission ? { ...configMove, blocksSend: 'permission' } : configMove)
+    if (!request) return false
+    const ok = await sendConfig(selectedId, request, undefined, inPlace ?? false)
+    if (ok && option?.category === 'model' && sessionTarget && targetError === 'model-route-changed') {
+      submission.setError('', sessionTarget)
+    }
+    return ok
   }
 
   /** Coalesce only model-panel choices. Permission changes, route changes and receipt retries never enter this queue. */

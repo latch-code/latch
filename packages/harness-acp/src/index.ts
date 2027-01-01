@@ -236,7 +236,7 @@ export async function directRouteFor(record: AgentRecord, timeoutMs = 10_000): P
  * `migratedFrom` keeps the previous confirmed path so existing sessions carry their launch fingerprint forward.
  */
 export function canonicalBindingFor(record: AgentRecord): AgentRecord | undefined {
-  if (record.confirmedCommand === undefined || record.offer) return undefined
+  if (record.confirmedCommand === undefined || record.offer?.owned) return undefined
   const canonicalConfirmed = canonicalMultishellCommand(record.confirmedCommand)
   if (!canonicalConfirmed || canonicalConfirmed === record.confirmedCommand) return undefined
   const nextCommand =

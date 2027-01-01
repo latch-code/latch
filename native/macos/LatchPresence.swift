@@ -692,7 +692,8 @@ final class Authentication {
         MainActor.assumeIsolated {
           if success { self.finish(result: "approved", method: method); return }
           switch code {
-          case .userCancel?, .authenticationFailed?, .userFallback?, .systemCancel?, .appCancel?: self.finish(result: "denied")
+          case .systemCancel?, .appCancel?: self.finish(result: "cancelled")
+          case .userCancel?, .authenticationFailed?, .userFallback?: self.finish(result: "denied")
           case .passcodeNotSet?: self.finish(result: "error", error: "此 Mac 未设置登录密码或 Touch ID")
           // Too many failed fingers: the next run cannot use Touch ID and takes the login password, which unlocks it.
           case .biometryLockout?: self.finish(result: "error", error: "biometry-lockout")

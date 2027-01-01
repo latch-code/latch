@@ -6267,8 +6267,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         agents: customAgents,
         migrateChats: migrateAgentChats,
         bindHarness: bindUnconfirmedHarness,
-        prepareSwitch: caller => async (agent, sessionId) => {
+        prepareSwitch: caller => async (agent, sessionId, options) => {
           const actor = agentAccess(caller, true)
+          if (options?.sameHarnessRecovery) {
+            if (!sessionId || !(await hub!.sessionStopReason(sessionId)))
+              throw new AppError(409, 'agent-harness-fixed', '当前对话仍可继续；只有在更换运行方式或原对话已停止接收输入时才能开启新对话。')
+          }
           if (sessionId) await assertChatMovable(sessionId)
           actor.authorize()
           agentAccess(caller)
@@ -8737,8 +8741,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
       refresh()
     }
-    function autoTeamDenied(): AppError {
-      return new AppError(409, 'auto-team-not-authorized', '当前回合没有自动组队权限。')
+    function autoTeamDenied(reason = '当前回合没有自动组队权限。'): AppError {
+      return new AppError(409, 'auto-team-not-authorized', reason)
     }
 
     async function projectWorktreeSupported(projectId: string): Promise<boolean> {
@@ -8780,7 +8784,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         throw new AppError(409, 'auto-team-project', '请为自动组队选择能创建独立工作树的项目。')
       if (choice.owner) {
         agentAccess(caller, true)
-        if (!codeDispatchGrant(choice.owner)) throw autoTeamDenied()
+        if (!codeDispatchGrant(choice.owner)) throw autoTeamDenied('请先在这个个人 Agent 的设置里开启「允许派活」后再使用自动组队。')
       }
       if (input.autoTeamEdits) recheck(caller, 'approve:standard')
       const acceptance = checkedAcceptance(input.acceptance)
@@ -8820,10 +8824,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** The lease belongs to a live run, the originating human input, the project, and the same current device. */
     function authorizeAutomaticTeam(turn: AutoTeamTurn, sessionId: string): void {
+      if (autoTeamTurns.get(sessionId) !== turn) throw autoTeamDenied('当前回合没有激活自动组队，请重新开启自动组队后发送。')
+      if (turn.expires <= now()) throw autoTeamDenied('本轮自动组队授权已超过 10 分钟有效期，请在新一轮消息中重新发起。')
       if (
-        autoTeamTurns.get(sessionId) !== turn
-        || turn.expires <= now()
-        || sessionLifecycle.stopping
+        sessionLifecycle.stopping
         || hub!.sessionRecord(sessionId)?.archived
         || hub!.pageOriginOf(sessionId)
         || hub!.automationOf(sessionId)
@@ -8831,27 +8835,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || hub!.outsideStartOf(sessionId)
         || teams.memberOf(sessionId)
       )
-        throw autoTeamDenied()
+        throw autoTeamDenied('当前会话处于归档、无人值守、外部来源或团队成员状态，不能自动组队。')
       const { caller } = turn
       recheck(caller, 'run')
       if (turn.edits) recheck(caller, 'approve:standard')
       checkPrivateSession(caller, sessionId, true)
-      if (turn.specialists.length && !hub!.agentPrivate(sessionId)) throw autoTeamDenied()
+      if (turn.specialists.length && !hub!.agentPrivate(sessionId))
+        throw autoTeamDenied('包含个人 Agent 专员的自动组队只能在私有会话中运行。')
       if (turn.owner) {
         const granted = consultationTurns.forCodeRun(sessionId, turn.runId)
         const chat = customAgents.chat(turn.owner)
+        if (!codeDispatchGrant(turn.owner)) throw autoTeamDenied('这个个人 Agent 的「允许派活」已关闭，无法执行自动组队。')
         if (
           granted.owner !== turn.owner
           || granted.caller.device.id !== caller.device.id
           || granted.requestId !== turn.requestId
           || sessionOwner(sessionId) !== turn.owner
-          || !codeDispatchGrant(turn.owner)
           || !chat
           || ((chat.state !== 'ready' || chat.sessionId !== sessionId)
             && !(chat.state === 'starting' && customAgents.knowsChatStart(turn.owner, caller.device.id, turn.requestId)))
         )
-          throw autoTeamDenied()
-      } else if (sessionOwner(sessionId)) throw autoTeamDenied()
+          throw autoTeamDenied('自动组队仅限本人在个人 Agent 主对话中直接发送消息触发。')
+      } else if (sessionOwner(sessionId)) throw autoTeamDenied('个人 Agent 会话中的自动组队缺少本人当轮授权。')
     }
 
     async function maybeStartAutomaticTeam(
@@ -8894,7 +8899,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const alias = turn.specialistsByEntry.get(item.key)
         if (!alias) return undefined
         const selected = turn.specialists.find(option => option.alias === alias)
-        if (!selected) throw autoTeamDenied()
+        if (!selected) throw autoTeamDenied(`未授权的专员别名「${alias}」，请仅使用本轮已选的个人 Agent。`)
         return selected
       })
       turn.used = true
@@ -12601,6 +12606,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!isProviderKind(record.kind)) return undefined
       const apiKey = keyFor(record)
       const models = record.models.length ? [...record.models] : [record.defaultModel]
+      const wired = wiredModel(record)
+      const managedLoopback = Boolean(wired?.service && !wired.address)
       return {
         kind: record.kind,
         baseURL: record.baseURL,
@@ -12608,6 +12615,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         models,
         ...(record.modelCapabilities ? { modelCapabilities: structuredClone(record.modelCapabilities) } : {}),
         fingerprint: providerFingerprint(record),
+        ...(managedLoopback ? { managedLoopback: true as const } : {}),
       }
     }
 
@@ -22456,6 +22464,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       // New topics of 通用 use its configured Harness in its fixed home; ordinary Code sessions choose their own context.
       if (!input.autoTeam && (input.autoTeamAgents || input.autoTeamEdits)) throw autoTeamDenied()
+      if (input.autoTeam && (input.fileRefs?.length || input.attachmentIds?.length))
+        throw autoTeamDenied('自行组队只接收文字，请先移除附件和文件引用。')
       if (
         input.autoTeam
         && (input.editOf
@@ -22469,8 +22479,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || teamMember
           || seed
           || privateFrom
-          || input.fileRefs?.length
-          || input.attachmentIds?.length
           || mentionsConversationReference(input.prompt)
           || (input.worktree && input.worktree !== true && input.worktree.from === 'pr'))
       )
@@ -23652,14 +23660,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       let auto: AutoTeamInput | undefined
       if (!input.autoTeam && (input.autoTeamAgents || input.autoTeamEdits)) throw autoTeamDenied()
       if (input.autoTeam) {
+        if (input.fileRefs?.length || input.attachmentIds?.length) throw autoTeamDenied('自行组队只接收文字，请先移除附件和文件引用。')
         if (
           input.queue
           || input.steer
           || input.teamRequest
           || input.teamSplit
           || input.freshContext
-          || input.fileRefs?.length
-          || input.attachmentIds?.length
           || withoutPrivateContext
           || carriesOutsideContent
           || unattended
@@ -27093,8 +27100,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (confirmed) {
           if (confirmed.found) next.confirmedCommand = confirmed.found
           else delete next.confirmedCommand
-          // What runs is the person's choice from here: no earlier definition's sessions continue on it, and no start moves it.
-          delete next.migratedFrom
+          // An owner-confirmed update carries sessions confirmed on the prior confirmed definition forward, while marking
+          // `routeKept` so automatic preset migrations do not overwrite the owner's choice.
+          if (current.confirmedCommand !== undefined && !legacy) {
+            next.migratedFrom = {
+              command: current.command,
+              args: [...current.args],
+              confirmedCommand: current.confirmedCommand,
+              env: { ...current.env },
+            }
+          } else {
+            delete next.migratedFrom
+          }
           next.routeKept = true
         }
         const hash = changed || stepup !== 'none' ? checkAgent(next) : undefined

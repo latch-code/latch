@@ -656,6 +656,7 @@ export class PresenceService {
    * invitation, or able to open host.sock, may ask to enroll; dismissing those dialogs must not lock the owner out.
    */
   private readonly denials = { device: 0, anonymous: 0 }
+  private readonly lastDenialAt = { device: 0, anonymous: 0 }
   private readonly cooldownUntil = { device: 0, anonymous: 0 }
 
   constructor(options: {
@@ -841,6 +842,7 @@ export class PresenceService {
     const kind = requesterKind(entry.requester)
     if (outcome.result === 'approved') {
       this.denials[kind] = 0
+      this.lastDenialAt[kind] = 0
       if (record.status === 'pending') {
         record.status = expired ? 'expired' : 'approved'
         record.method = outcome.method
@@ -848,10 +850,16 @@ export class PresenceService {
       return
     }
     if (outcome.result === 'denied') {
+      const now = this.now()
+      if (this.lastDenialAt[kind] > 0 && now - this.lastDenialAt[kind] > COOLDOWN_MS) {
+        this.denials[kind] = 0
+      }
+      this.lastDenialAt[kind] = now
       this.denials[kind] += 1
       if (this.denials[kind] >= DENIALS_BEFORE_COOLDOWN) {
         this.denials[kind] = 0
-        this.cooldownUntil[kind] = this.now() + COOLDOWN_MS
+        this.lastDenialAt[kind] = 0
+        this.cooldownUntil[kind] = now + COOLDOWN_MS
       }
     }
     if (record.status === 'pending' && outcome.result === 'error' && outcome.failure) record.failure = outcome.failure

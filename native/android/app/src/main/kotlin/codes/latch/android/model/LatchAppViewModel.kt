@@ -592,6 +592,7 @@ data class LatchUiState(
   val confirmedInlineFiles: Set<String> = emptySet(),
   val sideQuestionAnswer: String? = null,
   val drafts: Map<String, String> = emptyMap(),
+  internal val retainedPrivateDraftIds: Set<String> = emptySet(),
   val followUpSteerPreferred: Boolean = true,
   val workItems: List<WorkBoardItem> = emptyList(),
   val workProposals: List<WorkProposalItem> = emptyList(),
@@ -818,17 +819,19 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     projectionGate.clear()
     _liveStreamState.value = LiveStreamSnapshot()
     _uiState.update {
+      val privateDraftIds = it.retainedPrivateDraftIds + it.personalAgents.mapNotNull { row -> row.chatSessionId }
       it.copy(
         privacyCurtainVisible = background || it.privacyCurtainVisible,
         contentWindowOpen = false,
         contentWindowExpiresAtMs = 0L,
-        projectAccess = null, projectPins = null, projectPinBusy = false, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectReviewId = null, workProposals = emptyList(), roomDrafts = emptyMap(), projectId = null, projectDetail = null,
-        projectBusy = false, projectDrafts = emptyMap(), projectStartDrafts = emptyMap(), unavailableProjects = emptySet(), projectAgents = emptyList(),
+        projectAccess = null, projectPins = null, projectPinBusy = false, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectReviewId = null, workProposals = emptyList(), roomDrafts = if (background) it.roomDrafts else emptyMap(), projectId = null, projectDetail = null,
+        projectBusy = false, projectDrafts = if (background) it.projectDrafts else emptyMap(), projectStartDrafts = if (background) it.projectStartDrafts else emptyMap(), unavailableProjects = emptySet(), projectAgents = emptyList(),
         notifications = it.notifications.filter { row -> row.projectId == null && row.agentId == null },
         agentMemories = emptyList(), agentMemoryProposals = emptyList(), agentBatches = emptyList(),
         personalAgents = emptyList(), automations = emptyList(), agentInstructions = null, agentRequest = null,
         agentProfileLoading = false, agentProfileError = false,
-        drafts = it.drafts.filterKeys { id -> !id.startsWith("agent_") && it.personalAgents.none { row -> row.chatSessionId == id } },
+        drafts = if (background) it.drafts else it.drafts.filterKeys { id -> !id.startsWith("agent_") && id !in privateDraftIds },
+        retainedPrivateDraftIds = if (background) privateDraftIds else emptySet(),
         activeQuestions = emptyList(),
         activeApprovals = emptyList(),
         loadingEarlier = false,
@@ -1458,8 +1461,47 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }
     queueExpiryJob?.cancel()
     queueExpiryJob = viewModelScope.launch {
-      delay((lease.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L))
-      if (_uiState.value.activeHostId == lease.hostId && _uiState.value.contentWindowExpiresAtMs == lease.expiresAtMs)
+      var activeLease = lease
+      while (true) {
+        val nowMs = System.currentTimeMillis()
+        val remainingMs = activeLease.expiresAtMs - nowMs
+        if (remainingMs <= 0L) break
+        val leadMs = 150_000L
+        if (!_uiState.value.biometricLockEnabled && remainingMs > 10_000L) {
+          if (remainingMs > leadMs) {
+            delay((remainingMs - leadMs).coerceAtLeast(5_000L))
+            continue
+          }
+          val canSign = {
+            workspaceClient === client &&
+              !client.transport.isClosed &&
+              !_uiState.value.privacyCurtainVisible &&
+              !_uiState.value.biometricLockEnabled &&
+              _uiState.value.activeHostId == activeLease.hostId
+          }
+          if (canSign()) {
+            val renewed = try {
+              withContext(Dispatchers.IO) { client.renewVerificationWindow(activeLease, canSign) }
+            } catch (cancelled: CancellationException) {
+              throw cancelled
+            } catch (_: Exception) {
+              null
+            }
+            if (renewed != null && renewed.expiresAtMs > activeLease.expiresAtMs) {
+              activeLease = renewed
+              _uiState.update { state ->
+                if (state.activeHostId == renewed.hostId && state.contentWindowOpen) {
+                  state.copy(contentWindowExpiresAtMs = renewed.expiresAtMs)
+                } else state
+              }
+              continue
+            }
+          }
+        }
+        delay((activeLease.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L))
+        break
+      }
+      if (_uiState.value.activeHostId == activeLease.hostId && _uiState.value.contentWindowExpiresAtMs == activeLease.expiresAtMs)
         withdrawContent()
     }
     restorePendingOutbox(client.profile.hostId, lease)
@@ -3537,6 +3579,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         selectedAgentId = prev.selectedAgentId?.takeIf { key -> roster.agents.any { it.id == key } },
         returnToAgentId = prev.returnToAgentId?.takeIf { key -> roster.agents.any { it.id == key } },
         drafts = agentDrafts(prev, roster.agents, same && access.full),
+        retainedPrivateDraftIds = emptySet(),
       )
     }
   }

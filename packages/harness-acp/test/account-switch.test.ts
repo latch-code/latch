@@ -18,7 +18,9 @@ import {
   type AcpAgentOptions,
   type AgentRecord,
 } from '../src/index.ts'
-import { accountEnvironment } from '../src/environment.ts'
+import { accountEnvironment, programPaths } from '../src/environment.ts'
+import { launchHash } from '../src/permission.ts'
+import { HARNESS_PROFILES } from '../src/profiles/index.ts'
 import { setClaudeQuery, type ClaudeQuery } from '../src/wires/claude.ts'
 import { claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
 import { storedState, writeStoredState } from './helpers/stored.ts'
@@ -467,6 +469,53 @@ describe('a session moving to another account of its preset', () => {
     expect((await reopened.detail(id)).summary.account).toBeUndefined()
     expect((await t.acp())[id]!.acp.acpSessionId).toBe(thread)
     await reopened.prompt(id, 'echo three', rid())
+    expect((await settled(reopened, id)).summary.status).toBe('idle')
+  })
+
+  it('recovers a pre-bindingHash legacy session off a removed peer account across profileVersion upgrades', async () => {
+    const t = await codexComputer(true)
+    const bridge = await t.open()
+    const id = await t.start(bridge, 'echo legacy-one')
+    const thread = (await t.acp())[id]!.acp.acpSessionId
+    await bridge.setConfig!(id, 'model', await t.model(bridge, id), { account: { id: 'codex-b', sameStore: true } })
+    await bridge.close()
+
+    // Rewrite persisted state to a pre-bindingHash record created under an earlier profileVersion.
+    const dataDir = join(t.root, 'data')
+    const state = (await storedState(dataDir)) as { tasks: Record<string, { acp: Record<string, unknown> }> }
+    const codexProfile = HARNESS_PROFILES.get('codex')!
+    const resolved = resolveCommand('codex')!
+    const legacyDef = {
+      resolvedCommand: resolved,
+      args: [] as string[],
+      definitionEnv: {},
+      accountDirectory: t.homeA,
+      presetId: 'codex',
+      profileVersion: Math.max(1, codexProfile.version - 1),
+      ...(codexProfile.permission.inheritEnv ? { inheritEnv: codexProfile.permission.inheritEnv } : {}),
+      programs: programPaths(codexProfile.permission),
+    }
+    const legacyOwnerHash = launchHash(legacyDef)
+    const legacyPeerHash = launchHash({
+      ...legacyDef,
+      account: { id: 'codex-b', accountDirectory: t.homeB, sharedSessions: { home: t.homeA } },
+    })
+    const acp = state.tasks[id]!.acp
+    delete acp.bindingHash
+    acp.definitionHash = legacyOwnerHash
+    acp.accountBase = legacyOwnerHash
+    acp.launchHash = legacyPeerHash
+    await writeStoredState(dataDir, state)
+
+    t.bindings.delete('codex-b')
+    const reopened = await t.open()
+    await expect(reopened.prompt(id, 'echo blocked', rid())).rejects.toMatchObject({ code: 'harness-account-unavailable' })
+    await reopened.setConfig!(id, 'model', await t.model(reopened, id), { account: { id: 'codex', sameStore: true } })
+    const migratedAcp = (await t.acp())[id]!.acp
+    expect(migratedAcp.acpSessionId).toBe(thread)
+    expect(migratedAcp.bindingHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(migratedAcp.definitionHash).not.toBe(legacyOwnerHash)
+    await reopened.prompt(id, 'echo legacy-recovered', rid())
     expect((await settled(reopened, id)).summary.status).toBe('idle')
   })
 
