@@ -489,6 +489,19 @@
   flex-shrink: 0;
   margin-left: var(--sp-8);
 }
+@media (max-width: 640px) {
+  .message-system.is-failed {
+    flex-wrap: wrap;
+    row-gap: var(--sp-4);
+  }
+  .message-system.is-failed p {
+    /* Keep the first line for the icon and reason, even with several actions. */
+    flex-basis: calc(100% - 24px);
+  }
+  .message-system.is-failed p + .ui-button {
+    margin-left: var(--sp-16);
+  }
+}
 /* Where a session came from, above its first turn. */
 .fork-origin {
   margin-bottom: var(--sp-16);
