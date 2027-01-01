@@ -14,15 +14,24 @@ const API = {
 } as const
 
 /**
- * The output cap and compaction headroom for a model whose window the service declared. dsh-compaction-basic starts at
- * `floor(min(W × 0.8, W − O − headroomTokens))`, where O is the request's output cap: the model's `maxTokens`, else
- * llm-pi-ai's `defaultMaxTokens` of 128,000, and headroom defaults to 65,536 (its README, "Tuning when condensation
- * starts"). Left alone, a 64,000 window never compacts and a 200,000 one compacts above 6,464 tokens. A quarter of the
- * window for output (at most 32,768) and an eighth for headroom (at most the default) start it at 62.5% of a 64,000 or
- * 128,000 window, 71% of 200,000 and 80% of 1,000,000.
+ * The output cap, the compaction headroom and the share of the window compaction starts at, for a model's window. Before
+ * 0.4.0 dsh-compaction-basic starts at `floor(min(W × thresholdRatio, W − O − headroomTokens))`, where O is the request's
+ * output cap: the model's `maxTokens`, else llm-pi-ai's `defaultMaxTokens` of 128,000; the ratio defaults to 0.8 and the
+ * headroom to 65,536 (its README, "Tuning when condensation starts"). Left alone, a 64,000 window never compacts and a
+ * 200,000 one compacts above 6,464 tokens. A quarter of the window for output (at most 32,768) and an eighth for headroom
+ * (at most the default) start it at 62.5% of a 64,000 or 128,000 window, 71% of 200,000 and 80% of 1,000,000.
+ *
+ * From 0.4.0 it starts at `floor(min(W × thresholdRatio, W − headroomTokens))` with a ratio of 0.9, which is too late:
+ * llm-pi-ai counts 3.5 characters a token where dsh counts 4, and lowers a reply's cap to one token before that start, so
+ * a full conversation was never compacted and every reply cut without an error (64,000 to 200,000, in real runs of
+ * 0.4.0-rc.2). The ratio given here keeps every version at the start above.
  */
-export function dshWindowBudget(window: number): { maxTokens: number; headroomTokens: number } {
-  return { maxTokens: Math.min(32_768, Math.floor(window / 4)), headroomTokens: Math.min(65_536, Math.floor(window / 8)) }
+export function dshWindowBudget(window: number): { maxTokens: number; headroomTokens: number; thresholdRatio: number } {
+  const maxTokens = Math.min(32_768, Math.floor(window / 4))
+  const headroomTokens = Math.min(65_536, Math.floor(window / 8))
+  // Three places, rounded down: never later than the start itself.
+  const share = Math.floor(((window - maxTokens - headroomTokens) / window) * 1_000) / 1_000
+  return { maxTokens, headroomTokens, thresholdRatio: Math.min(0.8, share) }
 }
 
 const MINIMUM_VERSION = {
@@ -90,11 +99,10 @@ export const dshProfile: HarnessProfile = {
           id: 'compaction-basic',
           disabled: false,
           config: {
-            modelPolicies: place.models.map(({ id, capabilities }) => ({
-              provider,
-              model: id,
-              headroomTokens: dshWindowBudget(routeContextTokens(id, capabilities?.contextTokens)).headroomTokens,
-            })),
+            modelPolicies: place.models.map(({ id, capabilities }) => {
+              const { headroomTokens, thresholdRatio } = dshWindowBudget(routeContextTokens(id, capabilities?.contextTokens))
+              return { provider, model: id, headroomTokens, thresholdRatio }
+            }),
           },
         },
         { id: 'acp', disabled: false, config: selection },

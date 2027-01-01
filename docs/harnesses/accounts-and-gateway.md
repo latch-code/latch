@@ -90,6 +90,7 @@ Latch 绝不调用 `authenticate`、绝不读取钥匙串或 CLI 登录令牌文
 | Grok Build（实验性） | 三种协议 | `1.0.77` | 私有 `GROK_HOME` 写 0600 `config.toml` 并禁用从真实 HOME 继承的 Claude/Cursor MCP、插件与钩子；**`credentialInherited`** |
 | Antigravity、Cursor | 不支持（`ownModelsOnly`） | — | Cursor 推理走自有云端；Antigravity Gemini API key 路线网关暂未实现 Gemini 协议 |
 
+- **DeepSeek Harness 的压缩起点**：由 `profiles/dsh.ts` 的 `dshWindowBudget` 按窗口显式给出，各版本相同：64K 与 128K 的 62.5%、200K 的 71%、更大窗口的 80%。0.4.0 起其自有默认（预留之外的 90%）晚于它内置 pi-ai 缩减回复上限的位置，对话写满后不会压缩，每条回复只剩 1 个 token 且不报错。
 - **子进程凭据清理与 `credentialInherited`**：所有经环境注入回环凭据 `lmg1.` 的 Harness 在挂载 Latch 自有 MCP 服务器（技能、浏览器、`latch-mcp` 桥）时均显式置空凭据变量；但 Qwen、goose、Grok 无官方工具子进程环境清理开关，其运行的 shell 命令、钩子与自有 MCP 仍可读到该短期回环凭据（仅限本机当前会话已选服务有效，进程退出即废，界面悬停明确提示 `credentialInherited`）。交付前强制校验 0600 临时目录无符号链接、变量名全在 `envNames` 白名单且 CLI 版本已过门槛，异步准备后二次复核命令与项目授权（失败即吊销凭据）。
 
 ## 新版本提示

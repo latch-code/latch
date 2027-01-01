@@ -77,24 +77,34 @@ describe('a declared context window on the gateway wires', () => {
     ])
     expect(patch.find(entry => entry.id === 'compaction-basic')!.config).toEqual({
       modelPolicies: [
-        { provider: 'latch-gateway', model: 'small', headroomTokens: 8_000 },
-        { provider: 'latch-gateway', model: 'plain', headroomTokens: dshWindowBudget(512_000).headroomTokens },
+        { provider: 'latch-gateway', model: 'small', headroomTokens: 8_000, thresholdRatio: 0.625 },
+        { provider: 'latch-gateway', model: 'plain', headroomTokens: dshWindowBudget(512_000).headroomTokens, thresholdRatio: 0.8 },
       ],
     })
-    // dsh-compaction-basic starts at floor(min(W × 0.8, W − O − headroom)) and keeps 16% of W − O: always a positive start
-    // below the window, above what it keeps.
-    for (const window of [1024, 64_000, 128_000, 200_000, 1_000_000, 16_777_216]) {
-      const { maxTokens, headroomTokens } = dshWindowBudget(window)
-      const start = Math.floor(Math.min(window * 0.8, window - maxTokens - headroomTokens))
-      expect(start, String(window)).toBeGreaterThan(Math.floor((window - maxTokens) * 0.16))
-      expect(start).toBeLessThan(window)
-    }
-    expect(
-      [64_000, 200_000, 1_000_000].map(window => {
-        const { maxTokens, headroomTokens } = dshWindowBudget(window)
-        return Math.floor(Math.min(window * 0.8, window - maxTokens - headroomTokens))
-      }),
-    ).toEqual([40_000, 142_232, 800_000])
+  })
+
+  it.each([
+    [1024, 640],
+    [32_000, 20_000],
+    [64_000, 40_000],
+    [128_000, 80_000],
+    [174_000, 119_364],
+    [200_000, 142_200],
+    [512_000, 409_600],
+    [1_000_000, 800_000],
+    [16_777_216, 13_421_772],
+  ])('starts DeepSeek Harness’s compaction of a window of %i at the same place in every version', (window, start) => {
+    const { maxTokens, headroomTokens, thresholdRatio } = dshWindowBudget(window)
+    // Before 0.4.0 it also takes the reply's cap off, and keeps the newest 16% of what is left word for word.
+    expect(Math.floor(Math.min(window * thresholdRatio, window - maxTokens - headroomTokens))).toBe(start)
+    expect(start).toBeGreaterThan(Math.floor((window - maxTokens) * 0.16))
+    expect(Math.floor(Math.min(window * thresholdRatio, window - headroomTokens))).toBe(start)
+    // From 0.4.0 compaction is off unless what the start leaves free holds a whole summary, less a quarter kept for error.
+    const room = window - start
+    const summary = Math.min(headroomTokens, Math.floor(room - Math.min(32_768, room / 4)))
+    expect(summary).toBeGreaterThanOrEqual(Math.min(16_384, headroomTokens))
+    // llm-pi-ai counts 3.5 characters a token where dsh counts 4, and leaves a reply what that count and 4,096 leave free.
+    if (window >= 64_000) expect(window - (start * 4) / 3.5 - 4_096).toBeGreaterThan(maxTokens * 0.85)
   })
 
   it('tells Claude a declared window through its own settings, the same on the adapter and directly, and the default without one', () => {
