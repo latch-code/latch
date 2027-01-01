@@ -50,7 +50,7 @@ export async function commitAll(store: AcpStore, state: AcpState<StoredRow>, ids
 export async function writeStoredState(dataDir: string, state: unknown): Promise<void> {
   const store = createAcpStore(dataDir)
   try {
-    await store.load()
+    for (const task of Object.values((await store.load()).tasks)) await store.loadRows(task)
     await commitAll(store, state as AcpState)
   } finally {
     await store.close()

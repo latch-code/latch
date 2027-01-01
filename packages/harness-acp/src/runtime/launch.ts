@@ -100,7 +100,7 @@ async function matchProjectFolderPath(
   return undefined
 }
 
-export async function stillListed(ctx: RuntimeContext, task: AcpTask): Promise<boolean> {
+export async function stillListed(ctx: RuntimeContext, task: Pick<AcpTask, 'summary' | 'acp'>): Promise<boolean> {
   const { workspaceId, folders } = task.summary
   // A session brought in works in a directory at or below the primary folder: it must still be the one it was then.
   const imported = task.acp.imported

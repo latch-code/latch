@@ -8,10 +8,12 @@ export interface SessionSize {
   messages: number
 }
 
-/** A driver of this repository that tells its largest sessions. Not part of the plugin SDK's `Bridge`. */
+/** What a driver of this repository tells of its sessions without reading them. Not part of the plugin SDK's `Bridge`. */
 export interface SizedBridge {
   /** The `limit` largest by stored bytes, largest first. */
   largestSessions(limit: number): SessionSize[]
+  /** False only when it is known that no row of the session has an attachment. */
+  mayHaveAttachments(sessionId: string): boolean
 }
 
 export function isSizedBridge(bridge: object): bridge is SizedBridge {
@@ -20,16 +22,17 @@ export function isSizedBridge(bridge: object): bridge is SizedBridge {
 
 /**
  * Reads lengths only and walks no session: on a machine short of memory, touching every row of the largest sessions
- * would bring them back from swap and stall the Host that is being asked why it stalls.
+ * would bring them back from swap and stall the Host that is being asked why it stalls. `rows`: how many a session has.
  */
 export function largestSessions(
   bytes: ReadonlyMap<string, number>,
-  tasks: Readonly<Record<string, { messages: readonly unknown[] }>>,
+  tasks: Readonly<Record<string, unknown>>,
   limit: number,
+  rows: (sessionId: string) => number,
 ): SessionSize[] {
   return [...bytes]
     .filter(([id]) => Object.hasOwn(tasks, id))
     .toSorted((a, b) => b[1] - a[1])
     .slice(0, limit)
-    .map(([sessionId, size]) => ({ sessionId, bytes: size, messages: tasks[sessionId]!.messages.length }))
+    .map(([sessionId, size]) => ({ sessionId, bytes: size, messages: rows(sessionId) }))
 }

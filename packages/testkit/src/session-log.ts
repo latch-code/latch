@@ -29,7 +29,8 @@ export async function readStoredSession<Task = Fields>(file: string): Promise<St
     if (!subagent) return record
     return { ...record, subagent: { ...subagent, steps: Array.from({ length: subagent.steps }, (_, step) => row(`${key}/${step}`)) } }
   }
-  const { acp, ...task } = head.get('task') as Fields & { acp: Fields }
+  // What the head says of the rows is a copy.
+  const { acp, rows: _facts, ...task } = head.get('task') as Fields & { acp: Fields }
   const receipts: Fields = {}
   for (const key of Object.keys(h)) {
     const value = head.get(key)

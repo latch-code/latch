@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { closeSync, openSync, readFileSync } from 'node:fs'
 import { constants, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
@@ -79,8 +80,23 @@ export interface SessionLogsOptions extends SessionStoreOptions {
 export interface SessionLogs {
   /** Reads the head records of every session. `verify` may read bodies, and a session whose body fails is held back. */
   open<H, S>(parsers: SessionStoreParsers<H, S, LogRecord, LogCommit>): Promise<SessionStoreLoaded<H, S>>
-  /** Gives the current body records in the order of the file. A log that does not check out is held back: `false`. */
+  /**
+   * Gives the current body records in the order of the file. A log that does not check out is held back: `false`. Once the
+   * store is open, a file that cannot be read now (no handle left, an input error) throws instead: nothing is known of it.
+   */
   body(id: string, each: (key: string, text: string) => void): Promise<boolean>
+  /** As `body`, at once: holds the event loop for as long as it takes. */
+  bodyNow(id: string, each: (key: string, text: string) => void): boolean
+  /**
+   * As `body`, for the records `choose` names by what `look` said of them. `look` is given every record, also one that a
+   * later one of the same key replaces.
+   */
+  pick<T>(
+    id: string,
+    look: (key: string, json: Buffer) => T,
+    choose: (seen: ReadonlyMap<string, T>) => Iterable<string>,
+    each: (key: string, text: string) => void,
+  ): Promise<boolean>
   /** Appends what changed; the first commit of a session without a log takes the whole session. Answers the bytes written. */
   commit(id: string, commit: LogCommit): Promise<number>
   /**
@@ -123,6 +139,9 @@ function firstLine(id: string): Buffer {
   return Buffer.from(`["latch-session",1,${JSON.stringify(id)}]\n`)
 }
 
+/** A body record's own JSON, out of its line. */
+const jsonOf = (key: string, line: Buffer): Buffer => line.subarray(key.length + 8, line.length - 2)
+
 const isCommit = (line: Buffer): boolean => line.subarray(0, COMMIT.length).equals(COMMIT)
 
 /** The CRC-32 a commit line should name: `crc` of the records before it, and its own bytes up to that number. */
@@ -138,8 +157,8 @@ function holdsCommit(bytes: Buffer): boolean {
   return false
 }
 
-async function readAt(handle: FileHandle, from: number, to: number): Promise<Buffer> {
-  const bytes = Buffer.allocUnsafe(to - from)
+async function readAt(handle: FileHandle, from: number, to: number, into?: Buffer): Promise<Buffer> {
+  const bytes = into?.subarray(0, to - from) ?? Buffer.allocUnsafe(to - from)
   let done = 0
   while (done < bytes.length) {
     const { bytesRead } = await handle.read(bytes, done, bytes.length - done, from + done)
@@ -179,26 +198,26 @@ function slices(label: Parameters<typeof blockingSection>[0]) {
   }
 }
 
+/** Calls `each` with the whole lines of these bytes, which begin at `at`, and answers how many bytes they take. */
+function wholeLines(bytes: Buffer, at: number, each: (line: Buffer, offset: number) => void): number {
+  let start = 0
+  for (let stop = bytes.indexOf(10); stop >= 0; stop = bytes.indexOf(10, start)) {
+    each(bytes.subarray(start, stop + 1), at + start)
+    start = stop + 1
+  }
+  return start
+}
+
 /** Calls `each` with every line of the first `end` bytes. */
 async function eachLine(handle: FileHandle, end: number, each: (line: Buffer, offset: number) => void): Promise<void> {
   let at = 0
   let size = CHUNK_BYTES
   while (at < end) {
     const bytes = await readAt(handle, at, Math.min(end, at + size))
-    let start = 0
-    timedSync(
-      'store.load.hash',
-      () => {
-        for (let stop = bytes.indexOf(10); stop >= 0; stop = bytes.indexOf(10, start)) {
-          each(bytes.subarray(start, stop + 1), at + start)
-          start = stop + 1
-        }
-      },
-      bytes.length,
-    )
-    if (start === 0 && at + size >= end) throw new SessionHeld('unreadable', 'A line has no end')
-    size = start === 0 ? size * 2 : CHUNK_BYTES
-    at += start
+    const read = timedSync('store.load.hash', () => wholeLines(bytes, at, each), bytes.length)
+    if (read === 0 && at + size >= end) throw new SessionHeld('unreadable', 'A line has no end')
+    size = read === 0 ? size * 2 : CHUNK_BYTES
+    at += read
   }
 }
 
@@ -227,34 +246,44 @@ async function eachRecord(
   }
 }
 
-/** The places of the current body records, from a log whose every commit checks out. */
-async function scan(handle: FileHandle, good: number): Promise<Map<string, Place>> {
+/** What the lines of a log say, taken one after the other: where its current body records are (`end`). */
+function scanner(look?: (key: string, json: Buffer) => void) {
   const body = new Map<string, Place>()
-  let changed: Array<readonly [string, Place | undefined]> = []
   let begin = 0
   let crc = 0
-  await eachLine(handle, good, (line, offset) => {
-    const kind = line[2]
-    if (isCommit(line)) {
-      const check = COMMIT_CHECK.exec(line.toString('latin1', Math.max(0, line.length - 100)))
-      if (!check || Number(check[1]) !== begin || Number(check[2]) !== sumOf(line, crc))
-        throw new SessionHeld('invalid', 'A commit does not check out')
-      for (const [key, place] of changed)
-        if (place) body.set(key, place)
-        else body.delete(key)
-      changed = []
-      begin = offset + line.length
-      crc = 0
-      return
-    }
-    crc = crc32(line, crc)
-    if (kind !== 0x62 && kind !== 0x64) return
-    // `["b","<key>",` or `["d","<key>"]`
-    const key = line.toString('latin1', 6, line.indexOf(0x22, 6))
-    changed.push([key, kind === 0x62 ? [offset, line.length] : undefined])
-  })
-  if (begin !== good) throw new SessionHeld('invalid', 'The last commit has no end')
-  return body
+  return {
+    line(line: Buffer, offset: number): void {
+      if (isCommit(line)) {
+        const check = COMMIT_CHECK.exec(line.toString('latin1', Math.max(0, line.length - 100)))
+        if (!check || Number(check[1]) !== begin || Number(check[2]) !== sumOf(line, crc))
+          throw new SessionHeld('invalid', 'A commit does not check out')
+        begin = offset + line.length
+        crc = 0
+        return
+      }
+      crc = crc32(line, crc)
+      const kind = line[2]
+      if (kind !== 0x62 && kind !== 0x64) return
+      // `["b","<key>",` or `["d","<key>"]`
+      const key = line.toString('latin1', 6, line.indexOf(0x22, 6))
+      if (kind === 0x64) body.delete(key)
+      else {
+        body.set(key, [offset, line.length])
+        look?.(key, jsonOf(key, line))
+      }
+    },
+    /** What was read counts only once every commit up to `good` has checked out. */
+    end(good: number): Map<string, Place> {
+      if (begin !== good) throw new SessionHeld('invalid', 'The last commit has no end')
+      return body
+    },
+  }
+}
+
+async function scan(handle: FileHandle, good: number, look?: (key: string, json: Buffer) => void): Promise<Map<string, Place>> {
+  const lines = scanner(look)
+  await eachLine(handle, good, lines.line)
+  return lines.end(good)
 }
 
 interface CommitLine {
@@ -290,9 +319,11 @@ async function lastCommit(handle: FileHandle, size: number): Promise<{ commit: C
         const commit = parseCommit(line, from + start)
         if (commit) {
           let crc = 0
+          // One buffer for all of it: a Host that starts checks the last commit of every session.
+          const chunk = commit.b < from ? Buffer.allocUnsafe(Math.min(CHUNK_BYTES, from + start - commit.b)) : undefined
           for (let at = commit.b; at < from + start; at += CHUNK_BYTES) {
             const stop = Math.min(from + start, at + CHUNK_BYTES)
-            crc = crc32(at >= from ? bytes.subarray(at - from, stop - from) : await readAt(handle, at, stop), crc)
+            crc = crc32(at >= from ? bytes.subarray(at - from, stop - from) : await readAt(handle, at, stop, chunk), crc)
           }
           if (sumOf(line, crc) === commit.s) return { commit, good: from + end + 1 }
         }
@@ -600,6 +631,35 @@ export function sessionLogs(options: SessionLogsOptions): SessionLogs {
     }
   }
 
+  /**
+   * Holds back a session whose log is damaged: `false`. A file that could not be read says nothing of what it holds: once
+   * the store is open its error goes to whoever asked, and the next read tries again.
+   */
+  function damaged(id: string, error: unknown): false {
+    if (isOpen && codeOf(error) !== undefined) throw error
+    store.held.set(id, 'invalid')
+    return false
+  }
+
+  /** Reads a session's log in its lane, and answers whether it read back. */
+  const reading = (id: string, read: (log: Log, handle: FileHandle) => Promise<void>): Promise<boolean> =>
+    inLane(id, async () => {
+      const log = logs.get(id)
+      if (!log || store.held.has(id)) return false
+      let handle: FileHandle | undefined
+      try {
+        handle = log.handle ?? (await fs.open(store.pathOf(id), READ))
+        await read(log, handle)
+      } catch (error) {
+        return damaged(id, error)
+      } finally {
+        if (handle !== log.handle) await handle?.close()
+      }
+      if (isOpen) await dropOld(id)
+      else checked.add(id)
+      return true
+    })
+
   const logsStore: SessionLogs = {
     async open(parsers) {
       const loaded = await store.open(parsers, {
@@ -624,25 +684,49 @@ export function sessionLogs(options: SessionLogsOptions): SessionLogs {
     },
 
     body: (id, each) =>
-      inLane(id, async () => {
-        const log = logs.get(id)
-        if (!log || store.held.has(id)) return false
-        let handle: FileHandle | undefined
+      reading(id, async (log, handle) => {
+        const places = log.body ?? (await scan(handle, log.good))
+        await eachRecord(handle, places, 'store.load.parse', (key, line) => each(key, jsonOf(key, line).toString('utf8')))
+      }),
+
+    bodyNow(id, each) {
+      const log = logs.get(id)
+      if (!log || store.held.has(id)) return false
+      try {
+        const file = openSync(store.pathOf(id), READ)
+        let bytes: Buffer
         try {
-          handle = log.handle ?? (await fs.open(store.pathOf(id), READ))
-          const places = log.body ?? (await scan(handle, log.good))
-          await eachRecord(handle, places, 'store.load.parse', (key, line) =>
-            each(key, line.toString('utf8', key.length + 8, line.length - 2)),
-          )
-        } catch {
-          store.held.set(id, 'invalid')
-          return false
+          bytes = readFileSync(file)
         } finally {
-          if (handle !== log.handle) await handle?.close()
+          closeSync(file)
         }
-        if (isOpen) await dropOld(id)
-        else checked.add(id)
+        const places = (end: number): Map<string, Place> => {
+          const lines = scanner()
+          wholeLines(bytes.subarray(0, end), 0, lines.line)
+          return lines.end(end)
+        }
+        let found: Map<string, Place>
+        try {
+          found = places(log.good)
+        } catch {
+          // A cleaned log may have taken this one's place a moment ago: the same records, and nothing after them.
+          found = places(bytes.length)
+        }
+        for (const [key, [at, length]] of found) each(key, jsonOf(key, bytes.subarray(at, at + length)).toString('utf8'))
         return true
+      } catch (error) {
+        return damaged(id, error)
+      }
+    },
+
+    pick: (id, look, choose, each) =>
+      reading(id, async (log, handle) => {
+        const seen = new Map<string, ReturnType<typeof look>>()
+        const places = await scan(handle, log.good, (key, json) => void seen.set(key, look(key, json)))
+        for (const key of seen.keys()) if (!places.has(key)) seen.delete(key)
+        const wanted = new Map<string, Place>()
+        for (const key of choose(seen)) wanted.set(key, places.get(key)!)
+        await eachRecord(handle, wanted, 'store.load.parse', (key, line) => each(key, jsonOf(key, line).toString('utf8')))
       }),
 
     async commit(id, commit) {

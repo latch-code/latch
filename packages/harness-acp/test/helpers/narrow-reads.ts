@@ -1,6 +1,6 @@
-import type { DriverTaskDetail, DriverTaskSummary, Message } from '@latch-code/protocol'
+import { opensTurn, type DriverTaskDetail, type DriverTaskSummary, type Message } from '@latch-code/protocol'
 
-type Selection = 'last-turn' | 'first-user' | 'inputs' | 'spoken' | { requestId: string }
+type Selection = 'last-turn' | 'first-user' | 'inputs' | 'spoken' | 'all' | { requestId: string } | { id: string }
 
 interface Reader {
   detail(sessionId: string): Promise<DriverTaskDetail>
@@ -18,7 +18,7 @@ function named(messages: readonly Message[], selection: Selection): number[] {
   const user = all.filter(index => messages[index]!.role === 'user')
   if (selection === 'first-user') return user.slice(0, 1)
   if (selection === 'last-turn') {
-    const opened = user.filter(index => !messages[index]!.steered).at(-1) ?? 0
+    const opened = all.filter(index => opensTurn(messages[index]!)).at(-1) ?? 0
     return all.filter(index => index >= opened)
   }
   if (selection === 'inputs')
@@ -26,7 +26,10 @@ function named(messages: readonly Message[], selection: Selection): number[] {
       const { role, requestId, attachments } = messages[index]!
       return role === 'user' || requestId !== undefined || (attachments?.length ?? 0) > 0
     })
-  if (selection === 'spoken') return all.filter(index => ['user', 'assistant'].includes(messages[index]!.role))
+  if (selection === 'spoken')
+    return all.filter(index => ['user', 'assistant'].includes(messages[index]!.role) || opensTurn(messages[index]!))
+  if (selection === 'all') return all
+  if ('id' in selection) return all.filter(index => messages[index]!.id === selection.id)
   return user.filter(index => messages[index]!.requestId === selection.requestId)
 }
 
@@ -41,6 +44,8 @@ export async function narrowReads(bridge: Reader, sessionId: string) {
     'first-user',
     'inputs',
     'spoken',
+    'all',
+    { id: known.messages.at(-1)?.id ?? 'no such row' },
     { requestId: 'no such request' },
     ...[...new Set(known.messages.flatMap(message => message.requestId ?? []))].map(requestId => ({ requestId })),
   ]

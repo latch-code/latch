@@ -196,6 +196,12 @@ export class WritePump {
     return this.lanes.get(taskId)?.error !== undefined || (this.indexed.has(taskId) && this.index.error !== undefined)
   }
 
+  /** Whether nothing of this session waits to be written or is being written or cleaned. */
+  settled(taskId: string): boolean {
+    const lane = this.lanes.get(taskId)
+    return !lane || (!lane.busy && !lane.later && lane.durable >= lane.version)
+  }
+
   /** Waits until what belongs to no session is on disk. */
   flushMeta(): Promise<void> {
     return this.landed(this.index, this.index.version)

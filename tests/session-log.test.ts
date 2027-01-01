@@ -147,6 +147,16 @@ describe('a session kept as a log', () => {
           await open(logs)
         }
         expect((await read(root)).sessions[ID], `seed ${seed}, commit ${n}`).toEqual(content)
+        const now: Record<string, string> = {}
+        expect(logs.bodyNow(ID, (key, text) => void (now[key] = text))).toBe(true)
+        expect(now).toEqual(content.body)
+        // Every other record, chosen by what the first look at it said.
+        const picked: Record<string, string> = {}
+        const even = (length: number) => length % 2 === 0
+        const choose = (seen: ReadonlyMap<string, number>) => [...seen].flatMap(([key, length]) => (even(length) ? [key] : []))
+        const look = (_key: string, json: Buffer) => json.length
+        expect(await logs.pick(ID, look, choose, (key, text) => void (picked[key] = text))).toBe(true)
+        expect(picked).toEqual(Object.fromEntries(Object.entries(content.body).filter(([, text]) => even(Buffer.byteLength(text)))))
       }
       const cleaned = logs.sizes().get(ID)!
       await logs.clean(ID)
@@ -248,6 +258,64 @@ describe('a session kept as a log', () => {
     await again.close()
     expect(await readFile(logPath(root))).toEqual(damaged)
     expect((await read(root)).held).toEqual([ID, 'session-two', 'session-six'])
+  })
+
+  it('holds back what is damaged and nothing else: a file that cannot be read now is read again', async () => {
+    const root = await directory()
+    const content = { head: { a: '1' }, body: { 0: '"zero"' }, rows: 1 }
+    await (await create(root, { [ID]: content })).close()
+    const disk = new CrashDisk(root)
+    const { open: openFile } = disk.fs
+    let full = false
+    disk.fs.open = (...file) =>
+      full ? Promise.reject(Object.assign(new Error('too many open files'), { code: 'EMFILE' })) : openFile(...file)
+    const logs = logsOf(root, disk)
+    await open(logs)
+    const body = () => logs.body(ID, () => {})
+    full = true
+    await expect(body()).rejects.toThrow('too many open files')
+    expect([...logs.held()]).toEqual([])
+    full = false
+    expect(await body()).toBe(true)
+    await writeFile(logPath(root), (await readFile(logPath(root), 'utf8')).replace('zero', 'z3ro'))
+    expect(logs.bodyNow(ID, () => {})).toBe(false)
+    expect(await body()).toBe(false)
+    expect([...logs.held().keys()]).toEqual([ID])
+    await logs.close()
+    expect(disk.handles).toBe(0)
+  })
+
+  it('reads a session at once at every step of its cleaning', async () => {
+    const root = await directory()
+    const body = Object.fromEntries(Array.from({ length: 50 }, (_, key) => [key, JSON.stringify(`row ${key}`)]))
+    await (await create(root, { [ID]: { head: { a: '1' }, body, rows: 50 } })).close()
+    const disk = new CrashDisk(root)
+    const reads: string[] = []
+    const readNow = (when: string) => {
+      const now: Record<string, string> = {}
+      expect(
+        logs.bodyNow(ID, (key, text) => void (now[key] = text)),
+        when,
+      ).toBe(true)
+      expect(now, when).toEqual(body)
+      reads.push(when)
+    }
+    const { rename } = disk.fs
+    let cleaning = false
+    disk.fs.rename = async (from, to) => {
+      await rename(from, to)
+      if (cleaning) readNow('renamed')
+    }
+    const logs = logsOf(root, disk)
+    await open(logs)
+    for (const key of Object.keys(body)) await logs.commit(ID, { head: [], body: [[key, body[key]!]], rows: 50 })
+    cleaning = true
+    disk.fault = readNow
+    await logs.clean(ID)
+    cleaning = false
+    disk.fault = () => {}
+    expect(new Set(reads)).toEqual(new Set(['create', 'write', 'sync', 'rename', 'renamed', 'sync-directory']))
+    await logs.close()
   })
 
   it('gives back text with NUL, lone surrogates and U+2028, and a row of several megabytes, byte for byte', async () => {

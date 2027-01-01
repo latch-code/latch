@@ -119,11 +119,21 @@ export type DriverTaskHead = Omit<DriverTaskDetail, 'messages'>
  * - `last-turn`: from the last message that opened a turn (`opensTurn`) to the end; every row when none did.
  * - `first-user`: the first user message.
  * - `inputs`: every user message, and every other row that carries a request ID or attachments.
- * - `spoken`: every user and assistant message.
+ * - `spoken`: every user and assistant message, and every row that opened a turn (`opensTurn`).
  * - `recentDirectTurns`: user and assistant rows since the last reset, starting at the Nth newest settled direct input.
  * - `requestId`: every user message sent by that request, steered ones included.
+ * - `id`: the row of that ID.
+ * - `all`: every row.
  */
-export type RowSelection = 'last-turn' | 'first-user' | 'inputs' | 'spoken' | { recentDirectTurns: number } | { requestId: string }
+export type RowSelection =
+  | 'last-turn'
+  | 'first-user'
+  | 'inputs'
+  | 'spoken'
+  | 'all'
+  | { recentDirectTurns: number }
+  | { requestId: string }
+  | { id: string }
 
 /** Rows with their zero-based chronological positions, in order. */
 export interface SelectedRows {
@@ -154,7 +164,9 @@ export function selectRows(messages: readonly Message[], selection: RowSelection
     )
   else if (selection === 'inputs')
     take(0, ({ role, requestId, attachments }) => role === 'user' || requestId !== undefined || !!attachments?.length)
-  else if (selection === 'spoken') take(0, ({ role }) => role === 'user' || role === 'assistant')
+  else if (selection === 'spoken') take(0, ({ role, ownTurn }) => role === 'user' || role === 'assistant' || ownTurn !== undefined)
+  else if (selection === 'all') take(0, () => true)
+  else if ('id' in selection) take(0, ({ id }) => id === selection.id)
   else if ('recentDirectTurns' in selection) {
     // Work backwards before materializing driver rows. A long tool trace is never copied into a chat excerpt.
     let count = 0

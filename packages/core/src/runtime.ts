@@ -901,7 +901,11 @@ class HarnessRuntime implements Bridge, SizedBridge {
   }
 
   largestSessions(limit: number): SessionSize[] {
-    return largestSessions(this.store.sizes?.() ?? new Map(), this.state.tasks, limit)
+    return largestSessions(this.store.sizes?.() ?? new Map(), this.state.tasks, limit, id => this.state.tasks[id]!.messages.length)
+  }
+
+  mayHaveAttachments(): boolean {
+    return true
   }
 
   activityCounts(): { running: number; waiting: number } {

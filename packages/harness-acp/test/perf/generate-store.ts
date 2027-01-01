@@ -630,6 +630,7 @@ async function generateStore({ directory, store: wanted }: GenerateRequest): Pro
   try {
     const state = await store.load()
     huge = Object.values(state.tasks)[0]
+    if (huge) await store.loadRows(huge)
     if (!huge || Object.keys(state.tasks).length !== 1) throw new Error('the store must hold exactly the session a Host created')
     const hugeId = huge.summary.id
     const cwd = huge.acp.cwd
@@ -715,6 +716,7 @@ async function generateStore({ directory, store: wanted }: GenerateRequest): Pro
   let read: GeneratedStore['largest']
   try {
     const { tasks } = await reader.load()
+    for (const task of Object.values(tasks)) await reader.loadRows(task)
     read = Object.entries(tasks).map(([id, task]) => ({ id, bytes: statSync(fileOf(id)).size, ...countTask(task) }))
     if (read.length !== sessions || reader.held().length) throw new Error(`the store reads back ${read.length} of ${sessions} sessions`)
   } finally {

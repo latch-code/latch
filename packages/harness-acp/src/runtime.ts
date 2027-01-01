@@ -224,7 +224,7 @@ import { settleSubagent, unsettled, subagentUpdate, upsertStep, type Child } fro
 import { captureUpdate } from './history.ts'
 import { piProjectTrust } from './pi-store.ts'
 import { readAntigravityParentSize, readAntigravityParentTurnProgress } from './antigravity-store.ts'
-import { createAcpStore, emptyAcpState, type AcpRecord, type AcpStore, type StartChoice } from './store.ts'
+import { createAcpStore, emptyAcpState, restingPlan, type AcpRecord, type AcpStore, type StartChoice } from './store.ts'
 import { editableRow, type StoredRow } from './rows.ts'
 import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
 import { Telemetry, type ProcessPurpose } from './telemetry.ts'
@@ -397,6 +397,7 @@ import {
   UsageAccounting,
 } from './runtime/usage.ts'
 import { WritePump } from './runtime/write-pump.ts'
+import { LoadedRows } from './runtime/loaded-rows.ts'
 
 export { ownTool, proposalTurn } from './runtime/own-tools.ts'
 export { CLIENT_VERSION } from './runtime/types.ts'
@@ -512,6 +513,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   closed = false
   loaded = false
   readonly writePump: WritePump
+  readonly rows: LoadedRows
   readonly proposals: Proposals
   readonly quotaReads: QuotaReads
   readonly ownMcpReads: OwnMcpReads
@@ -602,6 +604,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     this.unknownNotifications = new UnknownNotifications(agent.id, this.redact, limits.log)
     this.writePump = new WritePump(this.context, this)
+    this.rows = new LoadedRows(this.context, this)
     this.proposals = new Proposals(this.context, this)
     this.quotaReads = new QuotaReads(this.context, this)
     this.ownMcpReads = new OwnMcpReads(this.context, this)
@@ -738,7 +741,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   largestSessions(limit: number): SessionSize[] {
-    return largestSessions(this.store.sizes(), this.state.tasks, limit)
+    return largestSessions(this.store.sizes(), this.state.tasks, limit, id => this.rowCount(id))
+  }
+
+  mayHaveAttachments(sessionId: string): boolean {
+    return this.store.isLoaded(sessionId) || this.store.rowFacts(sessionId).attachments !== undefined
   }
 
   activityCounts(): ActivityCounts {
@@ -785,6 +792,23 @@ export class AgentRuntime implements Bridge, SizedBridge {
           this.routeMoves.unfinishedMove(task)
           changed.add(task.summary.id)
         }
+        for (const event of task.contextEvents ?? []) {
+          if (event.status !== 'in_progress') continue
+          event.status = 'unknown'
+          task.revision++
+          changed.add(task.summary.id)
+        }
+        if (restGoal(task)) {
+          task.revision++
+          changed.add(task.summary.id)
+        }
+        const draft = task.acp.liveDraft
+        if (draft) {
+          delete task.acp.liveDraft
+          changed.add(task.summary.id)
+        }
+        // The store read the rows of every session that left something open. Nothing below concerns another one.
+        if (!this.store.isLoaded(task.summary.id)) continue
         for (const [index, stored] of task.messages.entries()) {
           if (stored.steerDelivery !== 'pending' && !stored.outputsPending) continue
           const row = editableRow(task.messages, index)
@@ -801,20 +825,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
             changed.add(task.summary.id)
           }
         }
-        for (const event of task.contextEvents ?? []) {
-          if (event.status !== 'in_progress') continue
-          event.status = 'unknown'
-          task.revision++
-          changed.add(task.summary.id)
-        }
-        if (restGoal(task)) {
-          task.revision++
-          changed.add(task.summary.id)
-        }
-        const draft = task.acp.liveDraft
         if (draft) {
-          delete task.acp.liveDraft
-          changed.add(task.summary.id)
           const interrupted = task.summary.status === 'running' || task.summary.status === 'waiting-approval'
           // The reply a stopped Host was still streaming keeps its ID; one that settled meanwhile is already a row. The
           // turn did not settle, so the row gets no end time, as its user message gets none below.
@@ -868,13 +879,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.touch(task)
         changed.add(task.summary.id)
       }
-      scanned(() => Object.values(this.state.tasks).reduce((rows, task) => rows + task.messages.length, 0))
+      scanned(() => Object.keys(this.state.tasks).reduce((rows, id) => rows + (this.store.isLoaded(id) ? this.rowCount(id) : 0), 0))
       this.telemetry.recovery(recovered)
       // Only the sessions recovery changed are written again.
       for (const id of changed) this.mark(id)
       // One that cannot be written now can be read, and is written when it can be.
       await this.flush().catch(() => {})
       this.writePump.convertLater()
+      this.rows.letGoLater()
     })())
   }
 
@@ -907,6 +919,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // Turns whose tokens the Host is still reading are recorded before the driver is gone.
       await Promise.allSettled([...this.usageAccounting.usageReads])
       for (const taskId of [...this.lagging.keys()]) this.catchUp(taskId)
+      this.rows.close()
       await this.writePump.close()
       await Promise.all([this.commandCache.close(), this.extensionReports.close()])
       try {
@@ -943,11 +956,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   async conversationText(sessionId: string, selection: ConversationSelection, includeToolOutputs = false) {
     await this.ready()
-    const task = this.task(sessionId)
-    return {
-      summary: structuredClone(this.projected(task)),
-      messages: selectConversationText(task.messages as Message[], selection, includeToolOutputs),
-    }
+    return this.rows.using(sessionId, () => {
+      const task = this.task(sessionId)
+      return {
+        summary: structuredClone(this.projected(task)),
+        messages: selectConversationText(task.messages as Message[], selection, includeToolOutputs),
+      }
+    })
   }
 
   async taskMessage(
@@ -955,9 +970,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     index: number | 'latest',
   ): Promise<{ summary: DriverTaskSummary; count: number; message?: Message }> {
     await this.ready()
+    const resting = this.task(sessionId)
+    const at = (count: number) => (index === 'latest' ? count - 1 : index)
+    const picked = this.store.isLoaded(sessionId)
+      ? undefined
+      : await this.rows.pick(resting, rows => (rows[at(rows.length)] ? [at(rows.length)] : []))
     const task = this.task(sessionId)
-    const count = task.messages.length
-    const row = task.messages[index === 'latest' ? count - 1 : index]
+    const count = this.rowCount(sessionId)
+    // Rows that were loaded meanwhile may have changed: they are read where they are now.
+    const row = this.store.isLoaded(sessionId) ? task.messages[at(count)] : picked?.values().next().value
     const message = row && (structuredClone(this.withRowStops(sessionId, row, this.stopsKey(sessionId))) as Message)
     return { summary: structuredClone(this.projected(task)), count, ...(message ? { message } : {}) }
   }
@@ -970,14 +991,36 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const fields =
       known?.staticRevision === (this.staticRevisions.get(sessionId) ?? 0)
         ? known.fields
-        : this.staticFields(task, this.readRows(task) as readonly Message[])
+        : this.staticFields(
+            task,
+            this.store.isLoaded(sessionId) ? this.turnPlan(task) : restingPlan(this.store.rowFacts(sessionId), task.plan),
+          )
     return { ...this.head(task), ...fields }
+  }
+
+  private turnPlan(task: AcpTask, rows = this.readRows(task)): PlanEntry[] | undefined {
+    return currentTurnPlan(rows as readonly Message[], task.plan)
+  }
+
+  private rowCount(sessionId: string): number {
+    return this.store.isLoaded(sessionId) ? this.state.tasks[sessionId]!.messages.length : this.store.rowFacts(sessionId).count
   }
 
   /** The rows `detail` would show, one by one: what it last showed of the session stays as it is. */
   async taskRows(sessionId: string, selection: RowSelection): Promise<{ summary: DriverTaskSummary } & SelectedRows> {
     await this.ready()
+    const resting = this.task(sessionId)
+    let chosen: SelectedRows | undefined
+    const picked = this.store.isLoaded(sessionId)
+      ? undefined
+      : await this.rows.pick(resting, rows => (chosen = selectRows(rows, selection)).rows.map(({ index }) => index))
     const task = this.task(sessionId)
+    if (picked && !this.store.isLoaded(sessionId))
+      return {
+        summary: structuredClone(this.projected(task)),
+        firstUser: chosen!.firstUser,
+        rows: [...picked].map(([index, message]) => ({ index, message })),
+      }
     const rows = this.readRows(task)
     const stopsKey = this.stopsKey(sessionId)
     const earlier = this.rowSnapshots.get(sessionId)?.rows
@@ -1000,14 +1043,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   async detail(sessionId: string): Promise<DriverTaskDetail> {
     await this.ready()
+    return this.rows.using(sessionId, () => this.loadedDetail(this.task(sessionId)))
+  }
+
+  private loadedDetail(task: AcpTask): DriverTaskDetail {
+    const sessionId = task.summary.id
     const done = blockingSection('driver.detail')
-    const task = this.task(sessionId)
     const messages = this.shownRows(task)
     const staticRevision = this.staticRevisions.get(sessionId) ?? 0
     const catalogueStamp = this.catalogueStamp(task)
     let cached = this.detailStaticCache.get(sessionId)
     if (cached?.staticRevision !== staticRevision || cached.catalogueStamp !== catalogueStamp)
-      cached = { staticRevision, catalogueStamp, fields: this.staticFields(task, messages) }
+      cached = { staticRevision, catalogueStamp, fields: this.staticFields(task, this.turnPlan(task, messages)) }
     this.detailStaticCache.delete(sessionId)
     this.detailStaticCache.set(sessionId, cached)
     while (this.detailStaticCache.size > 128) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
@@ -1017,8 +1064,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** The fields of `detail` that change rarely, frozen. */
-  private staticFields(task: AcpTask, rows: readonly Message[]): DetailStaticFields {
-    const plan = currentTurnPlan(rows, task.plan)
+  private staticFields(task: AcpTask, plan: PlanEntry[] | undefined): DetailStaticFields {
     const config = this.projectedConfig(task)
     return deepFreeze(
       structuredClone({
@@ -2175,6 +2221,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   async prompt(sessionId: string, prompt: string, requestId: string, options: PromptOptions = {}): Promise<void> {
     await this.ready()
+    return this.rows.using(sessionId, () => this.sendPrompt(sessionId, prompt, requestId, options))
+  }
+
+  private async sendPrompt(sessionId: string, prompt: string, requestId: string, options: PromptOptions): Promise<void> {
     assertPrompt(prompt, requestId, options.attachments)
     const userText = harnessPromptSource({ method: 'prompt', sessionId, requestId }, prompt)
     const key = digest(['prompt', sessionId, requestId])
@@ -2489,7 +2539,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   async markOutsideContent(sessionId: string, origin: MessageOrigin = 'mcp-prompt'): Promise<void> {
     await this.ready()
-    const task = this.task(sessionId)
+    return this.rows.using(sessionId, () => this.markRead(this.task(sessionId), origin))
+  }
+
+  private async markRead(task: AcpTask, origin: MessageOrigin): Promise<void> {
+    const sessionId = task.summary.id
     const turn = isActive(task.summary) ? this.runs.get(sessionId)?.userMessageId : undefined
     const index = turn ? task.messages.findIndex(item => item.id === turn && item.role === 'user') : -1
     const message = task.messages[index]
@@ -2651,14 +2705,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return this.steerWithAttachments(sessionId, prompt, requestId, [], options)
   }
 
-  steerWithAttachments(
+  async steerWithAttachments(
     sessionId: string,
     prompt: string,
     requestId: string,
     refs: AttachmentRef[],
     options?: QueuedSteerOptions | SteerOptions,
   ): Promise<SteerOutcome> {
-    return this.turnSteering.steerWithAttachments(sessionId, prompt, requestId, refs, options)
+    await this.ready()
+    return this.rows.using(sessionId, () => this.turnSteering.steerWithAttachments(sessionId, prompt, requestId, refs, options))
   }
 
   approvals(): Approval[] {
@@ -2691,7 +2746,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       throw new AppError(409, 'task-running', '任务仍在运行，请等待完成或先取消')
     }
     const { acpSessionId, earlierSessionIds = [], cwd, deletable } = task.acp
-    const recorded = structuredClone(task)
+    const { summary, acp } = structuredClone({ summary: task.summary, acp: task.acp })
     delete this.state.tasks[sessionId]
     const receipts = Object.entries(this.state.receipts).filter(([, receipt]) => receipt.taskId === sessionId)
     for (const [key, receipt] of receipts)
@@ -2759,11 +2814,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
           || profile?.deleteCommand !== undefined
           || deletesWithoutStart(this.context)
           || (original && task.acp.imported !== undefined)),
-      confirmedOf(recorded.acp),
-      () => stillListed(this.context, recorded),
+      confirmedOf(acp),
+      () => stillListed(this.context, { summary, acp }),
       privately,
       // Each native session is deleted in the store of the account it ran as.
-      sessionId => (sessionId === acpSessionId ? recorded.acp.account : recorded.acp.sessionAccounts?.[sessionId]),
+      sessionId => (sessionId === acpSessionId ? acp.account : acp.sessionAccounts?.[sessionId]),
     )
   }
 
@@ -2848,9 +2903,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
   ): Promise<void> {
     const sessionId = task.summary.id
     const configId = option.id
-    if (options.account) return this.writeAccount(task, option, value, options, reach)
+    if (options.account) return this.rows.using(sessionId, () => this.writeAccount(task, option, value, options, reach))
     const choice = option.category === 'model' && typeof value === 'string' ? parseModelChoice(value) : undefined
-    if (choice) return this.routeMoves.writeRoute(task, option, choice, options, reach)
+    if (choice) return this.rows.using(sessionId, () => this.routeMoves.writeRoute(task, option, choice, options, reach))
     const matched = typeof value === 'string' ? option.options.find(item => item.value === value) : undefined
     if (
       typeof value !== 'string'
@@ -3893,11 +3948,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   async sessionStopReason(sessionId: string): Promise<string | undefined> {
     await this.ready()
-    const task = Object.hasOwn(this.state.tasks, sessionId) ? this.state.tasks[sessionId] : undefined
-    if (!task) return undefined
-    if (task.messages.at(-1)?.errorCode === 'harness-session-lost') return 'harness-session-lost'
+    if (!Object.hasOwn(this.state.tasks, sessionId)) return undefined
+    const { message: last } = await this.taskMessage(sessionId, 'latest')
+    if (last?.errorCode === 'harness-session-lost') return 'harness-session-lost'
     try {
-      this.assertUsable(task)
+      this.assertUsable(this.task(sessionId))
       return undefined
     } catch (error) {
       if (
@@ -5461,17 +5516,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // By now the harness has a record of the session to name, also for a name given before its first turn.
     if (task && run.sent) void this.passTitle(task)
     this.afterRunProcess(run)
-    this.fileTracking.finish(run.id, async result => {
-      const current = this.state.tasks[run.taskId]
-      if (!current) return
-      const index = current.messages.findLastIndex(item => item.id === outputMessageId)
-      if (index < 0) return
-      this.recordOutputs(current, index, result)
-      this.touch(current, 'soon', { preserveUpdatedAt: true, staticUnchanged: true })
-      this.mark(run.taskId, { keepCaches: true })
-      await this.flush(run.taskId)
-      this.notify(run.taskId)
-    })
+    this.fileTracking.finish(run.id, result =>
+      this.rows.using(run.taskId, async () => {
+        const current = this.state.tasks[run.taskId]
+        if (!current) return
+        const index = current.messages.findLastIndex(item => item.id === outputMessageId)
+        if (index < 0) return
+        this.recordOutputs(current, index, result)
+        this.touch(current, 'soon', { preserveUpdatedAt: true, staticUnchanged: true })
+        this.mark(run.taskId, { keepCaches: true })
+        await this.flush(run.taskId)
+        this.notify(run.taskId)
+      }),
+    )
     void this.flush(run.taskId)
       .catch(() => {})
       .finally(() => run.resolveDone())
@@ -6204,10 +6261,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const existing = this.attaching.get(taskId)
     if (existing) return existing.promise
     const controller = new AbortController()
-    const promise = this.bind(taskId, controller.signal).finally(() => {
-      this.attaching.delete(taskId)
-      this.scheduleIdle(taskId)
-    })
+    const bind = () => this.bind(taskId, controller.signal)
+    // A fork that is still to be made is made where the rows of the session it comes from say (`ownFork`).
+    const fork = this.state.tasks[taskId]?.acp.fork
+    const promise = this.rows
+      .using(taskId, () => (fork && !fork.native ? this.rows.using(fork.taskId, bind) : bind()))
+      .finally(() => {
+        this.attaching.delete(taskId)
+        this.scheduleIdle(taskId)
+      })
     this.attaching.set(taskId, { promise, controller })
     return promise
   }
@@ -7430,6 +7492,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.warming.delete(sessionId)
       if (this.releaseAfterWarm.delete(sessionId)) await this.releaseIdle(sessionId)
     }
+  }
+
+  worksIn(sessionId: string): boolean {
+    return this.busy(sessionId) || this.lives.has(sessionId) || this.lagging.has(sessionId) || !this.writePump.settled(sessionId)
+  }
+
+  holdBack(sessionId: string): void {
+    if (!Object.hasOwn(this.state.tasks, sessionId)) return
+    delete this.state.tasks[sessionId]
+    // As at start: a creation receipt stays in the index, the others are in the session's own file.
+    for (const [key, receipt] of Object.entries(this.state.receipts))
+      if (receipt.taskId === sessionId && receipt.kind !== 'create') delete this.state.receipts[key]
+    this.notify(sessionId)
   }
 
   /** Whether a turn, a start or a change of the session's settings is under way. */

@@ -16,11 +16,13 @@ import {
 import type { RuntimeContext } from './context.ts'
 import { message } from './errors.ts'
 import { boardTool, proposalTurn } from './own-tools.ts'
+import type { AcpStore } from '../store.ts'
 import type { AcpState } from './types.ts'
 
 /** What reading them uses of the runtime. `state` is replaced while the runtime starts, so it is read each time. */
 interface ProposalsHost {
   readonly state: AcpState
+  readonly store: Pick<AcpStore, 'isLoaded'>
   readonly closed: boolean
   mark(taskId: string): void
 }
@@ -219,7 +221,9 @@ export class Proposals {
     const until = this.context.clock() + 20_000
     const tick = () => {
       const task = this.host.state.tasks[taskId]
-      const flying = task?.messages.some(
+      // Nothing flies in a session whose rows were let go.
+      const rows = this.host.store.isLoaded(taskId) ? task?.messages : undefined
+      const flying = rows?.some(
         item => item.role === 'tool' && boardTool(item) && (item.state === 'running' || item.state === 'awaiting-approval'),
       )
       if (!task || !flying || this.context.clock() >= until || this.host.closed) {

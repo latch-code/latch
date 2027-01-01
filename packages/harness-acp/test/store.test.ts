@@ -146,7 +146,12 @@ describe('the ACP store, one log per session', () => {
       expect(await sizes()).toEqual([one, two + bytes])
       const log = await readFile(join(dataDir, 'acp-store', sessionPath('session-two')), 'utf8')
       const lines = log.slice(two).trimEnd().split('\n')
-      expect(lines.map(line => line.split(',', 2).join())).toEqual(['["b","1"', '["h","receipt/prompt-again"', '["c",{"n":2'])
+      expect(lines.map(line => line.split(',', 2).join())).toEqual([
+        '["b","1"',
+        '["h","task"',
+        '["h","receipt/prompt-again"',
+        '["c",{"n":2',
+      ])
 
       // Nothing changed: nothing written.
       await commitAll(store, state)
@@ -182,13 +187,10 @@ describe('the ACP store, one log per session', () => {
     try {
       const state = await store.load()
       let serialized: string[] = []
-      const counted = (id: string, text: string): Message =>
-        Object.defineProperty({ id, role: 'assistant', text } as Message, 'toJSON', {
-          value(this: Message) {
-            serialized.push(id)
-            return { ...this }
-          },
-        })
+      const counted = (id: string, text: string): Message => {
+        const toJSON = () => (serialized.push(id), {})
+        return { id, role: 'assistant', text, turn: Object.defineProperty({}, 'toJSON', { value: toJSON }) }
+      }
       state.tasks['session-long'] = { ...task('session-long'), messages: [] }
       const { messages } = state.tasks['session-long']
       for (let n = 0; n < 10_000; n++) messages.push(counted(`row-${n}`, 'x'.repeat(100)))

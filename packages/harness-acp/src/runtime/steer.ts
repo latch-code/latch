@@ -18,6 +18,7 @@ import type { CatalogueReads } from './catalogue-reads.ts'
 import { accountName, type RuntimeContext } from './context.ts'
 import { cancelledBeforeSend, message, steerUnknown } from './errors.ts'
 import { digest } from './helpers.ts'
+import type { LoadedRows } from './loaded-rows.ts'
 import type { Requests } from './requests.ts'
 import type { CommandReads } from './commands.ts'
 import { assertPrompt } from './route-check.ts'
@@ -56,6 +57,7 @@ interface TurnSteeringHost {
   /** Prompts being recorded: a request identifier serves one of the two. */
   readonly inflight: ReadonlyMap<string, unknown>
   readonly writePump: Pick<WritePump, 'changeReceipt'>
+  readonly rows: Pick<LoadedRows, 'using'>
   readonly catalogueReads: Pick<CatalogueReads, 'routedCapabilities'>
   readonly commandReads: Pick<CommandReads, 'actsInTurn' | 'assertSendable' | 'ownCommandThat' | 'waitsForTurn'>
   readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment'>
@@ -195,8 +197,9 @@ export class TurnSteering {
 
   async moveToBackground(task: AcpTask, messageId: string): Promise<boolean> {
     const wire = this.host.runs.get(task.summary.id)?.live?.wire
+    if (!wire?.moveToBackground || wire.stopping) return false
     const waits = task.messages.some(row => row.id === messageId && row.steerDelivery === 'pending' && row.steerWaitsFor === 'command')
-    return waits && !wire?.stopping && ((await wire?.moveToBackground?.()) ?? false)
+    return waits && (await wire.moveToBackground())
   }
 
   /** The last turn was cut off with additions in it: whether the agent had read them stands in its own record. */
@@ -204,17 +207,19 @@ export class TurnSteering {
     const rows = task.messages.slice(task.messages.findLastIndex(opensTurn) + 1)
     const open = rows.filter(row => row.steered && row.steerDelivery === 'unknown')
     if (!wire.deliveries || !open.length) return
-    wire.deliveries(open.map(({ id, createdAt }) => ({ id, at: createdAt ?? '' }))).then(
-      found => {
-        if (!found.size || this.host.state.tasks[task.summary.id] !== task) return
-        for (const [index, row] of task.messages.entries()) {
-          const known = row.steerDelivery === 'unknown' && found.get(row.id)
-          if (known) setDelivery(editableRow(task.messages, index), known)
-        }
-        this.changed(task)
-      },
-      () => {},
-    )
+    wire
+      .deliveries(open.map(({ id, createdAt }) => ({ id, at: createdAt ?? '' })))
+      .then(found =>
+        this.host.rows.using(task.summary.id, () => {
+          if (!found.size || this.host.state.tasks[task.summary.id] !== task) return
+          for (const [index, row] of task.messages.entries()) {
+            const known = row.steerDelivery === 'unknown' && found.get(row.id)
+            if (known) setDelivery(editableRow(task.messages, index), known)
+          }
+          this.changed(task)
+        }),
+      )
+      .catch(() => {})
   }
 
   private changed(task: AcpTask): void {

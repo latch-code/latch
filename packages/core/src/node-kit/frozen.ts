@@ -49,6 +49,26 @@ export function isFrozenRows(value: object): boolean {
   return FROZEN_ROWS.has(value)
 }
 
+/** Names a row that is frozen throughout: two rows of the same name say the same. */
+export type RowName = number | string
+const ROW_NAMES = new WeakMap<object, RowName>()
+let lastName = 0
+
+/**
+ * The row's name, which outlives it: whoever compares rows later keeps the name and not the row, and a session read back
+ * from disk gives its rows the names they had (`nameRow`), so that none of them looks changed.
+ */
+export function rowName(row: object): RowName {
+  let name = ROW_NAMES.get(row)
+  if (name === undefined) ROW_NAMES.set(row, (name = ++lastName))
+  return name
+}
+
+/** Gives a row that says the same as one named before that name. */
+export function nameRow(row: object, name: RowName): void {
+  ROW_NAMES.set(row, name)
+}
+
 /**
  * Freezes the rows of sessions just loaded, before anyone can read them, so the first read of a long session does not pay
  * for all of it. In slices: a Host that is starting answers its first requests in between.

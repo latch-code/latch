@@ -16,6 +16,11 @@ export interface AcpAgentOptions {
    * chat later than to a Code session. Default 30 min, never less than `idleMs`.
    */
   agentIdleMs?: number
+  /**
+   * How much of the sessions' records stays in memory: nobody's needed in the last `graceMs` is let go once all of them
+   * hold more than `bytes`. Default 192 MB and 5 min.
+   */
+  rowMemory?: { bytes: number; graceMs: number }
   /** Limit for other setup and configuration requests. Default 120 s. */
   requestTimeoutMs?: number
   /**
@@ -152,6 +157,7 @@ export interface ResolvedOptions {
   cancelGraceMs: number
   idleMs: number
   agentIdleMs: number
+  rowMemory: { bytes: number; graceMs: number }
   requestTimeoutMs: number
   configTimeoutMs: number
   handshakeTimeoutMs: number
@@ -189,6 +195,10 @@ export function resolveOptions(options: AcpAgentOptions = {}): ResolvedOptions {
     cancelGraceMs: pick(options.cancelGraceMs, 30_000),
     idleMs: pick(options.idleMs, 10 * 60_000),
     agentIdleMs: Math.max(pick(options.agentIdleMs, 30 * 60_000), pick(options.idleMs, 10 * 60_000)),
+    rowMemory: {
+      bytes: pick(options.rowMemory?.bytes, 192 * 1024 * 1024),
+      graceMs: pick(options.rowMemory?.graceMs, 5 * 60_000),
+    },
     requestTimeoutMs: pick(options.requestTimeoutMs, 120_000),
     configTimeoutMs: Math.min(pick(options.configTimeoutMs, 30_000), pick(options.requestTimeoutMs, 120_000)),
     handshakeTimeoutMs: pick(options.handshakeTimeoutMs, 30_000),
