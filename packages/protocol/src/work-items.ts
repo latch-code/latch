@@ -304,11 +304,12 @@ export function outstandingReviewNotes(notes?: ReviewNoteCounts) {
   return notes ? notes.pending + notes.sent + notes.claimed : 0
 }
 
-/** The user row owns the turn ID. Never reuse an older reply when the latest run produced no final answer. */
+/** The row that opened the turn owns its ID. Never reuse an older reply when the latest run produced no final answer. */
 export function reviewedReply(detail: Pick<TaskDetail, 'summary' | 'messages'>) {
   const { summary, messages } = detail
   if (summary.status !== 'idle' || summary.runOutcome !== 'completed' || !summary.runId) return undefined
-  const start = messages.findLastIndex(m => m.role === 'user' && !m.steered)
+  // `opensTurn` written out: this file may only import types (types.ts).
+  const start = messages.findLastIndex(m => m.ownTurn !== undefined || (m.role === 'user' && !m.steered))
   const request = messages[start]
   if (!request || (request.turnId !== summary.runId && !(summary.mode === 'chat' && !request.turnId))) return undefined
   const latest = messages.slice(start + 1)

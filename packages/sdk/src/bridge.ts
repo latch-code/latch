@@ -116,8 +116,7 @@ export type DriverTaskHead = Omit<DriverTaskDetail, 'messages'>
 
 /**
  * Which top-level rows of a session a narrow read is for:
- * - `last-turn`: from the last message that opened a turn (a user message not steered into one) to the end; every row
- *   when none did.
+ * - `last-turn`: from the last message that opened a turn (`opensTurn`) to the end; every row when none did.
  * - `first-user`: the first user message.
  * - `inputs`: every user message, and every other row that carries a request ID or attachments.
  * - `spoken`: every user and assistant message.
@@ -149,7 +148,7 @@ export function selectRows(messages: readonly Message[], selection: RowSelection
     take(
       Math.max(
         0,
-        messages.findLastIndex(message => message.role === 'user' && !message.steered),
+        messages.findLastIndex(message => message.ownTurn !== undefined || (message.role === 'user' && !message.steered)),
       ),
       () => true,
     )
@@ -244,6 +243,12 @@ export interface CreateTaskInput {
   personalChatInput?: Message['personalChatInput']
   /** Host-only. Persist the first message and its outside-content provenance together. */
   outsideContent?: true
+  /**
+   * Host-only. A person wrote this message in the session's own composer: turns the harness begins by itself after it, on
+   * the same process, are the session's too, until it is stopped or another message says otherwise. Without it Latch
+   * takes no such turn. Never persisted.
+   */
+  ownTurns?: true
   /** Host-only. Enforce a tool-free turn for this delegated question. */
   consultation?: true
   /** Recheck the active foreground grant immediately before sending the delegated prompt. Never persisted. */
@@ -385,6 +390,8 @@ export interface PromptOptions {
    * while still not carrying session-wide `allowedTools` ("本会话始终允许").
    */
   keepMode?: true
+  /** Host-only. As `CreateTaskInput.ownTurns`, from this message on. */
+  ownTurns?: true
   /** Host-only. Enforce a text-only reply for this turn, including when resuming a human chat. */
   consultation?: true
   /** Recheck the active foreground grant immediately before sending the delegated prompt. Never persisted. */
@@ -648,6 +655,8 @@ export interface Bridge {
    * whether its agent may send them work): the driver reads `teamRoster` again for what its agent reads next.
    */
   teamChanged?(sessionId: string): Promise<void>
+  /** Optional, with `HarnessHostOptions.personTitle`: the person named the session. Never rejects over the harness's answer. */
+  titleChanged?(sessionId: string): Promise<void>
   /**
    * Optional. Starts the settled session's process ahead of its next turn, as that turn would, and sends nothing to the
    * model. A driver starts one only while it is under its process limit, never stopping another session's process for
@@ -687,6 +696,11 @@ export interface Bridge {
    * session for its absence from it. Answers from memory, without awaiting.
    */
   heldTaskIds?(): readonly string[]
+  /**
+   * Optional. Refuses what `prompt` would refuse whatever the session does meanwhile (409 `command-refused`), before the
+   * Host queues it.
+   */
+  checkPrompt?(sessionId: string, prompt: string): Promise<void>
   /**
    * Optional, with `TaskDetail.steer`. Adds text to the session's running turn. `requestId` names it as a prompt's does: a
    * retry answers what the first request got, and one whose answer was lost is never sent again (409 `steer-unknown`).

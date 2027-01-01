@@ -24,6 +24,16 @@ export interface AgentQuestion {
     minimum?: number
     maximum?: number
     initialText?: string
+    /** Options that are chosen when the card opens, as the agent proposed. */
+    initialOptionIds?: string[]
+    /** Limits of an answer in the person's own words, in characters. */
+    minLength?: number
+    maxLength?: number
+    /** What the agent will read those words as. */
+    format?: 'email' | 'uri' | 'date' | 'date-time'
+    /** With `multiple`: how many answers it takes, the person's own words counted as one. */
+    minAnswers?: number
+    maxAnswers?: number
     options: Array<{ id: string; label: string; description?: string }>
   }>
 }
@@ -68,6 +78,30 @@ export function questionNumber(
   if (!Number.isFinite(value) || (field.input === 'integer' && !Number.isSafeInteger(value))) return undefined
   if ((field.minimum !== undefined && value < field.minimum) || (field.maximum !== undefined && value > field.maximum)) return undefined
   return value
+}
+
+const FORMATS: Record<NonNullable<AgentQuestion['questions'][number]['format']>, (text: string) => boolean> = {
+  email: text => /^[^\s@]+@[^\s@]+$/u.test(text),
+  uri: text => /^[a-z][a-z0-9+.-]*:\S+$/iu.test(text),
+  date: text => /^\d{4}-\d{2}-\d{2}$/u.test(text) && new Date(`${text}T00:00:00Z`).toJSON()?.startsWith(text) === true,
+  'date-time': text => /^\d{4}-\d{2}-\d{2}T\S+$/iu.test(text) && !Number.isNaN(Date.parse(text)),
+}
+
+/** Which of the agent's own limits an answer breaks. Undefined: none, though a required question may still lack one. */
+export function questionProblem(
+  field: AgentQuestion['questions'][number],
+  answer: Pick<QuestionAnswer, 'optionIds' | 'other'>,
+): 'number' | 'count' | 'length' | 'format' | undefined {
+  const own = answer.other?.trim()
+  const count = answer.optionIds.length + (own ? 1 : 0)
+  if (!count) return undefined
+  if (field.input === 'integer' || field.input === 'number') return questionNumber(field, own) === undefined ? 'number' : undefined
+  if (field.multiple && (count < (field.minAnswers ?? 0) || count > (field.maxAnswers ?? Infinity))) return 'count'
+  // The limits are for the field of words itself, not for a remark beside a choice.
+  if (!own || field.input === 'note' || field.options.length) return undefined
+  const length = [...own].length
+  if (length < (field.minLength ?? 0) || length > (field.maxLength ?? Infinity)) return 'length'
+  return field.format && !FORMATS[field.format](own) ? 'format' : undefined
 }
 
 /** Human-readable history for an async reply. The wire derives its correlation IDs from the original assistant row. */

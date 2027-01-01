@@ -22,6 +22,13 @@ export * from './work-proposals.ts'
 export * from './teams.ts'
 export * from './team-presets.ts'
 export { readSessionSkills, boundSessionSkills, MAX_SESSION_SKILLS_BYTES } from './session-skills.ts'
+export {
+  readSessionCommands,
+  boundSessionCommands,
+  isCommandName,
+  MAX_SESSION_COMMANDS,
+  MAX_SESSION_COMMANDS_BYTES,
+} from './session-commands.ts'
 export * from './snapshot.ts'
 export * from './task-delta.ts'
 export * from './task-history.ts'

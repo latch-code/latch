@@ -34,24 +34,74 @@ export const CONVERSATION_REFERENCE_ERRORS = {
   failed: '未能读取引用的会话，请稍后重试。',
 } as const
 
+/** Where a command a Harness lists comes from. */
+export type SessionCommandScope = 'project' | 'user' | 'plugin' | 'mcp'
+
 export interface SessionCommand {
   name: string
   description?: string
   inputHint?: string
   /**
-   * Latch runs it through the harness's own protocol rather than sending its text, and only while no turn runs: it is
-   * neither queued nor added to a running turn.
+   * Latch runs it through the harness's own protocol rather than sending its text, and only while no turn runs: sent
+   * meanwhile, it waits in the queue for the turn to end.
    */
   idleOnly?: true
+  /** Other names the Harness takes for the same command. */
+  aliases?: string[]
+  /** Absent: the Harness's own. */
+  scope?: SessionCommandScope
 }
 
 /** Public skill suggestions. Native paths and contents stay inside the owning wire. */
 export interface SessionSkill {
   name: string
   description?: string
+  /** `$name`, `/skill:name` or `/name`, as the Harness takes it. */
   invocation: string
   scope?: 'project' | 'user' | 'system' | 'admin' | 'temporary'
 }
+
+/**
+ * Why a command of the Harness's own is not sent (`command-refused`). It would change something Latch could not follow
+ * or its permissions would no longer hold: the permission mode, the folders, the login, the Harness's own settings, the
+ * extensions it trusts, what leaves this computer, what is kept as a plain file (`secrets`), the session underneath, the
+ * program itself, or paid cloud work.
+ * `terminal`: only the Harness's terminal has it; over its machine interface it would reach the model as words.
+ */
+export const COMMAND_REFUSALS = [
+  'mode',
+  'folders',
+  'login',
+  'settings',
+  'extensions',
+  'publish',
+  'secrets',
+  'session',
+  'program',
+  'cloud',
+  'terminal',
+] as const
+export type CommandRefusal = (typeof COMMAND_REFUSALS)[number]
+/** The control of Latch's that does what a refused command does. */
+export const COMMAND_CONTROLS = [
+  'model',
+  'permission',
+  'new-session',
+  'account',
+  'folders',
+  'rename',
+  'fork',
+  'ask',
+  'review',
+  'changes',
+  'usage',
+  'mcp',
+  'history',
+  'copy',
+  'stop',
+  'delete',
+] as const
+export type CommandControl = (typeof COMMAND_CONTROLS)[number]
 
 /** Browser-safe product state, independent of a particular harness driver. */
 export type TaskStatus = 'idle' | 'running' | 'waiting-approval' | 'cancelled' | 'failed' | 'interrupted'
@@ -634,6 +684,13 @@ export interface ToolJudgement {
   reason?: string
 }
 
+/**
+ * Why a Harness began a turn nobody sent: a timer it set, background work of its own that ended, a goal it goes on with,
+ * or a reason it did not give.
+ */
+export const OWN_TURN_CAUSES = ['timer', 'background', 'goal', 'other'] as const
+export type OwnTurnCause = (typeof OWN_TURN_CAUSES)[number]
+
 export interface Message {
   /** Changes observed during this run, including other writers; never attributed to the agent alone. */
   outputs?: FileChange[]
@@ -739,12 +796,17 @@ export interface Message {
   thinking?: string
   /** Assistant, built-in harness: the model service of `model`. */
   providerId?: string
-  /** User: what the turn this message opened took. */
+  /** User, or a row with `ownTurn`: what the turn this message opened took. */
   turn?: TurnStats
   /** User, external engines: the agent context sent with this first turn, shown as 「Agent 指令」. */
   agentBrief?: AgentBrief
-  /** User: the turn it opened in the changes record (`TurnChanges.turnId`); absent when the run reached no folder, or from before this field. */
+  /** User, or a row with `ownTurn`: the turn it opened in the changes record (`TurnChanges.turnId`); absent when the run reached no folder, or from before this field. */
   turnId?: string
+  /**
+   * System: the Harness began a turn by itself, and this row opens it as a user message opens a person's. `after`: the
+   * run it came after, when that one had completed. Nobody wrote it, so it is never taken for the person's words.
+   */
+  ownTurn?: { cause: OwnTurnCause; after?: string }
   /** Tool row: a subagent the harness started for this turn, as it reported it. */
   subagent?: Subagent
   /**
@@ -901,32 +963,44 @@ export interface PlanEntry {
   note?: string
 }
 
+/** Where a goal stands: `blocked` needs the person, `limited` met a limit on tokens, time or turns. */
+export const GOAL_STATUSES = ['active', 'paused', 'blocked', 'limited', 'complete'] as const
+export type GoalStatus = (typeof GOAL_STATUSES)[number]
+/** What a person may do to a goal, as the name of the Harness's command for it. */
+export const GOAL_ACTIONS = ['pause', 'resume', 'clear'] as const
+export type GoalAction = (typeof GOAL_ACTIONS)[number]
+
+/**
+ * The goal a Harness keeps for the session and goes on working towards by itself, as it last reported it. Latch sets
+ * none of its own: the person states it with the Harness's own command, and `commands` are the ones that change it, each
+ * sent as the person's message.
+ */
+export interface SessionGoal {
+  objective: string
+  status: GoalStatus
+  /** Why it is blocked, limited or complete, in the Harness's words. */
+  reason?: string
+  commands?: Partial<Record<GoalAction, string>>
+}
+
+/** The one rule every end uses: a message that opens a turn. */
+export const opensTurn = (message: Pick<Message, 'role' | 'steered' | 'ownTurn'>): boolean =>
+  message.ownTurn !== undefined || (message.role === 'user' && !message.steered)
+
 /**
  * The checklist belonging to the session's latest turn, never carried over from an earlier turn.
- * Reads `turn.plan` from the latest non-steered user turn when present, and falls back to the top-level
+ * Reads `turn.plan` from the row that opened it when present, and falls back to the top-level
  * `sessionPlan` only when no message in `messages` owns a per-turn plan (for example a legacy record,
  * a headless windowed tail, or a driver that reports only `TaskDetail.plan`).
  */
 export function currentTurnPlan(
-  messages: readonly Pick<Message, 'role' | 'steered' | 'turn'>[],
+  messages: readonly Pick<Message, 'role' | 'steered' | 'ownTurn' | 'turn'>[],
   sessionPlan?: readonly PlanEntry[],
 ): PlanEntry[] | undefined {
-  let latestUser: Pick<Message, 'role' | 'steered' | 'turn'> | undefined
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!
-    if (message.role === 'user' && !message.steered) {
-      latestUser = message
-      break
-    }
-  }
-  if (latestUser?.turn?.plan?.length) return latestUser.turn.plan
+  const latest = messages.findLast(opensTurn)
+  if (latest?.turn?.plan?.length) return latest.turn.plan
   if (!sessionPlan?.length) return undefined
-  if (latestUser) {
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const message = messages[index]!
-      if (message.role === 'user' && !message.steered && message.turn?.plan?.length) return undefined
-    }
-  }
+  if (latest && messages.some(message => opensTurn(message) && message.turn?.plan?.length)) return undefined
   return sessionPlan as PlanEntry[]
 }
 
@@ -941,8 +1015,11 @@ export interface SessionConfigOption {
   /** A Host-owned startup setting, not an independent effective-value report from the Harness. */
   source?: 'launch'
   currentValue: string
-  /** `unavailable`: why this value cannot be chosen now (a Harness's own policy forbids it), shown greyed with that line. */
-  options: Array<{ value: string; name: string; description?: string; unavailable?: string }>
+  /**
+   * `unavailable`: why this value cannot be chosen now (a Harness's own policy forbids it), shown greyed with that line.
+   * `group`: the heading the Harness lists it under; values of one group follow each other.
+   */
+  options: Array<{ value: string; name: string; description?: string; unavailable?: string; group?: string }>
 }
 
 /** A session as clients read it. Every one has a harness: the Host fills it in for every driver. */
@@ -1119,6 +1196,8 @@ export interface TaskDetail {
   skillsTruncated?: true
   /** Latest plan reported for the current/latest turn; cleared when a new turn starts while earlier turns keep `Message.turn.plan`. */
   plan?: PlanEntry[]
+  /** Absent: the Harness keeps no goal for this session, or does not report it. */
+  goal?: SessionGoal
   /** Options the harness lets the user change for this session. */
   config?: SessionConfigOption[]
   /**

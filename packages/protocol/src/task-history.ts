@@ -17,7 +17,7 @@ export const HISTORY_PAGE_BYTES = 2_097_152
 
 /** What the messages before a page add to the session's own counts, computed by the Host over exactly those messages. */
 export interface TaskHistoryFacts {
-  /** Turns the person opened: user messages that are not steered into a running turn. */
+  /** Turns: user messages that are not steered into a running turn, and the turns the Harness began by itself. */
   turns: number
   /** Tool rows of the agent itself (not subagents). */
   steps: number
@@ -65,9 +65,6 @@ export interface TaskHistoryPage {
   sync: { instanceId: string; revision: number }
 }
 
-/** The one rule both ends use: a message that opens a turn. */
-export const opensTurn = (message: Pick<Message, 'role' | 'steered'>): boolean => message.role === 'user' && !message.steered
-
 /** A part of a sum stays only when every summand has it, as the composer's vitals add. */
 export function addHistoryUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined {
   if (!b) return a
@@ -84,7 +81,8 @@ export const emptyHistoryFacts = (): TaskHistoryFacts => ({ ...NO_FACTS })
 /** One message's part of the facts, with `first` telling whether it is the session's first user message. */
 export function messageFacts(message: Message, first: boolean): TaskHistoryFacts {
   const facts = emptyHistoryFacts()
-  if (opensTurn(message)) {
+  // `opensTurn` written out: this file may only import types (types.ts).
+  if (message.ownTurn !== undefined || (message.role === 'user' && !message.steered)) {
     facts.turns = 1
     const active = message.turn?.activeMs
     if (message.turn?.endedAt !== undefined && typeof active === 'number' && Number.isFinite(active) && active >= 0) {
@@ -93,8 +91,7 @@ export function messageFacts(message: Message, first: boolean): TaskHistoryFacts
     }
   } else if (message.subagent) facts.subagents = 1
   else if (message.role === 'tool') facts.steps = 1
-  if (message.role === 'user')
-    for (const model of message.turn?.routed?.models ?? []) facts.routed = addHistoryUsage(facts.routed, model.usage)
+  for (const model of message.turn?.routed?.models ?? []) facts.routed = addHistoryUsage(facts.routed, model.usage)
   if (first && message.role === 'user' && message.nativeFork) facts.nativeFork = true
   if (message.outputs?.some(file => !file.gitIgnored)) facts.outputs = true
   return facts

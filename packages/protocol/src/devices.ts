@@ -1,3 +1,5 @@
+import type { CommandControl, CommandRefusal } from './sessions.ts'
+
 /** Every listener class the Host accepts connections on; tests iterate it, so a class added here meets the locality rules. */
 export const LISTENER_CLASSES = ['unix', 'loopback-tcp', 'lan-tls', 'tailnet-tls', 'native-direct', 'native-relay'] as const
 export type ListenerClass = (typeof LISTENER_CLASSES)[number]
@@ -559,4 +561,10 @@ export interface ApiFailure {
   agentId?: string
   /** A config change that certainly did not apply (`ConfigRefusal`): refused before it reached the agent, or by the agent. */
   configOutcome?: 'not-sent' | 'refused'
+  /** `command-refused`: the command as it was typed, without the slash. */
+  command?: string
+  /** `command-refused`: why it is not sent. */
+  why?: CommandRefusal
+  /** `command-refused`: the control of Latch's that does the same. */
+  instead?: CommandControl
 }
