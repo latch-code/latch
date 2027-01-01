@@ -299,13 +299,10 @@ describe('runs OpenCode begins by itself', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       wake(fake, sessionID, 'shell', 'msg_n', 'x')
       await vi.waitFor(() => expect(fake.seen.some(item => item.path.endsWith('/interrupt'))).toBe(true))
-      const asked = () => fake.seen.filter(item => item.path === '/api/session/active').length
-      const before = asked()
-      await vi.advanceTimersByTimeAsync(9_000)
-      expect(asked()).toBe(before)
-      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(wire.closed).toBe(false)
+      await vi.advanceTimersByTimeAsync(5_000)
       vi.useRealTimers()
-      await vi.waitFor(() => expect(asked()).toBe(before + 1))
       return { ...opened, sessionID }
     }
     onTestFinished(() => void vi.useRealTimers())

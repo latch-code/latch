@@ -228,6 +228,24 @@ describe('a model call that is tried again', () => {
     ])
   })
 
+  it('for too long ends a run nobody started by hand, with the reason, and never a person’s', async () => {
+    const fixture = await fakeAgent(OPENCODE, { unattendedRetryMs: 50 }, { presetId: 'opencode' })
+    const bridge = await fixture.open()
+    const forever = steps({ say: 'half' }, retry(1), { wait: 60_000 })
+    const agentContext = { instructions: '', revision: 'r', unattended: true as const }
+    const scheduled = await settled(bridge, await fixture.start(bridge, forever, { agentContext }))
+    expect(scheduled.summary.runOutcome).toBe('cancelled')
+    expect(rows(scheduled)).toEqual([
+      ['assistant', 'half'],
+      ['system', 'Fake 重试了 0 分钟仍没有回复，这一轮无人值守，已停止。'],
+    ])
+    await fixture.prompt(bridge, scheduled.summary.id, steps(retry(1), { wait: 300 }, { say: 'Back.' }))
+    const mine = await settled(bridge, scheduled.summary.id)
+    expect(mine.summary.runOutcome).toBe('completed')
+    await fixture.prompt(bridge, mine.summary.id, steps(retry(1), { wait: 60_000 }), { unattended: true })
+    expect((await settled(bridge, mine.summary.id)).summary.runOutcome).toBe('cancelled')
+  })
+
   it('of Claude’s names how many there are at most', async () => {
     const report = { attempt: 2, of: 5, waitMs: 2_500, reason: 'overloaded' }
     expect(claudeProfile.readRetry!({ sessionUpdate: 'session_info_update', _meta: { [RETRY_META]: report } })).toEqual(report)

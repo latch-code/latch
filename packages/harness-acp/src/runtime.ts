@@ -23,7 +23,7 @@ import {
   waitingTaskContext,
   type FileMention,
 } from '@latch-code/protocol'
-import { checkedAttachments } from './attachments.ts'
+import { checkedAttachments, refusedPicture } from './attachments.ts'
 import {
   ensureSessionSkills,
   refreshPersonalSkills,
@@ -1976,6 +1976,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (create.firstStartGuard) run.needsToolGateway = true
     if (create.turnGuide) run.turnGuide = create.turnGuide
     if (create.ownTurns) run.ownTurns = true
+    if (agentContext?.unattended) run.unattended = true
     if (create.authorizeConsultation) {
       run.authorizeConsultation = create.authorizeConsultation
       run.recordConsultationGuard = create.recordConsultationGuard
@@ -2267,6 +2268,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const run = this.reserve(sessionId, task.acp.turnSeq + 1, carried + context, options.questionReply ? undefined : userText)
     if (options.turnGuide) run.turnGuide = options.turnGuide
     if (options.ownTurns) run.ownTurns = true
+    if (options.unattended || options.agentContext?.unattended) run.unattended = true
     run.authorizeConsultation = options.authorizeConsultation
     if (options.consultation) run.recordConsultationGuard = options.recordConsultationGuard
     run.attachments = leadAttachments?.length ? [...leadAttachments, ...attachments] : attachments
@@ -5126,7 +5128,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const limits = quota?.error?.(error.data, this.clock())
       const own = run.live && !this.state.tasks[run.taskId]?.acp.route
       if (own) this.quotaReads.noteQuota(run.live!, limits)
-      const said = hideOutput ? `${name} 未能处理本轮附件请求。` : errorLine(name, error, clip(this.redact(agentErrorText(error)), 1000))
+      const picture = refusedPicture(run.attachments ?? [], this.state.tasks[run.taskId]?.messages ?? [], error.message)
+      const said = hideOutput
+        ? `${name} 未能处理${picture ?? '本轮附件请求'}。`
+        : errorLine(name, error, clip(this.redact(agentErrorText(error)), 1000))
       // A client offers to start over with the text record (`reseed`) where in-place text recovery is supported.
       const code = nativeHistoryRejected(error) ? 'native-session-rejected' : failureCode?.(error)
       if (code) {
@@ -5458,6 +5463,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private recordOutputs(task: AcpTask, index: number, result: FileTrackingResult, pending = false): void {
     // It sets the row's own fields only.
     recordFileOutputs(editableRow(task.messages, index) as Message, result, pending)
+  }
+
+  stopRetrying(run: Run): void {
+    if (run.cancelRequested || this.runs.get(run.taskId) !== run) return
+    const minutes = Math.round(this.limits.unattendedRetryMs / 60_000)
+    run.notes.push(`${this.runAccountName(run)} 重试了 ${minutes} 分钟仍没有回复，这一轮无人值守，已停止。`)
+    this.requestCancel(run, true)
   }
 
   requestCancel(run: Run, withGrace: boolean): void {
@@ -7510,6 +7522,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (permission.live === live && permission.rpcId === parsed.data.requestId)
           this.requests.closePermission(permission, new RpcError(RPC.cancelled, 'Request cancelled'))
       }
+      if (parsed.data.answered && this.speaksForLatch()) this.requests.retract(live, parsed.data.requestId)
       const run = this.runs.get(live.key)
       if (run?.live === live && run.asking?.size) {
         for (const asking of [...run.asking]) {

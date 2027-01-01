@@ -2012,9 +2012,10 @@ export class OpencodeWire implements AgentWire {
     return allowed
   }
 
-  private withdrawAsk(requestId: string): void {
+  /** `answered`: the answer came too late to count. */
+  private withdrawAsk(requestId: string, answered = false): void {
     try {
-      this.handlers.notification('$/cancel_request', { requestId })
+      this.handlers.notification('$/cancel_request', { requestId, ...(answered ? { answered } : {}) })
     } catch {
       this.process.noise++
     }
@@ -2226,7 +2227,7 @@ export class OpencodeWire implements AgentWire {
     // An interrupted run pauses its goal; one that was only waiting, or had just ended, would go on by itself later.
     await this.pauseGoal(sessionId)
     if (turn.rest) return this.settle(turn, 'interrupted')
-    await this.confirmPreStartCancel(turn)
+    await this.confirmCancel(turn)
   }
 
   /** The run ended before the stop reached it: its goal stops too, unless the session has a later turn already. */
@@ -2235,24 +2236,24 @@ export class OpencodeWire implements AgentWire {
     if (!current || current === turn) await this.pauseGoal(sessionId)
   }
 
-  private async confirmPreStartCancel(turn: Turn): Promise<void> {
-    if (turn.started || turn.ending || this.turns.get(turn.sessionId) !== turn) return
-    let activeResponse: unknown
+  /** The run's own end settles a stopped turn. One that never began, or that the server has lost, has none to come. */
+  private async confirmCancel(turn: Turn): Promise<void> {
+    const began = turn.started
+    if (began) await sleep(ABANDON_MS)
+    const over = () => turn.ending || this.turns.get(turn.sessionId) !== turn
+    if (over()) return
+    let active: unknown
     try {
-      activeResponse = await this.get('/api/session/active')
+      active = rec(await this.get('/api/session/active')).data
     } catch {
       return
     }
-    const active = rec(activeResponse).data
-    if (
-      !isRecord(active)
-      || turn.started
-      || turn.ending
-      || this.turns.get(turn.sessionId) !== turn
-      || Object.hasOwn(active, turn.sessionId)
-      || this.running.has(turn.sessionId)
-    )
-      return
+    if (!isRecord(active) || turn.started !== began || over() || Object.hasOwn(active, turn.sessionId)) return
+    if (began) {
+      this.running.delete(turn.sessionId)
+      return this.settle(turn, 'interrupted')
+    }
+    if (this.running.has(turn.sessionId)) return
     await this.finishSteers(turn)
     turn.resolve({ stopReason: 'cancelled', _meta: {} })
   }
@@ -2629,46 +2630,14 @@ export class OpencodeWire implements AgentWire {
         turn.stepToolCalls = 0
         this.sessionEvent(turn, type, event, data, undefined)
         return
-      case 'session.step.ended': {
-        const tokens = readTokens(data.tokens)
-        const stepTools = turn.stepToolCalls ?? 0
-        turn.stepToolCalls = 0
-        if (tokens) {
-          turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
-          const durationMs = turn.stepStartedAt !== undefined ? Math.max(0, Date.now() - turn.stepStartedAt) : undefined
-          turn.stepStartedAt = undefined
-          this.send(turn.sessionId, {
-            sessionUpdate: CONTEXT_STEP_UPDATE,
-            stepKey: `step-${(turn.stepCount = (turn.stepCount ?? 0) + 1)}`,
-            used: totalTokens(tokens),
-            ...(durationMs !== undefined ? { durationMs } : {}),
-            ...(stepTools > 0 ? { toolCalls: stepTools } : {}),
-            usage: promptUsage(tokens),
-          })
-        }
+      case 'session.step.ended':
+        this.stepUsage(turn, data)
         turn.finish = str(data.finish)
         return
-      }
-      case 'session.step.failed': {
-        const tokens = readTokens(data.tokens)
-        const stepTools = turn.stepToolCalls ?? 0
-        turn.stepToolCalls = 0
-        if (tokens) {
-          turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
-          const durationMs = turn.stepStartedAt !== undefined ? Math.max(0, Date.now() - turn.stepStartedAt) : undefined
-          turn.stepStartedAt = undefined
-          this.send(turn.sessionId, {
-            sessionUpdate: CONTEXT_STEP_UPDATE,
-            stepKey: `step-${(turn.stepCount = (turn.stepCount ?? 0) + 1)}`,
-            used: totalTokens(tokens),
-            ...(durationMs !== undefined ? { durationMs } : {}),
-            ...(stepTools > 0 ? { toolCalls: stepTools } : {}),
-            usage: promptUsage(tokens),
-          })
-        }
+      case 'session.step.failed':
+        this.stepUsage(turn, data)
         turn.stepError = rec(data.error)
         return
-      }
       case 'session.execution.succeeded':
         void this.rest(turn)
         return
@@ -2682,6 +2651,25 @@ export class OpencodeWire implements AgentWire {
       default:
         this.sessionEvent(turn, type, event, data, undefined)
     }
+  }
+
+  /** What a step of the model used. One that broke off says zero for everything, which is no reading of the context. */
+  private stepUsage(turn: Turn, data: Json): void {
+    const tokens = readTokens(data.tokens)
+    const toolCalls = turn.stepToolCalls ?? 0
+    turn.stepToolCalls = 0
+    if (!tokens || totalTokens(tokens) === 0) return
+    turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
+    const durationMs = turn.stepStartedAt !== undefined ? Math.max(0, Date.now() - turn.stepStartedAt) : undefined
+    turn.stepStartedAt = undefined
+    this.send(turn.sessionId, {
+      sessionUpdate: CONTEXT_STEP_UPDATE,
+      stepKey: `step-${(turn.stepCount = (turn.stepCount ?? 0) + 1)}`,
+      used: totalTokens(tokens),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(toolCalls > 0 ? { toolCalls } : {}),
+      usage: promptUsage(tokens),
+    })
   }
 
   /** Keeps what wakes the session that Latch did not send, to tell what a run of OpenCode's own is for. */
@@ -3179,7 +3167,11 @@ export class OpencodeWire implements AgentWire {
     if (ask.kind === 'form') return this.cancelForm(ask.sessionID, id)
     await this.post(`/api/session/${encodeURIComponent(ask.sessionID)}/permission/${encodeURIComponent(id)}/reply`, {
       decision: decision ?? 'reject',
-    }).catch(() => {})
+    }).catch((error: unknown) => {
+      // The call was over and OpenCode had dropped the question without a word: nobody allowed anything.
+      if (decision && decision !== 'reject' && error instanceof ServerAnswer && error.status === 404)
+        this.withdrawAsk(`opencode-${id}`, true)
+    })
   }
 
   private async cancelForm(sessionID: string, formID: string, message?: string): Promise<void> {

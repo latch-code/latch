@@ -185,6 +185,15 @@ export async function cleanUp(): Promise<void> {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 }
 
+/** The stub as a program, for a definition of the whole driver; the fake's port goes in its environment. */
+export async function stubProgram(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'latch-opencode-stub-'))
+  cleanups.push(() => rm(dir, { recursive: true, force: true }))
+  const program = join(dir, 'opencode')
+  await writeFile(program, STUB, { mode: 0o755 })
+  return program
+}
+
 export async function open(
   fake: Fake,
   answer?: (method: string, params: unknown) => Promise<unknown>,

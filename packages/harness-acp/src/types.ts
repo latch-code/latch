@@ -32,6 +32,8 @@ export interface AcpAgentOptions {
   sessionSetupTimeoutMs?: number
   /** Wait between stdin end, SIGTERM and SIGKILL when stopping a process. Default 5 s. */
   stopGraceMs?: number
+  /** How long a run nobody started by hand may ask its model's service again without any output. Default 10 min. */
+  unattendedRetryMs?: number
   /** Longest accepted stdout line; a longer one kills the process. Default 64 MiB. */
   maxLineBytes?: number
   /** First restart delay after a crash; it doubles for each further recent crash. Default 250 ms. */
@@ -155,6 +157,7 @@ export interface ResolvedOptions {
   handshakeTimeoutMs: number
   sessionSetupTimeoutMs: number
   stopGraceMs: number
+  unattendedRetryMs: number
   maxLineBytes: number
   restartDelayMs: number
   maxProcesses?: number
@@ -191,6 +194,7 @@ export function resolveOptions(options: AcpAgentOptions = {}): ResolvedOptions {
     handshakeTimeoutMs: pick(options.handshakeTimeoutMs, 30_000),
     sessionSetupTimeoutMs: pick(options.sessionSetupTimeoutMs, 60_000),
     stopGraceMs: pick(options.stopGraceMs, 5_000),
+    unattendedRetryMs: pick(options.unattendedRetryMs, 10 * 60_000),
     turnUsageReadMs: pick(options.turnUsageReadMs, 10_000),
     subagentPollMs: Math.max(20, pick(options.subagentPollMs, 400)),
     subagentWakeupIdleMs: Math.max(40, pick(options.subagentWakeupIdleMs, 12_000)),

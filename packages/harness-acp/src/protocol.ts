@@ -552,7 +552,8 @@ export const ownMcpStatus = z.object({
   hooksTruncated: z.literal(true).optional(),
 })
 
-export const cancelRequest = z.object({ requestId: z.union([z.string(), z.number()]) })
+/** `answered` is a wire of Latch's own: the answer reached the harness after the request was gone. */
+export const cancelRequest = z.object({ requestId: z.union([z.string(), z.number()]), answered: z.literal(true).optional() })
 
 /**
  * Which kind of credential the agent uses, as it pushes it outside ACP. Only `kind` and `label` are read: the rest

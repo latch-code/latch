@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { DriverTaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { PERMISSION_FACTS, RELEASE_CLAIM, RPC, RpcError } from '../src/protocol.ts'
 import { openCodeFailure } from '../src/profiles/failure-codes.ts'
@@ -13,6 +14,7 @@ import { formSchema, formAnswer } from '../src/wires/opencode-events.ts'
 import { openWire } from '../src/wires/index.ts'
 import { latchConfig, messageId, opencodeArgs } from '../src/wires/opencode.ts'
 import { ConnectionClosed, ConnectionStopping, RequestTimeout, type ExitInfo } from '../src/wires/process.ts'
+import { fakeAgent, until } from './helpers/fake-bridge.ts'
 import {
   AGENTS,
   beginSteerableTurn,
@@ -23,6 +25,7 @@ import {
   promptOf,
   started,
   startFake,
+  stubProgram,
   syntheticIdOf,
   type Fake,
 } from './helpers/fake-opencode.ts'
@@ -386,6 +389,21 @@ describe('OpenCode server wire', () => {
     expect(openCodeFailure(failed as RpcError)).toBe('service-busy')
   })
 
+  it('reads no context from a step that reports no tokens at all', async () => {
+    const { fake, wire, created, updates } = await started()
+    const sessionID = created.sessionId
+    const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'x')
+    fake.emit('session.step.ended', { sessionID, tokens: { input: 30, output: 12 } })
+    const none = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+    fake.emit('session.step.failed', { sessionID, tokens: none, error: { type: 'aborted', message: 'Step interrupted' } })
+    fake.emit('session.step.ended', { sessionID, finish: 'stop', tokens: none })
+    fake.emit('session.execution.succeeded', { sessionID })
+    expect(await turn).toMatchObject({ usage: { totalTokens: 42 } })
+    const used = (kind: string) => updates.filter(({ update }) => update.sessionUpdate === kind).map(({ update }) => update.used)
+    expect(used('_latch_context_step')).toEqual([42])
+    expect(used('usage_update')).toEqual([42])
+  })
+
   it('puts a permission request to the person and sends back allow once, always or reject', async () => {
     const decisions = ['once', 'reject', 'always']
     const { fake, wire, created, requests } = await started(async () => ({ outcome: { outcome: 'selected', optionId: decisions.shift() } }))
@@ -444,6 +462,18 @@ describe('OpenCode server wire', () => {
     fake.emit('session.execution.interrupted', { sessionID, reason: 'user' })
     expect(await answer).toMatchObject({ stopReason: 'cancelled' })
     expect(fake.seen.filter(item => item.path.endsWith('/per_9/reply'))).toHaveLength(1)
+  })
+
+  it('settles a stopped turn the server lost: no end of the run comes, and it is not among the active sessions', async () => {
+    const { fake, wire, created, exit } = await started()
+    const sessionID = created.sessionId
+    const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'lost')
+    wire.notify('session/cancel', { sessionId: sessionID })
+    await vi.waitFor(() => expect(fake.seen.some(item => item.path === `/api/session/${sessionID}/interrupt`)).toBe(true))
+    expect(fake.seen.some(item => item.path === '/api/session/active')).toBe(false)
+    fake.routes.delete('GET /api/session/active')
+    expect(await turn).toMatchObject({ stopReason: 'cancelled' })
+    expect(exit()).toBeUndefined()
   })
 
   it('withdraws a prompt the server has not taken yet when stopped before its run starts', async () => {
@@ -680,6 +710,52 @@ describe('OpenCode server wire', () => {
     cleanups.push(fake.close)
     const { wire } = await open(fake)
     await expect(wire.request('initialize', { protocolVersion: 1 }, 10_000)).rejects.toMatchObject({ code: 'harness-version-unsupported' })
+  })
+
+  it('takes an allowance back that the server no longer has a question for, and a refusal not', async () => {
+    const decisions = ['reject', 'once']
+    const { fake, wire, created, notes } = await started(async () => ({
+      outcome: { outcome: 'selected', optionId: decisions.shift() },
+    }))
+    const sessionID = created.sessionId
+    for (const id of ['per_1', 'per_2'])
+      fake.routes.set(`POST /api/session/${sessionID}/permission/${id}/reply`, () => ({
+        status: 404,
+        body: { _tag: 'PermissionNotFoundError' },
+      }))
+    await beginSteerableTurn(fake, wire, sessionID, 'x')
+    for (const id of ['per_1', 'per_2']) fake.emit('permission.asked', { id, sessionID, action: 'shell', resources: ['x'] })
+    await vi.waitFor(() => expect(notes).toEqual([{ method: '$/cancel_request', params: { requestId: 'opencode-per_2', answered: true } }]))
+  })
+
+  it('leaves no allowance on a call the server had no question for, and no question on one that ended', async () => {
+    const fake = await startFake()
+    cleanups.push(fake.close)
+    const fixture = await fakeAgent({ FAKE_PORT: String(fake.port) }, {}, { presetId: 'opencode', args: [], command: await stubProgram() })
+    const bridge = await fixture.open()
+    const id = await fixture.start(bridge, 'run')
+    await vi.waitFor(() => expect(promptOf(fake)).toBeDefined(), 8_000)
+    const sessionID = [...fake.sessions.keys()][0]!
+    fake.emit('session.inbox.delivered', { sessionID, inboxID: (promptOf(fake).body as { id: string }).id })
+    for (const call of ['call_1', 'call_2']) {
+      if (call === 'call_2')
+        fake.routes.set(`POST /api/session/${sessionID}/permission/per_call_2/reply`, () => ({ status: 404, body: { _tag: 'Gone' } }))
+      fake.emit('session.tool.input.started', { sessionID, id: call, name: 'shell' })
+      fake.emit('session.tool.called', { sessionID, id: call, input: { command: 'rm x' } })
+      fake.emit('permission.asked', { id: `per_${call}`, sessionID, action: 'shell', resources: ['x'], source: { type: 'tool', id: call } })
+      const [approval] = (await until(bridge, id, detail => detail.approvals.length === 1)).approvals
+      await bridge.decide(approval!.id, 'allow')
+    }
+    const decisions = (detail: DriverTaskDetail) =>
+      detail.messages.filter(row => row.role === 'tool').map(row => row.tool?.decision?.outcome)
+    await until(bridge, id, detail => decisions(detail)[1] === undefined)
+    expect(decisions(await bridge.detail(id))).toEqual(['allowed', undefined])
+    fake.emit('session.tool.input.started', { sessionID, id: 'call_3', name: 'shell' })
+    fake.emit('permission.asked', { id: 'per_3', sessionID, action: 'shell', resources: ['x'], source: { type: 'tool', id: 'call_3' } })
+    await until(bridge, id, detail => detail.approvals.length === 1)
+    fake.emit('session.tool.failed', { sessionID, id: 'call_3', error: { type: 'aborted', message: 'Tool execution aborted' } })
+    const over = await until(bridge, id, detail => detail.approvals.length === 0)
+    expect(decisions(over)).toEqual(['allowed', undefined, undefined])
   })
 
   it('withdraws a request the server says is no longer asked', async () => {

@@ -291,6 +291,8 @@ export interface Run {
   turnGuide?: string
   /** The process may begin turns by itself after this one (`CreateTaskInput.ownTurns`). */
   ownTurns?: true
+  /** Nobody pressed anything for it: a schedule, or what another Agent sent. */
+  unattended?: true
   /** The prompt is one of the harness's commands, sent alone. */
   nativeCommand?: true
   /** With it: after the command the harness's model sees none of the conversation (`CommandPolicy.clears`). */
@@ -387,6 +389,8 @@ export interface Run {
   gatewayMark?: number
   /** The row that says the Harness asks its model's service again: gone at the next output. */
   retryRow?: string
+  /** Of an unattended run, as long as it says so. */
+  retryTimer?: NodeJS.Timeout
   /** The Harness says the person waits in its service's queue (`RunLive.harnessQueue`); gone at the turn's first output. */
   queue?: { position?: number; message?: string }
   /** The session's tokens before this turn, and this turn's as the Harness reported them (`TurnStats.usage`). */

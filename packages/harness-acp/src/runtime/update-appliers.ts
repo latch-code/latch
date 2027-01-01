@@ -212,6 +212,8 @@ interface UpdateAppliersHost {
   phase(run: Run, phase: NonNullable<DriverTaskDetail['activity']>['phase'], toolName?: string, since?: string): void
   working(run: Run): void
   runAccountName(run: Run): string
+  /** An unattended run whose harness has been asking its model's service again for too long. */
+  stopRetrying(run: Run): void
   /** Running output that only waits to be announced; `dropLag` for a caller that announces the session itself. */
   batchable(run: Run | undefined): run is Run
   lag(task: AcpTask, dirty: boolean): void
@@ -241,12 +243,15 @@ export class UpdateAppliers {
       run.retryRow = randomUUID()
       task.messages.push({ id: run.retryRow, role: 'system', text, createdAt: this.host.now() })
     }
+    if (run.unattended) run.retryTimer ??= setTimeout(() => this.host.stopRetrying(run), this.context.limits.unattendedRetryMs).unref()
     this.retryChanged(task)
   }
 
   /** The turn goes on or ends. With a row after it the line stays, since rows are known by their place while a turn runs. */
   endRetry(run: Run, task: AcpTask): void {
     if (!run.retryRow) return
+    clearTimeout(run.retryTimer)
+    delete run.retryTimer
     const gone = task.messages.at(-1)?.id === run.retryRow
     delete run.retryRow
     if (!gone) return

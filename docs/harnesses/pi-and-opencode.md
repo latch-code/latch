@@ -52,7 +52,7 @@ sources:
   - **启动前配置自检（`latchConfig`）**：因 2.2.6 遇非法 JSON 配置仅打警告并退回内置全放行 `* allow`，直连在启动前强制校验最终合成的 `OPENCODE_CONFIG_CONTENT` 确为合法 JSON 对象且全局与四档 Agent 的 `permission` 字段与 profile 完全一致，否则拒绝启动。
 - **停机前中断与崩溃残留 `claim` 清理**：OpenCode 2.x 因服务关闭而中断的顶层会话会保留 `claim`，导致用户自己启动的 `opencode serve --service` 后台自动续跑该会话。因此线停进程前先对在途会话发 `POST …/interrupt`（等 2 秒）；若因强杀或 Host 崩溃遗留了 `time.busy > time.idle`、收件箱为空且无暂存撤销的 Latch 自建会话，下次 `session/resume` 时自动调无副作用的 `DELETE …/revert`（限 3 秒读回 `idle`）唤醒空跑一次安全释放 `claim`（外部接入与预览会话绝不唤醒）。2.7.0 起该请求不再唤醒空闲会话（0.5 秒内 `time.busy` 不变即不再等），`claim` 随下一轮结束释放；用户自己的后台服务若在 Latch 的一轮运行期间启动或更新重启，会按用户自己的 OpenCode 设置再运行一遍该会话，不经 Latch 审批、Latch 也停不了，轮次结束时凭 `time.busy` 晚于本进程开始 1 秒以上在时间线警告。`/api/event` 意外断开时线立即终止服务进程。
 - **轮次、运行中追加核销、子会话保活与外部接入**：
-  - 轮次发 `POST /api/session/:id/prompt`（`delivery: steer`，内部上下文先发 `/synthetic`；`/compact`、`/rename` 与清单里的命令各走自己的接口），见匹配消息 ID 的 `session.inbox.delivered` 算开始、`session.execution.*` 算结束；运行中追加先查 `/api/session/active`，在途时以 `delivery: steer, resume: false` 投递，轮末或取消时对未确认条目调 `DELETE …/inbox/:id` 并查 `/api/session/:id/message` 历史——**仅正文与随附上下文双双确认撤回才回 `promptRequired` 交 Host 重排，否则保结果未知**。
+  - 轮次发 `POST /api/session/:id/prompt`（`delivery: steer`，内部上下文先发 `/synthetic`；`/compact`、`/rename` 与清单里的命令各走自己的接口），见匹配消息 ID 的 `session.inbox.delivered` 算开始、`session.execution.*` 算结束；运行中追加先查 `/api/session/active`，在途时以 `delivery: steer, resume: false` 投递，轮末或取消时对未确认条目调 `DELETE …/inbox/:id` 并查 `/api/session/:id/message` 历史——**仅正文与随附上下文双双确认撤回才回 `promptRequired` 交 Host 重排，否则保结果未知**。停止后 2 秒服务端已不认得这一轮（不在 `/api/session/active`）就按已停止收尾，进程保留；对已撤下的审批作答得到 404 时，那次允许从命令行上取下（审计保留）；一步的用量全为零时不当作上下文读数。
   - 直连相对 `opencode acp` 的增强：目录命令（如 `/review`）的完整输出留在本轮展示；跨轮跟踪同进程（及恢复反查）的已核实父链子会话，父轮结束后由 `hasActiveSubagent` 保活继续转发后台子会话正文、工具、权限请求（`permission.asked` → `/permission/:id/reply`，他处已答 `permission.replied` 发 `$/cancel_request` 撤卡；`form.created` 转提问卡）与终态；取消一直等服务真实结束事件而不像适配器 5 秒硬弃；文件编辑仅取补丁片段而不读磁盘全文；shell `metadata.output` 按 80 ms 推送完整行并单独展示 `metadata.exit`。
   - **2.x 历史会话接入**：`HistoryImportRule` 要求 2.x；因 OpenCode 会持久化 `additionalDirectories` 而 Latch 不向其授予附加目录，列表与加载前二次校验均剔除带附加目录授权的会话（仅统计主文件夹内被隐去的数量 `withheld`），预览标注无跨进程写锁 `useUnknown`。
 
@@ -72,7 +72,7 @@ Claude Agent 与 OpenCode 早期预设保存为适配器命令（`claude-agent-a
 
 时间线内的系统通知、压缩、重试与轮次错误均以**实际上报进程的执行账号**署名（中途换号后新行用新账号名，历史行保留原署名）：
 
-- **通知（`notice`）、重试（`readRetry`）与更新归一化（`normalizeUpdate`）**：`notice` 按 `severity` 生成独立系统提示行且不改轮次状态，正文还在写时等这一段写完再放，错误立即显示；`readRetry` 读出 Harness 对模型服务的重试（OpenCode 的 `_meta["opencode/retry"]`、Claude 直连线路的 `api_retry`），显示为一行原地更新的脱敏（原因 ≤ 300 字）系统行，随下一次输出或本轮结束消失，其后已有别的行时留在原处；`normalizeUpdate` 仅做无损对齐（提取 Qwen `_meta.toolName`、剥离 OpenCode 推理分片独立 ID 使思考归入所属回复、`kind: 'other'` 用标题命名）。
+- **通知（`notice`）、重试（`readRetry`）与更新归一化（`normalizeUpdate`）**：`notice` 按 `severity` 生成独立系统提示行且不改轮次状态，正文还在写时等这一段写完再放，错误立即显示；`readRetry` 读出 Harness 对模型服务的重试（OpenCode 的 `_meta["opencode/retry"]`、Claude 直连线路的 `api_retry`），显示为一行原地更新的脱敏（原因 ≤ 300 字）系统行，随下一次输出或本轮结束消失，其后已有别的行时留在原处；无人值守的一轮（定时、另一个 Agent 派来的）连续重试 10 分钟没有输出就带原因停止，用户自己的轮次不设限；`normalizeUpdate` 仅做无损对齐（提取 Qwen `_meta.toolName`、剥离 OpenCode 推理分片独立 ID 使思考归入所属回复、`kind: 'other'` 用标题命名）。
 - **压缩行折叠与 32 条窗口分段记录**：`compaction_update` / `compaction_summary_chunk` 按 `compactionId` 原位更新状态与摘要（压缩失败不令轮次失败；Codex 因上下文仍超阈值而在连续多轮开头重复触发的无摘要自动成功压缩经 `collapseCompactions` 折叠为带次数的一行，`TaskDetail` 另保留最近 32 条结构化窗口与压缩分段事件供上下文统计面板计算跨轮 `delta`）。
 
 ### 用量

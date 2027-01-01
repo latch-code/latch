@@ -158,8 +158,12 @@ interface RequestsHost {
   onPermission(live: Live, params: unknown, rpcId: RpcId, asked?: string): Promise<unknown>
 }
 
+/** How many allowances are kept for a harness to say the answer came too late; it does so within one round trip. */
+const LAST_ALLOWED = 16
+
 export class Requests {
   readonly permissions = new Map<string, Permission>()
+  private lastAllowed: Permission[] = []
 
   constructor(
     private readonly context: RuntimeContext,
@@ -809,7 +813,10 @@ export class Requests {
     permission.tool.awaiting = Math.max(0, permission.tool.awaiting - 1)
     if (decision && permission.tool.decision?.outcome !== 'allowed') {
       permission.tool.decision = decision
-      if (decision.outcome === 'allowed') permission.tool.approvalId = permission.approval.id
+      if (decision.outcome === 'allowed') {
+        permission.tool.approvalId = permission.approval.id
+        this.lastAllowed = [permission, ...this.lastAllowed].slice(0, LAST_ALLOWED)
+      }
     }
     const allowed = decision?.outcome === 'allowed'
     // A subagent still at work says itself how an allowed call went.
@@ -820,9 +827,7 @@ export class Requests {
     const task = this.host.state.tasks[permission.taskId]
     this.host.runs.get(permission.taskId)?.clock.closeWait(permission.approval.id)
     if (task) {
-      const row = permission.child ? reportedRow(task, permission.child) : undefined
-      if (row) upsertStep(row, toolMessage(permission.tool))
-      else if (!permission.child) upsert(task, toolMessage(permission.tool))
+      this.showCall(task, permission)
       const run = this.host.runs.get(permission.taskId)
       if (!this.openApprovals(permission.taskId).length && !(run && waitingForAnswer(run))) {
         if (task.summary.status === 'waiting-approval') task.summary.status = run ? 'running' : (permission.statusAfter ?? 'idle')
@@ -833,6 +838,25 @@ export class Requests {
       this.host.mark(task.summary.id)
     }
     this.host.notify(permission.taskId)
+  }
+
+  /** An allowance that reached nobody: the call was over before it, so its row does not read as one the person allowed. */
+  retract(live: Live, rpcId: RpcId): void {
+    const permission = this.lastAllowed.find(item => item.live === live && item.rpcId === rpcId)
+    const task = permission && this.host.state.tasks[permission.taskId]
+    if (!task || permission.tool.approvalId !== permission.approval.id) return
+    delete permission.tool.decision
+    delete permission.tool.approvalId
+    this.showCall(task, permission)
+    this.host.touch(task)
+    this.host.mark(task.summary.id)
+    this.host.notify(permission.taskId)
+  }
+
+  private showCall(task: AcpTask, permission: Permission): void {
+    const row = permission.child ? reportedRow(task, permission.child) : undefined
+    if (row) upsertStep(row, toolMessage(permission.tool))
+    else if (!permission.child) upsert(task, toolMessage(permission.tool))
   }
 
   /** A call that is over asks for nothing any more. */
