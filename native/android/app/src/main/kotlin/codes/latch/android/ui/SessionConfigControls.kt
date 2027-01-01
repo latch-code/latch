@@ -74,7 +74,7 @@ internal fun SessionConfigControls(state: LatchUiState, busy: Boolean, onChoose:
     for (control in config.controls) {
       val kind = control.kind
       val title = kind.title(zh)
-      val label = control.selected?.name?.ifBlank { null }
+      val label = control.selected?.label(zh)
         ?: control.current.takeIf { it.isNotEmpty() }?.let(SecurityText::escapeSecurityText) ?: title
       val amber = control.selected?.amber == true
       val saving = state.configFlight?.let { it.session == config.session && it.id == control.id } == true
@@ -121,11 +121,11 @@ private fun ConfigSheet(
   var query by remember { mutableStateOf("") }
   val title = control.kind.title(zh)
   val searchable = control.rows.size > 10
-  val visible = remember(control.rows, query, expanded) {
+  val visible = remember(control.rows, query, expanded, zh) {
     val filter = query.trim()
     control.rows.filter { row ->
       if (filter.isBlank()) expanded || !row.more
-      else row.name.contains(filter, true) || row.description?.contains(filter, true) == true || row.group?.contains(filter, true) == true
+      else row.label(zh).contains(filter, true) || row.description?.contains(filter, true) == true || row.group?.contains(filter, true) == true
     }
   }
   ModalBottomSheet(
@@ -172,7 +172,7 @@ private fun ConfigSheet(
             .heightIn(min = 52.dp).padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
           Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(row.name.ifBlank { if (zh) "默认" else "Default" }, color = tone, style = MaterialTheme.typography.bodyLarge)
+            Text(row.label(zh), color = tone, style = MaterialTheme.typography.bodyLarge)
             if (line.isNotEmpty()) Text(line, color = if (row.amber) colors.amber else colors.muted, style = MaterialTheme.typography.bodySmall)
           }
           if (current) Icon(Icons.Filled.Check, null, Modifier.size(20.dp), tint = tone)

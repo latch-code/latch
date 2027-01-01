@@ -55,6 +55,11 @@ class SessionConfigTest {
     assertEquals(listOf("safe","ask","rules","judge","full","custom"), mode.rows.map { it.value })
     assertEquals(listOf("safe","ask","full"), mode.rows.filterNot { it.more }.map { it.value })
     assertEquals("Look", mode.selected?.name)
+    assertEquals("Look", mode.selected?.label(zh = true))
+    assertEquals("Default", mode.rows.single { it.value == "ask" }.label(zh = false))
+    assertEquals("按规则放行", mode.rows.single { it.value == "rules" }.label(zh = true))
+    assertEquals("Model decides", mode.rows.single { it.value == "judge" }.label(zh = false))
+    assertEquals("Always", mode.rows.single { it.value == "full" }.label(zh = true))
     assertEquals(listOf("Always","Custom"), mode.rows.filter { it.amber }.map { it.name })
     assertTrue(mode.rows.last().unclassified)
     assertFalse(config.allows(mode, mode.rows.last(), run = false, approve = true, elevated = true))
@@ -70,6 +75,9 @@ class SessionConfigTest {
       "config":[{"id":"mode","category":"mode","currentValue":"ask",
         "options":[{"value":"plan"},{"value":"ask"},{"value":"rule"},{"value":"model"},{"value":"never"},{"value":"new"}]}]}""")!!
     val mode = config.controls.single()
+    assertTrue(mode.rows.single { it.value == "never" }.amber)
+    assertEquals("Never ask", mode.rows.single { it.value == "never" }.label(zh = false))
+    assertEquals("先问你", mode.selected?.label(zh = true))
     fun allowed(approve: Boolean, elevated: Boolean) = mode.rows.filter { config.allows(mode, it, true, approve, elevated) }.map { it.value }
     assertEquals(listOf("plan","ask"), allowed(false, true))
     assertEquals(listOf("plan","ask","rule"), allowed(true, false))

@@ -30,6 +30,17 @@ data class SessionConfig(
     val more: Boolean = false,
   ) {
     val amber: Boolean get() = tier == "never" || unclassified
+
+    fun label(zh: Boolean): String = name.ifBlank {
+      when (tier) {
+        "plan" -> if (zh) "只看不改" else "Read only"
+        "ask" -> if (zh) "先问你" else "Ask first"
+        "rule" -> if (zh) "按规则放行" else "Allow by rules"
+        "model" -> if (zh) "由模型判断" else "Model decides"
+        "never" -> if (zh) "不再询问" else "Never ask"
+        else -> if (zh) "默认" else "Default"
+      }
+    }
   }
 
   data class Control(val kind: Kind, val id: String, val current: String, val rows: List<Row>, val launch: Boolean) {
@@ -93,7 +104,7 @@ data class SessionConfig(
         val option = offered.firstOrNull { it.text("category") == kind.category } ?: return@mapNotNull null
         val id = option.text("id")?.takeIf { it.length in 1..128 } ?: return@mapNotNull null
         if (offered.count { it.text("id") == id } != 1) return@mapNotNull null
-        val rows = rows(option, permission.takeIf { mode })
+        val rows = rows(option, permission.takeIf { mode }, builtInMode = mode && personal)
         if (rows.isEmpty()) return@mapNotNull null
         val pending = held[id] ?: held["~mode"].takeIf { mode }
         val current = pending?.takeIf { value -> rows.any { it.value == value } } ?: option.text("currentValue").orEmpty()
@@ -105,7 +116,7 @@ data class SessionConfig(
       return SessionConfig(session, harness, summary.text("account")?.takeUnless { it == harness }, controls, locked)
     }
 
-    private fun rows(option: JsonObject, permission: JsonObject?): List<Row> {
+    private fun rows(option: JsonObject, permission: JsonObject?, builtInMode: Boolean): List<Row> {
       val ranked = permission?.get("modeTiers") as? JsonObject
       val known = (permission?.get("knownModes") as? JsonArray)?.mapNotNull { it.strOrNull() }?.toSet()
       val seen = mutableSetOf<String>()
@@ -113,11 +124,12 @@ data class SessionConfig(
         val row = entry as? JsonObject ?: return@mapNotNull null
         val value = row.text("value")?.takeIf { it.length <= 1024 && seen.add(it) } ?: return@mapNotNull null
         val info = ranked?.get(value) as? JsonObject
-        val tier = info?.text("tier")?.takeIf { it in tiers }
+        val tier = info?.text("tier")?.takeIf { it in tiers } ?: value.takeIf { builtInMode && it in tiers }
         val sets = info?.label("sets")
         val own = row.label("name")?.takeIf { row.text("name") != value && sets == null }
         val group = if (ranked.isNullOrEmpty()) row.label("group")?.take(80) else null
-        Row(value, own ?: info?.label("name") ?: shown(value), info?.label("line") ?: row.label("description"),
+        val name = own ?: info?.label("name") ?: if (tier == null) shown(value) else ""
+        Row(value, name, info?.label("line") ?: row.label("description"),
           group, row.label("unavailable"), tier, known != null && value !in known, sets)
       }
     }
