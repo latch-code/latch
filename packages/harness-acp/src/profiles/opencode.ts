@@ -219,6 +219,8 @@ export const opencodeAcpProfile: HarnessProfile = {
   version: 7,
   // It lists `effort` only for a model with variants (2.x `config-option.ts`).
   thinkingPerModel: true,
+  // 2.7.0 runs the model it reports; the versions before 2.2.6 that still come this way are unchecked.
+  reportedModelMayDiffer: true,
   // An empty session runs no turn and calls no model.
   catalogueRead: { when: 'select' },
   // Checked 2026-11-16: each prompt answer counts its own turn, cached input beside the input rather than in it.

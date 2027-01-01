@@ -7108,7 +7108,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         retained.push(choice)
         continue
       }
-      if (option.currentValue !== choice.value) {
+      if (option.currentValue !== choice.value || (kind === 'model' && this.selection.profile?.reportedModelMayDiffer)) {
         try {
           await this.writeStart(taskId, binding, option, choice.value, signal, remainingMs)
         } catch (error) {

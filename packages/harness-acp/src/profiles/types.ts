@@ -937,6 +937,11 @@ export interface HarnessProfile {
    */
   readonly thinkingPerModel?: true
   /**
+   * The model a new session reports is not always the one it runs, so a model a person chose is set and read back even
+   * when the session already reports it.
+   */
+  readonly reportedModelMayDiffer?: true
+  /**
    * A session it opens again (`session/resume`, `session/load`) reports its default model and thinking, not what the
    * session was set to. The driver sets what the session last showed again before the next prompt, as it sets a draft's
    * choices, and a reading of such an option after a restart says nothing about an unanswered change.

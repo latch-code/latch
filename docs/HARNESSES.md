@@ -206,7 +206,7 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 
 ### 开始前的选项
 
-通过 `acp-store/` 缓存、网关 `serviceOptions` 与私有空目录无提示词预取（`POST /link/api/agents/:id/catalogue`）提供草稿模型、思考深度与斜杠命令，并管理会话内 `setConfig`/`readConfig` 回执。[详见 harnesses/sessions-and-mapping.md](harnesses/sessions-and-mapping.md#开始前的选项)。
+通过 `acp-store/` 缓存、网关 `serviceOptions` 与私有空目录无提示词预取（`POST /link/api/agents/:id/catalogue`）提供草稿模型、思考深度与斜杠命令，并管理会话内 `setConfig`/`readConfig` 回执。新会话里人选的模型与报告值相同时不再写入；报告值不可靠的（`reportedModelMayDiffer`：Copilot、`opencode acp`）仍写一次并读回。[详见 harnesses/sessions-and-mapping.md](harnesses/sessions-and-mapping.md#开始前的选项)。
 
 ### 计划审批
 

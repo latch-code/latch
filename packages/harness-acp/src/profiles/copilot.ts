@@ -90,6 +90,8 @@ export const copilotProfile: HarnessProfile = {
   // is unchecked, so a draft reads its lists only when a person asks. Without a login it returns -32000 on session/new
   // (checked on 1.0.121 in a temporary COPILOT_HOME), so a successful empty read or session start confirms a login.
   catalogueRead: { when: 'request' },
+  // With a `model` in its settings, `session/new` reported the first model listed and the first turn ran the other (1.0.120).
+  reportedModelMayDiffer: true,
   sessionAuth: true,
   permission: {
     approvals: 'prompts',
