@@ -1206,13 +1206,14 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
   /**
    * Warms one cold listed session in the background during browser idle time without ever interrupting hover prefetch.
    * Returns true if a warm read ran and succeeded (or the session was already cached), false if skipped or aborted.
+   * `fresh`: the session has moved on since, so what is held of it is read again.
    */
   const warmAhead = useCallback(
-    async (id: string): Promise<boolean> => {
+    async (id: string, fresh = false): Promise<boolean> => {
       if (!alive.current || document.visibilityState !== 'visible') return false
       if (ahead.current !== null || running.current !== null) return false
-      if (guard.current.held(id) !== undefined) return true
-      if (!guard.current.wantsAhead(id)) return false
+      if (!fresh && guard.current.held(id) !== undefined) return true
+      if (!guard.current.wantsAhead(id, fresh)) return false
       if (!latestSnapshot.current?.tasks.some(task => task.id === id)) return false
       if (idleAhead.current?.id === id) {
         const result = await idleAhead.current.promise.catch(() => null)
@@ -1225,11 +1226,10 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
       idleAhead.current = { id, ticket, controller, promise }
       try {
         const read = await promise
-        if (read && alive.current && !controller.signal.aborted && guard.current.keepAhead(ticket, read.detail)) {
-          guard.current.rememberEtag(id, read.etag)
-          return true
-        }
-        return false
+        if (!read || !alive.current || controller.signal.aborted) return false
+        if (!guard.current.keepAhead(ticket, read.detail)) return guard.current.holdsRevision(read.detail)
+        guard.current.rememberEtag(id, read.etag)
+        return true
       } catch {
         return false
       } finally {

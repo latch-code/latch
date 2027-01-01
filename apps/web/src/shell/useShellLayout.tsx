@@ -115,6 +115,7 @@ import { conversationRows, useExternalNavigation } from '../agents/externalNavig
 import { evictAgentData } from '../agents/useAgentData.ts'
 import { prefetchAgentRoom } from '../agents/rooms/roomsModel.ts'
 import { mayReadAhead, windowTitle } from './frontSession.ts'
+import { useFinishedReadAhead } from './useFinishedReadAhead.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
 import { useAgentBatches } from '../agents/agentBatches.ts'
 import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
@@ -1881,6 +1882,23 @@ export function useShellLayout({
       snapshot.tasks.some(task => task.status === 'running')
       || (snapshot.agentRooms?.some(room => (room.activeSpeakers?.length ?? 0) > 0) ?? false),
     [snapshot.tasks, snapshot.agentRooms],
+  )
+  useFinishedReadAhead(
+    snapshot.tasks,
+    task =>
+      !phone
+      && warmEngaged
+      && !remoteStageActive
+      && !task.archived
+      && !task.teamOf
+      && (codeSession(task) || isPersonalChat(snapshot, task))
+      && mayReadAhead(task, {
+        privateVisible: session.privateVisible,
+        view: access.legacy || access.scopes.has('view'),
+        connected: connection === 'connected',
+        selectedId,
+      }),
+    id => harness.warmAhead(id, true),
   )
   const idleWarmPlan = useMemo(() => {
     if (
