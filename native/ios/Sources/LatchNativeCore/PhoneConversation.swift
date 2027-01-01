@@ -1370,10 +1370,10 @@ public enum PhoneConversation {
             return delivery == "not-delivered" ? PhoneSteerNote(words: "未送达", tone: .red) : nil
         }
         return switch delivery {
-        case "pending": PhoneSteerNote(words: "已追加，等待 Agent 读取", waitsForCommand: message["steerWaitsFor"].string == "command")
-        case "consumed": PhoneSteerNote(words: "Agent 已读取追加内容")
-        case "not-delivered": PhoneSteerNote(words: "追加未送达，需要时请重新发送", tone: .red)
-        case "unknown": PhoneSteerNote(words: "追加结果未确认，请先核对会话", tone: .amber)
+        case "pending": PhoneSteerNote(words: "已提交，等待读取", waitsForCommand: message["steerWaitsFor"].string == "command")
+        case "consumed": PhoneSteerNote(words: "本轮已读取")
+        case "not-delivered": PhoneSteerNote(words: "追加未送达", tone: .red)
+        case "unknown": PhoneSteerNote(words: "未确认是否读取", tone: .amber)
         default: PhoneSteerNote(words: "已追加到本轮")
         }
     }

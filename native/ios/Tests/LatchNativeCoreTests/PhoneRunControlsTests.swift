@@ -71,9 +71,10 @@ final class PhoneRunControlsTests: XCTestCase {
         XCTAssertNil(try note(#","steerDelivery":"consumed""#))
         XCTAssertEqual(try note(#","steerDelivery":"not-delivered""#), PhoneSteerNote(words: "未送达", tone: .red))
         XCTAssertEqual(try note(#","steered":true"#), PhoneSteerNote(words: "已追加到本轮"))
-        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"not-delivered""#)?.tone, .red)
+        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"not-delivered""#), PhoneSteerNote(words: "追加未送达", tone: .red))
+        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"unknown""#), PhoneSteerNote(words: "未确认是否读取", tone: .amber))
         XCTAssertEqual(try note(#","steered":true,"steerDelivery":"pending","steerWaitsFor":"command""#)?.waitsForCommand, true)
-        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"pending""#)?.waitsForCommand, false)
-        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"consumed","steerWaitsFor":"command""#)?.waitsForCommand, false)
+        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"pending""#), PhoneSteerNote(words: "已提交，等待读取"))
+        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"consumed","steerWaitsFor":"command""#), PhoneSteerNote(words: "本轮已读取"))
     }
 }
