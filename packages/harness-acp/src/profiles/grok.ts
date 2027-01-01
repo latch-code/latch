@@ -1,12 +1,15 @@
+import { randomUUID } from 'node:crypto'
 import { lstat, readdir, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
-import type { ModelWire, SessionConfigOption } from '@latch-code/protocol'
+import type { GoalStatus, ModelWire, SessionCommandScope, SessionConfigOption, SessionGoal } from '@latch-code/protocol'
 import { GROK_BILLING_METHOD, grokQuota } from '../quota.ts'
 import { z } from 'zod'
-import type { TurnTokens } from '../protocol.ts'
+import { GOAL_UPDATE, RPC, RpcError, type ToolFields, type TurnTokens } from '../protocol.ts'
+import { elicitationAsk, toolQuestionAsk } from '../questions.ts'
+import { grokDialect } from '../wires/dialects/grok.ts'
 import { CLAUDE_PROJECT_SKIP } from './claude-agent.ts'
 import { CURSOR_PROJECT_SKIP } from './cursor.ts'
-import type { HarnessProfile } from './types.ts'
+import type { CommandDetails, ExtensionRequest, HarnessProfile, ProjectedChild, SessionUpdate, SubagentCallAction } from './types.ts'
 import { readStandardSubagentCall } from './subagent-calls.ts'
 
 const count = z.number().nonnegative().finite()
@@ -224,6 +227,274 @@ function gatewayConfig(baseURL: string, wire: ModelWire, model: string, models: 
   return `${grokGatewayModels(baseURL, wire, model, models)}\n${ISOLATION}`
 }
 
+const callId = z.string().min(1).max(256)
+const exitPlan = z.object({
+  toolCallId: callId,
+  planContent: z
+    .string()
+    .max(256 * 1024)
+    .nullish(),
+})
+const askedOf = z.object({ toolCallId: callId.optional().catch(undefined), questions: z.unknown() })
+const elicited = z.looseObject({ mode: z.string().max(32) })
+
+/**
+ * What Grok asks its client outside ACP (its source, `exit_plan_mode`, `ask_user_question` and `mcp_elicitation`
+ * types). An answer it cannot read is taken as `cancelled`; an error to the plan's ask ends the turn with plan mode
+ * still on, which is what nobody having answered means.
+ */
+const ASKS: Record<string, ExtensionRequest> = {
+  'x.ai/exit_plan_mode': {
+    ask(params) {
+      const parsed = exitPlan.safeParse(params)
+      if (!parsed.success) return undefined
+      const plan = parsed.data.planContent?.trim()
+      return {
+        toolCall: {
+          toolCallId: parsed.data.toolCallId,
+          title: plan ? '计划' : '结束规划，开始执行',
+          name: 'exit_plan_mode',
+          kind: 'other',
+        },
+        options: [
+          { optionId: 'approved', name: '接受计划', kind: 'allow_once' },
+          { optionId: 'cancelled', name: '不接受', kind: 'reject_once' },
+        ],
+        ...(plan ? { plan } : {}),
+      }
+    },
+    answer(optionId) {
+      if (optionId === 'approved' || optionId === 'cancelled') return { outcome: optionId }
+      throw new RpcError(RPC.cancelled, 'The plan was not answered.')
+    },
+  },
+  'x.ai/ask_user_question': {
+    question(params) {
+      const parsed = askedOf.safeParse(params)
+      if (!parsed.success) return undefined
+      return toolQuestionAsk(
+        parsed.data.questions,
+        {
+          answered(answers) {
+            const own = answers.filter(answer => answer.own)
+            return {
+              outcome: 'accepted',
+              // It names an answer in the person's own words 「Other」 and reads the words from the notes.
+              answers: Object.fromEntries(answers.map(answer => [answer.question, answer.picks.length ? answer.picks : ['Other']])),
+              ...(own.length ? { annotations: Object.fromEntries(own.map(answer => [answer.question, { notes: answer.own }])) } : {}),
+            }
+          },
+          unanswered: () => ({ outcome: 'cancelled' }),
+        },
+        parsed.data.toolCallId,
+      )
+    },
+  },
+  // ACP's own question under another name, its answer one level flatter. A link to open is not shown.
+  'x.ai/mcp/elicit': {
+    question(params) {
+      const parsed = elicited.safeParse(params)
+      if (!parsed.success) return undefined
+      const ask = elicitationAsk(params)
+      if (!ask) return { prompt: '', questions: [], unshown: 'form', reply: () => ({ outcome: 'decline' }) }
+      return {
+        ...ask,
+        reply(result) {
+          const { action, ...content } = ask.reply(result) as { action: string }
+          return { outcome: action, ...content }
+        },
+      }
+    },
+  },
+}
+
+/** Its requests by the names ACP gives an extension and by its own, read flat or wrapped with the method's name. */
+const REQUESTS: Record<string, ExtensionRequest> = Object.fromEntries(
+  Object.entries(ASKS).flatMap(([method, request]) => {
+    const flat = (params: unknown) =>
+      z.object({ method: z.literal(method), params: z.looseObject({}) }).safeParse(params).data?.params ?? params
+    const read: ExtensionRequest =
+      'question' in request
+        ? { question: params => request.question(flat(params)) }
+        : 'ask' in request
+          ? { ask: params => request.ask(flat(params)), answer: request.answer }
+          : request
+    return [
+      [method, read],
+      [`_${method}`, read],
+    ]
+  }),
+)
+
+const SCOPES: Readonly<Record<string, SessionCommandScope>> = {
+  local: 'project',
+  repo: 'project',
+  project: 'project',
+  user: 'user',
+  server: 'user',
+  plugin: 'plugin',
+}
+const skillMeta = z.object({ _meta: z.object({ scope: z.string().optional(), workflowSource: z.string().optional() }) })
+
+/**
+ * Whose a listed skill or workflow is: the ones that come with Grok, `bundled` or `builtin`, are its own. Of its aliases
+ * it lists none; these two are its source's.
+ */
+export function grokCommand(command: Readonly<Record<string, unknown>>): CommandDetails {
+  if (command.name === 'session-info') return { aliases: ['status', 'info'] }
+  const meta = skillMeta.safeParse(command).data?._meta
+  const said = meta?.scope ?? meta?.workflowSource
+  return said !== undefined && Object.hasOwn(SCOPES, said) ? { scope: SCOPES[said]! } : {}
+}
+
+const GOAL_STATUS: Readonly<Record<string, GoalStatus>> = {
+  active: 'active',
+  user_paused: 'paused',
+  back_off_paused: 'paused',
+  no_progress_paused: 'paused',
+  infra_paused: 'paused',
+  blocked: 'blocked',
+  budget_limited: 'limited',
+  complete: 'complete',
+}
+/** What `/goal` does in each state (1.0.100): one that is complete or out of its budget can only be cleared. */
+const GOAL_COMMANDS: Readonly<Record<GoalStatus, NonNullable<SessionGoal['commands']>>> = {
+  active: { pause: '/goal pause', clear: '/goal clear' },
+  paused: { resume: '/goal resume', clear: '/goal clear' },
+  blocked: { resume: '/goal resume', clear: '/goal clear' },
+  limited: { clear: '/goal clear' },
+  complete: { clear: '/goal clear' },
+}
+const reported = z.object({ sessionId: z.string(), update: z.looseObject({ sessionUpdate: z.string() }) })
+const goalReport = z.object({
+  objective: z.string(),
+  status: z.string(),
+  pause_message: z.string().optional().catch(undefined),
+})
+
+/** The compaction a session has going, by `sessionKey`: Grok names none, and one asked for only says that it is done. */
+const compactions = new Map<string, string>()
+const COMPACTION: Readonly<Record<string, string>> = {
+  auto_compact_started: 'in_progress',
+  auto_compact_completed: 'completed',
+  auto_compact_failed: 'failed',
+  auto_compact_cancelled: 'cancelled',
+}
+
+const words = z.string().optional().catch(undefined)
+const spawned = z.object({ child_session_id: z.string(), description: words, subagent_type: words, model: words })
+const finished = z.object({ child_session_id: z.string(), status: z.string(), output: words, error: words })
+/** What a row of a subagent keeps of its result at most (`subagentUpdate`). */
+const RESULT_LIMIT = 64 * 1024
+
+/** A subagent it started, for a call of its model's or by itself: a timer's work, the plan and the checks of a goal. */
+function subagentReport(update: SessionUpdate): SessionUpdate | undefined {
+  if (update.sessionUpdate === 'subagent_spawned') {
+    const { data } = spawned.safeParse(update)
+    return (
+      data && {
+        sessionUpdate: 'subagent_update',
+        sessionId: data.child_session_id,
+        title: data.description,
+        role: data.subagent_type,
+        model: data.model,
+        state: { state: 'running' },
+      }
+    )
+  }
+  const { data } = finished.safeParse(update)
+  if (!data) return undefined
+  const error = data.error?.slice(0, RESULT_LIMIT)
+  return {
+    sessionUpdate: 'subagent_update',
+    sessionId: data.child_session_id,
+    result: data.output?.slice(0, RESULT_LIMIT),
+    error,
+    state:
+      data.status === 'completed' || data.status === 'cancelled'
+        ? { state: 'idle', stopReason: data.status === 'completed' ? 'end_turn' : 'cancelled' }
+        : { state: 'idle', error: { message: error ?? data.status } },
+  }
+}
+
+const toolMeta = z.object({ _meta: z.object({ 'x.ai/tool': z.object({ name: z.string() }) }) })
+const taskInput = z.object({ variant: z.literal('Task'), subagent_type: z.string() })
+
+/** Its call names the tool only in `_meta`, and the call's result does not: the input still tells it. */
+function subagentCall(fields: ToolFields, update: SessionUpdate): SubagentCallAction | undefined {
+  const named = toolMeta.safeParse(update).data?._meta['x.ai/tool'].name
+  if (named === undefined ? !taskInput.safeParse(fields.rawInput).success : named !== 'spawn_subagent') return undefined
+  const call = readStandardSubagentCall({ ...fields, name: 'Task' })
+  // Its report of the subagent has this title too, which is how the two find each other.
+  return call?.kind === 'spawn' && call.description ? { ...call, title: call.description } : call
+}
+
+const asking = z.object({ _meta: z.object({ 'x.ai/requestingSessionId': z.string().min(1).max(512) }) })
+
+/** It asks for a subagent on the session that started it, and says whose the call is. The dialect unmarks the session's own. */
+function askingChild(value: Record<string, unknown>): { child: ProjectedChild; value: Record<string, unknown> } | undefined {
+  const sessionId = asking.safeParse(value).data?._meta['x.ai/requestingSessionId']
+  // Who started it is not said: one that was never announced is shown among the session's own.
+  return sessionId === undefined ? undefined : { child: { sessionId, parentSessionId: '' }, value }
+}
+
+/**
+ * What its `_x.ai/session_notification` says that ACP has an update for: compactions, the goal of `/goal` and its
+ * subagents. One about a subagent's session is not this session's.
+ */
+export function grokSessionNotification(params: unknown, sessionKey: string): SessionUpdate | undefined {
+  const parsed = reported.safeParse(params)
+  if (!parsed.success || (JSON.parse(sessionKey) as unknown[])[1] !== parsed.data.sessionId) return undefined
+  const { update } = parsed.data
+  const kind = update.sessionUpdate
+  if (Object.hasOwn(COMPACTION, kind)) {
+    const status = COMPACTION[kind]!
+    const compactionId = (kind === 'auto_compact_started' ? undefined : compactions.get(sessionKey)) ?? randomUUID()
+    if (status === 'in_progress') compactions.set(sessionKey, compactionId)
+    else compactions.delete(sessionKey)
+    const error = status === 'failed' && typeof update.error === 'string' ? { error: update.error } : {}
+    return { sessionUpdate: 'compaction_update', compactionId, status, ...error }
+  }
+  if (kind === 'subagent_spawned' || kind === 'subagent_finished') return subagentReport(update)
+  if (kind !== 'goal_updated') return undefined
+  const goal = goalReport.safeParse(update).data
+  if (goal?.status === 'cleared') return { sessionUpdate: GOAL_UPDATE, goal: null }
+  if (!goal || !Object.hasOwn(GOAL_STATUS, goal.status)) return undefined
+  return {
+    sessionUpdate: GOAL_UPDATE,
+    goal: {
+      objective: goal.objective,
+      status: GOAL_STATUS[goal.status]!,
+      ...(goal.pause_message ? { reason: goal.pause_message } : {}),
+      commands: GOAL_COMMANDS[GOAL_STATUS[goal.status]!],
+    },
+  }
+}
+
+/** Names of its terminal with no control of Latch's for them. */
+const TERMINAL_ONLY = [
+  ...['agents', 'announcements', 'changelog', 'chat', 'compact-mode', 'config-agents', 'debug', 'docs', 'doctor'],
+  ...['dream', 'edit-prompt', 'exit', 'expand', 'export', 'find', 'flush', 'full', 'fullscreen', 'gboom', 'guides', 'help'],
+  ...['hooks-list', 'hooks-remove', 'hooks-untrust', 'howto', 'imagine', 'imagine-video', 'jump'],
+  ...['log', 'mem', 'memory', 'minimal', 'ml', 'multiline', 'onboarding', 'personas', 'plan', 'plan-view'],
+  ...['queue', 'quit', 'recap', 'release-notes', 'reload-plugins', 'remember', 'rewind'],
+  ...['show-plan', 'skills', 'summarize', 't', 'tasks', 'terminal-check', 'terminal-info', 'terminal-setup', 'theme', 'timeline'],
+  ...['timestamps', 'toggle-mouse-reporting', 'tour', 'transcript', 'tutorial', 'undo', 'view-plan', 'vim-mode', 'voice'],
+  'workflows',
+]
+
+const OWN_MODES = new Set(['default', 'plan', 'ask'])
+
+/**
+ * Its modes say how it works, not what it may do: always-approve is none of them. Its model turns planning on by a tool
+ * and the next prompt turns it off, so a switch between them is not Grok widening its permissions.
+ */
+export function grokUpdate(update: SessionUpdate): SessionUpdate {
+  return update.sessionUpdate === 'current_mode_update' && OWN_MODES.has(String(update.currentModeId))
+    ? { sessionUpdate: 'session_info_update' }
+    : update
+}
+
 export const grokProfile: HarnessProfile = {
   presetId: 'grok',
   // 2: a session on a model service runs in a home of its own that holds its custom models.
@@ -262,9 +533,40 @@ export const grokProfile: HarnessProfile = {
   // It does not advertise session/delete (-32601) but answers its own with `{ success: true }` and removes the session's
   // folder, an empty one too (1.0.89, checked 2026-11-20 on a temporary GROK_HOME).
   deleteMethod: '_x.ai/session/delete',
-  // `/always-approve on` turns the session to approving everything and reports nothing over ACP (1.0.89 lists it in
-  // its commands; readback covers plan only).
-  commands: { ignoreCase: true, refused: [{ names: ['always-approve', 'yolo', 'auto'], why: 'mode', instead: 'permission' }] },
+  dialect: grokDialect,
+  readCommand: grokCommand,
+  normalizeUpdate: grokUpdate,
+  commands: {
+    ignoreCase: true,
+    // Prints to the terminal only: over ACP the turn ends with nothing said.
+    hidden: ['context'],
+    refused: [
+      // `/always-approve on` turns the session to approving everything and says so nowhere over ACP.
+      { names: ['always-approve', 'yolo', 'auto'], why: 'mode', instead: 'permission' },
+      { names: ['hooks-trust', 'hooks-add', 'hooks', 'marketplace'], why: 'extensions' },
+      { names: ['plugins', 'plugin'], why: 'extensions', except: ['list', 'reload'] },
+      { names: ['feedback', 'share'], why: 'publish' },
+      { names: ['cloud'], why: 'cloud' },
+      { names: ['config', 'settings', 'preferences', 'prefs', 'privacy', 'import-claude'], why: 'settings' },
+      // Commands of its terminal, and those of its own it lists only where hooks, plugins or memory are on. Sent, all of
+      // them reach its model as words.
+      { names: ['model', 'm', 'effort', 'context-window'], why: 'terminal', instead: 'model' },
+      { names: ['new', 'clear', 'home', 'welcome'], why: 'terminal', instead: 'new-session' },
+      { names: ['resume', 'sessions', 'dashboard', 'agents-dashboard', 'history'], why: 'terminal', instead: 'history' },
+      { names: ['rename', 'title'], why: 'terminal', instead: 'rename' },
+      { names: ['fork'], why: 'terminal', instead: 'fork' },
+      { names: ['delete'], why: 'terminal', instead: 'delete' },
+      { names: ['copy'], why: 'terminal', instead: 'copy' },
+      { names: ['usage', 'cost'], why: 'terminal', instead: 'usage' },
+      { names: ['btw'], why: 'terminal', instead: 'ask' },
+      { names: ['mcps'], why: 'terminal', instead: 'mcp' },
+      { names: ['login', 'logout'], why: 'login', instead: 'account' },
+      { names: ['cd'], why: 'terminal', instead: 'folders' },
+      { names: TERMINAL_ONLY, why: 'terminal' },
+    ],
+  },
+  extensions: { requests: REQUESTS, notifications: { '_x.ai/session_notification': grokSessionNotification } },
+  planAnswers: ['approved'],
   savedRules: grokSavedRules,
   // 1.0.89 reports no `agentInfo`, only `_meta.agentVersion`.
   versionInMeta: true,
@@ -279,7 +581,7 @@ export const grokProfile: HarnessProfile = {
   permission: {
     approvals: 'prompts',
     defaultEnv: {},
-    // Grok 1.0.77 reports model and reasoning_effort, but no ACP permission option or current_mode_update.
+    // It reports model and reasoning_effort but no permission: its modes are not one (`grokUpdate`).
     readback: 'none',
     inheritEnv: ['GROK_HOME'],
     configEnv: ['GROK_*'],
@@ -298,7 +600,8 @@ export const grokProfile: HarnessProfile = {
   loginRequest: { method: GROK_BILLING_METHOD, ignoreUnauthWithEnv: ['XAI_API_KEY'] },
   usageScope: 'turn',
   turnUsage: grokTurnUsage,
-  readSubagentCall: fields => readStandardSubagentCall(fields),
+  readSubagentCall: subagentCall,
+  readProjectedChild: askingChild,
   minimumVersion: {
     args: ['--version'],
     read: output => /^grok (\d+\.\d+\.\d+)(?:\s|$)/u.exec(output.trim())?.[1],
