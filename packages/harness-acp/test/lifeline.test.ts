@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -132,6 +132,16 @@ posix('ends an agent that ignores the end of its stdin, with the helper in its g
   expect((await fixture.events()).map(entry => entry.event)).not.toContain('exit')
 })
 
+posix('ends what an agent left in a group of its own once its Host is killed, and nothing of anyone else', LIMIT, async () => {
+  const fixture = await host({ FAKE_ACP_GRANDCHILD: 'detached', FAKE_ACP_IGNORE_EOF: '1' })
+  const other = await host({ FAKE_ACP_GRANDCHILD: 'detached', FAKE_ACP_IGNORE_EOF: '1' })
+  const command = (await fixture.logged('grandchild')).grandchild!
+  const kept = (await other.logged('grandchild')).grandchild!
+  await fixture.killed()
+  await vi.waitFor(() => expect(alive(fixture.agent) || alive(command)).toBe(false), PATIENCE)
+  expect(alive(other.agent) && alive(kept)).toBe(true)
+})
+
 posix('kills an agent that ignores SIGTERM as well, after the grace', LIMIT, async () => {
   const fixture = await host({ FAKE_ACP_IGNORE_EOF: '1', FAKE_ACP_IGNORE_TERM: '1' })
   await fixture.killed()
@@ -202,6 +212,34 @@ posix('sends SIGTERM and stops there where it has no `sleep` to count the grace 
   // The watcher has gone and can signal nothing more: the group is as SIGTERM left it, with no SIGKILL for a grace
   // that was never counted. A watcher that spent the grace in an instant would have killed it before it went.
   expect(alive(stubborn.pid!)).toBe(true)
+})
+
+posix('leaves a process that is no longer the one it saw below the agent', LIMIT, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-lifeline-'))
+  const started = ['-e', 'console.log("up"); setInterval(() => {}, 1000)']
+  const [agent, command] = [1, 2].map(() => spawn(process.execPath, started, { stdio: ['ignore', 'pipe', 'ignore'], detached: true }))
+  onTestFinished(async () => {
+    for (const child of [agent, command]) child!.kill('SIGKILL')
+    await rm(root, { recursive: true, force: true })
+  })
+  await Promise.all([agent, command].map(child => once(child!.stdout, 'data')))
+  // Its PID was given to another process while the agent had its grace: `ps` says another start.
+  const listing = `${agent!.pid} 1 ${agent!.pid} Fri Jan  1 10:00:00 2027\n${command!.pid} ${agent!.pid} ${command!.pid} Fri Jan  1 10:00:00 2027`
+  const asked = join(root, 'asked')
+  await writeFile(
+    join(root, 'ps'),
+    `#!/bin/sh\ncase "$*" in\n-A*) echo '${listing}' ;;\n*) echo "$*" >> '${asked}'; echo '${command!.pid} Fri Jan  1 10:00:02 2027' ;;\nesac\n`,
+    { mode: 0o755 },
+  )
+  const watcher = spawn('/bin/sh', ['-c', LIFELINE_SCRIPT, 'latch-agent-lifeline', String(agent!.pid)], {
+    cwd: '/',
+    env: { PATH: `${root}:/usr/bin:/bin` },
+    stdio: ['pipe', 'ignore', 'ignore'],
+  })
+  watcher.stdin.end()
+  await once(watcher, 'exit')
+  expect(await readFile(asked, 'utf8')).toContain(`-p ${command!.pid}`)
+  expect([alive(agent!.pid!), alive(command!.pid!)]).toEqual([false, true])
 })
 
 /** Starts two agents while the watcher cannot start, and what the Host's log got. */

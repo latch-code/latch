@@ -23,14 +23,14 @@ export { supportsDelegation } from '@latch-code/protocol'
 /**
  * 「用哪个 Harness 运行」: each ready Harness that can take an Agent is a candidate, Latch 内置 first. A card says only
  * what is true of it: its preset's line and abilities (`HelperCard`, with their source), what the Harness itself reports
- * (a Harness Latch knows cannot run commands loses 跑命令), and 不先问你 where it never asks before acting.
+ * (a Harness Latch knows cannot run commands loses 跑命令), and 不一定先问你 where it may act without asking.
  */
 export interface HelperCandidate {
   harness: HarnessInfo
   /** Absent for a Harness Latch has no card for (one you defined yourself): its name alone, no line, no abilities. */
   card?: HelperCard
   abilities: HelperAbility[]
-  /** It reports that it acts without asking first: an amber 不先问你 on its card. */
+  /** By default it may act without asking first: an amber 不一定先问你 on its card. */
   unasked: boolean
 }
 
@@ -187,7 +187,7 @@ export const helperMode = (harness: Pick<HarnessInfo, 'modes'>): TaskMode =>
 
 /**
  * What a person must know before choosing or keeping a helper on an external Harness: Latch does not isolate it, and one
- * that never asks says so (`firstStartUnasked`). Latch 内置 is L1 and has none: Latch decides each of its calls.
+ * that may not ask says so (`firstStartUnasked`). Latch 内置 is L1 and has none: Latch decides each of its calls.
  */
 export function isolationBrief(harness: Pick<HarnessInfo, 'level' | 'permission' | 'capabilities'>): Brief | undefined {
   if (harness.level !== 'L3') return undefined

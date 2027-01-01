@@ -9,36 +9,45 @@
  * own process group, the environment the runtime built and nothing of the Host's. Claude's login is never read. When the
  * Host lets it (`store`, from `cliStore`), the wire reads Claude's own store through `claude-store.ts`, in a process with
  * the session's environment: the settings that shape the mode menu, its sessions to list, replay and delete, and the
- * forks of Latch's own sessions; without it, nothing of Claude's is read.
+ * forks of Latch's own sessions. A session's goal is read from its own transcript (`claude-goal.ts`). Without it, nothing
+ * of Claude's is read.
  */
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
-import { GENERATIVE_UI_PROMPT_HINT } from '@latch-code/protocol'
-import { clip, truncateUnits } from '../mapping.ts'
+import { BACKGROUND_LIMIT, GENERATIVE_UI_PROMPT_HINT, type OwnTurnCause } from '@latch-code/protocol'
+import { clip } from '../mapping.ts'
 import { ClaudeStore, type ClaudeSettings } from '../claude-store.ts'
 import { CAPTURE_BYTES } from '../history.ts'
 import { claudeCompactionMetrics, claudeContextBreakdown } from '../context-telemetry.ts'
 import {
+  LatchError,
   AUTH_STATUS_METHOD,
-  availableCommand,
-  type AvailableCommand,
   CONTEXT_STEP_UPDATE,
-  SESSION_COMMAND_LIMIT,
   FORK_METHOD,
+  GOAL_META,
+  BACKGROUND_UPDATE,
+  GOAL_UPDATE,
   MCP_STATUS_METHOD,
   MCP_STATUS_UPDATE,
   QUOTA_READ_METHOD,
+  RETRY_META,
   RPC,
   RpcError,
+  SESSION_MOVED_UPDATE,
+  SET_TITLE_METHOD,
   STEER_METHOD,
   TOKENS_UPDATE,
   addTurnTokens,
+  type ReportedWork,
   type TurnTokens,
 } from '../protocol.ts'
 import { ELICITATION_METHOD, privateQuestion } from '../questions.ts'
+import { claudeCommands, refusedReview, withInitNames, withoutTerminal, type ClaudeCommand } from './claude-commands.ts'
+import { GoalRecord, type ClaudeGoal } from './claude-goal.ts'
+import { RecordWatch } from './claude-record.ts'
 import { decide, normalizeChangeSet, OPTION, permissionOptions, type AskContext } from './claude-permissions.ts'
 import {
   answeredInput,
@@ -57,7 +66,7 @@ import {
 } from './claude-tools.ts'
 import { replayUpdates } from './claude-history.ts'
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
-import { ForkRefused, type AgentWire, type PromptContext, type WireHandlers, type WireModelRoute } from './types.ts'
+import { ForkRefused, saysOfTurn, type AgentWire, type PromptContext, type WireHandlers, type WireModelRoute } from './types.ts'
 
 /** The parts of the SDK this wire uses, so tests can drive it without the CLI. */
 export interface ClaudeQuery extends AsyncIterable<unknown> {
@@ -70,6 +79,11 @@ export interface ClaudeQuery extends AsyncIterable<unknown> {
   supportedCommands(): Promise<unknown[]>
   getContextUsage(): Promise<unknown>
   stopTask(taskId: string): Promise<void>
+  /** Moves a call Claude waits for to the background. `false`: nothing of that ID runs in the foreground. */
+  backgroundTasks?(toolUseId: string): Promise<boolean>
+  /** `applied`: the model and effort in force, whatever set them. */
+  getSettings?(): Promise<unknown>
+  renameSession?(title: string, sessionId: string): Promise<unknown>
   /** Each MCP server of the session and its state. */
   mcpServerStatus?(): Promise<unknown[]>
   /** Claude Code's experimental `get_usage` (SDK 0.3.322, not in its types): the plan's windows, asked of Claude itself. */
@@ -89,6 +103,9 @@ export interface ClaudeSpawnOptions {
 export type ClaudeQueryFunction = (input: { prompt: AsyncIterable<unknown>; options: Record<string, unknown> }) => ClaudeQuery
 
 let replaced: ClaudeQueryFunction | undefined
+
+/** The processes opened just to ask for the limits that have not left yet, by Claude's folder. */
+const leaving = new Map<string, Promise<unknown>>()
 
 /** Tests only: the `query` every wire the runtime opens uses (`undefined` restores the SDK's). */
 export function setClaudeQuery(next: ClaudeQueryFunction | undefined): void {
@@ -129,6 +146,19 @@ const IDLE_WITHOUT_RESULT_MS = 2_000
 /** Longer grace while a steered message is still queued, so brief `idle` between cycles does not settle early. */
 const IDLE_WITH_PENDING_STEER_MS = 5_000
 const IDLE_WITH_REPORTED_QUEUE_MS = 30_000
+/** How long a turn of Claude's own that Latch did not take may go on after its interrupt before the process is ended. */
+const REFUSED_TURN_MS = 10_000
+/** Reading a session's goal, or its settings after a command, holds the end of its turn no longer than this. */
+const FOLLOW_TIMEOUT_MS = 2_000
+/** How late a timer may wake the session and still count as pending. */
+const TIMER_GRACE_MS = 60_000
+const MAX_TIMERS = 1_000
+const MAX_TITLE = 200
+/** Different plugin errors said in one session. */
+const MAX_PLUGIN_ERRORS = 20
+/** How long a process opened just to ask for the limits may take to leave. */
+const USAGE_LEAVE_MS = 25_000
+const MAX_NOTICES = 100
 /** `command_lifecycle` terminal states indicating a queued steer will never execute. */
 const TERMINAL_STEER_FAILURES = new Set(['cancelled', 'canceled', 'discarded', 'refused', 'dropped'])
 /** Content block types that start a tool call (client tools, server tools, and MCP connector tools). */
@@ -140,6 +170,7 @@ const TOOL_RESULT_BLOCKS = new Set([
   'web_fetch_tool_result',
   'tool_search_tool_result',
   'mcp_tool_result',
+  'advisor_tool_result',
 ])
 const LOCAL_COMMAND_TAG = /<local-command-std(?:out|err)>([\s\S]*?)<\/local-command-std(?:out|err)>/gu
 /** What the SDK adds to the environment it is given, kept on the child; anything else not in the runtime's is dropped. */
@@ -195,8 +226,14 @@ const initResult = z.object({
   commands: z.array(z.unknown()).catch([]),
   account: z.unknown().optional(),
 })
-const slashCommand = z.object({ name: text, description: text.optional().catch(undefined), argumentHint: text.optional().catch(undefined) })
-type Commands = AvailableCommand[]
+const appliedSettings = z.object({
+  applied: z.object({
+    model: text.min(1).max(512).nullish().catch(undefined),
+    effort: text.min(1).max(64).nullish().catch(undefined),
+  }),
+})
+const pluginError = z.object({ plugin: text.catch(''), message: text.min(1) })
+const titleParams = z.object({ sessionId: text, title: text.min(1).max(1000) })
 const count = z.number().nonnegative().finite()
 const resultUsage = z.object({
   input_tokens: count.catch(0),
@@ -250,6 +287,8 @@ const mcpServer = z.union([
     env: nameValue.optional(),
   }),
 ])
+/** The organisation allows another model than the chosen one; the SDK's types leave it out. */
+const modelRestriction = z.object({ requested_model: text, effective_model: text.max(200) })
 const sessionParams = z.object({
   sessionId: text.optional(),
   cwd: text,
@@ -380,11 +419,22 @@ class Inbox implements AsyncIterable<unknown> {
 /** Minimum gap between mid-turn context usage samples on long multi-step turns. */
 const LIVE_CONTEXT_SAMPLE_MS = 15_000
 
-/** The prompt being run, answered once its result came and, after a cancel, once `claude` acknowledged the interrupt. */
+/** Enough of a record's end for the last turn. */
+const RECENT_BYTES = 2 * 1024 * 1024
+
+/** A turn Claude began by itself: a timer it set, or background work of its own that ended. */
+interface OwnRun {
+  /** Latch did not take it: it is interrupted, and nothing more it does is reported. */
+  refused?: true
+  over: Promise<void>
+  ended(): void
+}
+
+/** The prompt being run, or a turn of Claude's own, answered once its result came and, after a cancel, once `claude` acknowledged the interrupt. */
 interface Turn {
   uuid: string
   uuids: Set<string>
-  pendingSteers?: Map<string, PromptContext['steerDelivery']>
+  pendingSteers?: Map<string, PromptContext | undefined>
   usage?: TurnTokens
   /** Per-assistant-message usage observed mid-turn, deduplicated by message ID so multi-block frames never double-count. */
   stepUsages?: Map<string, TurnTokens>
@@ -419,11 +469,27 @@ interface Turn {
   cancelledIdleSeen?: boolean
   /** Bounded recovery timer armed when Claude goes `idle` without emitting a `result`. */
   idleTimer?: NodeJS.Timeout
+  own?: OwnRun
+  /** Claude said it runs this prompt now. */
+  started?: true
+  /** A turn Claude began by itself just before the prompt reached it runs first: its result is not the prompt's. */
+  foreign?: true
+  /** Claude dropped it from its queue at a stop. */
+  withdrawn?: boolean
+  /** The command of Claude's own the prompt is. */
+  command?: { name: string; args: string }
+  /** A line already said in the conversation, which the result repeats. */
+  said?: string
+}
+
+/** Messages Claude goes on with at once after this result, without reporting `idle` in between. */
+function queuedCount(result: Record<string, unknown> | undefined): number {
+  const queued = result?.queued_turn_count
+  return typeof queued === 'number' && Number.isSafeInteger(queued) && queued > 0 ? queued : 0
 }
 
 function queuedAfterResult(turn: Turn): boolean {
-  const queued = turn.ended?.queued_turn_count
-  return typeof queued === 'number' && Number.isSafeInteger(queued) && queued > 0
+  return queuedCount(turn.ended) > 0
 }
 
 function consumedIds(message: Record<string, unknown>): string[] {
@@ -440,14 +506,32 @@ interface StreamedMessage {
   thinking: string
 }
 
+/** As `AgentProcess.write` does for the other wires, as the SDK writes to the pipe itself: half a character is one nobody can read. */
+const wellFormed = (value: string) => value.replace(/\p{Surrogate}/gu, '\ufffd')
+
+/** As Claude Code tells a path from a command: a second slash in the first word, or a comment's start. */
+const beginsWithPath = (blocks: z.infer<typeof promptParams>['prompt']): boolean =>
+  /^\s*\/(?:[^\s/]*\/|\*)/u.test(blocks[0]?.type === 'text' ? (blocks[0].text ?? '') : '')
+
+/**
+ * How Claude Code ends a cycle in which it only told the model of work lost with an earlier process: ahead of the prompt
+ * that resumed the session, whose own answer is still to come.
+ */
+const endsNothing = (message: Record<string, unknown>): boolean =>
+  isRecord(message.origin)
+  && message.origin.kind === 'task-notification'
+  && message.subtype === 'success'
+  && message.num_turns === 0
+  && message.result === ''
+
 function promptContent(blocks: z.infer<typeof promptParams>['prompt']): unknown[] {
   const content: unknown[] = []
   for (const block of blocks) {
-    if (block.type === 'text' && block.text !== undefined) content.push({ type: 'text', text: block.text })
+    if (block.type === 'text' && block.text !== undefined) content.push({ type: 'text', text: wellFormed(block.text) })
     else if (block.type === 'image' && block.data && block.mimeType)
       content.push({ type: 'image', source: { type: 'base64', media_type: block.mimeType, data: block.data } })
     else if (block.type === 'resource' && block.resource?.text !== undefined)
-      content.push({ type: 'text', text: `<context ref="${block.resource.uri ?? ''}">\n${block.resource.text}\n</context>` })
+      content.push({ type: 'text', text: wellFormed(`<context ref="${block.resource.uri ?? ''}">\n${block.resource.text}\n</context>`) })
     else if (block.type === 'resource_link' && block.uri) content.push({ type: 'text', text: block.uri })
     else throw new RpcError(RPC.invalidParams, `Claude takes no ${clip(block.type, 64)} content here`)
   }
@@ -473,6 +557,8 @@ interface Child {
   parentSessionId: string
   /** Claude's task ID (`task_started` or `async_launched`), which `stopTask` takes. */
   taskId?: string
+  /** The run of it that Claude reported last: each time it goes on again is a new one, and sorts after those before. */
+  runId?: string
   /** Running asynchronously in the background after its launching Agent tool call returned. */
   backgrounded?: boolean
   /** Final outcome (`tool_result` for foreground, or `task_notification` for background) already delivered. */
@@ -491,6 +577,11 @@ function asyncLaunchTaskId(output: unknown): string | undefined {
   if (typeof output.agentId === 'string' && output.agentId) return output.agentId
   if (typeof output.taskId === 'string' && output.taskId) return output.taskId
   return undefined
+}
+
+/** Whether a report is of a run before the one the subagent is in. */
+function ofEarlierRun(child: Child | undefined, runId: unknown): boolean {
+  return child?.runId !== undefined && typeof runId === 'string' && runId < child.runId
 }
 
 function isAsyncLaunchText(value: string): boolean {
@@ -513,6 +604,37 @@ function askUsage(session: Session): Promise<unknown> {
   return ask.call(session.query, { skipBehaviors: true })
 }
 
+/** A timer Claude set. `until`: when one that fires `once` counts as gone, as far as Claude says its time. */
+interface Timer {
+  once: boolean
+  until?: number
+  work: ReportedWork
+}
+
+function readTask(id: string, { task_type, description, start_time }: Record<string, unknown>): ReportedWork {
+  return {
+    id,
+    kind: task_type === 'local_bash' ? 'command' : task_type === 'local_agent' ? 'agent' : 'task',
+    label: typeof description === 'string' ? description : '',
+    ...(typeof start_time === 'number' && start_time > 0 && start_time < 8.64e15 ? { since: new Date(start_time).toISOString() } : {}),
+    stoppable: true,
+  }
+}
+
+function readTimers(crons: readonly unknown[]): Timer[] {
+  return crons.slice(0, MAX_TIMERS).map((given, index) => {
+    const cron = isRecord(given) ? given : {}
+    const work: ReportedWork = {
+      id: `timer:${typeof cron.id === 'string' ? clip(cron.id, 200) : index}`,
+      kind: 'timer',
+      label: typeof cron.prompt === 'string' ? cron.prompt : '',
+    }
+    if (cron.recurring !== false) return { once: false, work }
+    const at = cron.next_fire_at
+    return { once: true, work, ...(typeof at === 'number' && Number.isFinite(at) ? { until: at + TIMER_GRACE_MS } : {}) }
+  })
+}
+
 /** One session's `query()` and the process the SDK started for it. */
 interface Session {
   id: string
@@ -527,7 +649,11 @@ interface Session {
   /** The mode before Claude entered plan mode, which its plan offers to go back to. */
   prePlanMode?: string
   effort: string
-  commands?: Commands
+  /** The commands as reported last. */
+  commands?: ClaudeCommand[]
+  /** The SDK's detailed list, and the names the last `init` gave. */
+  listed?: ClaudeCommand[]
+  initNames: readonly unknown[]
   terminalCommands: Set<string>
   probe?: Probe
   prompted: boolean
@@ -542,6 +668,11 @@ interface Session {
   tasksById: Map<string, Child>
   /** Active non-ambient background task IDs reported by Claude Code (`task_started`, `task_updated`, `background_tasks_changed`). */
   backgroundTasks: Set<string>
+  /** The commands Claude waits for in its own turn and can move to the background, by call. */
+  foreground: Set<string>
+  /** What it last said goes on in the background, and the calls that began tasks, by the task's ID. */
+  background: ReportedWork[]
+  taskCalls: Map<string, string | undefined>
   /** Claude's task list (Task* tools), sent whole as the session's plan. */
   tasks: TaskList
   /** The last rate limit Claude reported, which a turn refused for the limit carries. */
@@ -565,8 +696,32 @@ interface Session {
   owedIdles: number
   contextReads?: number
   contextReported?: number
+  /** The compaction Claude said it is at, by the ID Latch gave it. */
+  compacting?: string
   /** A query spanning a compaction cannot be attributed to either side of that boundary. */
   contextGeneration?: number
+  /** Claude's last word on whether it works. */
+  working?: boolean
+  /** Its `init` names the messages a turn answers, so one that names none opens a turn of Claude's own. */
+  stampsInit?: boolean
+  /** Background work reported an end since the last turn. */
+  notified?: boolean
+  /** Timers Claude will wake the session with, as of the last turn it ended by itself. */
+  timers: Timer[]
+  /** The person stopped it since: its timers no longer keep the process. */
+  timersLeft?: boolean
+  /** `/clear` took the conversation away: the next message with another session ID says where it goes on. */
+  leaving?: boolean
+  /** The session's name as either side said it last. */
+  title?: string
+  pluginErrors: Set<string>
+  /** Claude's notifications said already, by their keys. */
+  notices: Set<string>
+  goalRecord?: GoalRecord
+  watch?: RecordWatch
+  goal?: ClaudeGoal | null
+  /** What was last said of the goal. */
+  goalSaid?: string
 }
 
 const remember = <K, V>(map: Map<K, V>, key: K, value: V) => {
@@ -617,6 +772,9 @@ export class ClaudeWire implements AgentWire {
   private stopReason?: 'stop' | 'kill'
   private session?: Session
   private turn?: Turn
+  /** A prompt that waits for a refused turn of Claude's own to end. */
+  private waiting?: { cancelled: boolean; release(): void }
+  readonly renames = true
   private lastStderr = ''
   /** The client shows form questions (`clientCapabilities.elicitation.form`): Claude's questions are put to the person. */
   private asks = false
@@ -652,7 +810,11 @@ export class ClaudeWire implements AgentWire {
   get hasRunningExecution(): boolean {
     return (
       !this.closed
-      && (this.turn !== undefined || this.hasActiveSubagent() || (this.session !== undefined && this.session.backgroundTasks.size > 0))
+      && (this.turn !== undefined
+        || this.hasActiveSubagent()
+        || (this.session !== undefined
+          && (this.session.backgroundTasks.size > 0
+            || (!this.session.timersLeft && this.session.timers.some(({ until = Infinity }) => until > Date.now())))))
     )
   }
   hasActiveSubagent(sessionId?: string): boolean {
@@ -663,6 +825,10 @@ export class ClaudeWire implements AgentWire {
       if (sessionId === undefined || child.sessionId === sessionId) return true
     }
     return false
+  }
+
+  wentOnElsewhere(): Promise<boolean> {
+    return this.session?.watch?.moved() ?? Promise.resolve(false)
   }
 
   /** It forks Claude's own record of a session (`FORK_METHOD`), only when it may read and write Claude's store. */
@@ -714,7 +880,7 @@ export class ClaudeWire implements AgentWire {
       case FORK_METHOD:
         return this.bounded(this.fork(params, signal), method, timeoutMs, signal)
       case QUOTA_READ_METHOD:
-        return this.bounded(this.usage(), method, timeoutMs, signal)
+        return this.bounded(this.usage(params), method, timeoutMs, signal)
       case MCP_STATUS_METHOD:
         return this.bounded(this.mcpStatus(params), method, timeoutMs, signal)
       case 'session/close': {
@@ -728,6 +894,8 @@ export class ClaudeWire implements AgentWire {
         return this.bounded(this.steer(params, onResult, context), method, timeoutMs, signal)
       case 'session/set_config_option':
         return this.bounded(this.setOption(params), method, timeoutMs, signal)
+      case SET_TITLE_METHOD:
+        return this.bounded(this.rename(params), method, timeoutMs, signal)
       default:
         throw new RpcError(RPC.methodNotFound, `Method not found: ${clip(method, 200)}`)
     }
@@ -743,15 +911,25 @@ export class ClaudeWire implements AgentWire {
       if (child?.taskId && !child.ended) void session.query.stopTask(child.taskId).catch(() => {})
       return
     }
-    const turn = this.turn
-    if (!turn || turn.cancelled) return
+    // Claude keeps its timers through an interrupt. One that fires is a turn of its own again, offered as such.
+    session.timersLeft = true
+    if (this.waiting) {
+      this.waiting.cancelled = true
+      this.waiting.release()
+      return
+    }
+    if (this.turn && !this.turn.cancelled) this.interrupt(session, this.turn)
+  }
+
+  private interrupt(session: Session, turn: Turn): void {
     turn.cancelled = true
     this.clearIdleTimer(turn)
     if (turn.pendingSteers?.size) {
       for (const uuid of session.inbox.withdraw(new Set(turn.pendingSteers.keys()))) this.steerSettled(turn, uuid, 'not-delivered')
     }
     // Settled only once `claude` has acknowledged the interrupt and ended the turn: until then it may still be working.
-    turn.cancellingQueue = !!turn.pendingSteers?.size
+    // A prompt Claude has not reached yet would run after the interrupt.
+    turn.cancellingQueue = !!turn.pendingSteers?.size || turn.foreign === true
     const interrupt = turn.cancellingQueue ? session.query.interrupt({ cancelQueued: true }) : session.query.interrupt()
     interrupt.then(
       receipt => this.interrupted(turn, receipt),
@@ -779,6 +957,9 @@ export class ClaudeWire implements AgentWire {
 
   /** A request the runtime may give up on: a timeout or its signal withdraws it, and what it started goes on. */
   private bounded<T>(work: Promise<T>, method: string, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
+    // What was asked of Claude between turns may be in its record as well: a name, a mode.
+    const touched = () => this.session?.watch?.touched()
+    work.then(touched, touched)
     if (!timeoutMs && !signal) return work
     return new Promise<T>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined
@@ -817,9 +998,11 @@ export class ClaudeWire implements AgentWire {
     const closed = new ConnectionClosed(info)
     const turn = this.turn
     this.clearIdleTimer(turn)
-    if (turn) this.unconfirmedSteers(turn)
+    if (turn) this.closeTurn(turn)
     this.turn = undefined
     turn?.reject(closed)
+    turn?.own?.ended()
+    this.waiting?.release()
     this.resolveExited(info)
     this.handlers.exit(info)
     return info
@@ -962,6 +1145,10 @@ export class ClaudeWire implements AgentWire {
       canUseTool: (tool: string, input: Record<string, unknown>, context: AskOptions) =>
         this.canUseTool(session as Session, tool, input, context),
       ...(parsed.additionalDirectories?.length ? { additionalDirectories: parsed.additionalDirectories } : {}),
+      // A stop then ends the turn alone: work in the background has a stop of its own in Latch.
+      perTaskStopAffordance: true,
+      // Only here does Claude say which timers it has set. The hook runs in this process and decides nothing.
+      ...(probe ? {} : { hooks: { Stop: [{ hooks: [(input: unknown) => this.onStopHook(session as Session, input)] }] } }),
       // A session opened only to read what it offers leaves no transcript behind.
       ...(probe ? { persistSession: false } : {}),
       ...(resume ? { resume } : { sessionId: id }),
@@ -994,7 +1181,7 @@ export class ClaudeWire implements AgentWire {
   private async open(resume: string | undefined, params: unknown, probe?: Probe): Promise<unknown> {
     const parsed = sessionParams.safeParse(params)
     if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
-    if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
+    if (this.turn && !this.turn.own?.refused) throw new RpcError(RPC.internal, 'A turn is already running')
     // One `claude` per session: another session's ends first.
     if (this.session) await this.closeSession(this.session)
     const [settings, found] = await Promise.all([
@@ -1034,7 +1221,12 @@ export class ClaudeWire implements AgentWire {
       model: DEFAULT_MODEL,
       mode: 'default',
       effort: DEFAULT_EFFORT,
+      initNames: [],
       terminalCommands: new Set<string>(),
+      timers: [],
+      pluginErrors: new Set<string>(),
+      notices: new Set<string>(),
+      ...(this.store && !probe ? { goalRecord: new GoalRecord(ClaudeStore.place(this.spec.env), id) } : {}),
       ...(probe ? { probe } : {}),
       prompted: false,
       streamed: new Map<string, StreamedMessage>(),
@@ -1042,6 +1234,9 @@ export class ClaudeWire implements AgentWire {
       children: new Map<string, Child>(),
       tasksById: new Map<string, Child>(),
       backgroundTasks: new Set<string>(),
+      foreground: new Set<string>(),
+      background: [],
+      taskCalls: new Map(),
       tasks: new Map() as TaskList,
       closing: false,
       opened: false,
@@ -1052,6 +1247,7 @@ export class ClaudeWire implements AgentWire {
       openAsks: 0,
       owedIdles: 0,
     })
+    if (session.goalRecord) session.watch = new RecordWatch(() => session.goalRecord)
     this.session = session
     void this.consume(session)
     let init: z.infer<typeof initResult>
@@ -1073,7 +1269,10 @@ export class ClaudeWire implements AgentWire {
       })
       .slice(0, MAX_MODELS)
     // A push from the SDK stream can arrive before its older initialize response.
-    if (session.commands === undefined) this.reportCommands(session, init.commands)
+    if (session.listed === undefined) {
+      session.listed = claudeCommands(init.commands)
+      this.reportCommands(session)
+    }
     this.reportLogin(this.route ? { kind: 'gateway', label: 'Custom model gateway' } : loginOf(init.account))
     // What the session runs now: the route's model, or what the CLI reports (a resumed session keeps its own).
     const used = this.route?.model ?? (await this.contextModel(session))
@@ -1085,21 +1284,22 @@ export class ClaudeWire implements AgentWire {
     session.model =
       rowFor(session.models, used)
       ?? (this.route?.model && session.models.some(item => item.value === this.route!.model) ? this.route.model : fallbackModel)
+    const goal = resume && (await this.readGoal(session)) !== undefined ? this.goalNow(session) : undefined
+    if (goal !== undefined) session.goalSaid = JSON.stringify(goal)
     const notes = settingsNotes(settings)
     const perModel = this.perModelOptions(session)
+    const latch = {
+      ...(notes.length ? { permissionNotes: notes } : {}),
+      ...(perModel.length ? { perModel } : {}),
+    }
+    const meta = {
+      ...(Object.keys(latch).length ? { latch } : {}),
+      ...(goal !== undefined ? { [GOAL_META]: goal } : {}),
+    }
     return {
       sessionId: id,
       configOptions: this.options(session),
-      ...(notes.length || perModel.length
-        ? {
-            _meta: {
-              latch: {
-                ...(notes.length ? { permissionNotes: notes } : {}),
-                ...(perModel.length ? { perModel } : {}),
-              },
-            },
-          }
-        : {}),
+      ...(Object.keys(meta).length ? { _meta: meta } : {}),
     }
   }
 
@@ -1132,25 +1332,9 @@ export class ClaudeWire implements AgentWire {
     ])
   }
 
-  private reportCommands(session: Session, listed: readonly unknown[], namesOnly = false): void {
-    if (session.probe || this.session !== session) return
-    const commands: Commands = []
-    // system/init lists names only. Keep descriptions and argument hints from the SDK's detailed list.
-    const previous = namesOnly ? new Map(session.commands?.map(command => [command.name, command])) : undefined
-    for (const item of listed) {
-      const read = slashCommand.safeParse(namesOnly ? { name: item } : item)
-      if (!read.success) continue
-      const name = read.data.name.replace(/^\//u, '')
-      if (session.terminalCommands.has(name)) continue
-      const parsed = availableCommand.safeParse({
-        name,
-        // Redacted before the cut: a credential split at the boundary no longer matches its pattern.
-        ...(read.data.description ? { description: truncateUnits(redactKnownSecrets(read.data.description), 1000) } : {}),
-        ...(read.data.argumentHint ? { input: { hint: truncateUnits(redactKnownSecrets(read.data.argumentHint), 500) } } : {}),
-      })
-      if (parsed.success) commands.push(previous?.get(name) ?? parsed.data)
-      if (commands.length === SESSION_COMMAND_LIMIT) break
-    }
+  private reportCommands(session: Session): void {
+    if (session.probe || this.session !== session || !session.listed) return
+    const commands = withoutTerminal(withInitNames(session.listed, session.initNames), session.terminalCommands)
     if (isDeepStrictEqual(session.commands, commands)) return
     session.commands = commands
     this.update(session, { sessionUpdate: 'available_commands_update', availableCommands: commands })
@@ -1159,9 +1343,21 @@ export class ClaudeWire implements AgentWire {
   /** Ends a session's `query()` and waits for its process; its end is Latch's, not a crash. */
   private async closeSession(session: Session): Promise<void> {
     session.closing = true
+    session.watch?.close()
     session.backgroundTasks.clear()
+    session.background = []
+    session.timers = []
+    this.reportWork(session)
     this.clearIdleTimer(this.turn)
-    if (this.session === session) this.session = undefined
+    if (this.session === session) {
+      this.session = undefined
+      const turn = this.turn
+      if (turn?.own) {
+        this.turn = undefined
+        turn.resolve({ stopReason: 'cancelled' })
+        turn.own.ended()
+      }
+    }
     session.inbox.end()
     session.query.close()
     await session.process?.stop('stop', 2_000)
@@ -1259,7 +1455,7 @@ export class ClaudeWire implements AgentWire {
     const { configId, value } = parsed.data
     if (configId === MODE) {
       if (!MODE_IDS.has(value)) throw new RpcError(RPC.invalidParams, 'Unknown mode')
-      if (!this.availableModes(session).includes(value)) throw new RpcError(RPC.invalidParams, 'Claude 的设置不允许这个模式')
+      if (!this.availableModes(session).includes(value)) throw new LatchError('Claude 的设置不允许这个模式。')
       // Claude Code answers the control request once the mode is in force; a mode it refuses fails here.
       await session.query.setPermissionMode(value)
       session.prePlanMode = value === 'plan' && session.mode !== 'plan' ? session.mode : undefined
@@ -1289,8 +1485,24 @@ export class ClaudeWire implements AgentWire {
     const parsed = promptParams.safeParse(params)
     if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
     const session = this.assertSession(parsed.data.sessionId)
-    if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
-    const content = promptContent(parsed.data.prompt)
+    if (this.waiting || (this.turn && !this.turn.own)) throw new RpcError(RPC.internal, 'A turn is already running')
+    const command = this.commandIn(session, parsed.data.prompt)
+    const refused = command?.listed.scope === undefined ? command && refusedReview(command.text) : undefined
+    if (refused) throw new LatchError(refused)
+    // Claude reads a command only from the last block.
+    const blocks = command ? [...parsed.data.prompt.filter(block => block !== command.block), command.block] : parsed.data.prompt
+    const content = promptContent(blocks)
+    if (this.turn?.own) {
+      // It would join a turn of Claude's own that Latch refused.
+      let release!: () => void
+      const released = new Promise<void>(resolve => (release = resolve))
+      const waiting = (this.waiting = { cancelled: false, release })
+      while (this.turn?.own && !waiting.cancelled) await Promise.race([this.turn.own.over, released])
+      this.waiting = undefined
+      if (this.info) throw new ConnectionClosed(this.info)
+      if (this.stopping || this.session !== session) throw new ConnectionStopping()
+      if (waiting.cancelled) return { stopReason: 'cancelled' }
+    }
     if (!session.prompted) {
       session.prompted = true
       for (const title of session.warnings.splice(0)) this.update(session, { sessionUpdate: 'notice', severity: 'warning', title })
@@ -1302,7 +1514,15 @@ export class ClaudeWire implements AgentWire {
     const uuid = mine && UUID.test(mine) && !session.sent.has(mine) ? mine : randomUUID()
     remember(session.sent, uuid, true)
     const done = new Promise<unknown>((resolve, reject) => {
-      this.turn = { uuid, uuids: new Set([uuid]), messageId: mine, resolve, reject, cancelled: false }
+      this.turn = {
+        uuid,
+        uuids: new Set([uuid]),
+        messageId: mine,
+        resolve,
+        reject,
+        cancelled: false,
+        ...(command ? { command: { name: command.name, args: command.args } } : {}),
+      }
     })
     done.catch(() => {})
     if (
@@ -1321,6 +1541,92 @@ export class ClaudeWire implements AgentWire {
     return done
   }
 
+  /** The command of Claude's own a prompt is, by a name it listed. Any other text that starts with a slash is only words. */
+  private commandIn(session: Session, prompt: z.infer<typeof promptParams>['prompt']) {
+    const block = prompt.find(item => item.type === 'text')
+    const [, name, args = ''] = /^\/(\S+)(?:\s+([\s\S]*))?$/u.exec(block?.text ?? '') ?? []
+    const listed = name && session.commands?.find(item => item.name === name || item.aliases?.includes(name))
+    return block && name && listed ? { block, text: block.text!, name, args: args.trim(), listed } : undefined
+  }
+
+  /** Claude began a turn by itself. It is Latch's if Latch takes it, and is interrupted if not (`WireHandlers.ownTurn`). */
+  private beginOwn(session: Session, cause: OwnTurnCause): void {
+    let ended!: () => void
+    const over = new Promise<void>(resolve => (ended = resolve))
+    const done = new Promise<unknown>((resolve, reject) => {
+      this.turn = { uuid: randomUUID(), uuids: new Set(), resolve, reject, cancelled: false, active: true, own: { over, ended } }
+    })
+    done.catch(() => {})
+    const turn = this.turn!
+    session.owedIdles = 0
+    session.notified = false
+    const refuse = () => {
+      if (this.turn !== turn || this.session !== session || !turn.own) return
+      turn.own.refused = true
+      session.timersLeft = true
+      this.interrupt(session, turn)
+      const timer = setTimeout(() => {
+        if (this.turn === turn) void this.stop('kill', 0)
+      }, REFUSED_TURN_MS)
+      timer.unref()
+      void over.then(() => clearTimeout(timer))
+    }
+    // A prompt that already waits here has the session: the runtime could only say no, and not before that prompt ended.
+    if (this.waiting || !this.handlers.ownTurn) return refuse()
+    void this.handlers
+      .ownTurn(session.id, { cause, done })
+      .catch(() => false)
+      .then(taken => {
+        if (!taken) refuse()
+      })
+  }
+
+  /** Claude runs a turn no message asked for: one of its own, or one ahead of the prompt that was just sent. */
+  private onOwnCycle(session: Session, cause?: OwnTurnCause): void {
+    if (session.probe || this.session !== session) return
+    const turn = this.turn
+    if (!turn) this.beginOwn(session, cause ?? (session.notified ? 'background' : 'other'))
+    else if (!turn.own && !turn.started) turn.foreign = true
+  }
+
+  /** Claude reached the prompt. */
+  private onStarted(session: Session, turn: Turn): void {
+    if (turn.started) return
+    turn.started = true
+    turn.foreign = undefined
+    session.notified = false
+    // Its interrupt reached Claude during the turn before this one.
+    if (turn.cancelled && turn.interrupted) void session.query.interrupt().catch(() => {})
+  }
+
+  private async onStopHook(session: Session, input: unknown): Promise<Record<string, never>> {
+    if (this.session === session && isRecord(input) && Array.isArray(input.session_crons)) {
+      session.timers = readTimers(input.session_crons)
+      session.timersLeft = false
+      this.reportWork(session)
+    }
+    return {}
+  }
+
+  /** What goes on beside its subagents, whose rows tell of them. */
+  private reportWork(session: Session): void {
+    const tasks = session.background.flatMap(task => {
+      // A subagent Claude names here first is about to say which call of it has the row.
+      if (session.tasksById.has(task.id) || (task.kind === 'agent' && !session.taskCalls.has(task.id))) return []
+      const toolCallId = session.taskCalls.get(task.id)
+      return [{ ...task, ...(toolCallId ? { toolCallId } : {}) }]
+    })
+    this.update(session, { sessionUpdate: BACKGROUND_UPDATE, work: [...tasks, ...session.timers.map(({ work }) => work)] })
+  }
+
+  noteCommands(): void {
+    void this.session?.process?.noteStrays()
+  }
+
+  stopBackground(_sessionId: string, workId: string): Promise<void> {
+    return this.session?.query.stopTask(workId) ?? Promise.reject(new Error('no session'))
+  }
+
   /**
    * Adds a message to the running turn with `priority: 'next'`: Claude Code delivers it at the next tool-result boundary
    * with explicit mid-turn instruction framing without aborting streaming thinking, foreground subagents, or open
@@ -1332,8 +1638,9 @@ export class ClaudeWire implements AgentWire {
     const session = this.assertSession(parsed.data.sessionId)
     const content = promptContent(parsed.data.prompt)
     const turn = this.turn
-    if (!turn || turn.cancelled || turn.stopped) return Promise.resolve({ outcome: 'promptRequired' })
-    const uuid = randomUUID()
+    if (!turn || turn.cancelled || turn.stopped || turn.own?.refused) return Promise.resolve({ outcome: 'promptRequired' })
+    // Claude's record keeps it, so the row is found there after a restart (`deliveries`).
+    const uuid = context?.messageId ?? randomUUID()
     if (
       !session.inbox.push({
         type: 'user',
@@ -1343,32 +1650,79 @@ export class ClaudeWire implements AgentWire {
         uuid,
         priority: 'next',
         origin: { kind: 'human' },
+        // Claude would hold a path back until the turn is over, as it does a command.
+        ...(beginsWithPath(parsed.data.prompt) ? { client_composed: true } : {}),
       })
     )
       return Promise.resolve({ outcome: 'failed' })
     remember(session.sent, uuid, true)
     turn.uuids.add(uuid)
-    ;(turn.pendingSteers ??= new Map()).set(uuid, context?.steerDelivery)
+    ;(turn.pendingSteers ??= new Map()).set(uuid, context)
     // Another steer may arrive in the quiet interval between cycles. Retain the last result and its recovery timer.
     context?.steerDelivery?.('pending')
+    this.reportWaits(session)
     const answer = { outcome: 'injected' as const }
     onResult?.(answer)
     return Promise.resolve(answer)
   }
 
+  /** Says of every addition still waiting whether it waits for a command that could go on in the background. */
+  private reportWaits(session: Session): void {
+    for (const context of this.turn?.pendingSteers?.values() ?? []) context?.steerWaits?.(session.foreground.size > 0)
+  }
+
+  /** The command is over, or runs in the background now. */
+  private leftForeground(session: Session, toolUseId: string): void {
+    if (session.foreground.delete(toolUseId)) this.reportWaits(session)
+  }
+
+  async moveToBackground(): Promise<boolean> {
+    const { session, turn } = this
+    // What is being stopped must not outlive the stop.
+    if (!session || !turn || turn.cancelled || turn.stopped) return false
+    const moved = await Promise.all([...session.foreground].map(id => session.query.backgroundTasks?.(id).catch(() => false)))
+    return moved.includes(true)
+  }
+
+  async deliveries(sent: ReadonlyArray<{ id: string; at: string }>): Promise<Map<string, 'consumed' | 'not-delivered'>> {
+    const found = new Map<string, 'consumed' | 'not-delivered'>()
+    const { session } = this
+    if (!this.store || !session) return found
+    const { messages } = await this.store.messages(session.id, session.cwd, RECENT_BYTES)
+    const times = messages.flatMap(message => (message.timestamp ? [Date.parse(message.timestamp)] : []))
+    for (const { id, at } of sent) {
+      if (messages.some(message => message.uuid === id)) found.set(id, 'consumed')
+      // Missing says something only where the record was read from before it was sent to after.
+      else if (times.some(time => time < Date.parse(at)) && times.some(time => time > Date.parse(at))) found.set(id, 'not-delivered')
+    }
+    return found
+  }
+
   private steerSettled(turn: Turn, id: string, status: 'consumed' | 'not-delivered' | 'unknown'): boolean {
-    const report = turn.pendingSteers?.get(id)
+    const context = turn.pendingSteers?.get(id)
     if (!turn.pendingSteers?.delete(id)) return false
-    report?.(status)
+    context?.steerDelivery?.(status)
     return true
   }
 
-  private unconfirmedSteers(turn: Turn): void {
+  /** A turn is over: nothing of it is left open. */
+  private closeTurn(turn: Turn): void {
+    if (this.session?.compacting) this.compaction(this.session, turn.cancelled ? 'cancelled' : 'unknown')
     for (const id of turn.pendingSteers?.keys() ?? []) this.steerSettled(turn, id, 'unknown')
+    this.session?.foreground.clear()
   }
 
   private interrupted(turn: Turn, receipt: unknown): void {
     if (this.turn !== turn) return
+    // Withdrawn before Claude reached it, the prompt gets no result: it is over with the turn ahead of it.
+    turn.withdrawn = isRecord(receipt) && Array.isArray(receipt.cancelled) && receipt.cancelled.includes(turn.uuid)
+    if (turn.withdrawn && !turn.foreign && !turn.started && !turn.ended) {
+      this.clearIdleTimer(turn)
+      this.closeTurn(turn)
+      this.turn = undefined
+      turn.resolve({ stopReason: 'cancelled' })
+      return
+    }
     if (turn.pendingSteers?.size) {
       const result = isRecord(receipt) ? receipt : {}
       if (Array.isArray(result.cancelled)) {
@@ -1398,6 +1752,7 @@ export class ClaudeWire implements AgentWire {
   /** An update on the session or one of its subagents' sessions, while the session is the wire's. */
   private emit(session: Session, sessionId: string, update: Record<string, unknown> & { sessionUpdate: string }): void {
     if (this.session !== session) return
+    if (this.turn?.own?.refused && saysOfTurn(session.id, 'session/update', { sessionId, update })) return
     try {
       this.handlers.notification('session/update', { sessionId, update })
     } catch {
@@ -1414,6 +1769,7 @@ export class ClaudeWire implements AgentWire {
       for await (const message of session.query) {
         if (isRecord(message)) {
           try {
+            session.watch?.touched()
             this.onMessage(session, message)
           } catch {
             // One message Latch cannot read leaves the session going.
@@ -1433,6 +1789,9 @@ export class ClaudeWire implements AgentWire {
   }
 
   private onMessage(session: Session, message: Record<string, unknown>): void {
+    const id = message.session_id
+    if (session.leaving && typeof id === 'string' && id !== session.id && UUID.test(id) && message.parent_tool_use_id == null)
+      this.moved(session, id)
     switch (message.type) {
       case 'stream_event':
         return this.onStream(session, message)
@@ -1504,10 +1863,10 @@ export class ClaudeWire implements AgentWire {
     const pending = this.turn?.pendingSteers
     if (pending?.size) {
       for (const id of consumedIds(message)) {
-        const report = pending.get(id)
-        if (report) {
+        const context = pending.get(id)
+        if (context) {
           pending.set(id, undefined)
-          report('consumed')
+          context.steerDelivery?.('consumed')
         }
       }
     }
@@ -1516,6 +1875,7 @@ export class ClaudeWire implements AgentWire {
       // Kept in a bounded LRU map rather than cleared, so out-of-order frames for an earlier message ID stay deduplicated.
       this.streamedEntry(session, event.message.id, true)
       session.replying = event.message.id
+      this.reportGoal(session)
       return
     }
     if (event.type !== 'content_block_delta' || !isRecord(event.delta)) return
@@ -1543,6 +1903,7 @@ export class ClaudeWire implements AgentWire {
     const top = message.parent_tool_use_id == null
     if (top) this.noteTurnActivity(session, this.turn)
     if (top && typeof message.error === 'string' && this.turn) this.turn.errorKind = message.error
+    if (top && isRecord(message.local_command_run) && message.local_command_run.command === 'goal') void this.followGoal(session)
     const said = isRecord(message.message) ? message.message : {}
     const blocks = Array.isArray(said.content) ? said.content : []
     const owner = this.ownerOf(session, message.parent_tool_use_id)
@@ -1743,6 +2104,7 @@ export class ClaudeWire implements AgentWire {
   private onToolResults(session: Session, message: Record<string, unknown>): void {
     const top = message.parent_tool_use_id == null
     if (top) this.noteTurnActivity(session, this.turn)
+    if (top && message.goal_not_met === true) void this.followGoal(session)
     const said = isRecord(message.message) ? message.message : {}
     if (top && message.isReplay !== true) {
       const texts =
@@ -1775,6 +2137,7 @@ export class ClaudeWire implements AgentWire {
 
   private onToolResult(session: Session, block: Record<string, unknown>, output: unknown): void {
     const id = block.tool_use_id as string
+    this.leftForeground(session, id)
     const use = session.toolUses.get(id)
     const failed =
       block.is_error === true
@@ -1857,24 +2220,45 @@ export class ClaudeWire implements AgentWire {
   private onSystem(session: Session, message: Record<string, unknown>): void {
     if (message.session_id === session.id && message.parent_tool_use_id == null) {
       if (message.subtype === 'commands_changed' && Array.isArray(message.commands)) {
-        this.reportCommands(session, message.commands)
+        // The whole list anew: a name only an older `init` gave may be one that was just removed.
+        session.listed = claudeCommands(message.commands)
+        session.initNames = []
+        this.reportCommands(session)
         return
       }
-      if (message.subtype === 'init' && Array.isArray(message.slash_commands)) {
-        const terminal = z.array(text).optional().safeParse(message.terminal_slash_commands)
-        if (terminal.success) {
-          session.terminalCommands = new Set(terminal.data?.map(name => name.replace(/^\//u, '')))
-          this.reportCommands(session, message.slash_commands, true)
-        }
+      if (message.subtype === 'init') this.onInit(session, message)
+      if (message.subtype === 'session_title_changed' && typeof message.title === 'string') {
+        this.titleIs(session, message.title)
+        return
+      }
+      if (message.subtype === 'informational') {
+        this.onInformational(session, message)
+        return
+      }
+      if (message.subtype === 'notification') {
+        this.onNotification(session, message)
+        return
+      }
+      // Repeated every half minute while it lasts.
+      if (message.subtype === 'status' && message.status === 'compacting' && !session.compacting) {
+        session.compacting = randomUUID()
+        this.compaction(session, 'in_progress', { latchClaudeCompaction: { turnId: this.turn?.messageId } })
+      }
+      // Claude answers a `/compact` that failed itself.
+      if (
+        message.subtype === 'status'
+        && message.compact_result === 'failed'
+        && (session.compacting || this.turn?.command?.name !== 'compact')
+      ) {
+        const why = typeof message.compact_error === 'string' ? this.redactAndClip(message.compact_error.trim(), 1000) : ''
+        this.compaction(session, 'failed', why ? { error: why } : {})
       }
     }
     if (message.subtype === 'compact_boundary') {
       if (message.parent_tool_use_id != null || typeof message.uuid !== 'string' || !UUID.test(message.uuid)) return
       session.contextGeneration = (session.contextGeneration ?? 0) + 1
-      this.update(session, {
-        sessionUpdate: 'compaction_update',
-        compactionId: message.uuid,
-        status: 'completed',
+      session.compacting ??= message.uuid
+      this.compaction(session, 'completed', {
         latchClaudeCompaction: { ...claudeCompactionMetrics(message.compact_metadata), turnId: this.turn?.messageId },
       })
       return
@@ -1901,7 +2285,23 @@ export class ClaudeWire implements AgentWire {
     if (message.subtype === 'task_started' && typeof message.task_id === 'string') {
       // Claude's ID for the subagent, which stops it alone: from now on its row can be stopped.
       const child = this.findChild(session, message.tool_use_id, message.task_id)
-      if (!child || child.ended) return
+      if (!child) {
+        const call = typeof message.tool_use_id === 'string' ? message.tool_use_id : undefined
+        remember(session.taskCalls, message.task_id, call)
+        const command = message.task_type === 'local_bash' && message.is_backgrounded === false
+        if (call && command && session.toolUses.get(call)?.sessionId === session.id) {
+          session.foreground.add(call)
+          this.reportWaits(session)
+        }
+        return this.reportWork(session)
+      }
+      const again = child.ended === true
+      const runId = typeof message.run_id === 'string' ? message.run_id : undefined
+      // Ended, only a later run of it is at work again.
+      if (again && !(runId && child.runId && runId > child.runId)) return
+      child.runId = runId ?? child.runId
+      child.ended = false
+      child.notified = false
       child.taskId = message.task_id
       remember(session.tasksById, message.task_id, child)
       if (message.is_backgrounded === true) {
@@ -1912,6 +2312,7 @@ export class ClaudeWire implements AgentWire {
         sessionUpdate: 'subagent_update',
         sessionId: child.sessionId,
         ...(child.backgrounded ? { async: true } : {}),
+        ...(again ? { state: { state: 'running' } } : {}),
         capabilities: { cancel: {} },
       })
       return
@@ -1919,7 +2320,9 @@ export class ClaudeWire implements AgentWire {
     if (message.subtype === 'task_updated' && typeof message.task_id === 'string' && isRecord(message.patch)) {
       const patch = message.patch
       const child = session.tasksById.get(message.task_id)
+      if (ofEarlierRun(child, message.run_id)) return
       if (patch.is_backgrounded === true) {
+        this.leftForeground(session, session.taskCalls.get(message.task_id) ?? '')
         session.backgroundTasks.add(message.task_id)
         if (child) child.backgrounded = true
       }
@@ -1967,7 +2370,9 @@ export class ClaudeWire implements AgentWire {
       return
     }
     if (message.subtype === 'task_notification' && typeof message.task_id === 'string') {
+      if (ofEarlierRun(session.tasksById.get(message.task_id), message.run_id)) return
       session.backgroundTasks.delete(message.task_id)
+      session.notified = true
       const child = this.findChild(session, message.tool_use_id, message.task_id)
       if (!child || child.notified) return
       child.ended = true
@@ -1996,12 +2401,15 @@ export class ClaudeWire implements AgentWire {
     }
     if (message.subtype === 'background_tasks_changed' && Array.isArray(message.tasks)) {
       session.backgroundTasks.clear()
+      session.background = []
       for (const entry of message.tasks) {
         if (!isRecord(entry) || typeof entry.task_id !== 'string' || !entry.task_id || entry.ambient === true) continue
         session.backgroundTasks.add(entry.task_id)
         const child = session.tasksById.get(entry.task_id)
         if (child) child.backgrounded = true
+        if (session.background.length < BACKGROUND_LIMIT) session.background.push(readTask(entry.task_id, entry))
       }
+      this.reportWork(session)
       return
     }
     if (message.subtype === 'command_lifecycle') return this.onCommandLifecycle(session, message)
@@ -2010,24 +2418,21 @@ export class ClaudeWire implements AgentWire {
       this.noteTurnActivity(session, this.turn)
       const attempt = typeof message.attempt === 'number' && Number.isFinite(message.attempt) ? message.attempt : undefined
       const maxRetries = typeof message.max_retries === 'number' && Number.isFinite(message.max_retries) ? message.max_retries : undefined
-      const progress =
-        attempt !== undefined && maxRetries !== undefined
-          ? `（第 ${attempt}/${maxRetries} 次）`
-          : attempt !== undefined
-            ? `（第 ${attempt} 次）`
-            : ''
       const parts: string[] = []
       if (typeof message.error === 'string' && message.error.trim()) parts.push(message.error.trim())
       if (typeof message.error_status === 'number' && Number.isFinite(message.error_status)) parts.push(`HTTP ${message.error_status}`)
       if (isRecord(message.no_response)) parts.push('首字节超时')
-      if (typeof message.retry_delay_ms === 'number' && Number.isFinite(message.retry_delay_ms) && message.retry_delay_ms > 0) {
-        parts.push(`${Math.ceil(message.retry_delay_ms / 1000)}s 后重试`)
-      }
-      const reason = parts.length ? `：${parts.join('，')}` : ''
+      const delay = message.retry_delay_ms
       this.update(session, {
-        sessionUpdate: 'notice',
-        severity: 'warning',
-        title: this.redactAndClip(`请求重试中${progress}${reason}`, 300),
+        sessionUpdate: 'session_info_update',
+        _meta: {
+          [RETRY_META]: {
+            ...(attempt !== undefined ? { attempt } : {}),
+            ...(maxRetries !== undefined ? { of: maxRetries } : {}),
+            ...(typeof delay === 'number' && Number.isFinite(delay) ? { waitMs: delay } : {}),
+            ...(parts.length ? { reason: this.redactAndClip(parts.join('，'), 300) } : {}),
+          },
+        },
       })
       return
     }
@@ -2055,13 +2460,7 @@ export class ClaudeWire implements AgentWire {
         title: this.redactAndClip(title, 300),
         ...(description ? { description } : {}),
       })
-      if (fallback && message.scope !== 'local') {
-        const nextModel = rowFor(session.models, fallback) ?? fallback
-        if (nextModel !== session.model) {
-          session.model = nextModel
-          this.update(session, { sessionUpdate: 'config_option_update', configOptions: this.options(session) })
-        }
-      }
+      if (fallback && message.scope !== 'local') this.modelIs(session, fallback)
       return
     }
     if (message.subtype === 'model_refusal_no_fallback') {
@@ -2126,7 +2525,177 @@ export class ClaudeWire implements AgentWire {
     if (reported) this.modeIs(session, reported)
   }
 
+  private onInit(session: Session, message: Record<string, unknown>): void {
+    if (Array.isArray(message.slash_commands)) {
+      const terminal = z.array(text).optional().safeParse(message.terminal_slash_commands)
+      if (terminal.success) {
+        session.terminalCommands = new Set(terminal.data?.map(name => name.replace(/^\//u, '')))
+        session.initNames = message.slash_commands
+        this.reportCommands(session)
+      }
+    }
+    const answers = consumedIds(message)
+    if (answers.length) {
+      session.stampsInit = true
+      if (this.turn && answers.some(id => this.turn!.uuids.has(id))) this.onStarted(session, this.turn)
+    } else if (session.stampsInit && session.working) this.onOwnCycle(session)
+    if (!Array.isArray(message.plugin_errors)) return
+    // Every `init` repeats them.
+    for (const item of message.plugin_errors.slice(0, MAX_PLUGIN_ERRORS)) {
+      const read = pluginError.safeParse(item)
+      if (!read.success) continue
+      const key = clip(`${read.data.plugin}\n${read.data.message}`, 2000)
+      if (session.pluginErrors.has(key) || session.pluginErrors.size >= MAX_PLUGIN_ERRORS) continue
+      session.pluginErrors.add(key)
+      this.update(session, {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: this.redactAndClip(read.data.plugin ? `插件 ${read.data.plugin} 加载失败` : '插件加载失败', 300),
+        description: this.redactAndClip(read.data.message, 1000),
+      })
+    }
+  }
+
+  /** What Claude says beside its answer. Its terminal shows the `info` ones only in passing. */
+  private onInformational(session: Session, message: Record<string, unknown>): void {
+    const restricted = modelRestriction.safeParse(message.model_restriction).data
+    if (restricted) {
+      const resolved = (name: string) => session.models.find(item => item.value === name)?.resolvedModel ?? name
+      // It may be said of a subagent's model too.
+      if (resolved(restricted.requested_model) === resolved(session.model)) this.modelIs(session, restricted.effective_model)
+    }
+    const said = typeof message.content === 'string' ? message.content.trim() : ''
+    if (!said || message.level === 'info') return
+    if (this.turn) this.turn.said = said
+    const [title = '', ...rest] = redactKnownSecrets(this.spec.redact(said)).split('\n')
+    const description = rest.join('\n').trim()
+    this.update(session, {
+      sessionUpdate: 'notice',
+      severity: message.level === 'warning' ? 'warning' : 'info',
+      title: clip(title, 300),
+      ...(description ? { description: clip(description, 2000) } : {}),
+    })
+  }
+
+  private compaction(session: Session, status: string, more: Record<string, unknown> = {}): void {
+    this.update(session, { sessionUpdate: 'compaction_update', compactionId: session.compacting ?? randomUUID(), status, ...more })
+    if (status !== 'in_progress') session.compacting = undefined
+  }
+
+  /** What Claude's terminal shows in passing: only what it calls pressing is a line, and once. */
+  private onNotification(session: Session, message: Record<string, unknown>): void {
+    const { key, text: said, priority } = message
+    if ((priority !== 'high' && priority !== 'immediate') || typeof key !== 'string' || typeof said !== 'string') return
+    if (!said.trim() || session.notices.has(key) || session.notices.size >= MAX_NOTICES) return
+    session.notices.add(key)
+    this.update(session, { sessionUpdate: 'notice', severity: 'warning', title: this.redactAndClip(said.trim(), 300) })
+  }
+
+  private modelIs(session: Session, reported: string): void {
+    const model = rowFor(session.models, reported) ?? reported
+    if (model === session.model) return
+    session.model = model
+    this.update(session, { sessionUpdate: 'config_option_update', configOptions: this.options(session) })
+  }
+
+  private titleIs(session: Session, reported: string): void {
+    const title = this.redactAndClip(reported.trim(), MAX_TITLE)
+    if (!title || title === session.title) return
+    session.title = title
+    this.update(session, { sessionUpdate: 'session_info_update', title })
+  }
+
+  /** The person's name for the session, kept in Claude's own record of it. */
+  private async rename(params: unknown): Promise<unknown> {
+    const parsed = titleParams.safeParse(params)
+    if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
+    const session = this.assertSession(parsed.data.sessionId)
+    if (!session.query.renameSession) throw new RpcError(RPC.methodNotFound, 'Method not found')
+    const before = session.title
+    // Claude says every name back, this one too, and may do so before it answers.
+    session.title = this.redactAndClip(parsed.data.title.trim(), MAX_TITLE)
+    try {
+      await session.query.renameSession(parsed.data.title, session.id)
+    } catch (error) {
+      session.title = before
+      throw error
+    }
+    return {}
+  }
+
+  /** `/clear` left the conversation behind: Claude goes on in a session of its own, and both can be resumed. */
+  private moved(session: Session, next: string): void {
+    session.leaving = false
+    this.update(session, { sessionUpdate: SESSION_MOVED_UPDATE, next, cleared: true })
+    session.id = next
+    session.toolUses.clear()
+    if (!this.store) return
+    session.goalRecord = new GoalRecord(ClaudeStore.place(this.spec.env), next)
+    session.goal = null
+    this.reportGoal(session)
+  }
+
+  // ---- The session's goal (`/goal`) ----------------------------------------------------------------------------------
+
+  /** The goal as Claude's record has it now; undefined when there is none to read. */
+  private async readGoal(session: Session): Promise<ClaudeGoal | null | undefined> {
+    const record = session.goalRecord
+    const read = record && (await this.withTimeout(record.read(), FOLLOW_TIMEOUT_MS).catch(() => undefined))
+    if (read !== undefined && session.goalRecord === record) session.goal = read
+    return read
+  }
+
+  private async followGoal(session: Session): Promise<void> {
+    await this.readGoal(session)
+    this.reportGoal(session)
+  }
+
+  /** Claude works towards an open goal only in a turn, and lets background work of its own finish first. */
+  private goalNow(session: Session): Record<string, unknown> | null {
+    const { goal } = session
+    if (!goal) return null
+    const active = (this.turn !== undefined && !this.turn.own?.refused) || session.backgroundTasks.size > 0
+    const status = goal.state === 'met' ? 'complete' : goal.state === 'failed' ? 'blocked' : active ? 'active' : 'paused'
+    return {
+      objective: goal.objective,
+      status,
+      ...(goal.reason ? { reason: goal.reason } : {}),
+      ...(status === 'paused' ? { commands: { clear: '/goal clear' } } : {}),
+    }
+  }
+
+  private reportGoal(session: Session): void {
+    if (this.session !== session || session.goal === undefined) return
+    const goal = this.goalNow(session)
+    const said = JSON.stringify(goal)
+    if (said === session.goalSaid || (goal === null && session.goalSaid === undefined)) return
+    session.goalSaid = said
+    this.update(session, { sessionUpdate: GOAL_UPDATE, goal })
+  }
+
+  /** What a command of Claude's own changed that Latch shows, read back from Claude before the turn ends. */
+  private async followCommand(session: Session, ran: unknown, command: Turn['command']): Promise<void> {
+    if ((ran !== 'model' && ran !== 'effort') || !command?.args || !session.query.getSettings) return
+    const read = appliedSettings.safeParse(await this.withTimeout(session.query.getSettings(), FOLLOW_TIMEOUT_MS).catch(() => undefined))
+    if (!read.success || this.session !== session) return
+    const { model, effort } = read.data.applied
+    const before = this.options(session)
+    const word = command.args.toLowerCase()
+    if (ran === 'model' && model) {
+      // Two rows can stand for one model (`default` and `opus`): the one the person named, where it is that model.
+      const named = session.models.find(item => item.value.toLowerCase() === word)
+      session.model = named && [named.value, named.resolvedModel].includes(model) ? named.value : (rowFor(session.models, model) ?? model)
+    } else if (ran === 'effort') {
+      // Claude says the level in force, never whether it was chosen, so only the word typed tells its default apart.
+      if (word === 'auto') session.effort = DEFAULT_EFFORT
+      else if (effort === word) session.effort = effort
+    }
+    const configOptions = this.options(session)
+    if (!isDeepStrictEqual(before, configOptions)) this.update(session, { sessionUpdate: 'config_option_update', configOptions })
+  }
+
   private onConversationReset(session: Session): void {
+    session.leaving = true
     session.contextGeneration = (session.contextGeneration ?? 0) + 1
     if (session.tasks.size > 0) {
       session.tasks.clear()
@@ -2136,6 +2705,17 @@ export class ClaudeWire implements AgentWire {
 
   private onCommandLifecycle(session: Session, message: Record<string, unknown>): void {
     if (typeof message.session_id === 'string' && message.session_id !== session.id) return
+    if (message.state === 'started') {
+      if (typeof message.wakeup_source === 'string') {
+        // A turn that fails ends without the hook that lists the timers, so the ones that fire once go as they fire.
+        const later = Date.now() + TIMER_GRACE_MS
+        session.timers = session.timers.filter(({ once, until = 0 }) => !once || until > later)
+        this.reportWork(session)
+        this.onOwnCycle(session, 'timer')
+      } else if (this.turn && typeof message.command_uuid === 'string' && this.turn.uuids.has(message.command_uuid))
+        this.onStarted(session, this.turn)
+      return
+    }
     const turn = this.turn
     if (!turn || !turn.pendingSteers?.size) return
     const state = [message.state, message.status, message.phase, message.event, message.lifecycle].find(
@@ -2169,9 +2749,14 @@ export class ClaudeWire implements AgentWire {
    */
   private onState(session: Session, state: unknown): void {
     if (this.session !== session) return
+    session.working = state !== 'idle'
     const turn = this.turn
     if (!turn) {
-      if (state === 'idle' && session.owedIdles > 0) session.owedIdles--
+      if (state === 'idle') {
+        if (session.owedIdles > 0) session.owedIdles--
+        // How a goal ended may be on record only after the result.
+        if (session.goal?.state === 'open') void this.followGoal(session)
+      }
       return
     }
     if (state !== 'idle') {
@@ -2212,8 +2797,10 @@ export class ClaudeWire implements AgentWire {
       return
     }
     if (turn.cancelled && !turn.interrupted) return
-    this.unconfirmedSteers(turn)
+    this.closeTurn(turn)
     this.turn = undefined
+    turn.own?.ended()
+    this.reportGoal(session)
     let usage = turn.usage
     if (!usage && turn.stepUsages?.size) {
       for (const entry of turn.stepUsages.values()) usage = addTurnTokens(usage, entry)
@@ -2244,13 +2831,22 @@ export class ClaudeWire implements AgentWire {
     const turn = this.turn
     const consumed = consumedIds(message)
     const owner = consumed.length > 0
-    const ours = turn !== undefined && (!owner || consumed.some(id => turn.uuids.has(id)))
+    const ours = turn !== undefined && (owner ? consumed.some(id => turn.uuids.has(id)) : !turn.foreign || turn.withdrawn === true)
     if (!ours || !turn) {
-      // A turn Claude Code started on its own: its cost is real, and only its usage is reported.
-      session.owedIdles++
+      // A turn Claude ran by itself, or of a message Latch no longer waits for: its cost is real, the rest is not the prompt's.
+      if (!queuedCount(message)) session.owedIdles++
+      if (turn?.foreign) {
+        turn.foreign = undefined
+        turn.active = undefined
+        turn.errorKind = undefined
+        turn.emittedText = undefined
+        turn.stepUsages = undefined
+        this.clearIdleTimer(turn)
+      }
       void this.reportUsage(session, message)
       return
     }
+    if (!owner && !turn.own && endsNothing(message)) return
     this.noteTurnActivity(session, turn)
     turn.usage = addTurnTokens(turn.usage, readTurnTokens(message.usage))
     for (const id of consumed) this.steerSettled(turn, id, 'consumed')
@@ -2314,10 +2910,10 @@ export class ClaudeWire implements AgentWire {
   private async settle(turn: Turn, message: Record<string, unknown>, fromIdle = false): Promise<void> {
     if (this.turn !== turn) return
     this.clearIdleTimer(turn)
-    this.unconfirmedSteers(turn)
+    this.closeTurn(turn)
     this.turn = undefined
     const session = this.session
-    if (!fromIdle && session && this.session === session) session.owedIdles++
+    if (!fromIdle && session && this.session === session && !queuedCount(message)) session.owedIdles++
     const failed = message.subtype !== 'success' || message.is_error === true
     if (
       !turn.cancelled
@@ -2325,17 +2921,32 @@ export class ClaudeWire implements AgentWire {
       && turn.errorKind !== 'authentication_failed'
       && !failed
       && !turn.emittedText
+      && !turn.own?.refused
       && session
       && this.session === session
       && typeof message.result === 'string'
       && message.result.trim()
+      && message.result.trim() !== turn.said
     ) {
       this.update(session, {
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: redactKnownSecrets(this.spec.redact(message.result)) },
       })
     }
-    const usage = session ? await this.reportUsage(session, message, turn.messageId, turn.usage) : turn.usage
+    let usage = turn.usage
+    if (session && turn.own) {
+      // Settled at once: Claude may begin the next one before the reads below are back.
+      turn.own.ended()
+      void this.reportUsage(session, message)
+      if (session.goal) void this.followGoal(session)
+    } else if (session) {
+      const [read] = await Promise.all([
+        this.reportUsage(session, message, turn.messageId, turn.usage),
+        this.followCommand(session, message.local_command, turn.command),
+        session.goal || turn.command?.name === 'goal' ? this.followGoal(session) : undefined,
+      ])
+      usage = read
+    }
     const withUsage = usage ? { usage } : {}
     // A cancel, or a choice that stops the turn (keep planning), ends it as cancelled, as on the adapter.
     if (turn.cancelled || turn.stopped) return turn.resolve({ stopReason: 'cancelled', ...withUsage })
@@ -2348,10 +2959,12 @@ export class ClaudeWire implements AgentWire {
       const counted =
         usage
         && (usage.inputTokens > 0 || usage.outputTokens > 0 || (usage.cachedReadTokens ?? 0) > 0 || (usage.cachedWriteTokens ?? 0) > 0)
+      const tooLong = message.terminal_reason === 'prompt_too_long'
       const data =
-        turn.errorKind || counted
+        turn.errorKind || counted || tooLong
           ? {
               ...(turn.errorKind ? { errorKind: turn.errorKind } : {}),
+              ...(tooLong ? { terminalReason: 'prompt_too_long' } : {}),
               ...(turn.errorKind === 'rate_limit' && session?.rateLimit !== undefined ? { rateLimit: session.rateLimit } : {}),
               ...(counted ? { usage } : {}),
             }
@@ -2461,18 +3074,29 @@ export class ClaudeWire implements AgentWire {
   /**
    * The plan's limits, asked of Claude itself (its experimental `get_usage`, told to skip the scan of recent transcripts
    * it would otherwise make): on the session's process, or, with no session open, on one opened just to ask, which leaves
-   * no transcript and runs none of the person's hooks or MCP servers. A Claude without it answers `methodNotFound`.
+   * no transcript and runs none of the person's hooks or MCP servers. Where nothing else is asked of the
+   * wire (`last`) it ends, and its process, which may still be writing a login it renewed, gets time to leave by itself;
+   * the next one in its folder waits for that. A Claude without the request answers `methodNotFound`.
    */
-  private async usage(): Promise<unknown> {
+  private async usage(params: unknown): Promise<unknown> {
     if (this.session) return askUsage(this.session)
     if (this.turn) throw new RpcError(RPC.internal, 'This process runs another session')
+    const folder = ClaudeStore.place(this.spec.env)
+    await leaving.get(folder)
+    if (this.session) return askUsage(this.session)
     await this.open(undefined, { cwd: this.spec.cwd, mcpServers: [] }, 'usage')
     const session = this.session as Session | undefined
     if (!session) throw new RpcError(RPC.internal, 'No session opened')
     try {
       return await askUsage(session)
     } finally {
-      await this.closeSession(session)
+      if (!isRecord(params) || params.last !== true || this.session !== session) await this.closeSession(session)
+      else {
+        const left = this.stop('stop', USAGE_LEAVE_MS).finally(() => {
+          if (leaving.get(folder) === left) leaving.delete(folder)
+        })
+        leaving.set(folder, left)
+      }
     }
   }
 
@@ -2627,6 +3251,7 @@ export class ClaudeWire implements AgentWire {
       decisionClassification: 'user_reject',
     })
     if (this.session !== session || context.signal.aborted) return refused('The user cancelled this prompt.')
+    if (this.turn?.own?.refused && context.agentID === undefined) return refused('The user cancelled this prompt.')
     this.noteTurnActivity(session, this.turn)
     // A subagent asks on its own session: by Claude's task ID, else by the session that reported the call.
     const owner =
@@ -2707,7 +3332,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 /** A read of Claude's store that failed: an internal error that says why, never what it read. */
 function storeFailure(error: unknown): never {
-  throw new RpcError(RPC.internal, `读取 Claude 的记录失败：${clip(message(error), 300)}`)
+  throw new LatchError(`读取 Claude 的记录失败：${clip(message(error), 300)}`, RPC.internal)
 }
 
 /** What `canUseTool` is told beside the tool and its input (the SDK's `CanUseTool` options this wire reads). */

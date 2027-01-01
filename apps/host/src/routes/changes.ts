@@ -4,6 +4,7 @@ import { z } from 'zod'
 import {
   CHANGE_SCOPES,
   isFileMention,
+  opensTurn,
   type ChangedFile,
   type ChangeList,
   type ChangePatch,
@@ -75,7 +76,7 @@ const discardSchema = z.discriminatedUnion('scope', [
 interface OpenRun {
   session: ChangesSession
   runId: string
-  /** The user message that opened the run: the run's edits are the tool messages after it. */
+  /** The message that opened the run: the run's edits are the tool messages after it. */
   opener?: string
   /** Its start is recorded: a run cancelled while it is held settles while that is still under way. */
   begun: Promise<void>
@@ -83,10 +84,10 @@ interface OpenRun {
 
 /** The edits the run's tool calls report; undefined when its messages cannot be told apart, so nothing is attributed. */
 function runEdits(messages: readonly Message[], opener: string | undefined): FileDiff[] | undefined {
-  const start = opener === undefined ? -1 : messages.findIndex(message => message.id === opener)
+  const start = opener === undefined ? -1 : messages.findLastIndex(message => message.id === opener)
   if (start < 0) return undefined
   const after = messages.slice(start + 1)
-  const end = after.findIndex(message => message.role === 'user' && !message.steered)
+  const end = after.findIndex(opensTurn)
   return (end < 0 ? after : after.slice(0, end)).flatMap(message => message.tool?.diffs ?? [])
 }
 
@@ -99,7 +100,7 @@ function turnsFrom(messages: readonly Message[], messageId: string): string[] | 
   const message = messages[index]
   if (!message || message.role !== 'user' || message.steered || message.imported)
     throw new AppError(404, 'change-message-missing', '找不到这条消息，请重新打开会话。')
-  const opened = messages.slice(index).filter(item => item.role === 'user' && !item.steered)
+  const opened = messages.slice(index).filter(opensTurn)
   if (opened.some(item => !item.turnId)) return undefined
   return opened.map(item => item.turnId!)
 }
@@ -230,18 +231,21 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     // Two runs overlap exactly when one starts while the other is open, so looking here finds every pair once.
     const others = [...open.values()].filter(other => other.session.id !== sessionId && shareFolder(other.session.folders, folders))
     open.set(sessionId, run)
+    let read = () => {}
+    const filesRead = new Promise<void>(resolve => (read = resolve))
     run.begun = (async () => {
       await previous
-      // The turn waits only for its start on disk; reading the message that opened it goes alongside.
       const [turn] = await Promise.all([
         hub.detailRows(sessionId, 'last-turn').catch(() => undefined),
-        engine().then(changes => changes.beginTurn({ session, turnId: runId })),
+        engine().then(changes => changes.beginTurn({ session, turnId: runId, read })),
       ])
-      run.opener = turn?.messages.findLast(message => message.role === 'user' && !message.steered)?.id
+      run.opener = turn?.messages.findLast(opensTurn)?.id
       refresh(sessionId)
     })()
     if (others.length) void noteOverlap(run, others)
-    return run.begun
+    const recorded = run.begun.catch((error: unknown) => log(`会话 ${sessionId} 这一轮开始时的文件没有记录：${errorText(error)}`))
+    // The turn waits until the files it could change have been read, not for their record on disk.
+    return Promise.race([filesRead, recorded])
   })
   lifecycle.on('runSettled', ({ sessionId, runId, outcome }) => {
     const run = open.get(sessionId)
@@ -562,7 +566,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       requireScope(caller, 'run')
       const input = rewindPreviewSchema.parse(await jsonBody(req))
       const session = await writable(caller, sessionId)
-      const turnIds = turnsFrom((await hub.detail(sessionId)).messages, input.messageId)
+      const turnIds = turnsFrom((await hub.detailRows(sessionId, 'spoken')).messages, input.messageId)
       const preview: RewindPreview = turnIds
         ? await (await engine()).previewRewind({ session, turnIds })
         : { available: false, reason: 'not-recorded' }
@@ -574,7 +578,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       requireScope(caller, 'run')
       const input = rewindSchema.parse(await jsonBody(req))
       const session = await writable(caller, sessionId)
-      const turnIds = turnsFrom((await hub.detail(sessionId)).messages, input.messageId)
+      const turnIds = turnsFrom((await hub.detailRows(sessionId, 'spoken')).messages, input.messageId)
       if (!turnIds) throw new AppError(409, 'change-not-recorded', '这一条之后有的轮次没有改动记录，文件退不回这一条之前。')
       const receipt = await (
         await engine()

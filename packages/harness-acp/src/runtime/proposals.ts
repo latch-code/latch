@@ -2,7 +2,7 @@
  * What a session's skills server writes for the Host: the agent's proposals, the rounds it sends to its team and its
  * notes. Each file is read by one reader at a time, in order, and the Host's word goes back where the server waits for it.
  */
-import type { AgentExecutionContext } from '@latch-code/protocol'
+import type { AgentExecutionContext, TeamMemberView } from '@latch-code/protocol'
 import { clip } from '../mapping.ts'
 import {
   clearTakenProposals,
@@ -12,15 +12,18 @@ import {
   skillsDirectory,
   writeAnswer,
   writeRoundAnswer,
+  writeTeamRoster,
 } from '../skills-server.ts'
 import type { RuntimeContext } from './context.ts'
 import { message } from './errors.ts'
 import { boardTool, proposalTurn } from './own-tools.ts'
+import type { AcpStore } from '../store.ts'
 import type { AcpState } from './types.ts'
 
 /** What reading them uses of the runtime. `state` is replaced while the runtime starts, so it is read each time. */
 interface ProposalsHost {
   readonly state: AcpState
+  readonly store: Pick<AcpStore, 'isLoaded'>
   readonly closed: boolean
   mark(taskId: string): void
 }
@@ -29,6 +32,8 @@ export class Proposals {
   /** Each session's read of its proposals file, one at a time. */
   private readonly proposalReads = new Map<string, Promise<void>>()
   private readonly roundReads = new Map<string, Promise<void>>()
+  /** Each session's writes of what its agent reads of its team, one at a time. */
+  private readonly teamWrites = new Map<string, Promise<void>>()
   /** Sessions whose board proposal is in flight: their file is read until it ends (`watchProposals`). */
   readonly proposalWatches = new Map<string, ReturnType<typeof setTimeout>>()
 
@@ -48,6 +53,30 @@ export class Proposals {
       (this.context.options.teamRoster !== undefined && this.context.options.dispatchTeam !== undefined)
       || (this.context.options.teamMember !== undefined && this.context.options.noteTeam !== undefined)
     )
+  }
+
+  /**
+   * Writes what the session's agent reads of its team, beside its server, as the Host has it when this write's turn
+   * comes: two at once could leave the older state behind. `starting` stands in for a member not on record yet.
+   */
+  writeTeam(taskId: string, starting?: TeamMemberView): Promise<void> {
+    const { options } = this.context
+    const write = (this.teamWrites.get(taskId) ?? Promise.resolve()).then(async () => {
+      if (!this.host.state.tasks[taskId]) return
+      const member = options.teamMember?.(taskId) ?? starting
+      await writeTeamRoster(skillsDirectory(options.dataDir, taskId), options.teamRoster?.(taskId), member)
+    })
+    const settled = write.catch(() => {})
+    this.teamWrites.set(taskId, settled)
+    void settled.then(() => {
+      if (this.teamWrites.get(taskId) === settled) this.teamWrites.delete(taskId)
+    })
+    return write
+  }
+
+  /** The writes `writeTeam` still has to do for the session, if any. */
+  teamWritten(taskId: string): Promise<void> | undefined {
+    return this.teamWrites.get(taskId)
   }
 
   /**
@@ -219,7 +248,9 @@ export class Proposals {
     const until = this.context.clock() + 20_000
     const tick = () => {
       const task = this.host.state.tasks[taskId]
-      const flying = task?.messages.some(
+      // Nothing flies in a session whose rows were let go.
+      const rows = this.host.store.isLoaded(taskId) ? task?.messages : undefined
+      const flying = rows?.some(
         item => item.role === 'tool' && boardTool(item) && (item.state === 'running' || item.state === 'awaiting-approval'),
       )
       if (!task || !flying || this.context.clock() >= until || this.host.closed) {

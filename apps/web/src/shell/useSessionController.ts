@@ -7,6 +7,7 @@ import {
   RESEED_CONFIG_ID,
   advanceNotificationFeed,
   isStatefulNotificationKind,
+  opensTurn,
   parseModelChoice,
   readsProjectFiles,
   serviceChoice,
@@ -56,6 +57,7 @@ import {
   fromInput,
   inlineError,
   isUncertain,
+  newRequestId,
   readPendingMap,
   storageScope,
   submissionTargetKey,
@@ -139,6 +141,7 @@ import { firstMessageReferences } from '../conversation/conversationDraft.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useReadMarkers } from '../hooks/useReadMarkers.ts'
 import { useRunStart } from '../hooks/useRunStart.ts'
+import { useStopWait } from '../hooks/useStopWait.ts'
 import { useSubmission, type StartDisplay } from '../hooks/useSubmission.ts'
 import { type RunState } from '../composer/Composer.tsx'
 import { type MenuSection } from '../components/overlays.tsx'
@@ -329,6 +332,8 @@ function toastPriority(item: Pick<AttentionToast, 'category' | 'kind'>): number 
 }
 
 const MAX_ATTENTION_QUEUE = 6
+/** A session's Harness is asked to start early at most once in this long. */
+const WARM_EVERY_MS = 60_000
 
 function toAttentionToast(item: HostNotificationItem): AttentionToast | undefined {
   if (!item.sessionId && !item.roomId) return undefined
@@ -533,6 +538,8 @@ export function useSessionController({
   const [homeRefused, setHomeRefused] = useState<ReadonlyMap<string, string>>(new Map())
   const decisions = useRef(new DecisionRequests())
   const cancels = useRef(new CancelRequests())
+  const forcedCancels = useRef(new CancelRequests(newRequestId, true))
+  const [forcing, setForcing] = useState<ReadonlySet<string>>(new Set())
 
   const owner = access.admin
   const canQueue = catalog?.features?.queue === true
@@ -710,7 +717,11 @@ export function useSessionController({
       reading.show(sessionId)
     },
     onRefused: (sessionId, cause, resent) =>
-      stopSession(sessionId, cause, { from: 'send', ...(resent ? { prompt: resent.prompt, teamRequest: resent.teamRequest } : {}) }),
+      // What was to go later is not what 重试 sends at once: its button is still on the row.
+      stopSession(sessionId, cause, {
+        from: 'send',
+        ...(resent && !resent.sendAt ? { prompt: resent.prompt, teamRequest: resent.teamRequest } : {}),
+      }),
     // Not delivered, for certain: the text goes back where it was written, and the released rows say so.
     onReleased: (sent, restored) => {
       if (!sent.pluginCreation) markAttachmentTrayReleased(api, sent.sessionId ? `session:${sent.sessionId}` : 'new', COPY.released)
@@ -2413,6 +2424,23 @@ export function useSessionController({
     await refresh().catch(() => {})
   })
 
+  /** 立即结束: the run that already stops is ended at once. The stop before it goes on waiting for its own answer. */
+  const forceSession = async (id: string) => {
+    const runId = cancelTarget(id)?.runId
+    const body = runId === undefined ? undefined : forcedCancels.current.begin(id, runId)
+    if (!body) return
+    setForcing(previous => new Set(previous).add(id))
+    try {
+      confirmedCancel(await api<unknown>(`tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body }), id, body)
+      forcedCancels.current.settle(id, body)
+      await refresh().catch(() => {})
+    } catch (cause) {
+      if (forcedCancels.current.settle(id, body, cause) && !isUncertain(cause)) failAction(id, errorMessage(cause))
+    } finally {
+      setForcing(previous => without(previous, id))
+    }
+  }
+
   /** The Harness's own name for a value of one of the open session's options. */
   const valueName = ({ configId, value, account, reseed }: ConfigRequest) => {
     if (reseed) return RECOVERY_COPY.recoverText
@@ -2966,11 +2994,40 @@ export function useSessionController({
     stopCode === undefined || stopLocksInput(stopCode)
       ? undefined
       : retryOfRefused(refusedInput, { draft: draftWritten ? draftStore.get() : '', attachments: attachmentDraft.items.length })
-  const resend = async (prompt: string, teamRequest?: true) => {
+  const resend = async (prompt: string, teamRequest?: true, sendAt?: string) => {
     if (selectedId === null || !(await settingsLanded(selectedId))) return
     clearAction(selectedId)
     clearUnverified(selectedId)
-    await submission.send({ prompt, ...(teamRequest ? { teamRequest } : {}) })
+    await submission.send({ prompt, ...(teamRequest ? { teamRequest } : {}), ...(sendAt ? { sendAt } : {}) }, sendAt ? 'queue' : undefined)
+  }
+  /** One of the Harness's own commands a button stands for, as the person's message; what is being written stays. */
+  const sendCommand = async (command: string) => {
+    if (selectedId === null || !(await settingsLanded(selectedId))) return
+    clearUnverified(selectedId)
+    await submission.send({ prompt: command }, active ? (canSteerDraft(command, false) ? 'steer' : 'queue') : undefined)
+  }
+  /**
+   * Asks to stop one piece of background work. Its ID names the request: pressed again after no answer, the same one is
+   * asked again. Settles with whether the Host took it.
+   */
+  const stopBackground = async (workId: string): Promise<boolean> => {
+    if (selectedId === null) return false
+    try {
+      await api(`tasks/${encodeURIComponent(selectedId)}/stop-background`, { method: 'POST', body: { workId } })
+      return true
+    } catch (cause) {
+      setToast({ text: errorMessage(cause), tone: 'error' })
+      return false
+    }
+  }
+  const warmed = useRef(new Map<string, number>())
+  /** Lets the Harness of a session at rest start while the person writes. Nobody waits for it, and nothing says how it went. */
+  const warmSession = () => {
+    if (!summary || active || gate.kind !== 'open' || sessionBlock !== undefined || harnessInfo?.level !== 'L3') return
+    if (!catalog?.features?.sessionWarm || summary.archived) return
+    if (Date.now() - (warmed.current.get(summary.id) ?? 0) < WARM_EVERY_MS) return
+    warmed.current.set(summary.id, Date.now())
+    void api(`tasks/${encodeURIComponent(summary.id)}/warm`, { method: 'POST', body: {} }).catch(() => undefined)
   }
   const retryStopped = () => {
     if (stopRetry?.kind === 'draft') void sendDraft()
@@ -3143,11 +3200,15 @@ export function useSessionController({
       : selectedId !== null && (cancelling.has(selectedId) || phase === 'cancelling')
         ? 'cancelling'
         : 'idle'
+  const runName = selectedId + ':' + (summary?.runId ?? '')
+  const mayForce = catalog?.features?.forceStop === true && active && cancelState !== 'idle' && summary?.runId !== undefined
+  const stopWaited = useStopWait(mayForce ? runName : undefined)
   const run: RunState | undefined =
     selectedId !== null && active
       ? {
-          id: selectedId + ':' + (summary?.runId ?? ''),
+          id: runName,
           cancel: cancelState,
+          ...(stopWaited ? { force: { busy: forcing.has(selectedId), onForce: () => void forceSession(selectedId) } } : {}),
           onCancel: () => {
             if (selectedId !== null) void cancelSession(selectedId).catch(() => {})
           },
@@ -3155,22 +3216,36 @@ export function useSessionController({
       : undefined
   const providerName = useCallback((id: string) => findProvider(catalog, id)?.name, [catalog])
   // Resending the latest turn is the same as typing its prompt again: only where this device may send now.
+  // The session whose message for a later time is on its way: the row it was pressed on keeps its buttons until the
+  // queue shows it.
+  const [laterFor, setLaterFor] = useState<string | null>(null)
+  const askingLater = laterFor !== null && laterFor === selectedId
   const mayResend =
     selectedId !== null
     && !active
     && gate.kind === 'open'
     && sessionBlock === undefined
-    && submission.pending === null
-    && !submission.sending
+    && (askingLater || (submission.pending === null && !submission.sending))
   const resendLatest = useStableCallback((prompt: string, teamRequest?: true) => {
     void resend(prompt, teamRequest)
   })
+  const resendLater = useStableCallback((prompt: string, sendAt: string) => {
+    const id = selectedId
+    setLaterFor(id)
+    void resend(prompt, undefined, sendAt).finally(() => setLaterFor(current => (current === id ? null : current)))
+  })
+  const takesLater = catalog?.features?.sendLater === true && !current?.queue?.some(item => item.sendAt !== undefined)
   // The same object while nothing changes, so the transcript is not drawn again for another render of the shell.
-  const retry = useMemo(() => (mayResend ? { onResend: resendLatest } : undefined), [mayResend, resendLatest])
+  const retry = useMemo(
+    () =>
+      mayResend ? { onResend: resendLatest, ...(takesLater ? { later: { busy: askingLater, onSend: resendLater } } : {}) } : undefined,
+    [mayResend, resendLatest, takesLater, askingLater, resendLater],
+  )
   const retryFromWorkbench = (detail: TaskDetail) => {
-    const user = detail.messages.findLast(message => message.role === 'user' && !message.steered)
+    const user = detail.messages.findLast(opensTurn)
     const failure = detail.messages.findLast(message => message.role === 'system' && message.state === 'failed')
-    if (!user?.text || failureAction(failure?.errorCode) !== 'retry' || (detail.summary.runEnd?.unknownResultCount ?? 0) > 0) return
+    if (!user?.text || user.ownTurn || failureAction(failure?.errorCode) !== 'retry') return
+    if ((detail.summary.runEnd?.unknownResultCount ?? 0) > 0) return
     const { id, runId, updatedAt } = detail.summary
     // Selecting still passes the unsaved-editor and draft guards; the one sender acts only after its target arrives.
     choose(id, () =>
@@ -3506,6 +3581,9 @@ export function useSessionController({
     receiveStartDraft,
     mentionChoice,
     sendDraft,
+    sendCommand,
+    stopBackground,
+    warmSession,
     preparingSend,
     sendSplitDraft,
     retryDraft,

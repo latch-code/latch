@@ -70,7 +70,7 @@ interface SubagentWaitsHost {
   readonly requests: Pick<Requests, 'openApprovals' | 'hasOpenInteraction'>
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   recordOutput(run: Run): void
   phase(run: Run, phase: NonNullable<DriverTaskDetail['activity']>['phase'], toolName?: string, since?: string): void
@@ -78,7 +78,7 @@ interface SubagentWaitsHost {
   runAccountName(run: Run): string
   holdIdle(live: Live): void
   /** How a turn ends, for the turn a wakeup begins; the prompt's own turns end the same way. */
-  terminatedReply(run: Run): boolean
+  terminatedReply(run: Run, notes: string[]): boolean
   failure(run: Run, error: unknown, notes: string[]): TaskStatus
   toolsSettled(run: Run, notes: string[]): Promise<void>
   finishTurn(run: Run, status: TaskStatus, notes: string[]): void
@@ -381,12 +381,15 @@ export class SubagentWaits {
     const children = trackedAsyncChildren(task, live)
     if (!children.length) return unavailable
 
-    if (task.acp.acpSessionId && children.some(child => !child.nativeSessionId)) {
-      const spawned = await readAntigravityParentSubagents(
+    let parentRead: ReturnType<typeof readAntigravityParentSubagents> | undefined
+    const readSpawned = () =>
+      (parentRead ??= readAntigravityParentSubagents(
         place,
-        task.acp.acpSessionId,
+        task.acp.acpSessionId!,
         run.parentLogStartOffset ? { minOffset: run.parentLogStartOffset } : undefined,
-      )
+      ))
+    if (task.acp.acpSessionId && children.some(child => !child.nativeSessionId)) {
+      const spawned = await readSpawned()
       const unbound = new Set(children.filter(child => !child.nativeSessionId))
       const unmatchedRefs: typeof spawned = []
       // First pass: bind exact role + prompt matches before falling back positionally.
@@ -426,7 +429,13 @@ export class SubagentWaits {
       if (!child.nativeSessionId) continue
       const currentRow = childRow(task, child)
       if (!currentRow?.subagent) continue
-      const snap = await readAntigravitySubagent(place, child.nativeSessionId)
+      let snap = await readAntigravitySubagent(place, child.nativeSessionId)
+      // One that could not start, or stopped over an error, still looks at work in its own record. A later step there is a new start.
+      if (task.acp.acpSessionId && (!snap || snap.status === 'running')) {
+        const failure = (await readSpawned()).find(ref => ref.conversationId === child.nativeSessionId)?.failure
+        if (failure && !((snap?.steps.at(-1)?.createdAt ?? '') > failure.at))
+          snap = { stats: {}, ...snap, steps: [...(snap?.steps ?? [])], status: 'failed', error: failure.error }
+      }
       if (run.cancelRequested || this.host.closed || live.wire.stopping || this.host.lives.get(run.taskId) !== live) break
       if (!snap) {
         if (currentRow.subagent.status === 'running' || currentRow.subagent.status === 'waiting') unavailable.add(child)
@@ -479,6 +488,7 @@ export class SubagentWaits {
       if (isDeepStrictEqual(subagent, next)) continue
       const row = editableChildRow(task, child)!
       row.subagent = next
+      child.recorded = true
       child.status = next.status
       if (next.status === 'running') delete child.ended
       else if (next.status === 'done' || next.status === 'failed' || next.status === 'cancelled') child.ended = true
@@ -621,11 +631,7 @@ export class SubagentWaits {
               if (parentTurn) live.lastParentTurn = parentTurn
               else if (baselineParent) live.lastParentTurn = baselineParent
               this.host.quotaReads.askQuota(live, true)
-              if (this.host.terminatedReply(run)) {
-                notes.push(`${this.host.runAccountName(run)} 中止了这一轮，没有给出原因`)
-                return 'failed'
-              }
-              return 'idle'
+              return this.host.terminatedReply(run, notes) ? 'failed' : 'idle'
             }
             if (parentTurn) baselineParent = parentTurn
             run.wakeupEventAt = undefined

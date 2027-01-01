@@ -9,6 +9,7 @@ import { loadAllHistory, loadOlderHistory, useHistoryLoad } from '../src/core/se
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 import { ROW_REST_MS, useRowPrefetch } from '../src/hooks/useRowPrefetch.ts'
+import { useFinishedReadAhead } from '../src/shell/useFinishedReadAhead.ts'
 import { OlderHistoryRow, useOlderHistory } from '../src/shell/OlderHistory.tsx'
 
 vi.mock('../src/core/api.ts', async original => ({
@@ -1075,5 +1076,80 @@ it('warms listed sessions during idle without interrupting hover prefetch, and a
     expect(harness.detail?.summary.id).toBe('third')
   } finally {
     await act(async () => root.unmount())
+  }
+})
+
+it('reads a session ahead once each time it ends while another runs, although the list it came with is still being read', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  const reads: string[] = []
+  let revision = 1
+  let status: TaskSummary['status'] = 'running'
+  api.mockImplementation(path => {
+    if (path === 'snapshot') {
+      const now = snapshot()
+      return Promise.resolve({
+        ...now,
+        revision,
+        tasks: now.tasks.map(task => ({ ...task, status: task.id === 'next' ? status : 'running' })),
+      })
+    }
+    // Ahead of the listing, as the detail of an open session that runs is.
+    const open = {
+      ...detail('open'),
+      summary: { ...summary('open'), status: 'running' as const },
+      sync: { instanceId: 'host', revision: 5 },
+    }
+    if (path === 'tasks/open?history=tail') return new Promise(resolve => setTimeout(() => resolve(open), 200))
+    reads.push(path)
+    return Promise.resolve(detail('next'))
+  })
+  let handlers!: EventStreamHandlers
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  const none: TaskSummary[] = []
+  function App() {
+    harness = useHarness(true)
+    useFinishedReadAhead(
+      harness.snapshot?.tasks ?? none,
+      task => task.id !== 'open',
+      id => harness.warmAhead(id, true),
+    )
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => handlers.onOpen())
+    await act(async () => harness.select('open'))
+    await act(async () => vi.advanceTimersByTimeAsync(5_000))
+    expect(harness.detail?.summary.id).toBe('open')
+    expect(reads).toEqual([])
+    // As in the page: what the sync publishes is drawn while it still reads the open session.
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    const becomes = async (next: TaskSummary['status']) => {
+      status = next
+      revision++
+      void harness.refresh()
+      for (let step = 0; step < 50; step++) {
+        await new Promise<void>(done => setImmediate(done))
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      expect(harness.snapshot?.tasks.find(task => task.id === 'next')?.status).toBe(next)
+    }
+    await becomes('idle')
+    expect(reads).toEqual(['tasks/next?history=tail'])
+    expect(harness.hasWarmDetail('next')).toBe(true)
+    await becomes('running')
+    expect(reads).toHaveLength(1)
+    await becomes('idle')
+    expect(reads).toHaveLength(2)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  } finally {
+    await act(async () => root.unmount())
+    vi.useRealTimers()
   }
 })

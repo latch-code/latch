@@ -1538,6 +1538,10 @@ struct InboxRow: View, Equatable {
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                                 .accessibilityLabel((isTeamMember ? "团队成员，" : "") + title)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            if let going = PhoneBackgroundWork.atRest(task, status: status) {
+                                Image(systemName: PhoneBackgroundWork.Kind.task.symbol).font(.caption).foregroundStyle(PhoneTheme.muted)
+                                    .accessibilityLabel(PhoneBackgroundWork.words(going))
+                            }
                             if !typeSize.isAccessibilitySize { trailing.lineLimit(1).layoutPriority(1) }
                         }
                         RowSecondLine(

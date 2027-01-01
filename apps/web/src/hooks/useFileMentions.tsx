@@ -11,7 +11,8 @@ import { activeConversationMention, conversationSources, matchingConversations, 
 import { MAX_LISTED_FILES, useMentionFileSearch } from './useMentionFileSearch.ts'
 import { FileTypeIcon } from '../components/FileTypeIcon.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { defineCopy } from '../core/i18n.ts'
+import { currentLocale, defineCopy } from '../core/i18n.ts'
+import { useStableCallback } from './useStableCallback.ts'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
 
 const COPY = defineCopy(
@@ -129,6 +130,8 @@ export interface MentionMembers {
     onChoose?: () => void
   }>
 }
+
+const NO_FILES: ReturnType<typeof useMentionFileSearch>['files'] = []
 
 /** Members a query after `@` finds: by name, task or token, case-insensitively; all of them with nothing typed. */
 export function matchingMembers<T extends { name?: string; title: string; token: string }>(items: readonly T[], query: string): T[] {
@@ -312,7 +315,7 @@ export function useFileMentions(
     },
     [nextCursor, loading, error, selectionError, emptyPages, readMore],
   )
-  const listedFiles = filesOpen && scope && !selectionError ? files : []
+  const listedFiles = filesOpen && scope && !selectionError ? files : NO_FILES
   const fileAction = !!(filesOpen && scope && !selectionError && (nextCursor || error))
   const firstFile = choosable.length + rows.length
   const candidateCount = firstFile + listedFiles.length
@@ -511,6 +514,33 @@ export function useFileMentions(
           : COPY.mention
   const hostTime = useHostNow()
   const now = rows.length ? new Date(hostTime) : undefined
+  const drillInto = useStableCallback(drill)
+  // Moving the highlight keeps every row that does not change.
+  const fileItems = useMemo(
+    () =>
+      listedFiles.map((file, fileIndex) => {
+        const index = firstFile + fileIndex
+        const folder = file.path.slice(0, Math.max(0, file.path.length - file.name.length - 1))
+        const source = [file.ignored ? COPY.ignored : '', severalRoots ? file.root : ''].filter(Boolean).join(' · ')
+        return {
+          id: optionId(index),
+          media: <FileTypeIcon path={file.path} directory={file.directory} size={16} mention />,
+          label: <VisibleText text={file.directory ? `${file.name}/` : file.name} />,
+          description: folder ? <VisibleText text={folder} /> : '',
+          ...(source ? { source: <VisibleText text={source} /> } : {}),
+          ...(file.directory
+            ? {
+                action: {
+                  label: COPY.enterDirectory,
+                  icon: <Icon icon={ChevronRightGlyph} size={14} />,
+                  onAction: () => drillInto(file),
+                },
+              }
+            : {}),
+        }
+      }),
+    [listedFiles, firstFile, severalRoots, id, drillInto, currentLocale()],
+  )
   const suggestions = (
     <Suggest
       frosted={!hiddenOpen}
@@ -589,27 +619,7 @@ export function useFileMentions(
           ...((people.length || rows.length) && filesOpen && scope && !fileAction && (selectionError || loading)
             ? { empty: fileStatus }
             : {}),
-          items: listedFiles.map((file, fileIndex) => {
-            const index = firstFile + fileIndex
-            const folder = file.path.slice(0, Math.max(0, file.path.length - file.name.length - 1))
-            const source = [file.ignored ? COPY.ignored : '', severalRoots ? file.root : ''].filter(Boolean).join(' · ')
-            return {
-              id: optionId(index),
-              media: <FileTypeIcon path={file.path} directory={file.directory} size={16} mention />,
-              label: <VisibleText text={file.directory ? `${file.name}/` : file.name} />,
-              description: folder ? <VisibleText text={folder} /> : '',
-              ...(source ? { source: <VisibleText text={source} /> } : {}),
-              ...(file.directory
-                ? {
-                    action: {
-                      label: COPY.enterDirectory,
-                      icon: <Icon icon={ChevronRightGlyph} size={14} />,
-                      onAction: () => drill(file),
-                    },
-                  }
-                : {}),
-            }
-          }),
+          items: fileItems,
         },
         ...(fileAction
           ? [

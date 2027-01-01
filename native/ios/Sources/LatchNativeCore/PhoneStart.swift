@@ -126,15 +126,22 @@ public enum PhoneStart {
             return provider["models"].array.compactMap { $0.string.map { PhoneModelChoice(providerId: id, providerName: name, model: $0) } }
         }
     }
+    /** The values of a reported model or thinking setting that can be chosen now, in the Harness's order and under its headings. */
+    public static func picks(_ option: NativeJSON) -> [PhoneConfigPick] {
+        guard let id = option["id"].string else { return [] }
+        let kind: PhoneConfigControl.Kind = option["category"].string == "model" ? .model : .thinking
+        var seen = Set<String>()
+        return option["options"].array.compactMap { row in
+            guard let value = row["value"].string, seen.insert(value).inserted, row["unavailable"] == .null else { return nil }
+            return PhoneConfigPick(kind: kind, configId: id, value: value, name: row["name"].string ?? value, group: PhoneOptionGroups.title(row))
+        }
+    }
     public static func ownModels(_ harness: NativeJSON) -> [PhoneConfigPick] {
         guard !usesServices(harness),
               let option = harness["catalogue"]["options"].array.first(where: { $0["category"].string == "model" }),
               let id = option["id"].string else { return [] }
-        var seen = Set<String>()
-        let listed = option["options"].array.compactMap { row -> PhoneConfigPick? in
-            guard let value = row["value"].string, seen.insert(value).inserted, row["unavailable"] == .null else { return nil }
-            return PhoneConfigPick(kind: .model, configId: id, value: value, name: row["name"].string ?? value)
-        }
+        let listed = picks(option)
+        var seen = Set(option["options"].array.compactMap { $0["value"].string })
         return listed + harness["customModels"].array.compactMap { row in
             guard let value = row.string, seen.insert(value).inserted else { return nil }
             return PhoneConfigPick(kind: .model, configId: id, value: value, name: value)
@@ -149,13 +156,8 @@ public enum PhoneStart {
     }
     public static func ownThinking(_ harness: NativeJSON, model: PhoneConfigPick?) -> [PhoneConfigPick] {
         guard !usesServices(harness),
-              let option = options(harness["catalogue"], forModel: model?.value).first(where: { $0["category"].string == "thought_level" }),
-              let id = option["id"].string else { return [] }
-        var seen = Set<String>()
-        return option["options"].array.compactMap { row in
-            guard let value = row["value"].string, seen.insert(value).inserted, row["unavailable"] == .null else { return nil }
-            return PhoneConfigPick(kind: .thinking, configId: id, value: value, name: row["name"].string ?? value)
-        }
+              let option = options(harness["catalogue"], forModel: model?.value).first(where: { $0["category"].string == "thought_level" }) else { return [] }
+        return picks(option)
     }
     /** The display name of the Harness's reported default thinking level for `model`, when available. */
     public static func ownThinkingDefaultName(_ harness: NativeJSON, model: PhoneConfigPick?) -> String? {
@@ -354,7 +356,7 @@ public enum PhoneStart {
         }
         guard case var .object(fields)? = option, let id = fields["id"]?.string else {
             if level == "L3" {
-                if declared["approvals"].string == "none" { return fixed("不询问 · 由 " + engineName(harness) + " 决定", amber: true) }
+                if declared["approvals"].string == "none" { return fixed("由 " + engineName(harness) + " 决定是否询问", amber: true) }
                 if declared != .null, declared["readback"].string == "none" { return fixed("权限无法确认", amber: true) }
                 if declared == .null { return fixed(harness["catalogueRead"]["running"].bool ? "正在读取…" : "默认") }
             }

@@ -116,7 +116,7 @@ import {
   type AgentTurnItem,
   type CarriedItem,
 } from './agent-code-returns.ts'
-import { UnattendedRuns } from './unattended-runs.ts'
+import { openedRun, UnattendedRuns } from './unattended-runs.ts'
 import { HistoryImports, HistoryReceipts } from './history-import.ts'
 import { QuotaResetReceipts, quotaResetIdempotencyKey, type QuotaResetRecord } from './quota-resets.ts'
 import { ReviewNotes } from './review-notes.ts'
@@ -208,7 +208,14 @@ import {
   REFERENCE_TOOL,
   unavailableReference,
 } from './conversation-references.ts'
-import { isQueuedDeliveryWriter, PromptQueues, queueUploads, type QueueActor, type QueueOptions } from './prompt-queues.ts'
+import {
+  isQueuedDeliveryWriter,
+  PromptQueues,
+  queueUploads,
+  SESSION_ARCHIVED,
+  type QueueActor,
+  type QueueOptions,
+} from './prompt-queues.ts'
 import { Questions } from './questions.ts'
 import { ASYNC_QUESTION, targetChanged } from './async-questions.ts'
 import { buildDispatchProfiles } from './dispatch-profiles.ts'
@@ -458,7 +465,14 @@ import { TurnLog, turnLine } from './turn-usage.ts'
 import { runStopSteps } from './stop-steps.ts'
 import { createModelUsageRoutes } from './model-usage-routes.ts'
 import { scheduledProvider, scheduledRequest, type ProviderCandidate } from './scheduled-provider.ts'
-import { gitPluginSshAddress, readHarnessPluginReport, readSessionSkills, type SessionSkill } from '@latch-code/protocol'
+import {
+  gitPluginSshAddress,
+  readHarnessPluginReport,
+  readSessionCommands,
+  readSessionSkills,
+  type SessionCommand,
+  type SessionSkill,
+} from '@latch-code/protocol'
 import type { ExtensionsResponse, HarnessExtensionReport } from '@latch-code/protocol'
 import {
   DENY_READ_HOME_PATHS,
@@ -698,7 +712,7 @@ import {
   type WorkspaceRecord,
 } from './config.ts'
 import type { HarnessKind } from './harness-trust.ts'
-import { HarnessHub, runEndOutline, type HubCreateInput } from './hub.ts'
+import { countActivity, HarnessHub, runEndOutline, type HubCreateInput } from './hub.ts'
 import { BoardDelivery, boardPlace, type DeliveryTarget } from './board.ts'
 import {
   checkedAcceptance,
@@ -766,6 +780,7 @@ import {
   TASK_HISTORY_TAIL,
   TASK_INCLUDE_DETAIL_TAIL,
   TASK_MESSAGES_PROTOCOL,
+  opensTurn,
 } from '@latch-code/protocol'
 import { DiagnosticLog, NativeCloseLog, diagnosticsBundle, type DiagnosticCategory } from './diagnostics.ts'
 import { RELEASE } from './distribution.ts'
@@ -804,6 +819,7 @@ import { ShortcutsStore } from './shortcuts.ts'
 import { createSessionRoutes } from './session-routes.ts'
 import { createFileRoutes } from './files/index.ts'
 import { FileDirectoryReader } from './files/directory.ts'
+import { fitsModel, MODEL_IMAGE_MOST_PIXELS, modelImage } from './files/thumbnail.ts'
 import { FileReferenceStore } from './files/reference-store.ts'
 import { actorPrincipalId, installIdOf, officialLarkConversations, PluginAssets } from './plugin-assets.ts'
 import { cliPluginRequest } from './routes/cli-plugins.ts'
@@ -864,6 +880,7 @@ const LEGACY_PROVIDER_ID = 'openai-compatible'
 const STANDARD = 'standard'
 /** An Agent's chat is warmed at most once in this long, however often a page opens it. */
 const AGENT_WARM_EVERY_MS = 30_000
+const SESSION_WARM_EVERY_MS = 60_000
 /** Warm-ups a minute from one device and from all of them, whichever Agents they name. */
 const AGENT_WARM_LIMITS = { device: 6, all: 20 } as const
 const AUTO_TEAM_TTL_MS = 10 * 60_000
@@ -969,6 +986,8 @@ const queuedPromptSchema = promptSchema.extend({
     .max(TEAM_LIMITS.acceptanceChars * 2)
     .optional(),
   queue: z.boolean().optional(),
+  /** With `queue`, in a session at rest: sent by itself once this time has come. */
+  sendAt: z.string().datetime().optional(),
   steer: z.boolean().optional(),
   /** This turn starts a new context: the agent sees none of the earlier messages, which stay in the history. */
   freshContext: z.literal(true).optional(),
@@ -1197,6 +1216,8 @@ type AutoTeamTurn = AutoTeamInput & {
 }
 /** Devices other than the sender whose words an input carries; see `sendPrompt`. */
 type TurnWriters = {
+  /** Sent from the session's own composer: only such a message lets the Harness go on by itself (`takesOwnTurns`). */
+  person?: true
   projectTurn?: { authorize: () => void; context: AgentExecutionContext }
   coauthors?: readonly string[]
   narrower?: boolean
@@ -1256,20 +1277,7 @@ const publicCommandCatalogue = z
       .custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined)
       .transform(value => readSessionSkills(value)!)
       .optional(),
-    commands: z
-      .array(
-        z.object({
-          name: z
-            .string()
-            .min(1)
-            .max(100)
-            .regex(/^[^\s\u0000-\u001f\u007f]+$/u),
-          description: z.string().max(1000).optional(),
-          inputHint: z.string().max(500).optional(),
-          idleOnly: z.literal(true).optional(),
-        }),
-      )
-      .max(200),
+    commands: z.custom<SessionCommand[]>(value => readSessionCommands(value) !== undefined).transform(value => readSessionCommands(value)!),
     reportedAt: z.string().datetime(),
     source: z.enum(['previous-session', 'harness']),
   })
@@ -1326,12 +1334,21 @@ const decisionSchema = z.strictObject({
   requestId: requestIdSchema.optional(),
 })
 /** Both optional so a page loaded before them can still stop a run; such a cancel stops whatever is running. */
-const cancelSchema = z.strictObject({
-  requestId: requestIdSchema.optional(),
-  runId: z.string().regex(RUN_ID).optional(),
-})
+const cancelSchema = z
+  .strictObject({
+    requestId: requestIdSchema.optional(),
+    runId: z.string().regex(RUN_ID).optional(),
+    /** `CancelOptions.force`. */
+    force: z.literal(true).optional(),
+  })
+  .refine(input => !input.force || input.runId !== undefined, '强制停止要指明这一轮')
 /** A subagent row's message ID. */
 const stopSubagentSchema = z.strictObject({ subagentId: opaqueId })
+/** `BackgroundWork.id`, as the Harness's driver gave it. */
+const stopBackgroundSchema = z.strictObject({ workId: z.string().min(1).max(256) })
+/** `Message.id` of an added message with `steerWaitsFor`. */
+const backgroundCommandSchema = z.strictObject({ messageId: opaqueId })
+const warmSchema = z.strictObject({})
 /** 停 on 「操控这台 Mac」 in one session: nothing to say. */
 const computerStopSchema = z.strictObject({}).optional()
 /** Names the threshold the person saw, so a retry or a second device cannot double it again. */
@@ -3559,6 +3576,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         pluginFeedback?.touch(id)
       },
       detail: id => hub!.detail(id),
+      rows: (id, selection) => hub!.detailRows(id, selection),
       log,
     })
     startupCleanup.push(() => questions.close())
@@ -4537,6 +4555,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let notificationHub: HostNotificationHub | undefined
     const movedSessions = new Set<string>()
     const harnessHub = await HarnessHub.open({
+      asleepSince: at => computer.asleepSince(at),
       withNextPrompt: (id, requestId, submit) => {
         const owner = sessionOwner(id)
         return agentMentions && owner ? agentMentions.withNextPrompt(owner, id, requestId, submit) : submit()
@@ -5007,8 +5026,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!ids?.length) return []
       const refs = attachmentStore.refs(caller.device.id, ids, sessionId, creationRequestId),
         caps = await attachmentCapabilities(caller, selection, sessionId)
-      for (const ref of refs) assertAttachmentCapability(ref, caps)
+      for (const ref of refs) {
+        assertAttachmentCapability(ref, caps)
+        // Before anything is sent: a service that refuses a picture in the history refuses every later turn.
+        if (ref.kind !== 'image' || !(caps.images || caps.pending) || fitsModel(ref) || (await smallerImage(ref))) continue
+        if (!fitsModel(ref, MODEL_IMAGE_MOST_PIXELS))
+          throw new AppError(
+            413,
+            'attachment-too-large',
+            `「${ref.name}」太大，这台电脑不能缩小它。请换成最长边 ${MODEL_IMAGE_MOST_PIXELS} 像素、3.3 MB 以内的图片。`,
+          )
+      }
       return refs
+    }
+    function smallerImage(ref: AttachmentRef): Promise<Buffer | undefined> {
+      return modelImage(ref, async () => Buffer.from((await attachmentStore.read(ref)).data))
     }
 
     async function queuedAttachmentRefs(
@@ -5060,7 +5092,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       now,
       sources: {
         sessions: () => harnessHub.listTasks(),
-        detail: id => harnessHub.detail(id),
+        rows: id => harnessHub.detailRows(id, 'all'),
         harnessName: id => harnessHub.info(id)?.capabilities.display.label,
         owners: () => {
           const memoriesOf = (owner: string) =>
@@ -5292,7 +5324,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       throw new AppError(409, 'harness-unavailable', `请先配置并启用 Harness ${requiredHarness}`)
     }
     for (const driver of registry.harnesses()) await mount(driver, driver.id === requiredHarness)
-    await questions.reconcile(id => harnessHub.detail(id))
+    await questions.reconcile()
     async function findProjectStart(
       pending: PendingProjectStart,
       proof: Awaited<ReturnType<HarnessHub['listTasksProven']>>,
@@ -5639,6 +5671,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ...(outside ? { outsideContent: true as const } : {}),
                 ...(codeContext !== undefined ? { turnGuide: CODE_CONTEXT_GUIDE } : {}),
                 ...(authorizeBuiltinMode ? { authorizeBuiltinMode } : {}),
+                ...(!input.teamRequest && takesOwnTurns(sessionId) ? { ownTurns: true as const } : {}),
               },
               () => {
                 assertWritable(sessionId)
@@ -5658,7 +5691,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }),
       canSteer: (id, withAttachments) => harnessHub.supportsQueuedSteer(id, withAttachments),
       async steer(actor, sessionId, input) {
-        await assertQueueable(sessionId, input.text)
         const uploads = queueUploads(actor, input.attachmentIds ?? [], input.attachmentRequestId ?? input.requestId)
         const writers = [actor, input.sender, ...(input.editor ? [input.editor] : []), ...uploads.map(group => group.actor)]
         const authorizeBuiltinMode = queuedAgentModeGuard(sessionId, writers)
@@ -5703,14 +5735,30 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return outcome
       },
       changed: id => refresh(id),
+      startsHeld: () => updateWindow.isOpen(),
     })
+    lifecycleListeners.on('sessionArchived', ({ sessionId }) =>
+      promptQueues
+        .stopped(sessionId, SESSION_ARCHIVED)
+        .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列')),
+    )
     startupCleanup.push(() => promptQueues.close())
+    /**
+     * A person went on with the session another way, so nothing there waits for its time any more. Not waited for: another
+     * session's queue may be sending meanwhile, and what they did is done.
+     */
+    const overtakeTimed = (sessionId: string) =>
+      void promptQueues.overtaken(sessionId).catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
     if (attachmentStore.hasDrafts()) {
-      // Only sessions a mounted Harness listed and whose messages were read here: one whose Harness is off or failed to
-      // list is absent, so its reserved drafts are kept.
+      // Only sessions a mounted Harness listed and whose messages are known here: one whose Harness is off or failed to
+      // list, or that does not read now, is absent, so its reserved drafts are kept.
       const listed = new Map<string, ReadonlySet<string>>()
       for (const task of await hub!.listTasks()) {
-        const { messages } = await hub!.detailRows(task.id, 'inputs')
+        const read = harnessHub.mayHaveAttachments(task.id)
+          ? await harnessHub.detailRows(task.id, 'inputs').catch(() => undefined)
+          : { messages: [] }
+        if (!read) continue
+        const { messages } = read
         const refs = timedSync('attachments.sweep', () => messages.flatMap(message => message.attachments ?? []), messages.length)
         if (refs.length) await attachmentStore.recoverSession(task.id, refs)
         listed.set(task.id, new Set([...refs.map(ref => ref.id), ...promptQueues.heldAttachmentIds(task.id)]))
@@ -5773,6 +5821,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(input.autoTeamAgents ? { autoTeamAgents: input.autoTeamAgents } : {}),
           ...(input.acceptance ? { acceptance: input.acceptance } : {}),
           ...(input.queue ? { queue: true } : {}),
+          ...(input.sendAt ? { sendAt: input.sendAt } : {}),
           ...(input.steer ? { steer: true } : {}),
         }),
       )
@@ -6916,7 +6965,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
         async sessionBrief(caller, sessionId) {
           await assertSessionAccess(caller, sessionId)
-          const detail = await hub!.detail(sessionId).catch(() => undefined)
+          const detail = await hub!.detailRows(sessionId, 'spoken').catch(() => undefined)
           if (!detail) return undefined
           let summary = ''
           for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
@@ -7292,8 +7341,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         notes: () => reviewNotes,
         async send(caller, id, input, writers) {
           const answer = await sendPrompt(caller, id, input, false, false, { coauthors: writers })
+          if (typeof answer === 'object' && 'queued' in answer.queued) return { queueId: answer.queued.queued.id }
           // A queue that was empty with the run already over sends at once: the message is then in the session.
-          return typeof answer === 'object' && 'queued' in answer.queued ? { queueId: answer.queued.queued.id } : {}
+          overtakeTimed(id)
+          return {}
         },
         queueItem: (id, by) => promptQueues.lookup(id, by),
         // `${session}:${device}:${requestId}`: any device's prompt with this request ID on its way or accepted.
@@ -8633,6 +8684,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function sessionOwner(sessionId: string): string | undefined {
       return hub?.agentOf(sessionId)?.customAgentId ?? (hub?.generalChatOf(sessionId) ? GENERAL_AGENT_ID : undefined)
     }
+    /**
+     * Whether a turn the Harness begins by itself after a person's message is taken here. Only in a session of the
+     * person's own: what an Agent's, a room's, a team's, a review's or a coordinator's session may do depends on who
+     * sent the message that opened the turn, and nobody sends these.
+     */
+    function takesOwnTurns(sessionId: string): boolean {
+      return !(
+        sessionOwner(sessionId)
+        || harnessHub.unattended(sessionId)
+        || harnessHub.pageOriginOf(sessionId)
+        || harnessHub.projectCoordinatorOf(sessionId)
+        || harnessHub.reviewOf(sessionId)
+        || roomMembershipForTurn(sessionId)
+        || teams.memberOf(sessionId)
+        || teams.openOf(sessionId).length
+      )
+    }
     function isPersonalChat(owner: string, sessionId: string, startInput?: { caller: DeviceCaller; requestId: string }): boolean {
       if (
         sessionOwner(sessionId) !== owner
@@ -8970,10 +9038,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const owner = sessionOwner(input.sessionId)
       const detail = input.todo ? await hub!.detail(input.sessionId).catch(() => undefined) : undefined
       const turnMessage =
-        detail
-        && (input.messageId
-          ? detail.messages.find(one => one.id === input.messageId)
-          : detail.messages.findLast(one => one.role === 'user' && !one.steered))
+        detail && (input.messageId ? detail.messages.find(one => one.id === input.messageId) : detail.messages.findLast(opensTurn))
       const auto = autoTeamTurns.get(input.sessionId)
       const isolated =
         driver.id === STANDARD && auto && input.messageId && turnMessage?.requestId === auto.requestId && turnMessage.turnId === auto.runId
@@ -9859,7 +9924,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function watchUnattendedRun(id: string, requestId: string, release?: () => void): Promise<void> {
       const runId = await hub!
         .detailRows(id, { requestId })
-        .then(({ summary, messages }) => (ACTIVE_STATUSES.has(summary.status) ? summary.runId : undefined) ?? messages[0]?.turnId)
+        .then(({ summary, messages }) => openedRun(summary, messages[0]))
         .catch(() => undefined)
       unattendedRuns.watch(id, release, runId)
     }
@@ -10347,6 +10412,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await hub!.cancel(sessionId, runId ? { runId } : undefined)
       },
       detail: id => hub!.detail(id),
+      inputs: id => hub!.detailRows(id, 'inputs'),
       async audit(caller, item) {
         await audited({
           action: 'agent.mentioned',
@@ -10744,7 +10810,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const agentPreviews = new AgentChatPreviews(
       {
         row: (id, index) => harnessHub.transcriptMessage(id, index),
-        detail: id => harnessHub.detail(id),
+        spoken: id => harnessHub.detailRows(id, 'spoken'),
       },
       handoffs,
     )
@@ -13826,6 +13892,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         written.catch(error => logNoted('audit-write-failed', { error: error }, `审计记录写入失败：${errorText(error)}`))
         return written.then(() => undefined)
       }
+      if (event.type === 'own-turn') {
+        const { type: _type, ...detail } = event
+        const written = audit.append({ action: 'task.turn.self-started', actor: { listener: 'host' }, target: event.sessionId, detail })
+        written.catch(error => logNoted('audit-write-failed', { error: error }, `审计记录写入失败：${errorText(error)}`))
+        return written.then(() => undefined)
+      }
       if (event.type === 'permission-drift' || event.type === 'permission-unverified') consultationTurns.end(event.sessionId)
       try {
         const actor: AuditActor = { listener: 'host' }
@@ -13866,11 +13938,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * folders as the Host resolves them, and the prompt waits within the bound.
      */
     async function runStarting(harnessId: string, input: FileTrackingInput): Promise<void> {
-      if (!sessionLifecycle.listensToRuns()) return
+      if (!sessionLifecycle.listensToRuns()) return input.onAnnounced?.()
       const { sessionId, runId } = input
       await sessionLifecycle.runStarted({
         sessionId,
         runId,
+        announced: () => input.onAnnounced?.(),
         cancel: () => harnessHub.cancelRun(harnessId, sessionId, runId),
         lookup: async () => {
           const summary = await harnessHub.runSummary(harnessId, sessionId).catch(() => undefined)
@@ -14330,7 +14403,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const loaded = await Promise.all(
             retiredCandidates.map(task =>
               harnessHub
-                .detail(task.id)
+                .detailRows(task.id, 'spoken')
                 .then(past => ({
                   topicId: past.summary.id,
                   ...(past.summary.title ? { title: past.summary.title } : {}),
@@ -16588,6 +16661,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             proposeSchedule: input => proposeScheduleFromAgent(driver, input),
             proposeSkill: input => proposeSkillFromAgent(driver, input),
             proposeWork: input => proposeWorkFromAgent(driver, input),
+            personTitle: sessionId => (hub?.ownerOf(sessionId) === driver.id ? hub.personTitleOf(sessionId) : undefined),
+            titledInHarness: sessionId => {
+              if (hub?.ownerOf(sessionId) === driver.id)
+                void hub.titledInHarness(sessionId).catch(error => log(`会话 ${sessionId} 的新名称没有写入：${String(error)}`))
+            },
             teamRoster: sessionId =>
               hub?.ownerOf(sessionId) === driver.id && hub.teamChannel(sessionId)
                 ? teamRoutes.roster(sessionId, verificationTeamOf(sessionId))
@@ -16603,8 +16681,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             // Only ACP harnesses, which take MCP servers: their agent's `latch-browser` server reaches the browser tools.
             ...(toolGateway?.listening && kindOf(driver) === 'acp' ? { toolGateway } : {}),
             trackFiles: async input => {
-              await runStarting(driver.id, input)
-              return fileTracking.start(input)
+              // Nobody who hears of the run writes into its folders, so the two looks at them go side by side.
+              const [handle] = await Promise.all([fileTracking.start(input), runStarting(driver.id, input)])
+              return handle
             },
             attachmentPath: async (ref, sessionId, signal) => {
               signal?.throwIfAborted()
@@ -16614,6 +16693,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             },
             readAttachment: async (ref, signal) => {
               signal?.throwIfAborted()
+              // A person's picture that cannot be made smaller was refused with its message. One from a tool, or from
+              // before that check, goes as it is.
+              const smaller = ref.kind === 'image' && !fitsModel(ref) ? await smallerImage(ref) : undefined
+              signal?.throwIfAborted()
+              if (smaller) return { type: 'image', mimeType: 'image/jpeg', data: smaller.toString('base64') }
               const content = await attachmentStore.read(ref)
               signal?.throwIfAborted()
               return content.ref.kind === 'image'
@@ -19096,6 +19180,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         configReceipts: true,
         configCheck: true,
         runLiveness: true,
+        backgroundWork: true,
+        moveToBackground: true,
+        forceStop: true,
+        sessionWarm: true,
+        queueInterrupt: true,
+        sendLater: true,
         pinnedDefaults: true,
         worktreeLifecycle: true,
         worktreeCleanupReceipts: true,
@@ -19842,7 +19932,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       input: z.infer<typeof cancelSchema>,
       res: ServerResponse,
     ): Promise<CancelReceipt> {
-      const { requestId, runId } = input
+      const { requestId, runId, force } = input
       // A driver that cannot list its sessions must not keep a run from being stopped: the driver checks runId itself.
       const before = await hub!.summary(sessionId).catch(() => undefined)
       let outcome: CancelOutcome = 'ended'
@@ -19856,7 +19946,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       } else {
         // A cancel without runId keeps its earlier meaning: stop whatever is running, if anything.
         await audited(
-          { action: 'task.cancelled', actor: actorOf(caller), target: sessionId, detail: { sessionId, ...(runId ? { runId } : {}) } },
+          {
+            action: 'task.cancelled',
+            actor: actorOf(caller),
+            target: sessionId,
+            detail: { sessionId, ...(runId ? { runId } : {}), ...(force ? { forced: true as const } : {}) },
+          },
           res,
         )
         const auto = autoTeamTurns.get(sessionId)
@@ -19868,7 +19963,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         // Before the cancel, which can settle the session and let the queue send its next item.
         await promptQueues.stopped(sessionId).catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
-        const cancelled = await hub!.cancel(sessionId, runId === undefined ? undefined : { runId })
+        const cancelled = await hub!.cancel(sessionId, runId === undefined ? undefined : { runId, ...(force ? { force } : {}) })
         const stopped = cancelled === true || (cancelled === undefined && (!before || ACTIVE_STATUSES.has(before.status)))
         outcome = stopped ? 'stopped' : 'ended'
         // A different run id afterwards means another run began once this one settled.
@@ -21398,7 +21493,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const elapsed = currentWall - lastWakeTick
       lastWakeTick = currentWall
       // A >20 s jump on a 5 s real-clock timer signals macOS sleep/wake even when Electron Desktop is not attached.
-      if (!closing && elapsed > 20_000) nativeRoutes.wake()
+      if (closing || elapsed <= 20_000) return
+      void computer.noticedWake()
+      nativeRoutes.wake()
     }, 5_000)
     sleepWatchdog.unref()
     const heartbeat = setInterval(() => {
@@ -21556,7 +21653,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (path === '/link/api/host-info' && method === 'GET') {
         if (!isLocalListener(listener.listener)) throw new AppError(404, 'not-found', '接口不存在')
-        const [{ running, waiting }, presenceView] = await Promise.all([hub!.activityCounts(), presenceStatus()])
+        const [activity, presenceView] = await Promise.all([hub!.activityCounts(), presenceStatus()])
         const info: HostInfo = {
           product: 'Latch',
           version: LATCH_VERSION,
@@ -21568,8 +21665,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           tlsOrigin: tlsOrigin ?? null,
           devMode: !RELEASE,
           presence: presenceView,
-          activeSessions: running + waiting,
-          activity: { running, waiting },
+          activeSessions: activity.running + activity.waiting,
+          activity,
           scheduleWake: scheduleWake(),
           protocol: HOST_PROTOCOL,
           ...(modelGateway.listeningPort === undefined ? {} : { modelGatewayPort: modelGateway.listeningPort }),
@@ -22957,6 +23054,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         const respondCreated = async (created: { sessionId: string }) => {
+          // The conversation goes on here: nothing may set the session it left to work once more.
+          if (input.forkOf?.moved) overtakeTimed(input.forkOf.taskId)
           if (attachments.length)
             await attachmentStore
               .bind(
@@ -23086,6 +23185,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           requestId: input.requestId,
           ...(input.customAgentId ? { personalChatInput: directPersonalInput ? ('direct' as const) : ('other' as const) } : {}),
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
+          // As `takesOwnTurns`, for a session that has no record yet.
+          ...(handStart && !input.customAgentId && !generalChat && !auto && !outsideStart ? { ownTurns: true as const } : {}),
           ...(agentContext ? { agentContext } : {}),
           ...(generalChat ? { generalChat: true as const } : {}),
           ...(pageStart ? { pageStart: true as const } : {}),
@@ -23764,7 +23865,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A queue item keeps the devices it names (`coauthors`), not words of a device it cannot name: refused, never lost.
       if (writers.narrower && (input.queue || input.steer))
         throw new AppError(409, 'queue-writers-unknown', '这条消息带有无法核对来源的内容，不能排队或追加，请等本轮结束后发送。')
-      if (input.queue || input.steer) await assertQueueable(id, input.prompt)
+      if ((input.queue || input.steer) && !input.questionReply) await hub!.checkPrompt(id, input.prompt)
       if (input.steer && !input.teamRequest && !input.model && !reference && codeContext === undefined) {
         const ids = input.attachmentIds ?? []
         const writer = queueActor(caller)
@@ -23963,6 +24064,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   ...(carriesOutsideContent ? { outsideContent: true as const } : {}),
                   ...(unattended ? { unattended: true as const } : {}),
                   ...(writers.keepMode ? { keepMode: true as const } : {}),
+                  ...(writers.person && !unattended && !auto && !input.teamRequest && takesOwnTurns(id) ? { ownTurns: true as const } : {}),
                   ...(projectTurn
                     ? {
                         authorizeBuiltinMode: (mode: BuiltinMode) => {
@@ -23987,6 +24089,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // The driver resolved only once the turn was durable: from now on a retry is answered from this receipt.
       liveSync.commit?.()
       turnReceipts.set(turnKey, turnBodyHash(input))
+      if (writers.person || input.questionReply) overtakeTimed(id)
       await recordAgentPrompt(caller, id, input, 'accepted')
       if (attachments.length) await bindPromptAttachments(caller.device.id, input.attachmentIds!, id)
       return 'accepted'
@@ -24008,10 +24111,44 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return new AppError(409, 'queue-context-changed', 'Agent 的设置已改变，请移除此项后重新加入队列。')
     }
     /** 通用's instructions and memories go only to a device that could read them, or its model's reply would carry them there. */
-    /** When each Agent's chat was last warmed, and the recent warm-ups per device and in all: a page cannot drive starts. */
+    /** When each Agent's chat or session was last warmed, and the recent warm-ups per device and in all: a page cannot drive starts. */
     const warmedAt = new Map<string, number>()
     const warmsBy = new Map<string, number[]>()
     let warmsAll: number[] = []
+    /** Counts a warm-up of `key` by this device, unless one was too recent or there were too many. */
+    function takeWarm(key: string, everyMs: number, deviceId: string): boolean {
+      const at = now(),
+        recent = (times: number[] | undefined) => (times ?? []).filter(time => at - time < 60_000)
+      const mine = recent(warmsBy.get(deviceId))
+      warmsAll = recent(warmsAll)
+      if (at - (warmedAt.get(key) ?? 0) < everyMs) return false
+      if (mine.length >= AGENT_WARM_LIMITS.device || warmsAll.length >= AGENT_WARM_LIMITS.all) return false
+      warmedAt.set(key, at)
+      if (warmedAt.size > 256) warmedAt.delete(warmedAt.keys().next().value!)
+      warmsBy.set(deviceId, [...mine, at])
+      if (warmsBy.size > 256) warmsBy.delete(warmsBy.keys().next().value!)
+      warmsAll.push(at)
+      return true
+    }
+    /**
+     * Starts the process of a session at rest while the person writes (`Bridge.warm`): what a prompt may reach, audited
+     * first, and nothing goes to the model. Says only whether a start was asked for, never why not.
+     */
+    async function warmSession(caller: DeviceCaller, sessionId: string): Promise<boolean> {
+      await assertSessionAccess(caller, sessionId)
+      if (!hub!.canWarm(sessionId) || !(await chatTakesTurn(sessionId))) return false
+      try {
+        assertWritable(sessionId)
+        await assertSessionWorkspace(sessionId)
+      } catch {
+        return false
+      }
+      if (!takeWarm(sessionId, SESSION_WARM_EVERY_MS, caller.device.id)) return false
+      await audited({ action: 'task.warm.requested', actor: actorOf(caller), target: sessionId, detail: { sessionId } })
+      recheck(caller, 'run')
+      void hub!.warm(sessionId).catch(() => false)
+      return true
+    }
     /**
      * Starts the process of an Agent's one chat before the person's next message (`Bridge.warm`). The route already
      * required `run` and data scope `all`; the session is only ever the Host's own chat slot for that Agent, never one a
@@ -24029,19 +24166,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const sessionId = chat.sessionId
       if (hub!.agentOf(sessionId)?.customAgentId !== owner || hub!.personalOf(sessionId)) return false
       const device = caller.device?.id
-      if (!device) return false
-      const at = now(),
-        recent = (times: number[] | undefined) => (times ?? []).filter(time => at - time < 60_000)
-      const mine = recent(warmsBy.get(device))
-      warmsAll = recent(warmsAll)
-      if (at - (warmedAt.get(owner) ?? 0) < AGENT_WARM_EVERY_MS) return false
-      if (mine.length >= AGENT_WARM_LIMITS.device || warmsAll.length >= AGENT_WARM_LIMITS.all) return false
+      if (!device || !takeWarm(owner, AGENT_WARM_EVERY_MS, device)) return false
       await audited({ action: 'agent.warm.requested', actor: actorOf(caller), target: owner, detail: { customAgentId: owner, sessionId } })
-      warmedAt.set(owner, at)
-      if (warmedAt.size > 256) warmedAt.delete(warmedAt.keys().next().value!)
-      warmsBy.set(device, [...mine, at])
-      if (warmsBy.size > 256) warmsBy.delete(warmsBy.keys().next().value!)
-      warmsAll.push(at)
       void (async () => {
         await assertSessionWorkspace(sessionId)
         if (!customAgents.isSwitching(sessionId) && !customAgents.isRetired(owner, sessionId)) await hub!.warm(sessionId)
@@ -24282,6 +24408,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         assertWritable(sessionId)
         await assertSessionWorkspace(sessionId)
         const detail = await harnessHub.detailHead(sessionId)
+        if (!preparing && detail.summary.archived) throw new AppError(409, 'session-archived', '会话已归档，先取消归档再发送。')
         if (detail.permission?.drift || detail.summary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
         if (model) {
           if (hub!.info(await hub!.harnessOf(sessionId))?.capabilities.models.owner !== 'latch')
@@ -24297,13 +24424,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
-    /** A command the Harness runs only between turns, such as pi's /compact, is never queued or added to a running turn. */
-    async function assertQueueable(sessionId: string, text: string): Promise<void> {
-      const named = /^\/(\S+)/u.exec(text)?.[1]
-      if (named && (await hub!.detailHead(sessionId)).commands?.some(command => command.idleOnly && command.name === named))
-        throw new AppError(409, 'command-queued', `/${named} 不能排队或追加，请等本轮结束后发送。`)
-    }
-
     async function authorizeQueueRead(caller: Caller, sessionId: string): Promise<void> {
       requireScope(caller, 'run')
       await checkQueuedPrompt(queueActor(caller), sessionId, undefined, undefined, true)
@@ -24312,7 +24432,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function handleQueue(req: IncomingMessage, res: ServerResponse, caller: Caller, path: string, method: string): Promise<boolean> {
-      const match = path.match(/^\/link\/api\/tasks\/([^/]+)\/queue(?:\/([^/]+)(\/send|\/steer)?)?$/u)
+      const match = path.match(/^\/link\/api\/tasks\/([^/]+)\/queue(?:\/([^/]+)(\/send|\/steer|\/interrupt)?)?$/u)
       if (!match || (!match[2] && method !== 'PUT')) return false
       requireScope(caller, 'run')
       const sessionId = safeDecode(match[1]!)
@@ -24412,7 +24532,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           checkCodeContext(input.text, quote)
           authorizeCodeContext(caller, sessionOwner(sessionId), sessionId)
         }
-        await assertQueueable(sessionId, input.text)
+        await hub!.checkPrompt(sessionId, input.text)
         await promptQueues.edit(sessionId, itemId, input, queueActor(caller), async () => {
           if (quote !== undefined) authorizeCodeContext(caller, sessionOwner(sessionId), sessionId)
           await checkQueuedAgentMode(queueActor(caller), sessionId)
@@ -24421,7 +24541,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { edited: true })
         return true
       }
-      if (method === 'POST' && match[3] === '/steer') {
+      // 立即发送 starts a turn: not inside the install window, while the item is still waiting to be sent.
+      const refuseInWindow = () => {
+        if (updateWindow.isOpen() && promptQueues.view(sessionId).some(item => item.id === itemId)) refuseWhileUpdating('turn')
+      }
+      if (method === 'POST' && (match[3] === '/steer' || match[3] === '/interrupt')) {
         const input = z
           .strictObject({
             runId: z.string().min(1).max(128),
@@ -24429,8 +24553,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             confirmWindow: z.literal(true).optional(),
           })
           .parse(await jsonBody(req, TASK_BODY_LIMIT))
-        await promptQueues.steer(sessionId, itemId, input, queueActor(caller), authorize)
-        json(res, { steered: true })
+        if (match[3] === '/steer') {
+          await promptQueues.steer(sessionId, itemId, input, queueActor(caller), authorize)
+          json(res, { steered: true })
+          return true
+        }
+        limits.classC.take(caller.device.id)
+        refuseInWindow()
+        await promptQueues.interrupt(sessionId, itemId, input, queueActor(caller), authorize, () =>
+          cancelTask(caller, sessionId, { runId: input.runId }, res),
+        )
+        json(res, { accepted: true })
         return true
       }
       if (method === 'POST' && match[3] === '/send') {
@@ -24440,8 +24573,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             z.strictObject({ confirmWindow: z.literal(true).optional(), contentRevision: z.number().int().nonnegative() }),
           ])
           .parse(await optionalJsonBody(req))
-        // 立即发送 starts a turn: not inside the install window, while the item is still waiting to be sent.
-        if (updateWindow.isOpen() && promptQueues.view(sessionId).some(item => item.id === itemId)) refuseWhileUpdating('turn')
+        refuseInWindow()
         await promptQueues.send(
           sessionId,
           itemId,
@@ -25105,6 +25237,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(400, 'queue-attachments-unsupported', '项目文件引用不能排队或追加。')
         if (input.freshContext && (input.queue || input.steer))
           throw new AppError(400, 'fresh-context-queued', '清空上下文的消息不能排队或追加，请等本轮结束后发送。')
+        if (input.sendAt && (!input.queue || input.steer || input.teamRequest || input.teamSplit || input.autoTeam))
+          throw new AppError(400, 'invalid-input', '只有排队的普通消息可以到点发送。')
         const moved = await movedChatInput(caller, id, input)
         if (moved) {
           // The Agent's chat starts anew in its current home: the answer names the chat that took the message.
@@ -25122,7 +25256,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             owner,
             caller,
             input.requestId,
-            () => sendPrompt(caller, id, input, false, false, carried ? { guide: carried.guide } : {}),
+            () => sendPrompt(caller, id, input, false, false, { person: true, ...(carried ? { guide: carried.guide } : {}) }),
             input.prompt,
           )
         } catch (error) {
@@ -25175,6 +25309,53 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(409, 'subagent-not-stoppable', '这个子 Agent 已经结束，或它的 Harness 不能单独停止它。')
         }
         json(res, { accepted: true })
+        return true
+      }
+      if (method === 'POST' && action === 'stop-background') {
+        // As a subagent's stop: it only narrows.
+        requireScope(caller, 'view')
+        limits.classC.take(caller.device.id)
+        const { workId } = stopBackgroundSchema.parse(await jsonBody(req))
+        const seq = await audited({ action: 'task.background.stopped', actor: actorOf(caller), target: id, detail: { sessionId: id } }, res)
+        let stopped = false
+        try {
+          stopped = await hub!.stopBackground(id, workId)
+        } finally {
+          if (!stopped) auditFailed(seq, caller)
+        }
+        if (!stopped) throw new AppError(409, 'background-not-stoppable', '它已经结束，或它的 Harness 不能单独停止它。')
+        json(res, { accepted: true })
+        return true
+      }
+      if (method === 'POST' && action === 'background-command') {
+        // The command outlives its turn from here on, so nothing happens without the record.
+        requireScope(caller, 'run')
+        limits.classC.take(caller.device.id)
+        const { messageId } = backgroundCommandSchema.parse(await jsonBody(req))
+        await assertSessionAccess(caller, id)
+        assertWritable(id)
+        const seq = await audited({
+          action: 'task.command.backgrounded',
+          actor: actorOf(caller),
+          target: id,
+          detail: { sessionId: id, messageId },
+        })
+        let moved = false
+        try {
+          recheck(caller, 'run')
+          moved = await hub!.moveToBackground(id, messageId)
+        } finally {
+          if (!moved) auditFailed(seq, caller)
+        }
+        if (!moved) throw new AppError(409, 'command-not-movable', '这条命令已经结束，或它的 Harness 不能把它转到后台。')
+        json(res, { accepted: true })
+        return true
+      }
+      if (method === 'POST' && action === 'warm') {
+        requireScope(caller, 'run')
+        limits.classC.take(caller.device.id)
+        warmSchema.parse(await jsonBody(req))
+        json(res, { accepted: await warmSession(caller, id) })
         return true
       }
       if (method === 'POST' && action === 'computer-stop') {
@@ -27250,17 +27431,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         requireScope(caller, 'run')
         requireDesktop(caller)
         const busy = async () => {
-          const tasks = await hub!.listTasks()
           return {
-            running: tasks.filter(task => task.status === 'running').length,
-            waiting: tasks.filter(task => task.status === 'waiting-approval').length,
+            ...countActivity(await hub!.listTasks()),
             unknown: pendingWrites(),
             queued: promptQueues.pending(),
             ...terminals.activity(),
           }
         }
+        // Commands left running are only named: a development server would hold an install back for good.
         const blocking = (counts: Awaited<ReturnType<typeof busy>>) =>
-          counts.running + counts.waiting + counts.unknown + counts.queued + counts.terminals
+          counts.running + counts.waiting + counts.backgroundTasks + counts.unknown + counts.queued + counts.terminals
         // A window the desktop app stopped renewing (or a commit it did not follow up) ends here, plugin plan and all.
         await expireCommit()
         if (path.endsWith('/commit')) {
@@ -28776,7 +28956,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return
       }
       const task = path.match(
-        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|attend|computer-stop|conversation-references|browser-origins|side-questions|history))?$/,
+        /^\/link\/api\/tasks\/([^/]+)(?:\/(prompt|cancel|keep-waiting|config|stop-subagent|stop-background|background-command|warm|attend|computer-stop|conversation-references|browser-origins|side-questions|history))?$/,
       )
       if (task && (await handleTask(req, res, caller, safeDecode(task[1]!), task[2], method))) return
       const approval = path.match(/^\/link\/api\/approvals\/([^/]+)$/)
@@ -29481,6 +29661,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ...(tlsKeyPath ? { tlsKeyPath } : {}),
     })
     starting = false
+    promptQueues.start()
     for (const id of pluginReplies.sessionIds()) onReplySettled(id)
     // Once after start: recent idle sessions' local Git for 可交付, in the background (board.ts).
     const boardWarm = setTimeout(() => {

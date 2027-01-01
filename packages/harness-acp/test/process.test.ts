@@ -1,11 +1,23 @@
 import { spawn } from 'node:child_process'
-import { afterEach, expect, it, vi } from 'vitest'
-import { AgentProcess, setProcessLister, setWriteQueueLimit } from '../src/wires/process.ts'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { AgentProcess, groupAlive, groupsSince, killProcess, setProcessLister, setWriteQueueLimit } from '../src/wires/process.ts'
 
 afterEach(() => {
   setProcessLister(undefined)
   setWriteQueueLimit(undefined)
   vi.restoreAllMocks()
+})
+
+it('keeps a detached group when the displayed start time can round back across the turn boundary', async () => {
+  setProcessLister(async () =>
+    [
+      '501 1 501 Thu Jan 1 11:50:00 2026',
+      '502 501 502 Thu Jan 1 12:00:00 2026',
+      '503 501 503 Thu Jan 1 11:59:59 2026',
+      '504 501 501 Thu Jan 1 12:00:01 2026',
+    ].join('\n'),
+  )
+  expect(await groupsSince(501, Date.UTC(2026, 0, 1, 12, 0, 1, 700))).toEqual([502])
 })
 
 it.skipIf(process.platform === 'win32')('retries a failed process listing before ending the parent of a detached command', async () => {
@@ -203,4 +215,115 @@ it('counts the lines on stdout that were no message, and reports them when the p
   const info = await agent.exited
   expect(info.noise).toBe(2)
   expect(info.reason).toBeUndefined()
+})
+
+const child = (script: string) => ({
+  command: process.execPath,
+  args: ['-e', script],
+  cwd: process.cwd(),
+  env: {},
+  maxLineBytes: 1024,
+  redact: (value: string) => value,
+})
+
+it('ends an agent that closed its output and stays, and says it exited by itself', async () => {
+  const records: unknown[] = []
+  const agent = AgentProcess.spawn(child(`console.log('{"last":1}'); require('node:fs').closeSync(1); setInterval(() => {}, 1000)`), {
+    record: row => records.push(row),
+    closed() {},
+  })
+  onTestFinished(() => void agent.stop('kill', 0))
+  const info = await agent.exited
+  expect(info.signal).toBe('SIGTERM')
+  expect(info.reason).toBeUndefined()
+  expect(records).toEqual([{ last: 1 }])
+})
+
+it('leaves one alone that speaks elsewhere and closed its output', async () => {
+  const agent = AgentProcess.spawn(child(`require('node:fs').closeSync(1); setTimeout(() => process.exit(7), 800)`), {
+    text() {},
+    closed() {},
+  })
+  onTestFinished(() => void agent.stop('kill', 0))
+  expect(await agent.exited).toMatchObject({ code: 7, signal: null })
+})
+
+it('writes no half of a surrogate pair, and changes nothing that only looks like one', async () => {
+  const sent = { half: 'a\ud83d', other: '\udc00b', pair: '😀', typed: '\\ud83d', both: '\\\ud83d' }
+  const back = await new Promise<Record<string, unknown>>(resolve => {
+    const agent = AgentProcess.spawn(child(`process.stdin.pipe(process.stdout)`), { record: resolve, closed() {} })
+    onTestFinished(() => void agent.stop('kill', 0))
+    agent.write(sent)
+  })
+  expect(back).toEqual({ half: 'a\ufffd', other: '\ufffdb', pair: '😀', typed: '\\ud83d', both: '\\\ufffd' })
+})
+
+it('reads a batch on one line as its messages', async () => {
+  const records: unknown[] = []
+  const agent = AgentProcess.spawn(child(`console.log('[{"id":1},{"id":2},3]'); console.log('[4]')`), {
+    record: row => records.push(row),
+    closed() {},
+  })
+  expect((await agent.exited).noise).toBe(1)
+  expect(records).toEqual([{ id: 1 }, { id: 2 }])
+})
+
+/** An agent that starts two commands in groups of their own, says their PIDs, and ends by `exit` or by a signal. */
+async function leaving() {
+  const rows: Array<{ pids?: number[] }> = []
+  const agent = AgentProcess.spawn(
+    {
+      command: process.execPath,
+      args: [
+        '-e',
+        `
+        const { spawn } = require('node:child_process')
+        const start = () => spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' }).pid
+        console.log(JSON.stringify({ pids: [start(), start()] }))
+        process.stdin.on('data', () => process.exit(0))
+      `,
+      ],
+      cwd: process.cwd(),
+      env: {},
+      maxLineBytes: 1024,
+      redact: value => value,
+    },
+    { record: row => void rows.push(row), closed() {} },
+  )
+  await vi.waitFor(() => expect(rows).toHaveLength(1))
+  const pids = rows[0]!.pids!
+  onTestFinished(async () => {
+    await agent.stop('kill', 0)
+    for (const pid of pids) killProcess(pid, pid)
+  })
+  const listed = vi.fn<() => Promise<string>>()
+  setProcessLister(listed)
+  /** As `ps` lists them, each with when it started. */
+  const lists = (ppid: number, starts: string[]) =>
+    listed.mockResolvedValueOnce(pids.map((pid, index) => `${pid} ${ppid} ${pid} ${starts[index]}`).join('\n'))
+  return { agent, pids, listed, lists }
+}
+
+it.skipIf(process.platform === 'win32')(
+  'ends the commands a crashed agent left, and no process that has the PID of one since',
+  async () => {
+    const { agent, pids, lists } = await leaving()
+    lists(agent.pid!, ['Fri Jan  1 10:00:00 2027', 'Fri Jan  1 10:00:00 2027'])
+    await agent.noteStrays()
+    lists(1, ['Fri Jan  1 10:00:00 2027', 'Fri Jan  1 11:00:00 2027'])
+    process.kill(agent.pid!, 'SIGKILL')
+    await agent.exited
+    await vi.waitFor(() => expect(groupAlive(pids[0]!)).toBe(false))
+    expect(groupAlive(pids[1]!)).toBe(true)
+  },
+)
+
+it.skipIf(process.platform === 'win32')('leaves them where the agent ended by itself in order', async () => {
+  const { agent, pids, listed, lists } = await leaving()
+  lists(agent.pid!, ['Fri Jan  1 10:00:00 2027', 'Fri Jan  1 10:00:00 2027'])
+  await agent.noteStrays()
+  agent.write({ go: true })
+  expect(await agent.exited).toMatchObject({ code: 0 })
+  expect(listed).toHaveBeenCalledTimes(1)
+  expect(pids.every(groupAlive)).toBe(true)
 })

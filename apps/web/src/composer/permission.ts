@@ -128,6 +128,8 @@ export interface PermissionView {
   amber: boolean
   /** The Harness's modes are not known yet (being read, or told once a session starts): `label` says which, not a mode. */
   unread?: true
+  /** Whether it asks is the Harness's own to decide: nothing is known of this session's mode beside that. */
+  decides?: true
   /** Nothing can ask, so the menu has no question to put at its head. */
   asksNothing?: boolean
   /** The one honest limit, under the rows: a short label, the fine print behind its ⓘ. */
@@ -223,6 +225,7 @@ function declaredPermission(harness: PermissionHarness, read?: DraftRead): Permi
       line: MODE_COPY.agentDecidesRow,
       icon: 'shield-alert',
       amber: true,
+      decides: true,
       note: {
         ...MODE_COPY.agentDecidesNote(harness.capabilities.display.label),
         ...(harness.capabilities.display.mark ? { mark: harness.capabilities.display.mark } : {}),

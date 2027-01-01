@@ -11,6 +11,7 @@ import {
   blockedLine,
   decisionLine,
   isChecklistRow,
+  ownTurnWords,
   ranDespite,
   shownToolOutput,
   shownToolState,
@@ -310,7 +311,8 @@ export function transcriptMarkdown(detail: TaskDetail, meta: { harness?: string;
   const turns = turnsOf(detail.messages)
   const hasTurnPlan = turns.some(turn => (turn.user?.turn?.plan?.length ?? 0) > 0)
   for (const [turnIndex, turn] of turns.entries()) {
-    if (turn.user) out.push(COPY.you, '', turn.user.text, '')
+    if (turn.user?.ownTurn) out.push(`> ${ownTurnWords(turn.user.ownTurn.cause)}`, '')
+    else if (turn.user) out.push(COPY.you, '', turn.user.text, '')
     for (const message of turn.replies) {
       if (message.role === 'user') out.push(COPY.you, '', message.text, '')
       else if (message.role === 'assistant') {

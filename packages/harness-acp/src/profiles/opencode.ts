@@ -3,10 +3,32 @@ import { dirname } from 'node:path'
 import { QUOTA_READ_METHOD } from '../protocol.ts'
 import { opencodeQuota } from '../quota.ts'
 import { bareVersion } from '../version-line.ts'
+import { openCodeFailure } from './failure-codes.ts'
 import { prefixedModels } from './gateway-model.ts'
-import type { HarnessProfile, LoginStatus, ProjectedChild, ReleaseSource } from './types.ts'
+import type { CommandRule, HarnessProfile, LoginStatus, ProjectedChild, ReleaseSource, RetryReport, SessionUpdate } from './types.ts'
 import { routeContextTokens } from './route-window.ts'
 import { readOpenCodeSubagentCall } from './subagent-calls.ts'
+
+const count = z.number().int().nonnegative().optional().catch(undefined)
+/** Its `attempt` counts the first send too (2.7.0), and it names no maximum. The error's `response` is left unread. */
+const openCodeRetry = z.object({
+  'opencode/retry': z.object({
+    attempt: count,
+    nextRetryAt: z.string().optional().catch(undefined),
+    error: z.object({ message: z.string().optional() }).optional().catch(undefined),
+  }),
+})
+
+function readOpenCodeRetry(update: SessionUpdate): RetryReport | undefined {
+  const retry = update.sessionUpdate === 'session_info_update' ? openCodeRetry.safeParse(update._meta).data?.['opencode/retry'] : undefined
+  if (!retry) return undefined
+  const waitMs = Date.parse(retry.nextRetryAt ?? '') - Date.now()
+  return {
+    ...(retry.attempt ? { attempt: Math.max(1, retry.attempt - 1) } : {}),
+    ...(waitMs > 0 ? { waitMs } : {}),
+    ...(retry.error?.message ? { reason: retry.error.message } : {}),
+  }
+}
 
 /**
  * Every tool asks except reading, which skips `.env` files. Subagents: 1.x's ACP drops a subagent's requests unanswered,
@@ -192,10 +214,13 @@ export function readOpenCodeAuthList({ code, stdout, output }: { code: number | 
  * was the preset's only route, so its sessions keep their launch fingerprint.
  */
 export const opencodeAcpProfile: HarnessProfile = {
+  failureCode: openCodeFailure,
   presetId: 'opencode',
   version: 7,
   // It lists `effort` only for a model with variants (2.x `config-option.ts`).
   thinkingPerModel: true,
+  // 2.7.0 runs the model it reports; the versions before 2.2.6 that still come this way are unchecked.
+  reportedModelMayDiffer: true,
   // An empty session runs no turn and calls no model.
   catalogueRead: { when: 'select' },
   // Checked 2026-11-16: each prompt answer counts its own turn, cached input beside the input rather than in it.
@@ -306,6 +331,7 @@ export const opencodeAcpProfile: HarnessProfile = {
     const { messageId: _part, ...rest } = update
     return rest as typeof update
   },
+  readRetry: readOpenCodeRetry,
   // 1.4 to 1.14 read a model back as `<provider>/<id>/<level>` after a pick of `<provider>/<id>`.
   configValueMatches: (configId, asked, reported) =>
     configId === 'model' && reported.startsWith(`${asked}/`) && !reported.slice(asked.length + 1).includes('/'),
@@ -317,6 +343,36 @@ export const opencodeAcpProfile: HarnessProfile = {
     read: readOpenCodeAuthList,
   },
 }
+
+/**
+ * Commands of OpenCode's terminal, aliases included, that its server does not list (2.7.0): typed, they would reach the
+ * model as words. Those that would also change something Latch does not hand on say that instead.
+ */
+const REFUSED: readonly CommandRule[] = [
+  { names: ['cd', 'worktrees'], why: 'folders', instead: 'folders' },
+  { names: ['connect', 'login', 'auth'], why: 'login', instead: 'account' },
+  { names: ['pair', 'web'], why: 'publish' },
+  { names: ['settings'], why: 'settings' },
+  { names: ['plugins'], why: 'extensions' },
+  { names: ['update', 'restart'], why: 'program' },
+  { names: ['undo', 'redo', 'fork'], why: 'terminal', instead: 'fork' },
+  { names: ['sessions', 'resume', 'continue'], why: 'terminal', instead: 'history' },
+  { names: ['new', 'clear'], why: 'terminal', instead: 'new-session' },
+  { names: ['models', 'variants', 'thinking', 'effort'], why: 'terminal', instead: 'model' },
+  { names: ['agents'], why: 'terminal', instead: 'permission' },
+  { names: ['usage', 'stats'], why: 'terminal', instead: 'usage' },
+  { names: ['mcps'], why: 'terminal', instead: 'mcp' },
+  { names: ['btw', 'side'], why: 'terminal', instead: 'ask' },
+  { names: ['diff'], why: 'terminal', instead: 'changes' },
+  { names: ['copy'], why: 'terminal', instead: 'copy' },
+  {
+    names: [
+      ...['open', 'projects', 'project', 'export', 'reload', 'status', 'debug', 'highlights', 'terminal', 'exit', 'quit', 'q'],
+      ...['timeline', 'find', 'editor', 'skills', 'themes', 'help'],
+    ],
+    why: 'terminal',
+  },
+]
 
 /** `opencode --version` prints `opencode v2.2.6`; a bare version is read as well. Anything else is no answer. */
 function opencodeVersion(stdout: string): string | undefined {
@@ -336,6 +392,7 @@ export const opencodeProfile: HarnessProfile = {
   // 2: `serve --stdio` with its warnings on stderr, leftover claims of Latch's sessions released (`wires/opencode.ts`).
   version: 2,
   wire: 'opencode',
+  commands: { renames: ['rename'], refused: REFUSED },
   quota: {
     request: {
       method: QUOTA_READ_METHOD,

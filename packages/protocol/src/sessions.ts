@@ -34,24 +34,74 @@ export const CONVERSATION_REFERENCE_ERRORS = {
   failed: '未能读取引用的会话，请稍后重试。',
 } as const
 
+/** Where a command a Harness lists comes from. */
+export type SessionCommandScope = 'project' | 'user' | 'plugin' | 'mcp'
+
 export interface SessionCommand {
   name: string
   description?: string
   inputHint?: string
   /**
-   * Latch runs it through the harness's own protocol rather than sending its text, and only while no turn runs: it is
-   * neither queued nor added to a running turn.
+   * Latch runs it through the harness's own protocol rather than sending its text, and only while no turn runs: sent
+   * meanwhile, it waits in the queue for the turn to end.
    */
   idleOnly?: true
+  /** Other names the Harness takes for the same command. */
+  aliases?: string[]
+  /** Absent: the Harness's own. */
+  scope?: SessionCommandScope
 }
 
 /** Public skill suggestions. Native paths and contents stay inside the owning wire. */
 export interface SessionSkill {
   name: string
   description?: string
+  /** `$name`, `/skill:name` or `/name`, as the Harness takes it. */
   invocation: string
   scope?: 'project' | 'user' | 'system' | 'admin' | 'temporary'
 }
+
+/**
+ * Why a command of the Harness's own is not sent (`command-refused`). It would change something Latch could not follow
+ * or its permissions would no longer hold: the permission mode, the folders, the login, the Harness's own settings, the
+ * extensions it trusts, what leaves this computer, what is kept as a plain file (`secrets`), the session underneath, the
+ * program itself, or paid cloud work.
+ * `terminal`: only the Harness's terminal has it; over its machine interface it would reach the model as words.
+ */
+export const COMMAND_REFUSALS = [
+  'mode',
+  'folders',
+  'login',
+  'settings',
+  'extensions',
+  'publish',
+  'secrets',
+  'session',
+  'program',
+  'cloud',
+  'terminal',
+] as const
+export type CommandRefusal = (typeof COMMAND_REFUSALS)[number]
+/** The control of Latch's that does what a refused command does. */
+export const COMMAND_CONTROLS = [
+  'model',
+  'permission',
+  'new-session',
+  'account',
+  'folders',
+  'rename',
+  'fork',
+  'ask',
+  'review',
+  'changes',
+  'usage',
+  'mcp',
+  'history',
+  'copy',
+  'stop',
+  'delete',
+] as const
+export type CommandControl = (typeof COMMAND_CONTROLS)[number]
 
 /** Browser-safe product state, independent of a particular harness driver. */
 export type TaskStatus = 'idle' | 'running' | 'waiting-approval' | 'cancelled' | 'failed' | 'interrupted'
@@ -384,6 +434,8 @@ export interface DriverTaskSummary {
   skills?: string[]
   /** While a run is live: what it is really doing. Never stored; absent on older Hosts and from drivers that do not report it. */
   live?: RunLive
+  /** What the Harness goes on with beside or after the turn (`TaskDetail.background`), counted. Never stored; absent when there is none. */
+  background?: BackgroundCount
   /** How the latest run ended when that took more than a plain answer. Cleared when the next run starts. */
   runEnd?: RunEnd
 }
@@ -446,6 +498,34 @@ export interface UnrecognizedRequests {
   method?: string
   /** Session detail only: the system message that records it and what it asked. */
   messageId?: string
+}
+
+/**
+ * Work in the background, counted: what ends by itself, and commands, which may run for as long as they are left (a
+ * development server). Timers are in neither: nothing runs until one is due.
+ */
+export interface BackgroundCount {
+  tasks: number
+  commands: number
+}
+
+/**
+ * Something a session's Harness goes on with beside or after its turn: a command it left running, a subagent, another
+ * task of its own, or a timer it set. As its process last reported it: gone with the process, and never stored.
+ */
+export interface BackgroundWork {
+  /** Names it for `POST /tasks/:id/stop-background`, while it is listed. */
+  id: string
+  kind: 'command' | 'agent' | 'task' | 'timer'
+  /** The command line, or what the Harness calls it. */
+  label: string
+  since?: string
+  /** The row that started it, when the session has one. */
+  messageId?: string
+  /** It can be stopped alone. */
+  stoppable?: true
+  /** A stop was sent, and the Harness has not said yet that it ended. */
+  stopping?: true
 }
 
 /** A command or other tool whose result nobody can vouch for. */
@@ -634,6 +714,13 @@ export interface ToolJudgement {
   reason?: string
 }
 
+/**
+ * Why a Harness began a turn nobody sent: a timer it set, background work of its own that ended, a goal it goes on with,
+ * or a reason it did not give.
+ */
+export const OWN_TURN_CAUSES = ['timer', 'background', 'goal', 'other'] as const
+export type OwnTurnCause = (typeof OWN_TURN_CAUSES)[number]
+
 export interface Message {
   /** Changes observed during this run, including other writers; never attributed to the agent alone. */
   outputs?: FileChange[]
@@ -680,6 +767,8 @@ export interface Message {
   steered?: true
   /** Per-message evidence from a wire that can distinguish queueing from consumption. Never inferred from unrelated output. */
   steerDelivery?: 'pending' | 'consumed' | 'not-delivered' | 'unknown'
+  /** With `pending`: the turn waits for a command, which `POST /tasks/:id/background-command` lets go on beside it. */
+  steerWaitsFor?: 'command'
   /** User: this turn began a new context. The agent saw none of the messages before it; they stay in the history. */
   freshContext?: true
   /**
@@ -715,8 +804,12 @@ export interface Message {
   /**
    * System, on the note that says why a turn failed: the Host's or the harness's error code (`model-unavailable`,
    * `agent-start-failed`, `http-401`…), so a client can offer the one next step that fits. The note's text is the reason.
+   * From an external Harness also: `usage-limited` (the account's limit is used up), `context-full` (the conversation no
+   * longer fits) and `service-busy` (its service is overloaded or failed; the same turn may work later).
    */
   errorCode?: string
+  /** With `usage-limited`: when the Harness says the limit ends (ISO). Absent: it did not say. */
+  resetsAt?: string
   /** Assistant reasoning that the model or agent actually reported; never synthesized. */
   reasoning?: string
   tool?: ToolDetail
@@ -739,12 +832,17 @@ export interface Message {
   thinking?: string
   /** Assistant, built-in harness: the model service of `model`. */
   providerId?: string
-  /** User: what the turn this message opened took. */
+  /** User, or a row with `ownTurn`: what the turn this message opened took. */
   turn?: TurnStats
   /** User, external engines: the agent context sent with this first turn, shown as 「Agent 指令」. */
   agentBrief?: AgentBrief
-  /** User: the turn it opened in the changes record (`TurnChanges.turnId`); absent when the run reached no folder, or from before this field. */
+  /** User, or a row with `ownTurn`: the turn it opened in the changes record (`TurnChanges.turnId`); absent when the run reached no folder, or from before this field. */
   turnId?: string
+  /**
+   * System: the Harness began a turn by itself, and this row opens it as a user message opens a person's. `after`: the
+   * run it came after, when that one had completed. Nobody wrote it, so it is never taken for the person's words.
+   */
+  ownTurn?: { cause: OwnTurnCause; after?: string }
   /** Tool row: a subagent the harness started for this turn, as it reported it. */
   subagent?: Subagent
   /**
@@ -901,32 +999,47 @@ export interface PlanEntry {
   note?: string
 }
 
+/** Where a goal stands: `blocked` needs the person, `limited` met a limit on tokens, time or turns. */
+export const GOAL_STATUSES = ['active', 'paused', 'blocked', 'limited', 'complete'] as const
+export type GoalStatus = (typeof GOAL_STATUSES)[number]
+/** The most background work a session lists; `BackgroundCount` counts what is listed. */
+export const BACKGROUND_LIMIT = 64
+
+/** What a person may do to a goal, as the name of the Harness's command for it. */
+export const GOAL_ACTIONS = ['pause', 'resume', 'clear'] as const
+export type GoalAction = (typeof GOAL_ACTIONS)[number]
+
+/**
+ * The goal a Harness keeps for the session and goes on working towards by itself, as it last reported it. Latch sets
+ * none of its own: the person states it with the Harness's own command, and `commands` are the ones that change it, each
+ * sent as the person's message.
+ */
+export interface SessionGoal {
+  objective: string
+  status: GoalStatus
+  /** Why it is blocked, limited or complete, in the Harness's words. */
+  reason?: string
+  commands?: Partial<Record<GoalAction, string>>
+}
+
+/** The one rule every end uses: a message that opens a turn. */
+export const opensTurn = (message: Pick<Message, 'role' | 'steered' | 'ownTurn'>): boolean =>
+  message.ownTurn !== undefined || (message.role === 'user' && !message.steered)
+
 /**
  * The checklist belonging to the session's latest turn, never carried over from an earlier turn.
- * Reads `turn.plan` from the latest non-steered user turn when present, and falls back to the top-level
+ * Reads `turn.plan` from the row that opened it when present, and falls back to the top-level
  * `sessionPlan` only when no message in `messages` owns a per-turn plan (for example a legacy record,
  * a headless windowed tail, or a driver that reports only `TaskDetail.plan`).
  */
 export function currentTurnPlan(
-  messages: readonly Pick<Message, 'role' | 'steered' | 'turn'>[],
+  messages: readonly Pick<Message, 'role' | 'steered' | 'ownTurn' | 'turn'>[],
   sessionPlan?: readonly PlanEntry[],
 ): PlanEntry[] | undefined {
-  let latestUser: Pick<Message, 'role' | 'steered' | 'turn'> | undefined
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!
-    if (message.role === 'user' && !message.steered) {
-      latestUser = message
-      break
-    }
-  }
-  if (latestUser?.turn?.plan?.length) return latestUser.turn.plan
+  const latest = messages.findLast(opensTurn)
+  if (latest?.turn?.plan?.length) return latest.turn.plan
   if (!sessionPlan?.length) return undefined
-  if (latestUser) {
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const message = messages[index]!
-      if (message.role === 'user' && !message.steered && message.turn?.plan?.length) return undefined
-    }
-  }
+  if (latest && messages.some(message => opensTurn(message) && message.turn?.plan?.length)) return undefined
   return sessionPlan as PlanEntry[]
 }
 
@@ -941,8 +1054,11 @@ export interface SessionConfigOption {
   /** A Host-owned startup setting, not an independent effective-value report from the Harness. */
   source?: 'launch'
   currentValue: string
-  /** `unavailable`: why this value cannot be chosen now (a Harness's own policy forbids it), shown greyed with that line. */
-  options: Array<{ value: string; name: string; description?: string; unavailable?: string }>
+  /**
+   * `unavailable`: why this value cannot be chosen now (a Harness's own policy forbids it), shown greyed with that line.
+   * `group`: the heading the Harness lists it under; values of one group follow each other.
+   */
+  options: Array<{ value: string; name: string; description?: string; unavailable?: string; group?: string }>
 }
 
 /** A session as clients read it. Every one has a harness: the Host fills it in for every driver. */
@@ -988,6 +1104,8 @@ export interface RequestContextBytes {
 
 export const AUTO_CONTINUE_CONFIG_ID = '~auto_continue'
 export const RESEED_CONFIG_ID = '~reseed'
+/** How far ahead a queued message may wait for its time (`PromptQueueItem.sendAt`): a weekly limit, and a day. */
+export const SEND_LATER_MAX_MS = 8 * 24 * 60 * 60 * 1000
 export const CONTINUATION_PROMPT = '请紧接上一条输出截断处继续完成，不要重复已经输出的内容。'
 
 export const CONTEXT_STEP_LIMIT = 32
@@ -1119,6 +1237,10 @@ export interface TaskDetail {
   skillsTruncated?: true
   /** Latest plan reported for the current/latest turn; cleared when a new turn starts while earlier turns keep `Message.turn.plan`. */
   plan?: PlanEntry[]
+  /** Absent: the Harness keeps no goal for this session, or does not report it. */
+  goal?: SessionGoal
+  /** What the Harness goes on with in the background, oldest first, at most `BACKGROUND_LIMIT`. Absent: nothing that is known. */
+  background?: BackgroundWork[]
   /** Options the harness lets the user change for this session. */
   config?: SessionConfigOption[]
   /**

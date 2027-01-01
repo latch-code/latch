@@ -124,6 +124,12 @@
 .diff-file[data-layout='split'] .diff-table {
   min-width: 0;
 }
+/* Each group sets its own rows. A width once drawn stays, so a group of shorter lines does not pull back a diff that is scrolled sideways. */
+.diff-table[data-all] .diff-group {
+  --diff-rows: 1;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 0 auto calc(var(--diff-rows) * var(--lh-code));
+}
 .diff-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

@@ -6,19 +6,21 @@ import { MessageAttachments } from './MessageAttachments.tsx'
 import { createContext, Fragment, memo, use, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { TranscriptHydrationContext } from './transcriptHydration.ts'
 import { GitFork, RotateCcw } from 'lucide-react'
-import { splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
+import { SEND_LATER_MAX_MS, splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
 import { MessageContent, ReasoningContent } from '../MessageContent.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { CodeSideTextQuestion } from '../conversation/CodeSideQuestions.tsx'
 import { ownTextStart, reasoningSections, type ReasoningSection } from '../conversation.ts'
 import { parseDuration, parseTime, useHostNow, useMinuteValue, useTicker } from '../core/hostClock.ts'
 import { useLocale } from '../core/i18n.ts'
-import { absoluteTime, formatDuration, messageTime } from '../format.ts'
+import { resetWords } from '../usage/limits.ts'
+import { absoluteTime, dueTime, formatDuration, messageTime } from '../format.ts'
 import { useHeightTransition } from '../hooks/useHeightTransition.ts'
 import { useTallBubble } from '../hooks/useTallBubble.ts'
 import { usePacedText } from '../hooks/usePacedText.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import { MarkTile } from './BrandTile.tsx'
+import type { TurnRetry } from './TurnFooter.tsx'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { isolationBrief } from '../agents/helpers.ts'
 import { THOUGHT_WORDS } from '../agents/personWords.ts'
@@ -336,6 +338,27 @@ function EditTurnButton({ message, onEdit }: { message: Message; onEdit: (messag
   )
 }
 
+/** Lets the command the message of this ID waits for go on in the background; settles once the Host answered. */
+export const MoveToBackground = createContext<((messageId: string) => Promise<void>) | undefined>(undefined)
+
+function MoveToBackgroundButton({ messageId }: { messageId: string }) {
+  const move = useContext(MoveToBackground)
+  const [asked, setAsked] = useState(false)
+  if (!move) return null
+  return (
+    <Button
+      variant="link"
+      size="xs"
+      disabled={asked}
+      onClick={() => {
+        setAsked(true)
+        void move(messageId).finally(() => setAsked(false))
+      }}>
+      {COPY.moveToBackground}
+    </Button>
+  )
+}
+
 function UserMessage({
   message,
   sourceText,
@@ -366,7 +389,7 @@ function UserMessage({
     steer === 'consumed'
       ? [COPY.steerConsumed, COPY.steerConsumedTip]
       : steer === 'not-delivered'
-        ? [COPY.steerRejected, COPY.steerRejectedTip]
+        ? [message.steered ? COPY.steerRejected : COPY.undelivered, COPY.steerRejectedTip]
         : steer === 'unknown'
           ? [COPY.steerUnconfirmed, COPY.steerUnconfirmedTip]
           : steer === 'pending'
@@ -410,12 +433,13 @@ function UserMessage({
           <p className="message-change-note">{COPY.undoTold(voice ?? 'Harness')}</p>
         </Tooltip>
       )}
-      {message.steered && (
-        <Tooltip content={steerCopy?.[1] ?? COPY.steeredTip(voice ?? 'Harness')}>
-          <p className="message-change-note message-steered" data-delivery={steer}>
-            {steerCopy?.[0] ?? COPY.steered}
-          </p>
-        </Tooltip>
+      {(message.steered || steer) && (
+        <div className="message-change-note message-steered" data-delivery={steer}>
+          {steer === 'pending' && message.steerWaitsFor === 'command' && <MoveToBackgroundButton messageId={message.id} />}
+          <Tooltip content={steerCopy?.[1] ?? COPY.steeredTip(voice ?? 'Harness')}>
+            <p>{steerCopy?.[0] ?? COPY.steered}</p>
+          </Tooltip>
+        </div>
       )}
       {/* The agent fetched an MCP prompt during this turn: text Latch never saw is in its context. Always said. */}
       {message.origin === 'mcp-prompt' && <p className="message-change-note">{COPY.fromMcp}</p>}
@@ -532,6 +556,27 @@ function UserMessage({
   )
 }
 
+/** When a used-up limit ends, for as long as that lies ahead. */
+function ResetTime({ at }: { at: string }) {
+  const words = useMinuteValue(now => (Date.parse(at) > now ? (resetWords(at, now) ?? '') : ''))
+  return words && <span className="message-reset">{words}</span>
+}
+
+/** 「14:31 继续」: the Host does it by itself once the limit has ended, which has to lie ahead and within its reach. */
+function SendLater({ at, pickUp, later }: { at: string; pickUp: boolean; later: NonNullable<TurnRetry['later']> }) {
+  const time = useMinuteValue(now => {
+    const left = Date.parse(at) - now
+    return left > 0 && left <= SEND_LATER_MAX_MS ? dueTime(Date.parse(at), now) : ''
+  })
+  return (
+    time && (
+      <Button size="xs" variant="ghost" loading={later.busy} onClick={() => later.onSend(at)}>
+        {pickUp ? COPY.pickUpAt(time) : COPY.retryAt(time)}
+      </Button>
+    )
+  )
+}
+
 /**
  * A note: a quiet record line (「已停止」, a model switch). One that reports a failure (a model-service error, an interrupted
  * run) is a failed row: a red ✕, its reason, and 重试 when this device may resend the turn.
@@ -539,13 +584,17 @@ function UserMessage({
 function SystemNote({
   message,
   onRetry,
+  onPickUp,
+  later,
   action,
   voice,
 }: {
   message: Message
   onRetry?: () => void
+  onPickUp?: () => void
+  later?: TurnRetry['later'] | undefined
   voice?: string | undefined
-  /** The failure's own next step, when it is not 重试. */
+  /** The failure's own next step, ahead of 重试 where both are offered. */
   action?: { label: string; run: () => void }
 }) {
   const failed = message.state === 'failed'
@@ -561,19 +610,23 @@ function SystemNote({
       </span>
       <p>
         {failed && voice && <VisibleText text={COPY.failedVoice(voice)} />}
-        {message.text}
+        {message.text} {failed && message.resetsAt && <ResetTime at={message.resetsAt} />}
       </p>
-      {failed && action ? (
+      {failed && action && (
         <Button size="xs" variant="ghost" onClick={action.run}>
           {action.label}
         </Button>
-      ) : (
-        failed
-        && onRetry && (
-          <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
-            {COPY.retry}
-          </Button>
-        )
+      )}
+      {failed && later && message.resetsAt && <SendLater at={message.resetsAt} pickUp={onPickUp !== undefined} later={later} />}
+      {failed && onPickUp && (
+        <Button size="xs" variant="ghost" onClick={onPickUp}>
+          {COPY.pickUp}
+        </Button>
+      )}
+      {failed && onRetry && (
+        <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
+          {COPY.retry}
+        </Button>
       )}
     </article>
   )
@@ -662,6 +715,8 @@ export const MessageRow = memo(
     voice,
     onEdit,
     onRetry,
+    onPickUp,
+    later,
     action,
     onHandoff,
     personalBubble = false,
@@ -689,7 +744,11 @@ export const MessageRow = memo(
     onEdit?: (message: Message) => void
     /** Resends the turn, from a failed note. */
     onRetry?: () => void
-    /** A failed note's own next step, in place of 重试. */
+    /** Goes on with what the turn already did, from a failed note, ahead of 重试. */
+    onPickUp?: () => void
+    /** 继续 or 重试 once the limit a failed note speaks of has ended. */
+    later?: TurnRetry['later']
+    /** A failed note's own next step, ahead of 重试 where both are offered. */
     action?: { label: string; run: () => void }
     /** 交给代码任务… with this message chosen. */
     onHandoff?: (messageIds: string[]) => void
@@ -712,7 +771,10 @@ export const MessageRow = memo(
           {...(onHandoff ? { onHandoff } : {})}
         />
       )
-    if (message.role === 'system') return <SystemNote message={message} onRetry={onRetry} voice={voice} {...(action ? { action } : {})} />
+    if (message.role === 'system')
+      return (
+        <SystemNote message={message} onRetry={onRetry} onPickUp={onPickUp} later={later} voice={voice} {...(action ? { action } : {})} />
+      )
     return (
       <AssistantMessage
         message={message}
@@ -736,6 +798,8 @@ export const MessageRow = memo(
     && a.voice === b.voice
     && a.onEdit === b.onEdit
     && a.onRetry === b.onRetry
+    && a.onPickUp === b.onPickUp
+    && a.later === b.later
     && a.action?.label === b.action?.label
     && a.action?.run === b.action?.run
     && a.onHandoff === b.onHandoff
@@ -743,6 +807,7 @@ export const MessageRow = memo(
     && a.message.id === b.message.id
     && a.message.interrupted === b.message.interrupted
     && a.message.errorCode === b.message.errorCode
+    && a.message.resetsAt === b.message.resetsAt
     && a.message.text === b.message.text
     && a.message.forkContext === b.message.forkContext
     && a.message.importContext === b.message.importContext
@@ -762,5 +827,6 @@ export const MessageRow = memo(
     && a.message.questionReplyTo === b.message.questionReplyTo
     && a.message.proposedPlan === b.message.proposedPlan
     && a.message.steered === b.message.steered
-    && a.message.steerDelivery === b.message.steerDelivery,
+    && a.message.steerDelivery === b.message.steerDelivery
+    && a.message.steerWaitsFor === b.message.steerWaitsFor,
 )

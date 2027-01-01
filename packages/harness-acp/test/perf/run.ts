@@ -13,8 +13,8 @@ import { mergeTool, toolMessage, type ToolState } from '../../src/mapping.ts'
 import { fingerprintProjectConfig } from '../../src/project-config.ts'
 import type { ToolFields } from '../../src/protocol.ts'
 import { editableRow, type StoredRow } from '../../src/rows.ts'
-import { RowBytesBySession, sessionJson } from '../../src/row-json.ts'
 import { createAcpStore, emptyAcpState, type AcpState } from '../../src/store.ts'
+import { commitAll } from '../helpers/stored.ts'
 import { editableSteps, findStep, subagentRow, upsertStep } from '../../src/subagents.ts'
 import { eventStreamReader } from '../../src/wires/event-stream.ts'
 import { traceLine, tracePseudonyms } from '../../src/wires/trace.ts'
@@ -350,29 +350,26 @@ async function benchmarkAcpStore(root: string, quick: boolean) {
   const writer = createAcpStore(dataDir)
   await writer.load()
   const fullStart = performance.now()
-  await writer.write(state as unknown as AcpState<Message>, { sessions: 'all', header: true })
+  await commitAll(writer, state)
   const fullWriteMs = performance.now() - fullStart
 
   const commits = quick ? 10 : 20
   const commitSamplesMs: number[] = []
   const cpuPrepareSamplesUs: number[] = []
-  const cpuCache = new RowBytesBySession()
   const task = state.tasks[sessionId]!
-  // Prime RowBytesBySession once, then measure warm single-row incremental CPU serialization vs full JSON.stringify.
+  // What a commit of one row takes before its first await, against serializing the whole session.
   const fullJsonStart = performance.now()
   JSON.stringify(task)
   const fullJsonMs = performance.now() - fullJsonStart
-  sessionJson(task, cpuCache.rows(sessionId, true)!, '{"task":', '}\n')
   for (let i = 0; i < commits; i++) {
     const edited = editableRow(task.messages, task.messages.length - 1)
     edited.text = `${chunkBody}\ncommit-${i}`
     deepFreeze(edited)
     task.revision++
-    const c0 = performance.now()
-    sessionJson(task, cpuCache.rows(sessionId, true)!, '{"task":', '}\n')
-    cpuPrepareSamplesUs.push((performance.now() - c0) * 1_000)
     const t0 = performance.now()
-    await writer.write(state as unknown as AcpState<Message>, { sessions: new Set([sessionId]), header: false })
+    const commit = writer.commit(state, sessionId)
+    cpuPrepareSamplesUs.push((performance.now() - t0) * 1_000)
+    await commit
     commitSamplesMs.push(performance.now() - t0)
   }
   await writer.close()

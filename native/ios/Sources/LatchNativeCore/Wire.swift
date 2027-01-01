@@ -8,7 +8,7 @@ public enum NativeReadFailure: Error, Sendable {
 }
 
 public enum NativeFailure: String, Error, LocalizedError, Sendable {
-    case invalidRecord, identityMismatch, expired, unavailable, unsupported, resultUnknown, storageUnavailable, revoked, eventOverflow, forbidden, contextChanged, declined, notVerified, changedElsewhere, terminalOpen, notStoppable, busy, sessionLost, tooLarge
+    case invalidRecord, identityMismatch, expired, unavailable, unsupported, resultUnknown, storageUnavailable, revoked, eventOverflow, forbidden, contextChanged, declined, notVerified, changedElsewhere, terminalOpen, notStoppable, workNotStoppable, commandNotMovable, sessionArchived, busy, sessionLost, tooLarge
     public var errorDescription: String? {
         switch self {
         case .invalidRecord: "连接资料无法验证。"
@@ -29,6 +29,9 @@ public enum NativeFailure: String, Error, LocalizedError, Sendable {
         case .terminalOpen: "这个会话还有终端在运行，请先在 Mac 上关闭终端"
         case .busy: "请稍后再试。"
         case .notStoppable: "这个子 Agent 已经结束，或它的 Harness 不能单独停止它。"
+        case .workNotStoppable: "它已经结束，或者不能单独停止。"
+        case .commandNotMovable: "命令已经结束，或者不能转到后台。"
+        case .sessionArchived: "会话已归档，请先取消归档。"
         case .sessionLost: "这个 Harness 已找不到原来的会话，换个新会话继续"
         case .tooLarge: "待处理的内容过多，这台设备暂时无法显示。"
         }

@@ -83,6 +83,7 @@ import codes.latch.core.LatchUiParser
 import codes.latch.core.LatchUiStateValue
 import codes.latch.core.LatchUiStreamResult
 import codes.latch.core.LatchUiTableCell
+import codes.latch.core.LineDiff
 import codes.latch.core.LatchUiTone
 import codes.latch.core.LatchUiTrend
 import codes.latch.core.ProjectedUiCard
@@ -894,24 +895,7 @@ private fun ComposeDiffBlock(
 ) {
   val colors = LocalLatchColors.current
   val context = LocalContext.current
-  val computed = remember(block.oldText, block.newText) {
-    val a = block.oldText?.split("\n").orEmpty()
-    val b = block.newText.split("\n")
-    var start = 0
-    while (start < a.size && start < b.size && a[start] == b[start]) start++
-    var endA = a.size
-    var endB = b.size
-    while (endA > start && endB > start && a[endA - 1] == b[endB - 1]) {
-      endA--
-      endB--
-    }
-    val out = ArrayList<Pair<Char, String>>()
-    for (i in (start - 2).coerceAtLeast(0) until start) out.add(' ' to a[i])
-    for (i in start until endA) out.add('-' to a[i])
-    for (i in start until endB) out.add('+' to b[i])
-    for (i in endA until (endA + 2).coerceAtMost(a.size)) out.add(' ' to a[i])
-    Triple(out, endB - start, endA - start)
-  }
+  val diff = remember(block.oldText, block.newText) { LineDiff.of(block.oldText, block.newText) }
 
   Column(
     modifier = Modifier
@@ -939,8 +923,8 @@ private fun ComposeDiffBlock(
       } else {
         Text("diff", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = colors.muted, modifier = Modifier.weight(1f))
       }
-      if (computed.second > 0) Text("+${computed.second}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.green)
-      if (computed.third > 0) Text("-${computed.third}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.red)
+      if (diff.added > 0) Text("+${diff.added}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.green)
+      if (diff.removed > 0) Text("-${diff.removed}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.red)
       Text(
         text = if (isZh) "复制" else "Copy",
         style = MaterialTheme.typography.labelSmall,
@@ -950,20 +934,25 @@ private fun ComposeDiffBlock(
     }
     HorizontalDivider(color = colors.line)
     Column(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-      for ((sign, text) in computed.first) {
-        val bg = when (sign) {
-          '+' -> colors.green.copy(alpha = 0.12f)
-          '-' -> colors.red.copy(alpha = 0.12f)
-          else -> Color.Transparent
-        }
-        val signColor = when (sign) {
-          '+' -> colors.green
-          '-' -> colors.red
-          else -> colors.muted
-        }
-        Row(modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(sign.toString(), fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = signColor)
-          Text(text, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = colors.ink)
+      for (hunk in diff.hunks) {
+        if (diff.hunks.size > 1) Text("@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@",
+          fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.muted, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+        for (line in hunk.lines) {
+          val tint = when (line.kind) {
+            LineDiff.Kind.ADD -> colors.green
+            LineDiff.Kind.REMOVE -> colors.red
+            LineDiff.Kind.CONTEXT -> null
+          }
+          val sign = when (line.kind) {
+            LineDiff.Kind.ADD -> "+"
+            LineDiff.Kind.REMOVE -> "-"
+            LineDiff.Kind.CONTEXT -> " "
+          }
+          Row(modifier = Modifier.fillMaxWidth().background(tint?.copy(alpha = 0.12f) ?: Color.Transparent).padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(sign, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = tint ?: colors.muted)
+            Text(line.text, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = colors.ink)
+          }
         }
       }
     }

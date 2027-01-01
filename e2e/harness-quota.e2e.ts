@@ -592,6 +592,40 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
     }
   })
 
+  it('keeps the reason above the actions on a phone and queues just one continuation for the reset', async () => {
+    const failed = await begin('codex', 'echo hi')
+    const prompt = `errors ${JSON.stringify([{ say: '已经核对构建。' }, { message: "You've hit your usage limit.", codexErrorInfo: 'usageLimitExceeded' }])}`
+    await writeFile(pushed, JSON.stringify(limits(100, 68)))
+    await owner.json(`tasks/${failed}/prompt`, { method: 'POST', body: { prompt, requestId: randomUUID() } })
+    const detail = () => owner.json<TaskDetail>(`tasks/${failed}`)
+    await expect.poll(async () => (await detail()).summary.status).toBe('failed')
+    const reset = (await detail()).messages.find(message => message.errorCode === 'usage-limited')?.resetsAt
+    expect(reset).toBeDefined()
+    const page = await open(390, 'light', failed)
+    try {
+      const row = page.locator('.message-system.is-failed').last()
+      const later = row.getByRole('button', { name: /\d{2}:\d{2} 继续$/u })
+      await later.waitFor()
+      expect(await row.getByRole('button').count()).toBe(3)
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ width, height: 844 })
+        await noHorizontalOverflow(page)
+        expect(
+          await row.evaluate(element => {
+            const reason = element.querySelector('p')!.getBoundingClientRect()
+            return [...element.querySelectorAll('button')].every(button => button.getBoundingClientRect().top >= reason.bottom)
+          }),
+        ).toBe(true)
+      }
+      await later.click()
+      await expect.poll(async () => (await detail()).queue?.map(item => item.sendAt)).toEqual([reset])
+      await later.waitFor({ state: 'hidden' })
+      await page.getByRole('region', { name: '排队发送', exact: true }).waitFor()
+    } finally {
+      await page.context().close()
+    }
+  })
+
   it('redeems a subscription rate-limit reset pass from notice or panel and settles without double-charging', async () => {
     // The driver's observation time determines whether a zero-usage window has a whole period left.
     const now = Date.now()

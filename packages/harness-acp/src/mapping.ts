@@ -16,10 +16,12 @@ import type {
   SimulatorInputTool,
 } from '@latch-code/protocol'
 import { RENDER_UI_TOOL_NAME, isMcpAppMeta, simulatorInputDetail, simulatorInputTool, validateLatchUiDocument } from '@latch-code/protocol'
+import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { RowDraft, StoredRow } from './rows.ts'
 import type { WireKind } from './wires/index.ts'
+import { isRecord } from './wires/process.ts'
 import {
   configOption,
   toolContent,
@@ -36,7 +38,17 @@ export const TOOL_TEXT_LIMIT = 64 * 1024
 const BLOCK_REASON_LIMIT = 1000
 /** Per side, so one diff stays within 256 KiB. */
 const DIFF_SIDE_LIMIT = 128 * 1024
+/** Unchanged lines a shortened diff keeps on either side of what changed. */
+const DIFF_CONTEXT = 3
 const TRUNCATED = '\n…（内容过长，已截断）'
+
+/** Output past `TOOL_TEXT_LIMIT` keeps its beginning and its end, where a command says how it went. */
+const OUTPUT_HEAD = 16 * 1024
+const OUTPUT_TAIL = TOOL_TEXT_LIMIT - OUTPUT_HEAD
+/** Output that still grows leaves out this much at a time: in between it only grows, so clients are sent what is new. */
+const OUTPUT_STEP = 4 * 1024
+/** More than any mark of a cut takes, so text that was cut before is not cut again. */
+const MARK_ROOM = 64
 
 export const OUTCOME_UNKNOWN = 'TOOL_OUTCOME_UNKNOWN: 结果未知，请先核对它做了什么。Latch 不会自动重做。'
 export const NOT_STARTED = 'TOOL_NOT_STARTED: 本轮已结束，工具没有开始执行。'
@@ -63,6 +75,63 @@ export function append(current: string, piece: string, limit = TEXT_LIMIT): stri
   if (current.length > limit) return current
   const next = current + piece
   return next.length > limit ? `${next.slice(0, limit)}${TRUNCATED}` : next
+}
+
+/**
+ * A diff too long to show whole, without most of what both sides have in common before and after the change. The lines
+ * left out before it stay as empty ones, so every other line keeps its number. Both sides end in the mark that tells a
+ * client it has not the whole file.
+ */
+function shortenDiff(before: string, after: string): [string, string] {
+  const shared = Math.min(before.length, after.length)
+  let start = 0
+  while (start < shared && before.charCodeAt(start) === after.charCodeAt(start)) start++
+  let end = 0
+  while (end < shared - start && before.charCodeAt(before.length - 1 - end) === after.charCodeAt(after.length - 1 - end)) end++
+  // To whole lines, and the context: `start` at the beginning of a line, the common end from a line break on.
+  for (let line = 0; line <= DIFF_CONTEXT && start > 0; line++) start = before.lastIndexOf('\n', start - 2) + 1
+  let tail = before.length - end
+  for (let line = 0; line <= DIFF_CONTEXT && tail < before.length; line++) {
+    const next = before.indexOf('\n', tail + 1)
+    tail = next < 0 ? before.length : next
+  }
+  end = before.length - tail
+  const lines = before.slice(0, start).split('\n').length - 1
+  const head = lines ? `…（前 ${lines} 行没有改动，已省略）${'\n'.repeat(lines)}` : ''
+  const side = (text: string) => `${`${head}${text.slice(start, text.length - end)}`.slice(0, DIFF_SIDE_LIMIT)}${TRUNCATED}`
+  return [side(before), side(after)]
+}
+
+const omission = (units: number) => `\n…（中间省略 ${units} 个字符）…\n`
+
+/** Streamed output as it is kept: `omitted` units are left out of its middle. */
+export interface KeptOutput {
+  text: string
+  omitted: number
+}
+
+function keepEnds(head: string, omitted: number, rest: string, growing: boolean): KeptOutput {
+  const over = Math.max(0, rest.length - OUTPUT_TAIL)
+  const cut = growing ? Math.ceil(over / OUTPUT_STEP) * OUTPUT_STEP : over
+  const all = omitted + cut
+  // Either cut can fall into a surrogate pair.
+  const start = head.replace(/[\ud800-\udbff]$/, '\ufffd')
+  const end = rest.slice(cut).replace(/^[\udc00-\udfff]/, '\ufffd')
+  return { text: `${start}${omission(all)}${end}`, omitted: all }
+}
+
+/** The output of a call as its row shows it. `growing`: more is to come. */
+export function clipOutput(text: string, growing = false): string {
+  if (text.length <= TOOL_TEXT_LIMIT + MARK_ROOM) return text
+  return keepEnds(text.slice(0, OUTPUT_HEAD), 0, text.slice(OUTPUT_HEAD), growing).text
+}
+
+/** Appends streamed output, leaving out more of its middle once it is past the limit. */
+export function appendOutput(kept: KeptOutput, piece: string): KeptOutput {
+  const text = kept.text + piece
+  const tailAt = kept.omitted ? OUTPUT_HEAD + omission(kept.omitted).length : OUTPUT_HEAD
+  if (text.length - tailAt <= OUTPUT_TAIL) return { text, omitted: kept.omitted }
+  return keepEnds(text.slice(0, OUTPUT_HEAD), kept.omitted, text.slice(tailAt), true)
 }
 
 /** Only changed hunks and their reported context. Never read a project file to reconstruct the rest. */
@@ -118,7 +187,7 @@ export function blockText(block: ContentBlock): string {
     case 'resource_link':
       return `[${block.name || block.uri || '资源'}](${block.uri ?? ''})`
     case 'resource':
-      return block.resource?.text !== undefined ? clip(block.resource.text, TOOL_TEXT_LIMIT) : `[${block.resource?.uri ?? '资源'}]`
+      return block.resource?.text !== undefined ? clipOutput(block.resource.text) : `[${block.resource?.uri ?? '资源'}]`
     default:
       return ''
   }
@@ -142,8 +211,10 @@ export interface ToolState {
   actions?: ToolAction[]
   /** Open permission requests for this call. */
   awaiting: number
+  /** It goes on after its turn (`AgentWire.callGoesOn`), and is not settled with it. */
+  goesOn?: true
   /** Latch's verdict for a call the agent left unfinished when its turn ended. */
-  final?: { state: 'cancelled' | 'failed'; note: string }
+  final?: { state: 'cancelled' | 'failed'; note?: string }
   /** How the latest permission request for this call ended. */
   decision?: ToolDecision
   /** The approval that allowed it, while the process runs; never stored. */
@@ -164,8 +235,10 @@ export interface ToolState {
   imageGeneration?: true
   /** Host-verified SEP-1865 MCP App view metadata attached to an MCP tool row. */
   mcpApp?: McpAppMeta
-  /** The picture the image tool made, kept by the Host: the row's `Message.attachments`. */
+  /** The picture the image tool made, or those of any call's result, kept by the Host: the row's `Message.attachments`. */
   attachments?: AttachmentRef[]
+  /** The pictures given to the Host to keep, by their hash, and whether it could not: later reports bring them again. */
+  pictures?: Map<string, 'given' | 'lost'>
   /** When Latch first saw the call, when the agent reported it in progress, and when it settled (ISO). */
   createdAt?: string
   startedAt?: string
@@ -177,6 +250,14 @@ export function reportedToolFields(fields: ToolFields, wire?: WireKind): ToolFie
   if (wire === 'codex' || (fields.actions == null && fields.exitCode === undefined)) return fields
   const { actions: _actions, exitCode, ...rest } = fields
   return (wire === 'cursor' || wire === 'opencode') && exitCode !== undefined ? { ...rest, exitCode } : rest
+}
+
+/** What counts of progress that comes after the agent reported the call's end: output, when the row has none. */
+export function afterEnd(state: ToolState, fields: ToolFields): ToolFields {
+  if (state.status !== 'completed' && state.status !== 'failed') return fields
+  if (fields.status !== 'pending' && fields.status !== 'in_progress') return fields
+  const { toolCallId, content, rawOutput } = fields
+  return state.content.length || state.rawOutput !== undefined ? { toolCallId } : { toolCallId, content, rawOutput }
 }
 
 /** Merges an update into the call; `at` stamps when it was first seen, began to run and settled. */
@@ -192,7 +273,12 @@ export function mergeTool(state: ToolState, fields: ToolFields, at: string): voi
     if (fields.status === 'completed' || fields.status === 'failed') {
       if (state.kind === 'execute' && fields.exitCode !== undefined) state.exitCode = fields.exitCode
       delete state.final
+      delete state.goesOn
       state.completedAt ??= at
+    } else if (fields.status === 'cancelled') {
+      delete state.goesOn
+      state.final = { state: 'cancelled' }
+      if (state.startedAt) state.completedAt ??= at
     }
   }
   if (fields.rawInput !== undefined) {
@@ -258,6 +344,7 @@ export function mayHaveRun(state: Pick<ToolState, 'status' | 'decision' | 'judge
 export function settleTool(state: ToolState, at: string): boolean {
   if (state.final || state.status === 'completed' || state.status === 'failed') return false
   state.awaiting = 0
+  delete state.goesOn
   // A picture that never came changed nothing: the row ends quietly, with no result to check.
   if (state.imageGeneration) {
     state.final = { state: 'cancelled', note: IMAGE_NOT_MADE }
@@ -308,7 +395,7 @@ export function commandName(state: ToolState): string {
  * the text with every input it is given, so the same object given again after a change is printed again.
  */
 const shownInputs = new WeakMap<ToolState, { raw: unknown; text: string }>()
-const shownContents = new WeakMap<readonly unknown[], { texts: string[]; diffs: FileDiff[] }>()
+const shownContents = new WeakMap<readonly unknown[], ReturnType<typeof parsedToolContent>>()
 const shownLocations = new WeakMap<readonly unknown[], string[]>()
 
 function shownInput(state: ToolState): string {
@@ -342,9 +429,37 @@ function fastPlainTextContent(item: unknown): string | undefined {
   return block.text
 }
 
-function parsedToolContent(items: readonly unknown[]): { texts: string[]; diffs: FileDiff[] } {
+/** A picture in a call's content: an image block, or an embedded file that is an image. */
+export function pictureIn(item: unknown): { data?: string; mime?: string } | undefined {
+  if (!isRecord(item) || item.type !== 'content' || !isRecord(item.content)) return undefined
+  const block = item.content
+  const file = block.type === 'resource' && isRecord(block.resource) ? block.resource : undefined
+  if (block.type !== 'image' && !(typeof file?.blob === 'string' && /^image\//iu.test(String(file.mimeType)))) return undefined
+  const [data, mime] = file ? [file.blob, file.mimeType] : [block.data, block.mimeType]
+  return { ...(typeof data === 'string' ? { data } : {}), ...(typeof mime === 'string' ? { mime } : {}) }
+}
+
+/** What stands in a call's content for a picture the row shows or waits for; it has no text of its own. */
+export const KEPT_PICTURE = 'picture'
+/** What stands there for one that is not kept, without its data. */
+export const LOST_PICTURE = { type: 'content', content: { type: 'image' } }
+
+/** The path a `file://` address of this computer names; anything else as it came, for the folder checks to judge. */
+export function localPath(path: string): string {
+  if (!/^file:\/\//iu.test(path)) return path
+  try {
+    const url = new URL(path)
+    const named = url.hostname || url.search || url.hash ? path : fileURLToPath(url)
+    return named.includes('\0') ? path : named
+  } catch {
+    return path
+  }
+}
+
+function parsedToolContent(items: readonly unknown[]): { texts: string[]; diffs: FileDiff[]; pictured?: true } {
   const cached = shownContents.get(items)
   if (cached) return cached
+  let pictured: true | undefined
   const texts: string[] = []
   const diffs: FileDiff[] = []
   for (const item of items) {
@@ -360,16 +475,19 @@ function parsedToolContent(items: readonly unknown[]): { texts: string[]; diffs:
       const text = blockText(content.content)
       if (text) texts.push(text)
     } else if (content.type === 'diff' && content.path && content.newText !== undefined && diffs.length < 32) {
+      let { oldText, newText } = content
+      if (typeof oldText === 'string' && Math.max(oldText.length, newText.length) > DIFF_SIDE_LIMIT)
+        [oldText, newText] = shortenDiff(oldText, newText)
       // ACP marks a new file with an explicit null; an agent that leaves oldText out says nothing about the file.
       diffs.push({
-        path: content.path,
-        ...(typeof content.oldText === 'string' ? { oldText: clip(content.oldText, DIFF_SIDE_LIMIT), previous: 'text' as const } : {}),
-        ...(content.oldText === null ? { previous: 'none' as const } : {}),
-        newText: clip(content.newText, DIFF_SIDE_LIMIT),
+        path: localPath(content.path),
+        ...(typeof oldText === 'string' ? { oldText, previous: 'text' as const } : {}),
+        ...(oldText === null ? { previous: 'none' as const } : {}),
+        newText: clip(newText, DIFF_SIDE_LIMIT),
       })
-    }
+    } else if (content.type === KEPT_PICTURE) pictured = true
   }
-  const result = { texts, diffs }
+  const result = { texts, diffs, ...(pictured ? { pictured } : {}) }
   shownContents.set(items, result)
   return result
 }
@@ -383,13 +501,13 @@ function parsedToolLocations(items: readonly unknown[]): string[] {
     if (item && typeof item === 'object' && !Array.isArray(item)) {
       const rec = item as Record<string, unknown>
       if (typeof rec.path === 'string' && (rec.line === undefined || rec.line === null || Number.isSafeInteger(rec.line))) {
-        locations.push(rec.line != null ? `${rec.path}:${rec.line as number}` : rec.path)
+        locations.push(rec.line != null ? `${localPath(rec.path)}:${rec.line as number}` : localPath(rec.path))
         continue
       }
     }
     const parsed = toolLocation.safeParse(item)
     if (parsed.success) {
-      locations.push(parsed.data.line != null ? `${parsed.data.path}:${parsed.data.line}` : parsed.data.path)
+      locations.push(parsed.data.line != null ? `${localPath(parsed.data.path)}:${parsed.data.line}` : localPath(parsed.data.path))
     }
   }
   shownLocations.set(items, locations)
@@ -401,26 +519,28 @@ export function toolDetail(state: ToolState): ToolDetail {
   if (state.simulatorInput)
     return simulatorInputDetail(state.simulatorInput, state.rawInput, {
       ...(kind ? { kind } : {}),
-      ...(state.final ? { output: state.final.note } : {}),
+      ...(state.final?.note ? { output: state.final.note } : {}),
       ...(state.decision ? { decision: state.decision } : {}),
       ...(state.judged ? { judged: state.judged } : {}),
       ...(state.blocked ? { blocked: state.blocked } : {}),
     })
-  const { texts, diffs } = parsedToolContent(state.content)
-  let output = texts.length ? texts.join('\n') : state.rawOutput !== undefined ? pretty(state.rawOutput) : undefined
+  const { texts, diffs, pictured } = parsedToolContent(state.content)
+  // The raw output of a result that is a picture holds the picture's data.
+  let output = texts.length ? texts.join('\n') : state.rawOutput !== undefined && !pictured ? pretty(state.rawOutput) : undefined
   let outputWithoutFiles = state.outputWithoutFiles
-  if (state.final) output = output ? `${output}\n\n${state.final.note}` : state.final.note
-  if (state.final && outputWithoutFiles !== undefined)
+  if (state.final?.note) output = output ? `${output}\n\n${state.final.note}` : state.final.note
+  if (state.final?.note && outputWithoutFiles !== undefined)
     outputWithoutFiles = outputWithoutFiles ? `${outputWithoutFiles}\n\n${state.final.note}` : state.final.note
   const locations = parsedToolLocations(state.locations)
   const ui = extractToolUi(state)
+  const growing = state.status === 'in_progress' && !state.final
   return {
     ...(kind ? { kind } : {}),
     ...(state.title ? { title: clip(state.title, 1000) } : {}),
     ...(state.rawInput !== undefined ? { input: shownInput(state) } : {}),
-    ...(output !== undefined ? { output: clip(output, TOOL_TEXT_LIMIT) } : {}),
+    ...(output !== undefined ? { output: clipOutput(output, growing) } : {}),
     ...(state.exitCode !== undefined ? { exitCode: state.exitCode } : {}),
-    ...(outputWithoutFiles !== undefined ? { outputWithoutFiles: clip(outputWithoutFiles, TOOL_TEXT_LIMIT) } : {}),
+    ...(outputWithoutFiles !== undefined ? { outputWithoutFiles: clipOutput(outputWithoutFiles, growing) } : {}),
     ...(locations.length ? { locations } : {}),
     ...(state.actions?.length ? { actions: state.actions } : {}),
     ...(diffs.length ? { diffs } : {}),
@@ -781,12 +901,15 @@ function selectConfig(item: unknown, latchMarks: boolean): SessionConfigOption[]
   if (option.type !== 'select' || typeof option.currentValue !== 'string' || !option.options) return []
   function* choices() {
     for (const entry of option.options ?? []) {
-      if ('group' in entry) yield* entry.options
-      else yield entry
+      if (!('group' in entry)) yield { ...entry, group: undefined }
+      else for (const value of entry.options) yield { ...value, group: clip(entry.name.trim(), 200) }
     }
   }
   const values = menu(choices(), 500, entry => entry.value === option.currentValue)
   if (!values.length) return []
+  // Two groups of one name read as one, and the current value of a long list may stand away from its group.
+  const groups = new Set(values.map(value => value.group))
+  const grouped = groups.size > 1 ? [...groups].flatMap(group => values.filter(value => value.group === group)) : values
   return [
     {
       id: option.id,
@@ -794,7 +917,7 @@ function selectConfig(item: unknown, latchMarks: boolean): SessionConfigOption[]
       currentValue: option.currentValue,
       ...(option.category ? { category: option.category } : {}),
       ...(option.description ? { description: clip(option.description, 1000) } : {}),
-      options: values.map(value => {
+      options: grouped.map(value => {
         // Only a wire of Latch's own speaks for Latch here: an ACP agent cannot grey out a mode the person may choose.
         const unavailable = latchMarks ? value._meta?.[UNAVAILABLE_META] : undefined
         return {
@@ -802,6 +925,7 @@ function selectConfig(item: unknown, latchMarks: boolean): SessionConfigOption[]
           name: clip(value.name, 200),
           ...(value.description ? { description: clip(value.description, 1000) } : {}),
           ...(typeof unavailable === 'string' && unavailable ? { unavailable: clip(unavailable, 200) } : {}),
+          ...(value.group ? { group: value.group } : {}),
         }
       }),
     },

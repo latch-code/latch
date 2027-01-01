@@ -21,6 +21,7 @@ import {
   diffStat,
   failureReason,
   isReview,
+  isScreenshot,
   ranDespite,
   rowKind,
   shownToolOutput,
@@ -902,7 +903,16 @@ export const ToolCard = memo(
               </pre>
             )}
             {tail && question && <CodeSideTextQuestion kind="tool" {...question} source={tailRef} answers={false} />}
-            {!imagesGrouped && message?.attachments?.length ? <ToolImages attachments={message.attachments} /> : null}
+            {!imagesGrouped && message?.attachments?.length ? (
+              isScreenshot(message) ? (
+                <ToolImages attachments={message.attachments} />
+              ) : (
+                // Drawn and opened as the image tool's: at its own size, stepping with the turn's other pictures.
+                <div className="tool-images">
+                  <MessageAttachments attachments={message.attachments} output inline />
+                </div>
+              )
+            ) : null}
             {block && (
               <p className="tool-block-line">
                 <VisibleText text={blockedLine(block)} />

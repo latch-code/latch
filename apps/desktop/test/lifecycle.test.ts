@@ -9,6 +9,7 @@ import { BACKUP_EXCLUSION_ATTRIBUTE as HOST_ATTRIBUTE, BACKUP_EXCLUSION_VALUE as
 
 const require = createRequire(import.meta.url)
 const run = promisify(execFile)
+const NOTHING_LEFT = { backgroundTasks: 0, backgroundCommands: 0 }
 
 interface Launch {
   node: string
@@ -61,7 +62,13 @@ interface Supervisor {
 }
 interface KeepAwake {
   view(): KeepAwakeView
-  setActivity(activity: { running: number; waiting: number; schedule?: { next?: string; running: number } }): void
+  setActivity(activity: {
+    running: number
+    waiting: number
+    backgroundTasks?: number
+    backgroundCommands?: number
+    schedule?: { next?: string; running: number }
+  }): void
   setEnabled(enabled: boolean): void
   powerChanged(): void
   stop(): void
@@ -77,6 +84,7 @@ const lifecycle = require('../src/lifecycle.cjs') as {
   LIFECYCLE_CHANNELS: Record<string, string>
   CRASH_LIMIT: number
   BATTERY_LIMIT_MS: number
+  COMMANDS_LIMIT_MS: number
   SCHEDULE_LEAD_MS: number
   SCHEDULE_HOLD_MS: number
   DESKTOP_REPORT_MS: number
@@ -292,7 +300,7 @@ function world(replacementNode?: string) {
   const state = {
     hostJson: undefined as HostState | undefined,
     record: undefined as LaunchRecord | undefined,
-    busy: { running: 0, waiting: 0 },
+    busy: { running: 0, waiting: 0 } as { running: number; waiting: number; backgroundTasks?: number; backgroundCommands?: number },
     extraWork: {} as { terminals?: number; restartBlocked?: true },
     /** What the next started Host does: come up, exit at once, or never answer. */
     nextStart: 'up' as 'up' | 'exit' | 'hang',
@@ -382,13 +390,13 @@ describe('Host supervision', () => {
     expect(w.supervisor.view()).toEqual({ status: 'running', supervised: true, crashes: 0 })
     w.state.busy = { running: 1, waiting: 0 }
     await w.supervisor.check()
-    expect(w.activity.at(-1)).toEqual({ running: 1, waiting: 0, schedule: { running: 0 } })
+    expect(w.activity.at(-1)).toEqual({ running: 1, waiting: 0, ...NOTHING_LEFT, schedule: { running: 0 } })
 
     w.crash()
     // A check made because a request found no Host notices the crash as the regular one does.
     await w.supervisor.check({ prompted: true })
     expect(w.supervisor.view()).toMatchObject({ status: 'restarting', supervised: true, crashes: 1, restartInMs: 1_000 })
-    expect(w.activity.at(-1)).toEqual({ running: 0, waiting: 0, schedule: { running: 0 } })
+    expect(w.activity.at(-1)).toEqual({ running: 0, waiting: 0, ...NOTHING_LEFT, schedule: { running: 0 } })
     expect(w.lines.at(-1)).toBe('Host 意外退出，1 秒后重新启动（10 分钟内第 1 次）。')
     // The same dead process is counted once, however often it is looked at.
     await w.supervisor.check()
@@ -580,7 +588,7 @@ describe('Host supervision', () => {
     w.launched()
     w.state.busy = { running: 1, waiting: 0 }
     await w.supervisor.check()
-    expect(w.activity.at(-1)).toEqual({ running: 1, waiting: 0, schedule: { running: 0 } })
+    expect(w.activity.at(-1)).toEqual({ running: 1, waiting: 0, ...NOTHING_LEFT, schedule: { running: 0 } })
     w.state.answering = false
     // A check because a request failed does not count: a busy Host must not read as not responding after a few of them.
     for (let check = 0; check < 5; check++) await w.supervisor.check({ prompted: true })
@@ -591,16 +599,16 @@ describe('Host supervision', () => {
     await w.supervisor.check()
     // Two checks may be a busy moment; the third in a row is not.
     expect(w.supervisor.view().status).toBe('running')
-    expect(w.activity.at(-1)).toEqual({ running: 1, waiting: 0, schedule: { running: 0 } })
+    expect(w.activity.at(-1)).toEqual({ running: 1, waiting: 0, ...NOTHING_LEFT, schedule: { running: 0 } })
     await w.supervisor.check()
     expect(w.supervisor.view()).toMatchObject({ status: 'unresponsive', supervised: true })
-    expect(w.activity.at(-1)).toEqual({ running: 0, waiting: 0, schedule: { running: 0 } })
+    expect(w.activity.at(-1)).toEqual({ running: 0, waiting: 0, ...NOTHING_LEFT, schedule: { running: 0 } })
     expect(await w.supervisor.restartNow()).toMatchObject({ ok: false, error: 'host-unverified' })
     expect(w.state.terminated).toEqual([])
     w.state.answering = true
     await w.supervisor.check()
     expect(w.supervisor.view().status).toBe('running')
-    expect(w.activity.at(-1)).toEqual({ running: 1, waiting: 0, schedule: { running: 0 } })
+    expect(w.activity.at(-1)).toEqual({ running: 1, waiting: 0, ...NOTHING_LEFT, schedule: { running: 0 } })
     // Gone while not answering: a crash like any other.
     w.state.answering = false
     for (let check = 0; check < 3; check++) await w.supervisor.check()
@@ -618,8 +626,12 @@ describe('Host supervision', () => {
     expect(await w.supervisor.restartNow()).toMatchObject({ ok: false, error: 'host-busy' })
     expect(w.state.terminated).toEqual([])
     w.state.busy = { running: 0, waiting: 0 }
+    w.state.busy = { running: 0, waiting: 0, backgroundTasks: 1 }
+    expect(await w.supervisor.restartNow()).toMatchObject({ ok: false, error: 'host-busy', message: expect.stringContaining('后台') })
+    // Commands left running would hold it for good.
+    w.state.busy = { running: 0, waiting: 0, backgroundCommands: 1 }
     w.state.extraWork = { terminals: 1 }
-    expect(await w.supervisor.restartNow()).toMatchObject({ ok: false, error: 'host-busy' })
+    expect(await w.supervisor.restartNow()).toMatchObject({ ok: false, error: 'host-busy', message: expect.stringContaining('终端') })
     w.state.extraWork = { restartBlocked: true }
     expect(await w.supervisor.restartNow()).toMatchObject({ ok: false, error: 'host-busy' })
     expect(w.state.terminated).toEqual([])
@@ -827,6 +839,57 @@ describe('keeping the Mac awake', () => {
     expect(keepAwake.view()).toMatchObject({ active: true, batteryLimitReached: false })
     expect(views.at(-1)).toMatchObject({ active: true })
     keepAwake.stop()
+  })
+})
+
+describe('keeping awake for work in the background', () => {
+  const idle = { running: 0, waiting: 0 }
+  const open = (battery = false) => {
+    vi.useFakeTimers()
+    const held = new Set<number>()
+    const keepAwake = lifecycle.createKeepAwake({
+      blocker: { start: () => held.add(1) && 1, stop: () => held.delete(1) },
+      onBattery: () => battery,
+    })
+    const after = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms)
+      return held.size > 0
+    }
+    return { keepAwake, after }
+  }
+
+  it('holds for tasks as for a running session, on power and for the same hour on battery', async () => {
+    const power = open()
+    power.keepAwake.setActivity({ ...idle, backgroundTasks: 1, backgroundCommands: 1 })
+    expect(power.keepAwake.view()).toMatchObject({ active: true, cause: 'running' })
+    expect(await power.after(24 * 60 * 60 * 1000)).toBe(true)
+    const battery = open(true)
+    battery.keepAwake.setActivity({ running: 1, waiting: 0 })
+    expect(await battery.after(lifecycle.BATTERY_LIMIT_MS / 2)).toBe(true)
+    battery.keepAwake.setActivity({ ...idle, backgroundTasks: 1 })
+    expect(await battery.after(lifecycle.BATTERY_LIMIT_MS / 2 - 1)).toBe(true)
+    expect(await battery.after(1)).toBe(false)
+  })
+
+  it('holds for commands two hours after nothing else did, and not on battery', async () => {
+    const { keepAwake, after } = open()
+    const left = { ...idle, backgroundCommands: 1 }
+    keepAwake.setActivity({ ...left, running: 1 })
+    expect(await after(lifecycle.COMMANDS_LIMIT_MS)).toBe(true)
+    keepAwake.setActivity(left)
+    expect(await after(lifecycle.COMMANDS_LIMIT_MS - 1)).toBe(true)
+    // Reported again, it is still the same two hours.
+    keepAwake.setActivity(left)
+    expect(await after(1)).toBe(false)
+    keepAwake.setActivity(left)
+    expect(await after(0)).toBe(false)
+    keepAwake.setActivity({ ...left, running: 1 })
+    keepAwake.setActivity(left)
+    expect(await after(lifecycle.COMMANDS_LIMIT_MS - 1)).toBe(true)
+    expect(await after(1)).toBe(false)
+    const battery = open(true)
+    battery.keepAwake.setActivity(left)
+    expect(await battery.after(0)).toBe(false)
   })
 })
 

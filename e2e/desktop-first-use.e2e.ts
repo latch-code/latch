@@ -779,27 +779,13 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           expect(await list.getByRole('group', { name: '提示模板', exact: true }).getByRole('option').count()).toBe(4)
           const native = list.getByRole('group', { name: '命令验收 Harness', exact: true })
           expect(await native.getByRole('option').locator('.ui-suggest-label').allTextContents()).toEqual(['/init'])
-          // Native commands, templates and Latch actions retain their own sources; recent insertions come first.
-          const actions = list.getByRole('group', { name: 'Latch', exact: true }).getByRole('option')
-          expect((await actions.locator('.ui-suggest-label').allTextContents()).toSorted()).toEqual(
-            ['/clear', '/btw', '/fork', '/new', '/model', '/think', '/permissions', '/changes', '/team', '/review'].toSorted(),
-          )
-          const disabled = await actions.evaluateAll(rows => rows.map(row => row.getAttribute('aria-disabled') === 'true'))
-          expect(disabled).toEqual(disabled.toSorted((a, b) => Number(a) - Number(b)))
+          // Native commands and templates keep their own sources and recent insertions come first; `/` belongs to this
+          // Harness, so none of Latch's own actions is listed.
           expect(await list.getByRole('group').evaluateAll(groups => groups.map(group => group.getAttribute('aria-label')))).toEqual([
             '最近',
             '命令验收 Harness',
             '提示模板',
-            'Latch',
           ])
-          // /btw is listed where the session cannot fork into a side question, disabled with its reason.
-          expect(
-            await list
-              .getByRole('group', { name: 'Latch', exact: true })
-              .getByRole('option')
-              .filter({ hasText: '/btw' })
-              .getAttribute('aria-disabled'),
-          ).toBe('true')
           for (const option of await list.getByRole('option').all()) {
             const disabled = (await option.getAttribute('aria-disabled')) === 'true'
             if (disabled) expect((await option.locator('.ui-suggest-description').textContent())?.trim()).not.toBe('')

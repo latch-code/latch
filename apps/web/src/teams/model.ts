@@ -3,6 +3,7 @@ import {
   TEAM_RETURN_HEADING,
   canPropose,
   isBackingSession,
+  opensTurn,
   type CustomAgentSummary,
   type DeviceScope,
   type FileMention,
@@ -259,13 +260,13 @@ export const memberAtWork = (state: TeamMemberState): boolean => state === 'star
 /** Nothing more is waited for from it: neither at work nor queued. */
 export const memberEnded = (state: TeamMemberState): boolean => state !== 'queued' && !memberAtWork(state)
 
-/** The turn owning `messageId`: the non-steered user turn holding it, or the lead turn before any prompt. */
+/** The turn owning `messageId`, by the key `turnsOf` gives it: its opening message, or the lead turn before any. */
 export function turnKeyForMessage(messageId: string | undefined, messages: readonly Message[]): string | undefined {
   const at = messageId === undefined ? -1 : messages.findIndex(message => message.id === messageId)
   if (at < 0) return undefined
   for (let index = at; index >= 0; index--) {
     const message = messages[index]!
-    if (message.role === 'user' && !message.steered) return message.id
+    if (opensTurn(message)) return message.id
   }
   return messages[0] ? `lead:${messages[0].id}` : undefined
 }

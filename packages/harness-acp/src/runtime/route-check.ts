@@ -207,14 +207,3 @@ export function assertStart(input: CreateTaskInput): void {
   }
   assertPrompt(input.prompt, input.requestId, input.attachments)
 }
-
-/** A prompt that starts with one of the harness's own mode commands is never sent (`HarnessProfile.modeCommands`). */
-export function assertNoModeCommand(ctx: RuntimeContext, prompt: string): void {
-  const named = /^\s*\/(\S+)/u.exec(prompt)?.[1]
-  if (named === undefined || !ctx.selection.profile?.modeCommands?.includes(named)) return
-  throw new AppError(
-    409,
-    'mode-command-refused',
-    `Latch 不转发 /${named}：它在 ${ctx.agent.name} 里改变权限档位，但不经 ACP 报告，Latch 记录的档位会与实际不符。`,
-  )
-}

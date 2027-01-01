@@ -41,7 +41,7 @@ sources:
 Latch 绝不调用 `authenticate`、绝不读取钥匙串或 CLI 登录令牌文件，仅调用官方程序自身命令并只读解析状态（测试 Host 未传 `loginPrograms` 时不执行任何真实命令）：
 
 - **Linux SSH 上的 Antigravity**：经 SSH 启动或安装的 Linux Host（含 systemd 用户服务）在已验证个人预设中自动注入 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`（独立计入 `launchHash`），复用 SSH 终端的文件令牌存储而不碰密钥内容。
-- **登录入口与终端执行**：优先采用握手 `authMethods` 声明的 `type: 'terminal'` 方法（仅运行会话确认过的同一程序加安全参数与非保留 `env`，路径变化回 409 `login-program-changed`，不把定义的秘密环境变量写进脚本），无则回退 `AgentPreset.login`（Claude 设 `signIn` 仅展示文字说明，无登录按钮）。`POST /link/api/harnesses/:id/login-terminal` 限本机 `host.sock` + `run`（写 `agent.login.opened` 审计）：桌面有内置终端时开命名底部终端（`0` 退出自动重查状态），否则在 macOS 生成自删 `0700` `.command` 交系统终端打开（绑定账号进入该账号目录，不透传外部 shell 其他 API 密钥）。宣告 `agentCapabilities.auth.logout` 的 Agent 支持空闲时 `POST /link/api/harnesses/:id/logout`（写 `agent.logout` 审计，运行中回 409 `harness-busy`）。
+- **登录入口与终端执行**：优先采用握手 `authMethods` 声明的 `type: 'terminal'` 方法（仅运行会话确认过的同一程序加安全参数与非保留 `env`，路径变化回 409 `login-program-changed`，不把定义的秘密环境变量写进脚本），无则回退 `AgentPreset.login`（Claude 设 `signIn` 仅展示文字说明，无登录按钮）。`POST /link/api/harnesses/:id/login-terminal` 限本机 `host.sock` + `run`（写 `agent.login.opened` 审计）：桌面有内置终端时开命名底部终端（`0` 退出自动重查状态），否则在 macOS 生成自删 `0700` `.command` 交系统终端打开（绑定账号进入该账号目录，不透传外部 shell 其他 API 密钥）。宣告 `agentCapabilities.auth.logout` 的 Agent 支持空闲时 `POST /link/api/harnesses/:id/logout`（写 `agent.logout` 审计，运行中回 409 `harness-busy`）。登录结束后（Latch 终端里的命令退出，或系统终端打开登录后首次核对为已登录），同一定义下空闲且能恢复会话的进程一并停止，下一轮由新进程读到新登录（Codex 0.180 不会自己重读）；运行中或有后台工作的不动。
 - **多通道无会话状态汇总（`POST /link/api/harnesses/:id/login-status`，`run`，写 `agent.login.requested`/`checked` 审计，缓存 30 秒，`fresh` 限 2 秒防抖强制重查；未登录提示与 10 天/24 小时到期提醒均不阻断发送）**：
   1. **进程实时推送与 ACP 查询**：`_auth/status_update` 仅取 `kind` 与无 `@` 脱敏 `label`（≤ 80 字，丢弃邮箱/组织，走网关进程忽略）；宣告 `agentCapabilities.auth.status` 时握手后异步问 `auth/status` 并订阅 `auth/status_update`（未得明确值前保留会话运行观察态 `observed: true`）。
   2. **无会话状态命令（`loginStatus`，10 秒超时，输出阅后即弃）**：Antigravity `1.5.28+` 个人版跑 `agy login --status`（0 已登 / 1 未登）；Codex 跑 `codex login status`（退出 1 且含 `Not logged in` 判未登）；Claude 跑 `claude auth status --json`（或适配器 `--cli`，仅取 `loggedIn`/`apiKeySource`/`apiProvider`/`loginExpiresAt`）；Cursor ACP 跑 `cursor-agent status --format json`；OpenCode 跑 `opencode auth list --format json`（非空 `connections` 判已登，空回 `unknown` 兼容免登本地模型）；pi 带 `PI_OFFLINE=1 --no-extensions … --list-models`。
@@ -72,7 +72,9 @@ Latch 绝不调用 `authenticate`、绝不读取钥匙串或 CLI 登录令牌文
 
 ### DeepSeek Harness 的会话日志
 
-仅当启用 `cliUsage`、满足同上官方预设与 `--dump-config` 校验、非网关且非外部接入的轮次未自报 token 时，在轮次结束 1 秒后以 `O_NOFOLLOW` 只读流式解压 `<默认或绑定 DSH_HOME>/sessions/<projectKey(cwd)>/<UUID>/session.v4.jsonl.zstd`（`apps/host/src/cli-usage.ts`，压缩 ≤ 64 MiB、解压 ≤ 256 MiB、单行 ≤ 16 MiB、≤ 10 万事件、10 秒超时）：核对首行 v4 头 ID 与 `cwd` 后，仅当全部 dsh 轮次完整落在本轮时间窗内、每条 `assistant/message` 均含 `usage` 且未建过子 Agent 时，将输入（加回缓存）与输出累加写入 `usage/turns-*.jsonl`（不写 `TurnStats`、失败静默）。
+轮次的 token 通常由 Latch 的 `latch-activity` 插件报告（[DeepSeek Harness](commands-and-turns.md#各家的命令与私有方法)）。仅当启用 `cliUsage`、满足同上官方预设与 `--dump-config` 校验、非网关且非外部接入的轮次未自报 token 时，在轮次结束 1 秒后以 `O_NOFOLLOW` 只读流式解压 `<默认或绑定 DSH_HOME>/sessions/<projectKey(cwd)>/<UUID>/session.v4.jsonl.zstd`（`apps/host/src/cli-usage.ts`，压缩 ≤ 64 MiB、解压 ≤ 256 MiB、单行 ≤ 16 MiB、≤ 10 万事件、10 秒超时）：核对首行 v4 头 ID 与 `cwd` 后，仅当全部 dsh 轮次完整落在本轮时间窗内、每条 `assistant/message` 均含 `usage` 且未建过子 Agent 时，将输入（加回缓存）与输出累加写入 `usage/turns-*.jsonl`（不写 `TurnStats`、失败静默）。
+
+DSH 自带的 `session-log-deepseek` 插件默认随发往 `deepseek.com` 的模型请求上传会话事件，`DSH_TELEMETRY_DISABLED` 对它不起作用。经 Latch 网关时关闭；使用本人登录时 Latch 不改这项设置，不想上传就在 DSH 的配置里把该插件设为 `enabled: false`。
 
 ## 经 Latch 使用模型服务
 
@@ -90,6 +92,7 @@ Latch 绝不调用 `authenticate`、绝不读取钥匙串或 CLI 登录令牌文
 | Grok Build（实验性） | 三种协议 | `1.0.77` | 私有 `GROK_HOME` 写 0600 `config.toml` 并禁用从真实 HOME 继承的 Claude/Cursor MCP、插件与钩子；**`credentialInherited`** |
 | Antigravity、Cursor | 不支持（`ownModelsOnly`） | — | Cursor 推理走自有云端；Antigravity Gemini API key 路线网关暂未实现 Gemini 协议 |
 
+- **DeepSeek Harness 的压缩起点**：由 `profiles/dsh.ts` 的 `dshWindowBudget` 按窗口显式给出，各版本相同：64K 与 128K 的 62.5%、200K 的 71%、更大窗口的 80%。0.4.0 起其自有默认（预留之外的 90%）晚于它内置 pi-ai 缩减回复上限的位置，对话写满后不会压缩，每条回复只剩 1 个 token 且不报错。
 - **子进程凭据清理与 `credentialInherited`**：所有经环境注入回环凭据 `lmg1.` 的 Harness 在挂载 Latch 自有 MCP 服务器（技能、浏览器、`latch-mcp` 桥）时均显式置空凭据变量；但 Qwen、goose、Grok 无官方工具子进程环境清理开关，其运行的 shell 命令、钩子与自有 MCP 仍可读到该短期回环凭据（仅限本机当前会话已选服务有效，进程退出即废，界面悬停明确提示 `credentialInherited`）。交付前强制校验 0600 临时目录无符号链接、变量名全在 `envNames` 白名单且 CLI 版本已过门槛，异步准备后二次复核命令与项目授权（失败即吊销凭据）。
 
 ## 新版本提示

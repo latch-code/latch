@@ -1246,7 +1246,8 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       const workspaceFlag = flags.get('--workspace')
       let approved: boolean | undefined
       if (existing) {
-        const running = existing.info.activity?.running ?? existing.info.activeSessions
+        // A session whose background tasks go on after its turn is at work too.
+        const running = (existing.info.activity?.running ?? existing.info.activeSessions) + (existing.info.activity?.backgroundTasks ?? 0)
         const waiting = existing.info.activity?.waiting ?? 0
         const terminals = existing.info.terminals ?? 0
         if (running + waiting + terminals > 0 && !force) {
@@ -2776,7 +2777,8 @@ export async function restartManagedSystemdHost({
   if (!current || current.pid !== previous.pid || current.instanceId !== previous.instanceId || current.hostId !== previous.hostId) {
     throw new CliError('所选 Host 已变化，未重启。请重新连接后再试。')
   }
-  if (!force && (current.activity?.running ?? current.activeSessions) + (current.activity?.waiting ?? 0) + (current.terminals ?? 0) > 0) {
+  const { running = current.activeSessions, waiting = 0, backgroundTasks = 0 } = current.activity ?? {}
+  if (!force && running + waiting + backgroundTasks + (current.terminals ?? 0) > 0) {
     throw new CliError('Host 刚刚开始处理新任务，未重启。请在空闲后再试。')
   }
   await run('systemctl', ['--user', 'restart', unit], { env, timeout: 15_000 })

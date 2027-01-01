@@ -88,8 +88,8 @@ it('keeps ten thousand small pieces of one reply whole and in order, in a few wr
   const bridge = await fixture.open()
   const first = await fixture.start(bridge, 'echo warm')
   await settled(bridge, first)
-  const store = (bridge as unknown as { store: { write(...args: unknown[]): Promise<void> } }).store
-  const writes = vi.spyOn(store, 'write')
+  const store = (bridge as unknown as { store: { commit(...args: unknown[]): Promise<number> } }).store
+  const writes = vi.spyOn(store, 'commit')
   const began = performance.now()
   await fixture.prompt(bridge, first, 'burst 10000')
   const detail = await settled(bridge, first, 20_000)

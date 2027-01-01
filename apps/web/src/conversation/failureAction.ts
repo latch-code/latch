@@ -5,6 +5,7 @@ const COPY = defineCopy(
     retry: '重试',
     harness: '打开设置 › Harness',
     model: '换个模型',
+    account: '换账号',
     providers: '打开设置 › 模型服务',
     continue: '在新会话中继续',
     reseed: '带文字记录重新开始',
@@ -14,6 +15,7 @@ const COPY = defineCopy(
     retry: 'Retry',
     harness: 'Open Settings › Harness',
     model: 'Choose another model',
+    account: 'Switch account',
     providers: 'Open Settings › Model services',
     continue: 'Continue in new session',
     reseed: 'Start over with a text record',
@@ -58,7 +60,7 @@ const MODEL = new Set([
 /** The model service refused the key, or Latch may not reach it: the fix is in 设置 › 模型服务. */
 const PROVIDERS = new Set(['egress-denied', 'invalid-url', 'model-gateway-unavailable', 'http-401', 'http-403'])
 /** This session cannot go on as it is; a new one from its record can. */
-const CONTINUE = new Set(['harness-session-lost', 'permission-drift', 'project-config-changed', 'l3-confirmation-missing'])
+const CONTINUE = new Set(['context-full', 'harness-session-lost', 'permission-drift', 'project-config-changed', 'l3-confirmation-missing'])
 /**
  * The agent refused its own record of the session after an account move (Codex's encrypted reasoning, Claude's thinking
  * signatures): a new native session with the text record goes on.
@@ -80,6 +82,12 @@ export function failureAction(code: string | undefined): FailureAction {
   if (NONE.has(code)) return 'none'
   return 'retry'
 }
+
+/**
+ * A used-up account (`usage-limited`) has two ways on: what goes on now, which opens the model panel, and after it what
+ * sends the turn again once the limit ends (`failureAction` says 重试 for it).
+ */
+export const limitStepLabel = (otherAccount: boolean): string => (otherAccount ? COPY.account : COPY.model)
 
 export const FAILURE_ACTION_LABEL: Record<Exclude<FailureAction, 'none'>, string> = {
   get retry() {

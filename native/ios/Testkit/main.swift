@@ -110,6 +110,7 @@ do {
         stage = "reconnect-rules"
         result = try await runReconnectRules()
     case "phoneProjection": result = try phoneProjectionFixture(input)
+    case "phoneLineDiff": result = try phoneLineDiffFixture(data)
     case "taskStreamProjection": result = try taskStreamFixture(input)
     case "taskStreamBoundary": result = try taskStreamBoundaryFixture(input)
     case "phoneHelperCreate": result = try phoneHelperCreateFixture(input)
@@ -171,6 +172,9 @@ do {
     case "nativeActions":
         stage = "actions"
         result = try await runNativeActions(input)
+    case "nativeRunControls":
+        stage = "run controls"
+        result = try await runNativeRunControls(input)
     case "nativeAgents":
         stage = "agents"
         result = try await runNativeAgents(input)

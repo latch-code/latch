@@ -23,7 +23,7 @@ public enum PhoneQuestionField {
                     guard item["optional"].bool else { return nil }
                     if payload["asyncReply"] != nil { continue }
                 }
-                guard problem(item, text: text) == nil else { return nil }
+                guard problem(item, chosen: selected.count, text: text) == nil else { return nil }
                 var fields: [String: NativeJSON] = ["questionId": .string(id), "optionIds": .array(selected.sorted().map(NativeJSON.string))]
                 if !text.isEmpty { fields["other"] = .string(text) }
                 answers.append(.object(fields))
@@ -58,12 +58,15 @@ public enum PhoneQuestionField {
         if let max = bound(item["maximum"]) { hints.append("最大 \(show(max))") }
         return hints.joined(separator: " · ")
     }
-    public static func problem(_ item: NativeJSON, text: String) -> String? {
+    /** `chosen`: how many of the options are chosen. An untouched question has no problem; whether it may stay so is `optional`. */
+    public static func problem(_ item: NativeJSON, chosen: Int = 0, text: String) -> String? {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if input.isEmpty { return nil }
+        if input.isEmpty && chosen == 0 { return nil }
         if input.utf16.count > 2000 { return "回答不能超过 2000 个字符" }
-        if item["input"].string == "options" { return "请从选项中选择" }
-        guard let kind = item["input"].string, kind == "integer" || kind == "number" else { return nil }
+        if !input.isEmpty && item["input"].string == "options" { return "请从选项中选择" }
+        guard let kind = item["input"].string, kind == "integer" || kind == "number" else {
+            return limitProblem(item, chosen: chosen, own: input)
+        }
         guard input.allSatisfy({ "0123456789+-.eE".contains($0) }),
               let number = Double(input), number.isFinite,
               kind != "integer" || (number.rounded() == number && abs(number) <= Double(LinkBytes.maximumInteger)),
@@ -254,6 +257,9 @@ public struct PhoneRunStatus: Equatable, Sendable {
     public let clock: String?
 }
 public struct PhoneRunEnd: Equatable, Sendable {
+    /** What a reason the Host gave leaves to do; with one, the run's line stands in for the turn's own note. */
+    public enum Way: Sendable { case resend, signIn, newSession }
+    public let way: Way?
     public let failed: Bool
     public let text: String
     public let unknown: [String]
@@ -410,13 +416,7 @@ public struct PhoneTranscriptTurns: Sendable {
     }
 
     private static func computeLastTurnStart(in combined: [NativeJSON]) -> Int {
-        guard !combined.isEmpty else { return 0 }
-        for index in stride(from: combined.count - 1, through: 0, by: -1) {
-            if combined[index]["role"].string == "user" && !combined[index]["steered"].bool {
-                return index
-            }
-        }
-        return 0
+        combined.lastIndex(where: PhoneConversation.opensTurn) ?? 0
     }
 
     /** After checking the old prefix, regroup only the last turn, even when its prompt is on an earlier page. */
@@ -431,7 +431,7 @@ public struct PhoneTranscriptTurns: Sendable {
         guard localStart <= oldMessages.count, localStart <= newMessages.count else { return nil }
         for idx in 0..<localStart where oldMessages[idx] != newMessages[idx] { return nil }
         let tailSlice = lastStart < held.count ? Array(held[lastStart...]) + newMessages : Array(newMessages[localStart...])
-        guard let first = tailSlice.first, lastStart == 0 || (first["role"].string == "user" && !first["steered"].bool) else { return nil }
+        guard let first = tailSlice.first, lastStart == 0 || PhoneConversation.opensTurn(first) else { return nil }
         let tailTurns = PhoneConversation.turns(tailSlice)
         var prefix: [PhoneTurn] = []
         prefix.reserveCapacity(previousSettled.count - 1 + tailTurns.count)
@@ -466,6 +466,14 @@ public struct PhoneTranscriptTurns: Sendable {
         guard a[a.count - 1] == b[b.count - 1], a[0] == b[0] else { return false }
         return a == b
     }
+}
+
+public struct PhoneSteerNote: Equatable, Sendable {
+    public enum Tone: Sendable { case plain, amber, red }
+    public let words: String
+    public var tone = Tone.plain
+    /** The turn is at a command, which could go on in the background so that the message is read. */
+    public var waitsForCommand = false
 }
 
 public enum PhoneConversation {
@@ -587,11 +595,17 @@ public enum PhoneConversation {
               start <= total, Int(total) - Int(start) == detail["messages"].array.count else { return nil }
         return (Int(start), Int(total))
     }
+    /**
+     * Whether a message opens a turn, as the web's `opensTurn`: a person's message, or the row of a turn the Harness began
+     * by itself (`ownTurn`). Text added to a running turn (`steered`) stays in that turn.
+     */
+    public static func opensTurn(_ message: NativeJSON) -> Bool {
+        (message["role"].string == "user" && !message["steered"].bool) || message["ownTurn"] != .null
+    }
     public static func turns(_ messages: [NativeJSON]) -> [PhoneTurn] {
         var result: [PhoneTurn] = []
         for message in messages {
-            // Text added to a running turn (`steered`) stays in that turn.
-            if message["role"].string == "user" && !message["steered"].bool { result.append(PhoneTurn(id: message["id"].string ?? "user:\(result.count)", user: message, replies: [])) }
+            if opensTurn(message) { result.append(PhoneTurn(id: message["id"].string ?? "user:\(result.count)", user: message, replies: [])) }
             else if result.isEmpty { result.append(PhoneTurn(id: "lead:" + (message["id"].string ?? ""), user: nil, replies: [message])) }
             else { result[result.count - 1].replies.append(message) }
         }
@@ -854,18 +868,29 @@ public enum PhoneConversation {
         return "other"
     }
     private static func isQuestion(_ message: NativeJSON) -> Bool { message["toolName"].string == "ask_user" }
+    /** A question that is still open stands in its card above the input; its row has nothing to say before it is answered. */
+    static func openQuestion(_ message: NativeJSON) -> Bool {
+        isQuestion(message) && ["queued", "running"].contains(message["state"].string ?? "")
+    }
     private static func hasProse(_ message: NativeJSON) -> Bool {
         !(message["text"].string ?? "").isEmpty || !message["attachments"].array.isEmpty || !message["suggestedQuestions"].array.isEmpty
     }
-    /** A status line only needs to know if the first block exists, without grouping the command history. */
+    /**
+     * A status line only needs to know if the first block exists, without grouping the command history. A line that is
+     * neither a step nor an answer (what the person added to the turn, a question they answered) owns no progress: the
+     * wait starts anew below it, unless a step above still runs.
+     */
     public static func waitingForReply(_ turn: PhoneTurn) -> Bool {
-        turn.replies.allSatisfy {
+        let note = turn.replies.lastIndex { $0["role"].string != "assistant" && ($0["role"].string != "tool" || isQuestion($0)) }
+        if let note, turn.replies[...note].contains(where: { $0["role"].string == "tool" && $0["state"].string == "running" }) { return false }
+        return turn.replies[(note.map { $0 + 1 } ?? 0)...].allSatisfy {
             $0["role"].string == "assistant" && ($0["reasoning"].string ?? "").isEmpty && !hasProse($0)
         }
     }
     /**
      * Each block's finished steps joined into runs, live as settled (`PhoneWorkRuns`). In a running turn the last reply,
-     * a thought whose answer has not begun, is still streaming and stays out of a run until it settles.
+     * a thought whose answer has not begun, is still streaming and stays out of a run until it settles. Without
+     * `includeWork` a step that made a picture or a file still shows it, in the block and under the key it had before.
      */
     public static func blocks(_ turn: PhoneTurn, settled: Bool, includeWork: Bool = true) -> [PhoneTurnBlock] {
         var blocks: [PhoneTurnBlock] = [], work: [PhoneWorkItem] = []
@@ -878,7 +903,11 @@ public enum PhoneConversation {
             case let .tool(message), let .thinking(message): id = message["id"].string ?? ""
             case .run: id = ""
             }
-            blocks.append(.work(key: "work:" + id, items: PhoneWorkRuns.join(work, liveId: liveId))); work = []
+            let items = includeWork ? PhoneWorkRuns.join(work, liveId: liveId) : work.filter { item in
+                if case let .tool(message) = item { !message["attachments"].array.isEmpty } else { false }
+            }
+            if !items.isEmpty { blocks.append(.work(key: "work:" + id, items: items)) }
+            work = []
         }
         for message in turn.replies {
             let role = message["role"].string
@@ -886,15 +915,16 @@ public enum PhoneConversation {
                 flush(); blocks.append(.ui(message)); continue
             }
             if role == "tool" && !isQuestion(message) {
-                if includeWork { work.append(.tool(message)) }
+                work.append(.tool(message))
                 continue
             }
             if role == "assistant" {
-                if includeWork && !(message["reasoning"].string ?? "").isEmpty { work.append(.thinking(message)) }
+                if !(message["reasoning"].string ?? "").isEmpty { work.append(.thinking(message)) }
                 if !hasProse(message) { continue }
                 flush(); blocks.append(.prose(message)); continue
             }
-            flush(); blocks.append(.note(message))
+            flush()
+            if !openQuestion(message) { blocks.append(.note(message)) }
         }
         flush()
         return blocks
@@ -914,7 +944,7 @@ public enum PhoneConversation {
             return PhoneKeyed(id: id, element: element)
         }
     }
-    private static func hasAnswerText(_ message: NativeJSON) -> Bool {
+    static func hasAnswerText(_ message: NativeJSON) -> Bool {
         message["role"].string == "assistant" && message["text"].string?.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) != nil
     }
     public static func turnText(_ turn: PhoneTurn) -> String {
@@ -981,19 +1011,21 @@ public enum PhoneConversation {
         return (["已工作" + (spent.map { " " + $0 } ?? "")] + (failed > 0 ? ["\(failed) 步失败"] : []) + (rejected > 0 ? ["\(rejected) 步被拒绝"] : [])
             + (denied > 0 ? ["模型拦下 \(denied) 次"] : []) + (ruled > 0 ? ["规则拦下 \(ruled) 次"] : [])).joined(separator: " · ")
     }
-    private static let toolCodePrefix = try! NSRegularExpression(pattern: "^TOOL_[A-Z_]+:\\s*")
+    private static let toolCodePrefix = try! NSRegularExpression(pattern: "^(?:TOOL_[A-Z_]+|QUESTION_CLOSED):\\s*")
     private static let shellWrapperPrefix = try! NSRegularExpression(pattern: #"^(?:/usr/bin/env\s+)?(?:/bin/|/usr/bin/)?(?:zsh|bash|sh)\s+-(?:l?c|cl)\s+"#)
 
+    /** A row's words without the runtime's code in front, which is not for a person. */
+    public static func withoutCode(_ text: String) -> String {
+        guard text.hasPrefix("TOOL_") || text.hasPrefix("QUESTION_"),
+              let match = toolCodePrefix.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)),
+              let range = Range(match.range, in: text) else { return text }
+        return String(text[range.upperBound...])
+    }
     /** One line for a failed row: the first line it reported, without the runtime's code, and cut. */
     public static func failureReason(_ message: NativeJSON) -> String {
         var output = message["tool"]["output"].string ?? message["text"].string ?? ""
         if output.hasPrefix("APPROVAL_REJECTED:") { output = String(output.dropFirst(18)) }
-        var line = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
-        if line.hasPrefix("TOOL_"),
-           let match = toolCodePrefix.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)),
-           let swiftRange = Range(match.range, in: line) {
-            line.removeSubrange(swiftRange)
-        }
+        let line = withoutCode(output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? "")
         if line.isEmpty { return "没有成功" }
         return line.count > 120 ? String(line.prefix(120)) + "…" : line
     }
@@ -1154,11 +1186,11 @@ public enum PhoneConversation {
         }()
     }
     private static let diffCache = DiffCacheStore()
-    /** Line diff. Above a million LCS cells the changed middle reads as a full replacement, as the desktop draws it. */
+    /** The shortest line diff. Beyond the limit of `PhoneLineDiff` the changed middle reads as replaced, as on the web. */
     public static func diffLines(old: String?, new: String) -> [PhoneDiffLine] {
         lineDiff(old: old, new: new, requireComplete: false) ?? []
     }
-    /** Pre-warms `diffCache` off the main thread for every edit diff in a turn so `TurnView` renders without LCS stalls. */
+    /** Pre-warms `diffCache` off the main thread for every edit diff in a turn so `TurnView` renders without waiting for one. */
     public static func warmDiffs(for turn: PhoneTurn) {
         for message in turn.replies where message["role"].string == "tool" {
             for diff in applied(message) where diff["path"].string != nil {
@@ -1181,36 +1213,16 @@ public enum PhoneConversation {
            hit.new.utf8.elementsEqual(new.utf8) {
             return hit.lines
         }
-        let a = lines(oldText), b = lines(new)
-        var start = 0
-        while start < a.count, start < b.count, a[start] == b[start] { start += 1 }
-        var endA = a.count, endB = b.count
-        while endA > start, endB > start, a[endA - 1] == b[endB - 1] { endA -= 1; endB -= 1 }
-        let replaceMiddle = (endA - start) * (endB - start) > 1_000_000
-        if requireComplete && replaceMiddle { return nil }
-        var result = a[0..<start].map { PhoneDiffLine(kind: .context, text: $0) }
-        let midA = Array(a[start..<endA]), midB = Array(b[start..<endB]), m = midA.count, n = midB.count
-        if replaceMiddle {
-            result += midA.map { PhoneDiffLine(kind: .remove, text: $0) } + midB.map { PhoneDiffLine(kind: .add, text: $0) }
-        } else {
-            let width = n + 1
-            var table = [UInt32](repeating: 0, count: (m + 1) * width)
-            if m > 0, n > 0 {
-                for i in stride(from: m - 1, through: 0, by: -1) {
-                    for j in stride(from: n - 1, through: 0, by: -1) {
-                        table[i * width + j] = midA[i] == midB[j] ? table[(i + 1) * width + j + 1] + 1 : max(table[(i + 1) * width + j], table[i * width + j + 1])
-                    }
-                }
-            }
-            var i = 0, j = 0
-            while i < m, j < n {
-                if midA[i] == midB[j] { result.append(PhoneDiffLine(kind: .context, text: midA[i])); i += 1; j += 1 }
-                else if table[(i + 1) * width + j] >= table[i * width + j + 1] { result.append(PhoneDiffLine(kind: .remove, text: midA[i])); i += 1 }
-                else { result.append(PhoneDiffLine(kind: .add, text: midB[j])); j += 1 }
-            }
-            result += midA[i...].map { PhoneDiffLine(kind: .remove, text: $0) } + midB[j...].map { PhoneDiffLine(kind: .add, text: $0) }
+        let a = lines(oldText), b = lines(new), (runs, complete) = PhoneLineDiff.commonRuns(a, b)
+        if requireComplete && !complete { return nil }
+        var result: [PhoneDiffLine] = [], i = 0, j = 0
+        // Each changed stretch lists what it removes first.
+        for run in runs {
+            result += a[i..<run.old].map { PhoneDiffLine(kind: .remove, text: $0) }
+            result += b[j..<run.new].map { PhoneDiffLine(kind: .add, text: $0) }
+            i = run.old + run.length; j = run.new + run.length
+            result += a[run.old..<i].map { PhoneDiffLine(kind: .context, text: $0) }
         }
-        result += a[endA...].map { PhoneDiffLine(kind: .context, text: $0) }
         if oldText.utf8.count + new.utf8.count <= 262_144 {
             diffCache.cache.setObject(DiffCacheEntry(old: oldText, new: new, requireComplete: requireComplete, lines: result), forKey: cacheKey)
         }
@@ -1351,6 +1363,20 @@ public enum PhoneConversation {
         if bytes < 1_073_741_824 { return String(format: "%.1f MB", Double(bytes) / 1_048_576.0) }
         return String(format: "%.1f GB", Double(bytes) / 1_073_741_824.0)
     }
+    /** Over a message of the person: what became of one added to a running turn, and of a turn's own that was never taken. */
+    public static func steerNote(_ message: NativeJSON) -> PhoneSteerNote? {
+        let delivery = message["steerDelivery"].string
+        guard message["steered"].bool else {
+            return delivery == "not-delivered" ? PhoneSteerNote(words: "未送达", tone: .red) : nil
+        }
+        return switch delivery {
+        case "pending": PhoneSteerNote(words: "已提交，等待读取", waitsForCommand: message["steerWaitsFor"].string == "command")
+        case "consumed": PhoneSteerNote(words: "本轮已读取")
+        case "not-delivered": PhoneSteerNote(words: "追加未送达", tone: .red)
+        case "unknown": PhoneSteerNote(words: "未确认是否读取", tone: .amber)
+        default: PhoneSteerNote(words: "已追加到本轮")
+        }
+    }
     /** Under the person's latest bubble, until the agent starts answering. */
     public static func delivery(_ detail: NativeJSON, turn: PhoneTurn) -> String? {
         let activity = detail["summary"]["live"]["activity"].string
@@ -1399,14 +1425,15 @@ public enum PhoneConversation {
         let resultLine = result.map { $0 + (checked ? " · 已核对" : "，请核对") }
         let uncertain = resultLine.map { " · " + $0 } ?? ""
         switch end["reason"].string {
-        case "process-exited": return PhoneRunEnd(failed: true, text: engine + " 已退出 · 这一轮没有完成" + uncertain, unknown: unknown)
-        case "login-required": return PhoneRunEnd(failed: true, text: engine + " 还没登录 · 在 Mac 的终端里登录后重试" + uncertain, unknown: unknown)
-        case "forced-stop": return PhoneRunEnd(failed: false, text: "已强制停止" + uncertain, unknown: unknown)
-        case "host-stopped": return PhoneRunEnd(failed: false, text: "Latch 重启时中断" + uncertain, unknown: unknown)
-        case "turn-ended": return resultLine.map { _ in PhoneRunEnd(failed: false, text: engine + " 结束了这一轮" + uncertain, unknown: unknown) }
+        case "process-exited": return PhoneRunEnd(way: .resend, failed: true, text: engine + " 已退出 · 这一轮没有完成" + uncertain, unknown: unknown)
+        case "login-required": return PhoneRunEnd(way: .signIn, failed: true, text: engine + " 还没登录 · 在 Mac 的终端里登录后重试" + uncertain, unknown: unknown)
+        // What was still running when it was forced has to be checked before anything is sent again.
+        case "forced-stop": return PhoneRunEnd(way: count > 0 && checked ? .resend : .newSession, failed: false, text: "已强制停止" + uncertain, unknown: unknown)
+        case "host-stopped": return PhoneRunEnd(way: .resend, failed: false, text: "Latch 重启时中断" + uncertain, unknown: unknown)
+        case "turn-ended": return resultLine.map { _ in PhoneRunEnd(way: .newSession, failed: false, text: engine + " 结束了这一轮" + uncertain, unknown: unknown) }
         default:
             let failed = summary["status"].string == "failed" || (summary["status"].string == "idle" && summary["runOutcome"].string == "failed")
-            return resultLine.map { PhoneRunEnd(failed: failed, text: failed ? "上次运行失败 · " + $0 : $0, unknown: unknown) }
+            return resultLine.map { PhoneRunEnd(way: nil, failed: failed, text: failed ? "上次运行失败 · " + $0 : $0, unknown: unknown) }
         }
     }
     private static let riskWords = ["code-root": "Latch 自己的代码", "protected-path": "受保护的文件", "outside-workspace": "在项目文件夹之外",
@@ -1591,6 +1618,16 @@ public enum PhoneConversation {
     }
     /** The line drawn above a turn whose prompt began a new context. */
     public static func divider(_ turn: PhoneTurn) -> String? { turn.user?["freshContext"].bool == true ? "清空了上下文" : nil }
+    /** The line that stands for the message of a turn the Harness began by itself; nil when a person's message opened it. */
+    public static func ownTurn(_ turn: PhoneTurn) -> (words: String, timer: Bool)? {
+        guard let own = turn.user?["ownTurn"], own != .null else { return nil }
+        switch own["cause"].string {
+        case "timer": return ("定时继续", true)
+        case "background": return ("后台任务结束后继续", false)
+        case "goal": return ("继续目标", false)
+        default: return ("自行继续", false)
+        }
+    }
     /** How outside content reached this turn, as its stored message says. */
     public static func origin(_ turn: PhoneTurn) -> String? {
         switch turn.user?["origin"].string {

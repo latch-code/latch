@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAcpStore, emptyAcpState } from '../src/store.ts'
 import { describe, expect, it } from 'vitest'
-import { promptBlocks, checkedAttachments } from '../src/attachments.ts'
+import { promptBlocks, checkedAttachments, refusedPicture } from '../src/attachments.ts'
 import type { AttachmentRef } from '@latch-code/protocol'
+import { commitAll } from './helpers/stored.ts'
 const ref: AttachmentRef = {
   id: 'abcdefghijklmnopqrstuv',
   name: 'note.txt',
@@ -15,6 +16,18 @@ const ref: AttachmentRef = {
 }
 const movie: AttachmentRef = { ...ref, id: 'm'.repeat(22), name: 'screen.mov', size: 3 * 1024 ** 3, kind: 'file', mime: 'video/quicktime' }
 describe('ACP prompt attachments', () => {
+  it('names the picture an error is about, unless an earlier message had one too', () => {
+    const picture = (name: string): AttachmentRef => ({ ...ref, name, kind: 'image', mime: 'image/png' })
+    const row = (...attachments: AttachmentRef[]) => ({ id: 'u', role: 'user' as const, text: '', attachments })
+    const error = 'messages.0.content.1.image.source.base64: Could not process image'
+    const [a, b] = [picture('a.png'), picture('b.png')]
+    expect(refusedPicture([ref, a], [row(ref, a)], error)).toBe('图片「a.png」')
+    expect(refusedPicture([a, b], [row(a, b)], error)).toBe('「a.png」「b.png」中的图片')
+    expect(refusedPicture([b], [row(a), row(b)], error)).toBeUndefined()
+    expect(refusedPicture([a], [row(a)], 'Rate limited')).toBeUndefined()
+    expect(refusedPicture([ref], [row(ref)], error)).toBeUndefined()
+  })
+
   it('keeps attachment metadata and explicit file choices through a store restart', async () => {
     const root = await mkdtemp(join(tmpdir(), 'latch-acp-attachments-'))
     let store = createAcpStore(root)
@@ -28,7 +41,7 @@ describe('ACP prompt attachments', () => {
         revision: 1,
         acp: { cwd: root, turnSeq: 1 },
       }
-      await store.write(state, { sessions: 'all', header: true })
+      await commitAll(store, state)
       await store.close()
       store = createAcpStore(root)
       expect((await store.load()).tasks['task-attachment']!.messages[0]).toMatchObject({ attachments: [ref, movie], fileRefs })

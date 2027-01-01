@@ -72,7 +72,7 @@ public enum PhoneHelperSpeech {
             let stray = permission["knownModes"] != .null && !permission["knownModes"].array.compactMap { $0.string }.contains(current)
             if tier == "never" || stray { return PhoneHelperPermission(words: "不先问你", warning: true, blocked: false) }
             if tier == nil { return PhoneHelperPermission(words: PhoneConversation.visible(mode?["options"].array.first { $0["value"].string == current }?["name"].string ?? current), warning: false, blocked: false) }
-        } else if permission["approvals"].string == "none" { return PhoneHelperPermission(words: "不先问你", warning: true, blocked: false) }
+        } else if permission["approvals"].string == "none" { return PhoneHelperPermission(words: "不一定先问你", warning: true, blocked: false) }
         else if permission["readback"].string == "none" { return PhoneHelperPermission(words: "权限没确认", warning: true, blocked: false) }
         return nil
     }

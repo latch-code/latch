@@ -1,27 +1,24 @@
-import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import { join, sep } from 'node:path'
-import { sessionFileName } from '@latch-code/core/node-kit'
-
-interface StoredState {
-  task: Record<string, unknown>
-  receipts?: Record<string, unknown>
-}
+import { sessionFileName, sessionLogName } from '@latch-code/core/node-kit'
+import { readStoredSession, writeStoredSession, type StoredSessionState } from '@latch-code/testkit'
 
 /** Changes `sessionId`'s stored task in whichever store under `dataDir` holds it; the Host must be closed. */
 export async function editStoredTask(
   dataDir: string,
   sessionId: string,
-  edit: (task: Record<string, unknown>, state: StoredState) => void,
+  edit: (task: Record<string, unknown>, state: StoredSessionState) => void,
 ): Promise<void> {
-  const name = `${sep}sessions${sep}${sessionFileName(sessionId)}`
-  const found = (await readdir(dataDir, { recursive: true })).find(
-    path => path.endsWith(name) && (path.includes(`runtime-store${sep}`) || path.includes(`acp-store${sep}`)),
-  )
+  const names = [
+    join('runtime-store', 'sessions', sessionFileName(sessionId)),
+    join('acp-store', 'sessions', sessionLogName(sessionId)),
+    join('acp-store', 'sessions', sessionFileName(sessionId)),
+  ]
+  const found = (await readdir(dataDir, { recursive: true })).find(path => names.some(name => path.endsWith(`${sep}${name}`)))
   if (found === undefined) throw new Error(`no stored session ${sessionId}`)
-  const file = join(dataDir, found)
-  const saved = JSON.parse(await readFile(file, 'utf8')) as { state: StoredState }
-  edit(saved.state.task, saved.state)
-  await writeFile(file, JSON.stringify(saved), { mode: 0o600 })
+  const state = await readStoredSession(join(dataDir, found))
+  edit(state.task, state)
+  await writeStoredSession(join(dataDir, found), sessionId, state)
 }
 
 /** The index of an ACP harness's store, whose `state` holds the harness-wide caches (catalogue, own commands, …). */

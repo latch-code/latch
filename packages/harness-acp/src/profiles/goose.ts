@@ -1,5 +1,9 @@
+import { z } from 'zod'
 import { readGooseSubagentCall } from './subagent-calls.ts'
-import type { HarnessProfile } from './types.ts'
+import { gooseDialect } from '../wires/dialects/goose.ts'
+import type { CommandDetails, CommandPolicy, HarnessProfile } from './types.ts'
+
+const toolMeta = z.object({ goose: z.object({ toolCall: z.object({ toolName: z.string().min(1).max(256) }) }) })
 
 /** goose's key for an extension name (1.57.0 `config/extensions.rs`, `name_to_key`). */
 function gooseExtensionKey(name: string): string {
@@ -18,6 +22,27 @@ const GOOSE_SOURCE = { brew: ['block-goose-cli'] } as const
 
 const readGooseVersion = (output: string) => /^\s*(?:goose\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\s*$/mu.exec(output)?.[1]
 
+/** Its commands over ACP (1.57.0 `execute_commands.rs`); the rest are its terminal's (`goose-cli` `session/input.rs`). */
+const GOOSE_COMMANDS: CommandPolicy = {
+  clears: ['clear'],
+  refused: [
+    // Where the provider in use fails its check, it offers another and makes that the person's default for every session.
+    { names: ['doctor'], why: 'settings', instead: 'model' },
+    { names: ['mode'], why: 'terminal', instead: 'permission' },
+    { names: ['model'], why: 'terminal', instead: 'model' },
+    { names: ['new'], why: 'terminal', instead: 'new-session' },
+    { names: ['extension', 'builtin'], why: 'terminal', instead: 'mcp' },
+    { names: ['exit', 'quit', 'help', '?', 't', 'r', 'edit'], why: 'terminal' },
+  ],
+}
+
+function readGooseCommand({ name, _meta: meta }: Readonly<Record<string, unknown>>): CommandDetails | undefined {
+  const type = typeof meta === 'object' && meta !== null ? (meta as { commandType?: unknown }).commandType : undefined
+  if (type === 'Builtin') return name === 'compact' ? { aliases: ['summarize'] } : undefined
+  // Skills and recipes, the project's among them; goose does not say which are.
+  return type === 'Skill' || type === 'Recipe' ? { scope: 'user' } : undefined
+}
+
 export const gooseProfile: HarnessProfile = {
   presetId: 'goose',
   // 2: a session on a model service is pointed at the gateway through goose's own variables.
@@ -32,6 +57,12 @@ export const gooseProfile: HarnessProfile = {
    * tool as expired instead of running it (`ops_toolcalling.rs`, seen in a real run), but the turn still goes on.
    */
   loadResumesTurn: true,
+  dialect: gooseDialect,
+  // Without a provider `session/new` fails as an internal error (seen in a real run of 1.57.0).
+  notSignedIn: ({ data }) =>
+    (typeof data === 'string' && /Configuration value not found: GOOSE_(?:PROVIDER|MODEL)\b/u.test(data)) || undefined,
+  commands: GOOSE_COMMANDS,
+  readCommand: readGooseCommand,
   // `summon` keeps a subagent as a session of its own (`parent_session_id`), which `session/delete` leaves.
   childSessionsInRecord: true,
   /**
@@ -138,5 +169,10 @@ export const gooseProfile: HarnessProfile = {
   // Its prompt answer's `usage` is the session's last model call (1.57.0 `acp/server.rs`, `session.usage`): the context
   // then, not this turn's tokens nor a running total. The Host reads the turn's calls from goose's own ledger instead.
   usageScope: 'none',
-  readSubagentCall: fields => readGooseSubagentCall(fields),
+  readSubagentCall: readGooseSubagentCall,
+  // goose names the tool that a call runs only in its own metadata, where ACP has `name`.
+  normalizeUpdate(update) {
+    const goose = update.sessionUpdate === 'tool_call' && update.name == null ? toolMeta.safeParse(update._meta).data?.goose : undefined
+    return goose ? { ...update, name: goose.toolCall.toolName } : update
+  },
 }

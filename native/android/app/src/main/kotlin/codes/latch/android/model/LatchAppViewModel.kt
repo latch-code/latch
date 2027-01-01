@@ -24,6 +24,7 @@ import codes.latch.core.SessionSend
 import codes.latch.core.AppliedSseCursor
 import codes.latch.core.AttachmentLabel
 import codes.latch.core.BoardWait
+import codes.latch.core.BackgroundWork
 import codes.latch.core.ConversationProjectionGate
 import codes.latch.core.SessionEvidence
 import codes.latch.core.SessionFollow
@@ -37,6 +38,7 @@ import codes.latch.core.NativeDiscoveryWire
 import codes.latch.core.NativeEnrollmentClient
 import codes.latch.core.NativeException
 import codes.latch.core.NativeFailureCode
+import codes.latch.core.NativeHostRefusal
 import codes.latch.core.NativeNetworkChangeFilter
 import codes.latch.core.NativePathDialer
 import codes.latch.core.NativePathKind
@@ -47,10 +49,14 @@ import codes.latch.core.NativeTransport
 import codes.latch.core.OutboxCodec
 import codes.latch.core.PendingControlRecord
 import codes.latch.core.PendingWriteRecord
+import codes.latch.core.ConfigChange
+import codes.latch.core.DraftCommands
 import codes.latch.core.PreparedNativeDevice
 import codes.latch.core.ProjectedToolCall
 import codes.latch.core.ProjectRequests
 import codes.latch.core.ProjectedTurn
+import codes.latch.core.PromptTemplate
+import codes.latch.core.QuestionLimits
 import codes.latch.core.SecurityText
 import codes.latch.core.ShellUnwrap
 import codes.latch.core.TranscriptTurnProjector
@@ -132,6 +138,9 @@ data class SessionSummaryItem(
   val permissionLevel: String? = null,
   val boardGroup: String? = null,
   val evidenceProject: String? = null,
+  /** What its Harness still goes on with while it is at rest. */
+  val background: Int = 0,
+  val commandsVersion: String? = null,
 )
 
 @Immutable
@@ -163,7 +172,17 @@ data class ApprovalOptionItem(
   val id: String,
   val label: String,
   val kind: String? = null,
-)
+  /** What the Agent says of choosing it. */
+  val warning: String? = null,
+) {
+  companion object {
+    fun fromJson(option: JsonObject): ApprovalOptionItem? {
+      val id = option["id"]?.str() ?: return null
+      return ApprovalOptionItem(id, SecurityText.escapeSecurityText(option["label"]?.str() ?: id), option["kind"]?.str(),
+        option["warning"]?.str()?.trim()?.take(300)?.takeIf { it.isNotEmpty() }?.let(SecurityText::escapeSecurityText))
+    }
+  }
+}
 
 @Immutable
 data class ApprovalCardItem(
@@ -214,9 +233,13 @@ data class QuestionPromptItem(
   val minimum: Double? = null,
   val maximum: Double? = null,
   val initialText: String? = null,
+  /** What the agent proposes: the card opens with it, and only a press sends it. */
+  val initialOptionIds: List<String> = emptyList(),
+  val limits: QuestionLimits = QuestionLimits(),
 ) {
   val numeric get() = input == "integer" || input == "number"
   val mayCombine get() = multiple || input == "note"
+  val limited get() = QuestionLimits.Field(multiple, options.size, input)
 
   fun validText(text: String): Boolean {
     val value = text.trim()
@@ -231,7 +254,8 @@ data class QuestionPromptItem(
 
   fun answered(selected: List<String>, text: String): Boolean =
     validText(text) && (optional || selected.isNotEmpty() || text.isNotBlank()) &&
-      (multiple || selected.size <= 1) && (mayCombine || selected.isEmpty() || text.isBlank())
+      (multiple || selected.size <= 1) && (mayCombine || selected.isEmpty() || text.isBlank()) &&
+      limits.problem(limited, selected.size, text, isZh = true) == null
 }
 
 @Immutable
@@ -278,6 +302,8 @@ data class QueuedPromptItem(
   val reason: String? = null,
   val attachmentCount: Int = 0,
   val truncated: Boolean = false,
+  /** It waits for this time, not for a turn, and has no place in the order. */
+  val sendAt: Long? = null,
 ) {
   companion object {
     fun fromJson(row: JsonObject): QueuedPromptItem? {
@@ -300,6 +326,7 @@ data class QueuedPromptItem(
         reason = row["reason"]?.str()?.takeIf { it.isNotBlank() }?.let { SecurityText.escapeSecurityText(it) },
         attachmentCount = row["attachmentCount"]?.int()?.coerceAtLeast(0) ?: 0,
         truncated = row["truncated"]?.bool() == true,
+        sendAt = FastTime.parseIsoEpochMs(row["sendAt"]?.str()),
       )
     }
   }
@@ -491,6 +518,7 @@ data class PendingWriteBanner(
   val fromQuestion: Boolean = false,
   val fromAgent: Boolean = false,
   val projectId: String? = null,
+  val fromConfig: Boolean = false,
 )
 
 @Immutable
@@ -557,17 +585,20 @@ data class LatchUiState(
   val projectStartDrafts: Map<String, String> = emptyMap(),
   val unavailableProjects: Set<String> = emptySet(),
   val projectAgents: List<ProjectAgent> = emptyList(),
-  val slashCommands: List<Triple<String, String, String>> = listOf(
-    Triple("changes", "查看当前会话的改动、多范围 Diff 与轮次撤回", "操作"),
-    Triple("btw", "发起不打断主上下文的旁支提问", "操作"),
-    Triple("model", "切换当前会话模型", "配置"),
-    Triple("think", "切换思考深度档位", "配置"),
-    Triple("permissions", "查看或收紧会话权限档位", "配置"),
-    Triple("fork", "从已结算轮次分叉新会话", "会话"),
-    Triple("clear", "清空上下文开启新一轮", "会话"),
-    Triple("new", "新建会话", "会话"),
-  ),
-  val promptTemplates: List<Pair<String, String>> = emptyList(),
+  val slashHarnesses: SlashHarnesses = SlashHarnesses(),
+  val promptTemplates: List<PromptTemplate> = emptyList(),
+  /** Of the open conversation; null until a live record of it has come. */
+  val sessionFacts: SessionFacts? = null,
+  val accountNames: Map<String, String> = emptyMap(),
+  val configFlight: ConfigChange? = null,
+  /** Background work whose stop is on its way, or was taken and is not yet in the Harness's list. */
+  val backgroundStops: Set<String> = emptySet(),
+  /** The queued message whose interrupt is on its way. */
+  val interruptedBy: String? = null,
+  /** The queued message that an interrupt did not send, since the run did not end cleanly. */
+  val unsentAfterInterrupt: String? = null,
+  /** Sessions whose next message starts a new context. Nothing of it has reached the Host. */
+  val clearingSessions: Set<String> = emptySet(),
   val sessions: List<SessionSummaryItem> = emptyList(),
   val notifications: List<NotificationBellItem> = emptyList(),
   val selectedSessionId: String? = null,
@@ -581,6 +612,8 @@ data class LatchUiState(
   val prependGeneration: Int = 0,
   val queueRevision: Int = 0,
   val queueResumeSupported: Boolean = false,
+  /** What this computer's Host can do, by the names of `catalog.features`. */
+  val features: Set<String> = emptySet(),
   val liveMessageId: String? = null,
   val liveText: String = "",
   val liveReasoning: String = "",
@@ -591,7 +624,6 @@ data class LatchUiState(
   val mentionCandidates: List<ProjectFileEntry> = emptyList(),
   val mentionLoading: Boolean = false,
   val confirmedInlineFiles: Set<String> = emptySet(),
-  val sideQuestionAnswer: String? = null,
   val drafts: Map<String, String> = emptyMap(),
   internal val retainedPrivateDraftIds: Set<String> = emptySet(),
   val followUpSteerPreferred: Boolean = true,
@@ -670,7 +702,7 @@ data class LatchUiState(
   fun hasAgentSources(): Boolean = chatOwner != null && contentWindowOpen && !privacyCurtainVisible &&
     projectAccess?.full == true && projectAccess.hostId == activeHostId && (connectionState == "direct" || connectionState == "relay")
 
-  val sendingPrompt: Boolean get() = sendingPromptId != null
+  val sendingPrompt: Boolean get() = sendingPromptId != null || configFlight != null
 
   val earlierHasMore: Boolean
     get() = earlierStartIndex > 0
@@ -700,6 +732,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private var undoTimerJob: Job? = null
   private var cursorFlushJob: Job? = null
   private var mentionSearchJob: Job? = null
+  private var templatesJob: Job? = null
+  /** The window and the version `promptTemplates` was last read for. */
+  private var templatesRead: Pair<VerificationLease, String?>? = null
   private var prefetchSessionsJob: Job? = null
   private var currentHostInstanceId: String = ""
   private var publicationGate: NativeTaskPublicationGate? = null
@@ -712,6 +747,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private val vaultIoDispatcher = Dispatchers.IO.limitedParallelism(1)
   val projects = ProjectController(this, _uiState, { workspaceClient }, vaultStore, vaultIoDispatcher)
   private val agents = AgentWorkspace(this, _uiState, { workspaceClient }, vaultStore, vaultIoDispatcher)
+  private val settings = SessionSettings(this, _uiState, { workspaceClient }, vaultStore, vaultIoDispatcher, ::loadSessionDetail)
   internal var snapshotVersion = 0L
     private set
   private val seenSessionsCache = ConcurrentHashMap<String, SeenSessionsRecord>()
@@ -734,8 +770,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private val backgroundGate = Semaphore(2)
   private val projectionGate = ConversationProjectionGate()
 
+  /** Reads the vault once. Before that no computer is known. */
+  private val vaultRead: Job
+
   init {
-    viewModelScope.launch {
+    vaultRead = viewModelScope.launch {
       val bootstrap = withContext(vaultIoDispatcher) {
         val prefs = vaultStore.loadPreferences()
         val devices = vaultStore.loadDevices().filterNot { it.prepared }
@@ -792,6 +831,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   )
 
   private fun onNetworkRouteChanged(usable: Boolean, onLocalNetwork: Boolean) {
+    if (stageHydrated) return
     val client = workspaceClient
     if (_uiState.value.privacyCurtainVisible || _uiState.value.activeDevice == null) return
     if (!usable) return
@@ -812,6 +852,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     agents.changedSelection()
     inlineFileResolveJob?.cancel()
     mentionSearchJob?.cancel()
+    templatesJob?.cancel()
+    templatesRead = null
     prefetchSessionsJob?.cancel()
     synchronized(memoryDetails) { memoryDetails.clear() }
     earlierHistoryBySession.clear()
@@ -831,6 +873,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         agentMemories = emptyList(), agentMemoryProposals = emptyList(), agentBatches = emptyList(),
         personalAgents = emptyList(), automations = emptyList(), agentInstructions = null, agentRequest = null,
         agentProfileLoading = false, agentProfileError = false,
+        sessionFacts = null, backgroundStops = emptySet(), unsentAfterInterrupt = null, promptTemplates = emptyList(),
         drafts = if (background) it.drafts else it.drafts.filterKeys { id -> !id.startsWith("agent_") && id !in privateDraftIds },
         retainedPrivateDraftIds = if (background) privateDraftIds else emptySet(),
         activeQuestions = emptyList(),
@@ -838,7 +881,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         loadingEarlier = false,
         mentionCandidates = emptyList(),
         mentionLoading = false,
-        pendingWrite = null, sendingPromptId = null,
+        pendingWrite = null, sendingPromptId = null, configFlight = null, accountNames = emptyMap(),
         queuedPrompts = emptyList(),
         projectedTurns = emptyList(),
         settledTurns = emptyList(),
@@ -866,6 +909,15 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   fun onAppForegrounded(activity: FragmentActivity?) {
     backgroundGraceJob?.cancel()
     _uiState.update { it.copy(privacyCurtainVisible = false) }
+    if (stageHydrated) return
+    if (vaultRead.isActive) {
+      // A cold start is in front before the vault is read. The computer in it is connected to once it is.
+      viewModelScope.launch {
+        vaultRead.join()
+        if (!stageHydrated && workspaceClient == null && !_uiState.value.privacyCurtainVisible) connectToActiveComputer(activity)
+      }
+      return
+    }
     if (_uiState.value.activeDevice == null) return
     val client = workspaceClient
     client?.transport?.setPaddingStandby(false)
@@ -1144,11 +1196,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     _uiState.update {
       it.copy(
         activeHostId = hostId,
+        configFlight = null, accountNames = emptyMap(), sessionFacts = null,
         projectId = null, projectAccess = null, projectPins = null, projectPinBusy = false, projectDetail = null, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectRoomQuestions = emptyList(), projectReviewId = null, workProposals = emptyList(), roomDrafts = emptyMap(), projectAgents = emptyList(),
         projectDrafts = emptyMap(), projectStartDrafts = emptyMap(), unavailableProjects = emptySet(), projectBusy = false, pendingWrite = null,
         availableProjects = emptyList(), sessions = emptyList(), workItems = emptyList(), notifications = emptyList(),
         selectedSessionId = null,
         selectedAgentId = null,
+        clearingSessions = emptySet(),
         projectedTurns = emptyList(),
         settledTurns = emptyList(),
         liveText = "",
@@ -1204,6 +1258,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         activeHostId = nextHostId,
         selectedSessionId = null,
         selectedAgentId = null,
+        clearingSessions = emptySet(),
         queuedPrompts = emptyList(),
         projectedTurns = emptyList(),
         settledTurns = emptyList(),
@@ -1509,6 +1564,27 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     return workspaceClient === client && client.currentLease === lease && _uiState.value.contentWindowOpen
   }
 
+  /** The prompts saved on the computer, for the `/` menu: read once in each window, and again when they change there. */
+  private fun loadPromptTemplates(version: String?) {
+    val client = workspaceClient ?: return
+    val lease = client.currentLease ?: return
+    val wanted = lease to version
+    if (!_uiState.value.contentWindowOpen || templatesRead == wanted) return
+    templatesRead = wanted
+    templatesJob?.cancel()
+    templatesJob = viewModelScope.launch {
+      val templates = try {
+        withContext(Dispatchers.IO) { PromptTemplate.list(client.listPromptTemplates()["templates"]) }
+      } catch (_: NativeException) {
+        // The next snapshot tries again.
+        if (templatesRead == wanted) templatesRead = null
+        return@launch
+      }
+      if (workspaceClient === client && client.currentLease === lease && lease.isActive())
+        _uiState.update { if (it.contentWindowOpen) it.copy(promptTemplates = templates) else it }
+    }
+  }
+
   private suspend fun openWindowAndSync(client: LatchWorkspaceClient, activity: FragmentActivity?) {
     val lease = withContext(Dispatchers.IO) { client.openVerificationWindow() }
     if (!activateWindow(client, lease)) return
@@ -1518,16 +1594,6 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         withContext(vaultIoDispatcher) { vaultStore.upsertDevice(client.profile) }
       }
     } catch (_: Exception) {
-    }
-    runCatching {
-      val tplObj = withContext(Dispatchers.IO) { client.listPromptTemplates() }
-      val tpls = (tplObj["prompts"] as? JsonArray)?.mapNotNull { el ->
-        val o = el as? JsonObject ?: return@mapNotNull null
-        val name = o["name"]?.str() ?: return@mapNotNull null
-        val desc = o["description"]?.str() ?: o["content"]?.str()?.take(48) ?: "提示词模板"
-        name to desc
-      }.orEmpty()
-      if (tpls.isNotEmpty()) _uiState.update { it.copy(promptTemplates = tpls) }
     }
     refreshSnapshotAndSelectedSession(client)
     startEventStream(client, _uiState.value.conversationId)
@@ -1556,6 +1622,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             fromCard = it.isCardPrompt,
             fromQuestion = it.isQuestionAnswer,
             fromAgent = it.kind == AgentCommand.kind,
+            fromConfig = it.kind == ConfigChange.KIND,
             projectId = it.workspaceId?.takeIf { _ -> it.kind == "project" },
           )
         } ?: st.pendingWrite,
@@ -1786,7 +1853,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         liveMessageId = null,
         liveText = "",
         liveReasoning = "",
-        sideQuestionAnswer = null,
+        sessionFacts = null,
+        backgroundStops = emptySet(),
+        unsentAfterInterrupt = null,
         selectedDiffPath = null,
         selectedDiffText = null,
         selectedDiffLines = emptyList(),
@@ -1970,6 +2039,23 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     if (prompt.isNotBlank()) projects.start(workspaceId ?: "default", prompt, harnessId, worktree, workItemId, fromList = true)
   }
 
+  /** `/new` in a conversation. Until a session has started with them, the words wait in the draft of the next new one. */
+  fun startBeside(sessionId: String, prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) {
+    val drafts = _uiState.value.drafts
+    // Other words may wait there already. Then the typed line stays in the conversation.
+    if (drafts["new"].isNullOrBlank() || drafts[sessionId]?.trim() == "/new") {
+      updateDraft("new", prompt)
+      updateDraft(sessionId, "")
+    }
+    createNewSession(prompt, harnessId, workspaceId, worktree)
+  }
+
+  /** A new session that takes this conversation along, up to one of its messages. */
+  fun continueElsewhere(sessionId: String, upTo: String, prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) {
+    if (prompt.isNotBlank())
+      projects.start(workspaceId ?: "default", prompt, harnessId, worktree, null, fromList = true, forkOf = sessionId to upTo)
+  }
+
   internal fun completeStarter(body: JsonObject) {
     val state = _uiState.value
     if (state.drafts["new"]?.trim() == body["prompt"]?.str()) updateDraft("new", "")
@@ -1983,17 +2069,39 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     prompt: String,
     queue: Boolean = false,
     steer: Boolean = false,
-    freshContext: Boolean = false,
+    freshContext: Boolean = !queue && !steer && sessionId in _uiState.value.clearingSessions,
     fromCard: Boolean = false,
+    sendAt: Long? = null,
   ) {
     val now = _uiState.value
     if (now.conversationId != sessionId || now.pendingWrite != null) return
     val uploaded = now.composerAttachments[sessionId].orEmpty().mapNotNull { it.uploadedAttachmentId }
-    val send = SessionSend.capture(sessionId, fromCard, queue, steer, freshContext, uploaded)
+    val send = SessionSend.capture(sessionId, fromCard, queue, steer, freshContext, uploaded, sendAt?.let { Instant.ofEpochMilli(it).toString() })
     if (prompt.isBlank() && send.attachments.isEmpty()) return
     sendSessionRecord(send.pending(prompt.trim(),
       if (now.isZh) "消息待确认，请先核对原会话。" else "Message unconfirmed. Check the original session."), false)
   }
+
+  /** 清空上下文 marks the next message, 保留上下文 takes it back. Nothing reaches the Host before that message does. */
+  fun markClearing(sessionId: String, on: Boolean) {
+    _uiState.update { state ->
+      val marked = on && state.conversationId == sessionId && state.clearRefusal() == null
+      state.copy(clearingSessions = if (marked) state.clearingSessions + sessionId else state.clearingSessions - sessionId)
+    }
+  }
+
+  /** A press on the goal: the Harness's own command as a message. The draft and a marked next message are left alone. */
+  fun sendGoalCommand(sessionId: String, command: String) {
+    val state = _uiState.value
+    if (state.sessionFacts?.goal?.actions.orEmpty().none { it.command == command }) return
+    val running = state.selectedSession?.status in setOf("running", "waiting-approval")
+    // Into the run when there is one: the Host queues what has to wait for its end.
+    sendSessionPrompt(sessionId, command, steer = running, freshContext = false, fromCard = true)
+  }
+
+  /** A way on from the turn that ended: now, or at a time. The draft and a marked next message are left alone. */
+  fun sendOnward(sessionId: String, text: String, at: Long?) =
+    sendSessionPrompt(sessionId, text, queue = at != null, freshContext = false, fromCard = true, sendAt = at)
 
   private fun sendSessionRecord(record: PendingWriteRecord, retry: Boolean) {
     val now = _uiState.value
@@ -2028,14 +2136,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             throw NativeException(NativeFailureCode.CONTEXT_CHANGED)
           dispatched = true
           client.sendPrompt(sessionId = send.session, prompt = text, queue = send.queue, steer = send.steer,
-            freshContext = send.freshContext, attachmentIds = send.attachments.ifEmpty { null }, requestId = send.request)
+            freshContext = send.freshContext, attachmentIds = send.attachments.ifEmpty { null },
+            sendAt = send.sendAt, requestId = send.request)
         }
         if (!send.confirms(response)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
         withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, send.request) }
         if (!active()) return@launch
-        if (send.card) {
-          postToast(if (now.isZh) "已发送" else "Sent")
-        } else _uiState.update { it.afterSessionSend(send, text) }
+        _uiState.update { it.afterSessionSend(send, text) }
+        if (send.card && send.sendAt == null) postToast(if (now.isZh) "已发送" else "Sent")
         clearPendingWrite(send.request)
         if (_uiState.value.conversationId == send.session) loadSessionDetail(send.session)
       } catch (cancelled: CancellationException) {
@@ -2061,6 +2169,20 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     _uiState.update { if (it.pendingWrite?.requestId == requestId) it.copy(pendingWrite = null) else it }
   }
 
+  fun chooseSessionConfig(sessionId: String, id: String, value: String) = settings.choose(sessionId, id, value)
+
+  suspend fun readDraftCommands(target: DraftCommandTarget): DraftCommands? {
+    val client = workspaceClient ?: return null
+    val lease = client.currentLease ?: return null
+    val epoch = client.epoch
+    fun current() = workspaceClient === client && client.epoch === epoch && lease.isActive() &&
+      client.currentLease?.windowToken == lease.windowToken && lease.hostId == target.access.hostId && lease.deviceId == target.access.deviceId &&
+      _uiState.value.commandTarget(target.harness, target.project, target.worktree) == target
+    if (!current()) return null
+    val result = withContext(Dispatchers.IO) { client.draftCommands(target.harness, target.project, target.worktree) }
+    return result.takeIf { current() }
+  }
+
   fun retryPendingWrite() {
     val pending = _uiState.value.pendingWrite ?: return
     val hostId = _uiState.value.activeHostId
@@ -2072,6 +2194,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         }
       } else null
       if (hostId != _uiState.value.activeHostId || _uiState.value.pendingWrite != pending) return@launch
+      if (pending.fromConfig || stored?.kind == ConfigChange.KIND) {
+        settings.resolve(pending, stored, abandon = false)
+        return@launch
+      }
       if (pending.fromAgent || stored?.kind == AgentCommand.kind) {
         if (stored != null && stored.kind == AgentCommand.kind) agents.retry(stored)
         else postToast(if (_uiState.value.isZh) "请重新验证后核对原操作。" else "Verify again to check the original request.", true)
@@ -2107,6 +2233,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val hostId = _uiState.value.activeHostId
     val client = workspaceClient
     viewModelScope.launch {
+      if (pending.fromConfig) {
+        val lease = client?.currentLease ?: return@launch
+        val stored = withContext(vaultIoDispatcher) {
+          vaultStore.loadPendingWrites(lease.hostId, lease).firstOrNull { it.requestId == pending.requestId }
+        }
+        if (workspaceClient === client && client.currentLease === lease) settings.resolve(pending, stored, abandon = true)
+        return@launch
+      }
       if (pending.fromAgent) {
         agents.abandon(pending)
         return@launch
@@ -2173,8 +2307,24 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   fun cancelActiveRun(sessionId: String) {
     val current = _uiState.value
     val runId = current.sessions.firstOrNull { it.id == sessionId }?.runId
-    val earlier = current.pendingControls.firstOrNull { it.kind == "cancel" && it.targetId == sessionId && it.runId == runId }
-    sendStop(earlier ?: PendingControlRecord(UUID.randomUUID().toString(), "cancel", sessionId, runId))
+    sendStop(PendingControlRecord.stop(current.pendingControls, sessionId, runId))
+  }
+
+  /** Ends the run that already stops. The stop before it goes on waiting for its own answer. */
+  fun endRunNow(sessionId: String, runId: String) =
+    sendStop(PendingControlRecord.stop(_uiState.value.pendingControls, sessionId, runId, force = true))
+
+  private val warmed = HashMap<String, Long>()
+
+  /** Nobody waits for it, and nothing says how it went. */
+  fun warmSession(sessionId: String) {
+    val client = workspaceClient ?: return
+    val now = System.currentTimeMillis()
+    if (_uiState.value.conversationId != sessionId || !_uiState.value.mayWarm() || now - (warmed[sessionId] ?: 0) < 60_000) return
+    warmed[sessionId] = now
+    viewModelScope.launch(Dispatchers.IO) {
+      try { client.warmSession(sessionId) } catch (_: NativeException) { }
+    }
   }
 
   internal fun sendStop(control: PendingControlRecord) {
@@ -2195,7 +2345,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         // Keep the original computer's request if it is disconnected before the answer arrives.
         if (!retry) withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, recorded) }
         if (!bound()) return@launch
-        val answer = withContext(Dispatchers.IO) { client.cancelRun(session, control.runId, requestId = id) }
+        val answer = withContext(Dispatchers.IO) { client.cancelRun(session, control.runId, control.force, requestId = id) }
         if (!bound()) return@launch
         if (!control.confirmsStop(answer)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
         dismissPendingControl(id)
@@ -2222,6 +2372,37 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       }
     }
   }
+
+  fun stopBackground(sessionId: String, workId: String) {
+    val client = workspaceClient ?: return
+    if (_uiState.value.conversationId != sessionId || workId in _uiState.value.backgroundStops) return
+    _uiState.update { it.copy(backgroundStops = it.backgroundStops + workId) }
+    viewModelScope.launch {
+      try {
+        withContext(Dispatchers.IO) { client.stopBackground(sessionId, workId) }
+      } catch (error: NativeException) {
+        // Refused or unanswered, it can be pressed again.
+        _uiState.update { it.copy(backgroundStops = it.backgroundStops - workId) }
+        if (workspaceClient === client) postToast(said(error), isError = true)
+      }
+    }
+  }
+
+  /** `settled` once the Host answered: the button may be pressed again then. */
+  fun moveCommandToBackground(sessionId: String, messageId: String, settled: () -> Unit) {
+    val client = workspaceClient ?: return settled()
+    viewModelScope.launch {
+      try {
+        withContext(Dispatchers.IO) { client.moveCommandToBackground(sessionId, messageId) }
+      } catch (error: NativeException) {
+        if (workspaceClient === client) postToast(said(error), isError = true)
+      } finally {
+        settled()
+      }
+    }
+  }
+
+  private fun said(error: NativeException): String = NativeHostRefusal.spoken(error.hostErrorCode, _uiState.value.isZh) ?: error.message
 
   fun retryPendingControl(control: PendingControlRecord) {
     if (control !in _uiState.value.pendingControls) return
@@ -2418,20 +2599,6 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     ))
   }
 
-  fun askSideQuestion(sessionId: String, question: String) {
-    val client = workspaceClient ?: return
-    if (question.isBlank()) return
-    viewModelScope.launch {
-      try {
-        val res = withContext(Dispatchers.IO) { client.askSideQuestion(sessionId, question.trim()) }
-        val ans = res["question"]?.jsonObject?.get("answer")?.str() ?: "已提交旁支提问，正在后台生成回答…"
-        _uiState.update { it.copy(sideQuestionAnswer = ans) }
-      } catch (e: NativeException) {
-        postToast(e.message, isError = true)
-      }
-    }
-  }
-
   fun forkFromTurn(sessionId: String, promptSeed: String) {
     val session = _uiState.value.sessions.firstOrNull { it.id == sessionId }
     createNewSession(
@@ -2471,6 +2638,27 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       } catch (e: NativeException) {
         postToast(e.message, isError = true)
       }
+    }
+  }
+
+  /** 打断并发送: the run stops and this message goes next. */
+  fun interruptWithQueuedPrompt(sessionId: String, item: QueuedPromptItem) {
+    val client = workspaceClient ?: return
+    val state = _uiState.value
+    val runId = state.selectedSession?.runId ?: return
+    if (state.conversationId != sessionId || state.interruptedBy != null || state.interrupting()?.id != item.id || !state.mayRun) return
+    _uiState.update { it.copy(interruptedBy = item.id, unsentAfterInterrupt = null) }
+    viewModelScope.launch {
+      try {
+        withContext(Dispatchers.IO) { client.interruptWithQueueItem(sessionId, item.id, runId, item.contentRevision) }
+      } catch (error: NativeException) {
+        if (workspaceClient !== client || _uiState.value.conversationId != sessionId) return@launch
+        if (error.hostErrorCode == "queue-run-unsettled") _uiState.update { it.copy(unsentAfterInterrupt = item.id) }
+        else postToast(said(error), isError = true)
+      } finally {
+        _uiState.update { it.copy(interruptedBy = null) }
+      }
+      if (workspaceClient === client && _uiState.value.conversationId == sessionId) loadSessionDetail(sessionId)
     }
   }
 
@@ -3291,9 +3479,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
                 displayCommand = ts.displayCommand,
                 commandSpans = codes.latch.core.SyntaxHighlighter.tokenizeShell(ts.displayCommand),
                 shellWrapper = ts.shellWrapper,
-                status = ts.status,
-                outputPreview = ts.outputPreview,
-                ansiOutput = codes.latch.core.AnsiParser.parse(ts.outputPreview),
+                state = codes.latch.core.ToolState.reported(ts.status),
+                output = ts.outputPreview,
                 filePath = ts.filePath,
               )
             },
@@ -3336,6 +3523,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val harnesses = (catalog?.get("harnesses") as? JsonArray)?.mapNotNull { el ->
       (el as? JsonObject)?.get("id")?.str()
     }?.ifEmpty { listOf("standard") } ?: listOf("standard")
+    val slashHarnesses = SlashHarnesses.read(catalog?.get("harnesses") as? JsonArray)
+    val accountNames = (catalog?.get("harnesses") as? JsonArray).orEmpty().filterIsInstance<JsonObject>().mapNotNull { item ->
+      val id = item["id"]?.str() ?: return@mapNotNull null
+      id to (item["name"]?.str()?.takeIf { it.isNotBlank() } ?: id)
+    }.toMap()
+    loadPromptTemplates(version = catalog?.get("promptTemplatesVersion")?.str())
 
     val workspaces = (catalog?.get("workspaces") as? JsonArray) ?: (snapshot["workspaces"] as? JsonArray)
     val projects = workspaces
@@ -3371,7 +3564,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
     val features = catalog?.get("features") as? JsonObject
     val lookup = features?.get("projectSessionLookup")?.bool() == true
-    val queueResumeSupported = features?.get("queueResume")?.bool() == true
+    val supported = features?.filterValues { it.bool() == true }?.keys.orEmpty()
     val rawTasks = (snapshot["tasks"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
     val memberCountByLead = HashMap<String, Int>()
     for (t in rawTasks) {
@@ -3447,6 +3640,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         permissionLevel = t["level"]?.str() ?: t["permissionLevel"]?.str(),
         boardGroup = (t["board"] as? JsonObject)?.takeIf { it["card"]?.bool() == true }?.get("group")?.str(),
         evidenceProject = (wsId ?: "default").takeIf { lookup && it in projectMap && SessionEvidence.eligible(t) },
+        background = BackgroundWork.count(t),
+        commandsVersion = t["commandsVersion"]?.str(),
       )
     }
 
@@ -3572,8 +3767,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         projectStartDrafts = if (same) prev.projectStartDrafts.filterKeys { it in projectMap } else emptyMap(),
         unavailableProjects = unavailableProjects,
         availableHarnesses = harnesses,
+        slashHarnesses = slashHarnesses,
+        accountNames = if (access != null && prev.contentWindowOpen && !prev.privacyCurtainVisible) accountNames else emptyMap(),
         availableProjects = projects,
-        queueResumeSupported = queueResumeSupported,
+        queueResumeSupported = "queueResume" in supported,
+        features = supported,
         sessions = tasks,
         notifications = notifications,
         workItems = workItems,
@@ -3601,11 +3799,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       val rawSummary = a["reason"]?.str() ?: a["description"]?.str() ?: ""
       val rawCmd = tool?.get("command")?.str() ?: tool?.get("path")?.str() ?: a["command"]?.str() ?: a["path"]?.str()
         ?: a["arguments"]?.str() ?: a["plan"]?.str()
-      val opts = (a["options"] as? JsonArray)?.mapNotNull { oel ->
-        val oo = oel as? JsonObject ?: return@mapNotNull null
-        val oid = oo["id"]?.str() ?: return@mapNotNull null
-        ApprovalOptionItem(oid, SecurityText.escapeSecurityText(oo["label"]?.str() ?: oid), oo["kind"]?.str())
-      }.orEmpty()
+      val opts = (a["options"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let(ApprovalOptionItem::fromJson) }.orEmpty()
       ApprovalCardItem(
         id = aid,
         sessionId = sid,
@@ -3677,10 +3871,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           val oid = oo["id"]?.str() ?: return@mapNotNull null
           ApprovalOptionItem(oid, SecurityText.escapeSecurityText(oo["label"]?.str() ?: oid))
         }.orEmpty()
+        val proposed = (io["initialOptionIds"] as? JsonArray).orEmpty().mapNotNull { it.str() }
+          .filter { id -> opts.any { it.id == id } }.distinct()
         QuestionPromptItem(
           iid, ilabel, mult, opts, input = io["input"]?.str(), optional = io["optional"]?.bool() == true,
           minimum = io["minimum"]?.double(), maximum = io["maximum"]?.double(),
           initialText = io["initialText"]?.str()?.takeIf { it.length <= 2000 && io["input"]?.str() != "options" },
+          initialOptionIds = if (mult) proposed else proposed.take(1),
+          limits = QuestionLimits.read(io),
         )
       }.orEmpty()
       QuestionCardItem(
@@ -3737,11 +3935,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val prevProjected = _uiState.value.projectedTurns
     val earlier = earlierHistoryBySession[sid].orEmpty()
 
-    val projected = try {
+    val (projected, facts) = try {
       withContext(Dispatchers.Default) {
         val tailObjs = rawMessagesArr.mapNotNull { it as? JsonObject }
         val allMessages = if (earlier.isEmpty()) tailObjs else earlier + tailObjs
-        TranscriptTurnProjector.projectMessages(allMessages, previousTurns = prevProjected)
+        TranscriptTurnProjector.projectMessages(allMessages, previousTurns = prevProjected) to
+          if (cached) null else SessionFacts.read(detail, allMessages)
       }
     } catch (error: CancellationException) {
       if (projectionGate.isCurrent(ticket)) projectionGate.clear()
@@ -3770,10 +3969,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             title = summaryObj["title"]?.str()?.ifBlank { s.title } ?: s.title,
             waitKind = BoardWait.waitKindOf(summaryObj, hasApproval = approvals.isNotEmpty()),
             runId = summaryObj["runId"]?.str() ?: (summaryObj["live"] as? JsonObject)?.get("runId")?.str(),
+            background = BackgroundWork.count(summaryObj),
           )
         } else s
       }
 
+      val shown = prev.contentWindowOpen && !prev.privacyCurtainVisible &&
+        prev.contentWindowExpiresAtMs > System.currentTimeMillis() && prev.conversationId == sid
       prev.copy(
         sessions = updatedSessions,
         projectedTurns = projected,
@@ -3786,11 +3988,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         liveReasoning = _liveStreamState.value.reasoning,
         activeApprovals = approvals,
         activeQuestions = questions,
-        queuedPrompts = when {
-          prev.privacyCurtainVisible || !prev.contentWindowOpen || prev.contentWindowExpiresAtMs <= System.currentTimeMillis() -> emptyList()
-          prev.conversationId != sid -> emptyList()
-          else -> queue
-        },
+        queuedPrompts = if (shown) queue else emptyList(),
+        sessionFacts = facts.takeIf { shown },
+        // Once the list says that it stops, the list says the rest too.
+        backgroundStops = prev.backgroundStops - facts?.background.orEmpty().filter { it.stopping }.map { it.id }.toSet(),
+        clearingSessions = prev.clearingSessions.keptFor(sid, facts, isRunning),
       )
     }
 

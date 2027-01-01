@@ -230,10 +230,10 @@ public enum PhoneTeamGraph {
             .map(\.element)
     }
 
-    /** The turn owning `messageId`: the non-steered user turn holding it, or the lead turn before any prompt. */
+    /** The turn owning `messageId`, by the ID `PhoneConversation.turns` gives it: its opening message, or the lead turn before any. */
     public static func turnKey(forMessage messageId: String, in messages: [NativeJSON]) -> String? {
         guard let at = messages.firstIndex(where: { $0["id"].string == messageId }) else { return nil }
-        if let user = messages[...at].last(where: { $0["role"].string == "user" && !$0["steered"].bool }) { return user["id"].string }
+        if let opener = messages[...at].last(where: PhoneConversation.opensTurn) { return opener["id"].string }
         // Before any prompt: the lead content's own turn, as `PhoneConversation.turns` keys it.
         return messages.first.map { "lead:" + ($0["id"].string ?? "") }
     }

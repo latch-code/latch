@@ -112,15 +112,15 @@ test('a failed read during a Harness switch lets the same first request retry wi
 test('a delivery is never attributed to the person, even behind trailing tool messages', async () => {
   const injected: Message = { ...reply, id: 'receipt', role: 'user', personalChatInput: 'other', text: 'Host delivery' }
   const rows: Message[] = [reply, injected, { ...reply, role: 'tool' }]
-  const detail = vi.fn(async () => ({ messages: rows }))
+  const spoken = vi.fn(async () => ({ messages: rows }))
   const row = vi.fn(async (_id: string, index: number | 'latest') => ({
     count: rows.length,
     message: rows.at(index === 'latest' ? -1 : index),
   }))
-  const previews = new AgentChatPreviews({ row, detail })
+  const previews = new AgentChatPreviews({ row, spoken })
   expect(await previews.get(previewTask).reading).toEqual({ role: 'assistant', preview: reply.text, at: previewAt })
-  expect(row).toHaveBeenCalledTimes(3)
-  expect(detail).not.toHaveBeenCalled()
+  expect(row).toHaveBeenCalledTimes(1)
+  expect(spoken).toHaveBeenCalledTimes(1)
   rows.splice(0, rows.length, injected)
   expect(await previews.get({ ...previewTask, runId: 'new' }).reading).toBeUndefined()
   for (const legacy of [true, false]) {
@@ -129,7 +129,7 @@ test('a delivery is never attributed to the person, even behind trailing tool me
   }
   rows.push(...Array.from({ length: 18 }, () => injected))
   expect(await previews.get(previewTask).reading).toMatchObject({ role: 'user', preview: '我的原话' })
-  expect(detail).toHaveBeenCalledTimes(1)
+  expect(spoken).toHaveBeenCalledTimes(2)
 })
 
 test('coalesces reads while running and ignores late completion or failure from an older chat revision', async () => {
@@ -144,7 +144,7 @@ test('coalesces reads while running and ignores late completion or failure from 
         if (fail) throw new Error('old read failed')
         return { count: 1, message: { ...reply, text: 'partial' } }
       })
-    const previews = new AgentChatPreviews({ row, detail: vi.fn() })
+    const previews = new AgentChatPreviews({ row, spoken: vi.fn() })
     const running = { ...previewTask, status: 'running' as const }
     const previous = previews.get(running)
     expect(previews.get({ ...running, updatedAt: '2026-12-26T09:30:00.010Z' }).reading).toBe(previous.reading)

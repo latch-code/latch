@@ -1,4 +1,4 @@
-import type { Approval, Message, Subagent, TeamMember, TeamSummary } from '@latch-code/protocol'
+import { opensTurn, type Approval, type Message, type Subagent, type TeamMember, type TeamSummary } from '@latch-code/protocol'
 import { teamsOf } from '../teams/model.ts'
 
 export interface SubagentAncestor {
@@ -70,7 +70,7 @@ export function overviewAgents(
     const immediateParent = ancestors.at(-1)
     for (const message of rows) {
       // Root members share a delegation turn. A user step inside a child is a follow-up from its parent.
-      if (!immediateParent && message.role === 'user' && !message.steered) peerIds = []
+      if (!immediateParent && opensTurn(message)) peerIds = []
       const agent = message.subagent
       if (!agent) continue
       peerIds.push(message.id)

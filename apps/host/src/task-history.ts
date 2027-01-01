@@ -10,7 +10,7 @@ import {
   opensTurn,
 } from '@latch-code/protocol'
 import type { Message, TaskDetail, TaskHistory, TaskHistoryFacts, TaskHistoryPage } from '@latch-code/protocol'
-import { isFrozenRows, timedSync } from '@latch-code/core/node-kit'
+import { isFrozenRows, rowName, timedSync, type RowName } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import { frozenJson, isDeepFrozen, messageTextUnits } from './task-content.ts'
 import type { TailWeight } from './traffic.ts'
@@ -132,9 +132,11 @@ const CHECKPOINT_EVERY = 64
  * list grows in revision and index alike. `floor` stands for every revision before the session was first seen here.
  */
 interface Rewrites {
-  /** The previous order, independent of mutable arrays returned by drivers. */
-  rows: readonly Message[]
-  /** Text held by `rows` that the driver does not hold itself: none when it keeps its rows frozen and shares them. */
+  /** The rows in their previous order: the driver's own only as long as somebody else holds them, otherwise a copy. */
+  rows: Pick<WeakRef<readonly Message[]>, 'deref'>
+  /** What the driver's own rows are known by once they are gone. None when it does not keep them frozen. */
+  names: RowName[]
+  /** Text a copy in `rows` holds. */
   held: number
   floor: number
   entries: Array<{ revision: number; index: number }>
@@ -159,12 +161,20 @@ export function forgetObservedHistory(sessionId?: string): void {
   }
 }
 
-function snapshotRows(messages: readonly Message[]): readonly Message[] {
-  return isDeepFrozen(messages) ? messages : messages.slice()
+/** Keeps `messages` as what was last seen. The first `same` are the rows seen before. */
+function remember(seen: Rewrites, messages: readonly Message[], same: number): void {
+  if (isFrozenRows(messages)) {
+    seen.rows = new WeakRef(messages)
+    seen.names.length = Math.min(seen.names.length, same)
+    for (let index = seen.names.length; index < messages.length; index++) seen.names.push(rowName(messages[index]!))
+    seen.held = 0
+    return
+  }
+  const copy = isDeepFrozen(messages) ? messages : messages.slice()
+  seen.rows = { deref: () => copy }
+  seen.names = []
+  seen.held = copy.reduce((sum, message) => sum + messageTextUnits(message, Infinity), 0)
 }
-
-const textOf = (messages: readonly Message[]): number =>
-  isFrozenRows(messages) ? 0 : messages.reduce((sum, message) => sum + messageTextUnits(message, Infinity), 0)
 
 /**
  * Records `messages`, the session's rows as the Host holds them at `revision` (the current one, never older than the
@@ -174,19 +184,25 @@ const textOf = (messages: readonly Message[]): number =>
 export function observeHistory(sessionId: string, messages: readonly Message[], revision: number): Rewrites {
   let seen = REWRITES.get(sessionId)
   forgetObservedHistory(sessionId)
-  if (!seen) seen = { rows: snapshotRows(messages), held: textOf(messages), floor: revision, entries: [], checkpoints: [] }
-  else {
+  if (!seen) {
+    seen = { rows: { deref: () => undefined }, names: [], held: 0, floor: revision, entries: [], checkpoints: [] }
+    remember(seen, messages, 0)
+  } else {
     // Compared row by row even for the same array, unless it and every row in it are frozen: a row that is not may have
-    // changed inside it. Rows the driver keeps frozen are not looked into: another object is another row.
-    const before = seen.rows
-    const shared = Math.min(before.length, messages.length)
+    // changed inside it. Rows the driver keeps frozen are not looked into: another name is another row.
+    const before = seen.rows.deref()
+    const { names } = seen
     const settled = isFrozenRows(messages)
+    const total = before?.length ?? names.length
+    const shared = Math.min(total, messages.length)
+    const same = (row: Message, at: number) =>
+      (before?.[at] === row && (settled || isDeepFrozen(row))) || (settled && names[at] === rowName(row))
     let index = before === messages ? shared : 0
-    while (index < shared && before[index] === messages[index] && (settled || isDeepFrozen(messages[index]))) index++
+    while (index < shared && same(messages[index]!, index)) index++
     // Only appended rows (or none changed) leave every earlier row as it was.
     // Facts carried over rows that changed are counted again; those over rows still the same are kept.
     seen.checkpoints.length = Math.min(seen.checkpoints.length, Math.floor(index / CHECKPOINT_EVERY))
-    if (index < before.length) {
+    if (index < total) {
       const entries = seen.entries
       const at = Math.max(revision, entries.at(-1)?.revision ?? revision)
       while (entries.length && entries.at(-1)!.index >= index) entries.pop()
@@ -197,10 +213,7 @@ export function observeHistory(sessionId: string, messages: readonly Message[], 
         entries.unshift({ revision: second.revision, index: first.index })
       }
     }
-    if (index < before.length || index < messages.length) {
-      seen.rows = snapshotRows(messages)
-      seen.held = textOf(messages)
-    }
+    if (index < total || index < messages.length || (settled && before !== messages)) remember(seen, messages, index)
   }
   REWRITES.set(sessionId, seen)
   heldText += seen.held
@@ -235,7 +248,7 @@ function earlierFacts(messages: readonly Message[], end: number, seen: Rewrites 
   )
 }
 
-function describe(messages: readonly Message[], start: number, seen?: Rewrites): TaskHistory {
+function describe(messages: readonly Message[], start: number, source: readonly Message[], seen?: Rewrites): TaskHistory {
   return {
     total: messages.length,
     start,
@@ -243,7 +256,7 @@ function describe(messages: readonly Message[], start: number, seen?: Rewrites):
     ...(start > 0 ? { cursor: historyCursor(messages, start), previousId: messages[start - 1].id } : {}),
     // As on HTTP, the counts come from source rows. A different projection can change the page boundary but
     // leaves these facts intact, so it can reuse the same checkpoints.
-    earlier: earlierFacts(seen?.rows ?? messages, start, seen),
+    earlier: earlierFacts(source, start, seen),
     ...(seen ? { earlierSince: earlierSince(seen, start) } : {}),
   }
 }
@@ -317,7 +330,7 @@ export function historyTail(detail: TaskDetail, project: (detail: TaskDetail) =>
     slice => project({ ...detail, messages: slice, approvals: [] }).messages,
   )
   const { sync: _sync, ...rest } = base
-  return { ...rest, messages, history: describe(all, start, seen) }
+  return { ...rest, messages, history: describe(all, start, watch?.messages ?? all, seen) }
 }
 
 /** The whole turns ending right before `cursor`'s message, as `project` shows them. */
@@ -341,5 +354,5 @@ export function historyPage(
     HISTORY_PAGE_BYTES,
     slice => project({ summary: detail.summary, messages: slice, approvals: [], liveText: '', cursor: detail.cursor }).messages,
   )
-  return { sessionId: detail.summary.id, messages, history: describe(all, start, seen), sync }
+  return { sessionId: detail.summary.id, messages, history: describe(all, start, watch?.messages ?? all, seen), sync }
 }

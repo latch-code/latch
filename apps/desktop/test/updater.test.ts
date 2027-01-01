@@ -23,7 +23,16 @@ interface HostStatus {
   open: boolean
   version: string
   protocol: number
-  busy: { running: number; waiting: number; unknown: number; queued: number; terminals: number; services: number }
+  busy: {
+    running: number
+    waiting: number
+    unknown: number
+    queued: number
+    terminals: number
+    services: number
+    backgroundTasks: number
+    backgroundCommands: number
+  }
   plugins: Array<{ id: string; name: string; formatVersion: number; enabled: boolean }>
   held: Array<{ id: string; name: string }>
 }
@@ -320,7 +329,7 @@ function hostStatus(overrides: Partial<Omit<HostStatus, 'busy'>> & { busy?: Part
     plugins: [],
     held: [],
     ...rest,
-    busy: { running: 0, waiting: 0, unknown: 0, queued: 0, terminals: 0, services: 0, ...busy },
+    busy: { running: 0, waiting: 0, unknown: 0, queued: 0, terminals: 0, services: 0, backgroundTasks: 0, backgroundCommands: 0, ...busy },
   }
 }
 
@@ -517,14 +526,15 @@ describe('the install gate', () => {
     expect(f.updater.view().release?.plan).toBe('host')
     const installing = f.updater.install()
     await vi.waitFor(() => expect(f.updater.view().state).toBe('waiting'))
-    expect(f.updater.view().waiting).toEqual({ count: 3, running: 1, waiting: 1, unknown: 1, queued: 0, terminals: 0, services: 0 })
+    expect(f.updater.view().waiting).toMatchObject({ count: 3, running: 1, waiting: 1, unknown: 1, queued: 0, terminals: 0, services: 0 })
     expect(f.install).not.toHaveBeenCalled()
-    // Queued messages and terminals running a command hold it too; local services alone do not.
-    busy = { queued: 1, terminals: 1, services: 3 }
+    // Queued messages, terminals running a command and tasks in the background hold it too; local services and commands
+    // in the background alone do not.
+    busy = { queued: 1, terminals: 1, services: 3, backgroundTasks: 1, backgroundCommands: 2 }
     await f.time.advance(updates.WAIT_POLL_MS)
-    expect(f.updater.view().waiting?.count).toBe(2)
+    expect(f.updater.view().waiting?.count).toBe(3)
     // Nothing busy at the poll, but something started before the Host's last word: it waits again.
-    busy = { services: 3 }
+    busy = { services: 3, backgroundCommands: 2 }
     f.setCommit('busy')
     await f.time.advance(updates.WAIT_POLL_MS)
     expect(f.install).not.toHaveBeenCalled()
@@ -748,7 +758,8 @@ describe('plans and Host answers', () => {
       plugins: [],
       held: [],
     }
-    expect(updates.parseHostStatus(answer)).toMatchObject({ protocol: 1 })
+    expect(updates.parseHostStatus(answer)).toMatchObject({ protocol: 1, busy: { backgroundTasks: 0, backgroundCommands: 0 } })
+    expect(updates.parseHostStatus({ ...answer, busy: { ...answer.busy, backgroundTasks: '1' } })).toBeUndefined()
     expect(updates.parseHostStatus({ ...answer, busy: { running: -1, waiting: 0, unknown: 0 } })).toBeUndefined()
     expect(updates.parseHostStatus({ ...answer, plugins: [{ id: '../x', name: 'x' }] })).toBeUndefined()
   })

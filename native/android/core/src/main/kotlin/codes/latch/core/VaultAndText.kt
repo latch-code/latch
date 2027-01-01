@@ -305,7 +305,7 @@ object SlashMatcher {
     't' to "塌", 'w' to "挖", 'x' to "昔", 'y' to "压", 'z' to "匝",
   )
 
-  private val BUILTIN_ACTIONS = setOf("clear", "btw", "fork", "new", "model", "think", "permissions", "changes")
+  private val BUILTIN_ACTIONS = SlashAction.entries.mapTo(HashSet()) { it.key }
   private val pinyinComparator: Comparator<String> by lazy { createIcuPinyinComparator() }
 
   private fun createIcuPinyinComparator(): Comparator<String> {
@@ -328,7 +328,7 @@ object SlashMatcher {
   private fun isUnifiedIdeograph(cp: Int): Boolean =
     Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN
 
-  private fun isJsWhitespace(ch: Char): Boolean = when (ch.code) {
+  internal fun isJsWhitespace(ch: Char): Boolean = when (ch.code) {
     0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x00A0,
     0x1680, in 0x2000..0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF -> true
     else -> false
@@ -444,6 +444,7 @@ object SlashMatcher {
     return SlashToken(query = query, start = start, end = caret, initial = start == 0)
   }
 
+  /** One of Latch's own actions by name. Only `SlashMenus` knows whether the session has any: an external Harness's does not. */
   fun actionOf(draft: String): SlashActionCommand? {
     val trimmed = trimJs(draft)
     if (trimmed.isEmpty()) return null
@@ -590,17 +591,25 @@ object MarkdownParser {
     return if (fenceCount % 2 == 0) idx + 2 else 0
   }
 
-  fun parseFull(markdown: String): List<MarkdownBlock> {
+  /** [growing]: the line the last block begins on, when lines that follow could still belong to it. */
+  internal class Parsed(val blocks: List<MarkdownBlock>, val growing: Int?)
+
+  fun parseFull(markdown: String): List<MarkdownBlock> = parseLines(markdown).blocks
+
+  internal fun parseLines(markdown: String): Parsed {
     val lines = markdown.replace("\r\n", "\n").split("\n")
     val out = ArrayList<MarkdownBlock>()
+    var growing: Int? = null
     var i = 0
     while (i < lines.size) {
       val line = lines[i]
       val trimmed = line.trim()
       if (trimmed.isEmpty()) {
+        growing = null
         i++
         continue
       }
+      growing = i
       // Code / Mermaid fence
       if (trimmed.startsWith("```")) {
         val lang = trimmed.removePrefix("```").trim()
@@ -616,6 +625,7 @@ object MarkdownParser {
           codeLines.add(lines[i])
           i++
         }
+        if (closed) growing = null
         val code = codeLines.joinToString("\n")
         if (closed && lang.equals("mermaid", ignoreCase = true)) {
           val parsedMermaid = parseMermaid(code)
@@ -717,7 +727,7 @@ object MarkdownParser {
         out.add(MarkdownBlock.Paragraph(paraLines.joinToString("\n")))
       }
     }
-    return out
+    return Parsed(out, growing)
   }
 
   private fun splitTableRow(row: String): List<String> =

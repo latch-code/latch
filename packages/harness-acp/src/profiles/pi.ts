@@ -43,6 +43,8 @@ export const piProfile: HarnessProfile = {
   presetId: 'pi',
   version: 8,
   wire: 'pi',
+  // It loads and starts the person's extensions before it answers anything.
+  handshakeTimeoutMs: 60_000,
   gateway: {
     via: 'launch',
     wires: ['chat-completions', 'responses', 'anthropic-messages'],
@@ -69,6 +71,7 @@ export const piProfile: HarnessProfile = {
     defaultEnv: {},
     expectedMode: 'ask',
     modeLadder: ['plan', 'ask', 'rule', 'never'],
+    latchModes: true,
     modeTiers: {
       plan: { tier: 'plan', line: '只读文件，改文件和命令被拦下', sets: '/latch-permission plan' },
       ask: { tier: 'ask', line: '读文件不问，其余问你', sets: '/latch-permission ask' },
@@ -81,6 +84,30 @@ export const piProfile: HarnessProfile = {
     notes: [
       '权限由 Latch 随 pi 启动的扩展执行：只有 read、grep、find、ls 不问；其他扩展与 MCP 的工具和命令一样先问你',
       'pi 的其他扩展在 Latch 的询问之外运行，它们可以自己执行任何事',
+    ],
+  },
+  // The commands of pi's terminal are not among those its RPC lists, and it would hand their text to the model
+  // (pi 1.12.0). `/share` uploads the whole conversation with the system prompt; `/bug` can attach it.
+  commands: {
+    // It only says that it needs the terminal.
+    hidden: ['llama'],
+    renames: ['name'],
+    refused: [
+      { names: ['share', 'bug'], why: 'publish' },
+      { names: ['import'], why: 'session', instead: 'history' },
+      { names: ['trust'], why: 'extensions' },
+      { names: ['login', 'logout'], why: 'login', instead: 'account' },
+      { names: ['settings', 'scoped-models'], why: 'settings' },
+      { names: ['model', 'thinking'], why: 'terminal', instead: 'model' },
+      { names: ['new'], why: 'terminal', instead: 'new-session' },
+      { names: ['resume'], why: 'terminal', instead: 'history' },
+      { names: ['fork', 'clone', 'tree'], why: 'terminal', instead: 'fork' },
+      { names: ['session'], why: 'terminal', instead: 'usage' },
+      { names: ['copy'], why: 'terminal', instead: 'copy' },
+      {
+        names: ['reload', 'hotkeys', 'changelog', 'quit', 'debug', 'arminsayshi', 'dementedelves', 'radius'],
+        why: 'terminal',
+      },
     ],
   },
   // pi's RPC has no command that lists sessions: Latch reads pi's own session files (`pi-store.ts`), never through pi, and

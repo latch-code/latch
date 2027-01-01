@@ -469,13 +469,16 @@ struct QuestionDrawer: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(PhoneConversation.visible(item["label"].string ?? "") + (item["optional"].bool ? "（选填）" : ""))
                             .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                        if !item["options"].array.isEmpty && PhoneQuestionField.hint(item) != nil { limitLine(item) }
                         ForEach(item["options"].array, id: \.id) { option in optionRow(option, question: item).disabled(!mayEditAnswers) }
                         if mayEditAnswers && item["input"].string != "options" { textAnswer(item, id: id) }
                         else if asyncReply != nil && awaitingThisAnswer, let text = other[id], !text.isEmpty {
                             Text(PhoneConversation.visible(text)).font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                         }
                     }
-                }.id(id)
+                }
+                // Two cards may name their questions alike; a field keeps the keyboard it was made with.
+                .id([questionId ?? "", id])
                 if !model.connected && !model.showsReconnectingBanner {
                     Text("\(model.currentComputerName) 不在线，已选内容会保留，连上后可提交").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -508,12 +511,8 @@ struct QuestionDrawer: View {
     private var asyncSession: String? { asyncReply == nil ? nil : sessionId }
     private func restoreDraft(for id: String?) {
         guard let id, let saved = model.questionDrafts[id], saved.asyncSession == asyncSession else {
-            page = 0; choices = [:]; other = [:]; writing = false; collapsed = false
-            for item in items {
-                if let key = item["id"].string, let initial = item["initialText"].string, item["input"].string != "options" {
-                    other[key] = initial
-                }
-            }
+            page = 0; writing = false; collapsed = false
+            (choices, other) = PhoneQuestionField.opening(question)
             return
         }
         page = items.indices.contains(saved.page) ? saved.page : 0
@@ -556,19 +555,22 @@ struct QuestionDrawer: View {
         let note = item["input"].string == "note" && !(choices[id] ?? []).isEmpty
         let label = note ? "补充说明" : item["options"].array.isEmpty ? "你的回答" : "其他答案"
         if writing || item["options"].array.isEmpty || other[id] != nil {
-            if let hint = PhoneQuestionField.numberHint(item) {
-                Text(hint).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            let kind = PhoneQuestionField.kind(item)
+            HStack(spacing: 0) {
+                LocalTextEditor(text: Binding(get: { other[id] ?? "" }, set: { text in
+                    other[id] = text
+                    if !text.isEmpty && !item["multiple"].bool && item["input"].string != "note" { choices[id] = nil }
+                    persistDraft()
+                }), placeholder: label, keyboard: keyboard(kind))
+                    .accessibilityLabel(label)
+                    .padding(10)
+                if kind == .date || kind == .dateTime {
+                    QuestionDateButton(text: other[id] ?? "", kind: kind) { other[id] = $0; persistDraft() }
+                }
             }
-            LocalTextEditor(text: Binding(get: { other[id] ?? "" }, set: { text in
-                other[id] = text
-                if !text.isEmpty && !item["multiple"].bool && item["input"].string != "note" { choices[id] = nil }
-                persistDraft()
-            }), placeholder: label)
-                .accessibilityLabel(label)
-                .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
-            if let problem = PhoneQuestionField.problem(item, text: other[id] ?? "") {
-                Text(problem).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
-            }
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+            // Beside options the line of limits stands over them.
+            if item["options"].array.isEmpty || PhoneQuestionField.hint(item) == nil { limitLine(item) }
         } else {
             Button { writing = true; persistDraft() } label: {
                 Label(note ? "补充说明" : "填写其他答案", systemImage: "square.and.pencil")
@@ -577,15 +579,65 @@ struct QuestionDrawer: View {
             }.buttonStyle(.plain)
         }
     }
+    /** The limits of a question and what is wrong with the answer take turns in one line, so nothing moves while typing. */
+    @ViewBuilder private func limitLine(_ item: NativeJSON) -> some View {
+        let problem = problem(item)
+        if let words = problem ?? PhoneQuestionField.hint(item) {
+            Text(words).font(PhoneTheme.caption).monospacedDigit().foregroundStyle(problem == nil ? PhoneTheme.muted : PhoneTheme.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    private func problem(_ item: NativeJSON) -> String? {
+        guard let id = item["id"].string else { return nil }
+        return PhoneQuestionField.problem(item, chosen: choices[id]?.count ?? 0, text: other[id] ?? "")
+    }
+    private func keyboard(_ kind: PhoneQuestionField.Kind) -> UIKeyboardType {
+        switch kind {
+        case .words: .default
+        case .email: .emailAddress
+        case .uri: .URL
+        // The number pads have no minus, exponent or colon.
+        case .number, .date, .dateTime: .numbersAndPunctuation
+        }
+    }
     private func answered(_ item: NativeJSON) -> Bool {
         guard let id = item["id"].string else { return false }
         let text = (other[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if PhoneQuestionField.problem(item, text: text) != nil { return false }
+        if problem(item) != nil { return false }
         return item["optional"].bool || !(choices[id] ?? []).isEmpty || !text.isEmpty
     }
     private func answer(decline: Bool = false) {
         guard let id = questionId, let payload = PhoneQuestionField.submission(question, choices: choices, other: other, decline: decline) else { return }
         Task { await model.mutate(.post, path: "/link/api/tasks/\(sessionId)/questions/\(id)/answer", fields: payload, context: room ?? work?.decision(in: model)) }
+    }
+}
+
+/** Picks the day or moment a question asks for and writes it into the field beside it. */
+private struct QuestionDateButton: View {
+    let text: String
+    let kind: PhoneQuestionField.Kind
+    let write: (String) -> Void
+    @State private var shown = false
+
+    var body: some View {
+        Button {
+            // The picker opens on today, and a press on a day already chosen reports nothing.
+            if PhoneQuestionField.date(text, kind: kind) == nil { write(PhoneQuestionField.text(.now, kind: kind)) }
+            shown = true
+        } label: {
+            Label("选日期", systemImage: "calendar").labelStyle(.iconOnly).font(PhoneIcon.action).foregroundStyle(PhoneTheme.ink2)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $shown, arrowEdge: .bottom) {
+            DatePicker("", selection: Binding(get: { PhoneQuestionField.date(text, kind: kind) ?? .now },
+                                              set: { write(PhoneQuestionField.text($0, kind: kind)) }),
+                       displayedComponents: kind == .date ? [.date] : [.date, .hourAndMinute])
+                .datePickerStyle(.graphical).labelsHidden()
+                .environment(\.calendar, Calendar(identifier: .gregorian))
+                .frame(width: 320).padding(12)
+                .presentationCompactAdaptation(.popover)
+        }
     }
 }
 
@@ -624,9 +676,14 @@ struct QueueChips: View {
     @State private var expanded = false
     @State private var feedback: String?
     @State private var confirmClearKey: String?
+    /** The item whose own request stops the run, which keeps its button meanwhile; and one that did not go after all. */
+    @State private var interrupting: (id: String, action: PhoneQueueDelivery)?
+    @State private var unsent: (id: String, words: String)?
     @ScaledMetric(relativeTo: .footnote) private var rowHeight: CGFloat = 56
     private var minimumRowHeight: CGFloat { max(48, rowHeight) }
     private var order: [String] { items.compactMap { $0["id"].string } }
+    /** One that waits for its time stands last and takes no part in the order. */
+    private var ordered: [NativeJSON] { items.filter { $0["sendAt"] == .null } }
     private var control: Bool { model.snapshot["catalog"]["features"]["queueControl"].bool }
     private var supportsResume: Bool { model.snapshot["catalog"]["features"]["queueResume"].bool }
     private var canAct: Bool {
@@ -634,7 +691,7 @@ struct QueueChips: View {
             && model.sessionId == sessionId && model.detail["summary"]["id"].string == sessionId
     }
     private var canOrder: Bool {
-        canAct && canSend && control && items.count > 1 && items.allSatisfy { $0["delivery"] == .null }
+        canAct && canSend && control && ordered.count > 1 && ordered.allSatisfy { $0["delivery"] == .null }
     }
     private var activeSummary: NativeJSON { model.currentSummary != .null ? model.currentSummary : model.detail["summary"] }
     private var running: Bool {
@@ -762,6 +819,7 @@ struct QueueChips: View {
     private var steerHint: String? {
         guard running, !model.stoppingCurrent else { return nil }
         if control && model.detail["steer"].bool && activeRun != nil { return nil }
+        if items.contains(where: { if case .interrupt? = delivery(for: $0) { true } else { false } }) { return nil }
         return "本轮暂不能从队列引导"
     }
     private var writing: Bool { model.busy || !model.pending.isEmpty }
@@ -780,7 +838,8 @@ struct QueueChips: View {
             summary: activeSummary,
             control: control,
             stopping: model.stoppingCurrent,
-            resumeSupported: supportsResume
+            resumeSupported: supportsResume,
+            interrupts: model.snapshot["catalog"]["features"]["queueInterrupt"].bool
         )
     }
     var body: some View {
@@ -815,7 +874,7 @@ struct QueueChips: View {
         .sheet(item: $editing) { edit in
             QueueEditor(itemId: edit.id, sessionId: sessionId, canSend: canSend)
         }
-        .onChange(of: model.contentGeneration) { _, _ in editing = nil; feedback = nil; confirmClearKey = nil }
+        .onChange(of: model.contentGeneration) { _, _ in editing = nil; feedback = nil; unsent = nil; confirmClearKey = nil }
         .onChange(of: model.selectedHost?.id) { _, _ in editing = nil; feedback = nil; confirmClearKey = nil; expanded = false }
         .task(id: feedback) {
             guard feedback != nil, !voiceOver else { return }
@@ -828,7 +887,8 @@ struct QueueChips: View {
         let sending = items.contains { $0["delivery"].string == "sending" }
         let idleWaiting = !running && alert == nil && !sending && !working
             && items.contains { $0["state"].string == "waiting" && $0["delivery"] == .null }
-        let progress = working ? "正在更新" : (sending ? "正在发送" : (idleWaiting ? "下一轮后发送" : nil))
+        let due = items.lazy.compactMap { PhoneQueueControl.due($0, now: model.hostNow()) }.first
+        let progress = working ? "正在更新" : (sending ? "正在发送" : due ?? (idleWaiting ? "下一轮后发送" : nil))
         return Button {
             if expanded { feedback = nil; confirmClearKey = nil }
             let approving = !model.detail["approvals"].array.isEmpty
@@ -877,8 +937,8 @@ struct QueueChips: View {
     }
 
     private var queueRows: some View {
-        let base = order, rev = revision
-        let reorderable = canOrder && base.count == items.count
+        let base = ordered.compactMap { $0["id"].string }, rev = revision
+        let reorderable = canOrder && base.count == ordered.count
         let hasBar = barSummary != nil
         let resumableIds = Set(resumableItems.compactMap { $0["id"].string })
         let sharedReason = sharedPauseRaw
@@ -892,7 +952,7 @@ struct QueueChips: View {
                             index: index,
                             base: base,
                             revision: rev,
-                            reorderable: reorderable,
+                            reorderable: reorderable && item["sendAt"] == .null,
                             hasBar: hasBar,
                             resumableIds: resumableIds,
                             sharedReason: sharedReason
@@ -921,14 +981,19 @@ struct QueueChips: View {
         let caption = item["text"].string ?? ""
         let preview = String(caption.prefix(240))
         let attachments = item["attachmentCount"].integer ?? 0
-        let action = self.delivery(for: item)
+        let action = interrupting?.id == id ? interrupting?.action : self.delivery(for: item)
         let previous = index > 0 ? items[index - 1] : .null
         let rawReason = item["reason"].string
         let coveredByBar = hasBar && resumableIds.contains(id)
             && (rawReason == nil || rawReason == sharedReason || rawReason == "发送第一条后，后续消息将依次发送")
         let repeated = !coveredByBar && state == "parked" && delivery == nil && previous["state"].string == state
             && previous["delivery"] == .null && previous["reason"] == item["reason"]
-        let warningText: String? = if coveredByBar || repeated {
+        let due = PhoneQueueControl.due(item, now: model.hostNow())
+        let warningText: String? = if let due {
+            due
+        } else if let unsent, unsent.id == id {
+            unsent.words
+        } else if coveredByBar || repeated {
             nil
         } else if let reason = rawReason, !reason.isEmpty {
             PhoneConversation.visible(reason)
@@ -964,8 +1029,8 @@ struct QueueChips: View {
                         if let warningText {
                             Text(warningText)
                                 .font(.caption2.weight(.medium))
-                                .foregroundStyle(state == "dropped" ? PhoneTheme.red : PhoneTheme.amber)
-                                .lineLimit(state == "parked" ? 2 : 1)
+                                .foregroundStyle(due != nil ? PhoneTheme.muted : state == "dropped" ? PhoneTheme.red : PhoneTheme.amber)
+                                .lineLimit(state == "parked" || unsent?.id == id ? 2 : 1)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -990,6 +1055,8 @@ struct QueueChips: View {
                             switch action {
                             case .steer:
                                 Button("引导本轮", systemImage: "arrow.up") { deliver(action, id: id) }
+                            case .interrupt:
+                                Button("打断并发送", systemImage: "arrow.up") { deliver(action, id: id) }
                             case .send:
                                 Button("立即发送", systemImage: "paperplane") { deliver(action, id: id) }
                             case .retry:
@@ -1033,16 +1100,18 @@ struct QueueChips: View {
         }
         Task {
             guard !writing, var row = current() else { return }
-            feedback = nil
+            feedback = nil; unsent = nil
+            if case .interrupt = action { interrupting = (id, action) }
+            defer { interrupting = nil }
             do {
                 for attempt in 0...1 {
                     let request = try action.request(session: sessionId, row: row)
-                    var changed = false
+                    var changed = false, unsettled = false
                     var issue: String?
                     let done = await model.submit(request, whileCurrent: {
                         current() != nil && model.pending.isEmpty
                     }, queueIssue: { message, code in
-                        changed = code == "queue-content-changed"
+                        changed = code == "queue-content-changed"; unsettled = code == "queue-run-unsettled"
                         issue = message
                     })
                     guard !done, model.contentGeneration == generation, model.sessionId == sessionId else { return }
@@ -1050,7 +1119,7 @@ struct QueueChips: View {
                     // recreate a pending request, cross turns, or turn a steer into a send.
                     guard attempt == 0, changed, action != .retry, !writing, let next = current(),
                           next.contentRevision > row.contentRevision else {
-                        feedback = issue
+                        if let issue, unsettled { unsent = (id, issue) } else { feedback = issue }
                         return
                     }
                     row = next
@@ -1192,15 +1261,16 @@ struct QueueChips: View {
 
 private extension PhoneQueueDelivery {
     var label: String {
-        switch self { case .steer: "引导"; case .send: "发送"; case .retry: "重试" }
+        switch self { case .steer: "引导"; case .interrupt: "打断并发送"; case .send: "发送"; case .retry: "重试" }
     }
     var identifier: String {
-        switch self { case .steer: "steer"; case .send: "send"; case .retry: "retry" }
+        switch self { case .steer: "steer"; case .interrupt: "interrupt"; case .send: "send"; case .retry: "retry" }
     }
     var hint: String {
         switch self {
         case .steer: "追加到正在运行的这一轮"
-        case .send: "发送队首消息，后续消息按顺序继续排队"
+        case .interrupt: "停止正在运行的这一轮，然后发送这条消息"
+        case .send: "现在发送这条消息，其余的继续排队"
         case .retry: "重试上次发送"
         }
     }

@@ -10,6 +10,8 @@ import { Eraser, GitFork } from 'lucide-react'
 import {
   AUTO_CONTINUE_CONFIG_ID,
   NOT_ACCEPTED_5XX,
+  type HarnessInfo,
+  type HostCatalog,
   type ModelRef,
   type QueuedPromptContent,
   type SessionConfigOption,
@@ -56,6 +58,7 @@ import {
   worktreeProject,
 } from '../composerChoice.ts'
 import { harnessCommandSource } from '../composer/SlashCommands.tsx'
+import { hasLatchSlash } from '../composer/latchActions.ts'
 import { sentPrompts } from '../composer/promptHistory.ts'
 import { loadOlderHistory } from '../core/sessionHistory.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
@@ -113,6 +116,8 @@ import { QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.ts
 import { QueueEditForm } from '../composer/QueueEditForm.tsx'
 import { RejectNoteForm } from '../composer/RejectNoteForm.tsx'
 import { QueueDrawer } from '../composer/QueueDrawer.tsx'
+import { BackgroundStrip } from '../composer/BackgroundStrip.tsx'
+import { GoalStrip } from '../composer/GoalStrip.tsx'
 import { WorkspaceRecovery } from '../composer/WorkspaceRecovery.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { ModeSwitch, ProjectPicker } from '../components/Pickers.tsx'
@@ -387,6 +392,24 @@ export function composerFailure(
 /** The failure steps a device takes: anyone may pick another model; only the owner changes 设置. */
 export const OWNER_FAILURE_STEPS: readonly FailureStep[] = ['harness', 'model', 'providers']
 export const DEVICE_FAILURE_STEPS: readonly FailureStep[] = ['model']
+
+/**
+ * The accounts the model panel offers a session. An Agent's own chat stays on one session store, so it moves only between
+ * the accounts that share it.
+ */
+export function panelAccounts(
+  catalog: HostCatalog | undefined,
+  owner: HarnessInfo | undefined,
+  running: HarnessInfo | undefined,
+  personal: boolean,
+): HarnessInfo[] {
+  const accounts = sessionAccounts(catalog, owner, running)
+  if (!personal) return accounts
+  const shared = accounts.filter(
+    account => account.id === running?.id || (account.sessionStore !== undefined && account.sessionStore === running?.sessionStore),
+  )
+  return shared.length > 1 ? shared : []
+}
 
 /** Takes a failure's next step: the composer's model menu, or the section of 设置 its fix is in. */
 export function takeFailureStep(
@@ -881,15 +904,7 @@ export function SessionComposer({
   const hostCleared = current?.contextCleared === true && current.summary.id === selectedId
   const showControls =
     (speaker === undefined && (selectedId === null || (!!summary && !summary.personal && gate.kind !== 'stopped'))) || personalAgentChat
-  const rawAccounts = sessionAccounts(catalog, harnessInfo, activeRunning)
-  const filteredAccounts =
-    personalAgentChat && activeRunning
-      ? rawAccounts.filter(
-          account =>
-            account.id === activeRunning.id || (account.sessionStore !== undefined && account.sessionStore === activeRunning.sessionStore),
-        )
-      : rawAccounts
-  const composerAccounts = filteredAccounts.length > 1 ? filteredAccounts : []
+  const composerAccounts = panelAccounts(catalog, harnessInfo, activeRunning, personalAgentChat)
   // After the start receipt the first summary can still be in flight. Only the submitted controls may be drawn then.
   const awaitingSummary = (!!startingChoice || !!delegationStart) && !summary && gate.kind === 'open'
   // What only the session's detail tells (its mode, what it used) is drawn with the conversation, never guessed before it.
@@ -1016,6 +1031,8 @@ export function SessionComposer({
     && !composerQuestion.locked
     && gate.kind === 'open'
     && !earlierDraft.held
+  const canDeliver =
+    gate.kind === 'open' && sessionBlock === undefined && !submission.pending && !shell.retainedDetail && shell.connection === 'connected'
   // Keyed, in order: the stack slides each one in and out as it comes and goes.
   const drawers = [
     current && workspaceChanged.has(current.summary.id) && (
@@ -1140,7 +1157,7 @@ export function SessionComposer({
         key={`queue:${selectedId}`}
         sessionId={selectedId}
         items={current.queue}
-        canSend={gate.kind === 'open' && sessionBlock === undefined && !submission.pending && shell.connection === 'connected'}
+        canSend={canDeliver}
         deliveryBlocked={permissionWriting ? COMPOSER_COPY.busy : settingsBlock}
         canRemove={access.scopes.has('run') && shell.connection === 'connected'}
         queueControl={catalog?.features?.queueControl === true}
@@ -1148,7 +1165,10 @@ export function SessionComposer({
         runId={current.summary.runId ?? current.summary.live?.runId}
         steerRunId={steer ? current.summary.runId : undefined}
         steerAttachments={current.steerAttachments}
+        interruptRunId={catalog?.features?.queueInterrupt ? current.summary.runId : undefined}
+        stopping={shell.cancelState !== 'idle'}
         running={shell.active || current.approvals.length > 0}
+        goalActive={current.goal?.status === 'active'}
         hasApprovals={current.approvals.length > 0}
         editingId={editing?.id}
         onEdit={
@@ -1161,10 +1181,28 @@ export function SessionComposer({
       />
     ),
   ]
+  // A command goes as a message of its own, so it never uses up what was chosen for the next one, nor waits twice.
+  const goalBlocked = (command: string) =>
+    !canDeliver
+    || settingsBlock !== undefined
+    || permissionWriting
+    || submission.sending
+    || shell.preparingSend
+    || hostCleared
+    || (selectedId !== null && submission.hasNextChoice(selectedId))
+    || (shell.active && !shell.canQueue && !shell.canSteerDraft(command, false))
+    || current?.queue?.some(item => item.text === command) === true
   const words = placeholder
   // /btw: a side question beside this session, offered where its Harness can fork into a chat; it never joins the turn.
+  // The name is Latch's with the built-in Harness only: any other Harness receives its own `/btw`.
   const sideOffered =
-    selectedId !== null && !!current && current.summary.id === selectedId && !!summary && !summary.personal && access.scopes.has('run')
+    selectedId !== null
+    && !!current
+    && current.summary.id === selectedId
+    && !!summary
+    && !summary.personal
+    && access.scopes.has('run')
+    && hasLatchSlash(harnessInfo)
   const sideRefusal = sideOffered ? sideQuestionRefusal(catalog, harnessInfo) : undefined
   const sideQuestion = sideOffered && !sideRefusal ? sideQuestionOf(draftText) : undefined
   // `/btw …` where it is not available stays in the input with the reason; it never goes to the Harness.
@@ -1209,8 +1247,7 @@ export function SessionComposer({
           onSubmit: () => {
             const reply = removeAgentAnswers(draftText).trim()
             if (!reply) return
-            composerQuestion.answerOther(reply)
-            setSubmissionDraft('')
+            if (composerQuestion.answerOther(reply)) setSubmissionDraft('')
           },
         }
       : undefined
@@ -1682,6 +1719,7 @@ export function SessionComposer({
           forgetSelection()
           setSubmissionDraft(text)
         }}
+        onStartTyping={noting ? undefined : shell.warmSession}
         pending={submission.pending}
         pendingInTranscript={pendingInTranscript}
         outgoingInTranscript={shell.sendingView !== null}
@@ -1732,6 +1770,21 @@ export function SessionComposer({
         {...(answer ? { answer } : {})}
         approvalWaits={approvals.length > 0}
         drawers={drawers}
+        goal={
+          home || selectedId === null ? undefined : (
+            <div className="goal-strips">
+              <BackgroundStrip
+                work={current?.summary.id === selectedId ? current.background : undefined}
+                {...(catalog?.features?.backgroundWork && access.scopes.has('view') ? { onStop: shell.stopBackground } : {})}
+              />
+              <GoalStrip
+                goal={current?.summary.id === selectedId ? current.goal : undefined}
+                {...(gate.kind === 'read-only' ? {} : { onCommand: shell.sendCommand })}
+                blocked={goalBlocked}
+              />
+            </div>
+          )
+        }
         stepBack={approvals.length > 0 || answersQuestion}
         status={home ? undefined : status}
         vitals={

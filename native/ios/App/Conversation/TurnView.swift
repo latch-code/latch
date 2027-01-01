@@ -39,8 +39,9 @@ struct TurnView: View, Equatable {
     var teamCard: PhoneTeamReturn.Card? = nil
     /** This turn’s saved checklist, falling back to the session plan only on the latest turn. */
     var plan: [PhonePlanEntry] = []
-    /** The run's own line says how it ended, so the footer does not say it twice. */
-    let endSaid: Bool
+    /** How the run ended; its line says it, so the footer does not say it twice. */
+    var end: PhoneRunEnd? = nil
+    var offersComputerCheck = false
     /** 复制, 重试 and 从这里分叉, and where the turn is in the session. */
     var actions = PhoneTurnActions.none
     /** Keeps TurnActionBar space reserved while revalidating cached detail without allowing premature taps. */
@@ -62,7 +63,7 @@ struct TurnView: View, Equatable {
     nonisolated static func == (a: TurnView, b: TurnView) -> Bool {
         a.session == b.session && a.turn == b.turn && a.latest == b.latest && a.status == b.status && a.running == b.running && a.frozen == b.frozen && a.delivery == b.delivery
             && a.switched == b.switched && a.timeDivider == b.timeDivider && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
-            && a.endSaid == b.endSaid && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.retryBlocked == b.retryBlocked && a.canHandOffBase == b.canHandOffBase && a.canCopyTranscript == b.canCopyTranscript && a.helper == b.helper && a.teamCard == b.teamCard
+            && a.end == b.end && a.offersComputerCheck == b.offersComputerCheck && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.retryBlocked == b.retryBlocked && a.canHandOffBase == b.canHandOffBase && a.canCopyTranscript == b.canCopyTranscript && a.helper == b.helper && a.teamCard == b.teamCard
             && PhoneConversation.samePlan(a.plan, b.plan) && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
     }
     private var outcome: String { PhoneConversation.outcome(turn, latestStatus: status) }
@@ -99,12 +100,17 @@ struct TurnView: View, Equatable {
             if let words = PhoneConversation.origin(turn) {
                 Text(words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .trailing)
             }
-            if let user = turn.user {
+            if let own = PhoneConversation.ownTurn(turn) {
+                TimelineDivider(words: own.words, symbol: own.timer ? "alarm" : nil)
+            } else if let user = turn.user {
                 if let teamCard { TeamResultsView(message: user, card: teamCard) }
                 else if external != nil { LarkIncomingBubble(message: user) }
                 else {
-                    UserBubble(message: user, delivery: delivery, personal: helper != nil, open: open)
-                        .environment(\.codeSideTextSelection, messageSelection(user))
+                    VStack(alignment: .trailing, spacing: 4) {
+                        SteerNote(message: user)
+                        UserBubble(message: user, delivery: delivery, personal: helper != nil, open: open)
+                            .environment(\.codeSideTextSelection, messageSelection(user))
+                    }
                 }
                 messageCards(user)
             }
@@ -138,16 +144,14 @@ struct TurnView: View, Equatable {
                 Group {
                     switch entry.element {
                     case let .work(_, items):
-                        if !folds || unfolded {
-                            let gathered = PhoneSubagents.gather(items)
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(PhoneConversation.keyed(gathered, key: \.key)) { row in
-                                    switch row.element {
-                                    case let .group(messages):
-                                        SubagentGroupView(messages: messages, frozen: frozen)
-                                    case let .work(item):
-                                        WorkRow(session: session, item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
-                                    }
+                        let gathered = PhoneSubagents.gather(items)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(PhoneConversation.keyed(gathered, key: \.key)) { row in
+                                switch row.element {
+                                case let .group(messages):
+                                    SubagentGroupView(messages: messages, frozen: frozen)
+                                case let .work(item):
+                                    WorkRow(session: session, item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
                                 }
                             }
                         }
@@ -209,9 +213,7 @@ struct TurnView: View, Equatable {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
-                            if !message["suggestedQuestions"].array.isEmpty {
-                                SuggestedReplies(items: message["suggestedQuestions"].array, result: message["suggestedAnswer"])
-                            }
+                            if let questions = PhoneQuestionRecord(reply: message) { QuestionRecordView(record: questions) }
                             messageCards(message)
                             ReplyAttachments(message: message, open: open)
                         }
@@ -220,24 +222,30 @@ struct TurnView: View, Equatable {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     case let .note(message) where message["steered"].bool:
                         VStack(alignment: .trailing, spacing: 4) {
-                            switch message["steerDelivery"].string {
-                            case "pending": Text("已追加，等待 Agent 读取").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                            case "consumed": Text("Agent 已读取追加内容").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                            case "not-delivered": Text("追加未送达，需要时请重新发送").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
-                            case "unknown": Text("追加结果未确认，请先核对会话").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                            default: Text("已追加到本轮").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                            }
+                            SteerNote(message: message)
                             UserBubble(message: message, delivery: nil, open: open)
                                 .environment(\.codeSideTextSelection, messageSelection(message))
                             messageCards(message)
                         }.frame(maxWidth: .infinity, alignment: .trailing)
+                    case let .note(message) where end?.way != nil && (message["state"].string == "failed" || message["interrupted"].bool):
+                        // The run's end line says the same with the same steps; the note is the record once a later turn follows.
+                        EmptyView()
                     case let .note(message):
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(message["text"].string ?? "").font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
-                            if !running, let id = message["id"].string, reseedNote == id {
-                                Button("带文字记录重新开始") { Task { await phone.model?.reseedSession() } }
-                                    .buttonStyle(PhoneActionStyle(.secondary))
-                                    .disabled(reseedBlocked)
+                        if let answered = PhoneQuestionRecord(asked: message) {
+                            QuestionRecordView(record: answered)
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if message["state"].string == "failed" {
+                                    FailedNote(message: message, next: !running && actions.next?.note == message["id"].string ? actions.next : nil,
+                                        turn: index, blocked: retryBlocked || actionsDisabled)
+                                } else {
+                                    Text(PhoneConversation.withoutCode(message["text"].string ?? "")).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                                }
+                                if !running, let id = message["id"].string, reseedNote == id {
+                                    Button("带文字记录重新开始") { Task { await phone.model?.reseedSession() } }
+                                        .buttonStyle(PhoneActionStyle(.secondary))
+                                        .disabled(reseedBlocked)
+                                }
                             }
                         }
                     }
@@ -292,12 +300,14 @@ struct TurnView: View, Equatable {
     }
     @ViewBuilder private func footer(copyInActionBar: Bool) -> some View {
         TurnFileCards(session: session, turn: turn, scope: fileScope, open: open).equatable()
-        switch endSaid ? "completed" : outcome {
+        if let end { RunEndView(end: end, offersComputerCheck: offersComputerCheck) }
+        switch end != nil || actions.next?.note != nil ? "completed" : outcome {
         case "failed": Text("失败").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
         case "stopped": Text(PhoneConversation.turnText(turn).isEmpty ? "已停止" : "已停止 · 保留了部分回复").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
         case "interrupted": Text("回复中断").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
         default: EmptyView()
         }
+        if let next = actions.next, next.note == nil { NextStepsView(steps: next.steps, turn: index, blocked: retryBlocked || actionsDisabled) }
         if !actions.isEmpty && (latest || tapped) {
             TurnActionBar(actions: actions, index: index, turn: turn, showsCopy: copyInActionBar,
                           retryBlocked: retryBlocked, canHandOffBase: canHandOffBase, canCopyTranscript: canCopyTranscript)
@@ -308,37 +318,79 @@ struct TurnView: View, Equatable {
     }
 }
 
-private struct SuggestedReplies: View {
-    let items: [NativeJSON]
-    let result: NativeJSON
-
-    private var summary: String {
-        if result["declined"].bool { return "已跳过提问" }
-        if result["answers"].array.isEmpty { return "查看 \(items.count) 个问题" }
-        return "已回答 \(result["answers"].array.count) 题"
-    }
+/** Why a turn failed and what to do about it. Only a limit that ends by itself follows the clock. */
+private struct FailedNote: View {
+    @Environment(\.phoneModel) private var phone
+    let message: NativeJSON
+    let next: PhoneNextSteps?
+    let turn: Int
+    let blocked: Bool
     var body: some View {
-        DisclosureGroup(summary) {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(items.prefix(10).enumerated()), id: \.offset) { index, question in
-                    if let title = question["title"].string {
-                        Text(PhoneConversation.visible(title)).font(.subheadline).foregroundStyle(PhoneTheme.ink)
-                        if let answer = result["answers"].array.first(where: { $0["questionId"].string == "q\(index)" }) {
-                            let values = answer["choices"].array.compactMap(\.string) + [answer["other"].string].compactMap { $0 }
-                            Text(PhoneConversation.visible(values.joined(separator: "、"))).foregroundStyle(PhoneTheme.ink2)
-                        } else if result != .null {
-                            Text("已跳过").foregroundStyle(PhoneTheme.muted)
-                        } else {
-                            ForEach(Array(question["options"].array.prefix(20).enumerated()), id: \.offset) { _, option in
-                                Text("• " + PhoneConversation.visible(option.string ?? "")).foregroundStyle(PhoneTheme.ink2)
+        if let resetsAt = PhoneTime.parse(message["resetsAt"]), let model = phone.model {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                let now = model.hostNow(at: context.date)
+                note(now < resetsAt ? " " + PhoneUsage.resetWords(resetsAt, now: now) : "", steps: next?.open(now: now) ?? [])
+            }
+        } else { note("", steps: next?.steps ?? []) }
+    }
+    private func note(_ reset: String, steps: [PhoneNextSteps.Step]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(PhoneConversation.withoutCode(message["text"].string ?? "") + reset).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
+            NextStepsView(steps: steps, turn: turn, blocked: blocked)
+        }
+    }
+}
+
+/** One line for an agent's questions, which opens to what was asked and answered. */
+private struct QuestionRecordView: View {
+    let record: PhoneQuestionRecord
+
+    var body: some View {
+        Group {
+            if record.rows.isEmpty { Text(record.words) } else {
+                DisclosureGroup(record.words) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(record.rows.enumerated()), id: \.offset) { _, row in
+                            Text(row.title).font(.subheadline).foregroundStyle(PhoneTheme.ink)
+                            switch row.answer {
+                            case let .given(answer): Text(answer).foregroundStyle(PhoneTheme.ink2)
+                            case .skipped: Text("已跳过").foregroundStyle(PhoneTheme.muted)
+                            case let .open(options):
+                                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                                    Text("• " + option).foregroundStyle(PhoneTheme.ink2)
+                                }
                             }
                         }
-                    }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .font(PhoneTheme.caption)
         .foregroundStyle(PhoneTheme.muted)
+    }
+}
+
+/** What became of a message the person added to a turn, and the way on where the turn waits for a command. */
+private struct SteerNote: View {
+    @Environment(\.phoneModel) private var phone
+    let message: NativeJSON
+    @State private var asked = false
+    var body: some View {
+        if let note = PhoneConversation.steerNote(message) {
+            HStack(spacing: 8) {
+                if note.waitsForCommand, let id = message["id"].string, let model = phone.model, model.canRun,
+                   model.snapshot["catalog"]["features"]["moveToBackground"].bool {
+                    Button("命令转到后台") {
+                        asked = true
+                        Task { await model.moveToBackground(id); asked = false }
+                    }
+                    .buttonStyle(PhoneChipStyle()).disabled(asked)
+                    .accessibilityIdentifier("turn.command.background")
+                }
+                Text(note.words).font(PhoneTheme.caption)
+                    .foregroundStyle(note.tone == .red ? PhoneTheme.red : note.tone == .amber ? PhoneTheme.amber : PhoneTheme.muted)
+            }.frame(maxWidth: .infinity, alignment: .trailing)
+        }
     }
 }
 

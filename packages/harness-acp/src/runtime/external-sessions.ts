@@ -45,6 +45,7 @@ import { RequestTimeout } from '../wires/process.ts'
 import { harnessName, hiddenConfig, latchMarks, type RuntimeContext } from './context.ts'
 import { outsideProject, scopeUnavailable } from './errors.ts'
 import { assertLoadSafe, confirmedLaunch, foldersUnsupported, projectConfig, projectConfigChanged, scopeOf } from './launch.ts'
+import type { LoadedRows } from './loaded-rows.ts'
 import { makeTemporaryDirectory, removeTemporaryDirectory, tmpRoot } from './tmp-dirs.ts'
 import {
   TASK_ID,
@@ -61,6 +62,7 @@ import {
 /** What earlier sessions use of the runtime. `state` is replaced while the runtime starts, so it is read each time. */
 interface ExternalSessionsHost {
   readonly state: AcpState
+  readonly rows: Pick<LoadedRows, 'using'>
   readonly lives: ReadonlyMap<string, Live>
   readonly holds: Map<string, number>
   readonly lifetime: AbortController
@@ -447,12 +449,12 @@ export class ExternalSessions {
     if (existing) {
       if (existing.acp.imported?.agentSessionId !== input.agentSessionId)
         throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
-      return {
+      return this.host.rows.using(input.sessionId, () => ({
         sessionId: input.sessionId,
         launchHash: existing.acp.launchHash!,
         messageCount: existing.messages.filter(message => message.imported).length,
         droppedBefore: 0,
-      }
+      }))
     }
     const promise = this.adoptOnce(input).finally(() => this.adopting.delete(input.sessionId))
     this.adopting.set(input.sessionId, { agentSessionId: input.agentSessionId, promise })

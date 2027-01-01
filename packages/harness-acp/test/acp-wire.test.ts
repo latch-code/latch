@@ -1,9 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { RPC, RpcError } from '../src/protocol.ts'
-import { AcpWire } from '../src/wires/acp.ts'
+import { AcpWire, setLoadLimit } from '../src/wires/acp.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
+  setLoadLimit(undefined)
   for (const cleanup of cleanups.splice(0)) await cleanup()
 })
 
@@ -90,4 +91,40 @@ it('fails a request whose reply carries neither a result nor an error, and goes 
   expect(seen).toEqual([])
   expect(wire.noise).toBe(2)
   expect(wire.closed).toBe(false)
+})
+
+// An agent that replays a session's history in 30 pieces, 20 ms apart, before it answers: of the session asked for
+// (`s`), of another one (`other`), or without an end (`endless`).
+const REPLAYS = `
+  const frame = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n')
+  require('node:readline')
+    .createInterface({ input: process.stdin })
+    .on('line', line => {
+      const { id, method, params } = JSON.parse(line)
+      if (method !== 'session/load') return
+      let left = params.sessionId === 'endless' ? Infinity : 30
+      const timer = setInterval(() => {
+        if (left-- > 0)
+          return frame({ method: 'session/update', params: { sessionId: params.sessionId === 'other' ? 'x' : params.sessionId, update: {} } })
+        clearInterval(timer)
+        frame({ id, result: { opened: true } })
+      }, 20)
+    })
+`
+
+it('gives a session time to open while its history arrives, to a limit, and no more for silence or after a stop', async () => {
+  const wire = AcpWire.spawn(
+    { command: process.execPath, args: ['-e', REPLAYS], cwd: process.cwd(), env: {}, maxLineBytes: 1 << 20, redact: text => text },
+    { request: () => Promise.reject(new RpcError(RPC.methodNotFound, 'no')), notification: () => {}, exit: () => {} },
+  )
+  cleanups.push(() => wire.stop('kill', 100))
+  const load = (sessionId: string, signal?: AbortSignal) => wire.request('session/load', { sessionId }, 300, signal)
+  await expect(load('s')).resolves.toEqual({ opened: true })
+  await expect(load('other')).rejects.toMatchObject({ name: 'RequestTimeout', afterMs: undefined })
+  const stop = new AbortController()
+  const stopped = load('endless', stop.signal)
+  stop.abort()
+  await expect(stopped).rejects.toMatchObject({ code: RPC.cancelled })
+  setLoadLimit(500)
+  await expect(load('endless')).rejects.toMatchObject({ name: 'RequestTimeout', afterMs: 500 })
 })

@@ -690,6 +690,9 @@
 .ui-sheet-group + .ui-sheet-group {
   margin-top: var(--sp-24);
 }
+.ui-menu-search + .ui-sheet-group:has(> .ui-sheet-group-label) {
+  margin-top: var(--sp-12);
+}
 .ui-sheet-group-label {
   display: flex;
   justify-content: space-between;

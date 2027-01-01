@@ -273,12 +273,12 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
         guard detail["summary"]["id"].string == sessionId else { return nil }
         let messages = detail["messages"].array
         let steps: [NativeJSON]
-        if let lastUser = messages.last(where: { $0["role"].string == "user" && !$0["steered"].bool }),
-           case let .array(own) = lastUser["turn"]["plan"], !own.isEmpty {
+        if let opener = messages.last(where: PhoneConversation.opensTurn),
+           case let .array(own) = opener["turn"]["plan"], !own.isEmpty {
             steps = own
         } else if case let .array(session) = detail["plan"], !session.isEmpty {
             // Never report an earlier turn's checklist when a newer turn has started without one.
-            guard !messages.contains(where: { $0["role"].string == "user" && !$0["steered"].bool && !$0["turn"]["plan"].array.isEmpty }) else {
+            guard !messages.contains(where: { PhoneConversation.opensTurn($0) && !$0["turn"]["plan"].array.isEmpty }) else {
                 return nil
             }
             steps = session

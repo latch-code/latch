@@ -1511,12 +1511,14 @@ class LatchWorkspaceClient(
     freshContext: Boolean = false,
     attachmentIds: List<String>? = null,
     fileRefs: JsonArray? = null,
+    sendAt: String? = null,
     requestId: String = UUID.randomUUID().toString(),
   ): JsonObject {
     val body = buildJsonObject {
       put("requestId", requestId)
       put("prompt", prompt)
       if (queue) put("queue", true)
+      sendAt?.let { put("sendAt", it) }
       if (steer) put("steer", true)
       if (freshContext) put("freshContext", true)
       fileRefs?.let { put("fileRefs", it) }
@@ -1532,16 +1534,26 @@ class LatchWorkspaceClient(
   suspend fun cancelRun(
     sessionId: String,
     runId: String? = null,
+    force: Boolean = false,
     requestId: String = UUID.randomUUID().toString(),
   ): JsonObject {
     val body = buildJsonObject {
       put("requestId", requestId)
       runId?.let { put("runId", it) }
+      if (force) put("force", true)
     }
     val res = transport.requestJson("POST", "/link/api/tasks/$sessionId/cancel", body, timeoutMs = 45_000L)
     requireOk(res)
     return res.json!!.jsonObject
   }
+
+  /** Its ID names the request: asked again after no answer, it is the same one. */
+  suspend fun stopBackground(sessionId: String, workId: String) =
+    requireOk(transport.requestJson("POST", "/link/api/tasks/$sessionId/stop-background", buildJsonObject { put("workId", workId) }))
+
+  /** Lets the command that an added message waits for go on in the background. */
+  suspend fun moveCommandToBackground(sessionId: String, messageId: String) =
+    requireOk(transport.requestJson("POST", "/link/api/tasks/$sessionId/background-command", buildJsonObject { put("messageId", messageId) }))
 
   suspend fun resolveApproval(
     approvalId: String,
@@ -1608,33 +1620,6 @@ class LatchWorkspaceClient(
     return reply
   }
 
-  suspend fun askSideQuestion(
-    sessionId: String,
-    question: String,
-    targetAgentId: String = "general",
-    messageId: String? = null,
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val res = transport.requestJson(
-      "POST",
-      "/link/api/tasks/$sessionId/side-questions",
-      buildJsonObject {
-        put("requestId", requestId)
-        put("targetAgentId", targetAgentId)
-        put("question", question)
-        put(
-          "anchor",
-          buildJsonObject {
-            put("kind", "session")
-            messageId?.let { put("messageId", it) }
-          },
-        )
-      },
-    )
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
   suspend fun patchSessionMeta(
     sessionId: String,
     title: String? = null,
@@ -1692,6 +1677,59 @@ class LatchWorkspaceClient(
     )
     requireOk(res)
     return res.json!!.jsonObject
+  }
+
+  /** Stops the run and sends this item once it has settled. */
+  suspend fun interruptWithQueueItem(sessionId: String, itemId: String, runId: String, contentRevision: Int) = requireOk(
+    transport.requestJson(
+      "POST",
+      "/link/api/tasks/$sessionId/queue/$itemId/interrupt",
+      buildJsonObject {
+        put("runId", runId)
+        put("contentRevision", contentRevision)
+      },
+      timeoutMs = 60_000L,
+    ),
+  )
+
+  /** Lets the Harness of a session at rest start while the person writes. */
+  suspend fun warmSession(sessionId: String) =
+    requireOk(transport.requestJson("POST", "/link/api/tasks/$sessionId/warm", buildJsonObject {}))
+
+  /** The read-only command cache. No catalogue probe, process start or worktree allocation. */
+  suspend fun draftCommands(harness: String, project: String?, worktree: Boolean): DraftCommands? {
+    if (!harness.matches(Regex("[A-Za-z0-9_-]{1,64}"))) throw NativeException(NativeFailureCode.INVALID_RECORD)
+    val opened = projectLease()
+    val connection = epoch
+    val reply = transport.requestJson("POST", "/link/api/agents/$harness/commands", buildJsonObject {
+      put("mode", "agent")
+      project?.let { put("workspaceId", it) }
+      if (worktree) put("worktree", true)
+    })
+    requireProjectLease(opened, connection)
+    requireOk(reply)
+    return (reply.json as? JsonObject)?.let(DraftCommands::read)
+  }
+
+  suspend fun setSessionConfig(change: ConfigChange) {
+    val opened = projectLease()
+    val connection = epoch
+    val reply = transport.requestJson("POST", change.path, change.body(), timeoutMs = 150_000L)
+    requireProjectLease(opened, connection)
+    requireOk(reply)
+    if ((reply.json as? JsonObject)?.get("accepted") != JsonPrimitive(true)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+  }
+
+  /** A check reads the original receipt and, where supported, the Harness. It never submits a new setting. */
+  suspend fun configReceipt(change: ConfigChange, check: Boolean): String {
+    val opened = projectLease()
+    val connection = epoch
+    val reply = if (check) transport.requestJson("POST", "${change.receipt}/check", change.body(check = true), timeoutMs = 150_000L)
+      else transport.requestJson("GET", change.receipt)
+    requireProjectLease(opened, connection)
+    requireOk(reply)
+    return (reply.json as? JsonObject)?.get("state")?.strOrNull()
+      ?.takeIf { it in setOf("applied", "failed", "pending", "unknown") } ?: throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
   }
 
   suspend fun getQueueItemContent(sessionId: String, itemId: String): JsonObject {
@@ -2579,7 +2617,7 @@ class LatchWorkspaceClient(
       code = failure,
       httpStatus = res.status,
       hostErrorCode = errCode,
-      message = failure.messageZh,
+      message = NativeHostRefusal.words(failure, errCode, res.json) ?: failure.messageZh,
       hostMessage = NativeEnrollmentClient.extractErrorMessage(res.json),
     )
   }

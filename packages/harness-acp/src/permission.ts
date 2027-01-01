@@ -19,6 +19,7 @@ import {
   HARNESS_PROFILES,
   type AcpPermissionProfile,
   type HarnessProfile,
+  type ModeAnswer,
 } from './profiles/index.ts'
 import { CURSOR_KEY_ENV, cursorSdkAvailable } from './wires/cursor.ts'
 import { qwenAccountProfile } from './profiles/qwen.ts'
@@ -265,6 +266,15 @@ export function classifyMode(profile: AcpPermissionProfile | undefined, expected
   return to < from ? 'stricter' : 'wider'
 }
 
+/** Whether the harness only plans in this mode; undefined where its profile does not say. */
+export function plansIn(profile: AcpPermissionProfile | undefined, mode: string | undefined): boolean | undefined {
+  if (mode === undefined) return undefined
+  const tier = profile?.modeTiers?.[mode]?.tier
+  if (tier !== undefined) return tier === 'plan'
+  const plan = profile?.planAsk?.plan ?? profile?.planForm?.plan
+  return plan === undefined ? undefined : mode === plan
+}
+
 /**
  * Every mode the profile knows: its ladder, its tiers and its glyphs. A mode the harness reports outside them is 未归类
  * (`SessionPermission.knownModes`). Undefined for a profile with no tiers, whose modes are all the harness's own.
@@ -278,9 +288,17 @@ const KNOWN_KINDS = new Set(['allow_once', 'allow_always', 'reject_once', 'rejec
 /** These store a rule inside the agent that outlives the decision. */
 const PERSISTENT_KINDS = new Set(['allow_always', 'reject_always'])
 
+const matchesId = (pattern: string, optionId: string) =>
+  pattern.endsWith('*') ? optionId.startsWith(pattern.slice(0, -1)) : optionId === pattern
+
 function hiddenId(profile: AcpPermissionProfile | undefined, optionId: string): boolean {
-  return (profile?.hiddenOptionIds ?? []).some(pattern =>
-    pattern.endsWith('*') ? optionId.startsWith(pattern.slice(0, -1)) : optionId === pattern,
+  return (profile?.hiddenOptionIds ?? []).some(pattern => matchesId(pattern, optionId))
+}
+
+/** What answering a call of `kind` with this option does to the harness's mode (`AcpPermissionProfile.modeAnswers`). */
+export function modeAnswer(profile: AcpPermissionProfile | undefined, optionId: string, kind: string | undefined): ModeAnswer | undefined {
+  return profile?.modeAnswers?.find(
+    entry => matchesId(entry.optionId, optionId) && (entry.toolKind === undefined || entry.toolKind === kind),
   )
 }
 

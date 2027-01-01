@@ -176,6 +176,73 @@ it("folds Antigravity's `q<n>_other` companion field into the choice question so
   })
 })
 
+it('takes an 「other」 that Droid lists as a choice and its field of words for one 其他, and answers with both', () => {
+  const choices = (...names: string[]) => names.map(name => ({ const: name, title: name === 'other' ? 'Other' : name }))
+  const words = { type: 'string', title: 'Other' }
+  const ask = elicitationAsk({
+    mode: 'form',
+    message: 'Before I start',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        question_0: { type: 'string', title: 'Store', oneOf: choices('Redis', 'SQLite', 'other') },
+        question_0_other: words,
+        question_1: { type: 'array', title: 'Checks', minItems: 1, items: { anyOf: choices('lint', 'test', 'other') } },
+        question_1_other: words,
+      },
+      required: ['question_0', 'question_1'],
+    },
+  })!
+  expect(ask.questions.map(({ options, input }) => [options.map(option => option.label), input])).toEqual([
+    [['Redis', 'SQLite'], undefined],
+    [['lint', 'test'], undefined],
+  ])
+  expect(ask.questions[1]).toMatchObject({ minAnswers: 1 })
+  const own = [
+    { questionId: 'q0', label: 'Store', optionIds: [], choices: [], other: 'Postgres' },
+    { questionId: 'q1', label: 'Checks', optionIds: ['o1'], choices: [], other: 'types' },
+  ]
+  expect(ask.reply(result(own))).toEqual({
+    action: 'accept',
+    content: { question_0: 'other', question_0_other: 'Postgres', question_1: ['test', 'other'], question_1_other: 'types' },
+  })
+  const picked = [
+    { questionId: 'q0', label: 'Store', optionIds: ['o1'], choices: [] },
+    { questionId: 'q1', label: 'Checks', optionIds: ['o0'], choices: [] },
+  ]
+  expect(ask.reply(result(picked))).toEqual({ action: 'accept', content: { question_0: 'SQLite', question_1: ['lint'] } })
+  // One listed without a field for the words is a choice like any other.
+  expect(only({ type: 'string', oneOf: choices('Redis', 'other') })?.options.map(option => option.label)).toEqual(['Redis', 'Other'])
+})
+
+it('takes words for any choice where the harness does, as the value itself, and not for a yes or no', () => {
+  const params = {
+    mode: 'form',
+    message: 'm',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        q0: { type: 'string', oneOf: [{ const: 'Red' }, { const: 'Blue' }] },
+        q1: { type: 'array', minItems: 1, items: { anyOf: [{ const: 'Apple' }, { const: 'Pear' }] } },
+        q2: { type: 'boolean' },
+      },
+      required: ['q0', 'q1'],
+    },
+  }
+  expect(elicitationAsk(params)!.questions.map(question => question.input)).toEqual(['options', 'options', 'options'])
+  const ask = elicitationAsk(params, true)!
+  expect(ask.questions.map(question => question.input)).toEqual([undefined, undefined, 'options'])
+  expect(
+    ask.reply(
+      result([
+        { questionId: 'q0', label: 'q0', optionIds: [], choices: [], other: 'Green' },
+        { questionId: 'q1', label: 'q1', optionIds: ['o1'], choices: [], other: 'Fig' },
+        { questionId: 'q2', label: 'q2', optionIds: ['o1'], choices: [] },
+      ]),
+    ),
+  ).toEqual({ action: 'accept', content: { q0: 'Green', q1: ['Pear', 'Fig'], q2: false } })
+})
+
 it('carries all Cursor picks into a mixed free text reply and declines without pretending to answer', () => {
   const ask = cursorAsk({
     toolCallId: 'tool',
@@ -204,4 +271,91 @@ it('rejects invalid and ambiguous numbers even from a driver host that skipped v
   for (const raw of ['', '  ', 'abc', '1.5', 'Infinity', '6', '-2', '0x01']) expect(reply(raw)).toEqual({ action: 'cancel' })
   expect(reply('0')).toEqual({ action: 'accept', content: { count: 0 } })
   expect(ask.reply({ ...result([]), declined: true })).toEqual({ action: 'decline' })
+})
+
+const form = (properties: Record<string, unknown>, required?: string[] | null) =>
+  elicitationAsk({
+    mode: 'form',
+    message: 'm',
+    requestedSchema: { type: 'object', properties, ...(required === undefined ? {} : { required }) },
+  })
+const only = (property: unknown) => form({ a: property })?.questions[0]
+
+it('reads the limits of a field, and leaves out what it cannot read of them', () => {
+  expect(only({ type: 'string', minLength: 3, maxLength: 40, format: 'email', pattern: '(a+)+$' })).toEqual({
+    id: 'q0',
+    label: 'a',
+    minLength: 3,
+    maxLength: 40,
+    format: 'email',
+    multiple: false,
+    options: [],
+  })
+  const items = { type: 'string', enum: ['x', 'y', 'z'] }
+  expect(only({ type: 'array', items, minItems: 1, maxItems: 2 })).toMatchObject({ multiple: true, minAnswers: 1, maxAnswers: 2 })
+  const plain = only({ type: 'string' })
+  // Nothing a card could show or a person could break: no limit at all.
+  expect(only({ type: 'string', minLength: 0, maxLength: 9_000, format: 'phone' })).toEqual(plain)
+  expect(only({ type: 'string', minLength: -1, maxLength: 'long', format: 7, default: { a: 1 } })).toEqual(plain)
+  expect(
+    only({
+      type: 'string',
+      title: null,
+      description: null,
+      enum: null,
+      oneOf: null,
+      minLength: null,
+      maxLength: null,
+      format: null,
+      default: null,
+    }),
+  ).toEqual(plain)
+  expect(form({ a: { type: 'string' } }, null)!.questions).toEqual([plain])
+})
+
+it('refuses a form whose limits no answer can keep to', () => {
+  expect(only({ type: 'string', minLength: 5, maxLength: 4 })).toBeUndefined()
+  expect(only({ type: 'string', minLength: 2_001 })).toBeUndefined()
+  const items = { type: 'string', enum: ['x', 'y'] }
+  expect(only({ type: 'array', items, minItems: 3 })).toBeUndefined()
+  expect(only({ type: 'array', items, minItems: 2, maxItems: 1 })).toBeUndefined()
+})
+
+it('opens with the agent’s default chosen or written, and drops one that would not do as an answer', () => {
+  const opens = (property: unknown) => {
+    const { initialText, initialOptionIds } = only(property)!
+    return initialText ?? initialOptionIds
+  }
+  expect(opens({ type: 'string', default: 'main' })).toBe('main')
+  expect(opens({ type: 'integer', maximum: 5, default: 3 })).toBe('3')
+  expect(opens({ type: 'boolean', default: true })).toEqual(['o0'])
+  expect(opens({ type: 'boolean', default: false })).toEqual(['o1'])
+  expect(opens({ type: 'string', enum: ['x', 'y'], default: 'y' })).toEqual(['o1'])
+  expect(opens({ type: 'string', oneOf: [{ const: 'x', title: 'X' }], default: 'x' })).toEqual(['o0'])
+  const items = { type: 'string', enum: ['x', 'y', 'z'] }
+  expect(opens({ type: 'array', items, default: ['z', 'x', 'z'] })).toEqual(['o2', 'o0'])
+  for (const unusable of [
+    { type: 'string', default: 7 },
+    { type: 'string', default: '  ' },
+    { type: 'string', default: 'x'.repeat(2_001) },
+    { type: 'string', maxLength: 3, default: 'main' },
+    { type: 'string', format: 'date', default: 'tomorrow' },
+    { type: 'integer', maximum: 5, default: 6 },
+    { type: 'integer', default: '3' },
+    { type: 'boolean', default: 'true' },
+    { type: 'string', enum: ['x', 'y'], default: 'w' },
+    { type: 'array', items, default: ['x', 'w'] },
+    { type: 'array', items, maxItems: 1, default: ['x', 'y'] },
+    { type: 'array', items, default: 'x' },
+  ])
+    expect([unusable, only(unusable) !== undefined, opens(unusable)]).toEqual([unusable, true, undefined])
+})
+
+it('gives up the proposed texts before a card too long for the Host', () => {
+  const long = { type: 'string', title: 't'.repeat(900), default: '"'.repeat(2_000) }
+  const many = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`f${index}`, long]))
+  const { questions } = form(many)!
+  expect(questions).toHaveLength(10)
+  expect(questions.some(question => question.initialText !== undefined)).toBe(false)
+  expect(form({ f0: long })!.questions[0]!.initialText).toBe(long.default)
 })

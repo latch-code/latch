@@ -448,7 +448,7 @@ struct ConversationView: View {
                     if running && !sendingTurn {
                         RunStatusLine(person: frame != nil, waitingForReply: liveTurn.map(PhoneConversation.waitingForReply) ?? true,
                             showsGenericStatus: !dictation.isActive).id("status")
-                    } else if let runEnd {
+                    } else if let runEnd, turns.isEmpty {
                         RunEndView(end: runEnd, offersComputerCheck: offersComputerCheck)
                     }
                     if model.detailCached && !model.revalidatingDetail && model.connected && !model.showsReconnectingBanner {
@@ -488,9 +488,10 @@ struct ConversationView: View {
                             mark: mark, engine: engineName, helper: frame?.entry, fileScope: fileScope,
                             teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
                             plan: hasContent && !turn.plan.isEmpty ? turn.plan : (isLast ? sessionPlan : []),
-                            endSaid: latest && runEnd != nil,
+                            end: latest ? runEnd : nil, offersComputerCheck: latest && offersComputerCheck,
                             actions: (model.detailCached && !model.revalidatingDetail) ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
-                                reseeds: canSend && reseedNote != nil),
+                                reseeds: canSend && reseedNote != nil,
+                                ended: latest && !running ? PhoneNextSteps.Context(detail: model.detail, catalog: model.snapshot["catalog"], end: runEnd, now: model.hostNow()) : nil),
                             actionsDisabled: model.detailCached,
                             retryBlocked: retryBlocked, canHandOffBase: canHandOffBase, canCopyTranscript: canCopyTranscript,
                             index: index, canCite: canCite, reseedNote: live || !model.canRun ? nil : reseedNote, reseedBlocked: reseedBlocked,
@@ -594,7 +595,6 @@ struct ConversationView: View {
                         delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: nil,
                         mark: model.engineMark(model.runningEngine(summary)), engine: engine, fileScope: PhoneFileScope(model.detail["summary"]),
                         teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: model.hasContentWindow && model.privateSnapshot.confirmed ? model.snapshot["teams"].array : []) },
-                        endSaid: false,
                         canCite: model.canRun && !model.currentSummary["archived"].bool && model.currentSummary["personal"] == .null && !model.detailCached,
                         reseedNote: live || !model.canRun ? nil : PhoneSessionAccounts.reseedNote(turn, latest: live, detail: model.detail,
                             harnesses: model.snapshot["catalog"]["harnesses"].array),
@@ -689,6 +689,19 @@ struct ConversationView: View {
                         ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count, noteHarness: noteHarness(rebuilt: rebuiltInto)).transition(.identity)
                     } else if let question = model.detail["questions"].array.first {
                         QuestionDrawer(question: question, sessionId: id, total: model.detail["questions"].array.count, asker: engine)
+                            .transition(PhoneMotion.rise(reduce: reduceMotion))
+                    }
+                    if model.hasContentWindow {
+                        let work = PhoneBackgroundWork.list(model.detail, stops: model.subagentStops)
+                        if !work.isEmpty {
+                            BackgroundStrip(work: work)
+                                .id(id)
+                                .transition(PhoneMotion.rise(reduce: reduceMotion))
+                        }
+                    }
+                    if model.hasContentWindow, let goal = PhoneSessionGoal(model.detail["goal"]) {
+                        GoalStrip(goal: goal, sessionId: id, canSend: inputReason == nil && !model.lostSessions.contains(id) && rebuiltInto == nil)
+                            .id(id)
                             .transition(PhoneMotion.rise(reduce: reduceMotion))
                     }
                     if model.hasContentWindow, !model.detail["queue"].array.isEmpty {
@@ -798,6 +811,8 @@ struct ConversationView: View {
         let question = hasContent && focus == nil && !approval ? model.detail["questions"].array.first?["id"].string : nil
         return DockMotion(approval: approval, question: question,
             queue: hasContent && model.hasContentWindow && !model.detail["queue"].array.isEmpty,
+            goal: hasContent && model.hasContentWindow && PhoneSessionGoal(model.detail["goal"]) != nil,
+            background: hasContent && model.hasContentWindow && !model.detail["background"].array.isEmpty,
             rebuilt: rebuilt?["id"].string,
             reconnecting: model.showsReconnectingBanner,
             notice: model.hostNotice != nil,
@@ -1222,7 +1237,7 @@ private struct RunStatusLine: View {
     }
 }
 
-private struct RunEndView: View {
+struct RunEndView: View {
     let end: PhoneRunEnd
     let offersComputerCheck: Bool
     var body: some View {
@@ -1346,6 +1361,9 @@ private struct DockMotion: Equatable {
     let approval: Bool
     let question: String?
     let queue: Bool
+    /** Only whether the strip is there: its state changes in place. */
+    let goal: Bool
+    let background: Bool
     let rebuilt: String?
     let reconnecting: Bool
     let notice: Bool

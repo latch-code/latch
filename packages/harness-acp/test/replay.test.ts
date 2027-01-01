@@ -71,13 +71,15 @@ const SCENARIOS: Record<string, (detail: DriverTaskDetail, transcript: Transcrip
     if (thinking) expect(assistants(detail)[0]!.reasoning).toBe(thinking)
     expect(detail.config?.some(option => option.category === 'model')).toBe(true)
     if (transcript.header.harness === 'pi') {
-      expect(detail.commands?.map(command => command.name)).toEqual(['compact', 'check-project'])
+      expect(detail.commands?.map(command => command.name)).toEqual(['compact', 'name', 'export', 'check-project'])
       expect(JSON.stringify(detail.commands)).not.toContain('/extensions/')
     }
     // Copilot reports `allow_all` and an autopilot mode, both of which approve everything: neither is offered.
     if (transcript.header.harness === 'copilot') {
       expect(detail.config?.map(option => option.id)).not.toContain('allow_all')
-      expect(detail.config?.map(option => option.id)).not.toContain('mode')
+      const modes = detail.config?.find(option => option.category === 'mode')?.options.map(option => option.value.split('#').at(-1))
+      expect(modes).toEqual(['agent', 'plan'])
+      expect(detail.messages[0]?.turn?.usage).toMatchObject({ inputTokens: 1200, outputTokens: 8, cacheReadTokens: 1000 })
     }
     // Where Latch reads the mode back, the agent reported the one Latch expects before the turn, and nothing drifted.
     if (detail.permission?.readback === 'mode') {
@@ -165,7 +167,7 @@ const SCENARIOS: Record<string, (detail: DriverTaskDetail, transcript: Transcrip
       'user:/compact Keep the test names',
       'system:pi 已压缩上下文\n## Goal\nSay hello.\n\n## Progress\n- Greeted the user.\n\n## Keep\n- The test names.',
     ])
-    expect(detail.commands).toEqual([expect.objectContaining({ name: 'compact', idleOnly: true })])
+    expect(detail.commands?.filter(command => command.idleOnly).map(command => command.name)).toEqual(['compact', 'name', 'export'])
     // pi knows the context's size again only once a reply follows the compaction.
     expect(detail.usageReport?.contextUsed).toBeUndefined()
     expect(detail.usageReport?.contextSize).toBe(200000)

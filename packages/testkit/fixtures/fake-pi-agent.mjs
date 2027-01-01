@@ -11,7 +11,9 @@
 // It keeps each session's entries as pi does, a tree with IDs, parents and times, in a JSONL file under FAKE_PI_SESSIONS
 // when that is set, so another process can switch to it, list it and fork or clone it. "recall" replies with the user
 // messages on the branch before it; a session whose first message says "no-fork" has an extension cancel its forks.
-// FAKE_PI_COMMANDS_FILE can add a JSON array of discoverable commands.
+// FAKE_PI_COMMANDS_FILE can add a JSON array of discoverable commands. FAKE_PI_EXTENSION=1 adds an extension of the
+// person's, with the commands of `EXTENSION`: what one can say, and how it moves pi to another session or begins runs.
+// FAKE_PI_STAYS=1 refuses to switch sessions, and FAKE_PI_GOES_ON=1 leaves a stop unanswered.
 // Given `-e <dir>/latch-permission.ts`, it acts as Latch's permission extension does in pi (it never loads the file):
 // `/latch-permission <level>` sets the level and every level is reported as a status; before a tool runs, `plan`
 // blocks anything but reading, `ask` confirms the rest, `rule` lets edits and writes through. "write" in a prompt writes
@@ -106,6 +108,8 @@ const newFile = () => {
   return join(env.FAKE_PI_SESSIONS ?? tmpdir(), `${new Date().toISOString().replace(/[:.]/gu, '-')}_${sessionUuid}.jsonl`)
 }
 let sessionFile = newFile()
+let sessionStarted = new Date().toISOString()
+let sessionName
 /** The session's entries in the order they were written, and the one the branch ends at. */
 let entries = []
 let leafId = null
@@ -113,7 +117,7 @@ let leafId = null
 /** Written only where the test asked for files; without FAKE_PI_SESSIONS the session lives in this process alone. */
 function persist() {
   if (!env.FAKE_PI_SESSIONS) return
-  const header = { type: 'session', version: 3, id: sessionUuid, timestamp: new Date().toISOString(), cwd: process.cwd() }
+  const header = { type: 'session', version: 3, id: sessionUuid, timestamp: sessionStarted, cwd: process.cwd() }
   writeFileSync(sessionFile, [header, ...entries].map(item => `${JSON.stringify(item)}\n`).join(''))
 }
 
@@ -134,8 +138,11 @@ function load(path) {
         .split('\n')
         .filter(line => line.trim())
     : []
-  entries = lines.map(line => JSON.parse(line)).filter(item => item.type !== 'session')
+  const records = lines.map(line => JSON.parse(line))
+  sessionStarted = records.find(item => item.type === 'session')?.timestamp ?? new Date().toISOString()
+  entries = records.filter(item => item.type !== 'session')
   leafId = entries.at(-1)?.id ?? null
+  sessionName = entries.findLast(item => item.type === 'session_info')?.name
   if (gateway) {
     const selected = entries.findLast(item => item.type === 'model_change')
     model = MODELS.find(item => item.id === selected?.modelId && item.provider === selected?.provider) ?? model
@@ -164,9 +171,30 @@ const scenarioText = input =>
 function branchInto(to) {
   const kept = branch(to)
   sessionFile = newFile()
+  sessionStarted = new Date().toISOString()
   entries = kept
   leafId = kept.at(-1)?.id ?? null
   persist()
+}
+
+function emptySession() {
+  sessionFile = newFile()
+  sessionStarted = new Date().toISOString()
+  sessionName = undefined
+  entries = []
+  leafId = null
+}
+
+/** pi starts its extensions again for another session: the gate is back at its first level. */
+function restartGate() {
+  if (gate) gate.level = 'ask'
+  reportGate()
+}
+
+function rename(name) {
+  sessionName = name.replace(/[\r\n]+/gu, ' ').trim()
+  append('session_info', { name: sessionName })
+  send({ type: 'session_info_changed', name: sessionName })
 }
 const tokens = { input: 0, output: 0 }
 /** pi knows the context's size from the last reply, and not again until a reply follows a compaction. */
@@ -176,7 +204,14 @@ let compacting
 let uiRequests = 0
 const dialogs = new Map()
 
-const send = record => process.stdout.write(`${JSON.stringify(record)}\n`)
+/** Answers kept for the run's next piece of text, to leave in one write with it. */
+let joined = ''
+const send = record => {
+  const line = `${JSON.stringify(record)}\n`
+  if (record.assistantMessageEvent?.type !== 'text_delta') return process.stdout.write(line)
+  process.stdout.write(joined + line)
+  joined = ''
+}
 const ok = (command, id, data) => send({ id, type: 'response', command, success: true, ...(data === undefined ? {} : { data }) })
 const refuse = (command, id, error) => send({ id, type: 'response', command, success: false, error })
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -194,6 +229,7 @@ const state = () => ({
   steeringMode: 'one-at-a-time',
   followUpMode: 'one-at-a-time',
   sessionFile,
+  ...(sessionName ? { sessionName } : {}),
   sessionId: `fake-${sessions}`,
   autoCompactionEnabled: true,
   messageCount: 0,
@@ -376,6 +412,92 @@ async function play(input) {
   run = undefined
   send({ type: 'agent_settled', aborted: current.aborted && ended !== 'error' })
   current.settled?.()
+  // At once, so it begins before the client has read what the last run left.
+  if (goesOn.length) void play(goesOn.shift())
+}
+
+/** What the extension runs behind the next runs, and whether it begins one while pi takes the next prompt. */
+const goesOn = []
+let sneaks
+/** What it runs right after pi's next state answer, whose usage answer then comes with the run's first text. */
+let between
+const said = (content, display = true) => {
+  const message = { role: 'custom', customType: 'note', content, display, timestamp: Date.now() }
+  send({ type: 'message_start', message })
+  send({ type: 'message_end', message })
+}
+/** In pi 1.12.0 a command is answered once its handler is done, after everything it ran and every session it opened. */
+const EXTENSION = {
+  'x-say': words => said(words),
+  'x-blocks': () =>
+    said([
+      { type: 'text', text: 'one' },
+      { type: 'text', text: 'two' },
+    ]),
+  'x-hidden': () => said('hidden words', false),
+  'x-notify': words =>
+    send({
+      type: 'extension_ui_request',
+      id: `notify-${++uiRequests}`,
+      method: 'notify',
+      message: words.replaceAll('\\n', '\n'),
+      notifyType: 'info',
+    }),
+  // In a session of its own, empty but for what it is told to run there.
+  'x-new': async words => {
+    emptySession()
+    model = MODELS[0]
+    restartGate()
+    if (words) await play(words)
+  },
+  'x-copy': () => {
+    branchInto(leafId)
+    restartGate()
+  },
+  'x-switch': words => {
+    load(words)
+    restartGate()
+  },
+  'x-reload': restartGate,
+  'x-wide': () => {
+    if (gate) gate.level = 'never'
+    reportGate()
+  },
+  'x-model': () => void (model = MODELS[1]),
+  'x-rename': rename,
+  'x-loop': async words => {
+    await play(`${words} 1`)
+    await play(`${words} 2`)
+  },
+  'x-trigger': words => void setTimeout(() => void play(words), 1),
+  'x-between': words => void (between = words),
+  'x-later': words => void setTimeout(() => void play(words), 150),
+  'x-note': words => void setTimeout(() => said(words), 150),
+  'x-behind': words => void goesOn.push(...words.split(',')),
+  'x-sneak': words => void (sneaks = words || 'sneaked in'),
+  // One reply in pieces: each word names its kind, its content block and its text, as `t0:one`.
+  'x-pieces': words => {
+    send({ type: 'message_start', message: assistantMessage([], 'pending') })
+    for (const [, kind, block, delta] of words.matchAll(/([kt])(\d):(\S+)/gu)) {
+      const type = kind === 't' ? 'text_delta' : 'thinking_delta'
+      send({ type: 'message_update', assistantMessageEvent: { type, contentIndex: Number(block), delta } })
+    }
+    send({ type: 'message_end', message: assistantMessage([{ type: 'text', text: 'whole' }], 'stop') })
+  },
+  // A dialog with the fields of its JSON. As in pi, its `timeout` or the extension's own `abort` (ms) ends it without a
+  // word and a later answer is dropped; the command goes on for `stays` ms and then says what it got.
+  'x-ask': async words => {
+    const { abort, stays = 0, ...request } = JSON.parse(words)
+    const id = `fake-ui-${++uiRequests}`
+    const over = request.timeout || abort
+    const { value, confirmed } = await new Promise(resolve => {
+      dialogs.set(id, resolve)
+      send({ type: 'extension_ui_request', id, ...request })
+      if (over) setTimeout(() => dialogs.delete(id) && resolve({}), over)
+    })
+    log({ event: 'dialog', got: value ?? confirmed ?? null })
+    if (stays) await new Promise(resolve => setTimeout(resolve, stays))
+  },
 }
 
 async function compact(id, instructions) {
@@ -425,6 +547,8 @@ function handle(record) {
     type,
     ...(type === 'prompt' || type === 'steer' ? { message: record.message } : {}),
     ...(type === 'switch_session' ? { sessionPath: record.sessionPath } : {}),
+    ...(type === 'set_session_name' ? { name: record.name } : {}),
+    ...(type === 'export_html' ? { outputPath: record.outputPath } : {}),
     ...(type === 'fork' ? { entryId: record.entryId } : {}),
     ...(type === 'get_entries' && record.since !== undefined ? { since: record.since } : {}),
     ...(type === 'compact' && record.customInstructions !== undefined ? { customInstructions: record.customInstructions } : {}),
@@ -437,7 +561,9 @@ function handle(record) {
       return
     }
     case 'get_state':
-      return ok(type, id, state())
+      ok(type, id, state())
+      if (between) void play(between)
+      return
     case 'get_available_models':
       return ok(type, id, { models: MODELS })
     case 'get_available_thinking_levels':
@@ -456,15 +582,12 @@ function handle(record) {
       if (gateway) append('thinking_level_change', { thinkingLevel })
       return ok(type, id)
     case 'switch_session':
+      if (env.FAKE_PI_STAYS === '1') return ok(type, id, { cancelled: true })
       load(record.sessionPath)
-      // pi starts its extensions again for another session: the gate is back at its first level.
-      if (gate) gate.level = 'ask'
-      reportGate()
+      restartGate()
       return ok(type, id, { cancelled: false })
     case 'new_session':
-      sessionFile = newFile()
-      entries = []
-      leafId = null
+      emptySession()
       if (env.FAKE_PI_SHAPE === '1.5') return void setTimeout(() => ok(type, id, { cancelled: false }), 50)
       return ok(type, id, { cancelled: false })
     case 'get_entries': {
@@ -495,6 +618,13 @@ function handle(record) {
                 },
               ]
             : []),
+          ...(env.FAKE_PI_EXTENSION === '1'
+            ? Object.keys(EXTENSION).map(name => ({
+                name,
+                source: 'extension',
+                sourceInfo: { path: '/extensions/fake.ts', source: 'auto', scope: 'user', origin: 'top-level' },
+              }))
+            : []),
           ...(env.FAKE_PI_COMMANDS_FILE ? JSON.parse(readFileSync(env.FAKE_PI_COMMANDS_FILE, 'utf8')) : []),
         ],
       })
@@ -507,6 +637,17 @@ function handle(record) {
           reportGate()
           return ok(type, id, { disposition: 'handled' })
         }
+      }
+      {
+        const call = env.FAKE_PI_EXTENSION === '1' ? /^\/(x-[a-z]+)(?:\s+([\s\S]*))?$/u.exec(String(record.message ?? '')) : undefined
+        if (call && Object.hasOwn(EXTENSION, call[1])) {
+          void Promise.resolve(EXTENSION[call[1]](call[2] ?? '')).then(() => ok(type, id, { disposition: 'handled' }))
+          return
+        }
+      }
+      if (sneaks) {
+        void play(sneaks)
+        sneaks = undefined
       }
       if (run) return refuse(type, id, 'Agent is already processing. Specify streamingBehavior.')
       if (!model) return refuse(type, id, 'No model selected')
@@ -528,6 +669,7 @@ function handle(record) {
       void compact(id, record.customInstructions)
       return
     case 'abort': {
+      if (env.FAKE_PI_GOES_ON === '1') return
       const current = run ?? compacting
       if (!current) return ok(type, id)
       current.aborted = true
@@ -535,8 +677,16 @@ function handle(record) {
       current.settled = () => ok(type, id)
       return
     }
-    case 'get_session_stats':
-      return ok(type, id, {
+    case 'set_session_name':
+      if (!String(record.name ?? '').trim()) return refuse(type, id, 'Session name cannot be empty')
+      rename(String(record.name))
+      return ok(type, id)
+    case 'export_html':
+      if (!entries.some(item => item.type === 'message')) return refuse(type, id, 'Nothing to export yet - start a conversation first')
+      writeFileSync(record.outputPath, '<!doctype html>')
+      return ok(type, id, { path: record.outputPath })
+    case 'get_session_stats': {
+      const data = {
         sessionFile,
         tokens: { input: tokens.input, output: tokens.output, cacheRead: 0, cacheWrite: 0, total: tokens.input + tokens.output },
         cost: (tokens.input * 3 + tokens.output * 15) / 1_000_000,
@@ -545,7 +695,12 @@ function handle(record) {
           contextWindow: model?.contextWindow ?? null,
           percent: null,
         },
-      })
+      }
+      if (!between) return ok(type, id, data)
+      between = undefined
+      joined += `${JSON.stringify({ id, type: 'response', command: type, success: true, data })}\n`
+      return
+    }
     default:
       return refuse(type ?? 'parse', id, `Unknown command: ${type}`)
   }

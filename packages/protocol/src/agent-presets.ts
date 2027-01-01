@@ -369,6 +369,7 @@ export const AGENT_PRESETS: AgentPreset[] = [
   },
   {
     id: 'cline',
+    skillServer: false,
     name: 'Cline',
     command: 'cline',
     args: ['--acp'],
@@ -381,7 +382,8 @@ export const AGENT_PRESETS: AgentPreset[] = [
       face: { bracket: 'round', eyes: 'arc' },
       line: 'Cline 的开源命令行 Agent。',
       abilities: ['files', 'commands'],
-      source: 'https://github.com/cline/cline 与 https://cline.bot/cli；读写与命令按官方文档，MCP、记事与定时未在真实 Agent 上核对',
+      source:
+        'https://github.com/cline/cline 与 https://cline.bot/cli；读写与命令按官方文档；经 ACP 不收 MCP（skillServer: false），提议工具到不了它',
     },
   },
   {
@@ -394,7 +396,7 @@ export const AGENT_PRESETS: AgentPreset[] = [
     description: '使用本机 Auggie CLI 的模型与登录。',
     install: 'npm install -g @augmentcode/auggie',
     installNote: '需要 Node.js 22 或更高版本',
-    login: { command: 'auggie', args: ['login'] },
+    login: { command: 'auggie', args: ['auth', 'login'] },
     helperCard: {
       face: { bracket: 'curly', eyes: 'arc' },
       line: 'Augment Code 的命令行 Agent。',
@@ -496,7 +498,7 @@ export const AGENT_PRESETS: AgentPreset[] = [
     homepage: 'https://qoder.com',
     description: '使用本机 Qoder CLI 的模型与登录。',
     install: 'npm install -g @qoder-ai/qodercli',
-    login: { command: 'qodercli', args: [], note: '进入 Qoder CLI 后输入 /login，按提示登录。' },
+    login: { command: 'qodercli', args: ['login'] },
     helperCard: {
       face: { bracket: 'square', eyes: 'arc' },
       line: 'Qoder 官方命令行 Agent。',

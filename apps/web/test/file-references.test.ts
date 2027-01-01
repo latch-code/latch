@@ -176,6 +176,33 @@ describe('asking main which references are files', () => {
     expect(batches).toHaveLength(3)
   })
 
+  it('lets go of the oldest answer nobody shows once it tracks 512 references', async () => {
+    vi.useFakeTimers()
+    const { known, batches } = store(['later.md'])
+    const paths = Array.from({ length: 512 }, (_, index) => `f${index}.md`)
+    const leave = known.subscribePaths(['f0.md'], () => {})
+    for (const path of paths) known.want(path)
+    await vi.runAllTimersAsync()
+    known.want('later.md')
+    await vi.runAllTimersAsync()
+    expect(known.isFile('later.md')).toBe(true)
+    // The oldest is on screen, so the one after it went, and is asked about again when it is shown again.
+    expect(known.answer('f0.md')).toBe('unavailable')
+    expect(known.answer('f1.md')).toBeUndefined()
+    expect(known.answer('f2.md')).toBe('unavailable')
+    known.want('f1.md')
+    await vi.runAllTimersAsync()
+    expect(batches.slice(-2)).toEqual([['later.md'], ['f1.md']])
+    // With every answer on screen nothing makes room.
+    leave()
+    const all = ['f0.md', 'later.md', ...paths.slice(3), 'f1.md']
+    known.subscribePaths(all, () => {})
+    known.want('one-more.md')
+    await vi.runAllTimersAsync()
+    expect(batches.at(-1)).toEqual(['f1.md'])
+    expect(all.every(path => known.answer(path) !== undefined)).toBe(true)
+  })
+
   it('keeps no answer from a question that failed, so its references are asked about again when next wanted', async () => {
     vi.useFakeTimers()
     let failing = true

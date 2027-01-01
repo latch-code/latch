@@ -52,8 +52,8 @@ import type {
   ToolGatewayCallContext,
   ProjectFolder,
 } from '@latch-code/sdk'
-import { canonicalJson, sessionFileName, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
-import { FAKE_ACP_AGENT, FAKE_PI_AGENT, startFakeModels, type FakeModels } from '@latch-code/testkit'
+import { canonicalJson, sessionLogName, setKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
+import { FAKE_ACP_AGENT, FAKE_PI_AGENT, readStoredSession, startFakeModels, type FakeModels } from '@latch-code/testkit'
 import { AcpWire } from '../src/wires/acp.ts'
 import { CODEX_MCP_ARG_CHARS } from '../src/wires/codex.ts'
 import {
@@ -92,6 +92,7 @@ import * as commandCache from '../src/command-cache.ts'
 import { withHarnessPromptSource } from '../src/prompt-source.ts'
 import { narrowReads } from './helpers/narrow-reads.ts'
 import { cliTree, fakeCli, seedCliFiles } from './helpers/cli-config.ts'
+import { FULL, fullDisk } from './helpers/full-disk.ts'
 import { storedState, storedText, writeStoredState } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000 }
@@ -1172,17 +1173,17 @@ describe('ACP agent environment', () => {
     const { sessionId } = await bridge.createTask({ prompt: 'echo active', requestId: rid() })
     await settled(bridge, sessionId)
     const runtime = bridge as unknown as {
-      lives: Map<string, { wire: AcpWire & { hasRunningExecution?: boolean } }>
+      lives: Map<string, { wire: AcpWire }>
       scheduleIdle(key: string): void
     }
     const wire = runtime.lives.get(sessionId)!.wire
-    wire.hasRunningExecution = true
+    const running = vi.spyOn(wire, 'hasRunningExecution', 'get').mockReturnValue(true)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       runtime.scheduleIdle(sessionId)
       await vi.advanceTimersByTimeAsync(4_000)
       expect(wire.stopping).toBe(false)
-      wire.hasRunningExecution = false
+      running.mockReturnValue(false)
       await vi.advanceTimersByTimeAsync(2_000)
       expect(wire.stopping).toBe(true)
     } finally {
@@ -1785,15 +1786,16 @@ describe('ACP project configuration', () => {
   })
 
   it('continues starting a created session when project configuration changes during restart backoff', async () => {
-    const fixture = await opencode({ restartDelayMs: 600 })
+    const fixture = await opencode({ restartDelayMs: 600 }, { FAKE_ACP_CAPS: 'resume' })
     const bridge = await fixture.open()
     const crashed = await bridge.createTask({ prompt: 'crash', requestId: rid() })
     expect((await settled(bridge, crashed.sessionId)).summary.status).toBe('failed')
     // After a crash the next start waits out the restart delay; configuration added meanwhile does not kill the session.
-    const { sessionId } = await bridge.createTask({ prompt: 'echo after backoff', requestId: rid() })
+    const sending = bridge.prompt(crashed.sessionId, 'echo after backoff', rid())
     await new Promise(resolve => setTimeout(resolve, 150))
     await writeFile(join(fixture.workspace, 'opencode.json'), '{}')
-    const detail = await settled(bridge, sessionId)
+    await sending
+    const detail = await settled(bridge, crashed.sessionId)
     expect(detail.summary.status).toBe('idle')
     expect(assistants(detail).at(-1)?.text).toBe('echo: echo after backoff')
   })
@@ -2120,6 +2122,24 @@ describe('ACP project folders', () => {
     expect((await bridge.launchPreview!(input)).launchHash).not.toBe(afterSkill)
     await bridge.prompt(sessionId, 'echo two', rid())
     expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe('echo: echo two')
+  })
+
+  it('gives Kimi the other folders over ACP and watches what it reads there', async () => {
+    const fixture = await preset('kimi', { FAKE_ACP_CAPS: 'resume,dirs' })
+    const scope = await project(fixture)
+    const bridge = await fixture.open(scope.workspaces, scope.projects)
+    const before = await bridge.launchPreview!(scope.input)
+    const { sessionId } = await bridge.createTask({ prompt: 'echo one', requestId: rid(), ...scope.input })
+    const detail = await settled(bridge, sessionId)
+    expect(detail.summary, systemText(detail)).toMatchObject({ status: 'idle', folderAccess: 'all' })
+    expect(received(await fixture.log(), 'session/new')[0]!.params).toMatchObject({
+      cwd: scope.folders[0]!.path,
+      additionalDirectories: scope.reals.slice(1),
+    })
+    const skill = join(scope.reals[1]!, '.agents', 'skills', 'deploy')
+    await mkdir(skill, { recursive: true })
+    await writeFile(join(skill, 'SKILL.md'), '# deploy')
+    expect((await bridge.launchPreview!(scope.input)).launchHash).not.toBe(before.launchHash)
   })
 
   it('does not start a session of several folders when the agent does not advertise them, and stops its process', async () => {
@@ -2527,7 +2547,7 @@ describe('ACP permission mode', () => {
     expect(starts).toEqual([definitionArgs, ['acp', skipPermissions, `${skipPermissions}=false`, skipPermissions, '--', skipPermissions]])
   })
 
-  describe('a turn Antigravity terminated without a reason', () => {
+  describe('an error its program wrote as the reply', () => {
     const TERMINATED = '⚠ Agent execution terminated due to error.'
     const MODES = { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto', FAKE_ACP_INITIAL_MODE: 'default' }
     /** The fake agent says each queued text as its whole reply and ends the turn with `end_turn`. */
@@ -2550,7 +2570,7 @@ describe('ACP permission mode', () => {
       expect(detail.summary.runEnd).toBeUndefined()
       expect(replies(detail)).toMatchObject([{ text: TERMINATED, state: 'failed' }])
       if (replies(live)[0]) expect(replies(detail)[0]!.id).toBe(replies(live)[0]!.id)
-      expect(detail.messages.at(-1)).toMatchObject({ role: 'system', state: 'failed', text: 'Fake 中止了这一轮，没有给出原因' })
+      expect(detail.messages.at(-1)).toMatchObject({ role: 'system', state: 'failed', text: 'Fake 中止了这一轮' })
       await bridge.prompt(sessionId, 'again', rid())
       const next = await settled(bridge, sessionId)
       expect(next.summary.status).toBe('idle')
@@ -2566,6 +2586,112 @@ describe('ACP permission mode', () => {
       expect(detail.summary.status).toBe('idle')
       expect(replies(detail).map(message => message.state)).toEqual(['completed', 'completed'])
       expect(detail.messages.some(message => message.role === 'system' && message.state === 'failed')).toBe(false)
+    })
+
+    const EXECUTOR = '⚠ agent executor error: generating and executing: '
+    const refused = (code: number, message: string, status: string) =>
+      `\n${EXECUTOR}Error ${code}, Message: ${message}, Status: ${status}, Details: []\n`
+    const turn = (...steps: unknown[]) => `steps ${JSON.stringify(steps)}`
+    const say = (text: string, messageId: string) => ({
+      update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } },
+    })
+    const loginSeen = async (record: AgentRecord) => (await vi.waitFor(() => harnessLogin(record)))?.reported?.status
+
+    it.each([
+      [
+        refused(503, 'The model is overloaded. Please try again later.', 'UNAVAILABLE'),
+        'service-busy',
+        'Fake 的模型服务出错，这一轮没有完成。',
+      ],
+      [
+        refused(429, 'Resource has been exhausted (e.g. check quota).', 'RESOURCE_EXHAUSTED'),
+        'service-busy',
+        'Fake 的模型服务出错，这一轮没有完成。',
+      ],
+      ['⚠ There was a network issue connecting to the server, please try again.', 'service-busy', 'Fake 的模型服务出错，这一轮没有完成。'],
+      ['⚠ Individual quota reached. Resets in 2h30m0s.', 'usage-limited', 'Fake 的额度已用完。'],
+      [
+        refused(400, 'The input token count (2000000) exceeds the maximum number of tokens allowed (1048576).', 'INVALID_ARGUMENT'),
+        'context-full',
+        '这个会话的上下文已满。',
+      ],
+      [
+        `${EXECUTOR}mediaresolve: request inline media budget exceeded`,
+        'native-session-rejected',
+        'Fake 的模型服务不再接受这个会话的历史记录。',
+      ],
+      [`${EXECUTOR}no candidates`, undefined, 'Fake 中止了这一轮'],
+    ])('fails a turn whose last piece of reply is the error %j', async (error, code, said) => {
+      const bridge = await (await preset('antigravity', MODES)).open()
+      const prompt = turn(
+        say('Looking.', 'step-1'),
+        { update: { sessionUpdate: 'tool_call', toolCallId: 't', title: 'ls', status: 'completed' } },
+        say(error, 'step-2'),
+      )
+      const { sessionId } = await bridge.createTask({ prompt, requestId: rid() })
+      const detail = await settled(bridge, sessionId)
+      expect(detail.summary.runOutcome).toBe('failed')
+      expect(replies(detail).map(message => message.state)).toEqual(['completed', 'failed'])
+      expect(detail.messages.at(-1)).toMatchObject({ role: 'system', state: 'failed', text: said })
+      expect(detail.messages.at(-1)!.errorCode).toBe(code)
+    })
+
+    it('leaves a turn that goes on after the error, or only quotes it, as it is', async () => {
+      const bridge = await (await preset('antigravity', MODES)).open()
+      const { sessionId } = await bridge.createTask({
+        prompt: turn(say(TERMINATED, 'step-1'), say('Done after all.', 'step-2')),
+        requestId: rid(),
+      })
+      expect((await settled(bridge, sessionId)).summary.runOutcome).toBe('completed')
+      const tool = { update: { sessionUpdate: 'tool_call', toolCallId: 't', title: 'ls', status: 'completed' } }
+      for (const steps of [[say(TERMINATED, 'step-3'), tool], [say(`The log says:\n${TERMINATED}`, 'step-4')]]) {
+        await bridge.prompt(sessionId, turn(...steps), rid())
+        expect((await settled(bridge, sessionId)).summary.runOutcome).toBe('completed')
+      }
+    })
+
+    it('leads to the login where the error is a refused one', async () => {
+      const fixture = await preset('antigravity', MODES)
+      const bridge = await fixture.open()
+      const error = refused(400, 'API key not valid. Please pass a valid API key.', 'INVALID_ARGUMENT')
+      const { sessionId } = await bridge.createTask({ prompt: turn({ say: error }), requestId: rid() })
+      const { summary } = await settled(bridge, sessionId)
+      expect([summary.runOutcome, summary.runEnd?.reason]).toEqual(['failed', 'login-required'])
+      expect(await loginSeen(fixture.record)).toBe('unauthenticated')
+    })
+
+    it.each(['unknown model key MODEL_PLACEHOLDER_M7: model not found', 'expected tool step at index 12, got <nil>'])(
+      'answers the next message from a new process after %j, and sends nothing by itself',
+      async reason => {
+        const fixture = await preset('antigravity', { ...MODES, FAKE_ACP_CAPS: 'resume' })
+        const bridge = await fixture.open()
+        const { sessionId } = await bridge.createTask({ prompt: turn({ say: EXECUTOR + reason }), requestId: rid() })
+        const failed = await settled(bridge, sessionId)
+        expect(failed.messages.at(-1)).toMatchObject({ state: 'failed', text: 'Fake 的进程出错，已停止它。' })
+        await bridge.prompt(sessionId, 'echo again', rid())
+        expect((await settled(bridge, sessionId)).summary.runOutcome).toBe('completed')
+        const prompts = received(await fixture.log(), 'session/prompt')
+        expect(prompts).toHaveLength(2)
+        expect(prompts[1]!.pid).not.toBe(prompts[0]!.pid)
+        expect(prompts[1]!.params!.sessionId).toBe(prompts[0]!.params!.sessionId)
+      },
+    )
+
+    it.each([
+      ['Error: RetriableError: [unavailable] connection lost', 'service-busy'],
+      ['Upgrade your plan to continue', 'usage-limited'],
+      ['Add a payment method to continue', 'usage-limited'],
+    ])('reads Cursor’s own after the reply it broke off: %j', async (error, code) => {
+      const fixture = await preset('cursor', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'agent,ask,plan' })
+      const bridge = await fixture.open()
+      const { sessionId } = await bridge.createTask({ prompt: turn({ say: 'I will look' }, { say: `\n\n${error}` }), requestId: rid() })
+      const detail = await settled(bridge, sessionId)
+      expect(detail.summary.runOutcome).toBe('failed')
+      expect(detail.messages.at(-1)).toMatchObject({ state: 'failed', errorCode: code })
+      expect(harnessLogin(fixture.record)?.reported).toBeUndefined()
+      await bridge.prompt(sessionId, turn({ say: `It printed “${error}”` }), rid())
+      expect((await settled(bridge, sessionId)).summary.runOutcome).toBe('completed')
+      expect(harnessLogin(fixture.record)?.reported?.status).toBe('authenticated')
     })
 
     it.each([undefined, 'qwen'])('leaves the same reply from another Harness a reply (%s)', async presetId => {
@@ -4094,6 +4220,19 @@ describe('ACP cancellation', () => {
 })
 
 describe('ACP cancellation before the prompt is sent', () => {
+  it('settles an aborted initialization before confirming cancellation or closing the driver', async () => {
+    const fixture = await setup({ FAKE_ACP_INIT_SILENT: '1', FAKE_ACP_IGNORE_TERM: '1', FAKE_ACP_EXIT_DELAY: '300' })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'echo never sent', requestId: rid() })
+    await vi.waitFor(async () => expect(received(await fixture.log(), 'initialize')).toHaveLength(1), { timeout: 5_000 })
+    const { pid } = received(await fixture.log(), 'initialize')[0]!
+    expect(alive(pid)).toBe(true)
+    expect(await bridge.cancel(sessionId)).toBe(true)
+    expect(alive(pid)).toBe(false)
+    await bridge.close()
+    expect(received(await fixture.log(), 'session/prompt')).toHaveLength(0)
+  })
+
   it.each(['prompt', 'steer'])('cancels the file copy for a %s without sending the attachment', async mode => {
     const movie = {
       id: 'm'.repeat(22),
@@ -4441,18 +4580,47 @@ describe('ACP process failures', () => {
     expect(after.messages).toHaveLength(before.messages.length)
   })
 
+  it('pauses only the repeatedly crashing session, even after a sibling completes a turn', async () => {
+    const fixture = await setup({ FAKE_ACP_CAPS: 'resume' })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'crash', requestId: rid() })
+    expect((await settled(bridge, sessionId)).summary.status).toBe('failed')
+    for (let attempt = 1; attempt < 3; attempt++) {
+      await bridge.prompt(sessionId, 'crash', rid())
+      expect((await settled(bridge, sessionId)).summary.runEnd?.reason).toBe('process-exited')
+    }
+    const sibling = await bridge.createTask({ prompt: 'echo still working', requestId: rid() })
+    expect((await settled(bridge, sibling.sessionId)).summary.status).toBe('idle')
+    expect(fixture.driver.status?.().status).toBe('ready')
+    await expect(bridge.prompt(sessionId, 'echo blocked', rid())).rejects.toMatchObject({ code: 'agent-paused' })
+    expect((await fixture.log()).filter(entry => entry.event === 'start')).toHaveLength(4)
+  })
+
   it('pauses restarts for a full minute after the third crash', () => {
     const health = new AgentHealth()
-    health.crashed(0)
-    health.crashed(30_000)
+    health.crashed('one', 0)
+    health.crashed('one', 30_000)
+    expect(health.restartDelay('one', 500, 30_000)).toBe(1000)
+    expect(health.restartDelay('two', 500, 30_000)).toBe(0)
     expect(health.pausedUntil(30_000)).toBeUndefined()
-    health.crashed(59_000)
-    expect(health.pausedUntil(59_000)).toBe(119_000)
+    health.crashed('one', 59_000)
+    expect(health.pausedUntil(59_000)).toBeUndefined()
+    expect(health.sessionPausedUntil('one', 59_000)).toBe(119_000)
     // The first crash leaving the window does not end the pause early.
-    expect(health.pausedUntil(60_500)).toBe(119_000)
+    expect(health.sessionPausedUntil('one', 60_500)).toBe(119_000)
+    expect(health.sessionPausedUntil('one', 118_999)).toBe(119_000)
+    expect(health.sessionPausedUntil('one', 119_000)).toBeUndefined()
+    expect(health.restartDelay('one', 500, 119_000)).toBe(0)
+  })
+
+  it('pauses the Harness for a minute when three consecutive crashes span two sessions', () => {
+    const health = new AgentHealth()
+    health.crashed('one', 0)
+    health.crashed('two', 30_000)
+    expect(health.pausedUntil(30_000)).toBeUndefined()
+    health.crashed('one', 59_000)
     expect(health.pausedUntil(118_999)).toBe(119_000)
     expect(health.pausedUntil(119_000)).toBeUndefined()
-    expect(health.restartDelay(500, 119_000)).toBe(0)
   })
 
   it('pauses restarts after three crashes within a minute', async () => {
@@ -4686,9 +4854,9 @@ describe('ACP sessions across processes', () => {
     await settled(bridge, sessionId)
     const checks = (await fixture.log()).filter(entry => entry.event === 'prompt-store')
     expect(checks.map(entry => entry.marker)).toEqual([undefined, true])
-    const file = JSON.parse(await readFile(join(fixture.dataDir, 'acp-store', 'sessions', sessionFileName(sessionId)), 'utf8'))
-    expect(file.state.task.messages).toContainEqual(expect.objectContaining({ role: 'user', requestId, text: `echo ${marker}` }))
-    expect(Object.values(file.state.receipts)).toContainEqual(expect.objectContaining({ taskId: sessionId, kind: 'prompt' }))
+    const file = await readStoredSession(join(fixture.dataDir, 'acp-store', 'sessions', sessionLogName(sessionId)))
+    expect(file.task.messages).toContainEqual(expect.objectContaining({ role: 'user', requestId, text: `echo ${marker}` }))
+    expect(Object.values(file.receipts!)).toContainEqual(expect.objectContaining({ taskId: sessionId, kind: 'prompt' }))
   })
 
   it('deletes the agent copy of a removed session even when no process holds it', async () => {
@@ -4713,6 +4881,16 @@ describe('ACP sessions across processes', () => {
     expect((await plain.fixture.log()).filter(entry => entry.event === 'start')).toHaveLength(1)
   })
 
+  it('takes a session the agent no longer has for deleted', async () => {
+    const { fixture, bridge, sessionId } = await restart({ FAKE_ACP_CAPS: 'resume,delete' })
+    await writeFile(join(fixture.root, 'agent-state.json'), '{}')
+    await bridge.remove!(sessionId)
+    const starts = async () => (await fixture.log()).filter(entry => entry.event === 'start')
+    await vi.waitFor(async () => expect(received(await fixture.log(), 'session/delete')).toHaveLength(1), { timeout: 5_000, interval: 10 })
+    await vi.waitFor(async () => expect(alive((await starts())[1]!.pid)).toBe(false), { timeout: 5_000, interval: 20 })
+    expect(fixture.diagnostics.join('\n')).not.toContain('没有删除')
+  })
+
   it('never lists or sends Grok\u2019s /always-approve, which changes its mode without saying so over ACP', async () => {
     const commands = [
       { name: 'compact', description: 'Compress conversation history' },
@@ -4722,12 +4900,12 @@ describe('ACP sessions across processes', () => {
     const bridge = await fixture.open()
     await expect(bridge.createTask({ prompt: '/always-approve on', requestId: rid() })).rejects.toMatchObject({
       status: 409,
-      code: 'mode-command-refused',
+      code: 'command-refused',
     })
     const { sessionId } = await bridge.createTask({ prompt: 'plan', requestId: rid() })
     const detail = await settled(bridge, sessionId)
     expect(detail.commands?.map(command => command.name)).toEqual(['compact'])
-    await expect(bridge.prompt(sessionId, '  /always-approve on', rid())).rejects.toMatchObject({ code: 'mode-command-refused' })
+    await expect(bridge.prompt(sessionId, '  /always-approve on', rid())).rejects.toMatchObject({ code: 'command-refused' })
     // Only the word itself: text that merely mentions it is a prompt like any other.
     await bridge.prompt(sessionId, 'echo what does /always-approve do', rid())
     await settled(bridge, sessionId)
@@ -4755,30 +4933,10 @@ describe('ACP sessions across processes', () => {
     await bridge.close()
   })
 
-  it('never lists, starts with or sets Copilot’s modes, whose autopilot approves everything, nor claims one', async () => {
-    const fixture = await preset('copilot', {
-      FAKE_ACP_CONFIG: 'options',
-      FAKE_ACP_MODES: 'agent,plan,autopilot',
-      FAKE_ACP_INITIAL_MODE: 'agent',
-    })
-    const bridge = await fixture.open()
-    const refused = await bridge.createTask({ prompt: 'echo hi', requestId: rid(), config: [{ configId: 'mode', value: 'autopilot' }] })
-    expect((await settled(bridge, refused.sessionId)).summary.status).toBe('failed')
-    const { sessionId } = await bridge.createTask({ prompt: 'echo copilot', requestId: rid() })
-    const detail = await settled(bridge, sessionId)
-    expect(detail.summary.status).toBe('idle')
-    expect(detail.config?.map(option => option.id)).not.toContain('mode')
-    expect(detail.permission).toMatchObject({ readback: 'none' })
-    expect(detail.permission?.expectedMode).toBeUndefined()
-    await expect(bridge.setConfig!(sessionId, 'mode', 'autopilot')).rejects.toMatchObject({ code: 'config-not-found' })
-    await bridge.prompt(sessionId, 'echo again', rid())
-    const after = await settled(bridge, sessionId)
-    expect(after.permission).toMatchObject({ readback: 'none' })
-    expect(after.permission?.expectedMode).toBeUndefined()
-    expect(received(await fixture.log(), 'session/set_config_option')).toEqual([])
-    expect(received(await fixture.log(), 'session/set_mode')).toEqual([])
-    await bridge.close()
-  })
+  const COPILOT_MODES = {
+    FAKE_ACP_MODES: ['agent', 'plan', 'autopilot'].map(mode => `https://agentclientprotocol.com/protocol/session-modes#${mode}`).join(','),
+    FAKE_ACP_INITIAL_MODE: 'https://agentclientprotocol.com/protocol/session-modes#agent',
+  }
 
   it('never lists, starts with or sets Copilot’s allow_all, nor sends the commands that turn it on', async () => {
     const commands = [
@@ -4789,6 +4947,7 @@ describe('ACP sessions across processes', () => {
     ]
     const fixture = await preset('copilot', {
       FAKE_ACP_CONFIG: 'options',
+      ...COPILOT_MODES,
       FAKE_ACP_ALLOW_ALL: '1',
       FAKE_ACP_COMMANDS: JSON.stringify(commands),
     })
@@ -4802,15 +4961,14 @@ describe('ACP sessions across processes', () => {
     expect(refused.summary.status).toBe('failed')
     expect(systemText(refused)).toContain('这条消息没有发出')
     for (const prompt of ['/allow-all', '/permissions allow-all', '/autopilot'])
-      await expect(bridge.createTask({ prompt, requestId: rid() })).rejects.toMatchObject({ code: 'mode-command-refused' })
+      await expect(bridge.createTask({ prompt, requestId: rid() })).rejects.toMatchObject({ code: 'command-refused' })
     const { sessionId } = await bridge.createTask({ prompt: 'plan', requestId: rid() })
     const detail = await settled(bridge, sessionId)
     expect(detail.summary.status).toBe('idle')
     expect(detail.config?.map(option => option.id)).toEqual(expect.arrayContaining(['model']))
     expect(detail.config?.map(option => option.id)).not.toContain('allow_all')
     expect(detail.commands?.map(command => command.name)).toEqual(['compact'])
-    expect(detail.permission).toMatchObject({ readback: 'none', approvals: 'prompts' })
-    expect(detail.permission?.expectedMode).toBeUndefined()
+    expect(detail.permission).toMatchObject({ readback: 'mode', approvals: 'prompts' })
     await expect(bridge.setConfig!(sessionId, 'allow_all', 'on')).rejects.toMatchObject({ code: 'config-not-found' })
     const log = await fixture.log()
     expect(received(log, 'session/set_config_option').map(entry => entry.params?.configId)).not.toContain('allow_all')
@@ -4825,7 +4983,7 @@ describe('ACP sessions across processes', () => {
       COPILOT_GITHUB_TOKEN: 'copilot-token-1234',
       COPILOT_HOME: '/copilot/home',
     })
-    const fixture = await preset('copilot', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_DUMP_ENV: '1' })
+    const fixture = await preset('copilot', { FAKE_ACP_CONFIG: 'options', ...COPILOT_MODES, FAKE_ACP_DUMP_ENV: '1' })
     const bridge = await fixture.open()
     const { sessionId } = await bridge.createTask({ prompt: 'echo env', requestId: rid() })
     await settled(bridge, sessionId)
@@ -4864,7 +5022,7 @@ describe('ACP sessions across processes', () => {
       const { sessionId } = await bridge.createTask({ prompt: `echo ${presetId}`, requestId: rid() })
       const detail = await settled(bridge, sessionId)
       expect(detail.summary.status, presetId).toBe('idle')
-      expect(detail.permission, presetId).toMatchObject({ readback: 'none', approvals: 'prompts' })
+      expect(detail.permission, presetId).toMatchObject({ readback: 'none', approvals: 'none' })
       const env = (await fixture.log()).find(entry => entry.event === 'env')!.env as Record<string, string>
       expect(env, presetId).toMatchObject(expectedEnv)
       expect(env.FACTORY_API_KEY, presetId).toBeUndefined()
@@ -5765,6 +5923,49 @@ describe('recording the project folders before an ACP turn', () => {
     expect(stopped.summary.runOutcome).toBe('cancelled')
     expect(received(await f.log(), 'session/prompt')).toHaveLength(1)
   })
+
+  it('starts the agent beside the record once the Host knows of the run, and sends nothing before both are done', async () => {
+    const known: Array<() => void> = []
+    const recorded: Array<() => void> = []
+    const f = await setup(
+      {},
+      {},
+      {},
+      {
+        trackFiles: async input => {
+          await new Promise<void>(resolve => known.push(resolve))
+          input.onAnnounced?.()
+          await new Promise<void>(resolve => recorded.push(resolve))
+          return { finish: async () => ({ files: [] }), dispose: () => {} }
+        },
+      },
+    )
+    const bridge = await f.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: rid() })
+    await until(bridge, sessionId, detail => detail.activity?.phase === 'tracking')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(received(await f.log(), 'initialize')).toHaveLength(0)
+    known[0]!()
+    await until(bridge, sessionId, detail => detail.activity?.phase === 'starting')
+    // The agent is there, the record is not: that is what the turn waits for now.
+    await until(bridge, sessionId, detail => detail.activity?.phase === 'tracking')
+    expect(received(await f.log(), 'session/new')).toHaveLength(1)
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(0)
+    recorded[0]!()
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBeTruthy()
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(1)
+
+    // A stop while the agent starts and the folders are recorded: it is not waited for, and gets nothing.
+    const next = await bridge.createTask({ prompt: 'second', requestId: rid() })
+    await vi.waitFor(() => expect(known).toHaveLength(2))
+    known[1]!()
+    await vi.waitFor(() => expect(recorded).toHaveLength(2))
+    const stopping = bridge.cancel(next.sessionId)
+    recorded[1]!()
+    await stopping
+    expect((await settled(bridge, next.sessionId)).summary.runOutcome).toBe('cancelled')
+    expect(received(await f.log(), 'session/prompt')).toHaveLength(1)
+  })
 })
 
 it('marks a recovered idle ACP file observation partial without changing the conversation order', async () => {
@@ -5822,7 +6023,11 @@ describe('command cache from real sessions', () => {
       await settled(bridge, sessionId)
       const first = calls.mock.calls.find(call => call[0] === 'session/prompt')!
       expect(JSON.stringify(first[1])).toContain('$brief-only')
-      expect((first as readonly unknown[])[5]).toEqual({ userText: 'echo $actual', messageId: expect.any(String) })
+      expect((first as readonly unknown[])[5]).toEqual({
+        userText: 'echo $actual',
+        messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
+      })
       calls.mockClear()
       const seeded = await bridge.createTask({ prompt: '', seed: 'Historical example $history-only\n', requestId: rid() })
       const later = rid()
@@ -5832,13 +6037,18 @@ describe('command cache from real sessions', () => {
       await settled(bridge, seeded.sessionId)
       const second = calls.mock.calls.find(call => call[0] === 'session/prompt')!
       expect(JSON.stringify(second[1])).toContain('$history-only')
-      expect((second as readonly unknown[])[5]).toEqual({ userText: 'echo current', messageId: expect.any(String) })
+      expect((second as readonly unknown[])[5]).toEqual({
+        userText: 'echo current',
+        messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
+      })
       calls.mockClear()
       await bridge.prompt(sessionId, 'echo $unproven', rid())
       await settled(bridge, sessionId)
       // No proven input: only the message the prompt opens, never words of the person's.
       expect((calls.mock.calls.find(call => call[0] === 'session/prompt') as readonly unknown[])[5]).toEqual({
         messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
       })
     } finally {
       calls.mockRestore()
@@ -5872,7 +6082,11 @@ describe('command cache from real sessions', () => {
       const sent = calls.mock.calls.find(call => call[0] === 'session/prompt')!
       expect(JSON.stringify(sent[1])).toContain('$file-only')
       expect(JSON.stringify(sent[1])).toContain('$attachment-only')
-      expect((sent as readonly unknown[])[5]).toEqual({ userText: 'echo current', messageId: expect.any(String) })
+      expect((sent as readonly unknown[])[5]).toEqual({
+        userText: 'echo current',
+        messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
+      })
       expect(
         (await fixture.log()).filter(row => row.method === 'session/prompt').every(row => !JSON.stringify(row.params).includes('userText')),
       ).toBe(true)
@@ -5888,6 +6102,7 @@ describe('command cache from real sessions', () => {
       expect((calls.mock.calls.find(call => call[0] === 'session/prompt') as readonly unknown[])[5]).toEqual({
         userText: '',
         messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
       })
       await bridge.close()
       const saved = (await storedState(fixture.dataDir)) as { tasks: Record<string, { acp: object }> }
@@ -5902,6 +6117,7 @@ describe('command cache from real sessions', () => {
       // No proven input: only the message the prompt opens, never words of the person's.
       expect((calls.mock.calls.find(call => call[0] === 'session/prompt') as readonly unknown[])[5]).toEqual({
         messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
       })
     } finally {
       calls.mockRestore()
@@ -5922,7 +6138,11 @@ describe('command cache from real sessions', () => {
       await settled(bridge, sessionId)
       const sent = calls.mock.calls.find(call => call[0] === 'session/prompt')!
       expect(JSON.stringify(sent[1])).toContain('$history-only')
-      expect((sent as readonly unknown[])[5]).toEqual({ userText: 'echo $current', messageId: expect.any(String) })
+      expect((sent as readonly unknown[])[5]).toEqual({
+        userText: 'echo $current',
+        messageId: expect.any(String),
+        steerDelivery: expect.any(Function),
+      })
       calls.mockClear()
       await expect(
         bridge.createTask({
@@ -5977,11 +6197,11 @@ describe('command cache from real sessions', () => {
     await vi.waitFor(async () => expect((await restored.commandCatalogue?.(context))?.catalogue.commands).toEqual([]))
   })
 
-  it('keeps the first 200 visible commands in a larger ACP report, on open and during a turn', async () => {
+  it('keeps the first 500 visible commands in a larger ACP report, on open and during a turn', async () => {
     const root = await mkdtemp(join(tmpdir(), 'latch-many-commands-'))
     cleanups.push(() => rm(root, { recursive: true, force: true }))
     const file = join(root, 'commands.json')
-    const visible = Array.from({ length: 200 }, (_, index) => ({ name: `project-${index}` }))
+    const visible = Array.from({ length: 500 }, (_, index) => ({ name: `project-${index}` }))
     const hidden = 'private-test-key'
     await writeFile(file, JSON.stringify([{ name: hidden }, ...visible]))
     const fixture = await setup({ FAKE_ACP_SETUP_COMMANDS: '1', FAKE_ACP_COMMANDS_FILE: file, FAKE_ACP_TOKEN: hidden })
@@ -5992,8 +6212,8 @@ describe('command cache from real sessions', () => {
     const revised = [{ name: 'new-first' }, ...visible]
     await writeFile(file, JSON.stringify(revised))
     await bridge.prompt(sessionId, 'plan', rid())
-    expect((await settled(bridge, sessionId)).commands).toEqual(revised.slice(0, 200))
-    await vi.waitFor(async () => expect((await bridge.commandCatalogue?.(context))?.catalogue.commands).toEqual(revised.slice(0, 200)))
+    expect((await settled(bridge, sessionId)).commands).toEqual(revised.slice(0, 500))
+    await vi.waitFor(async () => expect((await bridge.commandCatalogue?.(context))?.catalogue.commands).toEqual(revised.slice(0, 500)))
   })
 
   it('clips oversized command descriptions and hints while still ignoring malformed command names', async () => {
@@ -6017,7 +6237,7 @@ describe('command cache from real sessions', () => {
     const { sessionId } = await bridge.createTask({ cwd: fixture.workspace, prompt: 'echo hello', requestId: rid() })
     const commands = (await settled(bridge, sessionId)).commands
     expect(commands).toEqual([
-      { name: 'release-notes', description: `${'技'.repeat(999)}…`, inputHint: `${'参'.repeat(499)}…` },
+      { name: 'release-notes', description: `${'技'.repeat(299)}…`, inputHint: `${'参'.repeat(199)}…` },
       { name: 'plain' },
     ])
     await writeFile(file, JSON.stringify([{ name: 'invalid name', description: 'bad' }]))
@@ -6423,6 +6643,33 @@ describe('agent context', () => {
     })
     await settled(bridge, sessionId)
     expect((await prompts())[3]).toEqual([{ type: 'text', text: 'echo four' }])
+  })
+
+  it('sends a reported command on its own and keeps the block and the note for the next ordinary message', async () => {
+    const commands = [{ name: 'review', description: 'Review changes', input: { hint: 'focus' } }]
+    const fixture = await setup({ FAKE_ACP_COMMANDS: JSON.stringify(commands), FAKE_ACP_SETUP_COMMANDS: '1' })
+    const bridge = await fixture.open()
+    const text = '- 定时「晨报」完成'
+    const note = { key: createHash('sha256').update(text).digest('hex'), segments: [{ source: 'material' as const, text }] }
+    const agentContext = context({ note })
+    const prompts = () =>
+      fixture.log().then(log => received(log, 'session/prompt').map(entry => (entry.params as { prompt: unknown[] }).prompt))
+    const { sessionId } = await bridge.createTask({
+      prompt: '/review the parser',
+      requestId: rid(),
+      agentContext,
+      turnGuide: 'ONLY FOR THE MODEL',
+    })
+    await settled(bridge, sessionId)
+    expect((await prompts())[0]).toEqual([{ type: 'text', text: '/review the parser' }])
+    // A path, a word the agent never reported and a command further on are ordinary text: they carry the block.
+    await bridge.prompt(sessionId, '/reviews of the parser', rid(), {})
+    await settled(bridge, sessionId)
+    expect((await prompts())[1]).toEqual([
+      { type: 'text', text: '这是用户为「代码审阅」写的指令，第一轮发给 Fake。\nONLY REVIEW' },
+      { type: 'text', text },
+      { type: 'text', text: '/reviews of the parser' },
+    ])
   })
 
   it('keeps the block for the first turn that reaches the engine, across a restart, and only then records it', async () => {
@@ -8357,7 +8604,8 @@ describe('ACP subagents', () => {
   })
 
   it('asks for a subagent that goes on after its turn, keeps its process for the answer, and lets a stop answer it', async () => {
-    const fixture = await setup({ FAKE_ACP_CAPS: 'resume' }, { idleMs: 150 })
+    let now = Date.now()
+    const fixture = await setup({ FAKE_ACP_CAPS: 'resume' }, { idleMs: 150 }, {}, { clock: () => now })
     const bridge = await fixture.open()
     const { sessionId } = await bridge.createTask({ prompt: 'delegate late', requestId: rid() })
     const waiting = await until(bridge, sessionId, detail => detail.approvals.length === 1)
@@ -8383,7 +8631,8 @@ describe('ACP subagents', () => {
         ]),
       { timeout: 5_000, interval: 20 },
     )
-    // Idle again, the process stops as any idle one does.
+    // The subagent never said that it ended: an hour after its last word the process stops as any idle one does.
+    now += 60 * 60_000
     await vi.waitFor(async () => expect((await fixture.log()).some(entry => entry.event === 'stdin-end')).toBe(true), {
       timeout: 5_000,
       interval: 20,
@@ -9786,6 +10035,28 @@ describe('sessions on a model service through the gateway', () => {
       expect(stub.leases.every(lease => lease.closed)).toBe(true)
     })
 
+    it('stays on the previous route when the move cannot be recorded, and moves once it can', async () => {
+      const disk = fullDisk()
+      const { stub, fixture, routeTo } = await moving()
+      const bridge = await fixture.open()
+      const { sessionId } = await bridge.createTask({ prompt: 'own first', requestId: rid() })
+      const before = await settled(bridge, sessionId)
+      const modelId = before.config!.find(option => option.category === 'model')!.id
+      const move = () =>
+        bridge.setConfig!(sessionId, modelId, serviceChoice({ providerId: 'svc', model: 'fake-model' }), {
+          route: routeTo('svc', 'fake-model'),
+        })
+      disk.full = () => true
+      await expect(move()).rejects.toMatchObject(FULL)
+      const after = await bridge.detail(sessionId)
+      expect(after.summary.modelRoute).toBeUndefined()
+      expect(after.messages).toEqual(before.messages)
+      expect(stub.leases.every(lease => lease.closed)).toBe(true)
+      disk.clear()
+      await move()
+      expect((await bridge.detail(sessionId)).summary.modelRoute).toMatchObject({ providerId: 'svc', model: 'fake-model' })
+    })
+
     it('refuses while a turn runs, and stays on the previous route when the new one cannot start', async () => {
       const { stub, fixture, routeTo } = await moving()
       const bridge = await fixture.open()
@@ -9890,6 +10161,8 @@ describe('sessions on a model service through the gateway', () => {
     const detail = await settled(bridge, sessionId)
     expect(detail.summary.status).toBe('idle')
     const reported = detail.config!.find(option => option.category === 'thought_level')!
+    // With the headings of its values.
+    expect(reported.options.some(value => value.group)).toBe(true)
     const kept = [{ providerId: 'svc', model: 'fake-model', options: [reported], source: 'session' }]
     expect(bridge.serviceOptions!([service])).toEqual(kept)
     // Kept on disk with the rest of the Harness's state.

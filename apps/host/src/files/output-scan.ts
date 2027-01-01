@@ -1,8 +1,9 @@
-import type { BigIntStats } from 'node:fs'
-import { lstat, opendir, realpath } from 'node:fs/promises'
+import { constants, type BigIntStats } from 'node:fs'
+import { lstat, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { isFileMention, type FileObservationReason } from '@latch-code/protocol'
-import { fileKey, ProtectedIndex, signature, snapshotFsThrottle } from '../changes/walk.ts'
+import { fileKey, identityOf, ownListing, ProtectedIndex } from '../changes/walk.ts'
+import { FileWork, type Listed } from './file-thread.ts'
 import { isIgnoredPath, isSecretLookingPath } from './ignore.ts'
 import type { FileRoot, ProtectedPaths } from './resolve.ts'
 
@@ -20,6 +21,17 @@ export interface OutputScope {
   root: FileRoot
   path: string
 }
+interface Folder extends OutputScope {
+  depth: number
+  tree: Directory
+  scan: Scan
+  /** As the listing it was found in says; a scope's own directory is looked at first. */
+  id?: string
+  listed?: Promise<Listed>
+}
+const DEPTH = 32
+/** Directories asked for ahead: enough that the file thread is never idle, few enough that others get a turn. */
+const ASKED_AHEAD = 64
 
 export const ignoredOutput = (path: string): boolean => isIgnoredPath(path) || isSecretLookingPath(path)
 export const fileIdentity = (info: { dev: bigint; ino: bigint }): string => `${info.dev}:${info.ino}`
@@ -45,101 +57,96 @@ export async function scanOutputs(
   baselineIdentities?: Set<string>,
 ): Promise<Map<string, Scan>> {
   const scans = new Map<string, Scan>()
-  const queue = scopes.map(({ root, path }) => {
+  const queue = scopes.map(({ root, path }): Folder => {
     const tree: Directory = { entries: new Map() }
     const scan: Scan = { tree }
     scans.set(fileKey(root.id, path), scan)
     return { root, path, depth: path ? path.split('/').length : 0, tree, scan }
   })
   const index = await ProtectedIndex.of(protectedPaths)
-  const admittedRoots = new Map<string, BigIntStats | null>()
-  const canOpenDirectory = async (root: FileRoot, full: string) => {
-    if ((await realpath(full)) !== full) return false
-    // A notification can start inside a protected folder, and a queued ancestor can be replaced after discovery.
+  const work = new FileWork(limits.deadline)
+  const admittedRoots = new Map<string, Promise<BigIntStats | undefined>>()
+  /** The identity of a scope's directory: a notification can come from a protected folder, or from where a link leads. */
+  const admit = async (root: FileRoot, full: string): Promise<string | undefined> => {
+    if ((await realpath(full)) !== full) return undefined
+    let id: string | undefined
     for (let current = full; ; current = dirname(current)) {
       const info = await lstat(current, { bigint: true })
-      if (!info.isDirectory()) return false
+      if (!info.isDirectory()) return undefined
+      id ??= fileIdentity(info)
       if (current === root.path) {
-        if (!admittedRoots.has(root.id)) admittedRoots.set(root.id, (await guard.contains(current)) ? null : info)
-        const admitted = admittedRoots.get(root.id)
-        return admitted?.dev === info.dev && admitted.ino === info.ino
+        if (!admittedRoots.has(root.id))
+          admittedRoots.set(
+            root.id,
+            guard.contains(current).then(inside => (inside ? undefined : info)),
+          )
+        const admitted = await admittedRoots.get(root.id)
+        return admitted?.dev === info.dev && admitted.ino === info.ino ? id : undefined
       }
-      if (index.has(current, info) || current === dirname(current)) return false
+      if (index.has(current, info) || current === dirname(current)) return undefined
     }
   }
   let visited = 0
-  const stopReason = (): FileObservationReason | undefined => {
+  const list = async (folder: Folder): Promise<Listed> => {
+    const full = join(folder.root.path, folder.path)
+    try {
+      const id = folder.id ?? (await admit(folder.root, full))
+      if (!id) return 'gone'
+      return await ownListing(await work.list(full, limits.entries - visited, true), id, full, index)
+    } catch (error) {
+      return missingPath(error) ? 'gone' : undefined
+    }
+  }
+  const limitReason = (): FileObservationReason | undefined => {
     if (limits.stopped()) return 'interrupted'
-    if (Date.now() > limits.deadline) return 'scan-time'
+    if (work.closed[0] || Date.now() > limits.deadline) return 'scan-time'
+    if (visited >= limits.entries) return 'entry-limit'
     return undefined
   }
-  const limitReason = (): FileObservationReason | undefined => stopReason() ?? (visited >= limits.entries ? 'entry-limit' : undefined)
-  for (let at = 0; at < queue.length; at++) {
-    const { root, path, depth, tree, scan } = queue[at]!
-    const incomplete = (reason: FileObservationReason) => {
-      tree.gap ??= reason
-      scan.reason ??= reason
-    }
-    const limit = limitReason()
-    if (limit || depth > 32) {
-      incomplete(limit ?? 'depth-limit')
-      continue
-    }
-    const full = join(root.path, path)
-    // Overlap metadata reads within this directory without queueing a whole project ahead of interactive I/O.
-    const pending: Array<{ name: string; file: string; info: Promise<BigIntStats | undefined> }> = []
-    const flush = async () => {
-      for (const entry of pending) {
-        const info = await entry.info
-        if (info?.isFile() && !index.has(entry.file, info)) {
-          tree.entries.set(entry.name, signature(info))
-          baselineIdentities?.add(fileIdentity(info))
-        }
+  try {
+    for (const [at, folder] of queue.entries()) {
+      const { root, path, depth, tree, scan } = folder
+      const incomplete = (reason: FileObservationReason) => {
+        tree.gap ??= reason
+        scan.reason ??= reason
       }
-      pending.length = 0
-    }
-    try {
-      if (!(await canOpenDirectory(root, full))) continue
-      const directory = await opendir(full)
-      for await (const item of directory) {
-        const limit = limitReason()
-        if (limit) {
-          incomplete(limit)
-          break
-        }
-        visited++
-        const child = path ? `${path}/${item.name}` : item.name
-        if (item.isSymbolicLink() || ignoredOutput(child) || !isFileMention({ root: root.id, path: child })) continue
-        if (item.isDirectory()) {
-          if (pending.length) await flush()
+      const limit = limitReason()
+      if (limit || depth > DEPTH) {
+        incomplete(limit ?? 'depth-limit')
+        continue
+      }
+      for (const next of queue.slice(at, at + ASKED_AHEAD)) if (next.depth <= DEPTH) next.listed ??= list(next)
+      const listed = await folder.listed!
+      // The scan may have been stopped while this directory was waiting for the file thread.
+      const stopped = limitReason()
+      if (stopped || !listed) {
+        incomplete(stopped ?? 'unreadable')
+        continue
+      }
+      if (listed === 'gone') continue
+      const left = limits.entries - visited
+      visited += Math.min(listed.entries, left)
+      if (listed.entries > left) incomplete('entry-limit')
+      const guarded = index.inside(join(root.path, path))
+      for (const [item, name] of listed.names.slice(0, left).entries()) {
+        const child = path ? `${path}/${name}` : name,
+          sig = listed.sigs[item]!,
+          type = listed.modes[item]! & constants.S_IFMT
+        if (ignoredOutput(child) || !isFileMention({ root: root.id, path: child })) continue
+        if (sig === '!') incomplete('unreadable')
+        if (sig === '!' || !sig || guarded(name, sig)) continue
+        if (type === constants.S_IFDIR) {
           const subtree: Directory = { entries: new Map() }
-          tree.entries.set(item.name, subtree)
-          queue.push({ root, path: child, depth: depth + 1, tree: subtree, scan })
-        } else if (item.isFile()) {
-          const file = join(full, item.name)
-          const info = snapshotFsThrottle
-            .run(async () => {
-              // The entry already counts toward the budget, but the scan might have stopped while waiting for I/O.
-              const stop = stopReason()
-              if (stop) {
-                incomplete(stop)
-                return undefined
-              }
-              return lstat(file, { bigint: true })
-            })
-            .catch((error: unknown) => {
-              if (!missingPath(error)) incomplete('unreadable')
-              return undefined
-            })
-          pending.push({ name: item.name, file, info })
-          if (pending.length === 16) await flush()
+          tree.entries.set(name, subtree)
+          queue.push({ root, path: child, depth: depth + 1, tree: subtree, scan, id: identityOf(sig) })
+        } else if (type === constants.S_IFREG) {
+          tree.entries.set(name, sig)
+          baselineIdentities?.add(identityOf(sig))
         }
       }
-    } catch (error) {
-      if (!missingPath(error)) incomplete('unreadable')
-    } finally {
-      if (pending.length) await flush()
     }
+  } finally {
+    work.close()
   }
   return scans
 }

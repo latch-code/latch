@@ -57,6 +57,7 @@ sources:
 | Agent 聊天室、聊天室文件与交互视图 | `agent-rooms.test.ts`、`agent-room-replies.test.ts`（默认回应、多人点名、答复与排队）、`room-collaboration.test.ts` 与 `room-sequences.test.ts`（谁接着做的规则，后者用随机序列核对）、`agent-room-steps.test.ts` 与 `agent-room-interruptions.test.ts`（真实 Host 上的接续、停住与重启）、`apps/web/test/{agent-collaboration,agent-room-composer,agent-room-view,room-fold,room-fold-reading}.test.ts`、`tests/generative-ui*.test.ts`、`e2e/{agent-rooms,agent-collaboration,generative-ui}.e2e.ts` |
 | 团队编排、子 Agent 与派活确认 | `teams.test.ts`、`team-{queue,notes,merge}.test.ts`、`agent-dispatch-{loop,review}.test.ts`、`dispatch-profiles.test.ts`、`handoffs.test.ts`、`custom-agents.test.ts`、`apps/web/test/{teams,subagent-flow,agent-dispatch-preferences,dispatch-levels,my-agents,agent-session-list,agent-workbench,batch-approval}.test.ts`、`e2e/{teams,team-auto,codex-team,transcript-rows,personal-agent-upgrade}.e2e.ts` |
 | ACP 进程、白名单、日志轨迹与批量落盘 | `packages/harness-acp/test/{acp,subagents,replay,conformance,antigravity,codex,cursor-sdk,telemetry,trace,batching,command-cache,pi-plugins}.test.ts`、`diagnostics.test.ts`、`extensions.test.ts`、`e2e/{harness-launch-options,harness-extensions}.e2e.ts` |
+| Harness 的斜杠命令、自己开始的轮次、目标与提问 | `packages/harness-acp/test/{commands,command-effects,*-commands,own-turns,own-work,goal,*-goals,dialect,*-dialect,questions,harness-questions}.test.ts`、`apps/host/test/{harness-commands,own-turns}.test.ts`、`apps/web/test/{slash-commands,goal-strip,question-drawer}.test.ts`、`tests/question-limits.test.ts`、`e2e/{slash,harness-command-cache,harness-goal,questions-harnesses,pi}.e2e.ts` |
 | 多账号共用会话记录 | `shared-sessions.test.ts`、`apps/web/test/harness-account-dialog.test.ts` |
 | 模型服务、密钥与网关 | `providers.test.ts`、`config.test.ts`、`model-gateway.test.ts`、`gateway-tool-search.test.ts`、`agent-env-secrets.test.ts` |
 | Git 受限运行器、工作树、分支与待办交付 | `changes-git.test.ts`、`worktrees.test.ts`、`git-{delivery,hunks,pr,routes,sync,clone}.test.ts`、`branch-{switch,routes}.test.ts`、`work-threads.test.ts`、`native.test.ts`、`apps/web/test/workbench-evidence.test.ts`、`e2e/{changes-panel,git-hunks,branch-switch,delivery,task-flow}.e2e.ts` |
@@ -79,6 +80,7 @@ sources:
 | `LATCH_CLAUDE_STORE_LIVE`（已登录 `claude`） | `packages/harness-acp/test/claude-store.live.test.ts`：临时项目短提示、原生分叉、列表隔离、重放与转录真删除（仅输出数量与布尔值） |
 | `LATCH_OPENCODE_GATEWAY_BINARY`、`LATCH_DSH_GATEWAY_BINARY`、`LATCH_PI_GATEWAY_BINARY` | `opencode-{gateway,direct}.live.test.ts`、`packages/harness-acp/test/opencode-direct.live.test.ts`（跨 `acp` 与 `serve --stdio` 恢复、强杀 claim 释放、口令不泄露）、`direct-migrate.live.test.ts`、`dsh-gateway*.live.test.ts`、`pi-gateway.live.test.ts`、`gateway-fallback.live.test.ts`、`e2e/harness-model-gateway.e2e.ts` |
 | `LATCH_CLAUDE_DIRECT_BINARY` / `LATCH_OPENCODE_GATEWAY_BINARY` / `LATCH_AGY_BINARY` | `packages/harness-acp/test/steering.live.test.ts`：运行中轮次追加（Claude `now`/`later`、OpenCode 工具期追加、Antigravity 同轮分段追加与合并计费）；`LATCH_AGY_BINARY` 另跑 `antigravity.live.test.ts` |
+| `LATCH_CODEX_GATEWAY_BINARY` / `LATCH_CLAUDE_GATEWAY_BINARY` | `harness-background.live.test.ts`：一轮结束后留在后台的命令（会话列出、停止后一轮时保留、单独停止） |
 | 上述任一网关 CLI 路径 | `gateway-efficiency.live.test.ts`（四轮前缀稳定性、缓存提示、逐层用量、首字节/分块延迟、97% 窗口压缩、429/500/断流/熔断上限）；`attachment-path.live.test.ts`（无视觉服务下按路径交付 PDF 与图片） |
 | 上述路径任选 2 个 / 3 个以上 | 2 个以上跑 `harness-move.live.test.ts`（跨引擎往返接力，`LATCH_RELAY_REAL=1` 走真实登录暗号，`LATCH_RELAY_PAIRS` 筛组合）；3 个以上跑 `teams.live.test.ts`（轮流带队并行交回，`LATCH_TEAM_REAL=1` 走真实登录，`LATCH_TEAM_LEADS` 筛带队） |
 | `LATCH_TEAM_REAL=1` + `LATCH_TEAM_FLOW=<带队>,<成员1>,<成员2>,<成员3>` | `team-flow.live.test.ts` 与 `e2e/team-real.e2e.ts`：临时 Git 仓库四角色独立工作树、先后依赖、跨范围同行冲突的合并检查、带队验收与主工作区零污染 |
@@ -135,7 +137,7 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 | `LATCH_IOS_CLIPBOARD_TEST_DEVICE=<UDID>` | `e2e/ios-clipboard.e2e.ts` | 默认仅测随机独立 pasteboard；指定自有模拟器后验证公开剪贴板标记往返与清空 |
 | `LATCH_IOS_STAGE_PROBE=<前缀>` | `e2e/ios-pairing-stage.e2e.ts` | 只读公开阶段探针，不改动模拟器或剪贴板 |
 
-- **`ios-screens` 选项与场景族**：支持 `LATCH_IOS_SCENES`（逗号前缀过滤）、`LATCH_IOS_SCREENS_{DERIVED_DATA,DIR,DEVICE}` 与 `LATCH_IOS_SCREENS_KEEP_RUNNING=1`。内置场景覆盖：会话阅读、补页与窗口裁剪（`conversation-*`、`scroll-bench`、`stream-bench*`）、离线时的单个底栏重试按钮与 iPad 标题（`offline-draft`、`conversation-offline`、`conversation-locked-offline`）、输入栏、排队与附件上传（`prompt-*`、`steer`、`attach*`、`reply-quote-draft`、`terminal-draft`）、收件箱、待办与大字号无障碍（`inbox-*`、`workspace*`、`work-*`、`state-*`、`notice-*`、`type-a1-*`、`type-a3-*`）、差异审阅与项目文件（`review*`、`project-files`，其中 `review-large` 测量百文件差异排版耗时）、个人 Agent、团队、多账号与小组件（`agents*`、`agent-*`、`session-team`、`team-*`、`account-*`、`usage-*`、`markdown*`、`pictures`、`push-approval`、`question-reminder`）。注意：无签名构建无 App Group，小组件仅显示提示；iOS 模拟器可能拒绝 Vault Class A 文件保护，真机另验。
+- **`ios-screens` 选项与场景族**：支持 `LATCH_IOS_SCENES`（逗号前缀过滤）、`LATCH_IOS_SCREENS_{DERIVED_DATA,DIR,DEVICE}` 与 `LATCH_IOS_SCREENS_KEEP_RUNNING=1`。内置场景覆盖：会话阅读、补页与窗口裁剪（`conversation-*`、`scroll-bench`、`stream-bench*`）、离线时的单个底栏重试按钮与 iPad 标题（`offline-draft`、`conversation-offline`、`conversation-locked-offline`）、输入栏、命令、排队与附件上传（`prompt-*`、`slash-many`、`slash-skills`、`steer`、`attach*`、`reply-quote-draft`、`terminal-draft`）、收件箱、待办与大字号无障碍（`inbox-*`、`workspace*`、`work-*`、`state-*`、`notice-*`、`type-a1-*`、`type-a3-*`）、差异审阅与项目文件（`review*`、`project-files`，其中 `review-large` 测量百文件差异排版耗时）、个人 Agent、团队、多账号与小组件（`agents*`、`agent-*`、`session-team`、`team-*`、`account-*`、`usage-*`、`markdown*`、`pictures`、`push-approval`、`question-reminder`）。注意：无签名构建无 App Group，小组件仅显示提示；iOS 模拟器可能拒绝 Vault Class A 文件保护，真机另验。
 - **`ios-live` 选项与控制文件**：支持 `LATCH_IOS_LIVE_HOLD=<文件>`（配 `HOLD_MINUTES` 及 `.pair`、`.wait<n>`、`.revoke<n>`、`.stop<n>`、`.run`、`.fail`、`.received`、`.metrics` 控制文件，状态写 `.info`）、`LATCH_IOS_LIVE_{PAIR_SECONDS,HOSTS,KEEP,DEVICE,DIR}`，以及夹具种子开关 `LATCH_IOS_LIVE_{WORK,HISTORY,AGENTS,ATTACH,ACTIVITY,COMPUTER,METRICS}=1` 与 `LATCH_IOS_SLASH=1`。
 - **模拟器安全隔离规则**：
   1. **设备归属**：只关闭与删除本次新建的模拟器，绝不按名称清理历史设备；对 `DEVICE` 指定的已有模拟器仅安装/启停 App、清空剪贴板并在结束时恢复原浅深色。
@@ -148,12 +150,12 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 
 | 命令 / 用例 | 验证范围 |
 | --- | --- |
-| `cd native/android && ./gradlew :core:test` | JUnit 4 校验全部共享向量、`EncryptedVault`、`PacedTextReveal` 与 Markdown 解析 |
-| `cd native/android && ./gradlew :app:testScreensDebugUnitTest :app:testProductDebugUnitTest` | 核对两个构建变体的 Agent 投影、主对话归属、待核对命令与失效处理 |
+| `cd native/android && ./gradlew :core:test` | JUnit 4 校验全部共享向量、`EncryptedVault`、`PacedTextReveal`、Markdown 解析（含边写边读）、工具行的状态与输出预览、`/` 的归属、技能补全、会话设置与提问限制 |
+| `cd native/android && ./gradlew :app:testScreensDebugUnitTest :app:testProductDebugUnitTest` | 核对两个构建变体的 Agent 投影、主对话归属、待核对命令与失效处理，以及会话命令、清空标记与提问限制 |
 | `pnpm test --project @latch-code/host-android` | `apps/host/test/native-android.test.ts`（需 JDK 21 `JAVA_HOME`）：TLS 1.3 mTLS、六位核对码、`outer-pad-v2` 中继、304 ETag、`delta-v2` SSE、看板、个人 Agent、窗口续期与撤销墓碑 |
 | `e2e/android-app.e2e.ts` | 构建 `assembleProductDebug`，核对开源与品牌许可声明，并扫描全部 `classes*.dex` 确认不含 `ScreensStage`、`LiveSoftwareKeys`、`RenderProbe` 等测试符号 |
 
-模拟器交互验收仅使用 `codes.latch.android.screens` 变体与本次新建、用毕即删的 AVD，连接 `startTestHost`（端口 `0`）或通过 `--es latch_scene <prompt-queue|question|question-form|question-async|question-async-finished|agent-home|agent-first|agent-starting|agent-unconfirmed|agent-retry|agent-chat|agent-sources|project-desk|project-desk-result|project-desk-room>` 与 `--es latch_theme <light|dark>` 验收布局与运行时字节码。
+模拟器交互验收仅使用 `codes.latch.android.screens` 变体与本次新建、用毕即删的 AVD，连接 `startTestHost`（端口 `0`）或通过 `--es latch_scene <prompt-queue|question|question-form|question-async|question-async-finished|agent-home|agent-first|agent-starting|agent-unconfirmed|agent-retry|agent-chat|agent-sources|project-desk|project-desk-result|project-desk-room|slash-harness|slash-search|slash-skills|slash-draft|slash-unlisted|slash-built-in|goal|goal-blocked|context-clearing|context-cleared|question-limits|reply-written|tool-rows|session-config|session-config-readonly|session-config-saving|turn-limit|turn-exited|background|background-several|background-rows|stop-now|queue-interrupt|message-delivery|approval-warning|line-diff>`、`--es latch_theme <light|dark>` 与 `--es latch_language en` 验收布局与运行时字节码。
 
 ## 性能测量
 
@@ -183,7 +185,7 @@ Swift 后台恢复用例对比本机直连和模拟 150 ms 往返延迟。模拟
 
 ### Harness 驱动性能基线
 
-`pnpm --silent perf:harness`（支持 `--quick`、`--out <文件>`）在零网络临时目录测量 `@latch-code/harness-acp` 五条进程内热路径：`eventStream`（NDJSON 流式分帧吞吐）、`protocolTrace`（轨迹脱敏与 HMAC 假名缓存微秒延迟）、`toolAndSubagentMapping`（1 MiB `rawInput` 工具合并与 200 步子 Agent 快照更新）、`acpStore`（2,000 行会话冷加载与 `RowBytesBySession` 暖缓存单行序列化落盘）、`projectConfigFingerprint`（8 层目录向上指纹扫描耗时）。
+`pnpm --silent perf:harness`（支持 `--quick`、`--out <文件>`）在零网络临时目录测量 `@latch-code/harness-acp` 五条进程内热路径：`eventStream`（NDJSON 流式分帧吞吐）、`protocolTrace`（轨迹脱敏与 HMAC 假名缓存微秒延迟）、`toolAndSubagentMapping`（1 MiB `rawInput` 工具合并与 200 步子 Agent 快照更新）、`acpStore`（2,000 行会话冷加载与改一行后的提交）、`projectConfigFingerprint`（8 层目录向上指纹扫描耗时）。
 
 ### 打开会话的画面
 

@@ -16,11 +16,12 @@ import {
   type TaskStreamProtocol,
   type TaskStreamStamp,
 } from '@latch-code/protocol'
+import { rowName, type RowName } from '@latch-code/core/node-kit'
 import { isDeepFrozen } from './task-content.ts'
 
 /**
  * A session's rows as one reader may see them, projected only where they are looked at. `source` is the driver's own array,
- * frozen throughout (`isFrozenRows`): a row that is the same object under the same `scope` shows the same, so a frame
+ * frozen throughout (`isFrozenRows`): a row of the same name (`rowName`) under the same `scope` shows the same, so a frame
  * costs a pointer per row and the projection of what changed, however long the session is.
  */
 export interface RowView {
@@ -107,16 +108,16 @@ interface Projection {
 }
 
 const BODY_OVERHEAD_BYTES = 512
-// Two bytes per character of a SHA-256 hex digest, plus the array slots and identity token.
+// Two bytes per character of a SHA-256 hex digest, plus the array slots and the name.
 const ROW_OVERHEAD_BYTES = 192
 
 /**
- * What a `delta-v2` reader last received, keeping a frozen row's identity token, its ID and digest. The rows
+ * What a `delta-v2` reader last received, keeping a frozen row's name, its ID and digest. The rows
  * themselves are not kept. The signature is shared if these exact rows remain the same for another text frame.
  */
 interface RowTable {
   ids: readonly string[]
-  tokens: readonly number[]
+  names: ReadonlyArray<RowName | undefined>
   digests: readonly string[]
   signature?: string
   bytes: number
@@ -140,11 +141,15 @@ interface BodyCapture {
 const viewOf = (table: RowTable | ViewTable | undefined): RowView | undefined => (table && 'view' in table ? table.view : undefined)
 const tableOf = (table: RowTable | ViewTable | undefined): RowTable | undefined => (table && 'view' in table ? undefined : table)
 
-/** The rows at their old place that are another object, or may show otherwise, in ascending order. */
+/** The rows at their old place that are another row, or may show otherwise, in ascending order. */
 function* movedRows(before: RowView, next: RowView): Generator<number> {
   if (before.source === next.source && before.scope === next.scope) return
   const limit = Math.min(before.source.length, next.source.length)
-  for (let index = 0; index < limit; index++) if (before.source[index] !== next.source[index] || before.scope !== next.scope) yield index
+  for (let index = 0; index < limit; index++) {
+    const was = before.source[index]!
+    const row = next.source[index]!
+    if (before.scope !== next.scope || (was !== row && rowName(was) !== rowName(row))) yield index
+  }
 }
 
 const sameRow = (before: RowView, next: RowView, index: number): boolean =>
@@ -305,29 +310,23 @@ function fieldPrint(value: unknown): string | undefined {
   return print
 }
 
-/**
- * A token per deep-frozen message object: equal tokens mean the same object, unchanged since it cannot change. Held
- * weakly, so a baseline remembers a row it sent without keeping the row alive.
- */
-const frozenRowTokens = new WeakMap<Message, number>()
+/** Only a row that cannot change has a name. A baseline remembers a row it sent by it, without keeping the row alive. */
+const nameOf = (message: Message): RowName | undefined => (isDeepFrozen(message) ? rowName(message) : undefined)
 const frozenArrayTables = new WeakMap<readonly Message[], RowTable>()
-let nextRowToken = 1
 
 function rowTable(rows: readonly Message[]): RowTable {
   const ids: string[] = []
-  const tokens: number[] = []
+  const names: Array<RowName | undefined> = []
   const digests: string[] = []
   // Reserve room for the history signature computed on the first text frame.
   let bytes = 128
   for (const message of rows) {
-    let token = frozenRowTokens.get(message) ?? 0
-    if (!token && isDeepFrozen(message)) frozenRowTokens.set(message, (token = nextRowToken++))
     ids.push(message.id)
-    tokens.push(token)
+    names.push(nameOf(message))
     digests.push(messageDigest(message))
     bytes += ROW_OVERHEAD_BYTES + 2 * message.id.length
   }
-  return { ids, tokens, digests, bytes }
+  return { ids, names, digests, bytes }
 }
 
 /** The size a `RowTable` of these rows has, so that a baseline is bounded alike whichever way its rows are compared. */
@@ -352,7 +351,8 @@ function body(detail: TaskDetail, previous: RowTable | undefined, view: RowView 
   // Readers sharing a broadcast must see the same row order even if a driver reuses its own array.
   const rows = arrayFrozen ? detail.messages : detail.messages.slice()
   const unchanged =
-    previous?.ids.length === rows.length && rows.every((message, index) => previous.tokens[index] === frozenRowTokens.get(message))
+    previous?.ids.length === rows.length
+    && rows.every((message, index) => previous.names[index] !== undefined && previous.names[index] === nameOf(message))
   const table = unchanged ? previous : rowTable(rows)
   if (arrayFrozen) frozenArrayTables.set(detail.messages, table)
   return withFields(detail, rows, table)
@@ -383,8 +383,8 @@ function messageChanges(previous: RowTable, next: RowTable, rows: readonly Messa
   const update: TaskMessageChanges['update'] = []
   let keep = 0
   for (; keep < limit; keep++) {
-    const token = next.tokens[keep]!
-    if (token !== 0 && token === previous.tokens[keep]) continue
+    const name = next.names[keep]
+    if (name !== undefined && name === previous.names[keep]) continue
     if (previous.ids[keep] !== next.ids[keep]) break
     if (previous.digests[keep] !== next.digests[keep]) update.push({ index: keep, message: rows[keep]! })
   }
@@ -394,7 +394,7 @@ function messageChanges(previous: RowTable, next: RowTable, rows: readonly Messa
   return { from: previous.ids.length, keep, update, append }
 }
 
-/** As `messageChanges`, looking only at the rows that are other objects than those sent. */
+/** As `messageChanges`, looking only at the rows that are others than those sent. */
 function viewChanges(before: RowView, next: RowView): TaskMessageChanges | undefined {
   const total = next.source.length
   const most = Math.floor((total + 16) / 2)

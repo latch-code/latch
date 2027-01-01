@@ -12,6 +12,7 @@ import type {
 import { Button, Dialog, InlineNotice, Skeleton, StatusWord, TextAreaField } from '@latch-code/ui'
 import { ApprovalDrawer, type ApprovalStatus } from '../../composer/ApprovalDrawer.tsx'
 import { QuestionDrawer, useQuestionDrawer } from '../../composer/QuestionDrawer.tsx'
+import { limitHint } from '../../composer/questionLimits.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { ApiError, errorMessage, hostApi, inlineError, isUncertain, type HostApi } from '../../core/api.ts'
 import { isHostId } from '../../core/apiHost.ts'
@@ -366,10 +367,9 @@ function RemoteRoomDecisionInner({
               </Button>
               <Button
                 variant="primary"
-                disabled={!editing.text.trim()}
+                disabled={!editing.text.trim() || !!asked.otherProblem(editing.text)}
                 onClick={() => {
-                  asked.answerOther(editing.text.trim())
-                  setWriting(undefined)
+                  if (asked.answerOther(editing.text.trim())) setWriting(undefined)
                 }}>
                 {editing.step + 1 < asked.question.questions.length ? COPY.next : COPY.submitAnswer}
               </Button>
@@ -381,6 +381,8 @@ function RemoteRoomDecisionInner({
           <TextAreaField
             label={COPY.answer}
             rows={4}
+            hint={limitHint(asked.question.questions[editing.step]!)}
+            error={asked.otherProblem(editing.text)}
             value={editing.text}
             maxLength={2000}
             onChange={event => setWriting({ ...editing, text: event.target.value })}

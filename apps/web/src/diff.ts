@@ -69,10 +69,10 @@ export function previousState(diff: Pick<FileDiff, 'oldText' | 'previous'>): Pre
 export const knowsOldSide = (state: PreviousState) => state === 'text' || state === 'none'
 
 /**
- * Above this many LCS cells the changed middle is shown as a full replacement. The table is filled on the main thread
- * when a diff opens (and for each edit's counts), so it stays within a frame or two: 500 changed lines against 500.
+ * A changed middle that takes more added and removed lines than this is shown as replaced. The search runs on the main
+ * thread and its time and memory grow with this limit, not with the length of the file.
  */
-const MAX_CELLS = 250_000
+const MAX_EDITS = 1000
 
 export function splitLines(text: string): string[] {
   if (text === '') return []
@@ -81,35 +81,63 @@ export function splitLines(text: string): string[] {
   return lines
 }
 
-function compareMiddle(a: string[], b: string[]) {
-  let start = 0
-  while (start < a.length && start < b.length && a[start] === b[start]) start++
-  let endA = a.length
-  let endB = b.length
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
-    endA--
-    endB--
+/** Lines both sides share: where the run starts in each, and how long it is. */
+type CommonRun = [a: number, b: number, length: number]
+
+/** Whether the furthest path to diagonal `k` after `edits` comes from the one above it, by adding a line. */
+const fromAbove = (k: number, edits: number, reached: (diagonal: number) => number) =>
+  k === -edits || (k !== edits && reached(k - 1) < reached(k + 1))
+
+/** The edits no script between two middles can do without: the lines that only one of them has, wherever they stand. */
+function fewestEdits(a: string[], b: string[], start: number, endA: number, endB: number): number {
+  const unmatched = new Map<string, number>()
+  for (let i = start; i < endA; i++) unmatched.set(a[i]!, (unmatched.get(a[i]!) ?? 0) + 1)
+  let edits = endA - start + endB - start
+  for (let j = start; j < endB; j++) {
+    const left = unmatched.get(b[j]!)
+    if (!left) continue
+    unmatched.set(b[j]!, left - 1)
+    edits -= 2
   }
-  const midA = a.slice(start, endA)
-  const midB = b.slice(start, endB)
-  const m = midA.length
-  const n = midB.length
-  const width = n + 1
-  let table: Uint32Array | undefined
-  if (m && n && m * n <= MAX_CELLS) {
-    table = new Uint32Array((m + 1) * width)
-    for (let i = m - 1; i >= 0; i--) {
-      for (let j = n - 1; j >= 0; j--) {
-        table[i * width + j] =
-          midA[i] === midB[j] ? table[(i + 1) * width + j + 1]! + 1 : Math.max(table[(i + 1) * width + j]!, table[i * width + j + 1]!)
-      }
-    }
-  }
-  return { start, midA, midB, table }
+  return edits
 }
 
-/** Computes LCS length in O(min(m, n)) space using two rolling rows when the full backtrack table is not needed. */
-function commonMiddleCount(a: string[], b: string[]): { removed: number; added: number } {
+/** The common runs of the shortest edit script between two middles (Myers), or none when it takes more than `MAX_EDITS`. */
+function middleRuns(a: string[], b: string[], start: number, endA: number, endB: number): CommonRun[] {
+  const m = endA - start
+  const n = endB - start
+  if (!m || !n) return []
+  // A file written anew is told at once, without the search running up to its limit.
+  if (m + n > MAX_EDITS && fewestEdits(a, b, start, endA, endB) > MAX_EDITS) return []
+  // `reach[k + MAX_EDITS + 1]`: how far into `a` a path ending on diagonal `k` (`a` minus `b`) gets with the edits so far.
+  const reach = new Int32Array(2 * MAX_EDITS + 3)
+  const rounds: Int32Array[] = []
+  const now = (diagonal: number) => reach[diagonal + MAX_EDITS + 1]!
+  for (let edits = 0; edits <= MAX_EDITS; edits++) {
+    for (let k = -edits; k <= edits; k += 2) {
+      let x = fromAbove(k, edits, now) ? now(k + 1) : now(k - 1) + 1
+      while (x < m && x - k < n && a[start + x] === b[start + x - k]) x++
+      reach[k + MAX_EDITS + 1] = x
+      if (x < m || x - k < n) continue
+      const runs: CommonRun[] = []
+      // The first lines differ, so no run comes before the first edit.
+      for (let round = edits; round > 0; round--) {
+        const before = (diagonal: number) => rounds[round - 1]![diagonal + round - 1]!
+        const above = fromAbove(k, round, before)
+        const from = above ? before(k + 1) : before(k - 1) + 1
+        if (x > from) runs.push([start + from, start + from - k, x - from])
+        x = above ? from : from - 1
+        k += above ? 1 : -1
+      }
+      return runs.toReversed()
+    }
+    rounds.push(reach.slice(MAX_EDITS + 1 - edits, MAX_EDITS + 2 + edits))
+  }
+  return []
+}
+
+/** Every line two texts share, in order; the last run is their common end, which may be empty. */
+function commonRuns(a: string[], b: string[]): CommonRun[] {
   let start = 0
   while (start < a.length && start < b.length && a[start] === b[start]) start++
   let endA = a.length
@@ -118,29 +146,7 @@ function commonMiddleCount(a: string[], b: string[]): { removed: number; added: 
     endA--
     endB--
   }
-  const m = endA - start
-  const n = endB - start
-  if (!m || !n || m * n > MAX_CELLS) return { removed: m, added: n }
-  const swapped = m < n
-  const longArr = swapped ? b : a
-  const shortArr = swapped ? a : b
-  const longStart = start
-  const shortStart = start
-  const longLen = swapped ? n : m
-  const shortLen = swapped ? m : n
-  let prev = new Uint32Array(shortLen + 1)
-  let curr = new Uint32Array(shortLen + 1)
-  for (let i = longLen - 1; i >= 0; i--) {
-    const target = longArr[longStart + i]
-    for (let j = shortLen - 1; j >= 0; j--) {
-      curr[j] = target === shortArr[shortStart + j] ? prev[j + 1]! + 1 : Math.max(prev[j]!, curr[j + 1]!)
-    }
-    const swap = prev
-    prev = curr
-    curr = swap
-  }
-  const common = prev[0]!
-  return { removed: m - common, added: n - common }
+  return [[0, 0, start], ...middleRuns(a, b, start, endA, endB), [endA, endB, a.length - endA]]
 }
 
 type DiffCounts = Pick<LineDiff, 'added' | 'removed'>
@@ -150,43 +156,24 @@ const countsByEdit = new WeakMap<FileDiff, DiffCounts>()
 export function diffCounts(diff: FileDiff): DiffCounts {
   const known = countsByEdit.get(diff)
   if (known) return known
-  const { added, removed } = commonMiddleCount(splitLines(diff.oldText ?? ''), splitLines(diff.newText))
-  const counts = { added, removed }
+  const a = splitLines(diff.oldText ?? '')
+  const b = splitLines(diff.newText)
+  const common = commonRuns(a, b).reduce((sum, [, , length]) => sum + length, 0)
+  const counts = { added: b.length - common, removed: a.length - common }
   countsByEdit.set(diff, counts)
   return counts
 }
 
+/** Each changed stretch lists its removals first, as unified diffs conventionally do. */
 function operations(a: string[], b: string[]): Array<{ kind: DiffLineKind; text: string }> {
-  const { start, midA, midB, table } = compareMiddle(a, b)
   const ops: Array<{ kind: DiffLineKind; text: string }> = []
-  for (let index = 0; index < start; index++) ops.push({ kind: 'context', text: a[index]! })
-  if (!table) {
-    for (const text of midA) ops.push({ kind: 'remove', text })
-    for (const text of midB) ops.push({ kind: 'add', text })
-  } else {
-    // Suffix LCS lengths; ties prefer removal first, as unified diffs conventionally do.
-    const m = midA.length
-    const n = midB.length
-    const width = n + 1
-    let i = 0
-    let j = 0
-    while (i < m && j < n) {
-      if (midA[i] === midB[j]) {
-        ops.push({ kind: 'context', text: midA[i]! })
-        i++
-        j++
-      } else if (table[(i + 1) * width + j]! >= table[i * width + j + 1]!) {
-        ops.push({ kind: 'remove', text: midA[i]! })
-        i++
-      } else {
-        ops.push({ kind: 'add', text: midB[j]! })
-        j++
-      }
-    }
-    for (; i < m; i++) ops.push({ kind: 'remove', text: midA[i]! })
-    for (; j < n; j++) ops.push({ kind: 'add', text: midB[j]! })
+  let i = 0
+  let j = 0
+  for (const [atA, atB, length] of commonRuns(a, b)) {
+    while (i < atA) ops.push({ kind: 'remove', text: a[i++]! })
+    while (j < atB) ops.push({ kind: 'add', text: b[j++]! })
+    for (const end = atA + length; i < end; i++, j++) ops.push({ kind: 'context', text: a[i]! })
   }
-  for (let index = start + midA.length; index < a.length; index++) ops.push({ kind: 'context', text: a[index]! })
   return ops
 }
 

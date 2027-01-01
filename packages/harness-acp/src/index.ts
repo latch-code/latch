@@ -52,10 +52,12 @@ export {
   presetRecord,
   setLoginPrograms,
 } from './login.ts'
+export { loginFinished } from './runtime/finished-logins.ts'
 export { accountEnvironment } from './environment.ts'
 export { loadLoginShell, loginShellValues } from './login-shell.ts'
 export { compareVersions, onVersionChange } from './version.ts'
 export { claudeConfigDir } from './claude-store.ts'
+export { truncateUnits } from './mapping.ts'
 export {
   cachedResolveCommand,
   canonicalMultishellCommand,
@@ -448,10 +450,10 @@ const historyRuleOf = (profile: HarnessProfile | undefined) =>
 export function createAcpAgentPlugin(agent: AgentRecord, options: AcpAgentOptions = {}): HarnessPlugin {
   const validation = validateAgentDefinition(agent)
   if (!validation.ok) throw validation.error
-  const limits = resolveOptions(options)
   const record: AgentRecord = structuredClone(agent)
   const retired = isRetiredAgentPreset(record.presetId)
   const selection = selectProfile(record)
+  const limits = resolveOptions({ handshakeTimeoutMs: selection.profile?.handshakeTimeoutMs, ...options })
   const wire = selection.profile?.wire
   const { reports, plugins } = extensionProfile(wire ?? extensionPresetOf(selection.preset?.id))
   const protocol =

@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import { ArrowUpRight, MessagesSquare } from 'lucide-react'
 import { Button, Checkbox, DiffGlyph, StatusWord } from '@latch-code/ui'
-import { outstandingReviewNotes, type ReviewNoteCounts, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
+import { opensTurn, outstandingReviewNotes, type ReviewNoteCounts, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
@@ -46,7 +46,7 @@ const COPY = defineCopy(
 
 /** File observations are bounded by the same turn as the reply. A reported result is not an independent test verdict. */
 export function reviewResult(task: TaskSummary, detail: Pick<TaskDetail, 'messages' | 'queue'>, reply: string, notes?: ReviewNoteCounts) {
-  const start = detail.messages.findLastIndex(m => m.role === 'user' && !m.steered)
+  const start = detail.messages.findLastIndex(opensTurn)
   const turn = start < 0 ? [] : detail.messages.slice(start)
   const changed = new Set(turn.flatMap(message => message.outputs?.map(file => JSON.stringify([file.root, file.path])) ?? []))
   const partial = turn.some(message => message.outputsTruncated || message.outputsUnavailable || !!message.outputsReason)

@@ -109,6 +109,13 @@ describe('a new context in a session', () => {
     await input(page).press('Meta+Enter')
   }
   const armed = (page: Page) => page.getByText('下一条消息开始新的上下文', { exact: true })
+  const sessionMenu = (page: Page) =>
+    page.viewportSize()!.width === 390 ? page.locator('.topbar-title-button') : page.getByRole('button', { name: '会话操作', exact: true })
+  const chooseClear = async (page: Page) => {
+    await sessionMenu(page).click()
+    await page.getByRole('menuitem', { name: '清空上下文' }).click()
+    await armed(page).waitFor()
+  }
   const open = async (width: number, theme: 'light' | 'dark', title: string) => {
     const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme, reducedMotion: 'reduce' })
     const page = await context.newPage()
@@ -491,24 +498,19 @@ describe('a new context in a session', () => {
       await send(page, 'recall')
       await transcript.getByText('recall: 1 earlier').waitFor()
 
-      // /clear chooses it and empties the input; 保留上下文 takes it back without a request.
-      await input(page).fill('/clear')
-      await page
-        .getByRole('listbox', { name: '命令与提示模板', exact: true })
-        .getByRole('option', { name: /\/clear/ })
-        .waitFor()
-      await input(page).press('Enter')
-      await armed(page).waitFor()
+      // Chosen in the session menu, since `/clear` is the Harness's own; 保留上下文 takes it back without a request.
+      await input(page).fill('/')
+      const suggestions = page.locator('.ui-suggest:popover-open')
+      await suggestions.waitFor()
+      expect(await suggestions.getByRole('option', { name: /\/clear/ }).count()).toBe(0)
+      await input(page).fill('')
+      await chooseClear(page)
       expect(await promptValue(input(page))).toBe('')
       await page.screenshot({ path: `${OUTPUT}/armed-${width}.png` })
       await page.getByRole('button', { name: '保留上下文', exact: true }).click()
       await armed(page).waitFor({ state: 'detached' })
 
-      const menu = () =>
-        width === 390 ? page.locator('.topbar-title-button') : page.getByRole('button', { name: '会话操作', exact: true })
-      await menu().click()
-      await page.getByRole('menuitem', { name: '清空上下文' }).click()
-      await armed(page).waitFor()
+      await chooseClear(page)
       await send(page, 'recall')
       await transcript.getByText('recall: 0 earlier').waitFor()
       await armed(page).waitFor({ state: 'detached' })
@@ -539,12 +541,10 @@ describe('a new context in a session', () => {
       expect(await page.locator('.timeline-divider').count()).toBe(2)
 
       // Chosen, then a turn starts from another device: the choice goes, and the menu says why it cannot be chosen now.
-      await menu().click()
-      await page.getByRole('menuitem', { name: '清空上下文' }).click()
-      await armed(page).waitFor()
+      await chooseClear(page)
       await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { prompt: 'count 60', requestId: randomUUID() } })
       await armed(page).waitFor({ state: 'detached' })
-      await menu().click()
+      await sessionMenu(page).click()
       const item = page.getByRole('menuitem', { name: '清空上下文' })
       await expect.poll(() => item.getAttribute('aria-disabled')).toBe('true')
       await expect.poll(() => item.textContent()).toContain('这一轮结束后才能清空上下文')
@@ -566,13 +566,7 @@ describe('a new context in a session', () => {
     await send(page, 'recall')
     await transcript.getByText('recall: 1 earlier').waitFor()
     await idle(sessionId)
-    await input(page).fill('/clear')
-    await page
-      .getByRole('listbox', { name: '命令与提示模板', exact: true })
-      .getByRole('option', { name: /\/clear/ })
-      .waitFor()
-    await input(page).press('Enter')
-    await armed(page).waitFor()
+    await chooseClear(page)
 
     await transcript.getByText('recall: 1 earlier').hover()
     await transcript.getByRole('button', { name: '重试', exact: true }).last().click()
@@ -600,13 +594,7 @@ describe('a new context in a session', () => {
     const { context, page } = await open(390, 'dark', title)
     const transcript = page.locator('.transcript')
     await transcript.getByText(`echo: ${title}`).waitFor()
-    await input(page).fill('/clear')
-    await page
-      .getByRole('listbox', { name: '命令与提示模板', exact: true })
-      .getByRole('option', { name: /\/clear/ })
-      .waitFor()
-    await input(page).press('Enter')
-    await armed(page).waitFor()
+    await chooseClear(page)
     const refused = page.waitForResponse(
       response => response.url().endsWith(`/tasks/${sessionId}/prompt`) && response.request().method() === 'POST',
     )
@@ -644,7 +632,7 @@ describe('a new context in a session', () => {
     await context.close()
   })
 
-  it('opens Context from /context, expands to the two-column dashboard, and previews files from file activity', async () => {
+  it('opens Context from the command palette, expands to the two-column dashboard, and previews files from file activity', async () => {
     const context = await browser.newContext({
       viewport: { width: 1440, height: 920 },
       colorScheme: 'dark',
@@ -792,15 +780,12 @@ describe('a new context in a session', () => {
       await openSession(page, sessionId)
       const panel = page.locator('.session-context:not(.context-insights)')
 
-      // Open via /context slash command
-      await input(page).fill('/context')
-      await page
-        .getByRole('listbox', { name: '命令与提示模板', exact: true })
-        .getByRole('option', { name: /\/context/ })
-        .waitFor()
-      await input(page).press('Enter')
+      // `/context` would be this Harness's own: Latch's panel opens from the command palette.
+      await page.keyboard.press('Meta+k')
+      const palette = page.getByRole('dialog', { name: '命令面板', exact: true })
+      await palette.getByRole('searchbox').fill('打开上下文')
+      await palette.getByRole('option', { name: '打开上下文', exact: true }).click()
       await panel.waitFor()
-      expect(await promptValue(input(page))).toBe('')
 
       await panel.getByRole('heading', { name: '执行质量与信息获取', exact: true }).waitFor()
       await panel.getByRole('heading', { name: '会话概览', exact: true }).waitFor()

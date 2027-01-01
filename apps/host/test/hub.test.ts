@@ -91,6 +91,38 @@ function approval(id: string, sessionId: string): Approval {
   return { id, sessionId, toolName: 'write', reason: 'fixture', requestedAt: new Date().toISOString() }
 }
 
+it('adds up what every driver counts, and counts the sessions of one that does not', async () => {
+  const counting = external([], [], { activityCounts: () => ({ running: 1, waiting: 2, backgroundTasks: 3, backgroundCommands: 4 }) })
+  const older = external([], [], { activityCounts: () => ({ running: 1, waiting: 0 }) })
+  const listing = external([
+    { ...summary('busy', 'running'), background: { tasks: 1, commands: 1 } },
+    { ...summary('tasks'), background: { tasks: 1, commands: 1 } },
+    { ...summary('commands'), background: { tasks: 0, commands: 2 } },
+  ])
+  const { hub: value } = await hub()
+  await value.attach(driver('counting'), mount(counting.bridge))
+  await value.attach(driver('older'), mount(older.bridge))
+  await value.attach(driver('listing'), mount(listing.bridge))
+  expect(await value.activityCounts()).toEqual({ running: 3, waiting: 2, backgroundTasks: 4, backgroundCommands: 5 })
+})
+
+it('tells the driver of a name the person gives, and drops it once they name the session in the harness', async () => {
+  const titleChanged = vi.fn(async () => {})
+  const source = external([{ ...summary('named'), title: 'From the harness' }], [], { titleChanged })
+  const { hub: value } = await hub()
+  await value.attach(driver('source'), mount(source.bridge))
+  await value.titledInHarness('named')
+  expect((await value.updateMeta('named', { pinned: true })).title).toBe('From the harness')
+  expect(titleChanged).not.toHaveBeenCalled()
+  expect((await value.updateMeta('named', { title: 'Mine' })).title).toBe('Mine')
+  expect(titleChanged).toHaveBeenCalledExactlyOnceWith('named')
+  expect(value.personTitleOf('named')).toBe('Mine')
+  await value.titledInHarness('named')
+  expect(value.personTitleOf('named')).toBeUndefined()
+  expect((await value.summary('named')).title).toBe('From the harness')
+  expect(titleChanged).toHaveBeenCalledOnce()
+})
+
 it('reads one summary list per driver for a project and never reads target details or warms branches', async () => {
   const source = external([
     summary('source'),
@@ -123,7 +155,16 @@ it('reads one summary list per driver for a project and never reads target detai
 })
 
 describe('reads without the whole transcript', () => {
-  const selections: RowSelection[] = ['last-turn', 'first-user', 'inputs', 'spoken', { requestId: 'r2' }, { requestId: 'none' }]
+  const selections: RowSelection[] = [
+    'last-turn',
+    'first-user',
+    'inputs',
+    'spoken',
+    'all',
+    { id: 't1' },
+    { requestId: 'r2' },
+    { requestId: 'none' },
+  ]
   const window = { at: '2026-10-31T06:00:00.000Z', used: 5, size: 10, epoch: 2 }
   const content = (id: string, freshContext = false): DriverTaskDetail => ({
     summary: summary(id, 'waiting-approval'),
@@ -141,6 +182,7 @@ describe('reads without the whole transcript', () => {
       { id: 'u2', role: 'user', text: 'two', requestId: 'r2', turn: { contextWindow: window } },
       { id: 't1', role: 'tool', text: '', state: 'running' },
       { id: 'u3', role: 'user', text: 'more', requestId: 'r3', steered: true },
+      { id: 'own', role: 'system', text: '', ownTurn: { cause: 'other' } },
     ],
     approvals: [approval(`approval-${id}`, id)],
     liveText: 'live',
@@ -222,7 +264,7 @@ describe('run silence', () => {
   const iso = (ms: number) => new Date(T0 + ms).toISOString()
   const thresholds = { model: 120_000, command: 600_000 }
 
-  async function silence(activity: RunLive['activity'], options: { runs?: boolean } = {}) {
+  async function silence(activity: RunLive['activity'], options: { runs?: boolean; asleepSince?: (at: number) => number } = {}) {
     let time = T0
     const live: { current?: RunLive } = { current: { runId: RUN, activity, since: iso(0), lastEventAt: iso(0), commandName: 'pnpm test' } }
     const tasks = [summary('s1', 'running')]
@@ -244,6 +286,7 @@ describe('run silence', () => {
       log: vi.fn(),
       now: () => time,
       silenceThresholds: thresholds,
+      ...(options.asleepSince ? { asleepSince: options.asleepSince } : {}),
     })
     cleanups.push(() => value.close())
     await value.attach(driver('ext'), mount(source.bridge))
@@ -278,6 +321,34 @@ describe('run silence', () => {
       // Anything from the engine ends the silence.
       f.live.current = { ...f.live.current!, lastEventAt: iso(120_000) }
       expect((await f.hub.summary('s1')).live?.silent).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not count the time the computer slept', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let slept = 0
+      const f = await silence('model', { asleepSince: () => slept })
+      f.source.notify('s1')
+      f.changes.length = 0
+      // Three hours of sleep after one minute of silence: the timer comes due at once, and there is nothing to tell.
+      slept = 3 * 3_600_000
+      f.advance(60_000 + slept)
+      await vi.advanceTimersByTimeAsync(119_999)
+      expect((await f.hub.summary('s1')).live?.silent).toBeUndefined()
+      await expect(f.hub.keepWaiting('s1', { runId: RUN, thresholdMs: 120_000 })).resolves.toMatchObject({ outcome: 'not-silent' })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(f.changes).toEqual([])
+
+      // The second minute awake completes the silence.
+      f.advance(60_000)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(f.changes).toEqual(['s1'])
+      expect((await f.hub.summary('s1')).live?.silent).toBe(true)
+      // Twice the threshold is enough: the sleep is not silence to outlast here either.
+      await expect(f.hub.keepWaiting('s1', { runId: RUN, thresholdMs: 120_000 })).resolves.toMatchObject({ thresholdMs: 240_000 })
     } finally {
       vi.useRealTimers()
     }

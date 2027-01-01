@@ -105,6 +105,11 @@ export async function runStop(
     error(`有 ${active} 个会话正在运行或等待审批。确认要停止时，在原停止命令的末尾加上 --force，沿用同一数据目录。`)
     return 1
   }
+  const background = info.activity?.backgroundTasks ?? 0
+  if (background > 0 && !force) {
+    error(`有 ${background} 个会话仍在后台工作。确认要停止时，在原停止命令的末尾加上 --force，沿用同一数据目录。`)
+    return 1
+  }
   if (reason === 'restart' && !force && (info.terminals || info.restartBlocked)) {
     error('还有终端、排队消息或未完成的操作，未重启 Host。请关闭终端或等操作完成后再试。')
     return 1

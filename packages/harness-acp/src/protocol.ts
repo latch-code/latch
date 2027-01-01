@@ -1,4 +1,5 @@
 /** The subset of ACP v1 that Latch reads. Everything from the agent is untrusted and parsed tolerantly. */
+import { GOAL_STATUSES } from '@latch-code/protocol'
 import { z } from 'zod'
 import { contextBreakdown, contextCompactionMetrics } from './context-telemetry.ts'
 
@@ -10,6 +11,47 @@ export function isSupportedProtocolVersion(version: number): boolean {
 }
 /** Wire-to-runtime metadata; native paths never belong to this update. */
 export const SESSION_SKILLS_UPDATE = '_latch/skills_update'
+/**
+ * The goal the harness keeps for the session: `{ sessionUpdate, goal }`, `null` once there is none. From a wire of
+ * Latch's own or a profile that read it in the harness's own report, like the next one.
+ */
+export const GOAL_UPDATE = '_latch/goal_update'
+/**
+ * What the harness goes on with in the background: `{ sessionUpdate, work }`, each time the whole list, oldest first, and
+ * `[]` once there is none (`backgroundWork`). Trusted as `GOAL_UPDATE` is. Subagents with rows are not in it: the runtime
+ * adds those from their rows. An ACP wire sends it as a notification of this name instead, `{ sessionId, work }`.
+ */
+export const BACKGROUND_UPDATE = '_latch/background_update'
+/** One piece of it as a wire or profile reports it; `toolCallId` is the call that started it. */
+export const backgroundWork = z.object({
+  id: z.string().min(1).max(256),
+  kind: z.enum(['command', 'agent', 'task', 'timer']).catch('task'),
+  label: z.string().transform(text => text.slice(0, 2000)),
+  since: z.iso.datetime().optional().catch(undefined),
+  toolCallId: z.string().min(1).max(512).optional().catch(undefined),
+  /** The wire can stop it alone (`AgentWire.stopBackground`). */
+  stoppable: z.literal(true).optional().catch(undefined),
+})
+export type ReportedWork = z.infer<typeof backgroundWork>
+/**
+ * A message the agent sent anew (ACP v2), in place of what it said under the same ID: `text`, `thought`, or both. What
+ * only adds to the message is a chunk like any other.
+ */
+export const MESSAGE_REPLACED_UPDATE = '_latch/message_replaced'
+export const messageReplaced = z.object({
+  messageId: z.string().min(1).max(200),
+  text: z.string().optional(),
+  thought: z.string().optional(),
+})
+/** In `_meta` of a session's setup answer: the goal the session was opened with, as `GOAL_UPDATE` carries it. */
+export const GOAL_META = 'latch/goal'
+/** In `_meta` of a `session_info_update` of Latch's own wires: a `RetryReport`. */
+export const RETRY_META = 'latch/retry'
+/**
+ * The harness went on in another session of its own, as after its own command to start over: `{ sessionUpdate, next,
+ * cleared }`, sent for the session it left. `cleared`: its model sees nothing of the conversation so far.
+ */
+export const SESSION_MOVED_UPDATE = '_latch/session_moved'
 /** In `_meta` of a session's setup answer from one of Latch's own wires: short lines on what the harness's settings decide. */
 export const PERMISSION_FACTS = 'latch/permissionFacts'
 /** In `session/resume` to Latch's own OpenCode wire: the session is one Latch started, whose leftover claim may go. */
@@ -63,6 +105,14 @@ export class RpcError extends Error {
   ) {
     super(message)
     this.name = 'RpcError'
+  }
+}
+
+/** What Latch says itself where it speaks for an agent. Its words stand alone: the agent returned no such error. */
+export class LatchError extends RpcError {
+  constructor(why: string, code: number = RPC.invalidParams) {
+    super(code, why)
+    this.name = 'LatchError'
   }
 }
 
@@ -168,7 +218,8 @@ export const configOption = z.object({
   id: z.string().min(1).max(256),
   name: z.string(),
   description: optionalText,
-  category: optionalText,
+  // ACP's `speed` is a setting of the model too, and every client knows those by the older category.
+  category: optionalText.transform(category => (category === 'speed' ? 'model_config' : category)),
   type: z.string(),
   currentValue: z.unknown().optional(),
   options: z.array(z.union([selectOption, z.object({ group: z.string(), name: z.string(), options: z.array(selectOption) })])).optional(),
@@ -257,7 +308,8 @@ export type SessionMessage = z.infer<typeof sessionMessage>
 export const sessionMessageChunk = z.object({ messageId: z.string().min(1).max(256), content: contentBlock })
 /** Tool call content `session`: a display-only reference to another session the call operates on, such as a subagent. */
 export const sessionReference = z.object({ type: z.literal('session'), sessionId: z.string().min(1).max(512) })
-export const SESSION_COMMAND_LIMIT = 200
+/** Far above any real report; it only bounds what an agent can make one take. The list itself has its own bound. */
+export const COMMAND_REPORT_LIMIT = 5_000
 export const availableCommand = z.object({
   name: z
     .string()
@@ -326,10 +378,10 @@ export const noticeUpdate = z.object({
   title: z.string().min(1),
   description: z.string().nullish(),
 })
-/** One compaction, addressed by its ID; later reports patch it. `status` is an open set. */
+/** One compaction, addressed by its ID; later reports patch it. `status` is an open set, and one not told is under way. */
 export const compactionUpdate = z.object({
   compactionId: z.string().min(1).max(256),
-  status: z.string().max(64),
+  status: z.string().max(64).nullish(),
   latchClaudeCompaction: contextCompactionMetrics
     .extend({ turnId: z.string().max(128).optional().catch(undefined) })
     .optional()
@@ -412,6 +464,19 @@ export const contextStepUpdate = z.object({
  */
 export const IMAGE_GENERATION_META = 'latch/imageGeneration'
 
+/** One of the harness's own commands with at most two plain words: what a button may send in the person's name. */
+const goalCommand = z.string().regex(/^\/[a-z][\w-]{0,63}(?: [\w-]{1,64}){0,2}$/u)
+export const sessionGoal = z.object({
+  objective: z.string().trim().min(1),
+  status: z.enum(GOAL_STATUSES),
+  reason: z.string().optional().catch(undefined),
+  commands: z
+    .object({ pause: goalCommand.optional(), resume: goalCommand.optional(), clear: goalCommand.optional() })
+    .optional()
+    .catch(undefined),
+})
+export const sessionMovedUpdate = z.object({ next: z.string().min(1).max(512), cleared: z.boolean() })
+
 export const promptResult = z.object({
   stopReason: z.string(),
   usage: turnTokens.nullish().catch(undefined),
@@ -419,10 +484,13 @@ export const promptResult = z.object({
 /** An uncertain or unrecognized steering reply keeps the request pending until there is evidence of delivery. */
 export const steerResult = z.object({ outcome: z.enum(['injected', 'promptRequired', 'failed', 'unknown']) })
 export const STEER_METHOD = '_session/steering'
+/** ACP's own. A wire answers it by whatever its agent has for naming a session (`AgentWire.renames`). */
+export const SET_TITLE_METHOD = 'session/set_title'
 /**
  * Latch's own request to a wire that forks the agent's record (`AgentWire.forks`): a new session holding the source
  * session's history as it stood before `before`, the time the source's next turn began. Params `{ sessionId, cwd,
- * before }`, answered like `session/new`; `ForkRefused` when the agent cannot, with the process left ready for one.
+ * before, whole? }`, answered like `session/new`; `ForkRefused` when the agent cannot, with the process left ready for
+ * one. `whole`: the source has no turn after that point, so its whole record is what to fork.
  */
 export const FORK_METHOD = '_latch/session/fork'
 /**
@@ -484,7 +552,8 @@ export const ownMcpStatus = z.object({
   hooksTruncated: z.literal(true).optional(),
 })
 
-export const cancelRequest = z.object({ requestId: z.union([z.string(), z.number()]) })
+/** `answered` is a wire of Latch's own: the answer reached the harness after the request was gone. */
+export const cancelRequest = z.object({ requestId: z.union([z.string(), z.number()]), answered: z.literal(true).optional() })
 
 /**
  * Which kind of credential the agent uses, as it pushes it outside ACP. Only `kind` and `label` are read: the rest

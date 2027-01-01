@@ -1,5 +1,15 @@
 import { codexRouteCatalog } from './codex-catalog.ts'
-import type { ExtensionRequest, GatewayPlace, HarnessProfile, ProjectedChild, ReleaseSource, SessionUpdate, ToolDenial } from './types.ts'
+import { codexFailure } from './failure-codes.ts'
+import type {
+  CommandPolicy,
+  ExtensionRequest,
+  GatewayPlace,
+  HarnessProfile,
+  ProjectedChild,
+  ReleaseSource,
+  SessionUpdate,
+  ToolDenial,
+} from './types.ts'
 
 /**
  * The four modes, as the adapter route names them, and what each sends to Codex with every turn and thread: its approval
@@ -130,10 +140,86 @@ function codexGatewayArgs(place: GatewayPlace, catalog?: string): string[] {
 }
 
 /**
+ * Codex's app-server has no command list and takes no command: what the wire does not run (`wires/codex-commands.ts`)
+ * would reach the model as words. The names are those of Codex 0.180's terminal.
+ */
+const COMMANDS: CommandPolicy = {
+  builtinOnly: true,
+  renames: ['rename'],
+  refused: [
+    { names: ['login', 'logout'], why: 'login', instead: 'account' },
+    { names: ['mcp'], only: ['login', 'logout'], why: 'login', instead: 'mcp' },
+    { names: ['apps', 'hooks', 'plugins'], why: 'extensions' },
+    { names: ['cd'], why: 'folders', instead: 'folders' },
+    { names: ['feedback', 'rc', 'remote'], why: 'publish' },
+    { names: ['daemon'], why: 'program' },
+    {
+      names: [
+        'config',
+        'debug-m-drop',
+        'debug-m-update',
+        'experimental',
+        'import',
+        'keymap',
+        'memories',
+        'personality',
+        'pet',
+        'pets',
+        'skills',
+        'statusline',
+        'theme',
+        'title',
+        'tui',
+        'vim',
+      ],
+      why: 'settings',
+    },
+    { names: ['approvals', 'approve', 'permissions', 'sandbox', 'setup-default-sandbox'], why: 'terminal', instead: 'permission' },
+    { names: ['fast', 'model'], why: 'terminal', instead: 'model' },
+    { names: ['clear', 'new', 'worktree'], why: 'terminal', instead: 'new-session' },
+    { names: ['btw', 'side'], why: 'terminal', instead: 'ask' },
+    { names: ['copy', 'export'], why: 'terminal', instead: 'copy' },
+    { names: ['resume'], why: 'terminal', instead: 'history' },
+    { names: ['fork'], why: 'terminal', instead: 'fork' },
+    { names: ['diff'], why: 'terminal', instead: 'changes' },
+    { names: ['status', 'usage'], why: 'terminal', instead: 'usage' },
+    { names: ['mcp'], why: 'terminal', instead: 'mcp' },
+    { names: ['delete'], why: 'terminal', instead: 'delete' },
+    {
+      names: [
+        'agents',
+        'app',
+        'archive',
+        'cwd',
+        'daybreak',
+        'debug-config',
+        'dot',
+        'exit',
+        'ide',
+        'mention',
+        'persistent',
+        'presets',
+        'pwd',
+        'quit',
+        'raw',
+        'recap',
+        'rollout',
+        'subagents',
+        'test-approval',
+        'voice',
+        'warnings',
+      ],
+      why: 'terminal',
+    },
+  ],
+}
+
+/**
  * Codex over its own app-server (`wires/codex.ts`). The modes and what each says are the ACP route's, and the wire sends
  * each mode's approval policy, sandbox and reviewer with every turn. Definitions on the adapter keep `codex-acp.ts`.
  */
 export const codexProfile: HarnessProfile = {
+  failureCode: codexFailure,
   presetId: 'codex',
   // 2: Codex's reviews and refusals reach the session, the wire's own refusals are said and recorded. 3: sessions on a
   // Responses service through the gateway. 9: modes this computer's Codex policy refuses are greyed and never sent, and a
@@ -209,6 +295,7 @@ export const codexProfile: HarnessProfile = {
   readProjectedChild: projectedChild,
   readDenial: denial,
   extensions: { requests: DECLINED },
+  commands: COMMANDS,
   // Codex 0.156.0 keeps streamed answers when a turn is interrupted or fails (its release notes), and its app-server
   // works from that version on. Older ones use the adapter, when it is installed.
   minimumVersion: {

@@ -1,6 +1,6 @@
 // The Claude Agent SDK wire under the real runtime, with a fake `query()` in place of the SDK: no `claude`, no model.
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,8 +19,10 @@ import {
 } from '../src/index.ts'
 import { claudeStoreAvailable } from '../src/claude-store.ts'
 import { createAcpStore } from '../src/store.ts'
-import { setClaudeQuery, type ClaudeQuery } from '../src/wires/claude.ts'
+import { setClaudeQuery, type ClaudeQuery, type ClaudeSpawnOptions } from '../src/wires/claude.ts'
+import { groupAlive } from '../src/wires/process.ts'
 import { answer, claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
+import { commitAll } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 2_000, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const cleanups: Array<() => Promise<void> | void> = []
@@ -52,6 +54,7 @@ class ScriptedQuery implements ClaudeQuery {
     readonly options: Record<string, unknown>,
     prompt: AsyncIterable<unknown>,
     script: Script,
+    private readonly commands: unknown[] = [],
   ) {
     void (async () => {
       for await (const item of prompt) {
@@ -101,7 +104,7 @@ class ScriptedQuery implements ClaudeQuery {
     this.calls.push(['applyFlagSettings', settings])
   }
   async initializationResult() {
-    return { models: MODELS, commands: [] }
+    return { models: MODELS, commands: this.commands }
   }
   async supportedCommands() {
     return []
@@ -110,6 +113,10 @@ class ScriptedQuery implements ClaudeQuery {
     return this.context
   }
   async stopTask() {}
+  async backgroundTasks(id: string) {
+    this.calls.push(['backgroundTasks', id])
+    return true
+  }
   close() {
     this.done = true
     this.waiting?.({ value: undefined, done: true })
@@ -144,7 +151,7 @@ async function activate(plugin: HarnessPlugin): Promise<HarnessDriver> {
 async function computer(
   script: Script,
   host: Partial<HarnessHostOptions> = {},
-  extra: { options?: AcpAgentOptions; accountDirectory?: string } = {},
+  extra: { options?: AcpAgentOptions; accountDirectory?: string; commands?: unknown[] } = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-claude-runtime-')))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
@@ -158,7 +165,7 @@ async function computer(
   forgetCommandLookups()
   const queries: ScriptedQuery[] = []
   setClaudeQuery(({ prompt, options }) => {
-    const made = new ScriptedQuery(options, prompt, script)
+    const made = new ScriptedQuery(options, prompt, script, extra.commands)
     queries.push(made)
     return made
   })
@@ -222,7 +229,7 @@ async function steering() {
   const bridge = await t.open()
   const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
   const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
-  await vi.waitFor(() => expect(t.queries[0]?.prompts.length).toEqual(1))
+  await vi.waitFor(() => expect(t.queries[0]?.prompts.length).toEqual(1), { timeout: 8_000 })
   const query = t.queries[0]
   const add = async (text: string) => {
     const requestId = rid()
@@ -231,11 +238,119 @@ async function steering() {
     expect(await send()).toBe('injected')
     await vi.waitFor(() => expect(query.prompts.length).toEqual(count + 1))
     const row = (host = bridge) => host.detail(sessionId).then(detail => detail.messages.find(message => message.requestId === requestId))
-    expect(await row()).toMatchObject({ steered: true, steerDelivery: 'pending' })
-    return { send, row, id: query.prompts[count].uuid }
+    // Claude keeps it under the row's own ID.
+    expect(await row()).toMatchObject({ id: query.prompts[count].uuid, steered: true, steerDelivery: 'pending' })
+    return { send, row, id: String(query.prompts[count].uuid) }
   }
   return { t, bridge, query, sessionId, add }
 }
+
+describe('Claude’s own commands and turns under the runtime', () => {
+  const NEXT = '5a1f0c9e-7b2d-4e63-8a94-3c5d6e7f8091'
+  const COMMANDS = [
+    { name: 'clear', aliases: ['reset', 'new'], builtin: true },
+    { name: 'code-review', aliases: ['review'], builtin: true },
+    { name: 'color', builtin: true },
+    { name: 'heapdump', builtin: true },
+    { name: 'permissions', description: 'Ours', source: 'project' },
+    { name: 'deploy', description: 'Ours', source: 'project' },
+  ]
+
+  it('lists what Claude runs here, refuses the rest, and goes on in the session /clear leads to', async () => {
+    const t = await computer(
+      async (query, item) => {
+        const text = (item.message as { content: Array<{ text: string }> }).content.at(-1)!.text
+        if (text !== '/clear') return query.reply(item, `heard ${text}`)
+        query.send({ type: 'conversation_reset', session_id: item.session_id })
+        query.send({ type: 'result', subtype: 'success', session_id: NEXT, user_message_uuids: [item.uuid], local_command: 'clear' })
+      },
+      {},
+      { commands: COMMANDS },
+    )
+    const bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+    const first = await settled(bridge, sessionId)
+    expect(first.commands).toEqual([
+      { name: 'clear', aliases: ['reset', 'new'] },
+      { name: 'code-review', aliases: ['review'] },
+      { name: 'deploy', description: 'Ours', scope: 'project' },
+    ])
+    const query = t.queries[0]!
+    for (const [text, why] of [
+      ['/heapdump', 'secrets'],
+      ['/permissions', 'mode'],
+      ['/plan', 'terminal'],
+      ['/review ultra', 'cloud'],
+      ['/review main --comment', 'publish'],
+    ])
+      await expect(bridge.prompt(sessionId, text!, rid())).rejects.toMatchObject({ code: 'command-refused', details: { why } })
+    expect(query.prompts).toHaveLength(1)
+
+    await bridge.prompt(sessionId, '/review --fix ultra', rid())
+    const refused = await settled(bridge, sessionId)
+    expect(query.prompts).toHaveLength(1)
+    expect(refused.messages.at(-1)!.text).toContain('/review ultra 会在云端运行并另行计费，没有发送。')
+
+    await bridge.prompt(sessionId, '/clear', rid())
+    const cleared = await settled(bridge, sessionId)
+    expect(cleared.messages.findLast(message => message.role === 'user')).toMatchObject({ text: '/clear', freshContext: true })
+    await bridge.prompt(sessionId, 'second', rid())
+    expect(said(await settled(bridge, sessionId))).toContain('second')
+    expect(query.prompts.at(-1)!.session_id).toBe(NEXT)
+
+    // Once the process is gone, the session Claude went on in is the one resumed.
+    await bridge.close()
+    const again = await t.open()
+    await again.prompt(sessionId, 'third', rid())
+    await settled(again, sessionId)
+    expect(t.queries.at(-1)!.options.resume).toBe(NEXT)
+  })
+
+  it('shows the turn Claude takes when its background work ends, and stops one nobody watches', async () => {
+    const t = await computer(async (query, item) => {
+      query.send({ type: 'system', subtype: 'init', session_id: item.session_id, user_message_uuids: [item.uuid] })
+      query.reply(item, 'started')
+    })
+    const bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const begin = async (own: boolean) => {
+      const { sessionId } = await bridge.createTask({
+        prompt: 'build',
+        requestId: rid(),
+        cwd: t.main,
+        expectedLaunchHash: launchHash,
+        ...(own ? { ownTurns: true as const } : {}),
+      })
+      const { summary } = await settled(bridge, sessionId)
+      const query = t.queries.at(-1)!
+      const interrupt = vi.spyOn(query, 'interrupt')
+      query.send({ type: 'system', subtype: 'task_notification', task_id: 't', status: 'completed' })
+      query.send({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+      query.send({ type: 'system', subtype: 'init', session_id: query.prompts[0]!.session_id })
+      query.send({ type: 'assistant', parent_tool_use_id: null, message: { id: rid(), content: [{ type: 'text', text: 'all green' }] } })
+      return { sessionId, runId: summary.runId, query, interrupt }
+    }
+    const watched = await begin(true)
+    await until(bridge, watched.sessionId, detail => detail.summary.status === 'running')
+    watched.query.send({ type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 1, output_tokens: 1 } })
+    const done = await until(
+      bridge,
+      watched.sessionId,
+      detail => detail.summary.status === 'idle' && detail.summary.runId !== watched.runId,
+    )
+    expect(done.messages.find(message => message.ownTurn)).toMatchObject({ ownTurn: { cause: 'background' } })
+    expect(said(done)).toContain('all green')
+    expect(watched.interrupt).not.toHaveBeenCalled()
+
+    const unwatched = await begin(false)
+    await vi.waitFor(() => expect(unwatched.interrupt).toHaveBeenCalledTimes(1))
+    unwatched.query.send({ type: 'result', subtype: 'error_during_execution', is_error: true })
+    const detail = await bridge.detail(unwatched.sessionId)
+    expect(detail.summary.runId).toBe(unwatched.runId)
+    expect(said(detail)).not.toContain('all green')
+  })
+})
 
 describe('the Claude Agent SDK wire under the runtime', () => {
   it('tracks each addition by its own UUID, persisting native refusal and ignoring unrelated output', async () => {
@@ -275,6 +390,80 @@ describe('the Claude Agent SDK wire under the runtime', () => {
     expect(said(await settled(bridge, sessionId))).toContain('answered the addition')
   })
 
+  it('offers to move the command an addition waits for, and only that', async () => {
+    const { bridge, query, sessionId, add } = await steering()
+    const call = (id: string, parent: string | null = null, name = 'Bash', input: object = { command: 'sleep 60' }) =>
+      query.send({
+        type: 'assistant',
+        parent_tool_use_id: parent,
+        message: { id: rid(), content: [{ type: 'tool_use', id, name, input }] },
+      })
+    const registered = (id: string, task_type = 'local_bash') =>
+      query.send({ type: 'system', subtype: 'task_started', task_id: `task-${id}`, tool_use_id: id, task_type, is_backgrounded: false })
+    const waits = (row: { steerWaitsFor?: string } | undefined) => row?.steerWaitsFor
+    call('agent', null, 'Agent', { description: 'look', prompt: 'look around' })
+    registered('agent', 'local_agent')
+    call('nested', 'agent')
+    registered('nested')
+    call('own')
+    const extra = await add('also this')
+    await until(bridge, sessionId, detail => detail.messages.some(row => row.id === 'tool:1:own'))
+    // Neither a subagent, nor a command of one, nor a command Claude cannot move yet.
+    expect(waits(await extra.row())).toBeUndefined()
+    expect(await bridge.moveToBackground!(sessionId, extra.id)).toBe(false)
+    registered('own')
+    await vi.waitFor(async () => expect(waits(await extra.row())).toBe('command'))
+    const later = await add('and this')
+    expect(waits(await later.row())).toBe('command')
+    expect(await bridge.moveToBackground!(sessionId, 'another row')).toBe(false)
+    expect(await bridge.moveToBackground!(sessionId, extra.id)).toBe(true)
+    expect(query.calls.filter(([name]) => name === 'backgroundTasks')).toEqual([['backgroundTasks', 'own']])
+    query.send({ type: 'system', subtype: 'task_updated', task_id: 'task-own', patch: { is_backgrounded: true } })
+    await vi.waitFor(async () => expect(waits(await extra.row())).toBeUndefined())
+    expect(await bridge.moveToBackground!(sessionId, extra.id)).toBe(false)
+    // The next one ends by itself.
+    call('next')
+    registered('next')
+    await vi.waitFor(async () => expect(waits(await extra.row())).toBe('command'))
+    query.send({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'next', content: 'done' }] } })
+    await vi.waitFor(async () => expect(waits(await extra.row())).toBeUndefined())
+  })
+
+  it('takes the offer back once the addition was read, and with the turn', async () => {
+    const { bridge, query, sessionId, add } = await steering()
+    query.send({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { id: 'm', content: [{ type: 'tool_use', id: 'own', name: 'Bash', input: {} }] },
+    })
+    query.send({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'task-own',
+      tool_use_id: 'own',
+      task_type: 'local_bash',
+      is_backgrounded: false,
+    })
+    const read = await add('read')
+    const left = await add('left')
+    await vi.waitFor(async () => expect(await left.row()).toMatchObject({ steerWaitsFor: 'command' }))
+    query.send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'next' } }, user_message_uuids: [read.id] })
+    await vi.waitFor(async () => expect((await read.row())?.steerDelivery).toBe('consumed'))
+    expect(await read.row()).not.toHaveProperty('steerWaitsFor')
+    // Nothing that is being stopped moves out of the stop's reach.
+    let stopped!: (receipt: object) => void
+    const interrupt = vi.spyOn(query, 'interrupt').mockReturnValue(new Promise<object>(resolve => (stopped = resolve)))
+    const stop = bridge.cancel(sessionId)
+    await vi.waitFor(() => expect(interrupt).toHaveBeenCalled())
+    expect(await bridge.moveToBackground!(sessionId, left.id)).toBe(false)
+    expect(query.calls.some(([name]) => name === 'backgroundTasks')).toBe(false)
+    stopped({ cancelled: [left.id], still_queued: [] })
+    query.send({ type: 'result', subtype: 'success', user_message_uuid: query.prompts[0].uuid })
+    await stop
+    await settled(bridge, sessionId)
+    expect(await left.row()).not.toHaveProperty('steerWaitsFor')
+  })
+
   it('records an unconfirmed addition on idle without a matching UUID and never resends it', async () => {
     const { bridge, query, sessionId, add } = await steering()
     const extra = await add('maybe')
@@ -297,9 +486,10 @@ describe('the Claude Agent SDK wire under the runtime', () => {
     try {
       const state = await store.load()
       const task = state.tasks[sessionId]
-      task.messages.find(row => row.steered)!.steerDelivery = 'pending'
+      const steered = task.messages.findIndex(row => row.steered)
+      task.messages[steered] = { ...task.messages[steered], steerDelivery: 'pending' }
       task.summary.status = status
-      await store.write(state, { sessions: 'all', header: true })
+      await commitAll(store, state)
     } finally {
       await store.close()
     }
@@ -673,6 +863,96 @@ describe('the Claude Agent SDK wire under the runtime', () => {
     expect(subDone.stats?.completedAt).toBeDefined()
   })
 
+  it('keeps a subagent of an earlier turn open through a stop and a failure, and shows each time it goes on again', async () => {
+    const task = (subtype: string, run_id: string, rest: Record<string, unknown>) => ({
+      type: 'system',
+      subtype,
+      task_id: 'task-1',
+      run_id,
+      ...rest,
+    })
+    const t = await computer(async (query, prompt) => {
+      if (query.prompts.length > 1) return
+      query.send({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: {
+          id: 'm-1',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'toolu_bg',
+              name: 'Agent',
+              input: { subagent_type: 'Explore', prompt: 'look', run_in_background: true },
+            },
+          ],
+        },
+      })
+      query.send(task('task_started', '01', { tool_use_id: 'toolu_bg', is_backgrounded: true }))
+      query.send({
+        type: 'user',
+        parent_tool_use_id: null,
+        tool_use_result: { status: 'async_launched', agentId: 'task-1' },
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'toolu_bg', content: 'Async agent launched successfully.' }],
+        },
+      })
+      query.reply(prompt, 'left one')
+    })
+    const bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({ prompt: 'go', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+    await settled(bridge, sessionId)
+    const query = t.queries.at(-1)!
+    expect(query.options.perTaskStopAffordance).toBe(true)
+    const subagent = (detail: DriverTaskDetail) => detail.messages.find(message => message.subagent)!.subagent!
+    const ended = { type: 'result', subtype: 'error_during_execution', is_error: true }
+
+    await bridge.prompt(sessionId, 'stopped', rid())
+    await vi.waitFor(() => expect(query.prompts).toHaveLength(2))
+    const stop = bridge.cancel(sessionId)
+    query.send(ended)
+    await stop
+    const stopped = await settled(bridge, sessionId)
+    expect(stopped.summary.status).toBe('cancelled')
+    expect(subagent(stopped)).toMatchObject({ status: 'running', stoppable: true })
+
+    await bridge.prompt(sessionId, 'fails', rid())
+    await vi.waitFor(() => expect(query.prompts).toHaveLength(3))
+    query.send(ended)
+    const failed = await settled(bridge, sessionId)
+    expect(failed.summary.status).toBe('failed')
+    expect(subagent(failed).status).toBe('running')
+    const row = failed.messages.find(message => message.subagent)!
+    const entry = { id: row.id, kind: 'agent', label: 'Explore', since: row.createdAt, messageId: row.id, stoppable: true }
+    expect(failed.background).toEqual([entry])
+    expect(failed.summary.background).toEqual({ tasks: 1, commands: 0 })
+    const stopTask = vi.spyOn(query, 'stopTask')
+    expect(await bridge.stopBackground!(sessionId, row.id)).toBe(true)
+    expect(stopTask).toHaveBeenCalledWith('task-1')
+    expect((await bridge.detail(sessionId)).background).toEqual([{ ...entry, stopping: true }])
+
+    query.send(task('task_notification', '01', { status: 'completed', summary: 'first' }))
+    const done = await until(bridge, sessionId, detail => subagent(detail).status === 'done')
+    expect(subagent(done)).toMatchObject({ result: 'first', stats: { completedAt: expect.any(String) } })
+    expect(done.background).toBeUndefined()
+    query.send(task('task_started', '01', {}))
+    query.send(task('task_started', '02', { tool_use_id: 'toolu_message', is_backgrounded: true }))
+    query.send(task('task_updated', '01', { patch: { status: 'completed' } }))
+    query.send(task('task_notification', '01', { status: 'completed', summary: 'late' }))
+    const again = await until(bridge, sessionId, detail => subagent(detail).status === 'running')
+    expect(subagent(again)).toMatchObject({ stoppable: true })
+    expect(subagent(again).stats?.completedAt).toBeUndefined()
+    query.send(task('task_notification', '02', { status: 'completed', summary: 'second' }))
+    const last = await until(bridge, sessionId, detail => subagent(detail).status === 'done')
+    expect(subagent(last).result).toBe('second')
+    expect(last.messages.filter(message => message.subagent)).toHaveLength(1)
+
+    await bridge.close()
+    expect(subagent(await (await t.open()).detail(sessionId)).status).toBe('done')
+  })
+
   it('withdraws pending permission and question cards in the runtime when the SDK aborts their AbortSignal', async () => {
     let permAbort!: AbortController
     let qAbort!: AbortController
@@ -897,6 +1177,80 @@ describe('Claude’s own store under the runtime (a configuration directory of t
     expect(widened).toHaveLength(1)
   })
 
+  it.runIf(claudeStoreAvailable())('finds out from Claude’s record whether it had read what a restart cut off', async () => {
+    const fixture = await claudeFixture()
+    cleanups.push(() => fixture.remove())
+    const t = await computer(async () => {}, {}, { options: { claudeStore: true }, accountDirectory: fixture.config })
+    let bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({ prompt: 'one', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+    await vi.waitFor(() => expect(t.queries[0]?.prompts).toHaveLength(1), { timeout: 8_000 })
+    await bridge.steer!(sessionId, 'read', rid())
+    await bridge.steer!(sessionId, 'dropped', rid())
+    await bridge.close()
+    const query = t.queries[0]!
+    const [first, read] = query.prompts.map(item => String(item.uuid))
+    const id = String(query.options.sessionId)
+    const row = line(id, t.main)
+    const soon = new Date(Date.now() + 60_000).toISOString()
+    const record = [row(prompt(first!, null, 'one')), { ...row(prompt(read!, first!, 'read')), timestamp: new Date().toISOString() }]
+    const fates = async () => (await bridge.detail(sessionId)).messages.flatMap(message => message.steerDelivery ?? [])
+    const reopen = async () => {
+      await bridge.close()
+      bridge = await t.open()
+      expect(await fates()).toContain('unknown')
+      await bridge.warm!(sessionId)
+    }
+    await fixture.write(id, [record[0]!, { ...record[1]!, timestamp: '2026-11-01T00:00:00.000Z' }])
+    await reopen()
+    // Nothing in the record is later than the second one: it says nothing of it.
+    await vi.waitFor(async () => expect(await fates()).toEqual(['consumed', 'unknown']), { timeout: 8_000 })
+    await fixture.write(id, [...record, { ...row(answer(uuidOf(9), read!, 'm', [{ type: 'text', text: 'seen' }])), timestamp: soon }])
+    await reopen()
+    await vi.waitFor(async () => expect(await fates()).toEqual(['consumed', 'not-delivered']), { timeout: 8_000 })
+    // Neither was sent again.
+    expect(t.queries.slice(1).flatMap(item => item.prompts)).toEqual([])
+  })
+
+  it.runIf(claudeStoreAvailable())('opens a session anew that went on outside Latch, and no other', async () => {
+    const fixture = await claudeFixture()
+    cleanups.push(() => fixture.remove())
+    let written = 0
+    const write = (query: ScriptedQuery, text: string) => {
+      const id = String(query.options.sessionId ?? query.options.resume)
+      const row = line(id, t.main)(prompt(uuidOf(++written), written > 1 ? uuidOf(written - 1) : null, text))
+      appendFileSync(join(fixture.projectDir, `${id}.jsonl`), `${JSON.stringify(row)}\n`)
+    }
+    const t = await computer(
+      async (query, asked) => {
+        write(query, 'from Latch')
+        query.reply(asked, 'ok')
+      },
+      {},
+      { options: { claudeStore: true }, accountDirectory: fixture.config },
+    )
+    const bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({ prompt: 'one', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+    await settled(bridge, sessionId)
+    const quiet = () => new Promise(resolve => setTimeout(resolve, 700))
+    await quiet()
+    await bridge.prompt(sessionId, 'two', rid())
+    await settled(bridge, sessionId)
+    await quiet()
+    expect(t.queries).toHaveLength(1)
+    write(t.queries[0]!, 'from elsewhere')
+    await bridge.prompt(sessionId, 'three', rid())
+    const detail = await settled(bridge, sessionId)
+    expect(t.queries).toHaveLength(2)
+    expect(t.queries[1]!.options.resume).toBe(t.queries[0]!.options.sessionId)
+    const texts = detail.messages.map(row => row.text)
+    expect(texts.indexOf('这个会话在 Latch 之外继续过，Claude Agent 已重新打开它。')).toBe(texts.indexOf('three') - 1)
+    await bridge.prompt(sessionId, 'four', rid())
+    await settled(bridge, sessionId)
+    expect(t.queries).toHaveLength(2)
+  })
+
   it('lists only the bound Claude account even when the Host uses another Claude home', async () => {
     const original = await withStore(true)
     const selected = await claudeFixture()
@@ -1085,4 +1439,25 @@ describe('Claude’s own store under the runtime (a configuration directory of t
     ])
     expect(said(continued)).toContain('answered:proxy-b-glm,proxy-b-deepseek')
   })
+})
+
+it('shows the limits while the process asked still leaves, and ends that one within its own time as it closes', async () => {
+  const t = await computer(async () => {})
+  let pid = 0
+  const usage = async function (this: ScriptedQuery) {
+    const spawn = this.options.spawnClaudeCodeProcess as (options: ClaudeSpawnOptions) => { stdout: NodeJS.ReadableStream }
+    // It does not leave when told to.
+    const script = 'console.log(process.pid); setInterval(() => {}, 1000)'
+    const { stdout } = spawn({ command: process.execPath, args: ['-e', script], env: {}, signal: new AbortController().signal })
+    pid = await new Promise<number>(resolve => stdout.once('data', (chunk: Buffer) => resolve(Number(chunk.toString()))))
+    return { rate_limits_available: true, rate_limits: { five_hour: { utilization: 42, resets_at: null } } }
+  }
+  Object.assign(ScriptedQuery.prototype, { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: usage })
+  cleanups.push(() => void Reflect.deleteProperty(ScriptedQuery.prototype, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'))
+  const bridge = await t.open()
+  await bridge.refreshQuota!()
+  expect(bridge.quota!()).toMatchObject({ windows: [{ usedPercent: 42 }] })
+  expect(groupAlive(pid)).toBe(true)
+  await bridge.close()
+  expect(groupAlive(pid)).toBe(false)
 })

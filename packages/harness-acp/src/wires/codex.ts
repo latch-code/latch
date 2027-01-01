@@ -20,7 +20,7 @@ import {
   type SessionSkill,
 } from '@latch-code/protocol'
 import { isAbsolute } from 'node:path'
-import { redactKnownSecrets, redactKnownSecretsAppended, type AppendedRedaction } from '@latch-code/core/node-kit'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import {
   CODEX_COLLABORATION_ID,
   CODEX_EFFORT_ID,
@@ -36,7 +36,8 @@ import {
   tierValue,
   type CodexModels,
 } from '../codex-models.ts'
-import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
+import { sessionBusy } from '../history.ts'
+import { clip, clipOutput, truncateUnits } from '../mapping.ts'
 import { privateQuestion, suggestedQuestions } from '../questions.ts'
 import { generatedImage, generatedImageNote, savedImagePath } from './codex-images.ts'
 import { codexHooks, hooksReport, type CodexHooks } from './codex-hooks.ts'
@@ -44,6 +45,7 @@ import { CODEX_GATEWAY_PROVIDER, CODEX_MODES, type CodexMode } from '../profiles
 import { codexGatewayEnvironment } from '../profiles/codex-environment.ts'
 import { codexGatewayClash, codexModeRefusal, codexPolicy, codexProviderRefusal, type CodexPolicy } from '../profiles/codex-policy.ts'
 import {
+  LatchError,
   CARRY_METHOD,
   CONTEXT_STEP_UPDATE,
   FORK_METHOD,
@@ -51,9 +53,14 @@ import {
   MCP_STATUS_METHOD,
   QUOTA_READ_METHOD,
   QUOTA_RESET_METHOD,
+  GOAL_META,
+  BACKGROUND_UPDATE,
+  GOAL_UPDATE,
   MCP_STATUS_UPDATE,
+  MESSAGE_REPLACED_UPDATE,
   RPC,
   RpcError,
+  SET_TITLE_METHOD,
   STEER_METHOD,
   SESSION_SKILLS_UPDATE,
   TOKENS_UPDATE,
@@ -67,6 +74,7 @@ import {
   ConnectionClosed,
   ConnectionStopping,
   descendants,
+  groupsSince,
   groupAlive,
   isRecord,
   killProcess,
@@ -74,7 +82,21 @@ import {
   type ExitInfo,
   type SpawnSpec,
 } from './process.ts'
-import { ForkRefused, type AgentWire, type PromptContext, type WireHandlers, type WireModelRoute } from './types.ts'
+import { ForkRefused, saysOfTurn, type AgentWire, type PromptContext, type WireHandlers, type WireModelRoute } from './types.ts'
+import {
+  codexCommand,
+  CODEX_COMMANDS,
+  INIT_PROMPT,
+  RUNNING_COMMANDS,
+  terminalCommands,
+  terminalsLine,
+  TURN_COMMANDS,
+  type CodexCommand,
+} from './codex-commands.ts'
+import { commandKey, LeftCommands, type RunningCommand } from './codex-background.ts'
+import { CodexGoal, OBJECTIVE_LIMIT, unsupported } from './codex-goal.ts'
+import { codexNotice, CodexNotices, hookPrompt, LEFT_OUT, type CodexNotice } from './codex-notices.ts'
+import { commandOutput, type CommandOutput } from './codex-output.ts'
 import {
   CodexTeam,
   codexTeamFeatures,
@@ -114,16 +136,8 @@ const MAX_THREADS = 50
 const CHILD_READ_CONCURRENCY = 8
 /** Progress buffered before the thread proves its parent. Terminal reports get separate room. */
 const UNVERIFIED_PROGRESS = 12
-export const COMPACT = { name: 'compact', description: '把之前的对话总结成摘要，腾出上下文' }
 /** Items that are what a model call wrote, rather than a tool it called. */
-const TEXT_ITEMS = new Set(['agentMessage', 'plan', 'reasoning', 'userMessage', 'contextCompaction'])
-/** Context blocks are not command invocations, even when their instructions begin with a slash. */
-function nativeCommand(blocks: z.infer<typeof promptParams>['prompt']): string | undefined {
-  const texts = blocks.filter(block => block.type === 'text')
-  return texts.length === 1 ? /^\/(\S+)(?:\s|$)/u.exec(texts[0]?.text ?? '')?.[1] : undefined
-}
-const REVIEW_UNAVAILABLE = 'Codex 原生审阅不会先询问；Latch 暂未接入 /review。'
-
+const TEXT_ITEMS = new Set(['agentMessage', 'plan', 'reasoning', 'userMessage', 'hookPrompt', 'contextCompaction'])
 const MODES = CODEX_MODES
 type Mode = CodexMode
 const isMode = (value: string): value is Mode => Object.hasOwn(MODES, value)
@@ -216,6 +230,7 @@ const promptParams = z.object({
   sessionId: text,
   prompt: z.array(z.object({ type: text, text: text.optional(), data: text.optional(), mimeType: text.optional() })),
 })
+const titleParams = z.object({ sessionId: text, title: z.string().trim().min(1).max(1_000) })
 const optionParams = z.object({ sessionId: text, configId: text, value: text.max(1024) })
 /** What one MCP server argument may hold: Latch's own servers pass their whole source as one (`skillsServer`). */
 export const CODEX_MCP_ARG_CHARS = 64 * 1024
@@ -236,6 +251,8 @@ const forkParams = z.object({
   mcpServers: z.array(z.unknown()).optional(),
   additionalDirectories: z.array(text.max(4096)).max(64).optional(),
 })
+/** The servers of Codex's effective configuration (`config/read`), for their names and kinds. */
+const configuredServers = z.object({ config: z.object({ mcp_servers: z.record(z.string(), z.unknown()) }) })
 const sessionParams = z.object({
   sessionId: text.optional(),
   collaboration: z.enum(['plan', 'default']).optional(),
@@ -284,25 +301,15 @@ const mcpStatusEntry = z.object({
   tools: z.unknown().optional(),
 })
 const mcpStatusPage = z.object({ data: z.array(z.unknown()).max(1000), nextCursor: text.max(1024).nullish().catch(undefined) })
-/** `thread/backgroundTerminals/list`: the commands Codex still runs, each with its item and, when it has one, its OS process. */
-const terminalPage = z.object({
-  data: z
-    .array(
-      z.object({
-        itemId: text.max(512),
-        processId: text.max(512),
-        osPid: z.number().int().positive().nullish().catch(undefined),
-      }),
-    )
-    .max(1000),
-})
 /**
  * How long a stop waits on Codex to end a command it left running, and then on the command Latch ended itself
  * (`commandMs`); and how long a turn Codex interrupted with no stop of Latch's waits on its commands (`unaskedMs`, the
  * runtime's own cancel limit), after which its process is ended and those commands' results are unknown. A turn whose
- * thread Codex marked `systemError` and that then neither completes nor goes on is failed after `systemErrorMs`.
+ * thread Codex marked `systemError` and that then neither completes nor goes on is failed after `systemErrorMs`. A run
+ * whose goal is still active waits `goalMs` for the turn Codex begins next, which follows within milliseconds. A turn
+ * still open `idleMs` after its thread said it is idle is looked up in Codex's record.
  */
-const STOP_LIMITS = { commandMs: 2_000, unaskedMs: 30_000, systemErrorMs: 3_000 }
+const STOP_LIMITS = { commandMs: 2_000, unaskedMs: 30_000, systemErrorMs: 3_000, goalMs: 2_000, idleMs: 5_000 }
 let stopLimits = { ...STOP_LIMITS }
 
 /** Tests only. */
@@ -372,6 +379,9 @@ function isToolApproval(params: Record<string, unknown>): boolean {
   return isRecord(params._meta) && params._meta.codex_approval_kind === 'mcp_tool_call'
 }
 
+/** Codex's words when another process has the thread open. */
+const ACTIVE_WRITER = /\balready has an active writer\b/u
+
 /** Codex's refusal as the runtime reads it: its words for an unknown thread are a lost session, the rest keep their reason. */
 function notFound(error: unknown): never {
   if (error instanceof RpcError && NOT_FOUND.test(error.message)) throw new RpcError(RPC.notFound, 'Session not found')
@@ -404,7 +414,8 @@ function turnSettings(mode: Mode, cwd: string, folders: readonly string[]): Reco
 }
 
 /**
- * What a thread starts or resumes with: the mode's settings in the thread's own words, and MCP servers as Codex config.
+ * What a thread starts or resumes with: the mode's settings in the thread's own words, and MCP servers as Codex config,
+ * one key each: a whole `mcp_servers` would take away those the person gave Codex as arguments.
  * A setting this computer's Codex policy refuses is left out, so Codex opens the thread on what its policy allows; no
  * turn runs on it, as every turn names the mode's settings and a refused mode sends none (`prompt`).
  */
@@ -418,27 +429,71 @@ function threadSettings(mode: Mode, cwd: string, servers: Array<z.infer<typeof m
     ...(allowed(policy?.sandboxes, settings.sandbox) ? { sandbox: settings.sandbox } : {}),
     ...(servers.length
       ? {
-          config: {
-            mcp_servers: Object.fromEntries(
-              servers.map(server => [
-                server.name,
-                {
-                  command: server.command,
-                  args: server.args,
-                  env: Object.fromEntries(server.env.map(item => [item.name, item.value])),
-                  // A Latch MCP server's bridge starts the person's command, and `npx` fetching a package often takes
-                  // longer than Codex's default 10 s; Latch's own servers start at once.
-                  ...(server.name.startsWith('latch-') ? {} : { startup_timeout_sec: 60 }),
-                },
-              ]),
-            ),
-          },
+          config: Object.fromEntries(
+            servers.map(server => [
+              `mcp_servers.${server.name}`,
+              {
+                command: server.command,
+                args: server.args,
+                env: Object.fromEntries(server.env.map(item => [item.name, item.value])),
+                // A Latch MCP server's bridge starts the person's command, and `npx` fetching a package often takes
+                // longer than Codex's default 10 s; Latch's own servers start at once.
+                ...(server.name.startsWith('latch-') ? {} : { startup_timeout_sec: 60 }),
+              },
+            ]),
+          ),
         }
       : {}),
   }
 }
 
 const said = (value: unknown) => (typeof value === 'string' ? clip(value, 300) : '')
+
+/** What a thread's turns run with, whichever of Codex's reports it was read from. */
+interface CodexContext {
+  cwd: unknown
+  model: unknown
+  effort: unknown
+  profile: unknown
+  approvalPolicy: unknown
+  reviewer: unknown
+  sandbox: unknown
+}
+/** The answer that opened or resumed a thread. */
+function openedContext(answer: unknown): CodexContext | undefined {
+  if (!isRecord(answer)) return undefined
+  const {
+    cwd,
+    model,
+    reasoningEffort: effort,
+    activePermissionProfile: profile,
+    approvalPolicy,
+    approvalsReviewer: reviewer,
+    sandbox,
+  } = answer
+  return { cwd, model, effort, profile, approvalPolicy, reviewer, sandbox }
+}
+/** `thread/settings/updated`. */
+function settingsContext(settings: unknown): CodexContext | undefined {
+  if (!isRecord(settings)) return undefined
+  const {
+    cwd,
+    model,
+    effort,
+    activePermissionProfile: profile,
+    approvalPolicy,
+    approvalsReviewer: reviewer,
+    sandboxPolicy: sandbox,
+  } = settings
+  return { cwd, model, effort, profile, approvalPolicy, reviewer, sandbox }
+}
+
+/** A turn Codex ran for its goal: it holds work, and no message anybody sent. */
+function goalTurn(turn: unknown): boolean {
+  if (!isRecord(turn) || !Array.isArray(turn.items)) return false
+  const types = turn.items.map(item => (isRecord(item) ? item.type : undefined))
+  return !types.includes('userMessage') && !types.includes('enteredReviewMode') && types.some(type => type !== 'contextCompaction')
+}
 
 const PLAN_STATUS: Readonly<Record<string, string>> = { pending: 'pending', inProgress: 'in_progress', completed: 'completed' }
 
@@ -476,7 +531,7 @@ function changesText(changes: unknown): { text: string; paths: string[] } {
   const body = list
     .map(change => `${typeof change.path === 'string' ? change.path : ''}\n${typeof change.diff === 'string' ? change.diff : ''}`)
     .join('\n')
-  return { text: clip(body, TOOL_TEXT_LIMIT), paths }
+  return { text: clipOutput(body), paths }
 }
 
 interface Pending {
@@ -490,32 +545,46 @@ interface ChildEvent {
   method: string
   params: Record<string, unknown>
   /** Output received after this command started, while its thread's parentage is still being checked. */
-  output?: string
+  output?: CommandOutput
 }
 
-function commandKey(threadId: string | undefined, itemId: string): string {
-  return JSON.stringify([threadId ?? null, itemId])
-}
-
-/**
- * Keep the uncut prefix private so credentials crossing two deltas can be matched as a whole; `redacted` is its
- * redaction so far, of which only the lines still open are redacted again (`redactKnownSecretsAppended`).
- */
-function bufferCommandOutput(text: string, redacted?: AppendedRedaction): { text: string; redacted?: AppendedRedaction; shown: string } {
-  const masked = redactKnownSecretsAppended(text, redacted)
-  if (text.length <= TOOL_TEXT_LIMIT)
-    return { text, ...(masked.state ? { redacted: masked.state } : {}), shown: clip(masked.text, TOOL_TEXT_LIMIT) }
-  const head = clip(masked.text, TOOL_TEXT_LIMIT)
-  return { text: head, shown: head }
-}
+type Writing = 'text' | 'plan' | 'thought'
 
 /**
  * The prompt being run: answered once Codex reports the turn completed, and, when it was stopped, once every command it
- * started has ended too (`ending` holds the answer meanwhile).
+ * started has ended too (`ending` holds the answer meanwhile). While Codex works towards a goal it is several turns of
+ * Codex's in a row, of which `id` and what is known of the end are the current one's.
  */
 interface Turn {
   id?: string
+  began: number
+  /** Codex said the thread is idle, with no word of this turn's end. */
+  idle?: NodeJS.Timeout
+  /** A review: Codex reports it under the ID it answered with (`id`) and interrupts it by the one it started under. */
+  review?: { started?: string }
+  /**
+   * Codex began it by itself. `asked`: Latch has not said whether it takes it; `refused`: it did not, so the turn is
+   * stopped and nothing it does is reported.
+   */
+  own?: 'asked' | 'taken' | 'refused'
+  /** The goal is being paused before the turn is interrupted, so that no other follows it. */
+  pausing?: true
+  /** Waiting for the turn Codex begins next for its goal; `goalOver`: none came. `renewed`: nor the first, so the goal was set anew. */
+  nextTurn?: NodeJS.Timeout
+  renewed?: true
+  goalOver?: true
+  /** The one before it in this run, whose last count can arrive behind its end. */
+  continued?: string
+  /** Commands added to the turn that are still being carried out: their rows go before its end. */
+  acting: number
   messageId?: string
+  /** What the turn was begun with: a later choice is for the next one, and so is what the person says after it. */
+  settings: string
+  /** Says what became of the turn's own message. `marked`: Codex reported it, and whether with Latch's ID for it. */
+  opener?: PromptContext['steerDelivery']
+  marked?: boolean
+  /** Additions Codex took and has not put before the model yet, by Latch's ID. */
+  additions?: Map<string, NonNullable<PromptContext['steerDelivery']>>
   compact?: boolean
   compactions?: Set<string>
   resolve(result: unknown): void
@@ -523,7 +592,9 @@ interface Turn {
   cancelled: boolean
   /** `turn/interrupt` went out: the turn's ID can arrive twice (the `turn/start` answer and `turn/started`) after a stop. */
   interrupted?: true
-  error?: string
+  error?: Record<string, unknown>
+  /** The last error it retried after that gave a reason, until the turn goes on: a final one may only say the stream broke. */
+  retried?: string
   usage?: TurnTokens
   /** The current model call's message and reasoning time by Codex's own item times, and whether it also called a tool. */
   call?: { ms: number; tool?: true; tools?: number }
@@ -536,6 +607,8 @@ interface Turn {
   commands: Set<string>
   /** The subagents' threads that reported calls in this turn: their commands are listed with the session's. */
   threads: Set<string>
+  /** Once it is over with commands still running: what Codex says it goes on with, or `'asked'` until it did. */
+  listed?: 'asked' | RunningCommand[]
   /** The parent's final event, held until owned member turns and their commands have settled. */
   rootResult?: { status: unknown; error: unknown }
   checkingMembers: number
@@ -544,6 +617,8 @@ interface Turn {
   memberStops?: Map<string, string>
   /** Those member turns said interrupted. Their public state waits for commands to end. */
   memberInterruptions?: Map<string, string>
+  /** Waits Codex has not reported over, which it never does for one a stop cut short. */
+  sleeps?: Set<string>
   /** Pictures still being read through `fs/readFile`. */
   imageReads?: number
   /** Codex marked the thread `systemError` in this turn. */
@@ -551,7 +626,25 @@ interface Turn {
   /** It did, after an error that ends turns: the turn fails unless it completes or goes on first. */
   systemError?: NodeJS.Timeout
   /** It failed so: its answer, whatever Codex then says of the interrupted turn. */
-  systemFailure?: string
+  systemFailure?: Record<string, unknown>
+}
+
+/** Why Codex retries: its details, or its message where that is more than the count. */
+function retryReason(error: unknown): string | undefined {
+  if (!isRecord(error)) return undefined
+  return [error.additionalDetails, error.message].find(
+    (said): said is string => typeof said === 'string' && said.trim() !== '' && !/^Reconnecting\b/u.test(said),
+  )
+}
+
+/** The error a turn failed with, its kind beside it. Where only the connection broke, the reason it was retried for too. */
+function turnError(error: Record<string, unknown>, retried: string | undefined): RpcError {
+  const { codexErrorInfo, additionalDetails } = error
+  const message = typeof error.message === 'string' && error.message ? error.message : 'Codex stopped with an error'
+  const broke = isRecord(codexErrorInfo) || /^stream disconnected\b/iu.test(message)
+  const details = typeof additionalDetails === 'string' && additionalDetails ? additionalDetails : broke ? retried : undefined
+  const said = details && !message.includes(details) ? `${message}\n${details}` : message
+  return new RpcError(RPC.internal, clip(redactKnownSecrets(said), 4000), codexErrorInfo == null ? undefined : { codexErrorInfo })
 }
 
 interface McpCall {
@@ -627,7 +720,9 @@ export function webSearchView(
 
 export class CodexWire implements AgentWire {
   readonly exited: Promise<ExitInfo>
-  readonly idleCommands = new Set([COMPACT.name])
+  readonly idleCommands = TURN_COMMANDS
+  readonly steerCommands = RUNNING_COMMANDS
+  readonly renames = true
   readonly carries = true
   readonly forks = true
   /** This Codex keeps `clientUserMessageId` on a turn's user message (checked on 0.169); older ones are not sent it. */
@@ -638,7 +733,15 @@ export class CodexWire implements AgentWire {
   private codexHome?: string
   /** This computer's Codex policy, read before the thread opens (`configRequirements/read`); undefined: none. */
   private policy?: CodexPolicy
-  readonly commandsWithoutContext = new Set([COMPACT.name, 'review'])
+  readonly commandsWithoutContext = new Set([...TURN_COMMANDS, ...RUNNING_COMMANDS])
+  private readonly goal = new CodexGoal(
+    (method, params, timeoutMs, onResult) => this.send(method, params, timeoutMs, undefined, onResult),
+    () => this.goalChanged(),
+  )
+  private readonly notices = new CodexNotices(notice => this.say(notice))
+  /** What the thread runs with, as Codex last reported it. */
+  private applied?: CodexContext
+  private readonly appliedWaits = new Set<() => void>()
   private listedFor?: string
   private initialSkillRead?: Promise<void>
   private readonly skillPaths = new Map<string, { name: string; path: string }>()
@@ -679,10 +782,14 @@ export class CodexWire implements AgentWire {
   private tierPicked = false
   private routeEffort?: string
   private openingTurn?: { cancelled: boolean }
+  /** Prompts waiting for a turn of Codex's own that Latch did not take. */
+  private readonly turnEnds = new Set<() => void>()
   private turn?: Turn
   private previousNativeTurnId?: string
   private lastTokenUsage?: TurnTokens
   private attributedContext = false
+  /** MCP calls whose row shows what the server said of its progress. */
+  private readonly progressed = new Set<string>()
   /** Items whose text arrived in pieces, so their completion does not repeat it. */
   private readonly streamed = new Set<string>()
   /** Non-command tool items whose opening `tool_call` was already emitted (`item/started`). */
@@ -693,12 +800,19 @@ export class CodexWire implements AgentWire {
   private readonly progressItems = new Map<string, 'commentary' | 'partial_answer'>()
   /** The summary part a reasoning item last streamed: a new part is a new section of the thought. */
   private readonly summaryPart = new Map<string, number>()
+  /** What Codex writes now, by item. `broken`: its connection was lost, and Codex writes it anew as another item. */
+  private readonly writing = new Map<string, { kind: Writing; broken?: true }>()
   /** A repeated completion or a trailing delta must never open another reply for the same item. */
   private readonly completedMessages = new Set<string>()
+  /** Commands of earlier turns that Codex goes on with. */
+  private readonly left = new LeftCommands(
+    (method, params, timeoutMs) => this.send(method, params, timeoutMs),
+    work => this.update({ sessionUpdate: BACKGROUND_UPDATE, work }, true),
+  )
   /** Command output so far, per item. */
   private readonly output = new Map<
     string,
-    { text: string; redacted?: AppendedRedaction; turnId?: string; phase: 'delta' | 'started' | 'settled'; hasOutput?: true }
+    { printed?: CommandOutput; turnId?: string; phase: 'delta' | 'started' | 'settled'; hasOutput?: true }
   >()
   /** Calls a person answered: what Codex then reports declined was their choice, not Codex's refusal. */
   private readonly answered = new Set<string>()
@@ -791,6 +905,8 @@ export class CodexWire implements AgentWire {
         }
       case STEER_METHOD:
         return this.steer(params, timeoutMs, signal, onResult, context)
+      case SET_TITLE_METHOD:
+        return this.setTitle(params, timeoutMs, signal)
       case 'logout':
         return this.send('account/logout', undefined, timeoutMs, signal, onResult)
       case MCP_STATUS_METHOD:
@@ -809,13 +925,26 @@ export class CodexWire implements AgentWire {
     if (method !== 'session/cancel') return
     if (this.openingTurn) {
       this.openingTurn.cancelled = true
+      this.releaseWaits()
       return
     }
     const turn = this.turn
     if (!turn || turn.cancelled) return
     turn.cancelled = true
     // A turn whose ID is not known yet is interrupted as soon as `turn/start` answers.
-    this.interrupt(turn)
+    this.stopTurn(turn)
+  }
+
+  /** Pauses an active goal first: Codex would begin its next turn right behind the one that ends. */
+  private stopTurn(turn: Turn): void {
+    const thread = this.threadId
+    if (!thread || !this.goal.active) return this.interrupt(turn)
+    if (turn.pausing) return
+    turn.pausing = true
+    void this.goal.pause(thread, stopLimits.commandMs).then(() => {
+      turn.pausing = undefined
+      if (this.turn === turn) this.interrupt(turn)
+    })
   }
 
   stop(reason: 'stop' | 'kill', graceMs: number, cause?: string): Promise<ExitInfo> {
@@ -827,9 +956,11 @@ export class CodexWire implements AgentWire {
   }
 
   private interrupt(turn: Turn): void {
-    if (this.threadId && turn.id && !turn.interrupted && !turn.rootResult) {
+    if (turn.pausing) return
+    const id = turn.review ? turn.review.started : turn.id
+    if (this.threadId && id && !turn.interrupted && !turn.rootResult) {
       turn.interrupted = true
-      void this.send('turn/interrupt', { threadId: this.threadId, turnId: turn.id }).catch(() => {})
+      void this.send('turn/interrupt', { threadId: this.threadId, turnId: id }).catch(() => {})
     }
     this.team?.cancelPending()
     for (const { threadId, turnId } of this.team?.activeMembers() ?? []) {
@@ -970,14 +1101,17 @@ export class CodexWire implements AgentWire {
     })
     const read = z.object({ thread }).safeParse(answer)
     if (!read.success) throw new ForkRefused('它的记录读不懂')
-    const turn = (read.data.thread.turns ?? []).find(
+    const turns = read.data.thread.turns ?? []
+    const index = turns.findIndex(
       item =>
         isRecord(item)
         && Array.isArray(item.items)
         && item.items.some(entry => isRecord(entry) && entry.type === 'userMessage' && entry.clientId === messageId),
     )
+    const turn = turns[index]
     if (!isRecord(turn) || typeof turn.id !== 'string') throw new ForkRefused('它的记录里找不到这一轮')
     if (turn.status === 'inProgress') throw new ForkRefused('这一轮在它那里还没有结束')
+    if (goalTurn(turns[index + 1])) throw new ForkRefused('这一轮之后，它又为目标推进了几轮')
     return turn.id
   }
 
@@ -1010,6 +1144,11 @@ export class CodexWire implements AgentWire {
     this.folders = parsed.data.additionalDirectories ?? []
     // Probe alongside the startup reads. The methods are experimental and not all app-servers expose them.
     const modes = this.send('collaborationMode/list', {}, Math.min(timeoutMs ?? 1500, 1500), signal).then(codexCollaboration, () => false)
+    // An error may quote private values: only the fact that nothing was read goes on.
+    const reading =
+      this.route || this.servers.some(server => !server.name.startsWith('latch-'))
+        ? this.send('config/read', { cwd: this.cwd, includeLayers: false }, timeoutMs, signal).catch(() => undefined)
+        : undefined
     // A session on a route runs on Latch's provider with the gateway's token: Codex's own account is not what answers,
     // so its absence refuses nothing.
     if (this.route) {
@@ -1031,25 +1170,26 @@ export class CodexWire implements AgentWire {
     }
     const supportsCollaboration = await modes
     if (!supportsCollaboration && parsed.data.collaboration === 'plan')
-      throw new RpcError(RPC.invalidParams, 'Codex 没有报告规划模式，未发送本轮输入。请核对 Codex 版本。')
+      throw new LatchError('Codex 没有报告规划模式，未发送本轮输入。请核对 Codex 版本。')
     this.collaboration = supportsCollaboration ? (parsed.data.collaboration ?? 'default') : undefined
     this.collaborationPicked = parsed.data.collaboration !== undefined
+    const configured = await reading
+    // Codex merges the two: one started by a command here and reached by an address there is neither, and it opens no thread.
+    const own = configuredServers.safeParse(configured).data?.config.mcp_servers ?? {}
+    const remote = ({ name }: { name: string }) => Object.hasOwn(own, name) && isRecord(own[name]) && own[name].url != null
+    if (kind !== 'resume')
+      for (const { name } of this.servers.filter(remote))
+        this.notices.add({ severity: 'info', title: `MCP 服务器「${name}」用的是 Codex 自己配置里的那个` })
+    this.servers = this.servers.filter(server => !remote(server))
     const settings = threadSettings(this.mode, this.cwd, this.servers, this.policy)
     if (this.route) {
       // Refused here, with why, rather than by Codex when the thread opens or its first turn starts.
       const forced = codexProviderRefusal(this.policy)
-      if (forced) throw new RpcError(RPC.invalidParams, forced)
-      let environment: Record<string, unknown> | undefined
-      let configured: unknown
-      try {
-        configured = await this.send('config/read', { cwd: this.cwd, includeLayers: false }, timeoutMs, signal)
-        environment = codexGatewayEnvironment(configured)
-      } catch {
-        // A configuration error may quote private values. Only the fact that no safe policy was read leaves this wire.
-      }
+      if (forced) throw new LatchError(forced)
       const clash = codexGatewayClash(configured)
-      if (clash) throw new RpcError(RPC.invalidParams, clash)
-      if (!environment) throw new RpcError(RPC.internal, '无法读取 Codex 的命令环境规则，未打开会话。')
+      if (clash) throw new LatchError(clash)
+      const environment = codexGatewayEnvironment(configured)
+      if (!environment) throw new LatchError('无法读取 Codex 的命令环境规则，未打开会话。', RPC.internal)
       // `model_context_window`: the window Codex assumes for the thread's model, which it knows nothing of on Latch's
       // provider; without it Codex takes a default far larger than many services' models and compacts only after the
       // service refuses a turn. Its automatic compaction keeps its own default relative to this window.
@@ -1071,7 +1211,15 @@ export class CodexWire implements AgentWire {
       const lastTurnId = await this.markedTurn(source, through, timeoutMs, signal)
       answer = await this.send(
         'thread/fork',
-        { threadId: source, lastTurnId, ...settings, ...(this.route ? { modelProvider: CODEX_GATEWAY_PROVIDER } : {}), excludeTurns: true },
+        {
+          threadId: source,
+          lastTurnId,
+          ...settings,
+          ...(this.route ? { modelProvider: CODEX_GATEWAY_PROVIDER } : {}),
+          excludeTurns: true,
+          // A goal is copied with the thread, and its next turn would start with the fork.
+          deferGoalContinuation: true,
+        },
         timeoutMs,
         signal,
       ).catch((error: unknown) => {
@@ -1106,14 +1254,29 @@ export class CodexWire implements AgentWire {
       const threadId = parsed.data.sessionId ?? ''
       answer = await this.send(
         'thread/fork',
-        { threadId, ...settings, ...(this.route ? { modelProvider: CODEX_GATEWAY_PROVIDER } : {}), excludeTurns: true },
+        {
+          threadId,
+          ...settings,
+          ...(this.route ? { modelProvider: CODEX_GATEWAY_PROVIDER } : {}),
+          excludeTurns: true,
+          deferGoalContinuation: true,
+        },
         timeoutMs,
         signal,
       ).catch(notFound)
     } else {
       const threadId = parsed.data.sessionId ?? ''
+      // A goal rests until the person resumes it: what it would do here nobody has asked for since the process ended.
+      await this.goal.read(threadId)
+      await this.goal.rest(threadId)
       // Loaded first: Codex reads only a thread it has loaded. Its replay then comes before the answer, as ACP's does.
-      answer = await this.send('thread/resume', { threadId, ...settings, excludeTurns: true }, timeoutMs, signal).catch(notFound)
+      answer = await this.send('thread/resume', { threadId, ...settings, excludeTurns: true }, timeoutMs, signal).catch(
+        (error: unknown) => {
+          // An import (`load`) tells this apart itself.
+          if (kind === 'resume' && error instanceof RpcError && ACTIVE_WRITER.test(error.message)) throw sessionBusy('Codex')
+          return notFound(error)
+        },
+      )
       if (kind === 'load') await this.replay(threadId, timeoutMs, signal)
     }
     const read = opened.safeParse(answer)
@@ -1123,7 +1286,12 @@ export class CodexWire implements AgentWire {
         ? read.data.thread.id === parsed.data.sessionId
         : kind !== undefined && read.data.thread.id !== parsed.data.sessionId
     )
-      throw new RpcError(RPC.internal, 'Codex 恢复的线程与所选会话不一致。')
+      throw new LatchError('Codex 恢复的线程与所选会话不一致。', RPC.internal)
+    if (kind === 'carry' || kind === 'fork') {
+      await this.goal.read(read.data.thread.id)
+      await this.goal.rest(read.data.thread.id)
+    }
+    this.applied = openedContext(answer)
     if (this.threadId !== read.data.thread.id) {
       this.previousNativeTurnId = undefined
       this.lastTokenUsage = undefined
@@ -1153,22 +1321,45 @@ export class CodexWire implements AgentWire {
     }
     // On a route, only a model of the service: a resumed thread that last ran another goes on with the route's.
     const reported = read.data.model ?? undefined
-    if (this.route && reported !== this.route.model) throw new RpcError(RPC.internal, 'Codex 没有采用所选模型，未发送本轮输入。')
+    if (this.route && reported !== this.route.model) throw new LatchError('Codex 没有采用所选模型，未发送本轮输入。', RPC.internal)
     this.model = this.route ? (reported && this.route.models.includes(reported) ? reported : this.model) : (reported ?? this.model)
     this.effort = this.route?.setThinking && this.routeEffort !== undefined ? this.routeEffort : (read.data.reasoningEffort ?? this.effort)
     // A route's turns run on a model service, which has no tier of Codex's plan.
     if (!this.route && !this.tierPicked) this.tier = tierValue(read.data.serviceTier)
     // Skills are only reported and resolved once a turn starts, so start reading in the background without blocking open.
     this.initialSkillRead = this.readSkills(timeoutMs)
-    this.update({ sessionUpdate: 'available_commands_update', availableCommands: [COMPACT] })
+    this.update({ sessionUpdate: 'available_commands_update', availableCommands: CODEX_COMMANDS })
     this.reportMcp(timeoutMs)
     this.reportQuota(timeoutMs)
     const perModel = this.perModelOptions()
+    const goal = this.goal.shown
+    const meta = { ...(perModel.length ? { latch: { perModel } } : {}), ...(goal !== undefined ? { [GOAL_META]: goal } : {}) }
     return {
       sessionId: this.threadId,
       configOptions: this.options(),
-      ...(perModel.length ? { _meta: { latch: { perModel } } } : {}),
+      ...(Object.keys(meta).length ? { _meta: meta } : {}),
     }
+  }
+
+  /** A turn of its own that Latch did not take has to end before the process may rest. */
+  get hasRunningExecution(): boolean {
+    return this.turn?.own === 'asked' || this.turn?.own === 'refused' || this.left.working
+  }
+
+  callGoesOn(threadId: string, toolCallId: string): boolean {
+    return this.left.has(commandKey(threadId, toolCallId))
+  }
+
+  recheckCalls(): Promise<void> {
+    return this.left.recheck(stopLimits.commandMs)
+  }
+
+  noteCommands(): void {
+    void this.process.noteStrays()
+  }
+
+  stopBackground(_sessionId: string, workId: string): Promise<void> {
+    return this.left.terminate(workId, stopLimits.commandMs)
   }
 
   get codexTeam(): AgentWire['codexTeam'] {
@@ -1735,7 +1926,7 @@ export class CodexWire implements AgentWire {
     await this.send('thread/delete', { threadId: id }, limit, signal).catch((error: unknown) => {
       if (error instanceof RpcError && error.code !== RPC.cancelled && GONE.test(error.message)) return
       if (error instanceof RpcError && error.code !== RPC.cancelled)
-        throw new RpcError(RPC.internal, `Codex 没有删除它保存的会话：${clip(redactKnownSecrets(error.message), 300)}`)
+        throw new LatchError(`Codex 没有删除它保存的会话：${clip(redactKnownSecrets(error.message), 300)}`, RPC.internal)
       throw error
     })
     for (const thread of [id, ...children]) await this.removePictures(thread, limit)
@@ -1743,7 +1934,7 @@ export class CodexWire implements AgentWire {
       () => true,
       () => false,
     )
-    if (found) throw new RpcError(RPC.internal, 'Codex 删除后仍能读到这个会话')
+    if (found) throw new LatchError('Codex 删除后仍能读到这个会话', RPC.internal)
     return {}
   }
 
@@ -1839,11 +2030,11 @@ export class CodexWire implements AgentWire {
     if (configId === CODEX_MODE_ID) {
       if (!isMode(value)) throw new RpcError(RPC.invalidParams, 'Unknown mode')
       const refused = this.refused(value)
-      if (refused) throw new RpcError(RPC.invalidParams, `${refused}。`)
+      if (refused) throw new LatchError(`${refused}。`)
       this.mode = value
     } else if (configId === CODEX_COLLABORATION_ID) {
       if (!this.collaboration || !this.model || (value !== 'default' && value !== 'plan'))
-        throw new RpcError(RPC.invalidParams, 'Codex 没有报告该协作模式。')
+        throw new LatchError('Codex 没有报告该协作模式。')
       this.collaboration = value
       this.collaborationPicked = true
     } else if (configId === CODEX_MODEL_ID) {
@@ -1868,11 +2059,12 @@ export class CodexWire implements AgentWire {
         if (!this.model) throw new RpcError(RPC.invalidParams, 'No selected gateway model')
         const effort = value === GATEWAY_DEFAULT_EFFORT ? null : value
         if (effort !== null && !this.route.modelCapabilities?.[this.model]?.thinking?.includes(effort))
-          throw new RpcError(RPC.invalidParams, '这个模型服务没有声明所请求的思考档位')
+          throw new LatchError('这个模型服务没有声明所请求的思考档位')
         this.routeEffort = effort ?? undefined
         this.effort = effort ?? undefined
       } else this.effort = value
     } else throw new RpcError(RPC.invalidParams, 'Unknown option')
+    if (this.goal.active) this.followSettings()
     return { configOptions: this.options() }
   }
 
@@ -1900,7 +2092,7 @@ export class CodexWire implements AgentWire {
     const added = new Set<string>()
     for (const match of context?.userText?.matchAll(/(?:^|\s)(\$\S+)/gu) ?? []) {
       const invocation = match[1]!
-      if (this.ambiguousSkills.has(invocation)) throw new RpcError(RPC.invalidParams, '技能名称不唯一，请先在 Codex 中消除重复名称。')
+      if (this.ambiguousSkills.has(invocation)) throw new LatchError('技能名称不唯一，请先在 Codex 中消除重复名称。')
       const skill = this.skillPaths.get(invocation)
       if (!skill || added.has(invocation)) continue
       added.add(invocation)
@@ -1913,61 +2105,58 @@ export class CodexWire implements AgentWire {
     const parsed = promptParams.safeParse(params)
     if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
     this.assertSession(parsed.data.sessionId)
-    if (this.turn || this.openingTurn) throw new RpcError(RPC.internal, 'A turn is already running')
-    if (this.listedFor !== this.threadId) {
+    const own = this.turn?.own && this.turn.own !== 'taken' ? this.turn : undefined
+    if ((this.turn && !own) || this.openingTurn) throw new RpcError(RPC.internal, 'A turn is already running')
+    const unlisted = this.listedFor !== this.threadId
+    if (unlisted || own) {
       const opening = { cancelled: false }
       this.openingTurn = opening
       try {
-        await this.initialSkillRead
+        if (unlisted) await this.initialSkillRead
+        // A message sent while Codex still ends a turn Latch did not take would join that turn.
+        while (this.turn?.own && this.turn.own !== 'taken' && !opening.cancelled)
+          await new Promise<void>(resolve => this.turnEnds.add(resolve))
       } finally {
         if (this.openingTurn === opening) this.openingTurn = undefined
       }
       if (this.stopping) throw new ConnectionStopping()
       this.assertSession(parsed.data.sessionId)
+      if (opening.cancelled && this.turn) return { stopReason: 'cancelled' }
       if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
-      this.listedFor = this.threadId
-      this.reportSkills()
+      if (unlisted) {
+        this.listedFor = this.threadId
+        this.reportSkills()
+      }
       if (opening.cancelled) return { stopReason: 'cancelled' }
     }
-    const command = nativeCommand(parsed.data.prompt)
-    if (command === 'review') throw new RpcError(RPC.invalidParams, REVIEW_UNAVAILABLE)
-    const compact = command === 'compact'
-    if (compact && (parsed.data.prompt.length !== 1 || parsed.data.prompt[0]?.text?.trim() !== '/compact'))
-      throw new RpcError(RPC.invalidParams, 'Codex 的 /compact 不接受参数或附件。')
-    const input = this.input(parsed.data.prompt, context)
+    const command = codexCommand(parsed.data.prompt)
+    if (command && this.actsAtOnce(command)) return this.carryOut(command, timeoutMs)
     // A mode the policy refuses (on this model) never reaches Codex, which would refuse the turn; nothing is narrowed.
     const refused = this.refused(this.mode)
-    if (refused) throw new RpcError(RPC.invalidParams, `${refused}，请在「权限」里换一档再发送。`)
-    let turn!: Turn
-    const done = new Promise<unknown>((resolve, reject) => {
-      turn = {
-        resolve,
-        reject,
-        messageId: context?.messageId,
-        cancelled: false,
-        checkingMembers: 0,
-        commands: new Set(),
-        threads: new Set(),
-        ...(compact ? { compact: true } : {}),
-      }
+    if (refused) throw new LatchError(`${refused}，请在「权限」里换一档再发送。`)
+    let blocks = parsed.data.prompt
+    if (command) {
+      this.assertRuns(command)
+      if (command.name === 'plan') {
+        this.collaborate('plan')
+        if (!command.args) return { stopReason: 'end_turn' }
+        blocks = blocks.map(block => (block.type === 'text' ? { ...block, text: command.args } : block))
+      } else if (command.name === 'init') blocks = [{ type: 'text', text: INIT_PROMPT }]
+    }
+    const native = command && command.name !== 'plan' && command.name !== 'init' ? command : undefined
+    const input = native ? [] : this.input(blocks, context)
+    const { turn, done } = this.beginTurn({
+      messageId: context?.messageId,
+      ...(!native && this.marksTurns && context?.messageId ? { opener: context.steerDelivery } : {}),
+      ...(native?.name === 'compact' ? { compact: true } : {}),
+      ...(native?.name === 'review' ? { review: {} } : {}),
     })
-    this.teamItems.clear()
-    this.teamTurnGeneration++
-    this.turn = turn
-    done.catch(() => {})
     let answer: unknown
     try {
       // Changes selected during a run belong to its successor, never to the current tool loop's requests.
-      if (this.route?.setThinking && this.model) this.route.setThinking(this.model, this.routeEffort ?? null)
-      if (compact) {
-        await this.assertCommandContext(timeoutMs)
-        if (this.turn !== turn) return done
-        // A cancellation while reading settings never starts a native operation.
-        if (turn.cancelled) {
-          this.finish(turn, () => turn.resolve({ stopReason: 'cancelled' }))
-          return done
-        }
-        await this.send('thread/compact/start', { threadId: this.threadId }, timeoutMs)
+      this.routeThinking()
+      if (native) {
+        await this.runNative(native, turn, timeoutMs).catch(error => this.refuseUnsupported(native, error))
         return done
       }
       answer = await this.send(
@@ -1977,19 +2166,7 @@ export class CodexWire implements AgentWire {
           input,
           // Codex keeps it on the turn's user message: a later fork finds the turn by Latch's message.
           ...(context?.messageId && this.marksTurns ? { clientUserMessageId: context.messageId } : {}),
-          ...turnSettings(this.mode, this.cwd, this.folders),
-          ...(this.collaborationPicked && this.collaboration && this.model
-            ? {
-                collaborationMode: {
-                  mode: this.collaboration,
-                  settings: { model: this.model, reasoning_effort: this.effort ?? null, developer_instructions: null },
-                },
-              }
-            : {}),
-          ...(this.model ? { model: this.model } : {}),
-          ...(this.effort ? { effort: this.effort } : {}),
-          ...this.tierSetting(),
-          summary: 'auto',
+          ...this.settings(),
         },
         timeoutMs,
       )
@@ -1997,10 +2174,7 @@ export class CodexWire implements AgentWire {
       if (this.turn === turn) this.resetTurnState(turn)
       // A policy Latch could not read refused the settings: said as Codex's policy, the turn never started.
       if (error instanceof RpcError && /^invalid thread settings override\b/iu.test(error.message))
-        throw new RpcError(
-          RPC.invalidParams,
-          `这台电脑的 Codex 管理策略不允许当前的权限档，这一轮没有开始：${clip(redactKnownSecrets(error.message), 300)}`,
-        )
+        throw new LatchError(`这台电脑的 Codex 管理策略不允许当前的权限档，这一轮没有开始：${clip(redactKnownSecrets(error.message), 300)}`)
       throw error
     }
     const read = started.safeParse(answer)
@@ -2012,30 +2186,310 @@ export class CodexWire implements AgentWire {
     if (this.turn === turn) {
       turn.id ??= read.data.turn.id
       this.flushTeamItems(turn.id)
-      if (turn.cancelled) this.interrupt(turn)
+      if (turn.cancelled) this.stopTurn(turn)
     }
     return done
   }
 
-  /** Native operations have no per-turn overrides. Rejoining only reads the loaded thread's effective context. */
-  private async assertCommandContext(timeoutMs?: number): Promise<void> {
-    const actual = await this.send('thread/resume', { threadId: this.threadId, excludeTurns: true }, timeoutMs)
-    const expected = turnSettings(this.mode, this.cwd, this.folders)
-    if (
-      !isRecord(actual)
-      || !isRecord(actual.thread)
-      || actual.thread.id !== this.threadId
-      || actual.cwd !== this.cwd
-      || typeof actual.model !== 'string'
-      || actual.model !== this.model
-      || !Object.hasOwn(actual, 'reasoningEffort')
-      || actual.activePermissionProfile != null
-      || (actual.reasoningEffort ?? null) !== (this.effort ?? null)
-      || actual.approvalPolicy !== expected.approvalPolicy
-      || actual.approvalsReviewer !== expected.approvalsReviewer
-      || !isDeepStrictEqual(actual.sandbox, expected.sandboxPolicy)
+  /** What a turn names besides its input. */
+  private settings(): Record<string, unknown> {
+    return {
+      ...turnSettings(this.mode, this.cwd, this.folders),
+      ...(this.collaborationPicked && this.collaboration && this.model
+        ? {
+            collaborationMode: {
+              mode: this.collaboration,
+              settings: { model: this.model, reasoning_effort: this.effort ?? null, developer_instructions: null },
+            },
+          }
+        : {}),
+      ...(this.model ? { model: this.model } : {}),
+      ...(this.effort ? { effort: this.effort } : {}),
+      ...this.tierSetting(),
+      summary: 'auto',
+    }
+  }
+
+  private routeThinking(): void {
+    if (this.route?.setThinking && this.model) this.route.setThinking(this.model, this.routeEffort ?? null)
+  }
+
+  private beginTurn(fields: Partial<Turn>): { turn: Turn; done: Promise<unknown> } {
+    let turn!: Turn
+    const done = new Promise<unknown>((resolve, reject) => {
+      turn = {
+        resolve,
+        reject,
+        began: Date.now(),
+        settings: JSON.stringify(this.settings()),
+        cancelled: false,
+        checkingMembers: 0,
+        acting: 0,
+        commands: new Set(),
+        threads: new Set(),
+        ...fields,
+      }
+    })
+    done.catch(() => {})
+    this.teamItems.clear()
+    this.teamTurnGeneration++
+    this.turn = turn
+    if (!turn.own) this.notices.turnBegan()
+    return { turn, done }
+  }
+
+  /**
+   * Codex went on with its goal while no prompt of Latch's runs. Latch takes the turn or it is stopped, the goal first; a
+   * turn Codex will not end takes the process with it, since nobody can see what it does.
+   */
+  private beginOwnTurn(id: string): void {
+    const thread = this.threadId
+    if (!thread) return
+    const { turn, done } = this.beginTurn({ id, own: 'asked' })
+    this.routeThinking()
+    void Promise.resolve(this.goal.active && this.handlers.ownTurn?.(thread, { cause: 'goal', done }))
+      .catch(() => false)
+      .then(taken => {
+        if (this.turn !== turn) return
+        if (taken) {
+          turn.own = 'taken'
+          this.notices.turnBegan()
+          return
+        }
+        turn.own = 'refused'
+        turn.cancelled = true
+        this.stopTurn(turn)
+        setTimeout(() => {
+          if (this.turn === turn) void this.process.stop('kill', stopLimits.commandMs)
+        }, stopLimits.unaskedMs).unref()
+      })
+  }
+
+  /** The next of the turns Codex runs for its goal, in the run that is already open. */
+  private continueTurn(turn: Turn, id: string): void {
+    this.previousNativeTurnId = turn.id
+    turn.continued = turn.id
+    clearTimeout(turn.nextTurn)
+    clearTimeout(turn.systemError)
+    turn.id = id
+    turn.settings = JSON.stringify(this.settings())
+    for (const key of [
+      'nextTurn',
+      'goalOver',
+      'review',
+      'interrupted',
+      'rootResult',
+      'error',
+      'call',
+      'delegated',
+      'endingCommands',
+      'listed',
+      'systemError',
+      'systemErrorSeen',
+      'systemFailure',
+      'retried',
+    ] as const)
+      delete turn[key]
+    this.routeThinking()
+    this.flushTeamItems(id)
+    if (turn.cancelled) this.stopTurn(turn)
+  }
+
+  /** The goal was reported with another state: a run that waited for its next turn may be over. */
+  private goalChanged(): void {
+    const goal = this.goal.shown
+    if (goal !== undefined) this.update({ sessionUpdate: GOAL_UPDATE, goal })
+    if (this.turn && !this.goal.active) this.finishWhenSettled(this.turn)
+  }
+
+  private say(notice: CodexNotice): void {
+    if (this.turn?.own !== 'refused') this.update({ sessionUpdate: 'notice', ...notice })
+  }
+
+  private collaborate(mode: 'plan' | 'default'): void {
+    this.collaboration = mode
+    this.collaborationPicked = true
+    this.update({ sessionUpdate: 'config_option_update', configOptions: this.options() })
+  }
+
+  /** The turns a goal goes on with run on the thread's own settings: a change reaches them, or the goal rests. */
+  private followSettings(): void {
+    const thread = this.threadId
+    if (!thread) return
+    void this.send('thread/settings/update', { threadId: thread, ...this.settings() }, stopLimits.commandMs).catch(() =>
+      this.goal.pause(thread),
     )
-      throw new RpcError(RPC.invalidParams, 'Codex 当前上下文的模型、思考或权限与选择不一致。请先发送普通消息应用设置，再运行 /compact。')
+  }
+
+  /** Whether a command acts by itself, in a running turn as well as between turns. */
+  private actsAtOnce({ name, args }: CodexCommand): boolean {
+    return name === 'goal' ? args === '' || args === 'pause' || args === 'clear' : RUNNING_COMMANDS.has(name)
+  }
+
+  private async carryOut(command: CodexCommand, timeoutMs?: number): Promise<unknown> {
+    const opening = { cancelled: false }
+    this.openingTurn = opening
+    try {
+      const notice = await this.act(command, timeoutMs).catch(error => this.refuseUnsupported(command, error))
+      if (notice) this.say(notice)
+    } finally {
+      if (this.openingTurn === opening) this.openingTurn = undefined
+    }
+    return { stopReason: opening.cancelled ? 'cancelled' : 'end_turn' }
+  }
+
+  /** Runs it and gives the line it answers with, where the session does not show what it did. */
+  private async act({ name, args }: CodexCommand, timeoutMs?: number): Promise<CodexNotice | undefined> {
+    const threadId = this.threadId!
+    switch (name) {
+      case 'goal': {
+        const status = this.goal.status
+        if (args === 'pause' && status) {
+          if (status !== 'active') return { severity: 'info', ...this.goal.line }
+          await this.goal.pause(threadId)
+          if (this.goal.active) throw new LatchError('Codex 没有暂停目标。', RPC.internal)
+          return undefined
+        }
+        if (args === 'clear' && status) {
+          await this.goal.clear(threadId)
+          return undefined
+        }
+        await this.goal.check(threadId)
+        return { severity: 'info', ...this.goal.line }
+      }
+      case 'rename': {
+        if (!args) throw new LatchError('请在 /rename 后写上新名称。')
+        const title = clip(args.replace(/\s+/gu, ' '), 200)
+        await this.send('thread/name/set', { threadId, name: title }, timeoutMs)
+        // Codex reports the name behind its answer, when the turn that renamed may be over.
+        this.update({ sessionUpdate: 'session_info_update', title })
+        return undefined
+      }
+      case 'ps':
+        return terminalsLine(await this.send('thread/backgroundTerminals/list', { threadId, limit: 100 }, timeoutMs))
+      case 'stop': {
+        const running = terminalCommands(await this.send('thread/backgroundTerminals/list', { threadId, limit: 100 }, timeoutMs)).length
+        if (!running) return { severity: 'info', title: '没有后台命令' }
+        await this.send('thread/backgroundTerminals/clean', { threadId }, timeoutMs)
+        return { severity: 'info', title: `已结束 ${running} 个后台命令` }
+      }
+      default:
+        return undefined
+    }
+  }
+
+  private refuseUnsupported({ name }: CodexCommand, error: unknown): never {
+    throw unsupported(error) ? new LatchError(`这个 Codex 不支持 /${name}。`) : error
+  }
+
+  /** Refuses a command that cannot run as the session stands, before anything of it starts. */
+  private assertRuns({ name, args }: CodexCommand): void {
+    const refuse = (why: string) => new LatchError(why)
+    if (name === 'plan' && (!this.collaboration || !this.model)) throw refuse('这个 Codex 没有规划模式。')
+    if (name === 'review' && MODES[this.mode].sandbox !== 'read-only')
+      throw refuse(`Codex 审阅时不会询问，只能在「${MODES['read-only'].name}」权限下运行。请在「权限」里换过去再发送。`)
+    if (name !== 'goal') return
+    if (this.collaboration === 'plan') throw refuse('规划模式下 Codex 不推进目标。请先关闭规划模式。')
+    if (args === 'edit') throw refuse('请在 /goal 后写上新的目标。')
+    if ([...args].length > OBJECTIVE_LIMIT) throw refuse(`目标最多 ${OBJECTIVE_LIMIT} 字。`)
+    if (args === 'resume' && !this.goal.status) throw refuse('没有目标可以继续。')
+  }
+
+  /** A command Codex runs as a turn, or turns, of its own, which take no settings: they are matched first. */
+  private async runNative(command: CodexCommand, turn: Turn, timeoutMs?: number): Promise<void> {
+    const threadId = this.threadId!
+    await this.assertCommandContext(command.name, timeoutMs)
+    if (this.turn !== turn) return
+    // A cancellation while reading settings never starts a native operation.
+    if (turn.cancelled) return this.finish(turn, () => turn.resolve({ stopReason: 'cancelled' }))
+    if (command.name === 'compact') {
+      await this.send('thread/compact/start', { threadId }, timeoutMs)
+      return
+    }
+    if (command.name === 'review') {
+      const target = command.args ? { type: 'custom', instructions: command.args } : { type: 'uncommittedChanges' }
+      const answer = await this.send('review/start', { threadId, target }, timeoutMs, undefined, result => {
+        const read = started.safeParse(result)
+        if (read.success && this.turn === turn) turn.id ??= read.data.turn.id
+      })
+      if (!started.safeParse(answer).success) throw new RpcError(RPC.internal, 'Codex answered review/start in a shape Latch does not read')
+      return
+    }
+    if (command.args === 'resume') await this.goal.resume(threadId)
+    else await this.goal.begin(threadId, command.args)
+    if (this.turn !== turn) return
+    // The run waits for the turn the goal begins as it does between two of them.
+    if (!turn.id) this.settle('completed', null)
+    else if (turn.cancelled) this.stopTurn(turn)
+  }
+
+  /**
+   * Native operations have no per-turn overrides. Rejoining only reads the loaded thread's effective context. A goal rests
+   * first, as rejoining a thread would set it going; `/compact` leaves what a turn applied as it is, the others apply it.
+   */
+  private async assertCommandContext(command: string, timeoutMs?: number): Promise<void> {
+    const threadId = this.threadId!
+    await this.goal.rest(threadId)
+    if (command !== 'compact')
+      await this.send('thread/settings/update', { threadId, ...this.settings() }, timeoutMs).catch((error: unknown) => {
+        if (!unsupported(error)) throw error
+      })
+    const answer = await this.send('thread/resume', { threadId, excludeTurns: true }, timeoutMs).catch((error: unknown) => {
+      // A thread is on record from its first message on. Before it, what Codex said when it opened and since stands.
+      if (error instanceof RpcError && NOT_FOUND.test(error.message)) return undefined
+      throw error
+    })
+    if (answer === undefined) {
+      if (await this.appliedMatches()) return
+    } else if (isRecord(answer) && isRecord(answer.thread) && answer.thread.id === threadId && this.matches(openedContext(answer))) return
+    throw new LatchError(
+      command === 'compact'
+        ? 'Codex 当前上下文的模型、思考或权限与选择不一致。请先发送普通消息应用设置，再运行 /compact。'
+        : `Codex 当前的模型、思考或权限与选择不一致，没有运行 /${command}。`,
+    )
+  }
+
+  private matches(actual: CodexContext | undefined): boolean {
+    const expected = turnSettings(this.mode, this.cwd, this.folders)
+    return (
+      actual !== undefined
+      && actual.cwd === this.cwd
+      && typeof actual.model === 'string'
+      && actual.model === this.model
+      && actual.effort !== undefined
+      && actual.profile == null
+      // None is chosen after a change of model: the thread's own then stands.
+      && (this.effort === undefined || actual.effort === this.effort)
+      && actual.approvalPolicy === expected.approvalPolicy
+      && actual.reviewer === expected.approvalsReviewer
+      && isDeepStrictEqual(actual.sandbox, expected.sandboxPolicy)
+    )
+  }
+
+  /** `thread/settings/updated` follows the answer to the update it reports. */
+  private async appliedMatches(): Promise<boolean> {
+    for (const until = Date.now() + stopLimits.commandMs; !this.matches(this.applied);) {
+      const left = until - Date.now()
+      if (left <= 0 || this.stopping) return false
+      await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer)
+          this.appliedWaits.delete(done)
+          resolve()
+        }
+        const timer = setTimeout(done, left)
+        this.appliedWaits.add(done)
+      })
+    }
+    return true
+  }
+
+  private async setTitle(params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+    const parsed = titleParams.safeParse(params)
+    if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
+    this.assertSession(parsed.data.sessionId)
+    await this.send('thread/name/set', { threadId: this.threadId, name: parsed.data.title }, timeoutMs, signal)
+    return {}
   }
 
   private async steer(
@@ -2048,22 +2502,43 @@ export class CodexWire implements AgentWire {
     const parsed = promptParams.safeParse(params)
     if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
     this.assertSession(parsed.data.sessionId)
-    const command = nativeCommand(parsed.data.prompt)
-    if (command === 'review') throw new RpcError(RPC.invalidParams, REVIEW_UNAVAILABLE)
-    if (command === 'compact') throw new RpcError(RPC.invalidParams, '/compact 只能在本轮结束后运行。')
+    const command = codexCommand(parsed.data.prompt)
     const turn = this.turn
-    if (!turn?.id || turn.cancelled || turn.rootResult || turn.compact) return { outcome: 'promptRequired' }
-    const input = this.input(parsed.data.prompt, context)
     const injected = { outcome: 'injected' }
+    if (command) {
+      if (!turn || turn.cancelled || !this.actsAtOnce(command)) return { outcome: 'promptRequired' }
+      turn.acting++
+      try {
+        const notice = await this.act(command, timeoutMs).catch(error => this.refuseUnsupported(command, error))
+        onResult?.(injected)
+        if (notice) this.say(notice)
+      } finally {
+        turn.acting--
+        this.finishWhenSettled(turn)
+      }
+      return injected
+    }
+    if (!turn?.id || turn.cancelled || turn.rootResult || turn.compact || turn.review) return { outcome: 'promptRequired' }
+    if (turn.settings !== JSON.stringify(this.settings())) return { outcome: 'promptRequired' }
+    const input = this.input(parsed.data.prompt, context)
+    // Codex reads a skill only at the start of a turn.
+    if (input.some(part => isRecord(part) && part.type === 'skill')) return { outcome: 'promptRequired' }
+    const report = this.marksTurns && turn.marked !== false ? context?.steerDelivery : undefined
+    const messageId = report && context?.messageId
+    if (messageId) {
+      ;(turn.additions ??= new Map()).set(messageId, report)
+      report('pending')
+    }
     try {
       await this.send(
         'turn/steer',
-        { threadId: this.threadId, expectedTurnId: turn.id, input },
+        { threadId: this.threadId, expectedTurnId: turn.id, input, ...(messageId ? { clientUserMessageId: messageId } : {}) },
         timeoutMs,
         signal,
         onResult ? () => onResult(injected) : undefined,
       )
     } catch (error) {
+      if (messageId) turn.additions?.delete(messageId)
       // Only turn-ended / turn-mismatch refusals become the next prompt; auth, unsupported, or input errors stay errors.
       if (
         error instanceof RpcError
@@ -2081,6 +2556,11 @@ export class CodexWire implements AgentWire {
     const turn = this.turn
     if (!turn || turn.rootResult) return
     turn.rootResult = { status, error }
+    if (turn.cancelled || status === 'interrupted') {
+      // Codex drops what it had not put before the model yet, the turn's own message among it.
+      if (turn.marked === undefined) turn.opener?.('not-delivered')
+      for (const delivery of turn.additions?.values() ?? []) delivery('not-delivered')
+    }
     for (const id of turn.compactions ?? [])
       this.update({
         sessionUpdate: 'compaction_update',
@@ -2095,17 +2575,22 @@ export class CodexWire implements AgentWire {
               : 'failed',
         ...(isRecord(error) && typeof error.message === 'string' ? { error: error.message } : {}),
       })
+    // Of a turn that failed or was stopped, the reply it broke off in says so itself.
+    if (status === 'completed' && [...this.writing.values()].some(entry => entry.broken && entry.kind !== 'thought'))
+      this.update({ sessionUpdate: 'notice', severity: 'warning', title: '有一段回复没有写完' })
+    this.writing.clear()
+    for (const id of turn.sleeps ?? []) this.update({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'cancelled' })
     if (this.team?.hasActiveMember()) turn.delegated = true
     if (status === 'completed' && (turn.delegated || turn.checkingMembers))
       this.update({ sessionUpdate: 'latch/codex-team-root-completed' })
-    if (turn.cancelled) this.interrupt(turn)
+    if (turn.cancelled) this.stopTurn(turn)
     else this.finishWhenSettled(turn)
   }
 
   private finishWhenSettled(turn: Turn): void {
     const root = turn.rootResult
     // A picture still being read is shown in this turn, not dropped after it.
-    if (this.turn !== turn || !root || turn.checkingMembers || turn.imageReads) return
+    if (this.turn !== turn || !root || turn.checkingMembers || turn.imageReads || turn.pausing || turn.acting) return
     for (const { threadId, turnId } of this.team?.activeMembers() ?? []) {
       turn.delegated = true
       if (turn.memberInterruptions?.get(threadId) !== turnId) return
@@ -2118,9 +2603,41 @@ export class CodexWire implements AgentWire {
       }
       return
     }
+    // In plan mode Codex leaves a goal where it is.
+    if (this.goal.active && this.collaboration !== 'plan' && root.status === 'completed' && !stopping && !turn.goalOver) {
+      turn.nextTurn ??= setTimeout(() => {
+        turn.nextTurn = undefined
+        const thread = this.threadId
+        if (!turn.id && !turn.renewed && thread) {
+          turn.renewed = true
+          this.goal.renew(thread).then(
+            () => this.finishWhenSettled(turn),
+            error => {
+              if (this.turn === turn) this.finish(turn, () => turn.reject(error as Error))
+            },
+          )
+          return
+        }
+        turn.goalOver = true
+        this.finishWhenSettled(turn)
+      }, stopLimits.goalMs)
+      return
+    }
+    if (turn.commands.size && !Array.isArray(turn.listed)) {
+      if (!turn.listed) {
+        turn.listed = 'asked'
+        void this.left.list([...(this.threadId ? [this.threadId] : []), ...turn.threads], stopLimits.commandMs).then(listed => {
+          // Codex may have gone on with the turn meanwhile; its next end asks again.
+          if (!turn.listed) return
+          turn.listed = [...listed.values()].flat()
+          this.finishWhenSettled(turn)
+        })
+      }
+      return
+    }
     const usage = turn.usage ? { usage: turn.usage } : {}
     this.finish(turn, () => {
-      if (turn.systemFailure && !turn.cancelled) this.answer(turn, 'failed', { message: turn.systemFailure })
+      if (turn.systemFailure && !turn.cancelled) this.answer(turn, 'failed', turn.systemFailure)
       else if (root.status === 'interrupted' || (turn.cancelled && root.status !== 'failed'))
         turn.resolve({ stopReason: 'cancelled', ...usage })
       else this.answer(turn, root.status, root.error)
@@ -2130,14 +2647,19 @@ export class CodexWire implements AgentWire {
   private resetTurnState(turn: Turn): void {
     clearTimeout(turn.systemError)
     turn.systemError = undefined
+    clearTimeout(turn.idle)
+    clearTimeout(turn.nextTurn)
+    turn.nextTurn = undefined
     if (this.turn === turn) this.turn = undefined
+    this.notices.turnEnded()
+    this.progressed.clear()
     this.teamItems.clear()
     this.streamed.clear()
     this.startedItems.clear()
     this.progressItems.clear()
     this.summaryPart.clear()
     this.completedMessages.clear()
-    this.output.clear()
+    for (const key of [...this.output.keys()]) if (!this.left.has(key)) this.output.delete(key)
     this.answered.clear()
     this.allowed.clear()
     this.notRun.clear()
@@ -2147,7 +2669,7 @@ export class CodexWire implements AgentWire {
 
   private clearThreadState(threadId: string): void {
     const prefix = `[${JSON.stringify(threadId)},`
-    for (const key of [...this.output.keys()]) if (key.startsWith(prefix)) this.output.delete(key)
+    for (const key of [...this.output.keys()]) if (key.startsWith(prefix) && !this.left.has(key)) this.output.delete(key)
     for (const key of [...this.startedItems]) if (key.startsWith(prefix)) this.startedItems.delete(key)
     for (const key of [...this.answered]) if (key.startsWith(prefix)) this.answered.delete(key)
     for (const key of [...this.allowed]) if (key.startsWith(prefix)) this.allowed.delete(key)
@@ -2162,12 +2684,23 @@ export class CodexWire implements AgentWire {
     if (!turn.commands.size && turn.memberInterruptions)
       for (const [child, childTurnId] of turn.memberInterruptions) this.team?.finish(child, childTurnId, 'interrupted')
     if (turn.id !== undefined) this.previousNativeTurnId = turn.id
+    const listed = Array.isArray(turn.listed) ? turn.listed : []
+    this.left.keep(
+      listed.map(command => [commandKey(command.thread, command.itemId), command] as const).filter(([key]) => turn.commands.has(key)),
+    )
     this.resetTurnState(turn)
     answer()
+    this.releaseWaits()
+  }
+
+  private releaseWaits(): void {
+    for (const release of this.turnEnds) release()
+    this.turnEnds.clear()
   }
 
   /** A command of the turn ended; a stopped turn that waited only on it is answered now. */
   private commandEnded(id: string): void {
+    this.left.ended(id)
     const turn = this.turn
     if (!turn?.commands.delete(id)) return
     this.finishWhenSettled(turn)
@@ -2183,28 +2716,19 @@ export class CodexWire implements AgentWire {
    * Latch's has no such limit, so it gets one of its own (`unaskedMs`).
    */
   private async endCommands(turn: Turn): Promise<void> {
-    const threadId = this.threadId
     const pids = new Map<string, number>()
-    for (const thread of threadId ? [threadId, ...turn.threads] : [])
-      try {
-        const listed = terminalPage.safeParse(
-          await this.send('thread/backgroundTerminals/list', { threadId: thread, limit: 100 }, stopLimits.commandMs),
-        )
-        for (const entry of listed.success ? listed.data.data : []) {
-          const key = commandKey(thread, entry.itemId)
-          if (!turn.commands.has(key)) continue
-          if (entry.osPid) pids.set(key, entry.osPid)
-          await this.send(
-            'thread/backgroundTerminals/terminate',
-            { threadId: thread, processId: entry.processId },
-            stopLimits.commandMs,
-          ).catch(() => {})
-        }
-      } catch {
-        /* An older Codex without the request: the command is found below or left to the limit. */
-      }
+    const threads = this.threadId ? [this.threadId, ...turn.threads] : []
+    // An older Codex without the request: the command is found below or left to the limit.
+    const listed = await this.left.list(threads, stopLimits.commandMs)
+    for (const { thread, itemId, processId, osPid } of [...listed.values()].flat()) {
+      const key = commandKey(thread, itemId)
+      if (!turn.commands.has(key)) continue
+      if (osPid) pids.set(key, osPid)
+      await this.send('thread/backgroundTerminals/terminate', { threadId: thread, processId }, stopLimits.commandMs).catch(() => {})
+    }
     if (await this.ended(turn, stopLimits.commandMs)) return
     const leader = this.process.pid
+    if (await this.neverRan(turn, threads, listed)) return
     const below = leader === undefined ? undefined : await descendants(leader)
     if (this.turn !== turn || this.process.stopping) return
     if (below) {
@@ -2236,6 +2760,21 @@ export class CodexWire implements AgentWire {
     if (this.turn === turn) await this.process.stop('kill', stopLimits.commandMs)
   }
 
+  /**
+   * Codex can report a command begun that it then never ran. One absent from two lists in a row, while nothing that
+   * began since the turn runs in a group of its own below Codex, holds up no stop. Whether the turn was answered by it.
+   */
+  private async neverRan(turn: Turn, threads: string[], before: Map<string, RunningCommand[]>): Promise<boolean> {
+    const lists = [before, await this.left.list(threads, stopLimits.commandMs)]
+    const groups = this.process.pid === undefined ? undefined : await groupsSince(this.process.pid, turn.began)
+    if (this.turn === turn && groups?.length === 0 && lists.every(list => list.size === threads.length)) {
+      const running = new Set(lists.flatMap(list => [...list.values()].flat()).map(command => commandKey(command.thread, command.itemId)))
+      for (const id of turn.commands) if (!running.has(id)) turn.commands.delete(id)
+      this.finishWhenSettled(turn)
+    }
+    return this.turn !== turn
+  }
+
   /** Whether the stopped turn was answered within `ms`. */
   private async ended(turn: Turn, ms: number): Promise<boolean> {
     for (const until = Date.now() + ms; Date.now() < until;) {
@@ -2251,13 +2790,14 @@ export class CodexWire implements AgentWire {
       // Codex's own word for a login the service no longer takes: the session asks for a login, as ACP's refusal does.
       if (isRecord(error) && error.codexErrorInfo === 'unauthorized')
         return turn.reject(new RpcError(RPC.authRequired, 'Codex is not logged in'))
-      const said = isRecord(error) && typeof error.message === 'string' ? error.message : turn.error
-      return turn.reject(new RpcError(RPC.internal, clip(redactKnownSecrets(said || 'Codex stopped with an error'), 4000)))
+      return turn.reject(turnError(isRecord(error) && typeof error.message === 'string' ? error : (turn.error ?? {}), turn.retried))
     }
     turn.resolve({ stopReason: 'end_turn', ...usage })
   }
 
-  private emit(sessionId: string, update: Record<string, unknown> & { sessionUpdate: string }): void {
+  /** `earlier`: of a command that an earlier turn left, whatever turn runs now. */
+  private emit(sessionId: string, update: Record<string, unknown> & { sessionUpdate: string }, earlier = false): void {
+    if (this.turn?.own === 'refused' && !earlier && saysOfTurn(sessionId, 'session/update', { sessionId, update })) return
     try {
       this.handlers.notification('session/update', { sessionId, update })
     } catch {
@@ -2265,36 +2805,37 @@ export class CodexWire implements AgentWire {
     }
   }
 
-  private update(update: Record<string, unknown> & { sessionUpdate: string }): void {
-    if (this.threadId) this.emit(this.threadId, update)
+  private update(update: Record<string, unknown> & { sessionUpdate: string }, earlier = false): void {
+    if (this.threadId) this.emit(this.threadId, update, earlier)
   }
 
-  private commandOutput(params: Record<string, unknown>, child?: string): void {
+  /** An item is being written: what a lost connection left unfinished of its kind gives way to it. */
+  private writes(id: string, kind: Writing): void {
+    if (this.writing.has(id)) return
+    for (const [other, entry] of this.writing) {
+      if (!entry.broken || entry.kind !== kind) continue
+      this.writing.delete(other)
+      this.update({ sessionUpdate: MESSAGE_REPLACED_UPDATE, messageId: other, [kind === 'thought' ? 'thought' : 'text']: '' })
+    }
+    this.writing.set(id, { kind })
+  }
+
+  /** `held`: what was printed while the thread's parentage was being checked, in place of a delta. */
+  private commandOutput(params: Record<string, unknown>, child?: string, held?: CommandOutput): void {
     if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
     const toolCallId = clip(params.itemId, 512)
     const call = commandKey(child ?? this.threadId, toolCallId)
     const previous = this.output.get(call)
     const turnId = typeof params.turnId === 'string' ? params.turnId : undefined
     const activeChild = child !== undefined && this.team?.hasActiveMember(child) === true
-    if ((!this.turn && !activeChild) || previous?.phase === 'settled' || (child && !previous)) return
+    const left = this.left.has(call)
+    if ((!this.turn && !activeChild && !left) || previous?.phase === 'settled' || (child && !previous)) return
     const current = child ? previous?.turnId : this.turn?.id
-    if (turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
-    // Past the limit the kept text is its redacted head, which more output no longer changes and which was sent with
-    // the delta that passed it: the turn still hears that the command runs, without 64 KB more to mask, parse and
-    // compare per delta. (Under the limit the lines still open are redacted again each time, with the ones before as
-    // they were redacted: a secret's shape can run on without bound within a line, so no part of a line is redacted alone.)
+    if (!left && turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
     const hasOutput = previous?.hasOutput || params.delta.length > 0 ? (true as const) : undefined
-    const full = previous !== undefined && previous.text.length > TOOL_TEXT_LIMIT
-    if (full) {
-      if (previous.turnId === undefined && turnId !== undefined)
-        this.output.set(call, { ...previous, turnId, ...(hasOutput ? { hasOutput } : {}) })
-      else if (hasOutput && !previous.hasOutput) this.output.set(call, { ...previous, hasOutput })
-      this.update(this.marked({ sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' }, child))
-      return
-    }
-    const { shown: text, ...output } = bufferCommandOutput((previous?.text ?? '') + params.delta, previous?.redacted)
+    const printed = held ?? commandOutput(params.delta, previous?.printed)
     this.output.set(call, {
-      ...output,
+      printed,
       turnId: previous?.turnId ?? turnId,
       phase: previous?.phase ?? 'delta',
       ...(hasOutput ? { hasOutput } : {}),
@@ -2305,10 +2846,11 @@ export class CodexWire implements AgentWire {
           sessionUpdate: 'tool_call_update',
           toolCallId,
           status: 'in_progress',
-          content: [{ type: 'content', content: { type: 'text', text } }],
+          content: [{ type: 'content', content: { type: 'text', text: printed.shown } }],
         },
         child,
       ),
+      left,
     )
   }
 
@@ -2317,6 +2859,22 @@ export class CodexWire implements AgentWire {
     if (!child || !this.threadId) return value
     const meta = isRecord(value._meta) ? value._meta : {}
     return { ...value, _meta: { ...meta, [CODEX_CHILD_META]: { id: child, parentID: this.team?.parentOf(child) ?? this.threadId } } }
+  }
+
+  /** What an MCP server says of a running call, on the call's row until its result. */
+  private mcpProgress(params: Record<string, unknown>, child?: string): void {
+    const message = typeof params.message === 'string' ? params.message.trim() : ''
+    const id = typeof params.itemId === 'string' ? clip(params.itemId, 512) : ''
+    const call = commandKey(child ?? this.threadId, id)
+    if (!message || !this.startedItems.has(call)) return
+    this.progressed.add(call)
+    const update = {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: id,
+      status: 'in_progress',
+      content: [{ type: 'content', content: { type: 'text', text: clip(redactKnownSecrets(message), 2_000) } }],
+    }
+    this.update(this.marked(update, child))
   }
 
   /**
@@ -2337,7 +2895,8 @@ export class CodexWire implements AgentWire {
     if (!id) return
     const done = phase === 'completed'
     const call = commandKey(child ?? sessionId, id)
-    const emit = (update: Record<string, unknown> & { sessionUpdate: string }) => this.emit(sessionId, this.marked(update, child))
+    const left = this.left.has(call)
+    const emit = (update: Record<string, unknown> & { sessionUpdate: string }) => this.emit(sessionId, this.marked(update, child), left)
     if (!child && this.turn && !done && !TEXT_ITEMS.has(String(item.type))) {
       const isToolItem = item.type !== 'contextCompaction'
       this.turn.call = {
@@ -2359,10 +2918,22 @@ export class CodexWire implements AgentWire {
         if (done && !this.turn.compact) this.turn.compactions.delete(compactionId)
         return
       }
+      case 'userMessage': {
+        const turn = this.turn
+        if (child || !turn || nativeTurn !== turn.id) return
+        const added = turn.additions?.get(String(item.clientId))
+        if (added) {
+          turn.additions!.delete(String(item.clientId))
+          added('consumed')
+        } else turn.marked ??= item.clientId === turn.messageId
+        return
+      }
       case 'plan': {
         if (!done || child || typeof item.text !== 'string' || !item.text.trim() || id.length > 200) return
         if (!this.turn?.id || nativeTurn !== this.turn.id || this.completedMessages.has(id)) return
         this.completedMessages.add(id)
+        this.writes(id, 'plan')
+        this.writing.delete(id)
         if (!this.streamed.has(id))
           emit({ sessionUpdate: 'agent_message_chunk', messageId: id, content: { type: 'text', text: item.text } })
         // Codex explicitly permits the final Markdown to differ from concatenated deltas.
@@ -2371,6 +2942,8 @@ export class CodexWire implements AgentWire {
       }
       case 'agentMessage':
       case 'reasoning': {
+        // Codex answers a stopped review with a request to run it again.
+        if (!child && this.turn?.review && this.turn.cancelled) return
         if (!child && item.type === 'agentMessage' && this.turn?.id && nativeTurn === this.turn.id) {
           if (this.completedMessages.has(id)) return
           if (done) this.completedMessages.add(id)
@@ -2397,6 +2970,8 @@ export class CodexWire implements AgentWire {
               : (questions?.map(question => question.title).join('\n') ?? '')
             : // Each part of a summary is a section of its own: a title line and what was thought under it.
               (Array.isArray(item.summary) ? item.summary : []).filter(part => typeof part === 'string').join('\n\n')
+        if (text) this.writes(id, item.type === 'agentMessage' ? 'text' : 'thought')
+        this.writing.delete(id)
         if (text && !this.streamed.has(id))
           emit({
             sessionUpdate: item.type === 'agentMessage' ? 'agent_message_chunk' : 'agent_thought_chunk',
@@ -2427,7 +3002,7 @@ export class CodexWire implements AgentWire {
         const actions = commandActions(item.commandActions)
         if (!done && item.status === 'inProgress' && !this.notRun.has(call)) this.turn?.commands.add(call)
         if (child) this.turn?.threads.add(child)
-        if (!done || !prior || prior.phase === 'delta')
+        if (!done || ((!prior || prior.phase === 'delta') && !left))
           emit({
             sessionUpdate: 'tool_call',
             toolCallId: id,
@@ -2439,24 +3014,23 @@ export class CodexWire implements AgentWire {
           })
         if (!done) {
           this.output.set(call, {
-            text: prior?.text ?? '',
-            ...(prior?.redacted ? { redacted: prior.redacted } : {}),
+            ...(prior?.printed ? { printed: prior.printed } : {}),
             ...(prior?.hasOutput ? { hasOutput: true } : {}),
             turnId: turnId ?? prior?.turnId,
             phase: 'started',
           })
           return
         }
-        const reported = typeof item.aggregatedOutput === 'string' && item.aggregatedOutput ? item.aggregatedOutput : (prior?.text ?? '')
-        const output = clip(redactKnownSecrets(reported), TOOL_TEXT_LIMIT)
+        const reported =
+          typeof item.aggregatedOutput === 'string' && item.aggregatedOutput ? item.aggregatedOutput : (prior?.printed?.shown ?? '')
+        const output = clipOutput(redactKnownSecrets(reported))
         if (this.turn)
           this.output.set(call, {
-            text: output,
             ...(prior?.hasOutput ? { hasOutput: true } : {}),
             turnId: turnId ?? prior?.turnId,
             phase: 'settled',
           })
-        else if (child) this.output.delete(call)
+        else this.output.delete(call)
         const exitCode = typeof item.exitCode === 'number' && Number.isSafeInteger(item.exitCode) ? item.exitCode : undefined
         const status = itemStatus(item.status, exitCode) ?? 'completed'
         if (item.status === 'completed' || (item.status === 'failed' && (output || exitCode !== undefined)))
@@ -2544,7 +3118,12 @@ export class CodexWire implements AgentWire {
           toolCallId: id,
           status: item.error || uiRefused || referenceFailure ? 'failed' : (itemStatus(item.status) ?? 'completed'),
           ...(renderUi && !uiRefused && item.status === 'completed' ? { title, rawInput: mcp.arguments } : {}),
-          ...(mcpText ? { content: [{ type: 'content', content: { type: 'text', text: clip(mcpText, TOOL_TEXT_LIMIT) } }] } : {}),
+          ...(mcpText
+            ? { content: [{ type: 'content', content: { type: 'text', text: clipOutput(mcpText) } }] }
+            : // What it said of its progress is not its result.
+              this.progressed.has(call)
+              ? { content: [] }
+              : {}),
           ...(asked ? {} : this.refusal(call, item.status)),
         })
       }
@@ -2572,12 +3151,28 @@ export class CodexWire implements AgentWire {
           title: clip(view.title, 500),
           status: item.error ? 'failed' : (itemStatus(item.status) ?? 'completed'),
           ...(view.rawInput ? { rawInput: view.rawInput } : {}),
-          ...(view.output ? { content: [{ type: 'content', content: { type: 'text', text: clip(view.output, TOOL_TEXT_LIMIT) } }] } : {}),
+          ...(view.output ? { content: [{ type: 'content', content: { type: 'text', text: clipOutput(view.output) } }] } : {}),
           ...this.refusal(call, item.status),
         })
       }
       case 'imageGeneration':
         return this.imageItem(item, id, done, child, emit)
+      case 'sleep': {
+        if (child) return
+        const ms = typeof item.durationMs === 'number' && item.durationMs > 0 ? item.durationMs : 0
+        const title = ms < 120_000 ? `等待 ${Math.ceil(ms / 1000)} 秒` : `等待 ${Math.ceil(ms / 60_000)} 分钟`
+        if (!done || !this.turn?.sleeps?.delete(id))
+          emit({ sessionUpdate: 'tool_call', toolCallId: id, title, kind: 'other', status: 'in_progress' })
+        if (done) return emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' })
+        if (this.turn) (this.turn.sleeps ??= new Set()).add(id)
+        return
+      }
+      case 'hookPrompt': {
+        // A thread read back (`replay`) has no turn to say it in.
+        const notice = done && !child && this.turn ? hookPrompt(item) : undefined
+        if (notice) this.notices.add(notice)
+        return
+      }
       default:
         return
     }
@@ -2757,7 +3352,7 @@ export class CodexWire implements AgentWire {
   private reportTokenUsage(params: Record<string, unknown>): void {
     const turn = this.turn
     const nativeTurnId = typeof params.turnId === 'string' && params.turnId ? params.turnId : undefined
-    const owner = nativeTurnId !== undefined && nativeTurnId === turn?.id ? turn : undefined
+    const owner = nativeTurnId !== undefined && (nativeTurnId === turn?.id || nativeTurnId === turn?.continued) ? turn : undefined
     const previous = nativeTurnId !== undefined && nativeTurnId === this.previousNativeTurnId
 
     const usage = isRecord(params.tokenUsage) ? params.tokenUsage : {}
@@ -2858,9 +3453,7 @@ export class CodexWire implements AgentWire {
           && event.item.type === 'commandExecution'
           && event.item.id === params.itemId,
       )
-      // Past the limit the kept text is its redacted head, which more output no longer changes.
-      if (command?.method === 'item/started' && !(command.output && command.output.length > TOOL_TEXT_LIMIT))
-        command.output = bufferCommandOutput((command.output ?? '') + params.delta).text
+      if (command?.method === 'item/started') command.output = commandOutput(params.delta, command.output)
       return
     }
     if (
@@ -2887,7 +3480,11 @@ export class CodexWire implements AgentWire {
             try {
               this.onNotification(event.method, event.params)
               if (event.output && isRecord(event.params.item))
-                this.commandOutput({ itemId: event.params.item.id, turnId: event.params.turnId, delta: event.output }, source)
+                this.commandOutput(
+                  { itemId: event.params.item.id, turnId: event.params.turnId, delta: event.output.shown },
+                  source,
+                  event.output,
+                )
             } catch {
               this.process.noise++
             }
@@ -3021,43 +3618,57 @@ export class CodexWire implements AgentWire {
       // Its review model's decisions on the subagent's calls are rows of the subagent's, recorded as any review is.
       if (method === 'item/autoApprovalReview/started' || method === 'item/autoApprovalReview/completed')
         this.review(params, method.endsWith('completed'), child)
+      if (method === 'item/mcpToolCall/progress') this.mcpProgress(params, child)
       return
     }
     const turn = this.turn
     // Work on the turn after a `systemError`: Codex went on with it, so it is not failed for that.
-    if (turn?.systemError && SYSTEM_ERROR_RECOVERY.has(method)) {
+    if (turn && SYSTEM_ERROR_RECOVERY.has(method)) {
       clearTimeout(turn.systemError)
       turn.systemError = undefined
+      turn.retried = undefined
     }
     switch (method) {
       case 'thread/status/changed': {
         // Codex marks a thread `systemError` on any error event; one that ends turns also reaches this turn as an
         // `error`, after which Codex may never complete it (`systemErrorFailure`).
         const status = isRecord(params.status) ? params.status.type : undefined
+        if (turn && params.threadId === this.threadId) this.idle(turn, status === 'idle')
         if (status !== 'systemError' || params.threadId !== this.threadId || !turn || turn.rootResult) return
         turn.systemErrorSeen = true
         this.systemErrorFailure(turn)
         return
       }
       case 'turn/started':
-        if (turn && isRecord(params.turn) && typeof params.turn.id === 'string' && params.turn.id !== this.previousNativeTurnId) {
-          turn.id ??= params.turn.id
-          this.flushTeamItems(turn.id)
-          if (turn.cancelled) this.interrupt(turn)
+        if (isRecord(params.turn) && typeof params.turn.id === 'string' && params.turn.id !== this.previousNativeTurnId) {
+          const id = params.turn.id
+          if (!turn) {
+            // A goal that was just paused can still have one turn on its way.
+            if (this.goal.active || this.goal.paused) this.beginOwnTurn(id)
+          } else if (turn.rootResult) {
+            if (turn.id !== id && this.goal.status) this.continueTurn(turn, id)
+          } else if (turn.review) {
+            turn.review.started = id
+            if (turn.cancelled) this.stopTurn(turn)
+          } else {
+            turn.id ??= id
+            this.flushTeamItems(turn.id)
+            if (turn.cancelled) this.stopTurn(turn)
+          }
         }
         return
       case 'turn/completed': {
         const done = isRecord(params.turn) ? params.turn : {}
         if (
           turn
-          && (turn.id === undefined || turn.id === done.id)
+          && (turn.id === undefined || turn.id === done.id || (turn.review?.started !== undefined && turn.review.started === done.id))
           && (typeof done.id !== 'string' || done.id !== this.previousNativeTurnId)
         ) {
           if (typeof done.id === 'string' && !turn.id) {
             turn.id = done.id
             this.flushTeamItems(turn.id)
           }
-          if (this.threadId) this.withdrawThreadApprovals(this.threadId, typeof done.id === 'string' ? done.id : undefined)
+          if (this.threadId) this.withdrawThreadApprovals(this.threadId, typeof done.id === 'string' && !turn.review ? done.id : undefined)
           this.settle(done.status, done.error)
         }
         return
@@ -3071,6 +3682,7 @@ export class CodexWire implements AgentWire {
         if (planDelta && (!turn?.id || params.turnId !== turn.id || !params.itemId || params.itemId.length > 200)) return
         if ((planDelta || method === 'item/agentMessage/delta') && this.completedMessages.has(params.itemId)) return
         this.streamed.add(params.itemId)
+        this.writes(params.itemId, planDelta ? 'plan' : method === 'item/agentMessage/delta' ? 'text' : 'thought')
         let text = params.delta
         if (method === 'item/reasoning/summaryTextDelta' && typeof params.summaryIndex === 'number') {
           // Codex streams a summary part by part without a break between them; a blank line keeps the sections apart.
@@ -3135,6 +3747,8 @@ export class CodexWire implements AgentWire {
       case 'error': {
         const message = isRecord(params.error) && typeof params.error.message === 'string' ? params.error.message : ''
         if (params.willRetry === true) {
+          for (const entry of this.writing.values()) entry.broken = true
+          if (turn) turn.retried = retryReason(params.error) ?? turn.retried
           if (message)
             this.update({
               sessionUpdate: 'notice',
@@ -3143,14 +3757,58 @@ export class CodexWire implements AgentWire {
               description: 'Codex 正在重试',
             })
         } else if (turn) {
-          turn.error = message
+          turn.error = isRecord(params.error) ? params.error : {}
           this.systemErrorFailure(turn)
         }
         return
       }
-      default:
+      case 'item/mcpToolCall/progress':
+        return this.mcpProgress(params)
+      case 'thread/goal/updated':
+        if (params.threadId === this.threadId) this.goal.take(params)
         return
+      case 'thread/goal/cleared':
+        if (params.threadId === this.threadId) this.goal.cleared()
+        return
+      case 'thread/settings/updated': {
+        const context = params.threadId === this.threadId ? settingsContext(params.threadSettings) : undefined
+        if (!context) return
+        this.applied = context
+        for (const release of [...this.appliedWaits]) release()
+        return
+      }
+      case 'thread/name/updated': {
+        const title = typeof params.threadName === 'string' ? redactKnownSecrets(params.threadName).trim() : ''
+        if (title && params.threadId === this.threadId) this.update({ sessionUpdate: 'session_info_update', title: clip(title, 200) })
+        return
+      }
+      default: {
+        const notice = codexNotice(method, params)
+        if (notice) this.notices.add(notice)
+        // The runtime logs the name of one nobody knows, once.
+        else if (!LEFT_OUT.has(method)) this.handlers.notification(method, params)
+      }
     }
+  }
+
+  /** Codex says a thread is idle just before its turn's end. Where that never comes, its record says how the turn ended. */
+  private idle(turn: Turn, idle: boolean): void {
+    clearTimeout(turn.idle)
+    const { id } = turn
+    if (!idle || !id || turn.rootResult) return
+    turn.idle = setTimeout(() => {
+      void this.send('thread/read', { threadId: this.threadId, includeTurns: true }, stopLimits.unaskedMs).then(
+        answer => {
+          if (this.turn !== turn || turn.id !== id || turn.rootResult) return
+          const turns = z.object({ thread }).safeParse(answer).data?.thread.turns ?? []
+          const ended = turns.find(item => isRecord(item) && (item.id === id || item.id === turn.review?.started))
+          if (isRecord(ended) && ended.status !== 'inProgress')
+            this.onNotification('turn/completed', { threadId: this.threadId, turn: ended })
+        },
+        () => {},
+      )
+    }, stopLimits.idleMs)
+    turn.idle.unref()
   }
 
   /**
@@ -3165,13 +3823,13 @@ export class CodexWire implements AgentWire {
       turn.systemError = undefined
       if (this.turn !== turn || turn.rootResult) return
       const thread = this.threadId
-      turn.systemFailure = turn.error || 'Codex 报告这个会话出了内部错误，这一轮没有结束'
+      turn.systemFailure = turn.error?.message ? turn.error : { message: 'Codex 报告这个会话出了内部错误，这一轮没有结束' }
       void (
         thread && turn.id
           ? this.send('turn/interrupt', { threadId: thread, turnId: turn.id }, stopLimits.commandMs).catch(() => {})
           : Promise.resolve()
       ).then(() => {
-        if (this.turn === turn && !turn.rootResult) this.settle('failed', { message: turn.systemFailure })
+        if (this.turn === turn && !turn.rootResult) this.settle('failed', turn.systemFailure)
       })
     }, stopLimits.systemErrorMs)
     turn.systemError.unref()
@@ -3313,6 +3971,12 @@ export class CodexWire implements AgentWire {
   }
 
   private async onRequest(method: string, params: Record<string, unknown>, id: RpcId): Promise<unknown> {
+    // Nothing is asked for a turn Latch did not take, and nothing in it goes ahead.
+    if (this.turn?.own === 'refused') {
+      if (method === 'mcpServer/elicitation/request') return { action: 'cancel' }
+      if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') return { decision: 'cancel' }
+      throw new RpcError(RPC.cancelled, 'The turn is being stopped')
+    }
     if (method === 'mcpServer/elicitation/request' && isToolApproval(params)) return this.toolApproval(params, id)
     const active = this.turn
     const thread = typeof params.threadId === 'string' ? params.threadId : undefined
@@ -3537,6 +4201,7 @@ export class CodexWire implements AgentWire {
     this.skillCatalogue = undefined
     this.openingTurn = undefined
     this.openApprovals.clear()
+    this.left.clear()
     const closed = new ConnectionClosed(info)
     for (const entry of this.pending.values()) {
       entry.cleanup()
@@ -3551,6 +4216,8 @@ export class CodexWire implements AgentWire {
       this.mcpCalls.clear()
     }
     turn?.reject(closed)
+    this.releaseWaits()
+    for (const release of [...this.appliedWaits]) release()
     this.handlers.exit(info)
   }
 }

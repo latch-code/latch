@@ -69,6 +69,17 @@ describe('Markdown export', () => {
     expect(markdown.endsWith('\n')).toBe(true)
   })
 
+  it('says what opened a turn nobody asked for, in the page’s language', () => {
+    const base = detail()
+    base.messages.push(
+      { id: 'o1', role: 'system', text: '到了 Claude Code 设定的时间，它自己继续。', ownTurn: { cause: 'timer' } },
+      { id: 'a3', role: 'assistant', text: '构建通过了' },
+    )
+    expect(transcriptMarkdown(base, {})).toContain('> 定时继续\n\n## Agent\n\n构建通过了')
+    setLocale('en')
+    expect(transcriptMarkdown(base, {})).toContain('> Continued on a timer\n\n## Agent\n\n构建通过了')
+  })
+
   it('localizes the English export structure and keeps user text, paths, and tool output intact', () => {
     setLocale('en')
     const base = detail()

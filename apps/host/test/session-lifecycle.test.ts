@@ -558,6 +558,27 @@ describe('SessionLifecycle', () => {
     expect(given[0].path).toBe('/w')
   })
 
+  it('tells the driver once every listener was called, while what they do still holds the run', async () => {
+    const lifecycle = new SessionLifecycle({ log: () => {} })
+    const order: string[] = []
+    let done: () => void = () => {}
+    lifecycle.on('runStarted', () => {
+      order.push('first')
+      return new Promise<void>(resolve => (done = resolve))
+    })
+    lifecycle.on('runStarted', () => void order.push('second'))
+    const announced = () => void order.push('announced')
+    const held = lifecycle.runStarted({ ...starting('r1'), announced }).then(() => order.push('released'))
+    await vi.waitFor(() => expect(order).toContain('announced'))
+    expect(order).toEqual(['first', 'second', 'announced'])
+    done()
+    await held
+    expect(order.at(-1)).toBe('released')
+    // One that is not to be announced says nothing.
+    await lifecycle.runStarted({ ...starting('r2'), announced, lookup: async () => undefined })
+    expect(order).toHaveLength(4)
+  })
+
   it('holds a run within its bound, its lookup included, and announces nothing after it', async () => {
     const logs: string[] = []
     const lifecycle = new SessionLifecycle({ log: text => logs.push(text), bounds: { runStarted: 100 } })

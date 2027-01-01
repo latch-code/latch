@@ -35,7 +35,7 @@ import { toolKind } from '../icons.tsx'
 
 /** What one question to main carries: what one resolve request takes. */
 const BATCH = 64
-/** References one session's view keeps track of. */
+/** References one session's view keeps track of; past that the oldest answer nobody shows makes room. */
 const TRACKED_LIMIT = 512
 /** How long the view gathers references before it asks again. */
 const GATHER_MS = 120
@@ -184,10 +184,21 @@ export class KnownFiles {
   want(path: string, rootId?: string): void {
     path = rootId ? `${rootId}\0${path}` : path
     if (this.closed || this.answers.has(path) || this.asking.has(path) || this.queued.has(path)) return
-    if (this.answers.size + this.asking.size + this.queued.size >= TRACKED_LIMIT) return
+    if (this.answers.size + this.asking.size + this.queued.size >= TRACKED_LIMIT && !this.forgetOldest()) return
     this.unanswered.delete(path)
     this.queued.add(path)
     this.schedule(this.asking.size === 0 && performance.now() - this.askedAt >= GATHER_MS ? FIRST_GATHER_MS : GATHER_MS)
+  }
+
+  private forgetOldest(): boolean {
+    for (const key of this.answers.keys()) {
+      if (this.pathListeners.has(key)) continue
+      this.answers.delete(key)
+      this.pathVersions.delete(key)
+      this.queued.delete(key)
+      return true
+    }
+    return false
   }
 
   /** Asks about `paths` in this very task: a timer would wait for the render that the answer is to be ready for. */

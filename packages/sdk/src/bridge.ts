@@ -116,15 +116,24 @@ export type DriverTaskHead = Omit<DriverTaskDetail, 'messages'>
 
 /**
  * Which top-level rows of a session a narrow read is for:
- * - `last-turn`: from the last message that opened a turn (a user message not steered into one) to the end; every row
- *   when none did.
+ * - `last-turn`: from the last message that opened a turn (`opensTurn`) to the end; every row when none did.
  * - `first-user`: the first user message.
  * - `inputs`: every user message, and every other row that carries a request ID or attachments.
- * - `spoken`: every user and assistant message.
+ * - `spoken`: every user and assistant message, and every row that opened a turn (`opensTurn`).
  * - `recentDirectTurns`: user and assistant rows since the last reset, starting at the Nth newest settled direct input.
  * - `requestId`: every user message sent by that request, steered ones included.
+ * - `id`: the row of that ID.
+ * - `all`: every row.
  */
-export type RowSelection = 'last-turn' | 'first-user' | 'inputs' | 'spoken' | { recentDirectTurns: number } | { requestId: string }
+export type RowSelection =
+  | 'last-turn'
+  | 'first-user'
+  | 'inputs'
+  | 'spoken'
+  | 'all'
+  | { recentDirectTurns: number }
+  | { requestId: string }
+  | { id: string }
 
 /** Rows with their zero-based chronological positions, in order. */
 export interface SelectedRows {
@@ -149,13 +158,15 @@ export function selectRows(messages: readonly Message[], selection: RowSelection
     take(
       Math.max(
         0,
-        messages.findLastIndex(message => message.role === 'user' && !message.steered),
+        messages.findLastIndex(message => message.ownTurn !== undefined || (message.role === 'user' && !message.steered)),
       ),
       () => true,
     )
   else if (selection === 'inputs')
     take(0, ({ role, requestId, attachments }) => role === 'user' || requestId !== undefined || !!attachments?.length)
-  else if (selection === 'spoken') take(0, ({ role }) => role === 'user' || role === 'assistant')
+  else if (selection === 'spoken') take(0, ({ role, ownTurn }) => role === 'user' || role === 'assistant' || ownTurn !== undefined)
+  else if (selection === 'all') take(0, () => true)
+  else if ('id' in selection) take(0, ({ id }) => id === selection.id)
   else if ('recentDirectTurns' in selection) {
     // Work backwards before materializing driver rows. A long tool trace is never copied into a chat excerpt.
     let count = 0
@@ -244,6 +255,12 @@ export interface CreateTaskInput {
   personalChatInput?: Message['personalChatInput']
   /** Host-only. Persist the first message and its outside-content provenance together. */
   outsideContent?: true
+  /**
+   * Host-only. A person wrote this message in the session's own composer: turns the harness begins by itself after it, on
+   * the same process, are the session's too, until it is stopped or another message says otherwise. Without it Latch
+   * takes no such turn. Never persisted.
+   */
+  ownTurns?: true
   /** Host-only. Enforce a tool-free turn for this delegated question. */
   consultation?: true
   /** Recheck the active foreground grant immediately before sending the delegated prompt. Never persisted. */
@@ -385,6 +402,8 @@ export interface PromptOptions {
    * while still not carrying session-wide `allowedTools` ("本会话始终允许").
    */
   keepMode?: true
+  /** Host-only. As `CreateTaskInput.ownTurns`, from this message on. */
+  ownTurns?: true
   /** Host-only. Enforce a text-only reply for this turn, including when resuming a human chat. */
   consultation?: true
   /** Recheck the active foreground grant immediately before sending the delegated prompt. Never persisted. */
@@ -449,6 +468,22 @@ export interface CancelOptions {
    * person cancelling it.
    */
   reason?: 'host-stopping'
+  /**
+   * With `runId`. The person asked for this run to stop already and will not wait longer for the engine to settle it: a
+   * driver that runs it in a process of its own ends that process now. Anything unfinished then counts as unknown. A run
+   * nobody has asked to stop yet is cancelled as without it.
+   */
+  force?: true
+}
+
+/** Sessions by what they do now, each in one place only. */
+export interface ActivityCounts {
+  running: number
+  waiting: number
+  /** Settled, and the Harness still works by itself on what ends on its own: subagents and tasks in the background. */
+  backgroundTasks?: number
+  /** Settled, with nothing of the Harness's but commands left running, which may never end. */
+  backgroundCommands?: number
 }
 
 export interface SetConfigOptions {
@@ -648,6 +683,8 @@ export interface Bridge {
    * whether its agent may send them work): the driver reads `teamRoster` again for what its agent reads next.
    */
   teamChanged?(sessionId: string): Promise<void>
+  /** Optional, with `HarnessHostOptions.personTitle`: the person named the session. Never rejects over the harness's answer. */
+  titleChanged?(sessionId: string): Promise<void>
   /**
    * Optional. Starts the settled session's process ahead of its next turn, as that turn would, and sends nothing to the
    * model. A driver starts one only while it is under its process limit, never stopping another session's process for
@@ -668,6 +705,17 @@ export interface Bridge {
    * row says `stopping` until the subagent reports how it ended. `false`: that row cannot be stopped now.
    */
   cancelSubagent?(sessionId: string, subagentId: string): Promise<boolean>
+  /**
+   * Optional, with `BackgroundWork.stoppable`. Stops one piece of the session's background work, named by its ID, whether
+   * or not a turn runs. Resolves once the stop is sent, not once it took effect: the entry says `stopping` until the
+   * Harness reports that it ended. `false`: nothing of that ID can be stopped now.
+   */
+  stopBackground?(sessionId: string, workId: string): Promise<boolean>
+  /**
+   * Optional, with `Message.steerWaitsFor`. Lets the command that the added message `messageId` waits for go on in the
+   * background, so that the Harness reads the message. `false`: it waits for none that can be moved now.
+   */
+  moveToBackground?(sessionId: string, messageId: string): Promise<boolean>
   approvals(): Approval[]
   decide(approvalId: string, decision: 'allow' | 'reject', options?: DecideOptions): Promise<boolean>
   subscribe(listener: (sessionId?: string) => void): () => void
@@ -677,16 +725,21 @@ export interface Bridge {
    */
   liveRuns?(): Array<{ sessionId: string; live: RunLive }>
   /**
-   * Optional. O(active) in-memory running and waiting-approval counts for `/link/api/host-info` liveness probes,
-   * avoiding cloning or sorting every task summary on periodic polls.
+   * Optional. O(active) in-memory counts for `/link/api/host-info` liveness probes, avoiding cloning or sorting every task
+   * summary on periodic polls.
    */
-  activityCounts?(): { running: number; waiting: number } | Promise<{ running: number; waiting: number }>
+  activityCounts?(): ActivityCounts | Promise<ActivityCounts>
   /**
    * Optional. Sessions this driver has on record but could not read (a stored file that does not read back): absent from
    * `listTasks`, yet not deleted. While any is held the driver's list is not whole, so the Host removes nothing tied to a
    * session for its absence from it. Answers from memory, without awaiting.
    */
   heldTaskIds?(): readonly string[]
+  /**
+   * Optional. Refuses what `prompt` would refuse whatever the session does meanwhile (409 `command-refused`), before the
+   * Host queues it.
+   */
+  checkPrompt?(sessionId: string, prompt: string): Promise<void>
   /**
    * Optional, with `TaskDetail.steer`. Adds text to the session's running turn. `requestId` names it as a prompt's does: a
    * retry answers what the first request got, and one whose answer was lost is never sent again (409 `steer-unknown`).

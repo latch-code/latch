@@ -423,7 +423,7 @@ describe('listeners and request context', () => {
       devMode: true,
       presence: { status: 'available' },
       activeSessions: 0,
-      activity: { running: 0, waiting: 0 },
+      activity: { running: 0, waiting: 0, backgroundTasks: 0, backgroundCommands: 0 },
       // Times and a count for the desktop app's keep-awake around scheduled runs; no IDs.
       scheduleWake: { running: 0 },
       protocol: 1,

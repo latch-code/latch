@@ -116,7 +116,7 @@ const capsFile = (() => {
     return undefined
   }
 })()
-/** Comma list: resume, load, list, delete, close, dirs (sessionCapabilities.additionalDirectories). */
+/** Comma list: resume, load, list, delete, close, fork, title, dirs (sessionCapabilities.additionalDirectories). */
 const caps = new Set((capsFile ?? env.FAKE_ACP_CAPS ?? '').split(',').filter(Boolean))
 const stateFile = env.FAKE_ACP_STATE
 const logFile = env.FAKE_ACP_LOG
@@ -136,6 +136,13 @@ const cursorStartedMode = cursorStartup ? (process.argv.includes('--mode') ? cur
 const initialMode = cursorStartedMode ?? env.FAKE_ACP_INITIAL_MODE ?? modes[0]
 /** Ignores every request to change the mode, and says so. */
 const stickyMode = env.FAKE_ACP_STICKY_MODE === '1'
+/**
+ * FAKE_ACP_BUILT_MODE: as Cline 3.0.77 a session works in the mode it had as it was built, by its first prompt or as it is
+ * loaded on the defaults, whatever mode it reports later; a choice of its `provider` has the next prompt build it again
+ * (`fixed` refuses that). Each prompt logs the mode it works in as `built`.
+ */
+const builtMode = env.FAKE_ACP_BUILT_MODE
+const built = new Map()
 /** Mode a session comes back in after session/resume or session/load. */
 const resumeMode = env.FAKE_ACP_RESUME_MODE
 /** session/resume and session/load answer without the session's state; a load reports the mode only during its replay. */
@@ -402,7 +409,11 @@ log('start', {
 if (env.FAKE_ACP_DUMP_ENV === '1') log('env', { env: { ...env } })
 if (env.FAKE_ACP_IGNORE_TERM) process.on('SIGTERM', () => log('sigterm-ignored'))
 if (env.FAKE_ACP_GRANDCHILD) {
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+  // `detached`: in a group of its own.
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+    detached: env.FAKE_ACP_GRANDCHILD === 'detached',
+  })
   log('grandchild', { grandchild: child.pid })
 }
 if (env.FAKE_ACP_STARTUP_NOISE) process.stdout.write('fake agent starting (not json)\n')
@@ -477,6 +488,75 @@ function waitCancel(sessionId) {
   return new Promise(resolve => cancelWaiters.set(sessionId, resolve))
 }
 
+/** What the agent says in a session. */
+const speak = (sessionId, text, messageId) => {
+  const id = messageId ? { messageId } : {}
+  if (protocolV2)
+    update(sessionId, { sessionUpdate: 'agent_message', messageId: messageId ?? randomUUID(), content: [{ type: 'text', text }] })
+  else update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text }, ...id })
+}
+/** A turn over ACP v2, whether a prompt or the agent itself began it: its states are reported around it. */
+async function foreground(sessionId, work) {
+  update(sessionId, { sessionUpdate: 'state_update', state: 'running' })
+  const end = await work().then(
+    result => ({ stopReason: result?.stopReason ?? 'end_turn' }),
+    error => ({
+      stopReason: 'error',
+      error: { code: error?.code ?? -32603, message: error?.message ?? 'v2 turn failed', ...(error?.data ? { data: error.data } : {}) },
+    }),
+  )
+  const background = env.FAKE_ACP_V2_BACKGROUND ? { background: JSON.parse(env.FAKE_ACP_V2_BACKGROUND) } : {}
+  update(sessionId, { sessionUpdate: 'state_update', state: 'idle', ...end, ...background })
+}
+
+/** The client's next call of a method, for a `steps` step that waits on it. */
+const calls = new Map()
+/** `value` with every `$SESSION` in it replaced: a test writes messages before it knows the session's ID. */
+const inSession = (value, sessionId) => JSON.parse(JSON.stringify(value).replaceAll('$SESSION', sessionId))
+/** The steps of the `steps` scenario, until one stops the turn or the client cancels it. */
+async function run(steps, sessionId, say) {
+  for (const step of steps) {
+    if (step.say !== undefined) say(step.say)
+    if (step.update) update(sessionId, step.update)
+    if (step.notify) send({ jsonrpc: '2.0', ...step.notify })
+    if (step.request) {
+      const { result, error } = await request(step.request.method, step.request.params)
+      if (!step.quiet) say(JSON.stringify(error ? { error } : (result ?? null)))
+    }
+    if (step.await) say(JSON.stringify(await new Promise(resolve => calls.set(step.await, resolve))))
+    if (step.wait) await Promise.race([delay(step.wait), waitCancel(sessionId)])
+    if (step.later) {
+      const own = () => {
+        cancelled.delete(sessionId)
+        return run(step.later, sessionId, text => speak(sessionId, text))
+      }
+      setTimeout(() => void (protocolV2 ? foreground(sessionId, own) : own()), step.after ?? 0)
+    }
+    if (cancelled.has(sessionId)) return { stopReason: 'cancelled' }
+    if (step.error) throw rpcError(step.error.code, step.error.message, step.error.data)
+    if (step.stop) return { stopReason: step.stop, ...(step._meta ? { _meta: step._meta } : {}) }
+  }
+  return { stopReason: 'end_turn' }
+}
+
+/**
+ * FAKE_ACP_ANSWERS: JSON, method → `{ result | results | error: { code, message, data? }, updates?, needs? }`, for a
+ * harness's own methods the client calls; `results`: one for each call, the last for any more. `updates` are sent on the session named by the call's `sessionId` before the answer. A call
+ * without a parameter `needs` names is refused as invalid.
+ */
+const ownAnswers = JSON.parse(env.FAKE_ACP_ANSWERS ?? '{}')
+const answered = new Map()
+function ownAnswer(method, params) {
+  const call = answered.get(method) ?? 0
+  answered.set(method, call + 1)
+  const { results = [], error, updates = [], needs = [], ...own } = inSession(ownAnswers[method], params.sessionId ?? '')
+  const { result = results[Math.min(call, results.length - 1)] ?? {} } = own
+  if (needs.some(name => params[name] === undefined)) throw rpcError(-32602, 'Invalid params')
+  for (const value of updates) update(params.sessionId, value)
+  if (error) throw rpcError(error.code, error.message, error.data)
+  return result
+}
+
 function receive(message) {
   log('recv', {
     method: message.method ?? null,
@@ -491,6 +571,8 @@ function receive(message) {
     resolve?.(message)
     return
   }
+  calls.get(message.method)?.(message.params)
+  calls.delete(message.method)
   if (message.id === undefined) {
     if (message.method === 'session/cancel') {
       cancelled.add(message.params.sessionId)
@@ -695,6 +777,13 @@ function existing(sessionId) {
   return session
 }
 
+/** FAKE_ACP_OWN_FOLDER: as OpenCode, a session opens only in its own folder; the code another folder is refused with. */
+function inItsFolder({ sessionId, cwd }) {
+  const folder = readDisk()[sessionId]?.cwd
+  if (env.FAKE_ACP_OWN_FOLDER && folder !== undefined && folder !== cwd)
+    throw rpcError(Number(env.FAKE_ACP_OWN_FOLDER), `session ${sessionId} does not belong to cwd`)
+}
+
 function configOptions(session, shape = 'full') {
   const toWireOption = item => {
     if (!protocolV2) return item
@@ -711,6 +800,18 @@ function configOptions(session, shape = 'full') {
   }
   return [
     ...(env.FAKE_ACP_MODES && shape !== 'unlisted' ? [mode] : []),
+    ...(builtMode
+      ? [
+          {
+            id: 'provider',
+            name: 'Provider',
+            category: '_provider',
+            type: 'select',
+            currentValue: session.provider ?? 'cline',
+            options: ['cline', 'cline-pass'].map(value => ({ value, name: value })),
+          },
+        ]
+      : []),
     ...(launchGateway?.provider
       ? [
           {
@@ -958,15 +1059,23 @@ async function handle(method, params) {
               prompt: { image: caps.has('images'), embeddedContext: caps.has('embedded') },
               ...(caps.has('delete') ? { delete: {} } : {}),
               ...(caps.has('dirs') ? { additionalDirectories: {} } : {}),
+              ...(caps.has('fork') ? { fork: {} } : {}),
+              ...(caps.has('title') ? { title: {} } : {}),
             },
             ...(env.FAKE_ACP_STATUS_QUERY ? { auth: { status: {} } } : {}),
             ...(env.FAKE_ACP_QUOTA_STATUS ? { quota: {} } : {}),
           },
           authMethods: [
             ...(env.FAKE_ACP_AUTH || env.FAKE_ACP_LOGOUT === '1'
-              ? [{ id: 'fake-login', name: 'Fake login', description: 'Run `fake login` in a terminal' }]
+              ? [{ methodId: 'fake-login', type: 'agent', name: 'Fake login', description: 'Run `fake login` in a terminal' }]
               : []),
-            ...(env.FAKE_ACP_TERMINAL_LOGIN && clientCapabilities.auth?.terminal != null ? terminalLogins() : []),
+            ...(env.FAKE_ACP_TERMINAL_LOGIN && clientCapabilities.auth?.terminal != null
+              ? terminalLogins().map(({ id, env: vars, ...method }) => ({
+                  methodId: id,
+                  ...method,
+                  ...(vars ? { env: Object.entries(vars).map(([name, value]) => ({ name, value })) } : {}),
+                }))
+              : []),
           ],
         }
       }
@@ -996,11 +1105,15 @@ async function handle(method, params) {
           ...(env.FAKE_ACP_PROVIDERS === '1' ? { providers: {} } : {}),
           ...(env.FAKE_ACP_QUOTA_STATUS ? { quota: {} } : {}),
           ...(env.FAKE_ACP_AUTH_STATUS ? { _meta: { authStatus: {} } } : {}),
+          // FAKE_ACP_CAPS_META: JSON it says there of its own methods.
+          ...(env.FAKE_ACP_CAPS_META ? { _meta: JSON.parse(env.FAKE_ACP_CAPS_META) } : {}),
           sessionCapabilities: {
             ...(caps.has('resume') ? { resume: {} } : {}),
             ...(caps.has('list') ? { list: {} } : {}),
             ...(caps.has('delete') ? { delete: {} } : {}),
             ...(caps.has('close') ? { close: {} } : {}),
+            ...(caps.has('fork') ? { fork: {} } : {}),
+            ...(caps.has('title') ? { title: {} } : {}),
             ...(caps.has('dirs') ? { additionalDirectories: {} } : {}),
           },
         },
@@ -1047,8 +1160,8 @@ async function handle(method, params) {
       if (env.FAKE_ACP_NEW_SILENT === '1') await new Promise(() => {})
       if (env.FAKE_ACP_AUTH === 'new' || needsLogin()) throw rpcError(-32000, 'Authentication required')
       if (slowSetup && Object.keys(readDisk()).length > 0) await delay(slowSetup)
-      // FAKE_ACP_DSH_LOG: IDs as dsh-acp makes them, a bare UUID.
-      const sessionId = env.FAKE_ACP_DSH_LOG ? randomUUID() : `sess-${randomUUID()}`
+      // FAKE_ACP_DSH_LOG: IDs as dsh-acp makes them, a bare UUID. FAKE_ACP_ID_PREFIX: as another agent begins its own.
+      const sessionId = env.FAKE_ACP_DSH_LOG ? randomUUID() : `${env.FAKE_ACP_ID_PREFIX ?? 'sess-'}${randomUUID()}`
       await mountMcp(sessionId, params.mcpServers ?? [], params.cwd)
       if (Number(env.FAKE_ACP_MCP_PROMPT_ON_NEW) === Object.keys(sessions).length + 1) {
         const server = mcpServers.get(sessionId)?.find(item => item.name === 'files')
@@ -1074,6 +1187,26 @@ async function handle(method, params) {
         // An agent claiming lines for Latch's permission panel, which only Latch's own OpenCode wire may write.
         ...(env.FAKE_ACP_PERMISSION_FACTS ? { _meta: { 'latch/permissionFacts': [env.FAKE_ACP_PERMISSION_FACTS] } } : {}),
       }
+    }
+    // A copy of the session's whole record, as ACP's `session/fork` makes.
+    case 'session/fork': {
+      if (!caps.has('fork')) throw rpcError(-32601, 'Method not found')
+      const sessionId = `sess-${randomUUID()}`
+      sessions[sessionId] = { ...structuredClone(existing(params.sessionId)), cwd: params.cwd }
+      await mountMcp(sessionId, params.mcpServers ?? [], params.cwd)
+      touched.add(sessionId)
+      processCreated(sessionId, sessions[sessionId])
+      save()
+      return { sessionId, ...configState(sessions[sessionId]) }
+    }
+    // The title as it stores it: without space around it.
+    case 'session/set_title': {
+      if (!caps.has('title')) throw rpcError(-32601, 'Method not found')
+      const title = params.title.trim()
+      if (!title) throw rpcError(-32602, 'Invalid params')
+      existing(params.sessionId).title = title
+      save()
+      return { title }
     }
     case 'session/list': {
       if (!caps.has('list')) throw rpcError(-32601, 'Method not found')
@@ -1107,6 +1240,7 @@ async function handle(method, params) {
       const earlier = historySession(params.sessionId)
       if (earlier && (earlier.busy || env.FAKE_ACP_LOAD_BUSY === '1'))
         throw rpcError(-32603, `Session ${params.sessionId} is locked by another process`)
+      inItsFolder(params)
       const session = restored(params.sessionId)
       if (earlier) for (const value of earlier.updates ?? []) update(params.sessionId, value)
       for (const entry of session.history) {
@@ -1114,6 +1248,10 @@ async function handle(method, params) {
           sessionUpdate: entry.role === 'user' ? 'user_message_chunk' : 'agent_message_chunk',
           content: { type: 'text', text: entry.text },
         })
+      }
+      if (builtMode) {
+        Object.assign(session, { mode: modes[0], model: models()[0], provider: undefined })
+        built.set(params.sessionId, session.mode)
       }
       if (!session.earlier)
         update(params.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'replayed', title: 'Replayed tool', status: 'completed' })
@@ -1125,6 +1263,7 @@ async function handle(method, params) {
       if (!protocolV2 && !caps.has('resume')) throw rpcError(-32601, 'Method not found')
       // FAKE_ACP_RESUME_DELAY: milliseconds before a resume answers.
       if (env.FAKE_ACP_RESUME_DELAY) await delay(Number(env.FAKE_ACP_RESUME_DELAY))
+      inItsFolder(params)
       const session = restored(params.sessionId)
       await mountMcp(params.sessionId, params.mcpServers ?? [], params.cwd)
       processCreated(params.sessionId, session)
@@ -1146,26 +1285,8 @@ async function handle(method, params) {
         activeTurn.push((params.prompt ?? []).map(block => block.text ?? '').join(''))
         return { messageId: `msg_steer_${randomUUID()}` }
       }
-      const messageId = `msg_v2_${randomUUID()}`
-      setTimeout(() => {
-        update(params.sessionId, { sessionUpdate: 'state_update', state: 'working' })
-        prompt(params).then(
-          res =>
-            update(params.sessionId, {
-              sessionUpdate: 'state_update',
-              state: 'idle',
-              stopReason: res?.stopReason ?? 'end_turn',
-            }),
-          err =>
-            update(params.sessionId, {
-              sessionUpdate: 'state_update',
-              state: 'idle',
-              stopReason: 'error',
-              message: err?.message ?? 'v2 turn failed',
-            }),
-        )
-      }, 0)
-      return { messageId }
+      setTimeout(() => void foreground(params.sessionId, () => prompt(params)), 0)
+      return { messageId: `msg_v2_${randomUUID()}` }
     }
     case 'providers/list':
       if (env.FAKE_ACP_PROVIDERS !== '1') throw rpcError(-32601, `Method not found: ${method}`)
@@ -1223,6 +1344,10 @@ async function handle(method, params) {
       if (configAnswer === 'silent-drop') return new Promise(() => {})
       const session = existing(params.sessionId)
       const mode = params.configId === 'mode'
+      if (builtMode && params.configId === 'provider') {
+        if (builtMode === 'fixed') throw rpcError(-32602, 'Cannot change provider: CLINE_PROVIDER environment variable is set')
+        built.delete(params.sessionId)
+      }
       if (env.FAKE_ACP_STRICT_MODELS === '1' && params.configId === 'model' && !models().includes(params.value))
         throw rpcError(-32602, `Unknown model ${params.value}`)
       if (!(stickyMode && mode) && env.FAKE_ACP_IGNORE_CONFIG !== params.configId)
@@ -1310,6 +1435,7 @@ async function handle(method, params) {
       if (env.FAKE_ACP_BILLING === 'hang') return new Promise(() => {})
       return env.FAKE_ACP_BILLING ? JSON.parse(env.FAKE_ACP_BILLING) : {}
     default:
+      if (Object.hasOwn(ownAnswers, method)) return ownAnswer(method, params)
       throw rpcError(-32601, `Method not found: ${method}`)
   }
 }
@@ -1358,6 +1484,9 @@ const checklist = (sessionId, planId, entries) => {
   update(sessionId, named ? { sessionUpdate: 'plan_update', plan: { type: 'items', planId, entries } } : { sessionUpdate: 'plan', entries })
 }
 
+/** FAKE_ACP_COMMAND_STEPS: JSON, a slash command's name → what it does, as the steps of `steps`; none is a command that says nothing. */
+const commandSteps = JSON.parse(env.FAKE_ACP_COMMAND_STEPS ?? '{}')
+
 async function prompt({ sessionId, prompt: blocks }) {
   const session = existing(sessionId)
   if (env.FAKE_ACP_STORE) {
@@ -1382,6 +1511,10 @@ async function prompt({ sessionId, prompt: blocks }) {
     log('prompt-store', { sessionId, durable, ...(marker ? { marker: stored.includes(marker) } : {}) })
   }
   if (env.FAKE_ACP_AUTH === 'prompt' || needsLogin()) throw rpcError(-32000, 'Authentication required')
+  if (builtMode) {
+    if (!built.has(sessionId)) built.set(sessionId, session.mode)
+    log('built', { mode: built.get(sessionId) })
+  }
   // What each block was, for a test to assert what reached the agent: no bytes, only their kind and size.
   log('prompt-blocks', {
     sessionId,
@@ -1418,15 +1551,7 @@ async function prompt({ sessionId, prompt: blocks }) {
   const reply = []
   const say = (value, messageId) => {
     reply.push(value)
-    if (protocolV2) {
-      update(sessionId, {
-        sessionUpdate: 'agent_message',
-        content: [{ type: 'text', text: value }],
-        ...(messageId ? { messageId } : {}),
-      })
-      return
-    }
-    update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value }, ...(messageId ? { messageId } : {}) })
+    speak(sessionId, value, messageId)
   }
   if (keyword !== 'max-tokens' && session.maxTokensRemaining !== undefined) {
     const step = (session.maxTokensStep ?? 1) + 1
@@ -1483,7 +1608,12 @@ async function prompt({ sessionId, prompt: blocks }) {
   const queued = queuedReply()
   // The files the Host names by path come in a text block of their own, after the prompt's.
   const opens = blocks.length > 1 && /^read-attachments(?:\s|$)/u.test(blocks[0]?.text ?? '')
-  const scenario = queued ? replying(queued) : (scenarios[opens ? 'read-attachments' : keyword] ?? scenarios.echo)
+  const ownSteps = keyword?.startsWith('/') ? commandSteps[keyword.slice(1)] : undefined
+  const scenario = queued
+    ? replying(queued)
+    : ownSteps
+      ? () => run(inSession(ownSteps, sessionId), sessionId, say)
+      : (scenarios[opens ? 'read-attachments' : keyword] ?? scenarios.echo)
   queuedEdit(session, tool)
   const steers = []
   running.set(sessionId, steers)
@@ -1590,6 +1720,7 @@ function queuedEdit(session, tool) {
  * or until it is cancelled; `error` fails the turn with that message, as an agent that is not signed in does; with `code`
  * -32603 as an internal error after saying `text`, as Claude's adapter does when the model service refuses a request.
  * `run` names a scenario the turn goes through before `text`, as asking a question.
+ * A refusal rejects the prompt before the scenario runs and carries the supplied RPC error.
  */
 function queuedReply() {
   if (!env.FAKE_ACP_REPLY_QUEUE || !existsSync(env.FAKE_ACP_REPLY_QUEUE)) return undefined
@@ -1599,8 +1730,9 @@ function queuedReply() {
   return typeof entry === 'string' ? { text: entry } : entry
 }
 
-function replying({ text, until, error, code, ui, run }) {
+function replying({ text, until, error, code, ui, run, refuse }) {
   return async turn => {
+    if (refuse) throw rpcError(refuse.code, refuse.message, refuse.data)
     const { say, tool, sessionId } = turn
     while (until && !existsSync(until)) {
       if (cancelled.has(sessionId)) return { stopReason: 'cancelled' }
@@ -1687,6 +1819,14 @@ const scenarios = {
     say(`echo: ${input}`)
     return END
   },
+  /**
+   * `steps <JSON>`: what any harness sends in a turn, message by message, so that a harness's own requests and
+   * updates need no scenario of their own. A step is `{ say }`, `{ update }` (one `session/update`), `{ notify: { method,
+   * params } }`, `{ request: { method, params } }` (then says the answer as JSON, unless `quiet`), `{ await: '<method>' }` (until the client
+   * calls it, then says its params), `{ wait: ms }`, `{ stop: '<stopReason>', _meta? }`, `{ error: { code, message, data? } }` or `{ later: [steps], after: ms }`: that
+   * long from now the agent does those by itself, over v2 as a turn no prompt began.
+   */
+  steps: ({ sessionId, input, say }) => run(inSession(JSON.parse(input.trim().slice('steps'.length)), sessionId), sessionId, say),
   // Says how many earlier prompts this session holds, so a test can tell a new session from a continued one.
   recall: ({ session, say }) => {
     say(`recall: ${session.history.filter(entry => entry.role === 'user').length - 1} earlier`)

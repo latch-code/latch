@@ -312,7 +312,7 @@ extension PhoneModel {
     /** Attachments keep the session and, for an immediate steer, the turn selected before the upload. */
     @discardableResult func send(text: String, followUp: PhoneFollowUp = .send, steerRun: String? = nil, nextModel: PhoneModelChoice? = nil,
         attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, draftOwner: UUID? = nil,
-        autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
+        autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false, keepsClearing: Bool = false, sendAt: String? = nil) async -> Bool {
         let queue = followUp == .queue, steer = followUp == .steer
         awayFirstNew = nil
         guard transportReady else {
@@ -371,8 +371,10 @@ extension PhoneModel {
             if let nextModel, sessionId != nil { fields["model"] = .object(["providerId": .string(nextModel.providerId), "model": .string(nextModel.model)]) }
             if steer { fields["steer"] = .bool(true) }
             else if queue { fields["queue"] = .bool(true) }
+            // The Host sends it then: one a session, listed with what waits.
+            else if let sendAt { fields["queue"] = .bool(true); fields["sendAt"] = .string(sendAt) }
             else if sessionId == nil { fields["mode"] = .string("agent") }
-            let fresh = sessionId.map { clearing.contains($0) && !queue && !steer } ?? false
+            let fresh = sessionId.map { clearing.contains($0) && !queue && !steer && !keepsClearing } ?? false
             if fresh { fields["freshContext"] = .bool(true) }
             if !fileRefs.isEmpty {
                 guard let selected else { throw NativeFailure.forbidden }
@@ -384,6 +386,11 @@ extension PhoneModel {
             if sent, fresh, pending.isEmpty, let selected { clearing.remove(selected) }
             return sent
         } catch { noteWriteFailure(error); report(error); return false }
+    }
+    /** A press on the goal strip: the Harness's own command as the person's message. Their draft and 清空上下文 wait for what they type. */
+    func runGoalCommand(_ command: String, session: String) async {
+        guard sessionId == session, detail["summary"]["id"].string == session, pending.isEmpty, !busy else { return }
+        await send(text: command, followUp: PhoneSessionGoal.followUp(currentSummary != .null ? currentSummary : detail["summary"]), keepsClearing: true)
     }
     func sendTeamRound(_ round: PhoneMemberMentions.Round, draft: String, session: String, hasMaterials: Bool) async -> Bool {
         guard round.reason == nil, sessionId == session, detail["summary"]["id"].string == session, pending.isEmpty,
@@ -478,7 +485,7 @@ extension PhoneModel {
         do {
             beginSubmission(request, promptSession: promptSession, control: control, retry: retried)
             let asyncAnswer = PhonePending.questionAnswerTarget(request) != nil && (try? NativeJSON.decode(request.body))?["asyncReply"].string != nil
-            let value = try await workspace.submit(request, explain: attached || control != nil || asyncAnswer || PhoneDispatchReview.isAnswer(request),
+            let value = try await workspace.submit(request, timeoutSeconds: control == .interrupt ? 60 : 15, explain: attached || control != nil || asyncAnswer || PhoneDispatchReview.isAnswer(request),
                 retryAnswered: { (attached && $0.code == "attachment-released") ||
                     (asyncAnswer && $0.status == 409 && ["question-target-changed", "question-answering", "question-answered", "question-closed"].contains($0.code)) },
                 mustBePending: retried && (control != nil || asyncAnswer))
@@ -608,6 +615,7 @@ extension PhoneModel {
         case "queue-order": return "队列顺序已变化，请按最新顺序操作。"
         case "queue-content-changed": return "消息刚刚更新，请重试。"
         case "queue-run-changed": return "当前轮次已变化，请重新查看队列后再确认。"
+        case "queue-run-unsettled": return "这一轮没有正常结束，这条消息没有发出。请核对后再发送。"
         case "queue-settled", "queue-not-found": return "这条消息已处理，请查看最新队列。"
         case "queue-steer-unavailable", "steer-unavailable": return "未能引导本轮，请查看这条消息的排队状态。"
         case "task-running": return "本轮还在进行，结束后可从队首发送。"
@@ -761,6 +769,31 @@ extension PhoneModel {
         let summary = id == sessionId ? currentSummary : (snapshot["tasks"].array.first { $0["id"].string == id } ?? .null)
         if let run = context.runId ?? Self.stopRun(summary) { fields["runId"] = .string(run) }
         if await performControl(path: Self.cancelPath(id), fields: fields, context: context) == false { feel(.error) }
+    }
+    /** The run 立即结束 is offered for once its stop has been waited for (`PhoneForcedStop`). */
+    var forceableRun: String? { PhoneForcedStop.offered(currentSummary, catalog: snapshot["catalog"], stopping: stoppingCurrent) }
+    /** Goes beside the stop that is still waited for, never in its place. */
+    func forceStop(_ run: String) async {
+        guard let id = sessionId, run == forceableRun, transportReady, let workspace, let request = forcedStop.begin(run) else { return }
+        let current = generation
+        do {
+            try await workspace.forceStop(sessionId: id, runId: run, requestId: request)
+            guard generation == current else { return }
+            forcedStop.end(unknown: false)
+        } catch {
+            guard generation == current else { return }
+            let unknown = error as? NativeFailure == .resultUnknown
+            forcedStop.end(unknown: unknown)
+            if !unknown { report(error) }
+            feel(.error)
+        }
+        await refresh()
+    }
+    /** The person began to write in the empty input. */
+    func warmSession() {
+        guard let id = sessionId, canRun, transportReady, hasContentWindow, let workspace,
+              sessionWarmth.begin(currentSummary, catalog: snapshot["catalog"], now: Date()) else { return }
+        Task { await workspace.warmSession(id) }
     }
     func reject(_ id: String, context: PhoneDecisionContext? = nil) async {
         guard transportReady else {

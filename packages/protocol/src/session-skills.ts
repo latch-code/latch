@@ -23,7 +23,7 @@ export function readSessionSkills(value: unknown): SessionSkill[] | undefined {
       || (description !== undefined && (typeof description !== 'string' || description.length > 1000))
       || (typeof description === 'string' && scalarUtf8Length(description) === undefined)
       || typeof invocation !== 'string'
-      || (invocation !== `$${name}` && invocation !== `/skill:${name}`)
+      || (invocation !== `$${name}` && invocation !== `/skill:${name}` && invocation !== `/${name}`)
       || seen.has(invocation)
       || (scope !== undefined && (typeof scope !== 'string' || !SCOPES.has(scope)))
     )

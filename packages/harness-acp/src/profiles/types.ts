@@ -1,19 +1,62 @@
 import type {
+  CommandControl,
+  CommandRefusal,
   HarnessMcpServer,
   HarnessPluginReport,
   ModeGlyph,
   ModeTier,
   ModelCapabilities,
   ModelWire,
+  SessionCommandScope,
   SessionConfigOption,
   Subagent,
   SubagentWorkspaceMode,
 } from '@latch-code/protocol'
 import type { ModelRoute } from '@latch-code/sdk'
 import type { QuotaReport } from '../quota.ts'
-import type { ToolFields, TurnTokens } from '../protocol.ts'
+import type { RpcError, ToolFields, TurnTokens } from '../protocol.ts'
+import type { AgentAsk } from '../questions.ts'
 import type { ReleaseLookup } from '../update-command.ts'
+import type { AcpDialectFactory } from '../wires/dialect.ts'
 import type { WireKind } from '../wires/index.ts'
+import type { FailureCode } from './failure-codes.ts'
+
+/** An answer to an ask that moves the harness to another mode, because the person chose that (leaving a plan, say). */
+export interface ModeAnswer {
+  /** Exact, or a prefix ending in '*'. */
+  optionId: string
+  /** The asked call's kind, where the harness reuses a plain option ID. */
+  toolKind?: string
+  /** Only one in `modeLadder`. */
+  mode: string
+  /**
+   * The harness goes back to the mode it had before the plan, which is `mode` where Latch set the plan: a mode it may
+   * already return to by itself is not narrowed to it.
+   */
+  returns?: true
+}
+
+/** How a harness asks for its plan's approval with a form (`elicitation/create`) instead of a permission request. */
+export interface PlanForm {
+  /** Its mode while planning: the form counts only in it. */
+  plan: string
+  /** What its message begins with, and the choices of its only field: any other form is a question. */
+  message: string
+  choices: readonly [approve: string, ...others: string[]]
+  /** The mode it leaves the plan for on the first choice, as a `ModeAnswer` that `returns`. */
+  mode: string
+}
+
+export interface PlanAsk {
+  /** The mode in which it only plans. */
+  readonly plan: string
+  /** The mode in which it asks before everything, or a wider one its answers themselves say it goes on in. */
+  readonly upTo: string
+  /** The call that asks, by its name or title, beside a call of ACP's kind for a mode switch. */
+  readonly tool?: string
+  /** Or an option that no other request of its offers. */
+  readonly option?: string
+}
 
 /**
  * How Latch drives one harness's own permission settings. Host-only: none of this reaches the browser except the
@@ -21,7 +64,7 @@ import type { WireKind } from '../wires/index.ts'
  * sandbox, so every ACP session stays full access (L3).
  */
 export interface AcpPermissionProfile {
-  /** Whether the harness asks before running tools at all. */
+  /** `prompts` only where, by default, neither edits nor ordinary commands run unasked. What does is said in `notes`. */
   approvals: 'prompts' | 'none'
   /** Applied after the definition's own variables, so a definition cannot override them. */
   defaultEnv: Record<string, string>
@@ -29,6 +72,8 @@ export interface AcpPermissionProfile {
   expectedMode?: string
   /** Strictest → widest. Modes outside the ladder count as wider. */
   modeLadder?: readonly string[]
+  /** The modes are Latch's own, held by an extension it starts the harness with: no command may change them. */
+  latchModes?: true
   /**
    * Latch's word for each mode in the ladder and one line on what the harness really does there, at most one mode per
    * tier. Display only: clients order and title the menu by it, and a mode left out shows under the harness's own name.
@@ -44,12 +89,17 @@ export interface AcpPermissionProfile {
   /** Permission option IDs never shown; exact IDs, or prefixes ending in '*'. */
   hiddenOptionIds?: readonly string[]
   /**
-   * Answers to an ask that move the harness to another mode, because the person chose that (leaving a plan, say). Matched
-   * by option ID, and by the asked call's kind when the harness reuses a plain option ID. Latch records the mode as the
-   * person's choice before the answer reaches the harness, so the switch that follows is not taken as the agent widening
-   * its own mode. Only modes in `modeLadder`.
+   * Answers that move the harness to another mode. Latch records the mode as the person's choice before the answer
+   * reaches the harness, so the switch that follows is not taken as the agent widening its own mode. Only answers that
+   * allow: a rejection needs no right to and waits for no audit entry, so one that ends a plan is hidden instead.
    */
-  modeAnswers?: ReadonlyArray<{ optionId: string; toolKind?: string; mode: string }>
+  modeAnswers?: readonly ModeAnswer[]
+  planForm?: PlanForm
+  /**
+   * The harness's request to leave its plan, where Latch has no mode for what each answer does (`modeAnswers`): once the
+   * person allows it, the mode the harness reports next is followed as far as the one before the plan, or `upTo`.
+   */
+  planAsk?: PlanAsk
   /** Whether the harness reports its mode so Latch can read it back. */
   readback: 'mode' | 'none'
   /** `pattern` is a RegExp source tested against `initialize.agentInfo.version`. */
@@ -70,6 +120,56 @@ export interface AcpPermissionProfile {
   notes: string[]
 }
 
+/** A command of the harness's own, or some uses of it, that Latch does not send (`command-refused`). */
+export interface CommandRule {
+  /** Every name and alias it answers to; lower case with `ignoreCase`. */
+  readonly names: readonly string[]
+  readonly why: CommandRefusal
+  /** Refused only with one of these as its first word, in lower case; `''` is the command alone. */
+  readonly only?: readonly string[]
+  /** Refused with any first word but these, in lower case; `''` is the command alone. */
+  readonly except?: readonly string[]
+  /** Refused with one of these options among its words, in lower case, alone or as `--option=value`. */
+  readonly anywhere?: readonly string[]
+  /** The control of Latch's that does the same. */
+  readonly instead?: CommandControl
+}
+
+/**
+ * What Latch does with the harness's own commands besides sending them. Everything else goes as typed. It changes
+ * nothing at launch, so `version` stays.
+ */
+export interface CommandPolicy {
+  /** It takes a command's name in any case. */
+  readonly ignoreCase?: true
+  /** It takes white space between the slash and the name. */
+  readonly spaced?: true
+  /** Characters besides a space that end a command's name (omp's `/name:words`). */
+  readonly separators?: string
+  /** Neither a project nor a person can add a command to it, so what it does not list it does not have. */
+  readonly builtinOnly?: true
+  /** Its own commands left out of the menu for doing nothing here. Typed, they are still sent. */
+  readonly hidden?: readonly string[]
+  /** Its own commands that it runs but leaves out of its list, for the menu. One it lists itself is shown as it lists it. */
+  readonly adds?: ReadonlyArray<{ readonly name: string; readonly description: string }>
+  /**
+   * Its own commands, aliases included, after which its model sees none of the conversation though the session keeps its
+   * ID and nothing says so: the next message begins a session of its own. A wire that learns where the harness went on
+   * reports that instead (`SESSION_MOVED_UPDATE`).
+   */
+  readonly clears?: readonly string[]
+  /** Its own commands, aliases included, by which a person names the session. */
+  readonly renames?: readonly string[]
+  readonly refused?: readonly CommandRule[]
+}
+
+/** What a harness says of a command it lists outside ACP's own fields. */
+export interface CommandDetails {
+  aliases?: readonly string[]
+  /** Only where the harness runs that one rather than its own command of the same name. */
+  scope?: SessionCommandScope
+}
+
 /** One `session/update` as the agent sent it: `sessionUpdate` names the kind, the rest is untrusted. */
 export type SessionUpdate = { sessionUpdate: string } & Record<string, unknown>
 
@@ -77,16 +177,20 @@ export type SessionUpdate = { sessionUpdate: string } & Record<string, unknown>
 interface ExtensionAsk {
   toolCall: { toolCallId: string; title: string; name?: string; kind?: string; rawInput?: unknown }
   options: Array<{ optionId: string; name: string; kind: 'allow_once' | 'reject_once' }>
+  /** What it asks is to go on with this plan (Markdown), which is then shown and answered as one (`planAnswers`). */
+  plan?: string
 }
 
 /**
  * A request a harness sends outside ACP. `ask`: put to the person as an approval in the session, and `answer` turns the
- * chosen option (undefined when nobody chose, as on a stop) into the harness's own reply. `decline`: answered at once,
- * with a line in the session that says what it asked. Either returns undefined for params it cannot read, which then
- * get the usual reply to an unknown request.
+ * chosen option (undefined when nobody chose, as on a stop) into the harness's own reply, or throws the error it gets.
+ * `question`: put to them as a question, on the card of the built-in harness's own. `decline`: answered at once, with a
+ * line in the session that says what it asked. Each returns undefined for params it cannot read, which then get the
+ * usual reply to an unknown request.
  */
 export type ExtensionRequest =
   | { readonly ask: (params: unknown) => ExtensionAsk | undefined; readonly answer: (optionId: string | undefined) => unknown }
+  | { readonly question: (params: unknown) => AgentAsk | undefined }
   | {
       /** `rejected`: the request was an ask for the person, so it is also recorded as automatically refused. */
       readonly decline: (params: unknown, agentName: string) => { note: string; reply: unknown; rejected?: true } | undefined
@@ -101,12 +205,23 @@ interface HarnessExtensions {
   readonly notifications?: Readonly<Record<string, (params: unknown, sessionKey: string) => SessionUpdate | undefined>>
 }
 
+/** The harness asks the model's service again after an error: the `attempt`th time, of at most `of`, in `waitMs`. */
+export interface RetryReport {
+  attempt?: number
+  of?: number
+  waitMs?: number
+  reason?: string
+}
+
 /**
- * A chunk in which the harness reports retrying a model call, rather than the model writing. `attempt`: it waits and
- * asks the service again. `interrupted`: the reply broke off and is being generated again. `restart`: the first text of
- * the reply generated again.
+ * What an error written as a reply was about: the model service, the account's own limit, the login, a full context, a
+ * history the service refuses for good, the CLI's own list of models, or something else. `endsProcess`: the process
+ * keeps failing the same way, so the next message needs another one.
  */
-export type RetryReport = { kind: 'attempt'; attempt: number; of: number; reason: string } | { kind: 'interrupted' } | { kind: 'restart' }
+export interface TerminatedReply {
+  kind: 'service' | 'quota' | 'login' | 'context' | 'history' | 'model-list' | 'other'
+  endsProcess?: true
+}
 
 /**
  * A call the harness says it refused itself before it ran, without asking: its model reviewed it (`model`) or its own rules
@@ -122,6 +237,19 @@ export interface ProjectedChild {
   sessionId: string
   parentSessionId: string
   title?: string
+  /**
+   * Set when nothing but the ID of a call, given here, says whose it is. Such a call is the session's own while no
+   * subagent of that ID is known, and stays so once it has a row there.
+   */
+  callId?: string
+}
+
+/** How a subagent the session started ended, as a call of the session's says. */
+export interface ChildEnd {
+  sessionId: string
+  outcome: 'done' | 'failed' | 'cancelled'
+  /** What it answered, or why it failed. */
+  text?: string
 }
 
 /**
@@ -158,6 +286,8 @@ export type SubagentCallAction =
       readonly targetIds?: readonly string[]
       readonly settled: boolean
     }
+  /** It does not say yet whether it starts one: it has no row until it does, or until the person is asked about it. */
+  | { readonly kind: 'undecided' }
 
 export type LoginStatus = 'authenticated' | 'unauthenticated' | 'unknown'
 
@@ -440,6 +570,21 @@ export interface HarnessProfile {
   }
   /** The protocol the harness speaks. Absent: ACP. */
   readonly wire?: WireKind
+  /** Where it takes longer than others to its first answer (`AcpAgentOptions.handshakeTimeoutMs`). */
+  readonly handshakeTimeoutMs?: number
+  /** Over ACP: how it takes text into a running turn, forks its record or begins turns itself, by methods of its own. */
+  readonly dialect?: AcpDialectFactory
+  /** Which of the failures a client has a next step for this turn's error was, by the kind the harness names in it. */
+  failureCode?(error: RpcError): FailureCode | undefined
+  /**
+   * Over ACP: whether an error says that nobody is signed in, where the harness gives it another code than ACP's; false
+   * where it gives ACP's code to an error that is none. Undefined: the code says it.
+   */
+  notSignedIn?(error: RpcError): boolean | undefined
+  /** Whether it refused a prompt, none of it taken, because a turn of its own still runs: it is sent again for a while. */
+  promptBusy?(error: RpcError): boolean
+  /** Why it cancelled a turn that nobody stopped, as its answer to the prompt says. */
+  cancelReason?(answer: unknown): string | undefined
   /**
    * Whether a value the agent reports for `configId` is the one asked for though written differently (OpenCode 1.4 to
    * 1.14 reads a model back with its level appended). 核对 counts only such a match, or the same value, as applied.
@@ -499,6 +644,11 @@ export interface HarnessProfile {
    * (`storeAccess.launchCode`) is part of the definition's fingerprint, as the program's path is (Qwen Code).
    */
   readonly selfUpdates?: true
+  /**
+   * What a person can do about a start the program itself refused, told by a fixed line of its stderr, which is never
+   * passed on. Undefined for any other failure.
+   */
+  readonly startRefusal?: (stderr: string) => string | undefined
   /**
    * A command that says whether the harness is logged in, without a prompt or a session. Only a clear answer is an answer:
    * `read` returns `unknown` for anything else. The output never leaves `read`, since it may hold an account or part of a key.
@@ -606,28 +756,57 @@ export interface HarnessProfile {
    */
   readonly keepLeadingSlashCommand?: true
   /**
+   * The harness runs its commands wherever they stand alone in a prompt, not only at its start: those it has without
+   * being asked, for the prompt that goes out before it lists any. What Latch adds to a prompt then names none of them
+   * (`runtime/commands-anywhere.ts`); the person's own words stay as they are.
+   */
+  readonly commandsAnywhere?: readonly string[]
+  /**
    * Rewrites one `session/update` into what ACP says before Latch reads it, where this harness says the same thing its own
    * way. Returns the update to read; it never adds what the harness did not send.
    */
   normalizeUpdate?(update: SessionUpdate): SessionUpdate
-  /** Reads a chunk that reports a retry. Absent, or undefined for a chunk: it is the model's text or thinking. */
+  /** Reads an update that only reports a retry. Absent, or undefined for an update: it is what it says it is. */
   readRetry?(update: SessionUpdate): RetryReport | undefined
   /** Reads a tool call update that reports the harness refusing the call itself. Absent, or undefined: it says no such thing. */
   readDenial?(update: SessionUpdate): ToolDenial | undefined
   /**
-   * Reads a permission request that asks the person to approve a plan before the harness goes on, as the harness asks
-   * it: the plan's text (Markdown). Its own options answer it. Absent, or undefined: it is no plan.
+   * The mode a call takes the harness to for the rest of the turn, where it lets its model switch without asking anybody or
+   * reporting the mode. Absent, or undefined: the call switches none.
    */
+  readModeSwitch?(call: { kind?: string; rawInput?: unknown }): string | undefined
   /**
    * The only options that may answer a plan with 「按计划执行」, by ID. An option that also switches the mode
    * (`permission.modeAnswers`) is offered only when that mode is not wider than the profile's `expectedMode`; every other
    * allowing option of a plan's ask is hidden. Absent or empty: a plan has no allowing answer.
    */
   planAnswers?: readonly string[]
+  /**
+   * Reads a permission request that asks the person to approve a plan before the harness goes on, as the harness asks
+   * it: the plan's text (Markdown). Its own options answer it. Absent, or undefined: it is no plan.
+   */
   readPlan?(
     toolCall: { name?: string | null | undefined; kind?: string | null | undefined; rawInput?: unknown },
     options: ReadonlyArray<{ optionId: string }>,
   ): string | undefined
+  /**
+   * Reads a permission request by which the harness asks the person a question of its model's (Qwen Code), from the call
+   * as sent. Its reply is the whole answer to the request. The runtime reads only a call that could do nothing but ask
+   * (`asksOnly`), so allowing a real call is never the answer to a question. Absent, or undefined: it is no question.
+   */
+  readQuestion?(toolCall: Record<string, unknown>, options: ReadonlyArray<{ optionId: string; kind: string }>): AgentAsk | undefined
+  /**
+   * What a permission request says of its call beside ACP's own fields and the person needs in order to answer, by name,
+   * from the call as sent: shown with the call's arguments, while the options keep their own words. `plan`: it asks to go
+   * on with that plan. Absent, or undefined: nothing.
+   */
+  readAskDetails?(toolCall: Record<string, unknown>): Record<string, string> | undefined
+  /**
+   * What the harness marks on a form it sends (`elicitation/create`'s `_meta`): `own-words` where it takes the person's
+   * own words for any of its choices, `secret` where the form collects secrets, which Latch never asks for. Absent, or
+   * undefined: the form is as ACP describes it.
+   */
+  readForm?(meta: Record<string, unknown>): 'own-words' | 'secret' | undefined
   /**
    * For a harness that sends a subagent's updates and requests on the session that started it, each marked as the
    * subagent's, instead of on the subagent's own session: the subagent, and the update or asked call as it would arrive
@@ -638,7 +817,7 @@ export interface HarnessProfile {
    * Reads an update of a session's own call that says how a subagent the call started ended, for a harness that reports
    * no state of its subagents otherwise. Undefined: it says no such thing, or the subagent goes on.
    */
-  readChildEnd?(update: SessionUpdate): { sessionId: string; outcome: 'done' | 'failed' } | undefined
+  readChildEnd?(update: SessionUpdate): ChildEnd | undefined
   /**
    * Recognizes a parent session's own subagent delegation, follow-up message or termination call (`tool_call` /
    * `tool_call_update`), coalescing it with `subagent_update` or `readProjectedChild` when child events also stream.
@@ -665,12 +844,14 @@ export interface HarnessProfile {
    * session's `gateway.hiddenConfig` is applied as well.
    */
   readonly hiddenConfig?: readonly string[]
-  /**
-   * Its own commands that change its permission mode without reporting the change over ACP (Grok's
-   * `/always-approve`): left out of the commands a session lists, and a prompt that starts with one is refused, so the
-   * mode Latch records cannot silently stop being the one the harness runs in.
-   */
-  readonly modeCommands?: readonly string[]
+  /** Its own modes Latch never lists, starts with or sets. One reported all the same counts as wider than any other. */
+  readonly hiddenModes?: readonly string[]
+  /** It announces that it takes pictures and then reads only the text (Cline). */
+  readonly noImages?: true
+  /** Its own commands that are not sent, or not listed. Applies to the menu, every prompt and every addition to a turn. */
+  readonly commands?: CommandPolicy
+  /** Reads a listed command's `_meta`. A wire of Latch's own reports these itself. */
+  readCommand?(command: Readonly<Record<string, unknown>>): CommandDetails | undefined
   /**
    * Chinese notes on what of the person's own the harness applies in a session in `cwd` beyond what Latch shows, read
    * from its home when a session on its own login binds (Grok's saved 「Always allow」 answers). `env`: the session's
@@ -756,11 +937,18 @@ export interface HarnessProfile {
    */
   readonly thinkingPerModel?: true
   /**
+   * The model a new session reports is not always the one it runs, so a model a person chose is set and read back even
+   * when the session already reports it.
+   */
+  readonly reportedModelMayDiffer?: true
+  /**
    * A session it opens again (`session/resume`, `session/load`) reports its default model and thinking, not what the
    * session was set to. The driver sets what the session last showed again before the next prompt, as it sets a draft's
    * choices, and a reading of such an option after a restart says nothing about an unanswered change.
    */
   readonly resumeResetsOptions?: true
+  /** Options, by ID, whose change breaks off the turn that runs: Latch changes them between turns only. */
+  readonly betweenTurns?: readonly string[]
   /**
    * Its ACP server steers a running turn when given another `session/prompt` (text or attachments), answering the
    * superseded `session/prompt` with `end_turn` and the turn's usage so far while the new request owns the rest of the
@@ -768,10 +956,10 @@ export interface HarnessProfile {
    */
   readonly promptSteer?: true
   /**
-   * The replies its CLI sends, ending the turn as `end_turn`, for a turn it terminated without saying why over ACP. A
-   * turn whose whole reply is one of them ends as failed; a reply that only contains the text stays a reply.
+   * Its CLI writes an error of its own into the reply and ends the turn as `end_turn`. Given the last paragraph of a
+   * turn's reply, whole and with nothing after it: which error it is, or undefined for words of the model's.
    */
-  readonly terminatedReplies?: readonly string[]
+  terminatedReply?(paragraph: string): TerminatedReply | undefined
   readonly thinkingInModel?: true
   /** A documented process setting, presented as configured rather than independently reported by the Agent. */
   launchThinking?(model: string | undefined, selected?: { model: string; value: string }): SessionConfigOption | undefined

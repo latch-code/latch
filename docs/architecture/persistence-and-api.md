@@ -46,22 +46,24 @@ sources:
 | `plugin-settings/`、`plugin-services/`、`plugin-packages/`、`plugin-data/<pluginId>/` | 插件普通值与秘密值（strict `0600`）、托管服务固定端口 `ports.json` 与 `0700` 家目录、自定义插件资产与页面沙箱数据 |
 | `mcp/servers.json`、`mcp/secrets.json`、`mcp-ended.json` | MCP 服务器定义、秘密值与登出待清理标记（`0700`/`0600`） |
 | `sessions-meta.json`、`session-folders.json`、`general-home.json`、`history-imports.json`、`task-create-receipts.json(.log)` | 跨 Harness 会话元数据与审批/取消/交付/配置回执、自有会话文件夹映射、通用家迁移记录、历史接入回执、最近 4,096 条跨机建会话回执日志 |
-| `sessions/runtime-store/`（`runtime.lock`）、`harnesses/<id>/acp-store/`（`acp.lock`） | Standard 与 ACP 的每会话单文件存储：`index.json`（顺序、删除墓碑与建会话回执）+ `sessions/<id>.json`；另含 `harnesses/quota-resets.json`（额度重置幂等回执） |
+| `sessions/runtime-store/`（`runtime.lock`）、`harnesses/<id>/acp-store/`（`acp.lock`） | Standard 与 ACP 的每会话单文件存储：`index.json`（顺序、删除墓碑与建会话回执）+ Standard 的 `sessions/<id>.json`（整份替换）或 ACP 的 `sessions/<id>.jsonl`（只追加）；另含 `harnesses/quota-resets.json`（额度重置幂等回执） |
 | `queues.json`、`questions.json`、`review-notes/`、`session-reviews/`、`snapshots/`、`attachments/`、`file-references/` | 排队输入、提问与异步回答回执、行级反馈、跨 Agent 会话审查、每轮文件快照、分片附件私有存储、会话提及路径索引 |
 | `agents/`（`custom.json`、`mentions.json`、`agent-batches.json`、`plugin-triggers.json`、`plugin-replies.json`、`github-wakes.json`、`rooms/`、`avatars/`）、`automations.json`、`handoffs/handoffs.json`、`work/`（`items.json`、`threads/`、`teams.json`、`team-presets.json`）、`native/` | 我的 Agent 生态、定时、交接、待办/讨论/团队/编制以及手机中继配置与目录信任 |
 
 ### 启动次序、单会话增量落盘与崩溃恢复
 
 - **两段启动次序。** `pnpm start`：获取 `host.lock` → 核对无未取锁运行实例 → 清理插件旧代并加载 `--plugin` → （macOS）按需构建确认组件 → `startServer` → 写 `host.json`。`startServer` 内部严格按序：校验 `0700` 数据目录 → 打开并校验审计链 → Host 身份 → `policy.json` → 设备与撤销重放 → 运行目录 → 配置/MCP/插件设置 → 时间机器排除 → TLS 材料 → 启动目录与项目可用性 → 挂载插件与 Harness → 打开监听入口 → 写 `host.started` → 写 `project-context.json`。
-- **单会话文件原子落盘与行级字节缓存。** 所有配置写入采用「同目录临时文件 → fsync → 原子 rename → 目录 fsync」；损坏配置报 500 `config-corrupt` 并保留现场。会话存储先写变更的 `sessions/<id>.json` 并同步目录，再写 `index.json`，确保回执绝不早于所属会话落盘：
+- **每会话一个文件，崩溃后读到的总是某次完整提交。** 所有配置写入采用「同目录临时文件 → fsync → 原子 rename → 目录 fsync」；损坏配置报 500 `config-corrupt` 并保留现场。会话存储先写变更的会话文件，再写 `index.json`，确保回执绝不早于所属会话落盘：
   - 单会话文件损坏仅挂起该会话（计入 `heldTaskIds`，阻止待办误删关联），不影响其他会话；索引不一致或损坏直接拒绝启动且不改文件。旧单文件 `runtime.json` / `acp.json` 迁移逐字节核验一致后删除原文件。
-  - ≥ 8 MiB 的大体积会话异步计算 UTF-8 SHA-256 并复用同一字节缓冲落盘；ACP 进一步对已冻结的不可变消息行按对象引用缓存 UTF-8 字节（全局上限 128 MiB LRU），提交时仅序列化变更行后逐字节拼接。
+  - Standard 每次提交整份替换会话文件，≥ 8 MiB 的会话异步计算 SHA-256。
+  - ACP 的会话文件是只追加的记录（`packages/core/src/node-kit/session-log.ts`）：一次提交把变更的记录与一行提交行（带覆盖整次提交的 CRC-32）一次写入并 `datasync`，代价只随变更量增长。打开时从末尾找到最后一个校验通过的提交，其后的内容视为中断的写入，下次写入时截去（其中若有完整却校验不过的提交，先留一份到 `unlisted/`）；中途任一提交校验不过则挂起该会话。过时记录超过现有内容一倍时在会话空闲时重写文件。旧版的 `sessions/<id>.json` 照常读取，启动 10 秒后在后台逐个改写，新文件读回无误后才删除旧文件。
+  - ACP 启动时只解析每个会话的概要记录（标题、状态、选项与「哪些行没有结算、有没有附件」等），消息行留在文件里，到有人打开、发送或需要恢复时才整份载入；搜索、预览与导出只从文件挑出要用的行，不载入会话。消息行的损坏因此在第一次读到时才发现，同样只挂起该会话；文件句柄不足等读取失败回 503 `storage-unavailable`，下次读取重试。
 
 | 恢复与重试场景 | 状态机契约 |
 | --- | --- |
 | 重试创建 / 输入 / 审批 / 取消 | 同设备同 `requestId` 同参跨重启返回原会话或原回执（`replay: true`）；同号异参返回 409 `request-conflict`；已删会话重试创建返回 410 `task-deleted`。 |
 | Host 崩溃或重启恢复 | 遗留的运行中、待审批或未完工具批次一律转 `interrupted`，旧审批作废且绝不自动续跑；已启动无结果的工具标 `TOOL_OUTCOME_UNKNOWN`（要求先人工核对副作用，绝不自动重放），未启动标 `TOOL_NOT_STARTED`。 |
-| 存储提交失败 | 立即拒绝新写入并取消活跃运行，防止无持久化的幽灵副作用。 |
+| 存储提交失败 | 250 ms 与 1 秒后各重试一次，仍失败则只取消这个会话的运行，并以 503 `storage-unavailable` 拒绝它的操作（磁盘已满会写明）；其他会话照常，读取不受影响。未写入的内容留在内存，按 1、2、4、8、15 秒的间隔继续重试，下一次操作也会立即重试，成功一次即恢复，不需要重启。外部会话或索引已进入持续重试时，较早写入的失败不会拒绝后来请求的重试，后来请求等待实际写入结果。索引写不进去时只有创建与删除会话等需要索引的操作被拒绝。被拒绝的创建不留会话，被拒绝的删除保留会话，没有写入的输入不会发出；同一 `requestId` 重试按此重新执行。 |
 
 ### 10 个配置串行锁域与并发互斥次序
 
@@ -135,9 +137,11 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | --- | --- | --- |
 | `GET /snapshot(?part=attention)`、`GET /events`、`GET /tasks/:id`、`GET /tasks/:id/history` | `view`（按 `dataScope` 与正文窗口实时裁剪投影） | 全局快照、40ms 合并 SSE 事件流、会话详情与游标分段历史 |
 | `POST /tasks`、`GET /tasks/by-request/:requestId`、`GET /handoff-target` | `run`（`pluginCreation` 限本机 `admin` + `all`；私有来源分叉/编辑另需 `all`） | 创建会话（L3 写启动审计）、跨机创建回执核对、跨电脑交接目标探测 |
-| `POST /tasks/:id/prompt`、`/tasks/:id/queue…`、`/tasks/:id/questions/:qid/answer` | `run`（读排队编辑正文另需 `view`；私有会话另需 `all`） | 发送或入队消息、队列增删改调序、`steer` 追加、`resume` 一键恢复与 `clear` 批量清理、回答表单或提交异步回答（携带所见的 `asyncReply`） |
+| `POST /tasks/:id/prompt`、`/tasks/:id/queue…`、`/tasks/:id/questions/:qid/answer` | `run`（读排队编辑正文另需 `view`；私有会话另需 `all`） | 发送或入队消息（`queue` 可带 `sendAt`，[到点发送](routing-and-sessions.md#排队输入)）、队列增删改调序、`steer` 追加、`interrupt` 打断并发送、`resume` 一键恢复与 `clear` 批量清理、回答表单或提交异步回答（携带所见的 `asyncReply`） |
 | `PATCH` / `DELETE /tasks/:id`、`POST /tasks/batch`、`POST /tasks/:id/attend` | `run`（`attend` 的 `opened` 仅需 `view`；私有会话另需 `all`） | 元数据修改、带可选临时产物/工作树释放的删除、批处理与看板已读核对 |
-| `POST /tasks/:id/cancel`、`…/stop-subagent`、`…/keep-waiting`、`…/computer-stop` | `view` | 停止运行、停子 Agent、推迟静默提示、停止本机操控工具 |
+| `POST /tasks/:id/cancel`、`…/stop-subagent`、`…/stop-background`、`…/keep-waiting`、`…/computer-stop` | `view` | 停止运行（`force` 须带 `runId`）、停子 Agent、停一项后台工作、推迟静默提示、停止本机操控工具 |
+| `POST /tasks/:id/background-command` | `run`（私有会话另需 `all`） | 先审计，再把 `messageId` 那条追加所等的前台命令转到后台；已经结束或转不了答 `409 command-not-movable` |
+| `POST /tasks/:id/warm` | `run` | 先审计，再为空闲的外部 Harness 会话提前启动进程：每会话每分钟至多一次，与 Agent 预热共用每设备与全机上限；不合适只答 `{ accepted: false }` |
 | `POST /approvals/:id` | 拒绝 `view`；批 R1 `approve:standard`；批 R2 `approve:elevated`；批 L3 `run` | 串行审批决定与可选拒绝附言 |
 | `POST /tasks/:id/config`、`GET …/config-requests/:rid`、`POST …/check` | 修改与核对 `run`（放宽 Standard 档位另需对应批准权）；查回执限原设备 `view` | 会话配置变更与空闲只读核对 |
 | `POST /search`、`GET /prompts`、`PUT` / `DELETE /prompts/:id` | 搜索与读模板 `view`；写删模板 `admin` | 会话正文搜索与提示模板 |

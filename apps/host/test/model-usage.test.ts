@@ -249,13 +249,14 @@ describe('the month’s sums', () => {
     // A start reads the sums, not the month: what they say is what is counted while they match the file.
     await writeFile(totals, JSON.stringify({ ...saved, use: { 'service:deepseek': { tokens: 999, cost: {}, sent: 9, costed: {} } } }))
     expect((await open()).used('service:deepseek').tokens).toBe(999)
-    // Another size, another shape or an unknown field: the ledger is counted again and the sums rewritten.
+    // Another size, another shape, an unknown field or a write cut short: the ledger is counted again and the sums rewritten.
     for (const broken of [
       JSON.stringify({ ...saved, version: 1, use: {} }),
       JSON.stringify({ ...saved, bytes: saved.bytes + 1, use: {} }),
       JSON.stringify({ ...saved, extra: true, use: {} }),
       JSON.stringify({ ...saved, month: '2026-10', use: {} }),
-      'not json',
+      JSON.stringify(saved).slice(0, -2),
+      '',
     ]) {
       await writeFile(totals, broken)
       expect((await open()).used('service:deepseek')).toEqual({ tokens: 120, cost: { CNY: 700 }, sent: 1, costed: { CNY: 1 } })

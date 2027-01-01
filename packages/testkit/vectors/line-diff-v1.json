@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "about": "Line diffs of two texts. A side is a list of runs [text, from, to]: one line for each number from..to, with # replaced by it; [text] is one line. Every line ends with \\n, the last one only if finalNewline is not false. Equal lines at both ends are set aside; what is left is compared by the shortest edit script, and replaced whole when that takes more than editLimit added and removed lines and both sides have lines left. Hunks are [oldStart, oldLines, newStart, newLines] with three lines of context.",
+  "editLimit": 1000,
+  "cases": [
+    {
+      "name": "the first and the last of 600 lines",
+      "old": [["line #", 1, 600]],
+      "new": [["first"], ["line #", 2, 599], ["last"]],
+      "added": 2,
+      "removed": 2,
+      "hunks": [
+        [1, 4, 1, 4],
+        [597, 4, 597, 4]
+      ]
+    },
+    {
+      "name": "the first and the last of 3,000 lines",
+      "old": [["line #", 1, 3000]],
+      "new": [["first"], ["line #", 2, 2999], ["last"]],
+      "added": 2,
+      "removed": 2,
+      "hunks": [
+        [1, 4, 1, 4],
+        [2997, 4, 2997, 4]
+      ]
+    },
+    {
+      "name": "lines put in at the start and a change at the end",
+      "old": [["line #", 1, 900]],
+      "new": [["new #", 1, 5], ["line #", 1, 899], ["last"]],
+      "added": 6,
+      "removed": 1,
+      "hunks": [
+        [1, 3, 1, 8],
+        [897, 4, 902, 4]
+      ]
+    },
+    {
+      "name": "more lines than the limit put in at the start",
+      "old": [["line #", 1, 10]],
+      "new": [["new #", 1, 1500], ["line #", 1, 10]],
+      "added": 1500,
+      "removed": 0,
+      "hunks": [[1, 3, 1, 1503]]
+    },
+    {
+      "name": "1,000 edits keep the line between them",
+      "old": [["old #", 1, 250], ["same"], ["old #", 251, 500]],
+      "new": [["new #", 1, 250], ["same"], ["new #", 251, 500]],
+      "added": 500,
+      "removed": 500,
+      "hunks": [[1, 501, 1, 501]]
+    },
+    {
+      "name": "1,002 edits replace everything",
+      "old": [["old #", 1, 250], ["same"], ["old #", 251, 501]],
+      "new": [["new #", 1, 250], ["same"], ["new #", 251, 501]],
+      "added": 502,
+      "removed": 502,
+      "hunks": [[1, 502, 1, 502]]
+    },
+    {
+      "name": "equal texts",
+      "old": [["line #", 1, 40]],
+      "new": [["line #", 1, 40]],
+      "added": 0,
+      "removed": 0,
+      "hunks": []
+    },
+    {
+      "name": "nothing before",
+      "old": [],
+      "new": [["line #", 1, 1200]],
+      "added": 1200,
+      "removed": 0,
+      "hunks": [[0, 0, 1, 1200]]
+    },
+    {
+      "name": "nothing after",
+      "old": [["line #", 1, 1200]],
+      "new": [],
+      "added": 0,
+      "removed": 1200,
+      "hunks": [[1, 1200, 0, 0]]
+    },
+    {
+      "name": "no newline at the end of either side",
+      "old": [["line #", 1, 10]],
+      "oldFinalNewline": false,
+      "new": [["line #", 1, 9], ["last"]],
+      "newFinalNewline": false,
+      "added": 1,
+      "removed": 1,
+      "hunks": [[7, 4, 7, 4]]
+    },
+    {
+      "name": "only the last newline differs",
+      "old": [["line #", 1, 10]],
+      "oldFinalNewline": false,
+      "new": [["line #", 1, 10]],
+      "added": 0,
+      "removed": 0,
+      "hunks": []
+    }
+  ]
+}

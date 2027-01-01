@@ -209,15 +209,17 @@ interface Identities {
 async function identitiesOf(paths: readonly string[]): Promise<Identities> {
   const ids = new Set<string>()
   const spelled = new Set<string>()
-  for (const path of paths) {
-    spelled.add(await realpath(path).catch(() => resolve(path)))
-    try {
-      const info = await stat(path, { bigint: true })
-      ids.add(`${info.dev}:${info.ino}`)
-    } catch (error) {
-      if (!ABSENT.has(errorCode(error) as string) && !DENIED.has(errorCode(error) as string)) throw error
-    }
-  }
+  await Promise.all(
+    paths.map(async path => {
+      spelled.add(await realpath(path).catch(() => resolve(path)))
+      try {
+        const info = await stat(path, { bigint: true })
+        ids.add(`${info.dev}:${info.ino}`)
+      } catch (error) {
+        if (!ABSENT.has(errorCode(error) as string) && !DENIED.has(errorCode(error) as string)) throw error
+      }
+    }),
+  )
   return { spelled: [...spelled], ids }
 }
 /** Whether `current` itself is a protected path, by spelling or by file-system identity. */

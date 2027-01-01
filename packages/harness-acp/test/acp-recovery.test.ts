@@ -1,8 +1,9 @@
-import { readFile, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { AUTO_CONTINUE_CONFIG_ID, CONTINUATION_PROMPT, RESEED_CONFIG_ID, type Message } from '@latch-code/protocol'
-import { sessionFileName } from '@latch-code/core/node-kit'
+import { sessionLogName } from '@latch-code/core/node-kit'
+import { readStoredSession } from '@latch-code/testkit'
 import { createAcpStore } from '../src/store.ts'
 import { alive, assistantText, fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
 
@@ -48,12 +49,12 @@ it('settles the subagents an idle session still showed as working when the Host 
     ]),
     subagent('finished', 'done', [step('finished-step', 'completed')]),
   )
-  await store.write(state, { sessions: new Set([lost]), header: false })
+  await store.commit(state, lost)
   await store.close()
-  const file = (id: string) => join(fixture.dataDir, 'acp-store', 'sessions', sessionFileName(id))
+  const file = (id: string) => join(fixture.dataDir, 'acp-store', 'sessions', sessionLogName(id))
   const seen = async (id: string) => {
     const { ino, mtimeMs } = await stat(file(id))
-    return { ino, mtimeMs, text: await readFile(file(id), 'utf8') }
+    return { ino, mtimeMs, text: JSON.stringify(await readStoredSession(file(id))) }
   }
   const before = { lost: await seen(lost), quiet: await seen(quiet) }
   const updatedAt = state.tasks[lost]!.summary.updatedAt
@@ -255,6 +256,34 @@ it('preserves the streamed assistant reply under its live ID when ending the tur
   await reopened.close()
 })
 
+it('sets the mode after a history that took longer to arrive than binding a session has', async () => {
+  const fixture = await fakeAgent({
+    FAKE_ACP_CAPS: 'load',
+    FAKE_ACP_CONFIG: 'options',
+    FAKE_ACP_MODES: 'build,plan',
+    FAKE_ACP_RESUME_MODE: 'build',
+    FAKE_ACP_SLOW_SETUP: '300',
+  })
+  const first = await fixture.open()
+  const id = await fixture.start(first, 'echo one')
+  await settled(first, id)
+  await first.setConfig!(id, 'mode', 'plan')
+  await first.close()
+
+  let shift = 0
+  const bridge = await fixture.open({ clock: () => Date.now() + shift })
+  const sent = async (method: string) => (await fixture.log()).filter(entry => entry.event === 'recv' && entry.method === method).length
+  const before = await sent('session/set_config_option')
+  const again = fixture.prompt(bridge, id, 'echo two')
+  await vi.waitFor(async () => expect(await sent('session/load')).toBe(1), { timeout: 5_000, interval: 10 })
+  shift = 10 * 60_000
+  await again
+  const detail = await settled(bridge, id)
+  expect(detail.messages.at(-1)).toMatchObject({ role: 'assistant', text: expect.stringContaining('two') })
+  expect(await sent('session/set_config_option')).toBe(before + 1)
+  expect(detail.config?.find(option => option.id === 'mode')?.currentValue).toBe('plan')
+})
+
 it('tags max_tokens with model-incomplete by default and runs bounded 3-step auto-continuation when opted in', async () => {
   const fixture = await fakeAgent({ FAKE_ACP_CAPS: 'resume' })
   const bridge = await fixture.open()
@@ -316,7 +345,12 @@ it('tags max_tokens with model-incomplete by default and runs bounded 3-step aut
 })
 
 it('supports universal in-place text recovery (~reseed) on non-accountSwitch ACP Harnesses without a model selector', async () => {
-  const fixture = await fakeAgent({ FAKE_ACP_CAPS: 'resume', FAKE_ACP_MODES: 'build' })
+  const fixture = await fakeAgent({
+    FAKE_ACP_CAPS: 'resume',
+    FAKE_ACP_MODES: 'build',
+    FAKE_ACP_COMMANDS: JSON.stringify([{ name: 'review', description: 'Review changes' }]),
+    FAKE_ACP_SETUP_COMMANDS: '1',
+  })
   const bridge = await fixture.open()
   expect(fixture.driver.capabilities?.models?.textRecovery).toBe(true)
   expect(fixture.driver.capabilities?.models?.accountSwitch).toBeUndefined()
@@ -345,6 +379,12 @@ it('supports universal in-place text recovery (~reseed) on non-accountSwitch ACP
   })
   const reseeded = await bridge.detail(sessionId)
   expect(systemText(reseeded)).toContain('账号改为 Fake · 带文字记录')
+
+  // A command goes alone, so the record waits for the next ordinary message.
+  await fixture.prompt(bridge, sessionId, '/review')
+  const command = (await settled(bridge, sessionId)).messages.findLast(message => message.role === 'user')
+  expect(command).toMatchObject({ text: '/review' })
+  expect(command?.accountSeed).toBeUndefined()
 
   await fixture.prompt(bridge, sessionId, 'echo after reseed')
   const continued = await settled(bridge, sessionId)

@@ -4,7 +4,7 @@
  */
 import { realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { writeFilesAtomic } from '@latch-code/core/node-kit'
 import { LADDER_MODE, type HarnessCatalogue, type SessionConfigOption } from '@latch-code/protocol'
 import { AppError, type CreateTaskInput, type ModelGatewayLease, type ModelRoute, type ProjectFolder } from '@latch-code/sdk'
 import { gatewayThinkingLevels } from '../catalogue.ts'
@@ -100,7 +100,7 @@ async function matchProjectFolderPath(
   return undefined
 }
 
-export async function stillListed(ctx: RuntimeContext, task: AcpTask): Promise<boolean> {
+export async function stillListed(ctx: RuntimeContext, task: Pick<AcpTask, 'summary' | 'acp'>): Promise<boolean> {
   const { workspaceId, folders } = task.summary
   // A session brought in works in a directory at or below the primary folder: it must still be the one it was then.
   const imported = task.acp.imported
@@ -586,7 +586,10 @@ export async function deliverGateway(
     await assertPrivateDirectory(ctx, tmpRoot(ctx), '会话临时根目录')
     await assertPrivateDirectory(ctx, sessionTmpDir, '会话临时目录')
     await makePrivateDirectory(ctx, directory, '网关配置目录')
-    for (const [name, text] of files) await writeFileAtomic(join(directory, name), text)
+    await writeFilesAtomic(
+      files.map(([name, data]) => ({ path: join(directory, name), data })),
+      { durable: false },
+    )
   }
   return {
     env: { ...env, [tokenEnvOf(gateway, route.wire)]: lease.token },
@@ -699,8 +702,15 @@ export function withProcessMode(
   sessionId: string | undefined,
   options: SessionConfigOption[],
 ): SessionConfigOption[] {
-  if (!ctx.selection.profile?.processMode) return options
-  const fromMode = ctx.selection.profile.processMode.fromMode
+  const { processMode, hiddenModes } = ctx.selection.profile ?? {}
+  if (hiddenModes)
+    return options.map(option =>
+      option.category === 'mode' || option.id === 'mode'
+        ? { ...option, options: option.options.filter(item => !hiddenModes.includes(item.value)) }
+        : option,
+    )
+  if (!processMode) return options
+  const { fromMode } = processMode
   if (fromMode)
     return options.map(option => (option.category === 'mode' || option.id === 'mode' ? fromMode(option, live?.launchMode) : option))
   const value = sessionId && live?.processModes?.get(sessionId)
@@ -747,9 +757,10 @@ export function startProcessMode(ctx: RuntimeContext, config?: ReadonlyArray<{ c
  */
 export function assertAskableMode(ctx: RuntimeContext, config: ReadonlyArray<{ configId: string; value: string }>): void {
   const ladder = ctx.profile?.modeLadder
-  if (ctx.profile?.approvals !== 'none' || !ladder) return
+  // A ladder without tiers only orders the harness's own modes: it may have others, and none of them says it asks.
+  if (ctx.profile?.approvals !== 'none' || !ladder || !ctx.profile.modeTiers) return
   const asked = config.find(item => item.configId === LADDER_MODE || item.configId === 'mode')?.value
-  if (asked !== undefined && !ladder.includes(asked) && ctx.profile.modeTiers?.[asked]?.tier !== 'never')
+  if (asked !== undefined && !ladder.includes(asked) && ctx.profile.modeTiers[asked]?.tier !== 'never')
     throw new AppError(
       409,
       'permission-ask-unavailable',

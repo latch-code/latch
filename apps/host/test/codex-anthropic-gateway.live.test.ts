@@ -227,7 +227,7 @@ it.skipIf(!binary).each([
         body: { prompt: 'Report the planned service refusal.', requestId: randomUUID() },
       })
       await vi.waitFor(async () => expect((await detail()).summary.status).toBe('failed'), { timeout: 30_000 })
-      expect((await detail()).messages.map(message => message.text).join('\n')).toContain('Selected model is at capacity')
+      expect((await detail()).messages.map(message => message.text).join('\n')).toContain('planned Anthropic refusal')
       await assertNoGatewayCredentials(root)
     } finally {
       await host.close()

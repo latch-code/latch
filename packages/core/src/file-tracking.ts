@@ -47,7 +47,8 @@ export class RunFileTracking {
     return this.options.track !== undefined && !this.stopped
   }
 
-  async start(sessionId: string, runId: string, folders: readonly ProjectFolder[]): Promise<void> {
+  /** `announced`: see `FileTrackingInput.onAnnounced`. A Host need not call it. */
+  async start(sessionId: string, runId: string, folders: readonly ProjectFolder[], announced?: () => void): Promise<void> {
     if (!this.active) return
     const record: Record = { sessionId, runId, result: { files: [] }, state: 'watching' }
     this.records.set(runId, record)
@@ -62,6 +63,7 @@ export class RunFileTracking {
             record.result = checked(result)
             this.options.notify(sessionId)
           },
+          ...(announced ? { onAnnounced: announced } : {}),
         })
         if (this.stopped || !this.options.current(sessionId, runId)) record.handle.dispose()
       } catch {

@@ -1,3 +1,4 @@
+import type { HarnessInfo } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -37,7 +38,7 @@ const COPY = defineCopy(
   },
 )
 
-/** Shared action names and words for slash completion, typed interception and the command palette. */
+/** Shared action names and words: the built-in Harness's slash completion and typed interception, and the command palette. */
 export const LATCH_ACTIONS = [
   {
     name: 'clear',
@@ -125,6 +126,13 @@ export const LATCH_ACTIONS = [
 export type LatchActionName = (typeof LATCH_ACTIONS)[number]['name']
 const NAMES = new Set<string>(LATCH_ACTIONS.map(action => action.name))
 export const isLatchAction = (name: string): name is LatchActionName => NAMES.has(name)
+
+/**
+ * Latch's slash actions exist only in the built-in Harness, the one Latch enforces permissions for. In a session of any
+ * other Harness `/` is that Harness's own: nothing here is listed, reserved or intercepted, whatever its name.
+ */
+export const hasLatchSlash = (harness: Pick<HarnessInfo, 'capabilities'> | undefined): boolean =>
+  harness?.capabilities.permission.enforcement === 'latch'
 
 /** Only the initial whole token is reserved. A path, a substring and inline prose remain ordinary text. */
 export function latchActionOf(draft: string): { name: LatchActionName; argument: string } | undefined {

@@ -37,20 +37,20 @@ function toolOutputs(input: unknown): string[] {
 it.skipIf(!binary).each<{
   kind: ProviderKind
   wire: ModelWire
-  scenario: 'lifecycle' | 'missing-budget' | 'catalog' | 'bad-payload'
+  scenario: 'lifecycle' | 'no-budget' | 'catalog' | 'bad-payload'
 }>([
   { kind: 'openai-responses', wire: 'responses', scenario: 'lifecycle' },
   { kind: 'openai-compatible', wire: 'chat-completions', scenario: 'lifecycle' },
   { kind: 'anthropic', wire: 'anthropic-messages', scenario: 'lifecycle' },
-  { kind: 'openai-responses', wire: 'responses', scenario: 'missing-budget' },
+  { kind: 'openai-responses', wire: 'responses', scenario: 'no-budget' },
   { kind: 'openai-responses', wire: 'responses', scenario: 'catalog' },
   { kind: 'openai-responses', wire: 'responses', scenario: 'bad-payload' },
 ])(
   'runs a real pi $wire tool through the gateway without exposing the token to its shell ($scenario)',
   async ({ kind, wire, scenario }) => {
-    const configured = scenario !== 'missing-budget' && scenario !== 'catalog'
+    const configured = scenario !== 'no-budget' && scenario !== 'catalog'
     const levels = ['low', 'high']
-    const initialModel = scenario === 'catalog' ? 'gpt-4-turbo' : 'service-only-model'
+    const initialModel = scenario === 'catalog' ? 'gpt-4.1-mini' : 'service-only-model'
     const root = await mkdtemp(join(tmpdir(), 'latch-pi-gateway-live-'))
     for (const [name, directory] of Object.entries({
       HOME: 'home',
@@ -190,12 +190,6 @@ it.skipIf(!binary).each<{
         expect(detail!.messages.map(message => message.text).join('\n')).toContain('model payload is unavailable')
         return
       }
-      if (scenario === 'missing-budget') {
-        expect(detail!.summary.status).toBe('failed')
-        expect(detail!.messages.map(message => message.text).join('\n')).toContain('PI_GATEWAY_CONTEXT_TOKENS')
-        expect(upstream.requests).toHaveLength(0)
-        return
-      }
       if (detail!.summary.status !== 'idle')
         throw new Error(
           detail!.messages
@@ -211,10 +205,15 @@ it.skipIf(!binary).each<{
       expect(detail!.config?.find(option => option.category === 'model')?.currentValue).toBe(`latch-gateway/${initialModel}`)
       expect(detail!.usageReport?.contextSize).toBeUndefined()
       expect(detail!.usageReport?.cost).toBeUndefined()
-      if (scenario === 'catalog') {
+      if (!configured) {
+        // pi's own catalogue bounds the models it knows; any other the service names runs on the default ones.
         expect(detail!.config?.find(option => option.category === 'model')?.options.map(option => option.value)).toEqual([
           `latch-gateway/${initialModel}`,
+          'latch-gateway/service-only-next',
         ])
+        expect((upstream.requests[0]!.body as { max_output_tokens?: number }).max_output_tokens).toBe(
+          scenario === 'catalog' ? 32768 : 16384,
+        )
         return
       }
       const sessionId = started.sessionId

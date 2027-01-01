@@ -54,3 +54,19 @@ export async function promptBlocks(
   if (files.length) blocks.push({ type: 'text', text: attachmentPathText(files) })
   return blocks
 }
+
+/**
+ * What an error that speaks of a picture is about, by the names the person gave them. The service counts an earlier
+ * message's pictures too, so a session that had any (`rows`) blames none.
+ */
+export function refusedPicture(
+  refs: readonly AttachmentRef[],
+  rows: readonly { readonly attachments?: readonly Pick<AttachmentRef, 'kind'>[] }[],
+  error: string,
+): string | undefined {
+  const pictures = refs.filter(ref => ref.kind === 'image')
+  const sent = rows.flatMap(row => row.attachments?.filter(ref => ref.kind === 'image') ?? [])
+  if (!pictures.length || sent.length > pictures.length || !/\b(?:image|picture)s?\b|图片/iu.test(error)) return undefined
+  const names = pictures.map(ref => `「${ref.name}」`).join('')
+  return pictures.length === 1 ? `图片${names}` : `${names}中的图片`
+}

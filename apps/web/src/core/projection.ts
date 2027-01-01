@@ -329,10 +329,10 @@ export class ProjectionGuard {
   /**
    * Whether a read ahead of `sessionId` could add anything: it is not open, and not already read ahead. A session held
    * from an earlier visit is read again, since it may have moved on; the read is conditional, so one that did not costs
-   * no body.
+   * no body. `fresh`: it has moved on, so one read ahead is too.
    */
-  wantsAhead(sessionId: string): boolean {
-    return sessionId !== this.sessionId && !this.ahead.has(sessionId)
+  wantsAhead(sessionId: string, fresh = false): boolean {
+    return sessionId !== this.sessionId && (fresh || !this.ahead.has(sessionId))
   }
   aheadTicket(): AheadTicket {
     return { authority: this.authority, instanceId: this.instanceId }

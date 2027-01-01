@@ -45,12 +45,15 @@ const input = () => ({
     { questionId: 'checks', optionIds: ['unit', 'browser'] },
   ],
 })
+const notUsed = async () => {
+  throw new Error('not used')
+}
 async function fixture() {
   const dataDir = await mkdtemp(join(tmpdir(), 'latch-questions-'))
   roots.push(dataDir)
   const changed = vi.fn()
   let detail: TaskDetail = { summary: {} as TaskDetail['summary'], messages: [], approvals: [], cursor: 0, liveText: '' }
-  const service = await Questions.open({ dataDir, changed, detail: async () => detail })
+  const service = await Questions.open({ dataDir, changed, detail: async () => detail, rows: async () => detail })
   services.push(service)
   return {
     service,
@@ -101,6 +104,64 @@ test('rejects credential-shaped text before publishing or recording a question a
   expect((await readFile(join(dataDir, 'questions.json'), 'utf8')).includes(secret)).toBe(false)
   controller.abort()
   await expect(result).rejects.toMatchObject({ code: 'question-closed' })
+})
+
+test('holds an answer to the limits the harness set, and opens the card with what it proposed', async () => {
+  const { service, dataDir } = await fixture()
+  const options = ['a', 'b', 'c'].map(optionId => ({ id: optionId, label: optionId }))
+  const controller = new AbortController()
+  const result = service.askHarness(
+    {
+      prompt: 'Release',
+      questions: [
+        { id: 'checks', label: 'Checks', multiple: true, options, minAnswers: 2, maxAnswers: 2, initialOptionIds: ['a', 'b'] },
+        { id: 'title', label: 'Title', options: [], minLength: 2, maxLength: 5, initialText: 'v1' },
+        { id: 'day', label: 'Day', options: [], format: 'date' },
+        { id: 'one', label: 'One', options, initialOptionIds: ['a', 'b'] },
+        { id: 'none', label: 'None', options, initialOptionIds: ['z'] },
+      ],
+    },
+    { sessionId: 'session', callId: 'call', signal: controller.signal },
+  )
+  await vi.waitFor(() => expect(service.view('session')).toHaveLength(1))
+  const question = service.view('session')[0]!
+  expect(question.questions.map(field => field.initialText ?? field.initialOptionIds)).toEqual([
+    ['a', 'b'],
+    'v1',
+    undefined,
+    // One that cannot be chosen is no reason not to ask.
+    undefined,
+    undefined,
+  ])
+  expect(question.questions[0]).toMatchObject({ minAnswers: 2, maxAnswers: 2 })
+  const answer = (changed: { checks?: string[]; title?: string; day?: string }) =>
+    service.answer(
+      'session',
+      question.id,
+      'device',
+      {
+        requestId: randomUUID(),
+        answers: [
+          { questionId: 'checks', optionIds: changed.checks ?? ['a', 'c'] },
+          { questionId: 'title', optionIds: [], other: changed.title ?? 'v1.2' },
+          { questionId: 'day', optionIds: [], other: changed.day ?? '2026-02-28' },
+          { questionId: 'one', optionIds: ['c'] },
+          { questionId: 'none', optionIds: ['c'] },
+        ],
+      },
+      authorize,
+      audit,
+    )
+  await expect(answer({ checks: ['a'] })).rejects.toMatchObject({ code: 'question-invalid', message: '请选择 2 项' })
+  await expect(answer({ title: 'v' })).rejects.toMatchObject({ code: 'question-invalid', message: '请填写 2–5 个字' })
+  await expect(answer({ day: '2026-02-30' })).rejects.toMatchObject({ code: 'question-invalid', message: '请填写日期，如 2026-01-31' })
+  expect(service.stateOf(question.id)).toBe('pending')
+  const receipt = answer({})
+  expect(JSON.parse((await result).text).answers[1]).toMatchObject({ questionId: 'title', other: 'v1.2' })
+  await service.resultCommitted({ sessionId: 'session', callId: 'call', state: 'completed' })
+  await receipt
+  // The limits go with the form: a Host before them still reads the record.
+  expect(await readFile(join(dataDir, 'questions.json'), 'utf8')).not.toContain('initialOptionIds')
 })
 
 test('keeps blocking questions first and counts only this session without copying private form contents', async () => {
@@ -361,18 +422,18 @@ test.each([true, false])('reconciles an interrupted answer only when its exact o
   const reopened = await Questions.open({
     dataDir,
     changed: () => undefined,
-    detail: async () => {
-      throw new Error('not used')
+    detail: notUsed,
+    rows: async (_session, selection) => {
+      expect(selection).toEqual({ id: 'tool:call' })
+      return {
+        messages: committed
+          ? [{ id: 'tool:call', role: 'tool', text: output.text, state: 'completed', tool: { output: output.text } }]
+          : [],
+      }
     },
   })
   services.push(reopened)
-  await reopened.reconcile(async () => ({
-    summary: {} as TaskDetail['summary'],
-    liveText: '',
-    cursor: 0,
-    approvals: [],
-    messages: committed ? [{ id: 'tool:call', role: 'tool', text: output.text, state: 'completed', tool: { output: output.text } }] : [],
-  }))
+  await reopened.reconcile()
   expect(reopened.view('session')).toEqual([])
   const retry = reopened.answer('session', question.id, 'device', submission, authorize, audit)
   if (committed) await expect(retry).resolves.toMatchObject({ answered: true })
@@ -392,9 +453,8 @@ test('refuses corrupt storage, duplicate question IDs and oversized question pac
     Questions.open({
       dataDir,
       changed: () => undefined,
-      detail: async () => {
-        throw new Error('not used')
-      },
+      detail: notUsed,
+      rows: notUsed,
     }),
   ).rejects.toMatchObject({ code: 'questions-corrupt' })
   expect(await readFile(join(dataDir, 'questions.json'), 'utf8')).toBe('{broken')
@@ -412,9 +472,8 @@ test('never stores a call ID it could not read back, and skips one unreadable re
   const reopened = await Questions.open({
     dataDir,
     changed: () => undefined,
-    detail: async () => {
-      throw new Error('not used')
-    },
+    detail: notUsed,
+    rows: notUsed,
     log: text => lines.push(text),
   })
   services.push(reopened)
@@ -500,17 +559,17 @@ test('unknown async deliveries survive restart and recover only their exact corr
   expect(stored).not.toContain('Which branch?')
   expect(stored).not.toContain('Main')
   await service.close()
-  const restored = await Questions.open({ dataDir, changed: vi.fn(), detail: async () => detail })
+  const restored = await Questions.open({ dataDir, changed: vi.fn(), detail: async () => detail, rows: async () => detail })
   services.push(restored)
   const row = { id: 'answer', role: 'user' as const, steered: true as const, text: '> Which branch?\n\nMain', requestId: body.requestId }
   detail.messages.push(row)
-  await restored.reconcile(async () => detail)
+  await restored.reconcile()
   expect(restored.stateOf(id)).toBe('answering')
   await expect(submit(restored, send)).rejects.toMatchObject({ code: 'question-result-unknown' })
   detail.messages[2] = { ...row, questionReplyTo: 'row', text: 'Wrong' }
   await expect(submit(restored, send)).rejects.toMatchObject({ code: 'question-result-unknown' })
   detail.messages[2] = { ...row, questionReplyTo: 'row' }
-  await restored.reconcile(async () => detail)
+  await restored.reconcile()
   await expect(submit(restored, send)).resolves.toEqual({ answered: true, questionId: id, requestId: body.requestId })
   expect(send).toHaveBeenCalledOnce()
   expect(restored.withReplies('session', detail.messages)[1].suggestedAnswer?.answers[0].choices).toEqual(['Main'])

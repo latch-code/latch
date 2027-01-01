@@ -1,7 +1,10 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { writeFilesAtomic, type AtomicFile } from '@latch-code/core/node-kit'
+import { MAX_SESSION_SKILLS_BYTES } from '@latch-code/protocol'
 import { z } from 'zod'
+import { SESSION_SKILLS_UPDATE } from '../protocol.ts'
+import { ACTIVITY_SOURCE, DSH_HIDDEN_COMMANDS } from './dsh-activity.ts'
 
 export const DSH_MODES = ['read-only', 'workspace-write', 'danger-full-access'] as const
 export const DSH_CONSULTATION_METHOD = '_latch/text-only-consultation'
@@ -60,6 +63,111 @@ export function apply(ctx, config = {}) {
 }
 `
 
+/** What it may take of a session's opening: the list goes out before the session is answered, but never keeps it. */
+const SKILLS_WAIT_MS = 1_500
+/** What a list may take, a little under what `readSessionSkills` reads. */
+const SKILLS_BYTES = MAX_SESSION_SKILLS_BYTES - 1_024
+
+/** dsh's own commands. Its ACP has none of them: what its `commands` service lists runs through `latch-activity`. */
+export const DSH_COMMANDS = ['compact', 'goal', ...DSH_HIDDEN_COMMANDS] as const
+
+// dsh takes `/name` for a skill over ACP and says nothing of which names it has (`dsh-tool-skill`, `agent/pre-step`).
+// Its public `skills` service lists them; a plugin of its own, so that no skill service means no list rather than no
+// permission report. Only name, description and origin: a body or a path never leaves dsh. The commands `latch-activity`
+// runs go in the command list, and with whose it is a skill named like one of dsh's own that it does not run, which is
+// what that name is over ACP; the list goes out empty too, since without one the Host keeps nothing for a new session.
+const SKILLS_SOURCE = `export const name = 'latch-skills'
+export const inject = ['skills']
+export function apply(ctx) {
+  const agents = new Map()
+  const commands = new Set(${JSON.stringify(DSH_COMMANDS)})
+  const hidden = new Set(${JSON.stringify(DSH_HIDDEN_COMMANDS)})
+  const scopes = { 'project-dsh': 'project', 'project-agents': 'project', 'user-dsh': 'user', 'user-agents': 'user', bundled: 'system' }
+  /** dsh's own, where \`latch-activity\` can run them. */
+  const ownOf = agent => {
+    try {
+      if (agent.status === undefined) return []
+      return ctx.get('commands').list(agent).filter(({ name }) => !hidden.has(name))
+        .map(({ name, description, input }) => ({ name, description, ...(input?.hint ? { input: { hint: input.hint } } : {}) }))
+    } catch {
+      return []
+    }
+  }
+  const send = (sessionId, update) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } }) + '\\n')
+  const report = async entry => {
+    const turn = ++entry.turn
+    const { id, cwd } = entry.agent.session.header
+    const listed = (await ctx.skills.list({ cwd, scope: entry.agent }))
+      .filter(skill => /^[^\\s\\x00-\\x1f\\x7f]{1,100}$/.test(skill.name) && skill.name.isWellFormed() && skill.invocation?.userInvocable !== false)
+      .map(({ name, description, source }) => ({
+        name,
+        description: Array.from(String(description).toWellFormed()).slice(0, 500).join(''),
+        ...(Object.hasOwn(scopes, source) ? { scope: scopes[source] } : {}),
+      }))
+    if (agents.get(id) !== entry || entry.turn !== turn) return
+    const own = ownOf(entry.agent)
+    const taken = new Set([...commands, ...own.map(({ name }) => name)])
+    const said = JSON.stringify([listed, own])
+    if (entry.said === said) return
+    entry.said = said
+    // Latch reads a list whole or not at all: names come first, descriptions while there is room.
+    const skills = []
+    let room = ${SKILLS_BYTES}
+    let skillsTruncated = false
+    for (const { description, ...skill } of listed.filter(skill => !taken.has(skill.name))) {
+      const item = { ...skill, invocation: '/' + skill.name }
+      const size = Buffer.byteLength(JSON.stringify(item)) + 1
+      if (skills.length === 200 || size > room) {
+        skillsTruncated = true
+        continue
+      }
+      room -= size
+      skills.push([item, description])
+    }
+    for (const [item, description] of skills) {
+      const size = Buffer.byteLength(JSON.stringify({ description }))
+      if (size > room) continue
+      room -= size
+      item.description = description
+    }
+    send(id, {
+      sessionUpdate: ${JSON.stringify(SESSION_SKILLS_UPDATE)},
+      skills: skills.map(([item]) => item),
+      ...(skillsTruncated ? { skillsTruncated } : {}),
+    })
+    send(id, {
+      sessionUpdate: 'available_commands_update',
+      availableCommands: [
+        ...own,
+        ...listed
+          .filter(({ name }) => commands.has(name) && !own.some(command => command.name === name))
+          .map(({ name, description, scope }) => ({ name, description, _meta: { scope: scope === 'project' ? 'project' : 'user' } })),
+      ],
+    })
+  }
+  const quietly = entry => report(entry).catch(() => {})
+  ctx.on('agent/created', async ({ agent }) => {
+    if (agent.session.header.origin === 'subagent') return
+    const entry = { agent, turn: 0, said: undefined }
+    agents.set(agent.session.header.id, entry)
+    let timer
+    await Promise.race([quietly(entry), new Promise(resolve => { timer = setTimeout(resolve, ${SKILLS_WAIT_MS}) })])
+    clearTimeout(timer)
+  })
+  let queued = false
+  for (const change of ['skills/change', 'commands/change'])
+    ctx.on(change, () => {
+      if (queued) return
+      queued = true
+      queueMicrotask(() => {
+        queued = false
+        for (const entry of agents.values()) void quietly(entry)
+      })
+    })
+  ctx.on('agent/disposed', ({ agent }) => agents.delete(agent.session.header.id))
+}
+`
+
 // The official ToolRuntime checks inherited guards after pre-execute policy and approval, before dispatch.
 // The guard belongs to this process's root, so tools of children and dynamically registered MCP tools are covered.
 const CONSULTATION_SOURCE = `export const name = 'latch-text-only-consultation'
@@ -90,17 +198,20 @@ export async function prepareDshMode(
 ): Promise<{ args: string[]; env: Record<string, string> }> {
   if (mode !== undefined && !(DSH_MODES as readonly string[]).includes(mode)) throw new Error('Unknown DeepSeek Harness permission mode')
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  const plugin = join(directory, 'latch-permission.mjs')
-  const patch = join(directory, 'latch-permission.patch.json')
-  await writeFileAtomic(plugin, SOURCE)
-  const insert: Array<{ id: string; name: string; config: Record<string, string> }> = [
-    { id: 'latch-permission', name: plugin, config: mode ? { mode } : {} },
-  ]
-  if (consultationExecution) {
-    const guard = join(directory, 'latch-text-only-consultation.mjs')
-    await writeFileAtomic(guard, CONSULTATION_SOURCE)
-    insert.push({ id: 'latch-text-only-consultation', name: guard, config: { executionId: consultationExecution } })
+  const files: AtomicFile[] = []
+  const insert: Array<{ id: string; name: string; config: Record<string, string> }> = []
+  const plugin = (id: string, data: string, config: Record<string, string>) => {
+    const path = join(directory, `${id}.mjs`)
+    files.push({ path, data })
+    insert.push({ id, name: path, config })
   }
-  await writeFileAtomic(patch, JSON.stringify([{ insert }]))
+  plugin('latch-permission', SOURCE, mode ? { mode } : {})
+  plugin('latch-skills', SKILLS_SOURCE, {})
+  // Another Agent's question is words for the model, never one of dsh's commands.
+  plugin('latch-activity', ACTIVITY_SOURCE, consultationExecution ? { commands: 'off' } : {})
+  if (consultationExecution) plugin('latch-text-only-consultation', CONSULTATION_SOURCE, { executionId: consultationExecution })
+  const patch = join(directory, 'latch-permission.patch.json')
+  files.push({ path: patch, data: JSON.stringify([{ insert }]) })
+  await writeFilesAtomic(files, { durable: false })
   return { args: ['--patch', patch], env: mode ? { DSH_PERMISSION_MODE: mode } : {} }
 }

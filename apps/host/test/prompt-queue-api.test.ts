@@ -7,7 +7,7 @@ import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { createRuntime } from '@latch-code/core'
 import { AppError, type Bridge, type HarnessPlugin, type ModelProvider } from '@latch-code/sdk'
 import { AttachmentStore } from '../src/attachments.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
@@ -35,7 +35,12 @@ afterEach(async () => {
   vi.restoreAllMocks()
   for (const host of hosts.splice(0)) await host.close()
 })
-async function fixture(steerQueued?: Bridge['steerQueued'], beforeDetail?: () => Promise<unknown> | undefined, steer?: Bridge['steer']) {
+async function fixture(
+  steerQueued?: Bridge['steerQueued'],
+  beforeDetail?: () => Promise<unknown> | undefined,
+  steer?: Bridge['steer'],
+  options: TestHostOptions = {},
+) {
   const calls: string[] = [],
     release: Array<() => void> = []
   const provider: ModelProvider = {
@@ -88,7 +93,7 @@ async function fixture(steerQueued?: Bridge['steerQueued'], beforeDetail?: () =>
         })
     },
   }
-  const host = await startTestHost({ plugins: [plugin], providerId: provider.id })
+  const host = await startTestHost({ plugins: [plugin], providerId: provider.id, ...options })
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' }),
     phone = await host.enroll({ scopes: ['view', 'run'] })
@@ -415,6 +420,93 @@ describe('queue HTTP boundaries', () => {
     expect(calls[1]).toBe('After stop')
     release.at(-1)!()
     await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+  })
+  it('stops the running turn and sends the named item next, alone, with the records of a stop and of a sent item', async () => {
+    const { host, owner, phone, calls, path, detail } = await fixture()
+    const queue = async (prompt: string) =>
+      (await owner.json<{ queued: { id: string } }>(`${path}/prompt`, { body: { queue: true, prompt, requestId: randomUUID() } })).queued.id
+    await queue('Waits')
+    const id = await queue('Now')
+    const { runId } = (await detail()).summary
+    const interrupt = (device: TestDevice, body: object) => device.request(`${path}/queue/${id}/interrupt`, { body })
+    const viewer = await host.enroll({ scopes: ['view'] })
+    expect((await interrupt(viewer, { runId, contentRevision: 0 })).status).toBe(403)
+    const stale = await interrupt(phone, { runId: 'run_other', contentRevision: 0 })
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toMatchObject({ error: 'queue-run-changed' })
+    expect((await detail()).summary.status).toBe('running')
+
+    const answer = await interrupt(phone, { runId, contentRevision: 0 })
+    expect(answer.headers.get('x-latch-audit')).toBeNull()
+    expect(await answer.json()).toEqual({ accepted: true })
+    await expect.poll(() => calls).toEqual(['First', 'Now'])
+    expect((await detail()).queue).toMatchObject([{ text: 'Waits', state: 'parked' }])
+    const audit = (await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { action: string; detail: Record<string, unknown> })
+      .filter(row => row.action === 'task.cancelled' || row.action === 'task.prompt.sent')
+    expect(audit.map(row => [row.action, row.detail])).toEqual([
+      ['task.cancelled', { sessionId: path.slice('tasks/'.length), runId }],
+      ['task.prompt.sent', { sessionId: path.slice('tasks/'.length), itemId: id }],
+    ])
+  })
+  it('sends a message once the time it was given has come, unless the person goes on before', async () => {
+    const HOUR = 60 * 60 * 1000
+    let passed = 0
+    const now = () => Date.now() + passed
+    const { owner, phone, calls, release, path, detail } = await fixture(undefined, undefined, undefined, { now })
+    const sendAt = new Date(Date.now() + HOUR).toISOString()
+    const later = (body: object = {}) =>
+      phone.request(`${path}/prompt`, { body: { prompt: 'Go on', requestId: randomUUID(), queue: true, sendAt, ...body } })
+    const idle = async () => {
+      release.at(-1)!()
+      await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+    }
+    expect((await later()).status).toBe(409)
+    await idle()
+    for (const wrong of [{ queue: false }, { steer: true }, { sendAt: 'tomorrow' }]) expect((await later(wrong)).status).toBe(400)
+    const taken = await later()
+    expect(taken.status).toBe(202)
+    expect((await detail()).queue).toMatchObject([{ text: 'Go on', state: 'waiting', sendAt }])
+
+    await owner.json(`${path}/prompt`, { body: { prompt: 'Another way', requestId: randomUUID() } })
+    await expect.poll(async () => (await detail()).queue).toEqual([])
+    await expect.poll(() => calls).toEqual(['First', 'Another way'])
+    await idle()
+
+    // The conversation goes on in another session: this one is not set to work once more.
+    expect((await later()).status).toBe(202)
+    const left = (await detail()).messages.at(-1)!.id
+    const forkOf = { taskId: path.slice('tasks/'.length), upToMessageId: left, moved: true }
+    await owner.json('tasks', { body: { prompt: 'Over there', requestId: randomUUID(), forkOf } })
+    await expect.poll(async () => (await detail()).queue).toEqual([])
+    await expect.poll(() => calls.length).toBe(3)
+
+    const { queued } = (await (await later()).json()) as { queued: { id: string } }
+    passed = 2 * HOUR
+    await owner.json(`${path}/queue/${queued.id}`, { method: 'PATCH', body: { text: 'Go on, tests first', contentRevision: 0 } })
+    await expect.poll(() => calls.at(-1)).toBe('Go on, tests first')
+    expect((await detail()).queue).toEqual([])
+  })
+  it('sends nothing in an archived session until a person takes it back and sends by hand', async () => {
+    const { owner, calls, release, path, detail } = await fixture()
+    const queue = (prompt: string) => owner.request(`${path}/prompt`, { body: { queue: true, prompt, requestId: randomUUID() } })
+    const { queued } = (await (await queue('Before')).json()) as { queued: { id: string } }
+    await owner.json(path, { method: 'PATCH', body: { archived: true } })
+    await expect.poll(async () => (await detail()).queue).toMatchObject([{ state: 'parked', reason: '会话已归档' }])
+    for (const answer of [await queue('After'), await owner.request(`${path}/queue/${queued.id}/send`, { method: 'POST' })])
+      expect(answer.status).toBe(409)
+    release[0]!()
+    await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+    const refused = await owner.request(`${path}/queue/${queued.id}/send`, { method: 'POST' })
+    expect(await refused.json()).toMatchObject({ error: 'session-archived' })
+
+    await owner.json(path, { method: 'PATCH', body: { archived: false } })
+    expect((await detail()).queue).toMatchObject([{ id: queued.id, state: 'parked' }])
+    expect(calls).toEqual(['First'])
+    await owner.json(`${path}/queue/${queued.id}/send`, { method: 'POST' })
+    await expect.poll(() => calls).toEqual(['First', 'Before'])
   })
   it('parks after a stop that only answers a subagent request left from an ended turn', async () => {
     const host = await startTestHost()

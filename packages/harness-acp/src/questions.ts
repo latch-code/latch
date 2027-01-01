@@ -9,6 +9,7 @@ import {
   formatQuestionReply,
   looksSecret,
   questionNumber,
+  questionProblem,
   type AgentQuestion,
   type QuestionResult,
 } from '@latch-code/protocol'
@@ -27,6 +28,9 @@ const text = z.string().max(4000)
 const PROMPT_LIMIT = 2000
 const LABEL_LIMIT = 1000
 const OPTION_LIMIT = 500
+const ANSWER_LIMIT = 2000
+/** Below the Host's own limit of a whole card, which counts what the driver adds. */
+const CARD_LIMIT = 30_000
 
 const markedPrivate = (item: unknown) =>
   isRecord(item)
@@ -169,9 +173,78 @@ export interface AgentAsk {
   /** The agent's own call ID, when it named one. */
   toolCallId?: string
   nonBlocking?: true
+  /**
+   * Why it is not asked, but answered at once as one nobody answered: longer than a card holds, marked as asking for a
+   * secret, or in a form Latch cannot show (a link to open). Only a long one is quoted in the session.
+   */
+  unshown?: 'long' | 'secret' | 'form'
   prompt: string
   questions: AgentQuestion['questions']
   reply(result: QuestionResult | undefined): unknown
+}
+
+/** One question as a model's own question tool writes it: labelled options, and no ID for either. */
+const toolQuestion = z.object({
+  question: text.refine(value => value.trim() !== ''),
+  multiSelect: z.boolean().nullish().catch(undefined),
+  options: z
+    .array(z.object({ label: text.refine(value => value.trim() !== ''), description: text.nullish().catch(undefined) }))
+    .max(OPTIONS)
+    .nullish(),
+})
+
+/** The answer to one question of a harness's question tool: the labels picked as it wrote them, and the person's own words. */
+export interface ToolAnswer {
+  index: number
+  question: string
+  picks: string[]
+  own?: string
+}
+
+/**
+ * Questions a harness passes on as its model wrote them, answered by text and not by ID (Grok, Qwen Code). `answered`
+ * gets the questions that have an answer; `unanswered`, what it is told otherwise: `declined` when the person said they
+ * will not answer, or nobody could. Undefined when they do not read as questions, or two of them read the same.
+ */
+export function toolQuestionAsk(
+  raw: unknown,
+  reply: { answered(answers: ToolAnswer[]): unknown; unanswered(declined: boolean): unknown },
+  toolCallId?: string,
+): AgentAsk | undefined {
+  const parsed = z.array(toolQuestion).min(1).max(QUESTIONS).safeParse(raw)
+  if (!parsed.success || new Set(parsed.data.map(item => item.question)).size !== parsed.data.length) return undefined
+  const asked = parsed.data
+  // A label the person sees is the one answered with: two that read the same could not be told apart in the answer.
+  if (asked.some(item => new Set(item.options?.map(option => option.label.trim())).size !== (item.options?.length ?? 0))) return undefined
+  const questions = asked.map((item, index) => ({
+    id: `q${index}`,
+    label: item.question.trim(),
+    multiple: item.multiSelect === true,
+    options: (item.options ?? []).map((option, at) => ({
+      id: `o${at}`,
+      label: option.label.trim(),
+      ...(option.description?.trim() ? { description: option.description.trim().slice(0, OPTION_LIMIT) } : {}),
+    })),
+  }))
+  // Several questions have no title between them: the card then says who asks.
+  const prompt = asked.length > 1 ? '' : questions[0]!.label
+  return {
+    ...(toolCallId ? { toolCallId } : {}),
+    ...(privateQuestion({ questions: raw }) ? { unshown: 'secret' as const } : fits(prompt, questions) ? {} : { unshown: 'long' as const }),
+    prompt,
+    questions,
+    reply(result) {
+      if (!result || result.declined) return reply.unanswered(result?.declined === true)
+      return reply.answered(
+        asked.flatMap((item, index) => {
+          const answer = result.answers.find(entry => entry.questionId === `q${index}`)
+          const picks = chosenIndexes(answer, questions[index]!.options).map(at => item.options![at]!.label)
+          const own = answer?.other?.trim()
+          return picks.length || own ? [{ index, question: item.question, picks, ...(own ? { own } : {}) }] : []
+        }),
+      )
+    },
+  }
 }
 
 const cursorQuestion = z.object({
@@ -271,31 +344,40 @@ export const CURSOR_DECLINE_REPLY = {
   outcome: { outcome: 'skipped', reason: 'The client cannot show this question; the user may answer in the next message.' },
 }
 
-const titled = z.object({ const: z.union([z.string(), z.number()]), title: text.optional(), description: text.optional() })
+/** JSON Schema's optional keywords, where ACP reads `null` as left out. */
+const given = <T extends z.ZodType>(schema: T) => schema.nullish().transform(value => value ?? undefined)
+/** A default or a limit that cannot be read is dropped: the question can be asked without it. */
+const hint = <T extends z.ZodType>(schema: T) => given(schema).catch(undefined)
+const amount = z.number().int().nonnegative()
+const bound = z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER)
+const plainChoices = z.array(z.union([z.string(), z.number()])).max(OPTIONS)
+const titled = z.object({ const: z.union([z.string(), z.number()]), title: given(text), description: given(text) })
+const titledChoices = z.array(titled).max(OPTIONS)
+// `pattern` stays unread: a regular expression of the agent's could hang the process that tries it.
 const property = z.object({
   type: z.string().max(32).optional(),
-  minimum: z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
-  maximum: z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
+  minimum: given(bound),
+  maximum: given(bound),
   isOther: z.boolean().optional(),
-  initialText: z.string().max(2000).optional(),
-  title: text.optional(),
-  description: text.optional(),
-  enum: z
-    .array(z.union([z.string(), z.number()]))
-    .max(OPTIONS)
-    .optional(),
+  initialText: z.string().max(ANSWER_LIMIT).optional(),
+  default: z.unknown().optional(),
+  minLength: hint(amount),
+  maxLength: hint(amount),
+  format: hint(z.enum(['email', 'uri', 'date', 'date-time'])),
+  minItems: hint(amount),
+  maxItems: hint(amount),
+  title: given(text),
+  description: given(text),
+  enum: given(plainChoices),
   enumNames: z.array(text).max(OPTIONS).optional(),
-  oneOf: z.array(titled).max(OPTIONS).optional(),
-  anyOf: z.array(titled).max(OPTIONS).optional(),
+  oneOf: given(titledChoices),
+  anyOf: given(titledChoices),
   items: z
     .object({
       type: z.string().max(32).optional(),
-      enum: z
-        .array(z.union([z.string(), z.number()]))
-        .max(OPTIONS)
-        .optional(),
-      anyOf: z.array(titled).max(OPTIONS).optional(),
-      oneOf: z.array(titled).max(OPTIONS).optional(),
+      enum: given(plainChoices),
+      anyOf: given(titledChoices),
+      oneOf: given(titledChoices),
     })
     .optional(),
 })
@@ -308,14 +390,21 @@ const elicitation = z.object({
     .object({
       type: z.literal('object').optional(),
       properties: z.record(z.string().max(256), property),
-      required: z.array(z.string().max(256)).max(64).optional(),
+      required: given(z.array(z.string().max(256)).max(64)),
     })
     .optional(),
 })
 
 type Choice = { value: string | number | boolean; label: string; description?: string }
 /** `other`: the key of a companion text field that holds this choice's own words (`<key>_custom`, see `companions`). */
-type Field = { key: string; kind: 'one' | 'many' | 'text' | 'number' | 'integer'; choices: Choice[]; other?: string }
+type Field = {
+  key: string
+  kind: 'one' | 'many' | 'text' | 'number' | 'integer'
+  choices: Choice[]
+  other?: string
+  /** The value that says the answer stands in `other`, where the field lists it as a choice (`LISTED_OTHER`). */
+  said?: Choice['value']
+}
 
 function field(key: string, raw: z.infer<typeof property>): Field | undefined {
   const fromTitled = (items: Array<z.infer<typeof titled>>) =>
@@ -349,6 +438,8 @@ function field(key: string, raw: z.infer<typeof property>): Field | undefined {
 }
 
 const COMPANION_SUFFIXES = ['_custom', '_other'] as const
+/** The choice by which Factory Droid's form says that the answer is in `<key>_other`. The card's 其他 stands for both. */
+const LISTED_OTHER = 'other'
 
 /**
  * Text fields that hold the person's own words for a choice beside them, by the choice's key: `<key>_custom` or
@@ -375,12 +466,56 @@ function companions(entries: ReadonlyArray<[string, z.infer<typeof property>]>, 
   return found
 }
 
+/** The agent's limits of an answer; undefined when no answer a card takes could keep to them. */
+function limitsOf(item: Field, raw: z.infer<typeof property>, own: boolean): Partial<AgentQuestion['questions'][number]> | undefined {
+  if (item.kind === 'text') {
+    const { minLength = 0, maxLength = ANSWER_LIMIT, format } = raw
+    if (minLength > Math.min(maxLength, ANSWER_LIMIT) || maxLength === 0) return undefined
+    return {
+      ...(minLength ? { minLength } : {}),
+      ...(maxLength < ANSWER_LIMIT ? { maxLength } : {}),
+      ...(format ? { format } : {}),
+    }
+  }
+  if (item.kind === 'many') {
+    const most = item.choices.length + (own ? 1 : 0)
+    const { minItems = 0, maxItems = most } = raw
+    if (minItems > Math.min(maxItems, most) || maxItems === 0) return undefined
+    return { ...(minItems ? { minAnswers: minItems } : {}), ...(maxItems < most ? { maxAnswers: maxItems } : {}) }
+  }
+  if (item.kind === 'one') return {}
+  if (raw.minimum !== undefined && raw.maximum !== undefined && raw.minimum > raw.maximum) return undefined
+  return {
+    ...(raw.minimum !== undefined ? { minimum: raw.minimum } : {}),
+    ...(raw.maximum !== undefined ? { maximum: raw.maximum } : {}),
+  }
+}
+
+/** What the card opens with: the agent's default, where it would do as an answer to its own question. */
+function proposed(
+  item: Field,
+  raw: z.infer<typeof property>,
+  question: AgentQuestion['questions'][number],
+): Pick<AgentQuestion['questions'][number], 'initialText' | 'initialOptionIds'> {
+  if (item.choices.length) {
+    const values: unknown[] = item.kind === 'many' ? (Array.isArray(raw.default) ? raw.default : []) : [raw.default]
+    const optionIds = [...new Set(values.map(value => item.choices.findIndex(choice => choice.value === value)))].map(at => `o${at}`)
+    const usable = optionIds.length > 0 && !optionIds.includes('o-1') && !questionProblem(question, { optionIds })
+    return usable ? { initialOptionIds: optionIds } : {}
+  }
+  const value = raw.initialText ?? raw.default
+  const other = item.kind === 'text' ? value : typeof value === 'number' ? String(value) : undefined
+  if (typeof other !== 'string' || !other.trim() || other.length > ANSWER_LIMIT) return {}
+  return questionProblem(question, { optionIds: [], other }) ? {} : { initialText: other }
+}
+
 /**
  * A form-mode elicitation as Latch can ask it: each field a question, its choices the options (yes or no for a boolean),
- * and a field of free text or a number answered in the person's own words (其他). Undefined: not form mode, or a field
- * Latch cannot ask; the agent is then told the params are invalid, as ACP says for a mode the client did not offer.
+ * and a field of free text or a number answered in the person's own words (其他). `ownWords`: the harness takes such words
+ * for any of its choices too (`HarnessProfile.readForm`). Undefined: not form mode, or a field Latch cannot ask; the
+ * agent is then told the params are invalid, as ACP says for a mode the client did not offer.
  */
-export function elicitationAsk(params: unknown): AgentAsk | undefined {
+export function elicitationAsk(params: unknown, ownWords = false): AgentAsk | undefined {
   const parsed = elicitation.safeParse(params)
   if (!parsed.success || parsed.data.mode !== 'form') return undefined
   const all = Object.entries(parsed.data.requestedSchema?.properties ?? {})
@@ -389,35 +524,42 @@ export function elicitationAsk(params: unknown): AgentAsk | undefined {
   const entries = all.filter(([key]) => !folded.has(key))
   if (entries.length > QUESTIONS || [...required].some(key => !all.some(([name]) => name === key))) return undefined
   const fields: Field[] = []
+  const limits: Array<Partial<AgentQuestion['questions'][number]>> = []
+  const own = (raw: z.infer<typeof property>) => raw.isOther === true || (ownWords && raw.type !== 'boolean')
   for (const [key, raw] of entries) {
     const read = field(key, raw)
     if (!read) return undefined
-    if (raw.minimum !== undefined && raw.maximum !== undefined && raw.minimum > raw.maximum) return undefined
     const other = [...folded.keys()].find(companion => folded.get(companion) === key)
-    fields.push(other ? { ...read, other } : read)
+    const listed = other === `${key}_other` && read.choices.some(choice => choice.value === LISTED_OTHER)
+    const item: Field = {
+      ...read,
+      ...(other ? { other } : {}),
+      ...(listed ? { said: LISTED_OTHER, choices: read.choices.filter(choice => choice.value !== LISTED_OTHER) } : {}),
+    }
+    const limit = limitsOf(item, raw, other !== undefined || own(raw))
+    if (!limit) return undefined
+    fields.push(item)
+    limits.push(limit)
   }
   const labels = new Map(entries)
-  const questions: AgentQuestion['questions'] = fields.map((item, index) => {
+  let questions: AgentQuestion['questions'] = fields.map((item, index) => {
     const raw = labels.get(item.key)!
     const title = raw.title?.trim()
     const description = raw.description?.trim()
     const label = title && description && title !== description ? `${title}：${description}` : description || title || item.key
-    const numeric = item.kind === 'integer' || item.kind === 'number'
     const input =
       item.kind === 'integer' || item.kind === 'number'
         ? item.kind
         : item.other && item.kind === 'one' && /^question_\d+_custom$/u.test(item.other)
           ? ('note' as const)
-          : item.choices.length && !item.other && raw.isOther !== true
+          : item.choices.length && !item.other && !own(raw)
             ? ('options' as const)
             : undefined
-    return {
+    const question: AgentQuestion['questions'][number] = {
       id: `q${index}`,
       label,
       ...(input ? { input } : {}),
-      ...(numeric && raw.minimum !== undefined ? { minimum: raw.minimum } : {}),
-      ...(numeric && raw.maximum !== undefined ? { maximum: raw.maximum } : {}),
-      ...(item.kind === 'text' && raw.initialText ? { initialText: raw.initialText } : {}),
+      ...limits[index],
       ...(parsed.data.requestedSchema?.required && !required.has(item.key) ? { optional: true as const } : {}),
       multiple: item.kind === 'many',
       options: item.choices.map((choice, at) => ({
@@ -426,7 +568,11 @@ export function elicitationAsk(params: unknown): AgentAsk | undefined {
         ...(choice.description ? { description: choice.description.slice(0, OPTION_LIMIT) } : {}),
       })),
     }
+    return { ...question, ...proposed(item, raw, question) }
   })
+  // The proposed texts go before a card too long for the Host does.
+  if (JSON.stringify(questions).length + parsed.data.message.length > CARD_LIMIT)
+    questions = questions.map(({ initialText: _dropped, ...question }) => question)
   // A form with no fields only asks for consent: one question, yes or no.
   const consent = fields.length === 0
   if (!fits(parsed.data.message, consent ? [{ id: 'q0', label: parsed.data.message, multiple: false, options: [] }] : questions))
@@ -463,6 +609,7 @@ export function elicitationAsk(params: unknown): AgentAsk | undefined {
         if (!chosen.length && !answer.other?.trim() && questions[index].optional) continue
         // The agent's own field for words of the person's: they go there, and the choices stay choices.
         if (item.other) {
+          if (item.said !== undefined && answer.other !== undefined) chosen.push(item.said)
           if (item.kind === 'many') content[item.key] = chosen
           else if (chosen.length) content[item.key] = chosen[0]
           if (answer.other !== undefined) content[item.other] = answer.other

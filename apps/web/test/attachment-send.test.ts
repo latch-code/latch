@@ -415,6 +415,57 @@ describe('clearing attachments synchronously when a submission is accepted', () 
     }
   })
 
+  it('sends a command of its own while a run goes on without touching the draft or its attachments', async () => {
+    const bodies: unknown[] = []
+    stubAttachmentNetwork()
+    const network = fetch
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/prompt')) bodies.push(JSON.parse(String(init?.body)))
+      return network(input, init)
+    })
+    let attachments!: AttachmentDraftController
+    let submission!: ReturnType<typeof useSubmission>
+    function Harness() {
+      submission = useSubmission({
+        snapshot: makeSnapshot(),
+        access: { legacy: false, local: true },
+        selectedId: 'session-1',
+        atStart: () => false,
+        creating: false,
+        creatorAllowed: false,
+        select: () => {},
+        refresh: async () => {},
+        onSent: (_id, sent, { consumedDraft }) => {
+          if (consumedDraft) clearAttachmentTray(api, `session:${sent.sessionId}`)
+        },
+      })
+      attachments = useAttachments({
+        enabled: true,
+        sessionId: 'session-1',
+        trayKey: 'session:session-1',
+        selection: { harnessId: 'standard' },
+        locked: submission.sending,
+      })
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    try {
+      await act(async () => root.render(createElement(Harness)))
+      await act(async () => {
+        attachments.add([new File([new Uint8Array([1])], 'shot.png', { type: 'image/png' })])
+        submission.setDraft('还没写完')
+      })
+      await act(async () => {
+        expect(await submission.send({ prompt: '/goal pause' }, 'steer')).toBe(true)
+      })
+      expect(bodies).toEqual([{ requestId: expect.any(String), prompt: '/goal pause', steer: true }])
+      expect(submission.readDraft()).toBe('还没写完')
+      expect(attachments.items.map(item => item.file.name)).toEqual(['shot.png'])
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
   it('clears and marks only the originating session tray when the user switches sessions mid-flight', async () => {
     let releasePrompt!: (response: Response) => void
     const promptPromise = new Promise<Response>(resolve => {

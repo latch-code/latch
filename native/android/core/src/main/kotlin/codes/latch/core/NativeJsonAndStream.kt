@@ -1111,4 +1111,30 @@ object NativeHostRefusal {
     if (status in 400..499) return true
     return status in 500..599 && code != null && code in notAccepted5xx
   }
+
+  /** Refusals of a message that only the Host can explain: which command, and where to do it instead. */
+  private val explained: Set<String> = setOf(
+    "queue-full", "queue-capacity", "queue-paused", "queue-context-changed", "queue-settled", "queue-not-found",
+    "queue-item-invalid", "queue-writers-unknown", "queue-attachments-unsupported", "queue-run-changed",
+    "steer-failed", "steer-unavailable", "command-queued", "command-refused", "clear-context-unsupported",
+  )
+
+  /** What the clients say of a refusal in words of their own (`securityCopy.ts`). */
+  fun spoken(code: String?, isZh: Boolean): String? = when (code) {
+    "background-not-stoppable" -> if (isZh) "它已经结束，或者不能单独停止。" else "It has already ended, or cannot be stopped by itself."
+    "command-not-movable" -> if (isZh) "命令已经结束，或者不能转到后台。" else "The command has already ended, or cannot go on in the background."
+    "queue-run-unsettled" -> if (isZh) "这一轮没有正常结束，这条消息没有发出。请核对后再发送。"
+      else "The turn did not end cleanly, so this message was not sent. Check it, then send again."
+    "queue-run-changed" -> if (isZh) "当前轮次已变化，请重新查看队列后再确认。" else "The current turn changed. Review the queue, then confirm again."
+    else -> null
+  }
+
+  private val generic = setOf(NativeFailureCode.CHANGED_ELSEWHERE, NativeFailureCode.UNAVAILABLE, NativeFailureCode.BUSY)
+
+  /** The Host's own sentence in place of a generic one, never of an access, session or delivery state the caller acts on. */
+  fun words(failure: NativeFailureCode, code: String?, body: JsonElement?): String? {
+    if (failure !in generic || code !in explained) return null
+    val said = (body as? JsonObject)?.get("message")?.strOrNull()?.trim() ?: return null
+    return said.takeIf { it.length in 1..400 }?.let(SecurityText::escapeSecurityText)
+  }
 }

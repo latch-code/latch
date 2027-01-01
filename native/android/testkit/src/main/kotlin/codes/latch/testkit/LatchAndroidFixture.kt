@@ -2,6 +2,8 @@ package codes.latch.testkit
 
 import codes.latch.core.AddressBookCodec
 import codes.latch.core.AttachmentLabel
+import codes.latch.core.ConfigChange
+import codes.latch.core.SessionConfig
 import codes.latch.core.EncryptedVault
 import codes.latch.core.LatchWorkspaceClient
 import codes.latch.core.LinkBinding
@@ -203,7 +205,7 @@ fun main() {
           buildJsonObject {
             put("updated", current.contentVersion != before.single().contentVersion)
             put("delivery", current.steeredNotes.single().delivery)
-            put("choice", current.suggestedReplies.single().options.first())
+            put("choice", current.questionRecords.single().rows.single().options.first())
             put("plan", current.proposedPlan)
             put("locked", index.isQuestionAnswer && index.bodyJson == null && index.questionAnswer() == null)
             put("retry", retry.questionAnswer()!!.second)
@@ -948,6 +950,38 @@ private suspend fun handleNativePairAndWorkspace(input: JsonObject): JsonObject 
         readFileText = workspace.readFileRange(handle, etag, 0L, size).decodeToString()
       }
 
+      // Nothing runs, so each is turned down for what it names. A body the Host cannot read would be `invalid-input`.
+      suspend fun answer(send: suspend () -> Any) = JsonPrimitive(try { send(); "ok" } catch (e: NativeException) { e.hostErrorCode })
+      val controls = buildJsonObject {
+        input["settingsSession"]?.jsonPrimitive?.content?.let { session ->
+          val project = input.getValue("desk").jsonPrimitive.content
+          val previous = requireNotNull(workspace.draftCommands("android-settings", project, false))
+          check(previous.previous)
+          put("draftCommand", previous.commands.single().name)
+          check(workspace.draftCommands("android-settings", "default", false)?.previous != true)
+          check(workspace.draftCommands("android-settings", project, true)?.previous != true)
+          suspend fun config() = requireNotNull(SessionConfig.read(workspace.getTaskDetail(session, useConditionalEtag = false).first))
+          val confirmed = listOf(SessionConfig.Kind.MODEL to "large", SessionConfig.Kind.THINKING to "high",
+            SessionConfig.Kind.PERMISSION to "plan").map { (kind, value) ->
+            val before = config()
+            val option = before.controls.single { it.kind == kind }
+            val change = requireNotNull(before.choose(option.id, value))
+            workspace.setSessionConfig(change)
+            val replay = requireNotNull(ConfigChange.restore(change.pending("Pending")))
+            workspace.setSessionConfig(replay)
+            check(workspace.configReceipt(replay, check = false) == "applied")
+            check(workspace.configReceipt(replay, check = true) == "applied")
+            JsonPrimitive(config().controls.single { it.kind == kind }.current)
+          }
+          put("settings", JsonArray(confirmed))
+        }
+        put("warm", answer { workspace.warmSession(sessionId) })
+        put("stopBackground", answer { workspace.stopBackground(sessionId, "gone") })
+        put("moveCommand", answer { workspace.moveCommandToBackground(sessionId, "gone") })
+        put("interrupt", answer { workspace.interruptWithQueueItem(sessionId, "gone", "run-gone", 0) })
+        put("endNow", answer { workspace.cancelRun(sessionId, "run-gone", force = true) })
+      }
+
       val workCreated = workspace.createWorkItem(title = "Android 看板验证", prompt = "核对移动端任务看板流转")
       val workItem = workCreated["item"]!!.jsonObject
       val workId = workItem["id"]!!.jsonPrimitive.content
@@ -1019,6 +1053,7 @@ private suspend fun handleNativePairAndWorkspace(input: JsonObject): JsonObject 
         put("secondNotModified304", notMod2)
         put("streamCandidates", streamCandidates)
         put("readFileText", readFileText?.let(::JsonPrimitive) ?: JsonNull)
+        put("controls", controls)
         put("workItemId", workId)
         put("workItemPatchedRevision", workPatched["item"]?.jsonObject?.get("revision")?.jsonPrimitive?.int ?: 0)
         put("agentId", agentId)

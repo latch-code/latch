@@ -53,10 +53,9 @@ object ProjectRequests {
   @ConsistentCopyVisibility
   data class StopTarget internal constructor(val session: String, val run: String) {
     fun pending(controls: List<PendingControlRecord>): PendingControlRecord? =
-      controls.firstOrNull { it.kind == "cancel" && it.targetId == session && it.runId == run }
+      controls.firstOrNull { it.stops(session, run) }
 
-    fun request(controls: List<PendingControlRecord>): PendingControlRecord =
-      pending(controls) ?: PendingControlRecord(UUID.randomUUID().toString(), "cancel", session, run)
+    fun request(controls: List<PendingControlRecord>): PendingControlRecord = PendingControlRecord.stop(controls, session, run)
   }
 
   private val mention = Regex("#((?:itm_|task[-_]|ses[-_])[A-Za-z0-9_-]+)")
@@ -407,7 +406,11 @@ object ProjectRequests {
         val ids = body["attachmentIds"] as? JsonArray ?: return null
         if (ids.isEmpty() || ids.any { it.strOrNull()?.matches(Regex("[a-zA-Z0-9_-]{1,160}")) != true }) return null
       }
-      return body.takeIf { it.keys.all { k -> k in setOf("requestId", "mode", "harnessId", "workspaceId", "worktree", "baseRevision", "prompt", "attachmentIds") } }
+      if ("forkOf" in body) {
+        val fork = body["forkOf"] as? JsonObject ?: return null
+        if (item || fork.keys != setOf("taskId", "upToMessageId") || fork.values.any { it.strOrNull().isNullOrBlank() }) return null
+      }
+      return body.takeIf { it.keys.all { k -> k in setOf("requestId", "mode", "harnessId", "workspaceId", "worktree", "baseRevision", "prompt", "attachmentIds", "forkOf") } }
     }
     if (record.method == "POST" && roomOf(record) != null) {
       val text = body["text"]?.strOrNull() ?: return null

@@ -235,15 +235,9 @@ describe('DataExports', () => {
     sessions: async () => [
       { id: 'task-1', title: 't', harnessId: 'standard', status: 'idle', updatedAt: '2026-11-17T00:00:00.000Z' } as TaskSummary,
     ],
-    detail: async () => {
+    rows: async () => {
       await wait
-      return {
-        summary: {} as TaskSummary,
-        messages: [{ id: 'm', role: 'user', text: 'hello' }],
-        approvals: [],
-        liveText: '',
-        cursor: 0,
-      } as TaskDetail
+      return { messages: [{ id: 'm', role: 'user', text: 'hello' }] }
     },
     harnessName: () => 'Latch 内置',
     owners: () => [],
@@ -255,18 +249,13 @@ describe('DataExports', () => {
     const parent = await temp('latch-export-tools-')
     const planted: ExportSources = {
       ...sources(),
-      detail: async () =>
-        ({
-          summary: {} as TaskSummary,
-          messages: [
-            { id: 'u', role: 'user', text: 'show me the env' },
-            { id: 'a', role: 'assistant', text: 'here it is', reasoning: 'the password is hunter2-unshaped-reasoning' },
-            { id: 't', role: 'tool', toolName: 'run', state: 'completed', text: 'DB_PASSWORD=hunter2-unshaped-tool-output' },
-          ],
-          approvals: [],
-          liveText: '',
-          cursor: 0,
-        }) as TaskDetail,
+      rows: async () => ({
+        messages: [
+          { id: 'u', role: 'user', text: 'show me the env' },
+          { id: 'a', role: 'assistant', text: 'here it is', reasoning: 'the password is hunter2-unshaped-reasoning' },
+          { id: 't', role: 'tool', toolName: 'run', state: 'completed', text: 'DB_PASSWORD=hunter2-unshaped-tool-output' },
+        ],
+      }),
     }
     const exports = new DataExports({ sources: planted, log: () => {} })
     const state = await exports.start({

@@ -42,6 +42,7 @@ import {
   PaddingClock,
   paddingBucket,
 } from '@latch-code/link-wire'
+import { createRuntime } from '@latch-code/core'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
 import { FAKE_ACP_AGENT, fakeConversation, seedLegacyAgents, swiftFixturePath, testHarness, writeFakeHistory } from '@latch-code/testkit'
 import {
@@ -50,16 +51,21 @@ import {
   NOT_ACCEPTED_5XX,
   TEAM_RETURN_HEADING,
   pairRoute,
+  questionProblem,
   rejectionNote,
+  type AgentQuestion,
   type AppSnapshot,
+  type BackgroundWork,
   type TaskDetail,
   type CustomAgent,
   type FileChangeDetail,
   type HarnessInfo,
   type HostCatalog,
   type Message,
+  type QuestionResult,
   type SideQuestionList,
 } from '@latch-code/protocol'
+import type { HarnessPlugin, ModelProvider } from '@latch-code/sdk'
 import { startTestHost } from './helpers/host.ts'
 import { mixedProjectProposal } from './helpers/project-proposal.ts'
 import { nativeJsonFits, nativeJsonGrowth } from '../src/native-json.ts'
@@ -448,6 +454,127 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(await invoke({ operation: 'phoneProjection', questionFields })).toEqual({
       accepted: [true, false, false, false, true, false, false, true, false],
     })
+  })
+
+  it('reads an answered question as its questions and answers, never as the stored result', async () => {
+    const asked = (result: Partial<QuestionResult>, extra: Record<string, unknown> = {}) => ({
+      id: 'tool:ask',
+      role: 'tool',
+      toolName: 'ask_user',
+      state: 'completed',
+      text: JSON.stringify({ kind: 'latch.question-result', requestId: 'r', ...result }),
+      ...extra,
+    })
+    const questions = [{ title: '用哪种方式？', options: ['稳妥', '快速'] }, { title: '还要什么？' }, { title: '要测试吗？' }]
+    const reply = (suggestedAnswer?: Record<string, unknown>) => ({
+      id: 'a',
+      role: 'assistant',
+      text: '',
+      suggestedQuestions: questions,
+      ...(suggestedAnswer ? { suggestedAnswer } : {}),
+    })
+    const { records } = await invoke({
+      operation: 'phoneProjection',
+      questionRecords: [
+        asked({
+          answers: [
+            { questionId: 'strategy', label: 'Strategy', optionIds: ['a', 'b'], choices: ['careful', 'fast'], other: 'and\u202E small' },
+            { questionId: 'note', label: 'Note', optionIds: [], choices: [], other: 'looks fine' },
+          ],
+        }),
+        asked({ declined: true, answers: [] }),
+        asked({ answers: [] }, { text: '{"kind":"latch.question-result","requestId":"r","answers":[{"label":"cut' }),
+        asked({ answers: [] }, { state: 'running', text: 'Which one?' }),
+        asked({ answers: [] }, { state: 'cancelled', text: 'QUESTION_CLOSED: 提问已结束，没有回答。' }),
+        reply(),
+        reply({
+          answers: [
+            { questionId: 'q0', choices: ['稳妥'] },
+            { questionId: 'q2', choices: [], other: '要' },
+          ],
+        }),
+        reply({ declined: true, answers: [] }),
+      ],
+    })
+    expect(records).toEqual([
+      {
+        words: '已回答 2 题',
+        text: 'Strategy\ncareful、fast、and\\u{202E} small\nNote\nlooks fine',
+        rows: [
+          { title: 'Strategy', answer: 'careful、fast、and\\u{202E} small' },
+          { title: 'Note', answer: 'looks fine' },
+        ],
+      },
+      { words: '已跳过提问', text: '已跳过提问', rows: [] },
+      { words: '已回答提问', text: '已回答提问', rows: [] },
+      'Which one?',
+      '提问已结束，没有回答。',
+      {
+        words: '查看 3 个问题',
+        text: '用哪种方式？\n还要什么？\n要测试吗？',
+        rows: [
+          { title: '用哪种方式？', options: ['稳妥', '快速'] },
+          { title: '还要什么？', options: [] },
+          { title: '要测试吗？', options: [] },
+        ],
+      },
+      {
+        words: '已回答 2 题',
+        text: '用哪种方式？\n稳妥\n还要什么？\n要测试吗？\n要',
+        rows: [
+          { title: '用哪种方式？', answer: '稳妥' },
+          { title: '还要什么？', skipped: true },
+          { title: '要测试吗？', answer: '要' },
+        ],
+      },
+      {
+        words: '已跳过提问',
+        text: '用哪种方式？\n还要什么？\n要测试吗？',
+        rows: questions.map(({ title }) => ({ title, skipped: true })),
+      },
+    ])
+  })
+
+  it('holds an answer to the limits of its question exactly as the Host does', async () => {
+    const field = (limits: Partial<AgentQuestion['questions'][number]>) => ({
+      id: 'q',
+      label: 'Q',
+      multiple: false,
+      options: [],
+      ...limits,
+    })
+    const options = ['a', 'b', 'c'].map(id => ({ id, label: id }))
+    const several = field({ multiple: true, minAnswers: 2, maxAnswers: 2, options })
+    const words = field({ minLength: 2, maxLength: 4 })
+    const cases: Array<[ReturnType<typeof field>, string, string[]?]> = [
+      [several, '', []],
+      [several, '', ['a']],
+      [several, 'own', ['a']],
+      [several, 'own', ['a', 'b']],
+      [field({ minAnswers: 2, options }), '', ['a']],
+      [field({ input: 'integer', options }), '', ['a']],
+      [words, ' a '],
+      [words, 'four'],
+      [words, '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'],
+      [field({ input: 'note', maxLength: 2, options }), 'a remark', ['a']],
+      [field({ maxLength: 2, options }), 'other words'],
+      ...['a@b', 'a@b@c', 'a b@c'].map(text => [field({ format: 'email' }), text] as [ReturnType<typeof field>, string]),
+      ...['https://example.test/a', 'example.test', 'https:'].map(
+        text => [field({ format: 'uri' }), text] as [ReturnType<typeof field>, string],
+      ),
+      ...['2028-02-29', '2026-02-29', '2026-13-01', '0000-01-01', '26-1-1'].map(
+        text => [field({ format: 'date' }), text] as [ReturnType<typeof field>, string],
+      ),
+      ...['2026-12-31T09:30Z', '2026-12-31T09:30:15.250+08:00', '2026-12-31', '2026-12-31T25:00Z'].map(
+        text => [field({ format: 'date-time' }), text] as [ReturnType<typeof field>, string],
+      ),
+    ]
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        questionFields: cases.map(([question, text, optionIds = []]) => ({ ...question, text, optionIds })),
+      }),
+    ).toEqual({ accepted: cases.map(([question, other, optionIds = []]) => questionProblem(question, { optionIds, other }) === undefined) })
   })
 
   it('keeps a fork on its source account when the account is disabled or removed', async () => {
@@ -1393,6 +1520,69 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
     })
   })
+  it('compares lines as the shared vectors say, and knows when its comparison is not complete', async () => {
+    type Run = [string] | [string, number, number]
+    const { cases } = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/line-diff-v1.json'), 'utf8')) as {
+      cases: Array<{
+        name: string
+        old: Run[]
+        new: Run[]
+        oldFinalNewline?: false
+        newFinalNewline?: false
+        added: number
+        removed: number
+        hunks: number[][]
+      }>
+    }
+    const write = (runs: Run[], finalNewline = true) => {
+      const text = runs
+        .flatMap(([line, from = 0, to = from]) =>
+          Array.from({ length: to - from + 1 }, (_, index) => line.replace('#', String(from + index)) + '\n'),
+        )
+        .join('')
+      return finalNewline ? text : text.slice(0, -1)
+    }
+    /** The ranges of the changes with three lines around them, from one sign per line. */
+    const hunksOf = (kinds: string) => {
+      const hunks: number[][] = []
+      const shown = (at: number) => /[+-]/u.test(kinds.slice(Math.max(0, at - 3), at + 4))
+      let [before, after, open] = [0, 0, false]
+      for (let at = 0; at < kinds.length; at++) {
+        const old = Number(kinds[at] !== '+')
+        const now = Number(kinds[at] !== '-')
+        if (shown(at)) {
+          if (!open) hunks.push([before + 1, 0, after + 1, 0])
+          const hunk = hunks.at(-1)!
+          hunk[1]! += old
+          hunk[3]! += now
+        }
+        open = shown(at)
+        before += old
+        after += now
+      }
+      // A side without a line starts at zero.
+      return hunks.map(([a, b, c, d]) => [b ? a : 0, b, d ? c : 0, d])
+    }
+    const result = (await invoke({
+      operation: 'phoneLineDiff',
+      cases: cases.map(item => ({ old: write(item.old, item.oldFinalNewline), new: write(item.new, item.newFinalNewline) })),
+    })) as { cases: Array<{ kinds: string; complete: boolean }> }
+    expect(
+      result.cases.map(({ kinds }, index) => ({
+        name: cases[index]!.name,
+        added: kinds.split('+').length - 1,
+        removed: kinds.split('-').length - 1,
+        hunks: hunksOf(kinds),
+      })),
+    ).toEqual(cases.map(({ name, added, removed, hunks }) => ({ name, added, removed, hunks })))
+    // The last one is refused for its newline, which no line shows, and not for the comparison.
+    expect(cases.filter((_, index) => !result.cases[index]!.complete).map(item => item.name)).toEqual([
+      '1,002 edits replace everything',
+      'only the last newline differs',
+    ])
+    const looksAlike = (await invoke({ operation: 'phoneLineDiff', cases: [{ old: 'caf\u00e9\n', new: 'cafe\u0301\n' }] })) as typeof result
+    expect(looksAlike.cases).toEqual([{ kinds: '-+', complete: true }])
+  })
   it('matches the shared slash vectors and keeps native command completion scoped, editable and separate from actions', async () => {
     const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/slash-match-v1.json'), 'utf8')) as {
       cases: Array<{ score: number | null; positions: number[] | null }>
@@ -1919,7 +2109,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(permissions.speech).toMatchObject([
       { permission: '权限没确认', blocked: true },
       { permission: null, blocked: false },
-      { permission: '不先问你', blocked: false },
+      { permission: '不一定先问你', blocked: false },
       { permission: '权限没确认', blocked: false },
     ])
   })
@@ -4779,6 +4969,18 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         { id: '8', role: 'user', text: 'x' },
         { id: 'a8', role: 'assistant', text: 'x', model: 'other', thinking: 'low' },
       ],
+      // Turns the Harness began by itself, between the person's.
+      own: [
+        { id: 'p1', role: 'user', text: '等构建完成' },
+        { id: 'r1', role: 'assistant', text: '好' },
+        { id: 'o1', role: 'system', text: '-', ownTurn: { cause: 'timer', after: 'run-1' }, turn: { activeMs: 65_000 } },
+        { id: 'r2', role: 'assistant', text: '还在构建' },
+        { id: 's1', role: 'user', text: '也看看测试', steered: true },
+        { id: 'p2', role: 'user', text: '继续' },
+        { id: 'o2', role: 'system', text: '-', ownTurn: { cause: 'background' } },
+        { id: 'o3', role: 'system', text: '-', ownTurn: { cause: 'later-cause' } },
+        { id: 'f1', role: 'system', text: '模型服务没有响应', state: 'failed' },
+      ],
       outputs: [{ path: 'a.ts' }, { path: 'made.pptx', root: 'r' }],
       canApprove: true,
       canApproveElevated: true,
@@ -4959,6 +5161,14 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(keys[0].live[0].rows).toEqual(expect.arrayContaining(keys[0].settled[0].rows ?? []))
     expect(result.fallbackKeys).toEqual(['tool:a', 'tool:#1', 'tool:a#2', '#3', 'prose:b'])
     expect(result.dividers).toEqual(['', '清空了上下文'])
+    expect(result.own).toEqual([
+      { id: 'p1', replies: ['r1'], line: '', timer: false, fold: '已工作', retry: false },
+      { id: 'o1', replies: ['r2', 's1'], line: '定时继续', timer: true, fold: '已工作 1 分 5 秒', retry: false },
+      { id: 'p2', replies: [], line: '', timer: false, fold: '已工作', retry: false },
+      { id: 'o2', replies: [], line: '后台任务结束后继续', timer: false, fold: '已工作', retry: false },
+      // A cause this phone does not know yet, and nothing to send again though it failed.
+      { id: 'o3', replies: ['f1'], line: '自行继续', timer: false, fold: '已工作', retry: false },
+    ])
     expect(result.switches).toEqual({
       '2': '思考 低 → 高',
       '4': '模型 small → large',
@@ -7754,6 +7964,97 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       await host.close()
     }
   }, 60_000)
+  it('reaches what a session does in the background, its stop and its queue from the actual Swift workspace', async () => {
+    const calls: unknown[] = []
+    const provider: ModelProvider = {
+      id: 'run-model',
+      name: 'Run fixture',
+      model: 'fake',
+      async *stream({ messages, signal }) {
+        if (messages.at(-1)?.content === 'hold')
+          await new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+        yield { type: 'text', text: 'Done' }
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }
+    const plugin: HarnessPlugin = {
+      id: 'run-fixture',
+      name: 'Run fixture',
+      version: '1',
+      description: '',
+      activate(ctx) {
+        ctx.registerProvider(provider)
+        ctx.registerHarness({
+          id: 'run-driver',
+          name: 'Run driver',
+          version: '1',
+          capabilities: { models: { owner: 'latch' }, modes: ['chat'] },
+          create(options) {
+            const bridge = createRuntime(options)
+            const detail = bridge.detail.bind(bridge)
+            const cancel = bridge.cancel.bind(bridge)
+            const background: BackgroundWork[] = [{ id: 'command-1', kind: 'command', label: 'pnpm dev', stoppable: true }]
+            return Object.assign(bridge, {
+              detail: async (id: string) => ({ ...(await detail(id)), steer: false, background }),
+              cancel: (...args: Parameters<typeof cancel>) => (calls.push(['cancel', ...args]), cancel(...args)),
+              warm: async (id: string) => calls.push(['warm', id]) > 0,
+              moveToBackground: async (id: string, messageId: string) => messageId === 'waits' && calls.push(['move', id]) > 0,
+              stopBackground: async (id: string, workId: string) => workId === 'command-1' && calls.push(['stop', id]) > 0,
+            })
+          },
+        })
+      },
+    }
+    const host = await startTestHost({ plugins: [plugin], providerId: provider.id, native: { host: '127.0.0.1', port: 0 } })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const start = async (prompt: string) => {
+        const body = {
+          prompt,
+          requestId: randomUUID(),
+          harnessId: 'run-driver',
+          mode: 'chat',
+          model: { providerId: provider.id, model: 'fake' },
+        }
+        const { sessionId } = await owner.json<{ sessionId: string }>('tasks', { body })
+        const summary = async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary
+        await expect.poll(async () => (await summary()).status).toBe(prompt === 'hold' ? 'running' : 'idle')
+        return { id: sessionId, runId: (await summary()).runId }
+      }
+      const rest = await start('hello')
+      const held = await start('hold')
+      const queued = await start('hold')
+      await owner.json(`tasks/${queued.id}/prompt`, { body: { queue: true, prompt: 'Now', requestId: randomUUID() } })
+      const response = await owner.request('native/pairings', { method: 'POST', body: {} })
+      const { invitation } = (await response.json()) as { invitation: { payload: string } }
+      const result = await invoke({
+        operation: 'nativeRunControls',
+        payload: invitation.payload,
+        port: host.host.nativePort,
+        rest: rest.id,
+        held: held.id,
+        queued: queued.id,
+      })
+      expect(result).toEqual({
+        closed: 'expired',
+        work: ['command-1|pnpm dev|stop'],
+        stopped: true,
+        stopGone: 'workNotStoppable',
+        moved: true,
+        moveLate: 'commandNotMovable',
+        interrupted: true,
+      })
+      expect(calls).toEqual([
+        ['stop', rest.id],
+        ['move', rest.id],
+        ['warm', rest.id],
+        ['cancel', held.id, { runId: held.runId, force: true }],
+        ['cancel', queued.id, expect.objectContaining({ runId: queued.runId })],
+      ])
+    } finally {
+      await host.close()
+    }
+  }, 60_000)
   it('holds a write as unknown on the phone only when the Host may have taken it: the same 5xx rule as the page', async () => {
     const result = await invoke({ operation: 'phoneRefusals' })
     expect(result.notAccepted).toEqual([...NOT_ACCEPTED_5XX].sort())
@@ -8411,6 +8712,7 @@ S4 -->|是\n继续| End["保留\\n"]`
     const list = (id: string) =>
       tool(id, { tool: { kind: 'execute', input: '{"command":"ls src"}', actions: [{ kind: 'list', path: 'src' }] } })
     const thought = (id: string) => ({ id, role: 'assistant', text: '', state: 'completed', reasoning: '想' })
+    const added = { id: 'added', role: 'user', text: '顺便加上测试', steered: true }
     const failed = run('f', 'pnpm test', { state: 'failed', text: 'boom' })
     const edit = tool('e', { tool: { kind: 'edit', diffs: [{ path: 'a.ts', newText: 'x' }] } })
     const judged = (id: string, judgement: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
@@ -8454,6 +8756,13 @@ S4 -->|是\n继续| End["保留\\n"]`
         [run('c1')],
         [{ id: 'image', role: 'assistant', text: '', attachments: [{ id: 'png' }] }],
         [run('c1'), { id: 'q', role: 'tool', toolName: 'ask_user' }, { id: 'a', role: 'assistant', reasoning: '思考', text: '答复' }],
+        // What the person adds to a running turn, or answers in it, asks again; a step above may still run.
+        [added],
+        [run('c1'), added],
+        [run('c1', 'sleep 3', { state: 'running' }), added],
+        [{ id: 'a', role: 'assistant', text: '答复' }, added, { id: 'live', role: 'assistant', text: '' }],
+        [added, run('c1')],
+        [run('c1'), { id: 'q', role: 'tool', toolName: 'ask_user', state: 'completed' }],
       ],
       cases: cases.map(([replies, live]) => ({ replies, live: live === true })),
       words: [steps, [read('r1'), read('r2'), read('r3')], [unasked('u1'), unasked('u2'), approved('o1')]],
@@ -8550,6 +8859,12 @@ S4 -->|是\n继续| End["保留\\n"]`
       { waiting: false, folded: [] },
       { waiting: false, folded: ['prose:image'] },
       { waiting: false, folded: ['note:q', 'prose:a'] },
+      { waiting: true, folded: ['note:added'] },
+      { waiting: true, folded: ['note:added'] },
+      { waiting: false, folded: ['note:added'] },
+      { waiting: true, folded: ['prose:a', 'note:added'] },
+      { waiting: false, folded: ['note:added'] },
+      { waiting: true, folded: ['note:q'] },
     ])
     expect(result.cases).toEqual([
       [['run[c1,r1,c2]']],

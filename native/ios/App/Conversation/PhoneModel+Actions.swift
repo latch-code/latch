@@ -4,7 +4,7 @@ import LatchNativeCore
 /** The web's session actions, each through the Host's own route and the workspace's receipts. */
 extension PhoneModel {
     func resetSessionActions() {
-        clearing = []; subagentStops = PhoneSubagentStops(); forkDraft = nil; renaming = nil; deleting = nil
+        clearing = []; subagentStops = PhoneSubagentStops(); forcedStop = PhoneForcedStop(); sessionWarmth = PhoneSessionWarmth(); forkDraft = nil; choosingModel = nil; renaming = nil; deleting = nil
         sessionActionsInFlight = [:]; configInFlight = nil; contentSearch = PhoneContentSearch(); showArchived = false
     }
     var canFork: Bool { canRun && snapshot["catalog"]["features"]["fork"].bool }
@@ -33,24 +33,35 @@ extension PhoneModel {
 
     /** 停止 on one subagent's row, as the web's: 正在停止… until the Host says otherwise, gone on any failure or unknown answer. */
     func stopSubagent(_ id: String) async {
+        await touchPart(id, action: "停止子 Agent") { _ = try await $0.stopSubagent(sessionId: $1, subagentId: id) }
+    }
+    /** 停止 on one piece of background work, by the same rules. */
+    func stopBackground(_ id: String) async {
+        await touchPart(PhoneBackgroundWork.stopKey(id), action: "停止后台工作") { _ = try await $0.stopBackground(sessionId: $1, workId: id) }
+    }
+    /** 命令转到后台 on a message that waits for a command. The turn goes on. */
+    func moveToBackground(_ messageId: String) async {
+        await touchPart(messageId, action: "把命令转到后台") { _ = try await $0.moveToBackground(sessionId: $1, messageId: messageId) }
+    }
+    private func touchPart(_ key: String, action: String, send: (NativeWorkspace, String) async throws -> Void) async {
         guard let session = sessionId else { return }
         guard transportReady, let workspace else {
             notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
-                action: "停止子 Agent", restoring: restoringTransport, offline: offline, computer: currentComputerName
+                action: action, restoring: restoringTransport, offline: offline, computer: currentComputerName
             ))
             feel(.error)
             return
         }
         let current = generation
-        let outcome = await PhoneSubagentStops.run(id, get: { subagentStops }, set: { subagentStops = $0 }, current: { generation == current }) {
+        let outcome = await PhoneSubagentStops.run(key, get: { subagentStops }, set: { subagentStops = $0 }, current: { generation == current }) {
             try await ensureVerified()
-            _ = try await workspace.stopSubagent(sessionId: session, subagentId: id)
+            try await send(workspace, session)
         }
         guard let outcome, generation == current else { return }
         if case let .failure(error) = outcome {
             if wentAway(error) {
                 notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
-                    action: "停止子 Agent", restoring: restoringTransport, offline: offline, computer: currentComputerName
+                    action: action, restoring: restoringTransport, offline: offline, computer: currentComputerName
                 ))
             } else {
                 report(error)

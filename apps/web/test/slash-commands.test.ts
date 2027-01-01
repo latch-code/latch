@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PromptTemplate } from '@latch-code/protocol'
 import { SLASH_MATCH_VECTORS_FILE, testHarness } from '@latch-code/testkit'
 import { emptyCommandList, harnessCommandSource, needsInput, slashMatches, slashOptions } from '../src/composer/SlashCommands.tsx'
-import { latchActionOf } from '../src/composer/latchActions.ts'
+import { hasLatchSlash, latchActionOf } from '../src/composer/latchActions.ts'
 import { matchSlash, pinyinInitials, slashToken } from '../src/composer/slash-match.ts'
 import { forgetStoredDrafts } from '../src/core/sessionDrafts.ts'
 import { suggestionFilterKey } from '../src/composer/SuggestionFilters.tsx'
@@ -24,7 +24,7 @@ describe('advertised slash commands', () => {
     ])
     expect(result[2]).toMatchObject({ text: '$audit ', source: '项目' })
     expect(result[3]).toMatchObject({ text: '/skill:notes ', source: '个人' })
-    expect(slashOptions('请 /audit', [{ name: 'audit' }], [], [], { skills, firstTurn: true, running: true })).toMatchObject([
+    expect(slashOptions('请 /audit', [{ name: 'audit' }], [], [], { skills, firstTurn: true })).toMatchObject([
       { kind: 'skill', label: '$audit', text: '$audit ' },
     ])
     expect(slashOptions('/tmp/audit', [], [], [], { skills })).toEqual([])
@@ -34,20 +34,33 @@ describe('advertised slash commands', () => {
       { kind: 'skill', label: '/skill:notes', description: '读取公开说明' },
     ])
   })
-  it('narrows a catalogue before ranking, keeping skills and reserved actions out of native commands', () => {
+  it('never labels a declared /compact skill or alias as unsupported, including a duplicate command', () => {
+    const session = { session: true }
+    const skills = [{ name: 'compact', invocation: '/compact' }]
+    const command = { name: 'compact', aliases: ['shrink'], inputHint: 'Keep', description: 'Shorten' }
+    expect(slashOptions('/compact', [], [], [], { ...session, skills }).map(row => row.kind)).toEqual(['skill'])
+    expect(slashOptions('/compact', [{ name: 'shorten', aliases: ['compact'] }], [], [], session).map(row => row.label)).toEqual([
+      '/shorten',
+    ])
+    expect(slashOptions('/shrink', [command], [], [], { ...session, skills })).toMatchObject([
+      { kind: 'skill', label: '/compact', alias: 'shrink', inputHint: 'Keep', text: '/compact ' },
+    ])
+    expect(slashOptions('/compact', [], [], [], { ...session, skills }, 'command')).toEqual([])
+  })
+  it('narrows a catalogue before ranking, keeping skills and offered actions out of native commands', () => {
     const commands = [
       { name: 'audit', description: 'Audit' },
       { name: 'model' },
       { name: 'skill:notes', description: 'Read notes' },
-      { name: 'idle', idleOnly: true as const },
+      { name: 'idle', idleOnly: true as const, scope: 'project' as const },
     ]
     const skills = [{ name: 'notes', invocation: '/skill:notes' }]
     const templates = [{ id: 'audit', name: '代码审查', content: '审查改动。', scope: { kind: 'all' as const } }]
     const actions = [{ name: 'model', description: '选择模型' }]
-    const context = { skills, session: true, running: true }
+    const context = { skills, session: true }
     expect(slashOptions('/', commands, templates, actions, context, 'command')).toMatchObject([
       { label: '/audit' },
-      { label: '/idle', unavailable: true },
+      { label: '/idle', source: '项目' },
     ])
     expect(slashOptions('/read', commands, templates, actions, context, 'skill')).toMatchObject([
       { label: '/skill:notes', description: 'Read notes' },
@@ -91,10 +104,17 @@ describe('advertised slash commands', () => {
     expect(result.every(option => option.run === undefined && option.unavailable === undefined)).toBe(true)
     expect(slashOptions('/proof-199', [], [], [], { skills })[0]?.label).toBe('$proof-199')
   })
-  it('reserves all Latch actions even when not offered here, without intercepting paths or inline text', () => {
-    expect(
-      slashOptions('/', [{ name: 'clear' }, { name: 'MODEL' }, { name: 'team' }, { name: 'review' }, { name: 'init' }], []),
-    ).toMatchObject([{ label: '/init' }])
+  it('leaves `/` to every other Harness and keeps Latch actions for the built-in one', () => {
+    // Every reported command is listed whatever its name: Latch reserves, lists and intercepts nothing there.
+    const own = ['clear', 'MODEL', 'team', 'review', 'init', 'btw'].map(name => ({ name }))
+    expect(slashOptions('/', own, []).map(option => [option.kind, option.label])).toEqual(own.map(({ name }) => ['command', '/' + name]))
+    const external = testHarness('external')
+    const builtin = testHarness('standard', { kind: 'builtin' })
+    expect([hasLatchSlash(external), hasLatchSlash(undefined), hasLatchSlash(builtin)]).toEqual([false, false, true])
+    expect(harnessCommandSource(external, 'session')?.latch).toBe(false)
+    expect(harnessCommandSource(builtin, 'session')?.latch).toBe(true)
+  })
+  it('names a Latch action only by an initial whole token, never in paths or inline text', () => {
     expect(latchActionOf('／MODEL deepseek')).toEqual({ name: 'model', argument: 'deepseek' })
     expect(latchActionOf('/new 第一条\n第二行')).toEqual({ name: 'new', argument: '第一条\n第二行' })
     expect(latchActionOf('/review @claude 重点检查')).toEqual({ name: 'review', argument: '@claude 重点检查' })
@@ -138,7 +158,7 @@ describe('advertised slash commands', () => {
     expect(slashOptions('/audit arguments', commands, templates)).toEqual([])
     expect(slashOptions('/missing', commands, templates)).toEqual([])
   })
-  it('reserves Latch names and keeps client actions after Harness commands', () => {
+  it('lists an offered Latch action instead of a same-named command, after the Harness commands', () => {
     const clear = { name: 'clear', description: '清空上下文', run: () => {} }
     const result = slashOptions('/cl', [{ name: 'clear', description: 'Harness clear' }, { name: 'close' }], [], [clear])
     expect(result.map(option => [option.kind, option.label])).toEqual([
@@ -148,18 +168,36 @@ describe('advertised slash commands', () => {
     expect(result[1]).toMatchObject({ text: '/clear ', run: clear.run })
     expect(slashOptions('/clear now', [], [], [clear])).toEqual([])
   })
-  it('keeps idle-only commands visible with a reason and limits inline queries to templates', () => {
-    const offered = [{ name: 'compact', idleOnly: true as const }, { name: 'status' }]
-    const running = slashOptions('/', offered, [], [], { running: true, session: true })
-    expect(running.map(option => option.label)).toEqual(['/status', '/compact'])
-    expect(running[1]).toMatchObject({ unavailable: true, description: '这一轮结束后可用' })
+  it('finds a command by another name the Harness takes for it and completes it under its own', () => {
+    const offered = [{ name: 'clear', description: 'Start over', aliases: ['reset', 'new'] }, { name: 'renew' }]
+    expect(slashOptions('/new', offered, []).map(option => option.text)).toEqual(['/clear ', '/renew '])
+    expect(slashMatches('/reset', offered).map(command => command.name)).toEqual(['clear'])
+    expect(slashOptions('/clear', offered, [])[0]?.label).toBe('/clear')
+    // The row says which other name was found, and nothing where its own name fits as well.
+    expect(slashOptions('/reset', offered, [])[0]?.alias).toBe('reset')
+    expect(slashOptions('/clear', offered, [])[0]?.alias).toBeUndefined()
+  })
+  it('lists several hundred commands whole, each with its scope, even those named like an action of Latch', () => {
+    const scopes = ['project', 'user', 'plugin', 'mcp'] as const
+    const many = Array.from({ length: 300 }, (_, index) => ({
+      name: index === 299 ? 'model' : `team-${index}`,
+      aliases: [`t${index}x`],
+      scope: scopes[index % 4]!,
+    }))
+    const listed = slashOptions('/', many, [], [], { session: true })
+    expect(listed).toHaveLength(300)
+    expect(listed.slice(0, 4).map(option => option.source)).toEqual(['项目', '个人', '插件', 'MCP'])
+    expect(listed.at(-1)).toMatchObject({ kind: 'command', label: '/model' })
+    expect(slashOptions('/t287x', many, [], []).map(option => option.label)).toEqual(['/team-287'])
+  })
+  it('explains a missing /compact only when asked for and limits inline queries to templates', () => {
     expect(slashOptions('/compact', [], [], [], { session: true })[0]?.unavailable).toBe(true)
     const template = { id: 'audit', name: '检查', content: '检查 $ARGUMENTS', scope: { kind: 'all' as const } }
     expect(slashOptions('请 /aud', commands, [template]).map(option => option.kind)).toEqual(['template'])
     expect(slashOptions('/audit', commands, [], [], { firstTurn: true })[0]?.description).toBe('第一条消息之后可用')
   })
 
-  it('tells an absent report from an empty one and a report with only reserved or grouped names', () => {
+  it('tells an absent report from an empty one and a report with only grouped names', () => {
     expect(harnessCommandSource(testHarness('antigravity', { label: 'Antigravity' }), 'before-session')).toMatchObject({
       name: 'Antigravity',
       source: 'before-session',
@@ -171,10 +209,11 @@ describe('advertised slash commands', () => {
     )
     expect(emptyCommandList('harness', [])).toBeUndefined()
     expect(emptyCommandList('unsupported', undefined)).toBe('当前接入方式不提供 Harness 命令')
+    expect(emptyCommandList('unsupported', undefined, { latch: true })).toBeUndefined()
     expect(emptyCommandList('session', undefined)).toBe('当前连接尚未提供命令列表')
     expect(emptyCommandList('session', [])).toBeUndefined()
     expect(emptyCommandList('previous-session', [])).toBeUndefined()
-    const reported = [{ name: 'model' }, { name: 'skill:notes' }]
+    const reported = [{ name: 'skill:notes' }]
     expect(emptyCommandList('session', reported)).toBe('没有可单独列出的 Harness 命令')
     const skills = [{ name: 'notes', invocation: '/skill:notes' }]
     expect(slashOptions('/', reported, [], [], { session: true, skills }).map(option => option.kind)).toEqual(['skill'])

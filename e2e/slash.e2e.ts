@@ -75,6 +75,8 @@ describe('slash suggestions in the real composer', () => {
               const list = page.getByRole('listbox', { name: '命令与提示模板', exact: true })
               await list.waitFor()
               expect(await list.getByRole('option', { selected: true }).count()).toBe(0)
+              // `/` is this Harness's own: none of Latch's actions is listed.
+              expect(await list.getByRole('group', { name: 'Latch', exact: true }).count()).toBe(0)
               const harness = list.getByRole('group', { name: '菜单 Agent', exact: true })
               const reportedPrompt = { name: /mcp:files:review/u }
               expect(await harness.getByRole('option').count()).toBe(commands.length)
@@ -139,13 +141,6 @@ describe('slash suggestions in the real composer', () => {
                 await list.waitFor()
                 await input.press('Backspace')
               }
-              await input.fill('/model Large')
-              await input.press('Control+Enter')
-              const search = page.getByRole('searchbox', { name: '搜索模型', exact: true })
-              await search.waitFor()
-              expect(await search.inputValue()).toBe('Large')
-              expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages).toHaveLength(before)
-              await page.keyboard.press('Escape')
               await input.fill('/dmsc')
               await list.getByRole('option').first().waitFor()
               expect(await list.getByRole('option').count()).toBe(1)
@@ -205,27 +200,13 @@ describe('slash suggestions in the real composer', () => {
                 await page.screenshot({ path: `test-results/slash/permission-${engine}-${width}-${theme}.png`, animations: 'disabled' })
               }
               if (width === 1440) {
-                let starts = 0
-                page.on('request', request => {
-                  if (request.method() === 'POST' && new URL(request.url()).pathname === '/link/api/tasks') starts++
-                })
-                await input.fill('/new 新会话首句')
+                // A name Latch uses for its built-in Harness goes to this one as typed, and opens nothing here.
+                const typed = `/model ${theme}`
+                await input.fill(typed)
                 await input.press('Control+Enter')
-                const nextInput = page.getByRole('textbox', { name: '新会话消息', exact: true })
-                await expect.poll(() => promptValue(nextInput)).toBe('新会话首句')
-                expect(starts).toBe(0)
-                await page.locator(`[data-task-id="${sessionId}"]:visible`).first().click()
-                await page.getByText('echo: hello', { exact: true }).waitFor()
-                expect(await promptValue(input)).toBe('')
-                await input.fill('/fork 从这一轮接着检查')
-                await expect
-                  .poll(() => input.locator('xpath=ancestor::form').getByRole('button', { name: '运行动作', exact: true }).isEnabled())
-                  .toBe(true)
-                await input.press('Control+Enter')
-                await expect.poll(() => promptValue(nextInput)).toBe('从这一轮接着检查')
-                expect(starts).toBe(0)
-                await page.locator(`[data-task-id="${sessionId}"]:visible`).first().click()
-                expect(await promptValue(input)).toBe('')
+                await page.getByText(`echo: ${typed}`, { exact: true }).waitFor()
+                expect(await page.getByRole('searchbox', { name: '搜索模型', exact: true }).count()).toBe(0)
+                await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
                 if (theme === 'light') {
                   const draft = 'A draft should keep its words and resize with the available width. '.repeat(4)
                   await input.fill(draft)
@@ -256,4 +237,71 @@ describe('slash suggestions in the real composer', () => {
         await host.close()
       }
     })
+
+  it('runs Latch’s own actions in a session of the built-in Harness without sending them', async () => {
+    const host = await startTestHost()
+    const browser = await chromium.launch(browserLaunchOptions())
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { prompt: '内置会话', requestId: randomUUID() },
+      })
+      const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+      await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+      const before = (await detail()).messages.length
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+      const page = await context.newPage()
+      page.setDefaultTimeout(15_000)
+      let starts = 0
+      page.on('request', request => {
+        if (request.method() === 'POST' && new URL(request.url()).pathname === '/link/api/tasks') starts++
+      })
+      await enrollBrowser(page, host, { name: '内置动作' })
+      const row = page.locator(`[data-task-id="${sessionId}"]:visible`).first()
+      await row.click()
+      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+      const next = page.getByRole('textbox', { name: '新会话消息', exact: true })
+      await input.fill('/')
+      const actions = page
+        .getByRole('listbox', { name: '命令与提示模板', exact: true })
+        .getByRole('group', { name: 'Latch', exact: true })
+        .getByRole('option')
+      await expect
+        .poll(async () => (await actions.locator('.ui-suggest-label').allTextContents()).toSorted())
+        .toEqual(
+          ['/clear', '/btw', '/fork', '/new', '/model', '/think', '/permissions', '/changes', '/context', '/team', '/review'].toSorted(),
+        )
+      const disabled = await actions.evaluateAll(rows => rows.map(option => option.getAttribute('aria-disabled') === 'true'))
+      expect(disabled).toEqual(disabled.toSorted((a, b) => Number(a) - Number(b)))
+      await input.fill('/model demo')
+      await input.press('Control+Enter')
+      const search = page.getByRole('searchbox', { name: '搜索模型', exact: true })
+      await search.waitFor()
+      expect(await search.inputValue()).toBe('demo')
+      await page.keyboard.press('Escape')
+      // An action that takes no words leaves those behind it in the input: they are the next message.
+      await input.fill('/clear 下一条消息')
+      await input.press('Control+Enter')
+      await page.getByRole('button', { name: '保留上下文', exact: true }).click()
+      await expect.poll(() => promptValue(input)).toBe('下一条消息')
+      await input.fill('/new 新会话首句')
+      await input.press('Control+Enter')
+      await expect.poll(() => promptValue(next)).toBe('新会话首句')
+      await row.click()
+      expect(await promptValue(input)).toBe('')
+      await input.fill('/fork 从这一轮接着检查')
+      await expect
+        .poll(() => input.locator('xpath=ancestor::form').getByRole('button', { name: '运行动作', exact: true }).isEnabled())
+        .toBe(true)
+      await input.press('Control+Enter')
+      await expect.poll(() => promptValue(next)).toBe('从这一轮接着检查')
+      expect(starts).toBe(0)
+      expect((await detail()).messages).toHaveLength(before)
+      await context.close()
+    } finally {
+      await browser.close()
+      await host.close()
+    }
+  })
 })

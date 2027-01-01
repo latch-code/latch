@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { PHONE_QUERY, pinLayer, setPopover, useMediaQuery } from './internal.ts'
 
 export interface SuggestItem {
@@ -165,6 +165,64 @@ export interface SuggestPanelProps extends Pick<
   sheet?: boolean
 }
 
+type SuggestHandlers = Pick<SuggestPanelProps, 'onActiveChange' | 'onChoose'>
+
+/** Moving the highlight draws the two rows that change, as long as the caller keeps the items it has not changed. */
+const SuggestRow = memo(function SuggestRow({
+  item,
+  active,
+  handlers,
+}: {
+  item: SuggestItem
+  active: boolean
+  handlers: RefObject<SuggestHandlers>
+}) {
+  return (
+    <div
+      id={item.id}
+      role="option"
+      aria-selected={active}
+      aria-disabled={item.disabled || undefined}
+      className="ui-suggest-option"
+      onMouseDown={event => event.preventDefault()}
+      onPointerDown={event => {
+        if (event.pointerType === 'mouse') event.preventDefault()
+      }}
+      onPointerMove={event => {
+        if (event.pointerType === 'mouse' && !item.disabled) handlers.current.onActiveChange(item.id)
+      }}
+      onClick={() => {
+        if (!item.disabled) handlers.current.onChoose(item.id)
+      }}>
+      {item.media && <span className="ui-suggest-media">{item.media}</span>}
+      <span className="ui-suggest-label">{item.label}</span>
+      {item.hint && <span className="ui-suggest-hint">{item.hint}</span>}
+      <span className="ui-suggest-description">{item.description}</span>
+      {item.source && <span className="ui-suggest-source">{item.source}</span>}
+      {item.action && (
+        <span
+          className="ui-suggest-action"
+          data-suggest-action=""
+          aria-hidden="true"
+          onMouseDown={event => {
+            event.preventDefault()
+            event.stopPropagation()
+          }}
+          onPointerDown={event => {
+            event.preventDefault()
+            event.stopPropagation()
+          }}
+          onClick={event => {
+            event.stopPropagation()
+            if (!item.disabled) item.action!.onAction()
+          }}>
+          {item.action.icon}
+        </span>
+      )}
+    </div>
+  )
+})
+
 /** The suggestion surface on its own, for an embedded list or a design sheet. */
 export function SuggestPanel({
   id,
@@ -182,6 +240,10 @@ export function SuggestPanel({
   sheet = false,
   frosted = false,
 }: SuggestPanelProps) {
+  const handlers = useRef<SuggestHandlers>({ onActiveChange, onChoose })
+  useLayoutEffect(() => {
+    handlers.current = { onActiveChange, onChoose }
+  })
   const visible = groups.filter(group => group.items.length || group.empty)
   return (
     <div
@@ -201,49 +263,7 @@ export function SuggestPanel({
               </div>
             )}
             {group.items.map(item => (
-              <div
-                key={item.id}
-                id={item.id}
-                role="option"
-                aria-selected={item.id === activeId}
-                aria-disabled={item.disabled || undefined}
-                className="ui-suggest-option"
-                onMouseDown={event => event.preventDefault()}
-                onPointerDown={event => {
-                  if (event.pointerType === 'mouse') event.preventDefault()
-                }}
-                onPointerMove={event => {
-                  if (event.pointerType === 'mouse' && !item.disabled) onActiveChange(item.id)
-                }}
-                onClick={() => {
-                  if (!item.disabled) onChoose(item.id)
-                }}>
-                {item.media && <span className="ui-suggest-media">{item.media}</span>}
-                <span className="ui-suggest-label">{item.label}</span>
-                {item.hint && <span className="ui-suggest-hint">{item.hint}</span>}
-                <span className="ui-suggest-description">{item.description}</span>
-                {item.source && <span className="ui-suggest-source">{item.source}</span>}
-                {item.action && (
-                  <span
-                    className="ui-suggest-action"
-                    data-suggest-action=""
-                    aria-hidden="true"
-                    onMouseDown={event => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                    }}
-                    onPointerDown={event => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                    }}
-                    onClick={event => {
-                      event.stopPropagation()
-                      if (!item.disabled) item.action!.onAction()
-                    }}>
-                    {item.action.icon}
-                  </span>
-                )}
-              </div>
+              <SuggestRow key={item.id} item={item} active={item.id === activeId} handlers={handlers} />
             ))}
             {!group.items.length && group.empty && <div className="ui-suggest-empty">{group.empty}</div>}
           </div>

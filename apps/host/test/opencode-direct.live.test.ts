@@ -36,7 +36,7 @@ async function servers(): Promise<number[]> {
       }
   }
   return rows
-    .filter(row => below.has(row.pid) && row.pid !== process.pid && /\bserve --hostname 127\.0\.0\.1 --port 0\b/u.test(row.args))
+    .filter(row => below.has(row.pid) && row.pid !== process.pid && /\bserve --stdio --hostname 127\.0\.0\.1 --port 0\b/u.test(row.args))
     .map(row => row.pid)
 }
 

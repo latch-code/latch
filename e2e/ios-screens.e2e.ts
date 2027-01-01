@@ -261,6 +261,29 @@ const SCENES = [
   'prompt-queue-unknown',
   'prompt-queue-updated',
   'prompt-queue-finished',
+  'goal',
+  'goal-details',
+  'goal-paused',
+  'goal-blocked',
+  'goal-limited',
+  'goal-complete',
+  'goal-queue',
+  'turn-limit',
+  'turn-timed',
+  'turn-cut-off',
+  'background-one',
+  'background-many',
+  'background-list',
+  'stop-now',
+  'queue-interrupt',
+  'steer-notes',
+  'question-limits',
+  'question-email',
+  'question-date',
+  'option-headings',
+  'tool-pictures',
+  'slash-many',
+  'slash-skills',
   'checklist-long',
   'agent-batch-review',
   'agent-batch-active',
@@ -405,6 +428,7 @@ const SCENES = [
   'start-ready',
   'start-permission',
   'start-models',
+  'start-headings',
   'about',
   'licenses',
   'computers',
@@ -428,6 +452,13 @@ const STATE_WORDS: Record<string, string[]> = {
   'conversation-find-none': ['没有匹配'],
   'pairing-denied': ['需要相机', '打开设置'],
   'state-empty': ['还没有会话', '新会话'],
+}
+
+/** What a Harness's scene is for but shows only after its page: a list over the keyboard, a sheet that rises. */
+const HARNESS_WORDS: Record<string, { ink: string[]; grey: string[] }> = {
+  'slash-many': { ink: ['compact', 'deploy'], grey: ['压缩上下文', '发布到测试环境'] },
+  'slash-skills': { ink: ['audit', 'notes'], grey: ['核对提交记录', '读取项目说明'] },
+  'start-headings': { ink: ['Claude Haiku', 'Qwen3 Coder'], grey: ['Anthropic', '本地模型'] },
 }
 
 /** Performance measurements are opt-in via `LATCH_IOS_SCENES`. */
@@ -1737,6 +1768,19 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   expect(prompts[0]!).toBeLessThan(replies[0]!)
                 },
                 { timeout: 20_000, interval: 500 },
+              )
+            } else if (scene in HARNESS_WORDS) {
+              const { ink, grey } = HARNESS_WORDS[scene]!
+              await vi.waitFor(
+                async () => {
+                  await captureReadableFrame(udid, scene, theme)
+                  await copyFile(candidate, shot)
+                  // Words in full ink tell a settled page. A grey one stays under the contrast asked of them.
+                  const positions = { ...(await readEither(candidate, ink, '--settled')), ...(await readEither(candidate, grey)) }
+                  for (const word of [...ink, ...grey])
+                    expect(positions[word]?.length, `${device.name} ${theme} ${scene} shows ${word}`).toBeGreaterThan(0)
+                },
+                { timeout: 30_000, interval: 500 },
               )
             } else if (
               scene === 'agent-consent'

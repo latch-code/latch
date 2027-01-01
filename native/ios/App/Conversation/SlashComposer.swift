@@ -16,7 +16,7 @@ struct SlashReadKey: Equatable {
     let retry: Int
     @MainActor init(model: PhoneModel, enabled: Bool, retry: Int) {
         host = model.generation; content = model.privateSnapshot.epoch
-        version = model.snapshot["promptTemplatesVersion"]
+        version = model.snapshot["catalog"]["promptTemplatesVersion"]
         self.enabled = enabled && model.connected && model.verifiedUntil.map { $0 > Date() } == true
             && model.snapshot["catalog"]["features"]["promptTemplates"].bool
         self.retry = retry
@@ -46,6 +46,15 @@ struct SlashReadKey: Equatable {
     @Published private var chosenWord = ""
     @Published private var dismissed: String?
     private var read = UUID()
+    /** One keystroke, or a reply streaming behind an open menu, draws the composer several times over the same list. */
+    private struct MenuKey: Equatable {
+        let text: String
+        let caret: Int
+        let context: PhoneSlashContext
+        let commands: [NativeJSON]?
+        let templates: [NativeJSON]
+    }
+    private var menuMemo: (key: MenuKey, menu: PhoneSlashMenu?)?
 
     private static func hasTrigger(_ text: String) -> Bool {
         text.utf8.contains(0x2F) || text.utf8.contains(0x40) || text.contains("／")
@@ -58,7 +67,11 @@ struct SlashReadKey: Equatable {
         let trigger = Self.hasTrigger(text)
         observesSelection = trigger
         guard trigger, focused, !composing, selection.length == 0, dismissed != word(text) else { return nil }
-        return PhoneSlash.menu(text, caret: selection.location, commands: commands, templates: templates, context: context)
+        let key = MenuKey(text: text, caret: selection.location, context: context, commands: commands, templates: templates)
+        if let menuMemo, menuMemo.key == key { return menuMemo.menu }
+        let menu = PhoneSlash.menu(text, caret: key.caret, commands: commands, templates: templates, context: context)
+        menuMemo = (key, menu)
+        return menu
     }
     func active(_ menu: PhoneSlashMenu, text: String) -> Int? {
         if chosenWord == word(text), let chosen { return menu.options.firstIndex { $0.id == chosen && $0.unavailable == nil } }
@@ -75,7 +88,7 @@ struct SlashReadKey: Equatable {
         if chosen != nil, chosenWord != word(text) { chosen = nil }
     }
     func clear() {
-        read = UUID(); templates = []; loading = false; failure = nil
+        read = UUID(); templates = []; loading = false; failure = nil; menuMemo = nil
         observesSelection = true; currentSelection = NSRange(location: 0, length: 0)
         chosen = nil; chosenWord = ""; dismissed = nil; selectionRequest = nil
     }
@@ -95,14 +108,14 @@ struct SlashReadKey: Equatable {
         dismiss(edit.text); chosen = nil
         return true
     }
-    func hint(_ text: String, commands: [NativeJSON], enabled: Bool) -> String? {
+    func hint(_ text: String, commands: [NativeJSON], harness: NativeJSON, enabled: Bool) -> String? {
         guard enabled, !composing, selection.length == 0, selection.location == text.utf16.count,
               text.last?.isWhitespace == true else { return nil }
         let word = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard word.first == "/" || word.first == "／" else { return nil }
         let name = String(word.dropFirst()).lowercased()
-        let hint = PhoneSlashAction(rawValue: name)?.inputHint
-            ?? commands.first(where: { $0["name"].string?.lowercased().utf8.elementsEqual(name.utf8) == true })?["inputHint"].string
+        let hint = PhoneSlash.actionOf(word, harness: harness)?.action.inputHint
+            ?? PhoneSlash.inputHint(name, commands: commands)
         return hint.map(PhoneConversation.visible)
     }
     func load(_ model: PhoneModel, key: SlashReadKey) async {
@@ -141,9 +154,10 @@ struct SlashSuggestions: View {
     let choose: (PhoneSlashOption) -> Void
     private var emptyMessage: String? {
         guard menu.options.isEmpty, !loading, failure == nil else { return nil }
+        if menu.offersInlineSkills { return "没有匹配的技能或提示模板" }
         if !menu.token.initial { return menu.token.query.isEmpty ? "没有可插入的提示模板" : "没有匹配的提示模板" }
         if menu.token.query.isEmpty { return nil }
-        return PhoneSlash.actionOf("/" + menu.token.query) == nil ? "没有匹配的命令，文字会照常发送" : "这个动作在当前页面不可用"
+        return menu.namesAction ? "这个动作在当前页面不可用" : "没有匹配的命令，文字会照常发送"
     }
     private var height: CGFloat {
         let notices = (loading ? 44 : 0) + (failure == nil ? 0 : 44)
@@ -151,7 +165,14 @@ struct SlashSuggestions: View {
         let empty = (menu.commandNotice == nil ? 0 : 44) + (emptyMessage == nil ? 0 : 52)
         return min(198, max(0, maximumHeight), CGFloat(rows + menu.sections.count * 24 + notices + empty + 8))
     }
-    private func source(_ kind: PhoneSlashOption.Kind) -> String { switch kind { case .command: engine; case .template: "提示模板"; case .action: "Latch" } }
+    private func source(_ kind: PhoneSlashOption.Kind) -> String {
+        switch kind {
+        case .command: engine
+        case .skill: "技能"
+        case .template: "提示模板"
+        case .action: "Latch"
+        }
+    }
     private func highlighted(_ option: PhoneSlashOption) -> Text {
         let positions = Set(option.positions)
         var text = Text(""), offset = 0
@@ -195,6 +216,8 @@ struct SlashSuggestions: View {
                     }
                 }.padding(.vertical, 4)
             }
+            // Searching lists the same rows without sections, and a lazy stack would keep a drawn row's old words and action.
+            .id(menu.token.query.isEmpty)
             .frame(height: height)
             .onChange(of: active) { _, index in if let index, menu.options.indices.contains(index) { proxy.scrollTo(menu.options[index].id, anchor: .center) } }
         }
@@ -205,18 +228,22 @@ struct SlashSuggestions: View {
                 .phoneLift(.control)
         }
         .overlay { RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).strokeBorder(PhoneTheme.floatLine, lineWidth: PhoneSurface.border).allowsHitTesting(false) }
-        .accessibilityElement(children: .contain).accessibilityLabel("命令与提示模板")
+        .accessibilityElement(children: .contain).accessibilityLabel("命令、技能与提示模板")
     }
     private func row(_ option: PhoneSlashOption, searching: Bool) -> some View {
         let selected = active.map { menu.options.indices.contains($0) && menu.options[$0].id == option.id } ?? false
         return Button { choose(option) } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    highlighted(option).font(.system(.footnote, design: .monospaced)).foregroundStyle(option.unavailable == nil ? PhoneTheme.ink : PhoneTheme.muted).lineLimit(1)
+                    HStack(spacing: 6) {
+                        highlighted(option).font(.system(.footnote, design: .monospaced)).foregroundStyle(option.unavailable == nil ? PhoneTheme.ink : PhoneTheme.muted).lineLimit(1)
+                        if let alias = option.alias { Text("/" + alias).font(.system(.footnote, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
+                    }
                     if !option.description.isEmpty { Text(option.description).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
-                if searching { Text(source(option.kind)).font(.caption2).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
+                if let scope = option.scope { Text(scope.label).phoneMark().fixedSize() }
+                else if searching { Text(source(option.kind)).font(.caption2).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
             }.padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle()).background(selected ? PhoneTheme.bubble : .clear, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag))
         }.buttonStyle(.plain).disabled(option.unavailable != nil).id(option.id)
@@ -272,6 +299,11 @@ struct SlashControlSheet: View {
             request.action == .model && $0.kind == .model || request.action == .think && $0.kind == .thinking || request.action == .permissions && $0.kind == .permission
         }
     }
+    /** The session's other accounts with their models, as the model chip lists them. */
+    private var accounts: [PhoneAccountModels] {
+        guard current, request.action == .model, PhoneSessionAccounts.blocked(model.detail["summary"]) == nil else { return [] }
+        return PhoneSessionAccounts.others(model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array)
+    }
     var body: some View {
         NavigationStack {
             Group {
@@ -284,20 +316,35 @@ struct SlashControlSheet: View {
                 } else {
                     List {
                         ForEach(controls) { control in
-                            Section {
-                                ForEach(control.rows.filter { query.isEmpty || ($0.name + " " + ($0.line ?? "")).localizedCaseInsensitiveContains(query) }) { row in
-                                    Button { choose(row, control: control) } label: {
-                                        HStack {
-                                            VStack(alignment: .leading) {
-                                                Text(row.name)
-                                                if control.kind != .permission, let line = row.line { Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                            let groups = PhoneOptionGroups.of(control.rows.filter { PhoneOptionGroups.matches(query, $0.name + " " + ($0.line ?? ""), $0.group) })
+                            ForEach(groups) { group in
+                                Section {
+                                    ForEach(group.rows) { row in
+                                        Button { choose(row, control: control) } label: {
+                                            HStack {
+                                                VStack(alignment: .leading) {
+                                                    Text(row.name)
+                                                    if control.kind != .permission, let line = row.line { Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                                                }
+                                                Spacer(); if row.current { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
                                             }
-                                            Spacer(); if row.current { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
-                                        }
-                                    }.disabled(!current || model.busy || !model.pending.isEmpty || !model.canChooseConfig(control.configId, value: row.value))
+                                        }.disabled(!current || model.busy || !model.pending.isEmpty || !model.canChooseConfig(control.configId, value: row.value))
+                                    }
+                                } header: { Text(group.title ?? (accounts.isEmpty ? control.title : model.engineName(model.runningEngine(model.detail["summary"])))) } footer: {
+                                    if group.id == groups.last?.id, let note = control.note { HStack { Text(note); if let detail = control.noteDetail { InfoHint(text: detail) } } }
                                 }
-                            } header: { Text(control.title) } footer: {
-                                if let note = control.note { HStack { Text(note); if let detail = control.noteDetail { InfoHint(text: detail) } } }
+                            }
+                        }
+                        ForEach(accounts) { account in
+                            ForEach(PhoneOptionGroups.of(account.rows.filter { PhoneOptionGroups.matches(query, $0.name, $0.group) })) { group in
+                                Section([account.name, group.title].compactMap { $0 }.joined(separator: " · ")) {
+                                    ForEach(group.rows) { row in
+                                        Button(row.name) {
+                                            Task { guard current else { return }; await model.setAccount(account.account, value: row.value) }
+                                            dismiss()
+                                        }.accessibilityHint(account.storeWords)
+                                    }
+                                }
                             }
                         }
                     }.searchable(text: $query).navigationTitle(request.action.label)

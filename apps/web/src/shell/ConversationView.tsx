@@ -47,7 +47,14 @@ import {
 } from '@latch-code/ui'
 import { PrFollowNotice, usePrFollowNotice } from '../panel/delivery/PrFollow.tsx'
 import { ConnectionBanners } from './ConnectionBanners.tsx'
-import { DEVICE_FAILURE_STEPS, OWNER_FAILURE_STEPS, SendingBubble, SessionComposer, takeFailureStep } from './SessionComposers.tsx'
+import {
+  DEVICE_FAILURE_STEPS,
+  OWNER_FAILURE_STEPS,
+  panelAccounts,
+  SendingBubble,
+  SessionComposer,
+  takeFailureStep,
+} from './SessionComposers.tsx'
 import { FAILURE_ACTION_LABEL, type FailureStep } from '../conversation/failureAction.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { SourceHandoffDock, type HandoffRequest } from '../handoffs/SourceHandoff.tsx'
@@ -528,6 +535,8 @@ export function ConversationView({
     const extra: FailureStep[] = [...(canReseed ? (['reseed'] as const) : []), ...(canContinueTurn ? (['continue-turn'] as const) : [])]
     return extra.length ? [...(baseSteps ?? []), ...extra] : baseSteps
   }, [canReseed, canContinueTurn, baseSteps])
+  const otherAccount =
+    current !== null && panelAccounts(catalog, harnessInfo, runningInfo ?? harnessInfo, current.summary.personal !== undefined).length > 0
   const placeOwnTeams = useMemo(
     () => (current && ownTeams.length ? placeTeams(ownTeams, current, { name: harnessName, harness: harnessInfo }) : undefined),
     [current, ownTeams, harnessName, harnessInfo],
@@ -1115,7 +1124,11 @@ export function ConversationView({
     // A prompt refused on its way back or stranded in the stopped session's queue goes along into the new session's draft.
     const ownDraft = submission.readDraft() || (refusedInput?.from === 'send' ? (refusedInput.prompt ?? '') : '')
     const queuedItems = (current.queue ?? []).filter(item => item.delivery === undefined)
-    const queuedTexts = queuedItems.map(item => item.text.trim()).filter(Boolean)
+    // One that only waits for its time to say 「继续」 here has nothing to say there.
+    const queuedTexts = queuedItems
+      .filter(item => item.sendAt === undefined || item.contentRevision)
+      .map(item => item.text.trim())
+      .filter(Boolean)
     const draft = [...queuedTexts, ownDraft].filter(Boolean).join('\n\n')
     // A Personal Agent's primary 1:1 chat stays in 我的 Agent: retire the stopped segment into inline history and carry its draft.
     if (
@@ -1387,6 +1400,7 @@ export function ConversationView({
                                                           getReadingMessageId={reading.getReadingMessageId}
                                                           onSource={choose}
                                                           failureSteps={failureSteps}
+                                                          otherAccount={otherAccount}
                                                           checkUnknown={access.scopes.has('run')}
                                                           onFailureStep={handleFailureStep}
                                                           onCopyError={handleCopyError}
@@ -1402,6 +1416,9 @@ export function ConversationView({
                                                           active={active}
                                                           changes={transcriptChanges}
                                                           {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
+                                                          {...(catalog?.features?.moveToBackground && access.scopes.has('run')
+                                                            ? { onMoveToBackground: shell.moveToBackground }
+                                                            : {})}
                                                           onReveal={reading.reveal}
                                                           onInspectSubagent={shell.inspectSubagent}
                                                           inspectedSubagentId={shell.inspectedSubagentId}

@@ -240,7 +240,7 @@ macOS `Latch.app` 打包与内置/固定目录 Node 校验、`latch-presence` CD
 
 ### 会话分叉
 
-20 万字符裁剪背景种子分叉、`side-questions` 选区旁问、`/btw` 只对话旁支，以及原生分叉与 `moved` / `instead` 跨 Harness 接续，[详见会话分叉](architecture/routing-and-sessions.md#会话分叉)。
+20 万字符裁剪背景种子分叉、`side-questions` 选区旁问、只对话的旁支提问，以及原生分叉与 `moved` / `instead` 跨 Harness 接续，[详见会话分叉](architecture/routing-and-sessions.md#会话分叉)。
 
 ### 排队输入
 

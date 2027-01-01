@@ -14,7 +14,7 @@ import {
 } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
-import { agentConfigValues } from './modelReasoning.ts'
+import { agentConfigValues, itemHeading, pickerValues } from './modelReasoning.ts'
 
 const COPY = defineCopy(
   {
@@ -229,12 +229,15 @@ function CompactOptionRow({
         hint={description}
         value={option.currentValue}
         searchable={values.length > 8}
-        options={values.map(item => ({
-          value: item.value,
-          label: choiceLabel(option, item),
-          ...(choiceDescription(option, item) ? { description: choiceDescription(option, item) } : {}),
-          ...(item.unavailable ? { disabledReason: escapeHiddenCharacters(item.unavailable) } : {}),
-        }))}
+        {...pickerValues(
+          values.map(item => ({
+            ...itemHeading(item),
+            value: item.value,
+            label: choiceLabel(option, item),
+            ...(choiceDescription(option, item) ? { description: choiceDescription(option, item) } : {}),
+            ...(item.unavailable ? { disabledReason: escapeHiddenCharacters(item.unavailable) } : {}),
+          })),
+        )}
         disabled={disabled}
         onValueChange={value => {
           onChoose(option, value)
@@ -256,7 +259,8 @@ function groupOptions(options: readonly SessionConfigOption[]): OptionBlock[] {
   for (const option of options) {
     const values = option.kind === 'boolean' ? option.options : agentConfigValues(option)
     const prepared: PreparedOption = { option, values }
-    if (option.kind !== 'boolean' && values.length >= 2 && values.length <= INLINE_CHOICE_LIMIT) {
+    // Values under headings are a menu's, however few: a line of radios has no place for a heading.
+    if (option.kind !== 'boolean' && values.length >= 2 && values.length <= INLINE_CHOICE_LIMIT && !values.some(item => item.group)) {
       blocks.push({ kind: 'inline', item: prepared })
       continue
     }
@@ -339,12 +343,15 @@ export function MoreMenu({
         value={option.currentValue}
         hint={description}
         disabled={disabled}
-        options={agentConfigValues(option).map(item => ({
-          value: item.value,
-          label: choiceLabel(option, item),
-          ...(choiceDescription(option, item) ? { description: choiceDescription(option, item) } : {}),
-          ...(item.unavailable ? { disabledReason: escapeHiddenCharacters(item.unavailable) } : {}),
-        }))}
+        {...pickerValues(
+          agentConfigValues(option).map(item => ({
+            ...itemHeading(item),
+            value: item.value,
+            label: choiceLabel(option, item),
+            ...(choiceDescription(option, item) ? { description: choiceDescription(option, item) } : {}),
+            ...(item.unavailable ? { disabledReason: escapeHiddenCharacters(item.unavailable) } : {}),
+          })),
+        )}
         onValueChange={value => onOption(option, value)}
       />
     )

@@ -3,8 +3,9 @@ import { PIN_COPY } from './ProjectPins.tsx'
 import type { ProjectReorder } from './useProjectReorder.ts'
 import { memo, useContext, useEffect, useRef, useState } from 'react'
 import { escapeSecurityText, type TaskSummary } from '@latch-code/protocol'
-import { Tooltip } from '@latch-code/ui'
+import { Icon, Tooltip } from '@latch-code/ui'
 import { ReferenceDrag } from '../conversation/referenceDrag.ts'
+import { BackgroundGlyph, backgroundWords } from '../composer/BackgroundStrip.tsx'
 import { useLocale } from '../core/i18n.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { rowGateway, rowMark, rowModel, rowStatus, showsUnread, unknownNote, waitsOnYou, type ApprovalHint } from '../sessions.ts'
@@ -190,6 +191,10 @@ export const LocalSessionRow = memo(function LocalSessionRow({
     || (status.kind === 'frozen' && waitsOnYou(task))
   const said = statusLabel(status, task.live)
   const branch = branchWords(task)
+  // At rest the row looks finished while the Harness still goes on with something; a running one shows that it works.
+  const atRest = status.kind !== 'running' && status.kind !== 'stopping' && status.kind !== 'waiting' && status.kind !== 'frozen'
+  const going = atRest && task.background ? task.background.tasks + task.background.commands : 0
+  const background = going > 0 && backgroundWords(going)
   const details = [
     engine,
     wait ?? model,
@@ -197,6 +202,7 @@ export const LocalSessionRow = memo(function LocalSessionRow({
     said,
     !wait && reason,
     extra,
+    background,
     from && COPY.fromPage(from),
     handoffWaits && COPY.returnPending,
     status.kind === 'frozen' && frozen,
@@ -241,7 +247,7 @@ export const LocalSessionRow = memo(function LocalSessionRow({
               <RowPeek
                 title={escapeSecurityText(title)}
                 icon={<MarkTile mark={harnessMark} size={14} bare />}
-                before={[said, status.kind === 'frozen' && frozen, reason, extra, handoffWaits && COPY.returnPending]}
+                before={[said, status.kind === 'frozen' && frozen, reason, extra, background, handoffWaits && COPY.returnPending]}
                 at={task.updatedAt}
                 now={now}
                 after={[
@@ -291,6 +297,11 @@ export const LocalSessionRow = memo(function LocalSessionRow({
                 <span className="session-title" draggable={!!pinReorder && !!referenceDrag && !leaving}>
                   {title}
                 </span>
+                {background && (
+                  <span className="session-background" aria-hidden="true">
+                    <Icon icon={BackgroundGlyph} size={12} />
+                  </span>
+                )}
                 {handoffWaits && (
                   <span className="session-handoff" aria-hidden="true">
                     {COPY.returnPending}

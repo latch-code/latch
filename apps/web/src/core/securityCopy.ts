@@ -1,6 +1,8 @@
 import { DESKTOP_COMMAND, LATCH_COMMAND, localLatchCommand } from './commands.ts'
 import { currentShell } from './shell.ts'
 import {
+  COMMAND_CONTROLS,
+  COMMAND_REFUSALS,
   escapeSecurityText,
   isAcceptableDeviceName,
   isSecurityErrorCode,
@@ -10,6 +12,8 @@ import {
   type ApiFailure,
   type ApprovalOptionKind,
   type ApprovalRiskReason,
+  type CommandControl,
+  type CommandRefusal,
   type DeviceScope,
   type PresenceAction,
   type PresenceUnavailableReason,
@@ -1563,9 +1567,9 @@ export const MODE_COPY = defineCopy(
     askBeforeWritesLine: '读项目不问；写文件每次问你',
     /** Any Harness but Latch 内置: a fact about who decides, not a warning. */
     fullAccess: '外部 Harness',
-    agentDecides: (agent: string) => `不询问 · 由 ${agent} 决定`,
-    /** Only pi declares this: its tools never ask, but an extension's confirmation reaches the person. */
-    agentDecidesLine: (agent: string) => `${agent} 执行工具前不询问，只有扩展要求确认时才问你；Latch 不限制它`,
+    /** One that declares `approvals: 'none'`: by default edits or ordinary commands run unasked, though it may ask about others. */
+    agentDecides: (agent: string) => `由 ${agent} 决定是否询问`,
+    agentDecidesLine: (agent: string) => `${agent} 按自己的规则决定何时询问；Latch 不限制它`,
     /**
      * The timeline's first row, once per launch in a project: the 权限 chip and the heading must not read as a limit, so
      * the label itself says 不隔离; what it can do stays one press away.
@@ -1574,13 +1578,13 @@ export const MODE_COPY = defineCopy(
       label: `Latch 不隔离 ${agent}`,
       detail: `${agent} 能读写这台 Mac 上的文件并运行命令。权限是 ${agent} 自己的设置。`,
     }),
-    /** The same for a Harness that never asks (pi). */
+    /** The same for a Harness that decides by itself whether to ask. */
     firstStartUnasked: (agent: string): Brief => ({
-      label: `${agent} 不询问，Latch 不隔离它`,
+      label: `${agent} 不一定先询问，Latch 不隔离它`,
       detail: `${MODE_COPY.agentDecidesLine(agent)}。`,
     }),
-    /** The same as the 权限 row says it: the label already says it never asks; who sets the limits stays one press away. */
-    agentDecidesRow: '只有扩展要求确认时才问你',
+    /** The same as the 权限 row says it: what that means for the person; who sets the limits stays one press away. */
+    agentDecidesRow: '可能不问你就改文件或运行命令',
     agentDecidesNote: (agent: string): Brief => ({ label: `${agent} 自己决定`, detail: 'Latch 不限制它，也不隔离它。' }),
     unverifiable: '权限无法确认',
     unverifiableLine: '设为只读，但读不回来',
@@ -1629,18 +1633,17 @@ export const MODE_COPY = defineCopy(
     askFirstLine: 'Asks before changing files or running commands',
     askBeforeWritesLine: 'Reads the project freely; asks before every write',
     fullAccess: 'External Harness',
-    agentDecides: (agent: string) => `Never asks · ${agent} decides`,
-    agentDecidesLine: (agent: string) =>
-      `${agent} runs tools without asking and asks you only when an extension requires confirmation; Latch does not limit it`,
+    agentDecides: (agent: string) => `${agent} decides whether to ask`,
+    agentDecidesLine: (agent: string) => `${agent} decides by its own rules when to ask; Latch does not limit it`,
     firstStart: (agent: string): Brief => ({
       label: `Latch does not isolate ${agent}`,
       detail: `${agent} can read and write files on this Mac and run commands. Its permissions are ${agent}’s own settings.`,
     }),
     firstStartUnasked: (agent: string): Brief => ({
-      label: `${agent} never asks; Latch does not isolate it`,
+      label: `${agent} may not ask first; Latch does not isolate it`,
       detail: `${MODE_COPY.agentDecidesLine(agent)}.`,
     }),
-    agentDecidesRow: 'Asks you only when an extension requires it',
+    agentDecidesRow: 'May change files or run commands without asking you',
     agentDecidesNote: (agent: string): Brief => ({ label: `${agent} decides`, detail: 'Latch does not limit it or isolate it.' }),
     unverifiable: 'Permissions cannot be confirmed',
     unverifiableLine: 'Set to read only, but could not be read back',
@@ -2385,11 +2388,15 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'budget-exceeded': '本月预算已用完。',
     'harness-busy': 'Harness 正忙，请稍后再试。',
     'task-running': '请等这一轮结束。',
+    'background-not-stoppable': '它已经结束，或者不能单独停止。',
+    'command-not-movable': '命令已经结束，或者不能转到后台。',
+    'session-archived': '会话已归档，请先取消归档。',
     'queue-full': '消息未能排队。可以等本轮结束后直接发送。',
     'queue-capacity': '这台电脑的待发队列已满。请等待消息发出，或移除不需要的排队消息。',
     'queue-order': '请核对最新的队列顺序后重试。',
     'queue-content-changed': '这条排队消息已更改，请重新打开并核对文字和附件。',
     'queue-run-changed': '当前轮次已变化，请重新查看队列后再确认。',
+    'queue-run-unsettled': '这一轮没有正常结束，这条消息没有发出。请核对后再发送。',
     'queue-steer-unavailable': '这条消息现在无法追加到本轮，请查看队列。',
     'steer-failed': '本轮没有接受这条消息。请查看排队内容，避免重复发送。',
     'steer-unknown': '追加结果未确认，请核对会话记录。',
@@ -2519,11 +2526,15 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'budget-exceeded': 'This month’s budget is used up.',
     'harness-busy': 'The Harness is busy. Try again shortly.',
     'task-running': 'Wait for this turn to end.',
+    'background-not-stoppable': 'It has already ended, or cannot be stopped by itself.',
+    'command-not-movable': 'The command has already ended, or cannot go on in the background.',
+    'session-archived': 'This session is archived. Unarchive it first.',
     'queue-full': 'The message could not be queued. You can send it directly when this turn ends.',
     'queue-capacity': 'The message queue on this computer is full. Wait for queued messages to send or remove ones you no longer need.',
     'queue-order': 'Check the current queue order, then try again.',
     'queue-content-changed': 'This queued message has changed. Reopen it to review its text and attachments.',
     'queue-run-changed': 'The current turn changed. Review the queue, then confirm again.',
+    'queue-run-unsettled': 'The turn did not end cleanly, so this message was not sent. Check it, then send again.',
     'queue-steer-unavailable': 'This message cannot be added to the current turn. Check the queue.',
     'steer-failed': 'This turn did not accept the message. Check the queue before sending it again.',
     'steer-unknown': 'Delivery to the current turn is unconfirmed. Check the conversation.',
@@ -2576,6 +2587,73 @@ const FIXED_SHARED: Record<string, () => string> = {
 const fixedText = (code: string): string | undefined =>
   Object.hasOwn(FIXED_SHARED, code) ? FIXED_SHARED[code]!() : Object.hasOwn(FIXED, code) ? FIXED[code] : undefined
 
+const COMMAND_WHY = defineCopy<Record<CommandRefusal, string>>(
+  {
+    mode: '会改变权限档位',
+    folders: '会让 Harness 使用会话以外的文件夹',
+    login: '会改变这台电脑上的登录',
+    settings: '会改写 Harness 自己的设置',
+    extensions: '会安装或信任扩展',
+    publish: '会把内容发到外部',
+    secrets: '会把会话和凭据写进普通文件',
+    session: '会换掉这个会话的记录，Latch 无法跟随',
+    program: '会更新或停止 Harness',
+    cloud: '会在云端运行并另行计费',
+    terminal: '只能在终端里使用',
+  },
+  {
+    mode: 'changes the permission mode',
+    folders: 'lets the Harness use folders outside this session',
+    login: 'changes the login on this computer',
+    settings: 'rewrites the Harness’s own settings',
+    extensions: 'installs or trusts extensions',
+    publish: 'sends content off this computer',
+    secrets: 'writes the conversation and credentials to a plain file',
+    session: 'replaces this session’s record where Latch cannot follow',
+    program: 'updates or stops the Harness',
+    cloud: 'runs in the cloud and is billed separately',
+    terminal: 'works only in the terminal',
+  },
+)
+const COMMAND_INSTEAD = defineCopy<Record<CommandControl, string>>(
+  {
+    model: '请用模型菜单。',
+    permission: '请用权限菜单。',
+    'new-session': '请新建会话。',
+    account: '请在 设置 › Harness 里操作。',
+    folders: '请把文件夹加入项目，再新建会话。',
+    rename: '请在会话菜单里重命名。',
+    fork: '请从回复下方分叉。',
+    ask: '请用「旁支提问」。',
+    review: '请用「请其他 Agent 审查」。',
+    changes: '请打开「改动」。',
+    usage: '请打开「额度与用量」。',
+    mcp: '请在 设置 › MCP 里管理。',
+    history: '请从侧栏打开会话。',
+    copy: '请用回复下方的复制按钮。',
+    stop: '请用停止按钮。',
+    delete: '请在会话菜单里删除。',
+  },
+  {
+    model: 'Use the model menu.',
+    permission: 'Use the permission menu.',
+    'new-session': 'Start a new session.',
+    account: 'Use Settings › Harness.',
+    folders: 'Add the folder to the project, then start a new session.',
+    rename: 'Rename it in the session menu.',
+    fork: 'Fork from below a reply.',
+    ask: 'Use Side question.',
+    review: 'Use Ask another Agent to review.',
+    changes: 'Open Changes.',
+    usage: 'Open Limits and usage.',
+    mcp: 'Manage it in Settings › MCP.',
+    history: 'Open the session from the sidebar.',
+    copy: 'Use the copy button below a reply.',
+    stop: 'Use the stop button.',
+    delete: 'Delete it in the session menu.',
+  },
+)
+
 const FAILURE_COPY = defineCopy(
   {
     codexSessionInUse: '消息未发送。这条 Codex 会话已被占用。请先在其他应用或终端中关闭它，再重试。',
@@ -2590,6 +2668,9 @@ const FAILURE_COPY = defineCopy(
       `Latch 不会访问${target === undefined ? '这个地址' : ` ${target}`}：这是这台 Mac、局域网或云元数据地址。这台 Mac 和局域网上的地址要在 Mac 上确认后才能使用。`,
     rateLimited: '请求过于频繁，请稍后再试',
     rateLimitedWait: (seconds: number) => `请求过于频繁，请 ${seconds} 秒后再试。`,
+    /** A command of the Harness's own that Latch does not send: why, and where the same is done. */
+    commandRefused: (command?: string, why?: CommandRefusal, instead?: CommandControl) =>
+      `${command ? `${command} ` : '这条命令'}${why ? `${COMMAND_WHY[why]}，` : ''}没有发送。${instead ? COMMAND_INSTEAD[instead] : why && why !== 'terminal' ? '可以在它的终端里使用。' : ''}`,
     /** What a device cannot do, by the scope it lacks. */
     scopeRefusals: {
       view: '这台设备不能查看',
@@ -2635,6 +2716,8 @@ const FAILURE_COPY = defineCopy(
     rateLimited: 'Too many requests. Try again shortly',
     rateLimitedWait: (seconds: number) =>
       plural(seconds, { one: 'Too many requests. Try again in {n} second.', other: 'Too many requests. Try again in {n} seconds.' }),
+    commandRefused: (command = 'This command', why?: CommandRefusal, instead?: CommandControl) =>
+      `${why ? `${command} ${COMMAND_WHY[why]}, so it was not sent.` : `${command} was not sent.`}${instead ? ` ${COMMAND_INSTEAD[instead]}` : why && why !== 'terminal' ? ' You can use it in its terminal.' : ''}`,
     scopeRefusals: {
       view: 'This device cannot view this',
       run: 'This device cannot send messages',
@@ -2771,6 +2854,14 @@ export function describeFailure(status: number, code: string, words: FailureWord
     case 'rate-limited': {
       const wait = seconds(details.retryAfter)
       return wait === undefined ? FAILURE_COPY.rateLimited : FAILURE_COPY.rateLimitedWait(wait)
+    }
+    case 'command-refused': {
+      const { command, why, instead } = details
+      return FAILURE_COPY.commandRefused(
+        typeof command === 'string' && command.length <= 100 ? `/${command}` : undefined,
+        COMMAND_REFUSALS.find(reason => reason === why),
+        COMMAND_CONTROLS.find(control => control === instead),
+      )
     }
   }
   const fixed = fixedText(code)

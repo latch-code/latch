@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { z } from 'zod'
 import type { Message, Subagent } from '@latch-code/protocol'
-import { append, blockText, clip, mergeTool, settleToolMessage, TOOL_TEXT_LIMIT, type ToolState } from './mapping.ts'
+import { append, appendOutput, blockText, clip, mergeTool, settleToolMessage, TOOL_TEXT_LIMIT, type ToolState } from './mapping.ts'
 import { contentBlock, sessionReference, type SessionMessage, type ToolFields } from './protocol.ts'
 import { editableRow, editableSubagent, type RowDraft, type StoredRow, type SubagentDraft } from './rows.ts'
 
@@ -13,12 +13,15 @@ const MAX_LOOSE = 200
 /** Messages between sessions one subagent's process keeps to patch; past this the oldest is forgotten, its step kept. */
 const MAX_MESSAGES = 200
 
+const longText = z.string().transform(text => text.slice(0, 64 * 1024))
 /**
  * `subagent_update` on the session that owns the child (ACP subagents RFD). Each field is a patch: absent leaves it,
  * `null` clears it. Only `sessionId` is required.
  */
 export const subagentUpdate = z.object({
   sessionId: z.string().min(1).max(512),
+  /** The parent's call that started it, where a dialect knows it. */
+  toolCallId: z.string().min(1).max(512).optional().catch(undefined),
   title: z.string().nullish(),
   description: z.string().nullish(),
   role: z.string().nullish(),
@@ -26,21 +29,9 @@ export const subagentUpdate = z.object({
   workspaceMode: z.enum(['inherit', 'branch', 'share', 'worktree']).nullish().catch(undefined),
   observability: z.enum(['streamed', 'envelope']).optional().catch(undefined),
   async: z.boolean().optional().catch(undefined),
-  prompt: z
-    .string()
-    .max(64 * 1024)
-    .nullish()
-    .catch(undefined),
-  result: z
-    .string()
-    .max(64 * 1024)
-    .nullish()
-    .catch(undefined),
-  error: z
-    .string()
-    .max(64 * 1024)
-    .nullish()
-    .catch(undefined),
+  prompt: longText.nullish().catch(undefined),
+  result: longText.nullish().catch(undefined),
+  error: longText.nullish().catch(undefined),
   continuationOf: z.string().max(512).nullish().catch(undefined),
   /** Sent by the Codex wire only; never copied as a public parent or member ID. */
   team: z
@@ -97,12 +88,20 @@ export interface Child {
   status?: Subagent['status']
   /** It said it stopped by the end of a turn, and has reported nothing since. */
   ended?: boolean
+  /** When it was last heard of, on the Host's clock. */
+  heardAt?: number
   depth: number
   tools: Map<string, ToolState>
   /** Its calls with no row, kept for their requests and what was decided. */
   loose: Map<string, ToolState>
+  /** Its steps are read from the harness's own record of it, so what it sends adds none. */
+  recorded?: true
+  /** What it said of each call that started, messaged or stopped a subagent of its own: an update names only what changed. */
+  delegations?: Map<string, ToolFields>
   /** The step its text is being appended to, until a tool call comes between. */
   textStep?: string
+  /** What was left out of that step's middle (`KeptOutput`). */
+  textOmitted?: number
   /** It said it can be stopped alone (`capabilities.cancel`). */
   cancellable?: boolean
   /** Latch sent it a stop, and it has not yet said it stopped. */
@@ -344,12 +343,16 @@ export function childText(child: Child, row: RowDraft, piece: string, at: string
   const steps = editableSteps(row)
   if (child.textStep && steps.at(-1)?.id === child.textStep) {
     const last = editableRow(steps, steps.length - 1)
-    last.text = append(last.text, piece, TOOL_TEXT_LIMIT)
+    const { text, omitted } = appendOutput({ text: last.text, omitted: child.textOmitted ?? 0 }, piece)
+    last.text = text
+    child.textOmitted = omitted
     return
   }
   const id = randomUUID()
-  upsertStep(row, { id, role: 'assistant', text: append('', piece, TOOL_TEXT_LIMIT), state: 'completed', createdAt: at })
+  const { text, omitted } = appendOutput({ text: '', omitted: 0 }, piece)
+  upsertStep(row, { id, role: 'assistant', text, state: 'completed', createdAt: at })
   child.textStep = id
+  child.textOmitted = omitted
 }
 
 /** The step of a message between sessions on a subagent's row: the same for a message ID whenever it is seen. */

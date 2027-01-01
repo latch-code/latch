@@ -24,7 +24,7 @@ sources:
 
 内置个人聊天按当前权限档位核对发送、追加与排队派发所需审批权（已接收的同号请求仍按原回执核对；因档位变化暂发不出的排队项留在队列中）。自建 Agent 改绑其他电脑后，原 Host 在 `sessions-meta.json` 保留最近 4,096 条接收记录（原会话、设备、`requestId`、请求体 SHA-256 与接收方式，删会话即清），供原设备以相同内容重试核对。客户端经 `api.ts` 发出的请求遇到 `429 rate-limited` 且 `retryAfter <= 5s` 时自动等待并安全重试一次。撤销文件改动后的首条用户消息最前端附带给 Agent 的事实说明，消息文本即为实际发出内容。
 
-- **消息身份稳定。** 每次模型调用在收到首字前分配固定 `liveMessageId`：流式增量只更新内存 `liveText` 与 `liveReasoning`，正常完成或截断保留时最终 assistant 消息沿用同一 ID（`TaskDetail` 绝不同时出现同 ID 的 live 消息与已提交消息；ACP 约每 2 秒落盘在途回复，Host 强退重启后沿用该 ID 固化为中断轮回复；Harness 报告 `readRetry` 从头重生成时清空 `liveText` 但保持 ID 不变）。DOM 按 `message.id` 渲染 `data-message-id`，折叠进 `hidden="until-found"` 容器与尾轮转历史均保持同一节点 key，不破坏展开态、选区与查找锚点。
+- **消息身份稳定。** 每次模型调用在收到首字前分配固定 `liveMessageId`：流式增量只更新内存 `liveText` 与 `liveReasoning`，正常完成或截断保留时最终 assistant 消息沿用同一 ID（`TaskDetail` 绝不同时出现同 ID 的 live 消息与已提交消息；ACP 约每 2 秒落盘在途回复，Host 强退重启后沿用该 ID 固化为中断轮回复）。DOM 按 `message.id` 渲染 `data-message-id`，折叠进 `hidden="until-found"` 容器与尾轮转历史均保持同一节点 key，不破坏展开态、选区与查找锚点。
 - **工具串行结算与审批位置。** 收到完整模型 `finish` 事件后先持久化助手正文与工具批次再串行执行（缺少 `finish` 视为失败，Standard 不派发未确认调用；纯 chat 模式隐藏失败的工具尝试）。工具行 ID 固定为 `tool:<callId>`，沿 `queued → awaiting-approval → running → completed/failed/cancelled` 原地演进（拒绝直接结算，不经 `running`）；崩溃中断的工具结果未知，绝不自动重放或回滚。审批卡片固定在输入框上方抽屉（带 `toolCallId` 时复用对应工具行描述与差异），Host 在异步等待前串行认领审批，重复或迟到决定一律拒绝。
 - **运行标识与活动阶段。** 每次运行分配 `TaskSummary.runId`（恢复会话尚未落盘新一轮记录时摘要亦投影 `running`/`starting` 与新 `runId`，使此时点击停止能准确终止本轮）。`activity` 取 `tracking`（开始前扫描项目基线，列表摘要暂记为 `starting`/`model`）、`starting`、`model`、`tool`、`approval`、`cancelling`，`since` 仅在阶段切换时更新；携带 `harnessQueue` 时展示排队状态与名次。取消请求必须等待 Provider 与工具真实中止并落盘后才确认，网络失败绝不能显示为已取消。
 
@@ -38,10 +38,15 @@ sources:
 
 ### 取消的请求 ID 与回执
 
-`POST /link/api/tasks/:id/cancel` 接收 `{ requestId?, runId? }`。客户端始终携带持久 `requestId` 与当前所见 `runId`（未知时复用同一 `requestId`，运行切换后换新 ID）：
+`POST /link/api/tasks/:id/cancel` 接收 `{ requestId?, runId?, force? }`。客户端始终携带持久 `requestId` 与当前所见 `runId`（未知时复用同一 `requestId`，运行切换后换新 ID）：
 
 - **指名停止与先审计后核对。** `runId` 与当前运行不符（或当前无运行）时 Host 不停止任何任务，直接返回 `outcome: 'ended'`（若正是刚结束的那一轮则附结束 `status`），页面立即解除「正在停止」并说明是本轮已结束还是新一轮已在运行。指名运行仍在进行时，Host 先写 `task.cancelled` 审计再将 `runId` 交 Driver 原子核对，确保审计间隙刚启动的新一轮绝不会被误停。
-- **结算回执与强制停止。** 执行端真实结算后返回 `{ accepted: true, receipt: { sessionId, requestId?, runId?, outcome: 'stopped' | 'ended', status?, at } }` 并随 `sessions-meta.json` 持久化（同设备同 `requestId` 跨重启重发回 `replay: true`，篡改 `runId` 回 `409 request-conflict`，并发同号请求共享同一结算）。若因超时触发 `forced-stop`，回执附 `runEnd` 与 `unknownResultCount`，但不含命令文本（因原生客户端在正文窗口外亦可取消）。
+- **结算回执与强制停止。** 执行端真实结算后返回 `{ accepted: true, receipt: { sessionId, requestId?, runId?, outcome: 'stopped' | 'ended', status?, at } }` 并随 `sessions-meta.json` 持久化（同设备同 `requestId` 跨重启重发回 `replay: true`，篡改 `runId` 回 `409 request-conflict`，并发同号请求共享同一结算）。若因超时触发 `forced-stop`，回执附 `runEnd` 与 `unknownResultCount`，但不含命令文本（因原生客户端在正文窗口外亦可取消）。人不愿再等时另发一次带 `force: true` 与新 `requestId` 的停止（必须指明 `runId`），Host 原样交给 Driver 并在审计记 `forced`。
+- **立即结束。** Host 声明 `forceStop` 时，网页和桌面端在停止满 5 秒后提供「立即结束」。它是另一个请求：带 `force: true`、同一 `runId` 和自己的 `requestId`，原来的停止请求照常等待答复。没有答复时同号重发。`Esc Esc` 只发普通停止。
+
+### 预先启动
+
+Host 声明 `sessionWarm` 时，在空闲的外部 Harness 会话里打下第一个字，网页和桌面端会发一次 `POST /tasks/:id/warm`，同一会话一分钟至多一次。不等答复，失败也不提示；聚焦、恢复草稿、归档或只读的会话都不触发。
 
 ### 会话设置的写入
 
@@ -53,7 +58,7 @@ sources:
 
 ### 再次旁支提问
 
-浏览器在当前窗口为每个会话至多保留一张 `/btw` 旁支卡。卡片仍在时再次发起 `/btw` 先询问是否替换：选「保留第一问」或取消时原卡、原请求与第二问草稿均保留（切换会话自动取消确认框，草稿随原会话保存；手机端返回对话仅收起卡片，可随时重开或点「关闭并归档」）。「替换并发送」仅绑定确认时刻那张卡的请求 ID：若首问仍在启动，迟到回执到达后只清理首问分叉；确认替换绝不重发首问（若首问已创建但回执丢失，其分叉仍在会话列表中可查），第二问按自身回执独立驱动旁支卡。
+浏览器在当前窗口为每个会话至多保留一张旁支卡。卡片仍在时再次发起旁支提问先询问是否替换：选「保留第一问」或取消时原卡、原请求与第二问草稿均保留（切换会话自动取消确认框，草稿随原会话保存；手机端返回对话仅收起卡片，可随时重开或点「关闭并归档」）。「替换并发送」仅绑定确认时刻那张卡的请求 ID：若首问仍在启动，迟到回执到达后只清理首问分叉；确认替换绝不重发首问（若首问已创建但回执丢失，其分叉仍在会话列表中可查），第二问按自身回执独立驱动旁支卡。
 
 ### 旁问的回复归属
 
@@ -101,10 +106,15 @@ sources:
 
 - **附件占用与队列投影。** Host 按上传设备保留排队图片/文件占用，队列摘要仅下发附件计数，编辑时单独拉取引用（本机桌面端可查看手机已排队的非敏感图片；消息发布早于附件索引完成时凭占用记录与 SHA-256 核验读取，暂缺时 250 ms 重试一次）。`TaskDetail.queue` 按派发顺序给出 `id`、`text`、`queuedAt`、`state`（`waiting`/`parked`/`dropped`）、`orderRevision`、`canSteer` 与 `delivery`（`sending`/`uncertain`/`steer-unknown`）。iOS 请求携带 `x-latch-queue: preview-v1`，当队列总文本 >16,384 UTF-16 单元时按项裁剪预览并标 `textClipped`，编辑前拉取全文核对 `contentRevision`（仅在新操作遇 `queue-content-changed` 且操作与目标轮未变时自动刷新修订重试一次）。
 - **连续派发与转引导。** 入队不生成用户消息；当前轮正常完成且无待审批时由 Host 复核权限连续派发（手机退后台或关窗不中断），实际派发才生成带 `requestId` 与 `queuedAt` 的用户消息（读不到新轮次时结算已发项并暂停后续项，绝不重发）。运行中声明 `steer`（带附件需 `steerAttachments`）时，客户端携当前 `runId` 与 `contentRevision` 将队列项转为本轮 `steered` 消息，迟到请求不会误入下一轮。
+- **打断并发送。** Host 声明 `queueInterrupt` 时，运行中的轮收不下排在最前的等待项，网页和桌面端就在那一行提供它：`POST /tasks/:id/queue/:itemId/interrupt` 带 `runId` 与 `contentRevision`，停止真实结算后只派发这一项才答复（客户端等 60 秒，之后重新读取队列，不自动重发）。`409 queue-run-unsettled` 表示这一轮没有正常结束、该项没有发出，写在那一行里。
 
 ### 追加到运行中的一轮
 
-`TaskDetail.steer` 为真时（Standard 默认支持，设 `maxSteps` 时末次请求前关闭；ACP 由 `initialize` 的 `_meta.steering.supported` 声明；点停止后立即关闭），`steer: true` 经 `Bridge.steer` 投递：Agent 接纳后作为带 `steered` 的用户消息并入当前轮，客户端不按它切新轮，并通过 `Message.steerDelivery`（`pending` → `consumed`/`not-delivered`/`unknown`）原位重绘送达状态（文本分叉仅带走 `consumed` 的追加）。轮次已结束或 Agent 答 `promptRequired` 时自动退回排队/新轮；明确拒绝回 `409 steer-failed`（确定未发出）；超时或中断回 `409 steer-unknown`（绝不自动重发，因底层 Agent 会另起消息）。若本轮非正常结束且末次追加后无任何输出，结算时插入系统消息提示 Agent 可能未读到。
+`TaskDetail.steer` 为真时（Standard 默认支持，设 `maxSteps` 时末次请求前关闭；ACP 由 `initialize` 的 `_meta.steering.supported` 声明；点停止后立即关闭），`steer: true` 经 `Bridge.steer` 投递：Agent 接纳后作为带 `steered` 的用户消息并入当前轮，客户端不按它切新轮，并通过 `Message.steerDelivery`（`pending` → `consumed`/`not-delivered`/`unknown`）原位重绘送达状态（文本分叉仅带走 `consumed` 的追加）。`steerWaitsFor: 'command'` 表示它在等一条前台命令，`POST /tasks/:id/background-command` 让那条命令转到后台继续，只由用户触发。轮次已结束或 Agent 答 `promptRequired` 时自动退回排队/新轮；以 Harness 命令开头的文字不作追加而是排队，只有它在运行中就能执行的命令（`steerCommands`，如暂停目标）例外；目标条的按钮发出这类命令时不动输入框里的草稿。明确拒绝回 `409 steer-failed`（确定未发出）；超时或中断回 `409 steer-unknown`（绝不自动重发，因底层 Agent 会另起消息）。若本轮非正常结束且末次追加后无任何输出，结算时插入系统消息提示 Agent 可能未读到。
+
+### Harness 自己开始的轮次
+
+没有新消息时由定时器、后台任务或目标开始的一轮，以 `Message.ownTurn` 系统行开头，有自己的 `runId`，审批、停止与用量和普通轮次相同（[接受条件](../harnesses/commands-and-turns.md#harness-自己开始的轮次)）。ACP Agent 在轮次之间发来的正文与工具直接写入对话，不显示为运行中；它在轮次之间的提问则为此开一轮。等人回答这类提问时，新消息排队。同一目标的连续几轮属于一次运行。
 
 ### 子 Agent
 
@@ -134,7 +144,7 @@ sources:
 
 源码：[run-silence.ts](../../apps/host/src/run-silence.ts)、[hub.ts](../../apps/host/src/hub.ts)、[sessions.ts](../../packages/protocol/src/sessions.ts)。
 
-Host 如实记录每次运行最后一次动静 `lastEventAt`（Driver 事件或审批答复，不含进程全局 stderr；ACP 运行中输出每 125 ms 至多通知一次），**绝不因长时间沉默自动终止运行**。
+Host 如实记录每次运行最后一次动静 `lastEventAt`（Driver 事件或审批答复，不含进程全局 stderr；ACP 运行中输出每 125 ms 至多通知一次，单条输出每长 8 KiB 多等 125 ms、至多 1 秒），**绝不因长时间沉默自动终止运行**。
 
-- **`TaskSummary.live` 隐私边界与沉默定时器。** 内存中 `live` 携带 `runId`、`activity`、`since`、`queued`/`queuedFor`、`harnessQueue`、运行总时钟、`lastEventAt`、`lastOutputAt`、`silenceThresholdMs`、`silent` 与 `unrecognized`；其中包含命令或程序原文的 `commandName`、`harnessQueue.message`、`unrecognized.method` 与 `messageId` **仅在会话详情中下发**，列表快照一律剥离（以防原生端在正文窗口外泄露）。沉默阈值：模型（含 `starting`）2 分钟，命令与工具 10 分钟，等审批与停止中无阈值。Host 仅维护单一最小到期定时器扫描 `Bridge.liveRuns()`（超 `setTimeout` 上限时分段等待，沉默中每 30 秒复查一次；单纯 `lastEventAt` 前进不触发跨设备列表失效）。`POST /link/api/tasks/:id/keep-waiting { runId, thresholdMs }`（需 `view` 权限，幂等免 `requestId`、不写审计）将当前活动类别的内存阈值翻倍（返回 `extended`、`unchanged`、`not-silent` 或 `ended`）。
-- **非正常结束（`TaskSummary.runEnd`）与原地失败指引。** 非普通回答结束时持久化 `runEnd.reason`：`process-exited`（`status: 'failed'` 但 `runOutcome: 'interrupted'`，禁止定时任务当作可重试失败重跑）、`forced-stop`（30 秒未结算强杀进程，状态 `interrupted`）、`host-stopped`（Host 停机或崩溃重启，状态与 `runOutcome` 均为 `interrupted`，未回报的已启动工具标 `TOOL_OUTCOME_UNKNOWN`）、`turn-ended`（有调用未报结果）、`login-required`。含命令原文的 `unknownResults`（上限 32 条）仅随会话详情下发，列表与取消回执只给 `unknownResultCount`；Standard 在同进程运行，无强杀进程，只发 `AbortSignal` 等真实结算。失败系统消息先经 `redactSecrets` 脱敏并附 `Message.errorCode`，前端由 `failureAction.ts` 给出单一下一步动作。
+- **`TaskSummary.live` 隐私边界与沉默定时器。** 内存中 `live` 携带 `runId`、`activity`、`since`、`queued`/`queuedFor`、`harnessQueue`、运行总时钟、`lastEventAt`、`lastOutputAt`、`silenceThresholdMs`、`silent` 与 `unrecognized`；其中包含命令或程序原文的 `commandName`、`harnessQueue.message`、`unrecognized.method` 与 `messageId` **仅在会话详情中下发**，列表快照一律剥离（以防原生端在正文窗口外泄露）。沉默阈值：模型（含 `starting`）2 分钟，命令与工具 10 分钟，等审批与停止中无阈值；桌面 App 报告的电脑睡眠时间不计入。Host 仅维护单一最小到期定时器扫描 `Bridge.liveRuns()`（超 `setTimeout` 上限时分段等待，沉默中每 30 秒复查一次；单纯 `lastEventAt` 前进不触发跨设备列表失效）。`POST /link/api/tasks/:id/keep-waiting { runId, thresholdMs }`（需 `view` 权限，幂等免 `requestId`、不写审计）将当前活动类别的内存阈值翻倍（返回 `extended`、`unchanged`、`not-silent` 或 `ended`）。
+- **非正常结束（`TaskSummary.runEnd`）与原地失败指引。** 非普通回答结束时持久化 `runEnd.reason`：`process-exited`（`status: 'failed'` 但 `runOutcome: 'interrupted'`，禁止定时任务当作可重试失败重跑）、`forced-stop`（30 秒未结算或本人要求不再等待而强杀进程，状态 `interrupted`）、`host-stopped`（Host 停机或崩溃重启，状态与 `runOutcome` 均为 `interrupted`，未回报的已启动工具标 `TOOL_OUTCOME_UNKNOWN`）、`turn-ended`（有调用未报结果）、`login-required`。含命令原文的 `unknownResults`（上限 32 条）仅随会话详情下发，列表与取消回执只给 `unknownResultCount`；Standard 在同进程运行，无强杀进程，只发 `AbortSignal` 等真实结算。失败系统消息先经 `redactSecrets` 脱敏并附 `Message.errorCode`（外部 Harness 的 `usage-limited`、`context-full`、`service-busy` 由 profile 的 `failureCode` 按其错误里的种类字段读取，不从文字猜；`resetsAt` 只在它给出时才有），前端由 `failureAction.ts` 给出单一下一步动作。

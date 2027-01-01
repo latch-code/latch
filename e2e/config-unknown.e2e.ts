@@ -203,7 +203,8 @@ describe('a config change the Harness never answers', () => {
     await writeFile(answer, '')
     await pick(page, 'opencode/Big Pickle')
     await page.getByRole('button', { name: /^模型：opencode\/Big Pickle$/u }).waitFor()
-    expect(await model()).toBe('opencode/big-pickle')
+    // The panel draws its own pick while it is written.
+    await expect.poll(model).toBe('opencode/big-pickle')
     await page.context().close()
   })
 
@@ -258,7 +259,7 @@ describe('a config change the Harness never answers', () => {
     await writeFile(answer, '')
     await pick(page, 'opencode/Beam Free')
     await page.getByRole('button', { name: /^模型：opencode\/Beam Free$/u }).waitFor()
-    expect(await model()).toBe('opencode/beam-free')
+    await expect.poll(model).toBe('opencode/beam-free')
     expect(sent).toHaveLength(2)
     expect(new Set(sent).size).toBe(2)
     await page.context().close()

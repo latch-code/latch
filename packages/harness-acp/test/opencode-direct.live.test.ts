@@ -2,9 +2,11 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { afterEach, expect, it, vi } from 'vitest'
 import { startFakeModels } from '@latch-code/testkit'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { clientCapabilities, PERMISSION_FACTS, RELEASE_CLAIM } from '../src/protocol.ts'
 import { opencodeProfile } from '../src/profiles/opencode.ts'
 import { openWire } from '../src/wires/index.ts'
@@ -45,6 +47,48 @@ afterEach(async () => {
 
 type Options = Array<{ id: string; currentValue: string; options: Array<{ value: string }> }>
 
+/** Latch's rules, without which the server wire does not start a server, and the local fake model. */
+const onFakeModel = (origin: string) => ({
+  ...(JSON.parse(opencodeProfile.permission.defaultEnv.OPENCODE_CONFIG_CONTENT!) as Record<string, unknown>),
+  model: 'latch/fake-model',
+  small_model: 'latch/fake-model-large',
+  providers: {
+    latch: {
+      name: 'Latch',
+      env: ['LMG_TOKEN'],
+      package: '@opencode/ai/providers/openai-compatible',
+      settings: { baseURL: `${origin}/v1`, encoding: 'none' },
+      models: {
+        'fake-model': {
+          name: 'fake-model',
+          capabilities: { input: ['text'], output: ['text'], reasoning: { supported: true, effort: ['low', 'high'] } },
+        },
+        'fake-model-large': {
+          name: 'fake-model-large',
+          capabilities: { input: ['text'], output: ['text'], reasoning: { supported: false } },
+        },
+      },
+    },
+  },
+})
+
+const isolated = (home: string, config: unknown) => ({
+  PATH: process.env.PATH,
+  HOME: home,
+  XDG_CONFIG_HOME: join(home, '.config'),
+  XDG_DATA_HOME: join(home, '.local/share'),
+  XDG_STATE_HOME: join(home, '.local/state'),
+  XDG_CACHE_HOME: join(home, '.cache'),
+  OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+})
+
+/** What the reply says: a service cuts its words as it likes. */
+const replied = (updates: Array<Record<string, unknown>>) =>
+  updates
+    .filter(update => update.sessionUpdate === 'agent_message_chunk')
+    .map(update => (update.content as { text?: string }).text ?? '')
+    .join('')
+
 it.skipIf(!binary)(
   'resumes a session opencode acp made on the server wire, with the same IDs and options',
   async () => {
@@ -70,40 +114,7 @@ it.skipIf(!binary)(
       },
     })
     cleanups.push(() => upstream.close())
-    // Latch's rules, without which the server wire does not start a server.
-    const config = {
-      ...(JSON.parse(opencodeProfile.permission.defaultEnv.OPENCODE_CONFIG_CONTENT!) as Record<string, unknown>),
-      model: 'latch/fake-model',
-      small_model: 'latch/fake-model-large',
-      providers: {
-        latch: {
-          name: 'Latch',
-          env: ['LMG_TOKEN'],
-          package: '@opencode/ai/providers/openai-compatible',
-          settings: { baseURL: `${upstream.origin}/v1`, encoding: 'none' },
-          models: {
-            'fake-model': {
-              name: 'fake-model',
-              capabilities: { input: ['text'], output: ['text'], reasoning: { supported: true, effort: ['low', 'high'] } },
-            },
-            'fake-model-large': {
-              name: 'fake-model-large',
-              capabilities: { input: ['text'], output: ['text'], reasoning: { supported: false } },
-            },
-          },
-        },
-      },
-    }
-    const env = {
-      PATH: process.env.PATH,
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, '.config'),
-      XDG_DATA_HOME: join(home, '.local/share'),
-      XDG_STATE_HOME: join(home, '.local/state'),
-      XDG_CACHE_HOME: join(home, '.cache'),
-      OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
-      LMG_TOKEN: 'fake-token',
-    }
+    const env = { ...isolated(home, onFakeModel(upstream.origin)), LMG_TOKEN: 'fake-token' }
     let processes = 0
     const started = (kind: 'acp' | 'opencode', updates: Array<Record<string, unknown>>): AgentWire => {
       // Each process has its own temporary directory, as the runtime gives one.
@@ -142,9 +153,7 @@ it.skipIf(!binary)(
     ).toMatchObject({
       stopReason: 'end_turn',
     })
-    expect(acpUpdates.some(update => update.sessionUpdate === 'agent_message_chunk' && JSON.stringify(update).includes('acp answer'))).toBe(
-      true,
-    )
+    expect(replied(acpUpdates)).toBe('acp answer')
     await acp.stop('stop', 5_000)
 
     const directUpdates: Array<Record<string, unknown>> = []
@@ -165,9 +174,7 @@ it.skipIf(!binary)(
       stopReason: 'end_turn',
       usage: { inputTokens: expect.any(Number) },
     })
-    expect(
-      directUpdates.some(update => update.sessionUpdate === 'agent_message_chunk' && JSON.stringify(update).includes('direct answer')),
-    ).toBe(true)
+    expect(replied(directUpdates)).toBe('direct answer')
     // The shell tool's command saw neither name of the server's password: the wire's plugin, with no gateway involved.
     expect(await readFile(seen, 'utf8')).toBe('[]')
     // The MCP server Latch gave the session started, and nothing about it was written into OpenCode's configuration.
@@ -202,8 +209,8 @@ it.skipIf(!binary)(
 /**
  * The server wire alone on a temporary home (`serve --stdio`, never a subcommand that reaches the person's background
  * service), its model a closed loopback port so nothing can answer: a claim a killed run left is let go on resume
- * without a model, and the project's saved 「总是允许」 come with the session. The temporary database is seeded with
- * the system's sqlite3, as a killed run and OpenCode's TUI would leave it.
+ * without a model (from 2.7.0 only at the end of the next turn), and the project's saved 「总是允许」 come with the
+ * session. The temporary database is seeded with the system's sqlite3, as a killed run and OpenCode's TUI would leave it.
  */
 it.skipIf(!binary || !existsSync('/usr/bin/sqlite3'))(
   'releases a leftover claim on resume and reports the saved allows, through serve --stdio',
@@ -222,15 +229,7 @@ it.skipIf(!binary || !existsSync('/usr/bin/sqlite3'))(
       model: 'latchdead/m',
       small_model: 'latchdead/m',
     }
-    const env = {
-      PATH: process.env.PATH,
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, '.config'),
-      XDG_DATA_HOME: join(home, '.local/share'),
-      XDG_STATE_HOME: join(home, '.local/state'),
-      XDG_CACHE_HOME: join(home, '.cache'),
-      OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
-    }
+    const env = isolated(home, config)
     const db = join(home, '.local/share/opencode/opencode.db')
     const sql = (text: string) => execFileSync('/usr/bin/sqlite3', [db, text]).toString().trim()
     let processes = 0
@@ -243,9 +242,15 @@ it.skipIf(!binary || !existsSync('/usr/bin/sqlite3'))(
         { request: async () => ({}), notification: () => {}, exit: () => {} },
       )
       cleanups.push(async () => void (await wire.stop('kill', 2_000)))
-      await wire.request('initialize', { protocolVersion: 1, clientCapabilities: clientCapabilities(true) }, 60_000)
+      const { agentInfo } = (await wire.request(
+        'initialize',
+        { protocolVersion: 1, clientCapabilities: clientCapabilities(true) },
+        60_000,
+      )) as { agentInfo: { version: string } }
+      wakesIdle = Number(/^2\.(\d+)/u.exec(agentInfo.version)?.[1]) < 7
       return wire
     }
+    let wakesIdle = true
     let wire = await started()
     const { sessionId } = (await wire.request('session/new', { cwd, mcpServers: [] }, 60_000)) as { sessionId: string }
     const stopped = await wire.stop('stop', 5_000)
@@ -260,8 +265,70 @@ it.skipIf(!binary || !existsSync('/usr/bin/sqlite3'))(
       _meta?: Record<string, unknown>
     }
     expect(resumed._meta?.[PERMISSION_FACTS]).toEqual(['总是允许 · shell git *'])
+    const claim = () => sql(`SELECT coalesce(time_suspended, 'released') FROM session_v2 WHERE id='${sessionId}'`)
+    if (!wakesIdle) {
+      expect(claim()).toBe(String(now))
+      const turn = wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'one' }] }, 60_000)
+      await vi.waitFor(() => expect(sql(`SELECT time_busy > ${now} FROM session_v2 WHERE id='${sessionId}'`)).toBe('1'))
+      wire.notify('session/cancel', { sessionId })
+      expect(await turn).toMatchObject({ stopReason: 'cancelled' })
+    }
     await wire.stop('stop', 5_000)
-    expect(sql(`SELECT coalesce(time_suspended, 'released') FROM session_v2 WHERE id='${sessionId}'`)).toBe('released')
+    expect(claim()).toBe('released')
+  },
+  120_000,
+)
+
+/**
+ * OpenCode's own background service (`serve --service`), started in the same temporary home while Latch's server runs a
+ * turn, takes the session for one a crash cut off and carries it on itself. Latch cannot stop that run: it says so.
+ */
+it.skipIf(!binary)(
+  'tells the person when OpenCode’s background service runs the session during a turn',
+  async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-opencode-service-')))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const home = join(root, 'home')
+    const cwd = join(root, 'workspace')
+    for (const path of [home, cwd]) await mkdir(path, { recursive: true })
+    const asked = () => upstream.requests.filter(request => request.model === 'fake-model').length
+    const upstream = await startFakeModels({
+      replyFor: request =>
+        request.model === 'fake-model' && asked() === 1 ? { text: 'the slow answer', delayMs: 15_000 } : { text: 'carried on' },
+    })
+    cleanups.push(() => upstream.close())
+    const env = { ...isolated(home, onFakeModel(upstream.origin)), LMG_TOKEN: 'fake-token', TMPDIR: root }
+    const updates: Array<Record<string, unknown>> = []
+    const wire = openWire(
+      'opencode',
+      { command: binary!, args: [], cwd, env, maxLineBytes: 8 * 1024 * 1024, redact: text => text },
+      {
+        request: async () => ({}),
+        notification: (method, params) => {
+          if (method === 'session/update') updates.push((params as { update: Record<string, unknown> }).update)
+        },
+        exit: () => {},
+      },
+    )
+    cleanups.push(async () => void (await wire.stop('kill', 2_000)))
+    await wire.request('initialize', { protocolVersion: 1, clientCapabilities: clientCapabilities(true) }, 60_000)
+    const { sessionId } = (await wire.request('session/new', { cwd, mcpServers: [] }, 60_000)) as { sessionId: string }
+    const turn = wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'a slow task' }] }, 60_000)
+    await vi.waitFor(() => expect(asked()).toBe(1), { timeout: 20_000 })
+    // A run begun within a second of Latch's own is not told apart from it.
+    await sleep(1_500)
+    const service = spawn(binary!, ['serve', '--service', '--port', '0'], { cwd, env, stdio: 'ignore' })
+    const over = once(service, 'exit')
+    cleanups.push(async () => {
+      if (service.exitCode === null && service.signalCode === null) service.kill('SIGTERM')
+      await over
+    })
+    await vi.waitFor(() => expect(asked()).toBe(2), { timeout: 12_000 })
+    expect(await turn).toMatchObject({ stopReason: 'end_turn' })
+    expect(replied(updates)).toBe('the slow answer')
+    expect(updates.filter(update => update.sessionUpdate === 'notice')).toEqual([
+      expect.objectContaining({ severity: 'warning', title: expect.stringContaining('另一个 OpenCode 进程') }),
+    ])
   },
   120_000,
 )

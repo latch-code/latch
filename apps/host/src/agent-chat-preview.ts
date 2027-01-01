@@ -19,7 +19,8 @@ type Entry = Preview & Omit<ChatRevision, 'id'>
 
 interface Transcript {
   row(id: string, index: number | 'latest'): Promise<{ count: number; message?: Message | undefined }>
-  detail(id: string): Promise<{ messages: readonly Message[] }>
+  /** The user and assistant rows, which may come with others. */
+  spoken(id: string): Promise<{ messages: readonly Message[] }>
 }
 
 /** Keep the display label from each reference, never the internal tool syntax. This does not open a session. */
@@ -97,19 +98,10 @@ export class AgentChatPreviews {
     const latest = await this.transcript.row(id, 'latest')
     const tail = visiblePreview(latest.message, id, updatedAt, this.handoffs)
     if (tail || latest.count <= 1) return tail
-    // Prefer indexed reads for the common short tool tail. Keep the original fallback for older drivers.
-    const floor = Math.max(0, latest.count - 17)
-    for (let i = latest.count - 2; i >= floor; i--) {
-      const row = await this.transcript.row(id, i)
-      const message = visiblePreview(row.message, id, updatedAt, this.handoffs)
+    const { messages } = await this.transcript.spoken(id)
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = visiblePreview(messages[i], id, updatedAt, this.handoffs)
       if (message) return message
-    }
-    if (floor > 0) {
-      const { messages } = await this.transcript.detail(id)
-      for (let i = Math.min(floor - 1, messages.length - 1); i >= 0; i--) {
-        const message = visiblePreview(messages[i], id, updatedAt, this.handoffs)
-        if (message) return message
-      }
     }
     return undefined
   }

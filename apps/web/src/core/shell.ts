@@ -251,12 +251,22 @@ export interface UpdateView {
     incompatiblePlugins: Array<{ id: string; name: string }>
   }
   progress?: { received: number; total: number }
-  /** Sessions the install waits for: running, waiting for an approval, or with a write whose result is unknown. */
   /**
-   * What the install waits for: sessions running, waiting for an approval or with a write whose result is unknown, queued
-   * messages and terminals running a command. Local services end with their terminals; they are listed, not waited for.
+   * What the install waits for: sessions running, waiting for an approval, at work in the background or with a write whose
+   * result is unknown, queued messages and terminals running a command. Local services and commands left running end with
+   * it; they are listed, not waited for.
    */
-  waiting?: { count: number; running: number; waiting: number; unknown: number; queued: number; terminals: number; services: number }
+  waiting?: {
+    count: number
+    running: number
+    waiting: number
+    unknown: number
+    queued: number
+    terminals: number
+    services: number
+    backgroundTasks?: number
+    backgroundCommands?: number
+  }
   failure?: { stage: 'check' | 'download' | 'verify' | 'install' | 'gate'; code: string }
   /** Plugins an earlier update turned off because the new version could not load them. */
   heldPlugins: Array<{ id: string; name: string }>

@@ -150,7 +150,7 @@ import UIKit
         }
         return nil
     }
-    private static func focusComposer() async -> LocalPromptView? {
+    static func focusComposer() async -> LocalPromptView? {
         for _ in 0..<100 {
             if let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first(where: \.isKeyWindow),
                let editor = find(in: window, matching: { $0 is LocalPromptView }) as? LocalPromptView, editor.becomeFirstResponder() {
@@ -640,6 +640,10 @@ import UIKit
             stageInboxAttention(model, base: value)
         case "inbox-notifications", "inbox-notifications-urgent", "notification-center":
             stageInboxNotifications(model, base: value, urgent: name != "inbox-notifications", openSheet: name == "notification-center")
+        case "goal", "goal-details", "goal-paused", "goal-blocked", "goal-limited", "goal-complete", "goal-queue", "goal-cycle",
+             "question-limits", "question-email", "question-date", "option-headings", "tool-pictures", "slash-many", "slash-skills", "start-headings",
+             "turn-limit", "turn-timed", "turn-cut-off", "background-one", "background-many", "background-list", "stop-now", "queue-interrupt", "steer-notes":
+            stageHarness(model, name)
         case "question-reminder":
             stageQuestionReminder(model)
         case "completion-reminder":
@@ -2092,14 +2096,14 @@ import UIKit
         return try PhoneFileDirectory(.object(value), session: session, folder: folder)
     }
 
-    private static func patched(_ value: NativeJSON, _ change: (inout [String: NativeJSON]) -> Void) -> NativeJSON {
+    static func patched(_ value: NativeJSON, _ change: (inout [String: NativeJSON]) -> Void) -> NativeJSON {
         var object = value.object; change(&object); return .object(object)
     }
     private static let stamp: ISO8601DateFormatter = {
         let value = ISO8601DateFormatter(); value.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return value
     }()
     /** `{{-300}}` is five minutes ago. */
-    private static func json(_ text: String) -> NativeJSON {
+    static func json(_ text: String) -> NativeJSON {
         let now = Date()
         var output = text
         while let range = output.range(of: "\\{\\{-?[0-9]+\\}\\}", options: .regularExpression) {
@@ -2215,7 +2219,7 @@ import UIKit
             ])
         }
     }
-    private static func stagedPicture(_ size: CGSize, title: String, hue: CGFloat) -> UIImage {
+    static func stagedPicture(_ size: CGSize, title: String, hue: CGFloat) -> UIImage {
         UIGraphicsImageRenderer(size: size).image { context in
             let colors = [UIColor(hue: hue, saturation: 0.35, brightness: 0.95, alpha: 1).cgColor, UIColor(hue: hue + 0.08, saturation: 0.55, brightness: 0.6, alpha: 1).cgColor]
             let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 1])!
@@ -2367,7 +2371,7 @@ import UIKit
       {"id":"ses_run","title":"审阅配对页的粘贴入口","status":"running","updatedAt":"{{-30}}","harnessId":"codex","workspaceId":"latch","mode":"agent","agent":{"customAgentId":"\(review)"},"live":{"activity":"model","runStartedAt":"{{-95}}","lastEventAt":"{{-5}}"}},
       {"id":"ses_old","title":"检查 relay 的超时","status":"idle","runOutcome":"failed","updatedAt":"{{-180000}}","harnessId":"codex","workspaceId":"latch","mode":"agent","agent":{"customAgentId":"\(review)"}},
       {"id":"ses_daily","title":"每日依赖检查","status":"idle","updatedAt":"{{-21000}}","harnessId":"standard","mode":"chat","agent":{"customAgentId":"\(daily)"},"automationId":"\(checks)"},
-      {"id":"ses_site","title":"官网首页换新截图","status":"idle","updatedAt":"{{-86400}}","harnessId":"standard","workspaceId":"site","mode":"agent"},
+      {"id":"ses_site","title":"官网首页换新截图","status":"idle","updatedAt":"{{-86400}}","background":{"tasks":1,"commands":2},"harnessId":"standard","workspaceId":"site","mode":"agent"},
       {"id":"ses_actions","title":"让 relay 的超时可配置","status":"idle","updatedAt":"{{-400}}","harnessId":"codex","workspaceId":"latch","mode":"agent","level":"L3","pinned":true},
       {"id":"ses_arch1","title":"整理旧的配对文档","status":"idle","archived":true,"updatedAt":"{{-400000}}","harnessId":"standard","workspaceId":"site","mode":"agent"},
       {"id":"ses_arch2","title":"试验 relay 的 v2 填充","status":"idle","archived":true,"runOutcome":"failed","updatedAt":"{{-900000}}","harnessId":"codex","workspaceId":"latch","mode":"agent"}]}

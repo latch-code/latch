@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { open, rename, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
-/** The file operations `writeFileAtomic` goes through; tests pass their own to inject crashes. */
+/** The file operations a store's writes go through; tests pass their own to inject failures and crashes. */
 export interface AtomicWriteFs {
-  open(path: string, flags: string, mode?: number): Promise<FileHandle>
+  open(path: string, flags: string | number, mode?: number): Promise<FileHandle>
   rename(from: string, to: string): Promise<void>
+  /** `unlink` itself when left out. */
+  unlink?(path: string): Promise<void>
 }
 
 export interface AtomicWriteOptions {
@@ -17,14 +19,24 @@ export interface AtomicWriteOptions {
   fs?: AtomicWriteFs
   /** `false` leaves the directory fsync to the caller, which renames several files into it and syncs it once. */
   syncParent?: boolean
+  /**
+   * `false` forces nothing to disk: after a power cut the file may be the old one, or empty. For a file that is written
+   * again before anything reads it, or whose loss costs nothing. Readers still see only the old or the new content.
+   */
+  durable?: false
 }
 
-const nodeFs: AtomicWriteFs = { open: (path, flags, mode) => open(path, flags, mode), rename }
+export interface AtomicFile {
+  path: string
+  data: string | Uint8Array
+}
+
+export const nodeFs: Required<AtomicWriteFs> = { open, rename, unlink }
 
 /** Makes renames in `directory` durable. Windows cannot fsync a directory; there the file fsync before the rename remains. */
-export async function syncDirectory(directory: string): Promise<void> {
+export async function syncDirectory(directory: string, fs: Pick<AtomicWriteFs, 'open'> = nodeFs): Promise<void> {
   if (process.platform === 'win32') return
-  const handle = await open(directory, 'r')
+  const handle = await fs.open(directory, 'r')
   try {
     await handle.sync()
   } finally {
@@ -32,30 +44,49 @@ export async function syncDirectory(directory: string): Promise<void> {
   }
 }
 
-/**
- * Replaces `path` so a reader sees either the old or the new content, never part of it: writes a new 0600 file next to
- * it (created exclusively under a unique name), fsyncs it, renames it over `path` and fsyncs the directory. The rename
- * replaces a symlink at `path` instead of following it. The temporary file is removed when a step up to the rename fails.
- */
-export async function writeFileAtomic(path: string, data: string | Uint8Array, options: AtomicWriteOptions = {}): Promise<void> {
-  const { prefix = `.${basename(path)}-`, fs = nodeFs, syncParent = true } = options
-  const directory = dirname(path)
-  const temporary = join(directory, `${prefix}${randomUUID()}.tmp`)
+/** Writes the content to a new 0600 file next to its path, created exclusively, and returns its name; none is left on failure. */
+async function prepare({ path, data }: AtomicFile, options: AtomicWriteOptions, fs: Required<AtomicWriteFs>): Promise<string> {
+  const temporary = join(dirname(path), `${options.prefix ?? `.${basename(path)}-`}${randomUUID()}.tmp`)
   const handle = await fs.open(temporary, 'wx', 0o600)
   try {
-    await handle.writeFile(data)
-    await handle.sync()
+    try {
+      await handle.writeFile(data)
+      if (options.durable !== false) await handle.sync()
+    } finally {
+      await handle.close()
+    }
   } catch (error) {
-    await handle.close().catch(() => {})
-    await unlink(temporary).catch(() => {})
+    await fs.unlink(temporary).catch(() => {})
     throw error
   }
+  return temporary
+}
+
+/**
+ * Replaces each file so a reader sees either its old or its new content, never part of it: writes the contents next to
+ * them and forces them to disk side by side, then renames them over the paths in the order given and fsyncs each directory
+ * once. A rename replaces a symlink at the path instead of following it. Before the first rename a failure changes
+ * nothing; one between two renames leaves the files before it new and the rest old. No temporary file is left behind.
+ */
+export async function writeFilesAtomic(files: readonly AtomicFile[], options: AtomicWriteOptions = {}): Promise<void> {
+  const fs = { ...nodeFs, ...options.fs }
+  const prepared = await Promise.allSettled(files.map(file => prepare(file, options, fs)))
+  let renamed = 0
   try {
-    await handle.close()
-    await fs.rename(temporary, path)
+    for (const result of prepared) if (result.status === 'rejected') throw result.reason
+    for (const { path } of files) {
+      await fs.rename((prepared[renamed] as PromiseFulfilledResult<string>).value, path)
+      renamed++
+    }
   } catch (error) {
-    await unlink(temporary).catch(() => {})
+    await Promise.all(prepared.slice(renamed).map(result => result.status === 'fulfilled' && fs.unlink(result.value).catch(() => {})))
     throw error
   }
-  if (syncParent) await syncDirectory(directory)
+  if (options.durable === false || options.syncParent === false) return
+  for (const directory of new Set(files.map(({ path }) => dirname(path)))) await syncDirectory(directory, fs)
+}
+
+/** `writeFilesAtomic` for one file. */
+export function writeFileAtomic(path: string, data: string | Uint8Array, options?: AtomicWriteOptions): Promise<void> {
+  return writeFilesAtomic([{ path, data }], options)
 }

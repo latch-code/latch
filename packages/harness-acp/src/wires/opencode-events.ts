@@ -6,7 +6,7 @@
  */
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { patchDiff } from '../mapping.ts'
+import { clip, patchDiff } from '../mapping.ts'
 import { privateQuestion } from '../questions.ts'
 import { isRecord } from './process.ts'
 
@@ -22,6 +22,7 @@ const V1_ALIASES = new Map([
   ['task', 'subagent'],
   ['apply_patch', 'patch'],
 ])
+const MAX_TODOS = 200
 
 export function canonicalName(toolName: string): string {
   const name = toolName.toLocaleLowerCase()
@@ -483,18 +484,27 @@ export function preparePrompt(blocks: readonly Json[]): PreparedPrompt {
   const parts = blocks.flatMap(blockParts)
   const visible = parts.filter(part => part.type !== 'text' || (!part.synthetic && !part.ignored))
   const text = visible.flatMap(part => (part.type === 'text' ? [part.text] : [])).join('\n')
-  const trimmed = text.trim()
-  let slash: PreparedPrompt['slash']
-  if (trimmed.startsWith('/')) {
-    const [name, ...rest] = trimmed.slice(1).split(/\s+/u)
-    if (name) slash = { name, args: rest.join(' ').trim() }
-  }
+  // What follows the first white space goes on as typed: a command may take code, quotes or lines.
+  const call = /^\s*\/(\S+)(?:\s([\s\S]*))?$/u.exec(text)
+  const slash = call ? { name: call[1]!, args: call[2] ?? '' } : undefined
   return {
     text,
     files: visible.flatMap(part => (part.type === 'file' ? [{ uri: part.url, ...(part.filename ? { name: part.filename } : {}) }] : [])),
     synthetic: parts.flatMap(part => (part.type === 'text' && part.synthetic ? [part.text] : [])),
     ...(slash ? { slash } : {}),
   }
+}
+
+/** The list the `todowrite` tool leaves, whole each time. */
+export function todoPlan(toolName: string, metadata: unknown): Update | undefined {
+  const { todos } = rec(metadata)
+  if (canonicalName(toolName) !== 'todowrite' || !Array.isArray(todos)) return undefined
+  const entries = todos.slice(0, MAX_TODOS).flatMap(item => {
+    const { content, status } = rec(item)
+    const text = str(content)?.trim()
+    return text ? [{ content: clip(text, 2000), status: str(status) ?? 'pending' }] : []
+  })
+  return { sessionUpdate: 'plan', entries }
 }
 
 /** One of OpenCode's stored messages as the updates `session/load` replays, as the ACP route sends them. */
@@ -557,6 +567,7 @@ export function replayUpdates(message: Json, cwd: string): Update[] {
         return [
           call,
           { sessionUpdate: 'tool_call_update', ...completedToolUpdate(part.id, name, input, state.content, state.metadata, cwd) },
+          ...[todoPlan(name, state.metadata)].filter(plan => plan !== undefined),
         ]
       case 'running':
         return [call, { sessionUpdate: 'tool_call_update', ...runningToolUpdate(part.id, name, input, cwd) }]

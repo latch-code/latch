@@ -237,6 +237,8 @@ async function rebuildDecision(
   const activity = host.info.activity ?? { running: host.info.activeSessions, waiting: 0 }
   if (activity.running + activity.waiting > 0)
     return { action: 'keep', reason: '检测到新的构建，但有会话正在运行或等待审批，未重启 Host；结束后在 Latch 中点「重启 Latch」。' }
+  if (host.info.activity?.backgroundTasks)
+    return { action: 'keep', reason: '检测到新的构建，但有会话仍在后台工作，未重启 Host；结束后在 Latch 中点「重启 Latch」。' }
   if (host.info.terminals || host.info.restartBlocked)
     return { action: 'keep', reason: '检测到新的构建，但还有终端、排队消息或未完成的操作。请关闭终端或等操作完成后重新启动。' }
   return { action: 'stop' }
@@ -331,7 +333,8 @@ async function stopForRebuild(host: DesktopHost, timeoutMs = STOP_TIMEOUT_MS): P
   const checked = await verifyHostState(host)
   if (!checked || checked.build !== host.info.build || checked.devMode !== host.info.devMode)
     throw new Error('运行中的 Host 已变化或无法核对，没有重启。请重新启动 Latch。')
-  if (checked.activeSessions || checked.activity?.running || checked.activity?.waiting || checked.terminals || checked.restartBlocked)
+  const { running = 0, waiting = 0, backgroundTasks = 0 } = checked.activity ?? {}
+  if (checked.activeSessions || running || waiting || backgroundTasks || checked.terminals || checked.restartBlocked)
     throw new Error('Host 有新的工作，未重启。请等它完成后再试。')
   await unixRequest(host.socketPath, '/link/api/host/state', { method: 'POST', body: { state: 'stopping', reason: 'restart' } }).catch(
     () => undefined,

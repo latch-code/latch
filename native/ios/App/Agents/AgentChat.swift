@@ -692,14 +692,14 @@ private struct NewTopicView: View {
         if !catalog["features"]["singleAgentChat"].bool { return "Mac 需要更新后才能开始聊天" }
         let chat = PhoneAgentChat.slot(model.snapshot, owner: frame.owner)
         if chat["state"].string != "empty" { return readyChat == nil ? "正在确认聊天" : nil }
-        if PhoneSlash.actionOf(prompt) == nil, let issue = PhoneConversation.promptLengthIssue(prompt) { return issue }
+        if PhoneSlash.actionOf(prompt, harness: harness) == nil, let issue = PhoneConversation.promptLengthIssue(prompt) { return issue }
         return PhoneAgents.blocker(catalog, agent: agent, choice: choice, connected: model.connected, canRun: model.canRun, computerName: model.currentComputerName)
     }
     private var canSend: Bool { sendHighlighted && !slash.composing }
     private var sendHighlighted: Bool {
         guard dictation.phase == .idle, model.canBeginAttachmentSend(attachKey),
               PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" else { return false }
-        if PhoneSlash.actionOf(prompt) != nil {
+        if PhoneSlash.actionOf(prompt, harness: harness) != nil {
             if case .open = PhoneSlash.action(prompt, context: slashContext) { return true }; return false
         }
         return model.transportReady && blocker == nil && mine.isEmpty && !sending && !model.busy && (!phonePromptTrim(prompt).isEmpty || model.hasAttachments(attachKey))
@@ -718,7 +718,7 @@ private struct NewTopicView: View {
         PhoneAutoTeam.specialists(model.snapshot, privateLead: true, owner: frame.owner)
     }
     private var canSendWithAutoTeam: Bool {
-        supportsAutoTeam && canSend && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt) == nil
+        supportsAutoTeam && canSend && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt, harness: harness) == nil
             && !model.hasAttachments(attachKey) && mentions.references.isEmpty && !prompt.contains("[conversation-ref:") && !hasCodeQuote
     }
     /** Cards of runs that settled while the Agent had no topic: here until the next topic keeps them. */
@@ -990,7 +990,7 @@ private struct NewTopicView: View {
             DictationEditor(state: dictation, empty: prompt.isEmpty, placeholder: placeholder) {
                 LocalTextEditor(text: model.firstMessageEditor($prompt, key: attachKey), placeholder: placeholder, maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
                     selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
-                    mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending),
+                    mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: [], harness: harness, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending),
                     onPasteImages: imagePasteHandler)
             }
         } microphone: {
@@ -1174,7 +1174,7 @@ private struct HelperPermissionLine: View {
                     .foregroundStyle(warn ? PhoneTheme.amber : PhoneTheme.muted)
             }
             .modifier(WarningMark(shown: warn))
-            HintButton(label: "做事前与本机能力", text: (note?.words == "权限没确认" ? "Latch 说不准它动手前会不会问你。" : note?.words == "不先问你" ? "它动手前不问你。" : "") + "它能读写本机文件、运行命令，Latch 不隔离它。")
+            HintButton(label: "做事前与本机能力", text: (note?.words == "权限没确认" ? "Latch 说不准它动手前会不会问你。" : note?.words == "不先问你" ? "它动手前不问你。" : note?.words == "不一定先问你" ? "它按自己的规则决定要不要问你。" : "") + "它能读写本机文件、运行命令，Latch 不隔离它。")
             Spacer(minLength: 0)
         }
     }

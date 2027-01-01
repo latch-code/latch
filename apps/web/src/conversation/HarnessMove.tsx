@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMounted } from '../hooks/useMounted.ts'
-import type { AppSnapshot, HarnessInfo, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { opensTurn, type AppSnapshot, type HarnessInfo, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
 import { ArrowRight, ArrowRightLeft } from 'lucide-react'
 import { Button, Icon, SegmentedControl, Spinner } from '@latch-code/ui'
 import { errorMessage, newRequestId } from '../core/api.ts'
@@ -405,12 +405,10 @@ function recordOf(detail: TaskDetail, upTo: string | undefined) {
   let chars = 0
   let files = false
   for (const message of detail.messages) {
-    if (message.role === 'user') {
-      if (!message.steered) turns++
-      if (message.freshContext) {
-        chars = 0
-        files = false
-      }
+    if (opensTurn(message)) turns++
+    if (message.freshContext) {
+      chars = 0
+      files = false
     }
     chars +=
       message.role === 'tool'

@@ -40,7 +40,7 @@ import { clip, configFromOptions, foldConfig } from '../mapping.ts'
 import type { ProjectConfig } from '../project-config.ts'
 import { configUpdate, sessionState } from '../protocol.ts'
 import { hooksReport } from '../wires/codex-hooks.ts'
-import { COMPACT as CODEX_COMPACT } from '../wires/codex.ts'
+import { CODEX_COMMANDS, TURN_COMMANDS as CODEX_TURN_COMMANDS } from '../wires/codex-commands.ts'
 import { isRecord } from '../wires/process.ts'
 import type { CommandReads } from './commands.ts'
 import { hiddenConfig, isModeOption, latchMarks, type RuntimeContext } from './context.ts'
@@ -67,15 +67,14 @@ interface CatalogueReadsHost {
   readonly loaded: boolean
   readonly lifetime: AbortController
   readonly holds: Map<string, number>
-  readonly writePump: Pick<WritePump, 'markMeta' | 'headerUnwritten'>
+  readonly writePump: Pick<WritePump, 'markMeta' | 'flushMeta'>
   readonly ownMcpReads: Pick<OwnMcpReads, 'reportsOwnMcp' | 'noteOwnMcp'>
-  readonly commandReads: Pick<CommandReads, 'readCommands'>
+  readonly commandReads: Pick<CommandReads, 'readCommands' | 'shownCommands'>
   readonly sessionCleanup: Pick<SessionCleanup, 'deleteByCommand'>
   now(): string
   ready(): Promise<void>
   assertOpen(): void
   notify(sessionId?: string): void
-  flush(taskId?: string): Promise<void>
   definitionNow(fresh?: boolean): string | undefined
   configHashNow(fresh?: boolean): string | undefined
   onCatalogueUpdated(): void
@@ -243,7 +242,7 @@ export class CatalogueReads {
       options,
       reportedAt: this.host.now(),
     })
-    this.host.writePump.headerUnwritten = true
+    this.host.writePump.markMeta()
   }
 
   promptCapabilities(): { images: boolean; text: boolean } | undefined {
@@ -331,7 +330,7 @@ export class CatalogueReads {
         if (failure?.code === 'agent-auth-required') this.host.observeOwnLogin(undefined, 'unauthenticated', false)
         else if (!failure && observedAuth) this.host.observeOwnLogin(undefined, 'authenticated', false)
         this.host.writePump.markMeta()
-        await this.host.flush()
+        await this.host.writePump.flushMeta()
       }
       return { ran: true }
     })().finally(() => {
@@ -433,7 +432,7 @@ export class CatalogueReads {
             definitionHash,
             ...(configHash ? { configHash } : {}),
             reportedAt: at,
-            commands: direct ? [{ ...CODEX_COMPACT, idleOnly: true }] : null,
+            commands: (direct && this.host.commandReads.shownCommands(CODEX_COMMANDS, CODEX_TURN_COMMANDS)?.commands) || null,
           }
           this.host.onCatalogueUpdated()
         }
@@ -551,7 +550,7 @@ export class CatalogueReads {
         if (!stored.perModel.some(entry => entry.model === model)) return observedAuth
         this.host.onCatalogueUpdated()
         this.host.writePump.markMeta()
-        await this.host.flush()
+        await this.host.writePump.flushMeta()
         return observedAuth
       }
       const parsed = sessionState.safeParse(result)
@@ -695,7 +694,7 @@ export class CatalogueReads {
     if (kept.length) this.host.state.customModels = kept
     else delete this.host.state.customModels
     this.host.writePump.markMeta()
-    await this.host.flush()
+    await this.host.writePump.flushMeta()
     this.host.notify()
   }
 
@@ -739,7 +738,7 @@ export class CatalogueReads {
       result,
     )
     this.host.onCatalogueUpdated()
-    this.host.writePump.headerUnwritten = true
+    this.host.writePump.markMeta()
   }
 
   /** Per-model options reported up front by Latch's own wires, so switching models or accounts needs no extra process. */
@@ -785,6 +784,6 @@ export class CatalogueReads {
     if (perModel === stored.perModel) return
     stored.perModel = perModel
     this.host.onCatalogueUpdated()
-    this.host.writePump.headerUnwritten = true
+    this.host.writePump.markMeta()
   }
 }

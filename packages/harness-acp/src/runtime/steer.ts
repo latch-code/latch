@@ -4,20 +4,24 @@
  */
 import { randomUUID } from 'node:crypto'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
-import type { AttachmentRef, Message } from '@latch-code/protocol'
+import { opensTurn, type AttachmentRef, type Message } from '@latch-code/protocol'
 import { AppError, type QueuedSteerOptions, type SteerOptions, type SteerOutcome } from '@latch-code/sdk'
 import { checkedAttachments, promptBlocks } from '../attachments.ts'
 import { clip } from '../mapping.ts'
 import { harnessPromptSource } from '../prompt-source.ts'
 import { codexQuestionReply } from '../questions.ts'
 import { addTurnTokens, promptResult, STEER_METHOD, steerResult } from '../protocol.ts'
+import { editableRow, type RowDraft } from '../rows.ts'
 import { ConnectionClosed, ConnectionStopping, RequestTimeout } from '../wires/process.ts'
+import type { AgentWire } from '../wires/types.ts'
 import type { CatalogueReads } from './catalogue-reads.ts'
 import { accountName, type RuntimeContext } from './context.ts'
 import { cancelledBeforeSend, message, steerUnknown } from './errors.ts'
 import { digest } from './helpers.ts'
+import type { LoadedRows } from './loaded-rows.ts'
 import type { Requests } from './requests.ts'
-import { assertNoModeCommand, assertPrompt } from './route-check.ts'
+import type { CommandReads } from './commands.ts'
+import { assertPrompt } from './route-check.ts'
 import { STEER_TIMEOUT_MS, type AcpState, type AcpTask, type Live, type PromptTurn, type Run, type Settled } from './types.ts'
 import type { UpdateAppliers } from './update-appliers.ts'
 import { promptAnswerTokens, promptErrorTokens } from './usage.ts'
@@ -52,8 +56,10 @@ interface TurnSteeringHost {
   readonly runs: ReadonlyMap<string, Run>
   /** Prompts being recorded: a request identifier serves one of the two. */
   readonly inflight: ReadonlyMap<string, unknown>
-  readonly writePump: Pick<WritePump, 'changeReceipt' | 'markWrite'>
+  readonly writePump: Pick<WritePump, 'changeReceipt'>
+  readonly rows: Pick<LoadedRows, 'using'>
   readonly catalogueReads: Pick<CatalogueReads, 'routedCapabilities'>
+  readonly commandReads: Pick<CommandReads, 'actsInTurn' | 'assertSendable' | 'ownCommandThat' | 'waitsForTurn'>
   readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment'>
   readonly requests: Pick<Requests, 'hasOpenInteraction'>
   now(): string
@@ -62,11 +68,16 @@ interface TurnSteeringHost {
   assertUsable(task: AcpTask): void
   assertNotChecking(sessionId: string): void
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   flush(taskId?: string): Promise<void>
   runAccountName(run: Run): string
   onPromptResult(run: Run, request: Promise<unknown>, result: unknown): void
+}
+
+export function setDelivery(row: RowDraft, state: NonNullable<Message['steerDelivery']>): void {
+  row.steerDelivery = state
+  delete row.steerWaitsFor
 }
 
 export class TurnSteering {
@@ -87,7 +98,6 @@ export class TurnSteering {
     await this.host.ready()
     const attachments = checkedAttachments(refs)
     assertPrompt(prompt, requestId, attachments)
-    assertNoModeCommand(this.context, prompt)
     const userText = harnessPromptSource({ method: 'steer', sessionId, requestId }, prompt)
     const key = digest(['steer', sessionId, requestId])
     if (options?.questionReply && attachments.length) throw new AppError(400, 'question-invalid', '请单独提交回答。')
@@ -123,16 +133,19 @@ export class TurnSteering {
     this.host.assertUsable(task)
     this.host.assertNotChecking(sessionId)
     const run = this.host.runs.get(sessionId)
+    const binding = run?.live && run.acpSessionId ? { live: run.live, acpSessionId: run.acpSessionId } : undefined
+    // An answer is worded by Latch, so whatever it starts with is no command.
+    if (!options?.questionReply) this.host.commandReads.assertSendable(prompt, task, binding)
     if (
       !run
       || !this.steerable(run)
+      || (binding && !options?.questionReply && this.host.commandReads.waitsForTurn(binding, task, prompt))
       || (attachments.length && !run.live?.capabilities.steerAttachments)
       || (queued && run.id !== queued.runId)
       || (options?.questionReply && run.id !== options.questionReply.target)
     ) {
       // The caller now sends or queues the text as a turn; a retry must get that answer, not steer it into the turn.
       this.host.writePump.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'steer', steer: 'prompt-required' })
-      this.host.writePump.markWrite()
       await this.host.flush(sessionId)
       return 'prompt-required'
     }
@@ -173,6 +186,48 @@ export class TurnSteering {
     )
   }
 
+  /** The Harness dropped the message a turn was to begin with, unread. */
+  openerDropped(run: Run): void {
+    const task = this.host.state.tasks[run.taskId]
+    const index = task?.messages.findLastIndex(row => row.id === run.userMessageId) ?? -1
+    if (!task || index < 0) return
+    setDelivery(editableRow(task.messages, index), 'not-delivered')
+    this.changed(task)
+  }
+
+  async moveToBackground(task: AcpTask, messageId: string): Promise<boolean> {
+    const wire = this.host.runs.get(task.summary.id)?.live?.wire
+    if (!wire?.moveToBackground || wire.stopping) return false
+    const waits = task.messages.some(row => row.id === messageId && row.steerDelivery === 'pending' && row.steerWaitsFor === 'command')
+    return waits && (await wire.moveToBackground())
+  }
+
+  /** The last turn was cut off with additions in it: whether the agent had read them stands in its own record. */
+  lookUp(task: AcpTask, wire: AgentWire): void {
+    const rows = task.messages.slice(task.messages.findLastIndex(opensTurn) + 1)
+    const open = rows.filter(row => row.steered && row.steerDelivery === 'unknown')
+    if (!wire.deliveries || !open.length) return
+    wire
+      .deliveries(open.map(({ id, createdAt }) => ({ id, at: createdAt ?? '' })))
+      .then(found =>
+        this.host.rows.using(task.summary.id, () => {
+          if (!found.size || this.host.state.tasks[task.summary.id] !== task) return
+          for (const [index, row] of task.messages.entries()) {
+            const known = row.steerDelivery === 'unknown' && found.get(row.id)
+            if (known) setDelivery(editableRow(task.messages, index), known)
+          }
+          this.changed(task)
+        }),
+      )
+      .catch(() => {})
+  }
+
+  private changed(task: AcpTask): void {
+    this.host.touch(task, 'soon', { staticUnchanged: true })
+    this.host.mark(task.summary.id, { keepCaches: true })
+    this.host.notify(task.summary.id)
+  }
+
   private async steerOnce(
     run: Run,
     key: string,
@@ -189,8 +244,11 @@ export class TurnSteering {
       ? codexQuestionReply(this.context, this.host.task(run.taskId), options.questionReply, run.id, prompt, userText)
       : prompt
     this.host.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' })
-    this.host.writePump.markWrite()
-    await this.host.flush(run.taskId)
+    await this.host.flush(run.taskId).catch((error: unknown) => {
+      // Not recorded, so not sent: the same request may send it again.
+      this.host.writePump.changeReceipt(key)
+      throw error
+    })
     let blocks: unknown[] | undefined
     try {
       blocks = await this.inputBlocks(run, live, wireText, attachments).catch((error: unknown) => {
@@ -202,14 +260,12 @@ export class TurnSteering {
       this.host.assertNotChecking(run.taskId)
     } catch (error) {
       this.host.writePump.changeReceipt(key)
-      this.host.writePump.markWrite()
       await this.host.flush(run.taskId)
       throw error
     }
     // Writing the receipt and rechecking the devices may outlast the turn the person saw.
     if (!blocks || this.host.runs.get(run.taskId) !== run || !this.steerable(run)) {
       this.host.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
-      this.host.writePump.markWrite()
       await this.host.flush(run.taskId)
       return 'prompt-required'
     }
@@ -230,15 +286,25 @@ export class TurnSteering {
       const task = this.host.state.tasks[run.taskId]
       if (!task) return
       if (task.messages[rowIndex]?.id !== messageId) return
-      task.messages[rowIndex] = { ...task.messages[rowIndex], steerDelivery: status }
-      this.host.touch(task, 'soon', { staticUnchanged: true })
-      this.host.mark(task.summary.id, { keepCaches: true })
-      this.host.notify(task.summary.id)
+      setDelivery(editableRow(task.messages, rowIndex), status)
+      this.changed(task)
+    }
+    let forCommand = false
+    const steerWaits = (waits: boolean) => {
+      if (waits === forCommand) return
+      forCommand = waits
+      const task = this.host.state.tasks[run.taskId]
+      if (delivery !== 'pending' || !added || this.host.runs.get(run.taskId) !== run || task?.messages[rowIndex]?.id !== messageId) return
+      const row = editableRow(task.messages, rowIndex)
+      if (waits) row.steerWaitsFor = 'command'
+      else delete row.steerWaitsFor
+      this.changed(task)
     }
     // The agent may stream its reply to the text right behind its answer, in the same read: the turn splits before it.
     const add = (result: unknown): void => {
       if (added || steerResult.safeParse(result).data?.outcome !== 'injected') return
       added = true
+      if (this.host.commandReads.actsInTurn(live, prompt)) steersSinceOutput.delete(requestId)
       finishAuthority?.(true)
       const task = this.host.state.tasks[run.taskId]
       if (!task) return
@@ -254,6 +320,7 @@ export class TurnSteering {
         steered: true,
         ...(options?.questionReply ? { questionReplyTo: options.questionReply.messageId } : {}),
         ...(delivery ? { steerDelivery: delivery } : {}),
+        ...(delivery === 'pending' && forCommand ? { steerWaitsFor: 'command' as const } : {}),
         ...(attachments.length ? { attachments } : {}),
         createdAt: this.host.now(),
         ...(queued ? { queuedAt: queued.queuedAt } : {}),
@@ -267,9 +334,15 @@ export class TurnSteering {
       if (added || this.host.state.receipts[key]?.steer !== 'sending') return
       this.host.writePump.changeReceipt(key)
       steersSinceOutput.delete(requestId)
-      this.host.writePump.markWrite()
       void this.host.flush(run.taskId).catch(() => {})
     }
+    // The name the person gives with one is reported while it is carried out, and is theirs as with a turn that begins so.
+    const names =
+      !run.renames
+      && !options?.questionReply
+      && run.acpSessionId !== undefined
+      && this.host.commandReads.ownCommandThat('renames', { live, acpSessionId: run.acpSessionId }, this.host.task(run.taskId), prompt)
+    if (names) run.renames = true
     try {
       if (attachments.length) {
         run.sensitiveOutput = true
@@ -288,7 +361,7 @@ export class TurnSteering {
             timeoutMs,
             undefined,
             add,
-            { userText: options?.questionReply ? undefined : userText, steerDelivery },
+            { userText: options?.questionReply ? undefined : userText, messageId, steerDelivery, steerWaits },
           )
       const answer = steerResult.safeParse(result)
       outcome = answer.success ? answer.data.outcome : 'unknown'
@@ -303,6 +376,7 @@ export class TurnSteering {
           : `${this.context.agent.name} 没有接受追加：${clip(this.context.redact(message(error)), 300)}`,
       )
     } finally {
+      if (names) delete run.renames
       finishAuthority?.(added || outcome === 'unknown')
     }
     if (outcome === 'unknown') throw steerUnknown()
@@ -312,7 +386,6 @@ export class TurnSteering {
         this.host.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
       else this.host.writePump.changeReceipt(key)
     }
-    this.host.writePump.markWrite()
     await this.host.flush(run.taskId)
     this.host.notify(run.taskId)
     if (outcome === 'injected') return 'injected'

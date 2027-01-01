@@ -11,6 +11,7 @@ import type {
   SessionSkill,
   TaskStatus,
   TokenUsage,
+  BackgroundWork,
   UnrecognizedRequests,
 } from '@latch-code/protocol'
 import type {
@@ -27,6 +28,7 @@ import type {
 import type { AntigravityParentTurnProgress, AntigravityStorePlace } from '../antigravity-store.ts'
 import type { Capture } from '../history.ts'
 import type { ToolState } from '../mapping.ts'
+import type { ReportedCommand } from './command-policy.ts'
 import type { LaunchFolders } from '../permission.ts'
 import { CARRY_METHOD, FORK_METHOD, type PermissionOption, type RpcId, type TurnTokens } from '../protocol.ts'
 import type { StoredRow } from '../rows.ts'
@@ -36,6 +38,7 @@ import type { SessionOpening } from '../telemetry.ts'
 import { GENERATED_IMAGE_BYTES } from '../wires/codex-images.ts'
 import type { ProtocolTrace } from '../wires/trace.ts'
 import type { AgentWire } from '../wires/types.ts'
+import type { ProcessOrigin } from './process-origin.ts'
 
 export interface RowSnapshot {
   revision: number
@@ -55,6 +58,7 @@ export type DetailStaticFields = Pick<
   | 'skills'
   | 'skillsTruncated'
   | 'plan'
+  | 'goal'
   | 'config'
   | 'startChoices'
   | 'contextCleared'
@@ -91,12 +95,24 @@ export const QUEUE_ENDS = new Set(['agent_message_chunk', 'agent_thought_chunk',
 export const UNRECOGNIZED_METHOD_LIMIT = 200
 /** Plans an agent may name by ID in one turn (`plan_update`); one past them is not taken. */
 export const PLANS_PER_TURN = 16
-/** How often a running call's output alone moves the session's revision and notifies the Host. */
+/**
+ * How often a running call's output alone moves the session's revision and notifies the Host: a notice has the whole
+ * output sent to everyone who watches, so it waits this long for every `OUTPUT_NOTIFY_UNITS` of it.
+ */
 export const OUTPUT_NOTIFY_MS = 125
+export const OUTPUT_NOTIFY_UNITS = 8 * 1024
+export const OUTPUT_NOTIFY_MOST_MS = 1_000
 /** Fields of a tool update that only carry its output (and its running status). */
 export const OUTPUT_FIELDS: ReadonlySet<string> = new Set(['sessionUpdate', 'toolCallId', 'status', 'content', 'rawOutput'])
 export const UNRECOGNIZED_METHODS = 8
 export const UNRECOGNIZED_PARAMS_LIMIT = 2000
+
+/** What a process reports from the moment its agent begins a turn by itself until the runtime says whether it takes it. */
+export interface HeldTurn {
+  reports: Array<{ method: string; params: unknown; ofTurn?: true | undefined }>
+  /** Once the reports are applied, or dropped with the turn: what the agent asks meanwhile waits for it. Never rejects. */
+  answered: Promise<void>
+}
 
 /** The agent process of one session (or of a removed session being deleted) and what `initialize` reported. */
 export interface Live {
@@ -123,6 +139,7 @@ export interface Live {
   /** When its start began, in clock milliseconds, and how long it took to the end of its handshake. */
   startedAt: number
   handshakeMs?: number
+  origin: ProcessOrigin
   /** Its protocol trace, where the owner turned tracing on (`AcpAgentOptions.protocolTrace`). */
   trace?: ProtocolTrace
   /** Attachment input went to the wire, even if its acknowledgment was lost and no message records it. */
@@ -163,8 +180,16 @@ export interface Live {
     skills?: Map<string, { skills?: SessionSkill[]; skillsTruncated?: true; plugins?: HarnessPluginReport }>
     onReport?: (sessionId: string) => void
   }
+  /**
+   * By ACP session, every name its last report gave a command, aliases included, with the hidden ones and those past the
+   * display limit. A prompt that starts with one goes alone: an agent takes a command only at the start of a message.
+   */
+  commandNames?: Map<string, ReadonlyMap<string, ReportedCommand>>
   /** Reports from the process-local permission service, including sessions not yet bound by their ACP response. */
   processModes?: Map<string, string>
+  /** The last turn sent to it was a person's own (`CreateTaskInput.ownTurns`): it may begin turns by itself until one is stopped. */
+  ownTurns?: true
+  heldTurn?: HeldTurn
   /** Dedicated to exactly one text-only consultation; its successor must spawn again. */
   consultationRun?: string
   consultationExecution?: string
@@ -179,8 +204,10 @@ export interface Live {
   children: Map<string, Child>
   /** Nested Antigravity subagent UUIDs observed in child transcripts, mapped to their top-level parent `Child` and title. */
   nestedAntigravityChildren?: Map<string, { parent: Child; title: string }>
-  /** Active standing background tasks (e.g. Antigravity `/schedule` cron jobs or daemons) that keep `live` from passive eviction. */
-  standingBackgroundTasks?: Set<string>
+  /** Active standing background tasks (e.g. Antigravity `/schedule` cron jobs or daemons) that keep `live` from passive eviction, by their ID. */
+  standingBackgroundTasks?: Map<string, BackgroundWork>
+  /** What the harness last reported to go on with in the background (`BACKGROUND_UPDATE`), without its subagents that have rows. */
+  backgroundWork?: readonly BackgroundWork[]
   /** The MCP servers of Latch's each session was given, by ACP session, for a profile that removes them (`mcpRemoval`). */
   latchMcp?: Map<string, string[]>
   idleTimer?: NodeJS.Timeout
@@ -265,8 +292,27 @@ export interface Run {
   prompt: string
   /** Host-proven current user text, before file references, seed and brief; absent after unproven SDK input. */
   userText?: string
+  /** With it: how much of the end of `prompt` is the person's message and its file references; Latch added the rest. */
+  ownLength?: number
   /** Host execution-side guide for this turn only. */
   turnGuide?: string
+  /** The process may begin turns by itself after this one (`CreateTaskInput.ownTurns`). */
+  ownTurns?: true
+  /** Nobody pressed anything for it: a schedule, or what another Agent sent. */
+  unattended?: true
+  /** The prompt is one of the harness's commands, sent alone. */
+  nativeCommand?: true
+  /** With it: after the command the harness's model sees none of the conversation (`CommandPolicy.clears`). */
+  clearsContext?: true
+  /** With it: by the command the person names the session (`CommandPolicy.renames`); the name, once it was reported. */
+  renames?: true | string
+  /**
+   * The person let the harness leave its plan or switch its mode, by an answer that names no mode: the next change it
+   * reports is the one they allowed (`next`), or that change was reported (`reported`).
+   */
+  modeAllowed?: 'next' | 'reported'
+  /** A turn the harness began by itself, until its record is written: what it asks waits for this. Never rejects. */
+  admission?: Promise<void>
   attachments?: AttachmentRef[]
   attachmentController?: AbortController
   sensitiveOutput?: boolean
@@ -277,6 +323,8 @@ export interface Run {
   /** session/prompt was written; updates from now on belong to this turn. */
   sent: boolean
   cancelRequested: boolean
+  /** When the stop was first asked for, in clock milliseconds. */
+  cancelledAt?: number
   activity: NonNullable<DriverTaskDetail['activity']>
   /** From the prompt to the turn's end, with the approval wait. */
   clock: RunClock
@@ -296,8 +344,12 @@ export interface Run {
   end?: RunEnd['reason']
   /** Questions this turn has put to the person and still waits on: a stop, cancel_request, or the turn's end withdraws them. */
   asking?: Set<{ controller: AbortController; rpcId?: RpcId; nonBlocking?: boolean }>
-  /** The note that says why the turn failed, and the error's code, so a client offers the next step that fits. */
-  failure?: { note: string; code: string }
+  /** The note that says why the turn failed, and the error's code, so a client offers the next step that fits; `Message.resetsAt`. */
+  failure?: { note: string; code: string; resetsAt?: string }
+  /** The session's goal and mode when the prompt went out. */
+  before?: { goal: AcpTask['goal']; mode: string | undefined }
+  /** Notices that came while a reply was being written: they go after that piece. */
+  heldNotices?: Message[]
   unrecognized?: UnrecognizedRequests
   /** Methods already recorded in the transcript for this turn. */
   unrecognizedMethods?: Set<string>
@@ -334,7 +386,7 @@ export interface Run {
   lastWakeupKind?: 'thought' | 'tool' | 'text'
   wakeupTurnEnded?: boolean
   wakeReactiveWait?: () => void
-  /** In-flight or accepted additions sent since the last visible output. A definite refusal removes only its own ID. */
+  /** In-flight or accepted additions sent since the last visible output, without commands carried out. A definite refusal removes only its own ID. */
   steersSinceOutput?: Set<string>
   /** Active `session/prompt` handoff state for harnesses whose concurrent `session/prompt` steers the turn (`promptSteer`). */
   promptTurn?: PromptTurn
@@ -342,11 +394,10 @@ export interface Run {
   continuationUsage?: TurnTokens
   /** Gateway requests of the process when the prompt was sent, for a session on a route. */
   gatewayMark?: number
-  /**
-   * The row that reports the agent retrying a model call, and what it says. `pending` while the reply it cut off is still
-   * live: the row goes after that reply, once the agent drops it to generate it again or it settles.
-   */
-  retry?: { id: string; interrupted: boolean; pending?: boolean; reason?: string; attempt?: { attempt: number; of: number } }
+  /** The row that says the Harness asks its model's service again: gone at the next output. */
+  retryRow?: string
+  /** Of an unattended run, as long as it says so. */
+  retryTimer?: NodeJS.Timeout
   /** The Harness says the person waits in its service's queue (`RunLive.harnessQueue`); gone at the turn's first output. */
   queue?: { position?: number; message?: string }
   /** The session's tokens before this turn, and this turn's as the Harness reported them (`TurnStats.usage`). */
@@ -381,11 +432,15 @@ export interface Permission {
   tool: ToolState
   /** Asked by this subagent: its call is a step of the subagent's row. */
   child?: Child
+  /** The name of a subagent that `child` started, when that one asks: it has no row of the session's. */
+  nested?: string
   /** Asked after its turn ended: the session's status once nothing waits. */
   statusAfter?: TaskStatus
   /** Everything the agent offered; only `visible` options can be chosen. */
   options: PermissionOption[]
   visible: PermissionOption[]
+  /** Allowing it lets the harness switch its mode. */
+  switches?: true
   claimed: boolean
   answer(result: unknown): void
   fail(error: Error): void
@@ -494,6 +549,10 @@ export const UNREPORTED_MODE = '未报告'
 export const LOOKING_KINDS = new Set(['read', 'search', 'think', 'fetch'])
 /** How long a turn waits for its browser calls to settle: the broker's 5 s for the desktop app, and a margin. */
 export const TOOL_SETTLE_MS = 7_000
+/** How long after the person asked for a stop they may end the process instead (`CancelOptions.force`). */
+export const FORCE_STOP_AFTER_MS = 2_000
+/** Past this many, a notice no longer waits for the reply being written. */
+export const HELD_NOTICES = 20
 
 /** Recently previewed launch fingerprints kept to tell, at start, which part of a refused one changed. */
 export const PREVIEWS = 64

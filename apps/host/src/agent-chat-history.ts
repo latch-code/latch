@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { CHAT_HISTORY_RESULT_SOURCE, type AgentRoomMessage, type Message } from '@latch-code/protocol'
+import { CHAT_HISTORY_RESULT_SOURCE, opensTurn, type AgentRoomMessage, type Message } from '@latch-code/protocol'
 import { compileQueryMatcher, redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 
@@ -11,7 +11,7 @@ export function recentChatContext(messages: readonly Message[]): string | undefi
   const turns: Message[][] = []
   let current: Message[] | undefined
   for (const message of messages) {
-    if (message.role === 'user' && !message.steered) {
+    if (opensTurn(message)) {
       if (message.freshContext) turns.length = 0
       current = undefined
       if (
@@ -171,7 +171,7 @@ export function searchOwnChat(
     let endedAt = NaN
     for (let index = start; index < sourceMessages.length; index++) {
       const message = sourceMessages[index]!
-      if (message.role === 'user' && !message.steered) {
+      if (opensTurn(message)) {
         endedAt = Date.parse(message.turn?.endedAt ?? '')
         opener =
           Number.isFinite(endedAt)

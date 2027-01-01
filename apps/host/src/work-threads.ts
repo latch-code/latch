@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
-import { WORK_THREAD_LIMITS, type Message, type TaskDetail, type WorkPostReply, type WorkPostTurn } from '@latch-code/protocol'
+import { WORK_THREAD_LIMITS, opensTurn, type Message, type TaskDetail, type WorkPostReply, type WorkPostTurn } from '@latch-code/protocol'
 import { writeFileAtomic } from '@latch-code/core/node-kit'
 import { remoteWorkReceipt } from './remote-work-posts.ts'
 
@@ -247,13 +247,13 @@ export function cut(text: string, limit: number): { text: string; more: boolean 
 }
 
 /**
- * A session's answer to the user message `requestId`: the last assistant text of that turn (up to the next message the
- * person sent), cut to `replyChars`. `live` while that turn is still the session's running one.
+ * A session's answer to the user message `requestId`: the last assistant text of that turn (up to the one after it), cut
+ * to `replyChars`. `live` while that turn is still the session's running one.
  */
 export function replyTo(messages: readonly Message[], requestId: string, running: boolean): WorkPostReply | undefined {
   const start = messages.findIndex(message => message.role === 'user' && message.requestId === requestId)
   if (start < 0) return undefined
-  let end = messages.findIndex((message, index) => index > start && message.role === 'user' && !message.steered)
+  let end = messages.findIndex((message, index) => index > start && opensTurn(message))
   if (end < 0) end = messages.length
   const reply = messages.slice(start + 1, end).findLast(message => message.role === 'assistant' && message.text.trim())
   const live = running && end === messages.length
@@ -262,14 +262,14 @@ export function replyTo(messages: readonly Message[], requestId: string, running
   return { messageId: reply.id, text: shown.text, ...(shown.more ? { more: true as const } : {}), ...(live ? { live: true as const } : {}) }
 }
 
-/** The request identifies the input. A later non-steered input always starts a different turn. */
+/** The request identifies the input. Whatever opens a turn after it (`opensTurn`) starts a different one. */
 export function workPostTurn(detail: TaskDetail, requestId: string) {
   const { messages, summary } = detail
   const isInput = (message: Message) => message.role === 'user' && !message.steered && message.requestId === requestId
   const start = messages.findIndex(isInput)
   if (start < 0 || messages.findLastIndex(isInput) !== start) return undefined
   const input = messages[start]!
-  const next = messages.findIndex((message, index) => index > start && message.role === 'user' && !message.steered)
+  const next = messages.findIndex((message, index) => index > start && opensTurn(message))
   const current =
     next === -1
     && input.turnId !== undefined

@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AgentRecord, AgentSettings, AppSnapshot, ProviderSettings, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
-import { sessionFileName } from '@latch-code/core/node-kit'
 import { createAcpAgentPlugin } from '@latch-code/harness-acp'
 import { FAKE_ACP_AGENT, startFakeModels } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
+import { editStoredTask } from './helpers/stored-sessions.ts'
 
 const cleanups: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -81,7 +81,6 @@ it('opens a data directory that names a Gemini service and Gemini CLI, rewrites 
 
   const providersFile = join(dataDir, 'providers.json')
   const settingsFile = join(dataDir, 'settings.json')
-  const sessionsFile = join(dataDir, 'harnesses', 'gemini', 'acp-store', 'sessions', sessionFileName(sessionId))
   const providers = JSON.parse(await readFile(providersFile, 'utf8'))
   providers.providers[0].fallbacks = { 'fake-model': [{ providerId: 'old', model: 'g1' }] }
   providers.providers.push({
@@ -103,9 +102,9 @@ it('opens a data directory that names a Gemini service and Gemini CLI, rewrites 
   settings.defaults.model = { providerId: 'old', model: 'g1' }
   settings.workspaces.find((item: { id: string }) => item.id === project.id).defaultModel = { providerId: 'old', model: 'g1' }
   await writeFile(settingsFile, JSON.stringify(settings), { mode: 0o600 })
-  const sessions = JSON.parse(await readFile(sessionsFile, 'utf8'))
-  sessions.state.task.acp.route = { providerId: 'old', model: 'g1', wire: 'gemini', origin: OLD_ORIGIN }
-  await writeFile(sessionsFile, JSON.stringify(sessions), { mode: 0o600 })
+  await editStoredTask(dataDir, sessionId, task => {
+    task.acp = { ...(task.acp as object), route: { providerId: 'old', model: 'g1', wire: 'gemini', origin: OLD_ORIGIN } }
+  })
   const saved = { providers: await readFile(providersFile, 'utf8'), settings: await readFile(settingsFile, 'utf8') }
   const launched = (await readFile(agentLog, 'utf8')).length
   const requests = fake.requests.length

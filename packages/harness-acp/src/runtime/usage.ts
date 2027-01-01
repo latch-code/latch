@@ -3,7 +3,7 @@
  * settled turn that the Host keeps. Nothing here estimates what was not reported.
  */
 import { isoTime } from '@latch-code/core/node-kit'
-import type { TokenUsage } from '@latch-code/protocol'
+import { opensTurn, type TokenUsage } from '@latch-code/protocol'
 import type { HarnessTurnRecord } from '@latch-code/sdk'
 import { modelName } from '../mapping.ts'
 import { promptResult, RpcError, type TurnTokens } from '../protocol.ts'
@@ -43,8 +43,7 @@ export function prepareTurnUsage(task: AcpTask, run: Run): void {
   const contextStartedFresh =
     freshAt >= 0
     || (!task.acp.imported && (!task.acp.fork?.native || (task.acp.sessionOriginUsage === undefined && !task.acp.sessionUnmeasuredOrigin)))
-  const firstInContext =
-    index >= 0 && !task.messages.slice(Math.max(0, freshAt), index).some(item => item.role === 'user' && !item.steered && !item.imported)
+  const firstInContext = index >= 0 && !task.messages.slice(Math.max(0, freshAt), index).some(item => opensTurn(item) && !item.imported)
   const sessionBase = effectiveSessionUsage(task)
   const startedAtZero = contextStartedFresh && firstInContext && sessionBase === undefined && !hasUnmeasuredOrigin(task)
   run.tokens = {
@@ -96,7 +95,7 @@ export function noteTokens(
 
 function showTurnTokens(task: AcpTask, run: Run | undefined): boolean {
   const index = run?.userMessageId === undefined ? -1 : task.messages.findIndex(item => item.id === run.userMessageId)
-  if (task.messages[index]?.role === 'user' && run?.tokens?.turn) {
+  if (index >= 0 && run?.tokens?.turn) {
     const prompt = editableRow(task.messages, index)
     prompt.turn = { ...prompt.turn, usage: run.tokens.turn, ...(run.tokens.stream ? { stream: run.tokens.stream } : {}) }
     return true
@@ -110,7 +109,7 @@ export function rebaseCodexTokens(task: AcpTask, run: Run, previous: TokenUsage)
   if ((sessionBase && !precedesTokens(sessionBase, previous)) || (total && !precedesTokens(previous, total))) return { rebased: false }
   run.tokens = { ...run.tokens, sessionBase: previous, ...(total ? { turn: subtractTokens(total, previous) } : {}) }
   const index = run.userMessageId === undefined ? -1 : task.messages.findIndex(item => item.id === run.userMessageId)
-  const earlier = index > 0 ? task.messages.slice(0, index).findLast(item => item.role === 'user' && !item.steered) : undefined
+  const earlier = index > 0 ? task.messages.slice(0, index).findLast(opensTurn) : undefined
   if (earlier && task.acp.turnSessionTotals?.[earlier.id])
     task.acp.turnSessionTotals[earlier.id] = { ...task.acp.turnSessionTotals[earlier.id], usage: structuredClone(previous) }
   return { rebased: true, shown: showTurnTokens(task, run) }
@@ -236,19 +235,17 @@ export class UsageAccounting {
     const end = source.messages.findIndex(message => message.id === fork.upToMessageId)
     if (end < 0) return {}
     const later = source.messages.slice(end + 1)
-    if (!later.some(message => message.role === 'user' && !message.steered)) {
+    if (!later.some(opensTurn)) {
       const usage = effectiveSessionUsage(source)
       const cost = source.usageReport?.cost ?? source.acp.sessionCost
       return { ...(usage ? { usage } : {}), ...(cost ? { cost } : {}) }
     }
     if (hasUnmeasuredOrigin(source)) return {}
     const freshAt = source.messages.slice(0, end + 1).findLastIndex(message => message.role === 'user' && message.freshContext === true)
-    const users = source.messages
-      .slice(Math.max(0, freshAt), end + 1)
-      .filter(message => message.role === 'user' && !message.steered && !message.imported)
-    if (!users.length || users.some(message => !message.turn?.usage)) return {}
+    const turns = source.messages.slice(Math.max(0, freshAt), end + 1).filter(message => opensTurn(message) && !message.imported)
+    if (!turns.length || turns.some(message => !message.turn?.usage)) return {}
     let sum = source.acp.sessionOriginUsage ? structuredClone(source.acp.sessionOriginUsage) : undefined
-    for (const user of users) sum = addTokens(sum, user.turn!.usage!)
+    for (const { turn } of turns) sum = addTokens(sum, turn!.usage!)
     return sum ? { usage: sum } : {}
   }
 }

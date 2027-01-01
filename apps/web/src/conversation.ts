@@ -2,10 +2,12 @@ import {
   displayToolOutput,
   legacyToolRejection,
   modelIdKey,
+  opensTurn,
   splitChangeNote,
   withoutToolOutputCode,
   type Approval,
   type Message,
+  type OwnTurnCause,
   type RoutedModel,
   type Subagent,
   type TaskDetail,
@@ -228,12 +230,13 @@ export function renderedMessages(detail: TaskDetail): Message[] {
 export const toolRowId = (approval: Approval) => (approval.toolCallId ? `tool:${approval.toolCallId}` : undefined)
 
 /**
- * A prompt and everything that answered it, up to the next prompt. Content before any prompt is a turn of its own. Text
+ * A prompt and everything that answered it, up to the next turn. Content before any prompt is a turn of its own. Text
  * added to a running turn (`steered`) belongs to that turn, in reading order.
  */
 export interface Turn {
-  /** The prompt's message ID; `lead:<first id>` for content before any prompt. */
+  /** The opening message's ID; `lead:<first id>` for content before any prompt. */
   key: string
+  /** What opened it (`opensTurn`): the person's message, or the row of a turn the Harness began by itself (`ownTurn`). */
   user?: Message
   /** Assistant blocks, tool rows and system notes, in order. */
   replies: Message[]
@@ -242,7 +245,7 @@ export interface Turn {
 export function turnsOf(messages: Message[]): Turn[] {
   const turns: Turn[] = []
   for (const message of messages) {
-    if (message.role === 'user' && !message.steered) turns.push({ key: message.id, user: message, replies: [] })
+    if (opensTurn(message)) turns.push({ key: message.id, user: message, replies: [] })
     else {
       const last = turns.at(-1)
       if (last) last.replies.push(message)
@@ -305,7 +308,7 @@ export function collapseCompactions(messages: Message[]): Message[] {
   let opener: Message | undefined
   let last: { text: string; turn: number } | undefined
   for (const message of messages) {
-    if (message.role === 'user' && !message.steered) {
+    if (opensTurn(message)) {
       turn += 1
       opener = message
       continue
@@ -1052,9 +1055,13 @@ export type WorkItem = WorkStep | { kind: 'steps'; items: WorkStep[] }
 
 type WorkRow = WorkItem | { kind: 'team'; messages: Message[] } | { kind: 'screenshots'; messages: Message[] }
 
+/** A picture Latch took of a page or a simulator, unlike one a tool made or read. */
+export const isScreenshot = (message: Pick<Message, 'toolName'>) =>
+  message.toolName === 'browser_screenshot' || message.toolName === 'device_screenshot'
+
 /** Only pictures returned by screenshot calls count. A file path or a picture sent to the agent says nothing about what it saw. */
 function screenshot(message: Message, approvals: readonly Approval[]): boolean {
-  if (message.toolName !== 'browser_screenshot' && message.toolName !== 'device_screenshot') return false
+  if (!isScreenshot(message)) return false
   const { tool, attachments } = message
   if (message.state !== 'completed' || message.interrupted || !attachments?.length || (tool?.kind && tool.kind !== 'read')) return false
   if (tool?.decision || tool?.judged || tool?.blocked || tool?.imageGeneration || tool?.diffs?.length || tool?.plan) return false
@@ -1678,6 +1685,18 @@ export function resendText(message: Pick<Message, 'text' | 'forkContext' | 'nati
   return splitChangeNote(message.text.slice(own)).text
 }
 
+const OWN_TURN = defineCopy(
+  { timer: '定时继续', background: '后台任务结束后继续', goal: '继续目标', other: '自行继续' },
+  {
+    timer: 'Continued on a timer',
+    background: 'Continued after background work',
+    goal: 'Continued the goal',
+    other: 'Continued by itself',
+  },
+)
+/** What opened a turn nobody wrote a message for (`Message.ownTurn`). */
+export const ownTurnWords = (cause: OwnTurnCause): string => OWN_TURN[cause]
+
 /**
  * Where the person's own words start in a user message: after a fork's or a text rebuild's carried conversation, or the
  * text record an account move sent along.
@@ -1884,6 +1903,19 @@ export function runStatus(detail: TaskDetail, opts: LivePhaseOptions & { harness
         : undefined
   const words = command ? COPY.runningCommand(command) : COPY.running
   return { tone: 'plain', text: words, inHeader: true, ...(clock ? { clock } : {}) }
+}
+
+/**
+ * Whether the latest turn was cut off or failed with something to go on from: a piece of reply, or a tool row. Where it
+ * was, 「继续」 stands before every 重试 that its end offers.
+ */
+export function canPickUp(turn: Turn, summary: TaskDetail['summary']): boolean {
+  const { runEnd, status, runOutcome = status } = summary
+  return (
+    !turn.user?.ownTurn
+    && (runEnd !== undefined || runOutcome === 'failed' || runOutcome === 'interrupted')
+    && turn.replies.some(message => message.role === 'tool' || (message.role === 'assistant' && message.text.trim() !== ''))
+  )
 }
 
 /** How a run ended when it took more than a plain answer, for the line that stays under the turn. */

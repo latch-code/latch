@@ -16,6 +16,11 @@ export interface AcpAgentOptions {
    * chat later than to a Code session. Default 30 min, never less than `idleMs`.
    */
   agentIdleMs?: number
+  /**
+   * How much of the sessions' records stays in memory: nobody's needed in the last `graceMs` is let go once all of them
+   * hold more than `bytes`. Default 192 MB and 5 min.
+   */
+  rowMemory?: { bytes: number; graceMs: number }
   /** Limit for other setup and configuration requests. Default 120 s. */
   requestTimeoutMs?: number
   /**
@@ -32,6 +37,8 @@ export interface AcpAgentOptions {
   sessionSetupTimeoutMs?: number
   /** Wait between stdin end, SIGTERM and SIGKILL when stopping a process. Default 5 s. */
   stopGraceMs?: number
+  /** How long a run nobody started by hand may ask its model's service again without any output. Default 10 min. */
+  unattendedRetryMs?: number
   /** Longest accepted stdout line; a longer one kills the process. Default 64 MiB. */
   maxLineBytes?: number
   /** First restart delay after a crash; it doubles for each further recent crash. Default 250 ms. */
@@ -150,11 +157,13 @@ export interface ResolvedOptions {
   cancelGraceMs: number
   idleMs: number
   agentIdleMs: number
+  rowMemory: { bytes: number; graceMs: number }
   requestTimeoutMs: number
   configTimeoutMs: number
   handshakeTimeoutMs: number
   sessionSetupTimeoutMs: number
   stopGraceMs: number
+  unattendedRetryMs: number
   maxLineBytes: number
   restartDelayMs: number
   maxProcesses?: number
@@ -186,11 +195,16 @@ export function resolveOptions(options: AcpAgentOptions = {}): ResolvedOptions {
     cancelGraceMs: pick(options.cancelGraceMs, 30_000),
     idleMs: pick(options.idleMs, 10 * 60_000),
     agentIdleMs: Math.max(pick(options.agentIdleMs, 30 * 60_000), pick(options.idleMs, 10 * 60_000)),
+    rowMemory: {
+      bytes: pick(options.rowMemory?.bytes, 192 * 1024 * 1024),
+      graceMs: pick(options.rowMemory?.graceMs, 5 * 60_000),
+    },
     requestTimeoutMs: pick(options.requestTimeoutMs, 120_000),
     configTimeoutMs: Math.min(pick(options.configTimeoutMs, 30_000), pick(options.requestTimeoutMs, 120_000)),
     handshakeTimeoutMs: pick(options.handshakeTimeoutMs, 30_000),
     sessionSetupTimeoutMs: pick(options.sessionSetupTimeoutMs, 60_000),
     stopGraceMs: pick(options.stopGraceMs, 5_000),
+    unattendedRetryMs: pick(options.unattendedRetryMs, 10 * 60_000),
     turnUsageReadMs: pick(options.turnUsageReadMs, 10_000),
     subagentPollMs: Math.max(20, pick(options.subagentPollMs, 400)),
     subagentWakeupIdleMs: Math.max(40, pick(options.subagentWakeupIdleMs, 12_000)),
@@ -216,7 +230,8 @@ const CRASH_LIMIT = 3
 
 /** Readiness shared by a driver and the bridges it creates. */
 export class AgentHealth {
-  private crashes: number[] = []
+  private readonly crashes = new Map<string, number[]>()
+  private streak: { key: string; at: number }[] = []
   private pauseEnd?: number
   /** Short description of the last failed start or crash; cleared by a successful `initialize`. */
   lastError?: string
@@ -230,28 +245,41 @@ export class AgentHealth {
     turns: { completed: 0, failed: 0, cancelled: 0, interrupted: 0 },
   }
 
-  crashed(at = Date.now()): void {
-    this.crashes = [...this.recent(at), at]
-    if (this.crashes.length >= CRASH_LIMIT) this.pauseEnd = at + CRASH_WINDOW_MS
+  crashed(key: string, at = Date.now()): void {
+    for (const [id, times] of this.crashes) {
+      if (at - times.at(-1)! >= CRASH_WINDOW_MS) this.crashes.delete(id)
+    }
+    this.crashes.set(key, [...this.recent(key, at), at])
+    this.streak = this.streak.filter(crash => at - crash.at < CRASH_WINDOW_MS)
+    this.streak.push({ key, at })
+    if (this.streak.length >= CRASH_LIMIT && this.streak.some(crash => crash.key !== key)) this.pauseEnd = at + CRASH_WINDOW_MS
   }
 
-  /** A completed turn proves the Harness works; earlier transient crashes no longer form a streak. */
-  recovered(): void {
-    this.crashes = []
+  /** A completed turn proves the Harness works, but says nothing about another session's ability to resume. */
+  recovered(key: string): void {
+    this.crashes.delete(key)
+    this.streak = []
     this.pauseEnd = undefined
   }
 
-  recent(at = Date.now()): number[] {
-    return this.crashes.filter(time => at - time < CRASH_WINDOW_MS)
+  private recent(key: string, at: number): number[] {
+    return this.crashes.get(key)?.filter(time => at - time < CRASH_WINDOW_MS) ?? []
   }
 
-  /** Restarts pause for a minute after the third crash within a minute, counted from that crash. */
+  /** The catalog only reports a pause when more than one session has crashed. */
   pausedUntil(at = Date.now()): number | undefined {
     return this.pauseEnd !== undefined && at < this.pauseEnd ? this.pauseEnd : undefined
   }
 
-  restartDelay(base: number, at = Date.now()): number {
-    const count = this.recent(at).length
+  sessionPausedUntil(key: string, at = Date.now()): number | undefined {
+    const times = this.crashes.get(key)
+    if (!times || times.length < CRASH_LIMIT) return undefined
+    const until = times.at(-1)! + CRASH_WINDOW_MS
+    return at < until ? until : undefined
+  }
+
+  restartDelay(key: string, base: number, at = Date.now()): number {
+    const count = this.recent(key, at).length
     return count ? Math.min(base * 2 ** (count - 1), 5_000) : 0
   }
 }

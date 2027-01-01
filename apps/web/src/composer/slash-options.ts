@@ -1,18 +1,15 @@
 import type { PromptTemplate, SessionCommand, SessionSkill } from '@latch-code/protocol'
 import { matchSlash, slashToken } from './slash-match.ts'
-import { isLatchAction } from './latchActions.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
     afterFirst: '第一条消息之后可用',
-    afterTurn: '这一轮结束后可用',
     unsupported: '这个 Harness 尚不支持',
     compact: '压缩上下文',
   },
   {
     afterFirst: 'Available after the first message',
-    afterTurn: 'Available after this turn',
     unsupported: 'This Harness does not support it yet',
     compact: 'Compact context',
   },
@@ -20,17 +17,31 @@ const COPY = defineCopy(
 
 const RANDOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 
+/** How well a command answers what was typed, by its name, another name the Harness takes for it, or its description. */
+function commandMatch(
+  command: SessionCommand,
+  query: string,
+  direct = matchSlash(command.name, query, command.description)?.score ?? Infinity,
+): { score: number; alias?: string } {
+  let best: { score: number; alias?: string } = { score: direct }
+  for (const alias of command.aliases ?? []) {
+    const score = matchSlash(alias, query)?.score ?? Infinity
+    if (score < best.score) best = { score, alias }
+  }
+  return best
+}
+
 export function slashMatches(draft: string, commands: readonly SessionCommand[]): SessionCommand[] {
   const token = slashToken(draft)
   if (!token?.initial) return []
   return commands
-    .map((command, order) => ({ command, order, match: matchSlash(command.name, token.query, command.description) }))
-    .filter(item => item.match !== undefined)
-    .sort((a, b) => a.match!.score - b.match!.score || a.order - b.order)
+    .map((command, order) => ({ command, order, score: commandMatch(command, token.query).score }))
+    .filter(item => Number.isFinite(item.score))
+    .sort((a, b) => a.score - b.score || a.order - b.order)
     .map(item => item.command)
 }
 
-/** Latch actions use existing UI handlers; they are never sent to a Harness. */
+/** Latch's own actions, offered only with the built-in Harness (`hasLatchSlash`). They use existing UI handlers and are never sent. */
 export interface SlashAction {
   name: string
   description: string
@@ -49,6 +60,8 @@ export interface SlashOption {
   text: string
   score: number
   inputHint?: string
+  /** The other name of the command that was typed, which its label does not show. */
+  alias?: string
   run?: (argument?: string) => void
   unavailable?: true
   source?: string
@@ -57,7 +70,6 @@ export interface SlashOption {
 export type SlashFilter = 'all' | SlashOption['kind']
 
 export interface SlashContext {
-  running?: boolean
   firstTurn?: boolean
   session?: boolean
   skills?: readonly SessionSkill[]
@@ -66,6 +78,10 @@ const ORDER = { command: 0, skill: 1, template: 2, action: 3 }
 const SKILL_SCOPE = defineCopy(
   { project: '项目', user: '个人', system: '系统', admin: '管理', temporary: '临时' },
   { project: 'Project', user: 'Personal', system: 'System', admin: 'Administrator', temporary: 'Temporary' },
+)
+const COMMAND_SCOPE = defineCopy(
+  { project: '项目', user: '个人', plugin: '插件', mcp: 'MCP' },
+  { project: 'Project', user: 'Personal', plugin: 'Plugin', mcp: 'MCP' },
 )
 
 export function slashOptions(
@@ -95,18 +111,19 @@ export function slashOptions(
   const options: SlashOption[] = [
     ...(withCommands
       ? commands
-          .filter(command => !isLatchAction(command.name.toLowerCase()) && !actions.some(action => action.name === command.name))
+          .filter(command => !actions.some(action => action.name === command.name))
           .filter(command => !skillNames.has('/' + command.name))
           .map(command => {
-            const unavailable = context.firstTurn ? COPY.afterFirst : context.running && command.idleOnly ? COPY.afterTurn : undefined
+            const unavailable = context.firstTurn ? COPY.afterFirst : undefined
             return {
               id: 'command:' + command.name,
               kind: 'command' as const,
               label: '/' + command.name,
               description: unavailable ?? command.description ?? '',
               text: '/' + command.name + ' ',
-              score: score(command.name, command.description ?? ''),
+              ...(query ? commandMatch(command, query) : { score: 0 }),
               ...(command.inputHint ? { inputHint: command.inputHint } : {}),
+              ...(command.scope ? { source: COMMAND_SCOPE[command.scope] } : {}),
               ...(unavailable ? { unavailable: true as const } : {}),
             }
           })
@@ -114,14 +131,18 @@ export function slashOptions(
     ...(withSkills ? skills : [])
       .filter(skill => token.initial || skill.invocation.startsWith('$'))
       .map(skill => {
-        const description = skill.description ?? byInvocation.get(skill.invocation)?.description ?? ''
+        const command = byInvocation.get(skill.invocation)
+        const description = skill.description ?? command?.description ?? ''
+        const named = score(skill.name, description)
+        const direct = skill.invocation.startsWith('/skill:') ? Math.min(named, score(skill.invocation.slice(1), description)) : named
         return {
           id: 'skill:' + skill.invocation,
           kind: 'skill' as const,
           label: skill.invocation,
           description,
           text: skill.invocation + ' ',
-          score: Math.min(score(skill.name, description), score(skill.invocation.slice(1), description)),
+          ...(command && query ? commandMatch(command, query, direct) : { score: direct }),
+          ...(command?.inputHint ? { inputHint: command.inputHint } : {}),
           ...(skill.scope ? { source: SKILL_SCOPE[skill.scope] } : {}),
         }
       }),
@@ -152,7 +173,13 @@ export function slashOptions(
       : []),
   ]
   // The unfiltered list belongs to the Harness. Explain a missing /compact only when the user asks for it.
-  if (withCommands && context.session && query === 'compact' && !commands.some(command => command.name === 'compact'))
+  if (
+    withCommands
+    && context.session
+    && query === 'compact'
+    && !skillNames.has('/compact')
+    && !commands.some(command => command.name === 'compact' || command.aliases?.includes('compact'))
+  )
     options.push({
       id: 'command:compact',
       kind: 'command',

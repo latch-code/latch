@@ -418,8 +418,10 @@ func phoneActionsFixture(_ input: [String: Any]) throws -> [String: Any] {
         let take = try action.request(session: queuedSession, row: updatedRow)
         try check(try await workspace.submit(take)["steered"].bool, "steer selected")
         try check(try await workspace.submit(take)["steered"].bool, "steer selected once")
-        let drained = try await poll(queuedSession) { $0["summary"]["status"].string == "idle" && $0["messages"].array.last?["text"].string == "echo: echo queue first" }
-        try check(drained["queue"].array.isEmpty && drained["messages"].array.filter { $0["role"].string == "user" }.compactMap { $0["text"].string } ==
+        let drained = try await poll(queuedSession) {
+            $0["summary"]["status"].string == "idle" && $0["queue"].array.isEmpty && $0["messages"].array.last?["text"].string == "echo: echo queue first"
+        }
+        try check(drained["messages"].array.filter { $0["role"].string == "user" }.compactMap { $0["text"].string } ==
             ["steerable", edited] + Array(inputs.dropLast().reversed()), "queue dispatch order")
         try check(drained["messages"].array.filter { $0["steered"].bool }.compactMap { $0["text"].string } == [edited], "one selected steer")
         _ = try await workspace.sessionAction(PhoneSessionWrite.remove(queuedSession))

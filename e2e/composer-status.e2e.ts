@@ -302,7 +302,8 @@ describe('the composer without a status line', () => {
           .first()
           .click()
         await expect.poll(() => headline.innerText()).toContain('latch-demo')
-        await expect.poll(() => input.getAttribute('aria-placeholder')).toBe('输入消息 · @ 引用会话或文件 · / 选择命令')
+        // The agent has named its commands in the default folder only, so `/` has nothing to choose here yet.
+        await expect.poll(() => input.getAttribute('aria-placeholder')).toBe('输入消息 · @ 引用会话或文件')
         const location = page.locator('.home-place')
         await expect.poll(() => location.innerText()).toContain('main')
         expect(await location.innerText()).toContain('当前文件夹')

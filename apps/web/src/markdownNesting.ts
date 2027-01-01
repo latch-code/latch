@@ -3,6 +3,7 @@
  * a few kilobytes such as `>>>>…`, `- - - …` or `****…` overflows the stack and unmounts the page. Such text is shown
  * as plain text. Two checks: a linear estimate before parsing keeps the parser itself (and its slow paths) away from
  * extreme input, and the parsed tree's real depth decides the rest, so code blocks and ordinary replies stay Markdown.
+ * A reply so long that its parsing and its elements would hold the page up is shown as plain text too.
  */
 
 /** Containers opened at the start of one line, as estimated before parsing. */
@@ -11,9 +12,16 @@ export const MAX_LINE_CONTAINERS = 100
 export const MAX_OPEN_DELIMITERS = 1000
 /** Depth of the parsed Markdown tree that is still rendered as Markdown. */
 export const MAX_TREE_DEPTH = 128
+/** List items and table rows a reply may have, as estimated before parsing. */
+export const MAX_ROWS = 10_000
+const MAX_CHARS = 1024 * 1024
 
 const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/
 const FOOTNOTE_LABEL = /^\[\^[^\]\s]{1,999}\]:/
+const LIST_ITEM = /^[ \t>]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/
+const TABLE_DELIMITER = /^\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?)?[ \t]*$/
+/** Also after a list marker or a quote's `>`. */
+const FENCE = /^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*(`{3,}(?=[^`]*$)|~{3,})/
 const isSpace = (character: string | undefined) => character === ' ' || character === '\t'
 const isWhitespace = (character: string | undefined) => character === undefined || /\s/u.test(character)
 
@@ -68,8 +76,29 @@ function openDelimiters(paragraph: string): number {
   return deepest
 }
 
+/** More list items and table rows than `MAX_ROWS`, outside fenced code: a long log or diff is one block. */
+function exceedsRows(lines: readonly string[]): boolean {
+  let rows = 0
+  let fence: string | undefined
+  let table = false
+  for (const line of lines) {
+    const marker = FENCE.exec(line)?.[1]
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim().endsWith(marker)) fence = undefined
+      continue
+    }
+    fence = marker
+    table = line.trim() !== '' && (table || TABLE_DELIMITER.test(line.replace(/^[ \t>]+/, '')))
+    if ((table || LIST_ITEM.test(line)) && ++rows > MAX_ROWS) return true
+  }
+  return false
+}
+
 /** Linear and conservative: true when the text must not reach the Markdown parser at all. */
-export function exceedsMarkdownNesting(text: string): boolean {
+export function exceedsMarkdownLimits(text: string): boolean {
+  if (text.length > MAX_CHARS) return true
+  const lines = text.split(/\r\n|\r|\n/)
+  if (lines.length > MAX_ROWS && exceedsRows(lines)) return true
   let paragraph: string[] = []
   let paragraphChars = 0
   const closeParagraph = () => {
@@ -79,7 +108,7 @@ export function exceedsMarkdownNesting(text: string): boolean {
     paragraphChars = 0
     return deep
   }
-  for (const line of text.split(/\r\n|\r|\n/)) {
+  for (const line of lines) {
     if (line.length > MAX_LINE_CONTAINERS && lineContainers(line) > MAX_LINE_CONTAINERS) return true
     if (line.trim() === '') {
       if (closeParagraph()) return true

@@ -8,7 +8,8 @@ import { Composer } from '../src/composer/Composer.tsx'
 import { promptInputOf } from '../src/composer/PromptEditor.tsx'
 import { QueueDrawer } from '../src/composer/QueueDrawer.tsx'
 import { MessageRow } from '../src/components/MessageRow.tsx'
-import { submissionRequest } from '../src/core/api.ts'
+import { ApiError, readPending, submissionRequest, writePending } from '../src/core/api.ts'
+import { describeFailure } from '../src/core/securityCopy.ts'
 import { HostScope } from '../src/core/hostScope.tsx'
 import { shortcutBindings } from '../src/core/shortcutBindings.ts'
 import { followUpKeyLabels } from '../src/workbenchShortcuts.ts'
@@ -368,6 +369,37 @@ describe('queued follow-up presentation', () => {
       body: { prompt: 'Next', requestId: 'same', queue: true },
     })
   })
+  it('says what waiting items wait for: the next turn, or the end of a goal', () => {
+    const state = (items: PromptQueueItem[], options: Partial<ComponentProps<typeof QueueDrawer>>) =>
+      new DOMParser().parseFromString(tray(items, true, options), 'text/html').querySelector('.prompt-queue-state')?.textContent
+    expect(state([item], { running: false })).toBe('下一轮完成后自动发送')
+    expect(state([item], { running: true })).toBeUndefined()
+    expect(state([item], { running: true, goalActive: true })).toBe('目标结束后发送')
+    expect(state([{ ...item, state: 'parked', reason: '请确认' }], { running: true, goalActive: true })).toBe('已暂停 · 请确认队列')
+  })
+  it('keeps the time of a message for later in an exact retry body, also after a reload', () => {
+    const at = '2027-01-01T06:31:00.000Z'
+    const later = { sessionId: 'task', prompt: 'Go on', requestId: 'same', queue: true as const, sendAt: at }
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+      removeItem: (key: string) => store.delete(key),
+    })
+    try {
+      writePending('pending', later)
+      expect(submissionRequest(readPending('pending')!)).toEqual({
+        path: 'tasks/task/prompt',
+        body: { prompt: 'Go on', requestId: 'same', queue: true, sendAt: at },
+      })
+      for (const broken of [{ sendAt: 'soon' }, { sendAt: 5 }, { queue: undefined }]) {
+        store.set('pending', JSON.stringify({ ...later, ...broken }))
+        expect(readPending('pending')).toBeNull()
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
   it('lets a remote full-access viewer with run remove items while hiding edit and confirm', () => {
     const html = tray([{ ...item, state: 'parked', reason: 'Host 已重启' }], false)
     expect(html).toContain('已暂停')
@@ -375,6 +407,127 @@ describe('queued follow-up presentation', () => {
     expect(html).not.toContain('aria-label="编辑"')
     expect(html).not.toContain('确认恢复')
     expect(html).not.toContain('确认全部恢复')
+  })
+  it('interrupts the run for the first waiting item the run cannot take, and says in its row why it was not sent', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const calls: Array<[string, unknown]> = []
+    let answer!: (error: Error) => void
+    const api = vi.fn((path: string, options?: { body?: unknown }) => {
+      calls.push([path, options?.body])
+      return new Promise((_, reject) => (answer = reject))
+    }) as unknown as ComponentProps<typeof HostScope>['api']
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const first: PromptQueueItem = { ...item, id: 'w1', contentRevision: 3 }
+    const queue: PromptQueueItem[] = [
+      { ...item, id: 'p0', state: 'parked', reason: '请确认' },
+      first,
+      { ...item, id: 'w2', contentRevision: 1 },
+    ]
+    const mount = (items: PromptQueueItem[], options: Partial<ComponentProps<typeof QueueDrawer>> = {}) =>
+      act(() =>
+        root.render(
+          createElement(HostScope, {
+            api,
+            children: drawer(items, true, { running: true, runId: 'run-1', interruptRunId: 'run-1', ...options }),
+          }),
+        ),
+      )
+    const buttons = (name: string) => [...host.querySelectorAll('button')].filter(button => button.textContent?.trim() === name)
+    const rowsWith = (name: string) => buttons(name).map(button => button.closest('.prompt-queue-row')!)
+    try {
+      mount(queue)
+      act(() => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!.click())
+      const rows = [...host.querySelectorAll('.prompt-queue-row')]
+      expect(rowsWith('打断并发送')).toEqual([rows[1]])
+      // A Host without it, a run that already stops, and one that takes the item.
+      mount(queue, { interruptRunId: undefined })
+      expect(buttons('打断并发送')).toEqual([])
+      expect(host.querySelector('.prompt-queue-steer-hint')).not.toBeNull()
+      mount(queue, { stopping: true })
+      expect(buttons('打断并发送')).toEqual([])
+      expect(host.querySelector('.prompt-queue-steer-hint')).toBeNull()
+      mount([{ ...first, canSteer: true }], { steerRunId: 'run-1' })
+      expect(buttons('打断并发送')).toEqual([])
+      expect(buttons('引导')).toHaveLength(1)
+      mount(queue)
+      act(() => buttons('打断并发送')[0]!.click())
+      expect(calls).toEqual([['tasks/task/queue/w1/interrupt', { runId: 'run-1', contentRevision: 3 }]])
+      // Its own request stops the run: the button keeps its place meanwhile, and nothing is asked twice.
+      mount(queue, { stopping: true })
+      expect(buttons('打断并发送')).toHaveLength(1)
+      act(() => buttons('打断并发送')[0]!.click())
+      expect(calls).toHaveLength(1)
+      await act(async () => answer(new ApiError(409, 'queue-run-unsettled', describeFailure(409, 'queue-run-unsettled'))))
+      const held = [...host.querySelectorAll('.prompt-queue-row')].filter(row => row.textContent?.includes('没有正常结束'))
+      expect(held.map(row => row.textContent)).toEqual([expect.stringContaining('这条消息没有发出')])
+      expect(host.querySelector('.ui-notice')).toBeNull()
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+  it('sets the item that waits for its time apart from the order: its time in the row, sendable by hand at any place', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2027, 0, 1, 12, 0) })
+    const calls: Array<[string, unknown]> = []
+    const api = vi.fn(async (path: string, options?: { body?: unknown }) => {
+      calls.push([path, options?.body])
+      return {}
+    }) as unknown as ComponentProps<typeof HostScope>['api']
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    // happy-dom has no popovers, which the tooltip of a focused button asks for.
+    const layer = HTMLElement.prototype as unknown as { showPopover?: () => void; hidePopover?: () => void }
+    layer.showPopover ??= noop
+    layer.hidePopover ??= noop
+    const timed: PromptQueueItem = { ...item, id: 't', text: 'Go on', sendAt: new Date(2027, 0, 1, 14, 31).toISOString() }
+    const one: PromptQueueItem = { ...item, id: 'w1', text: 'One' }
+    const two: PromptQueueItem = { ...item, id: 'w2', text: 'Two' }
+    const mount = (items: PromptQueueItem[], options: Partial<ComponentProps<typeof QueueDrawer>> = {}) =>
+      act(() => root.render(createElement(HostScope, { api, children: drawer(items, true, options) })))
+    const row = (text: string) =>
+      [...host.querySelectorAll('.prompt-queue-row')].find(
+        element => element.querySelector('.prompt-queue-text')?.textContent?.trim() === text,
+      )!
+    const button = (text: string, label: string) =>
+      [...row(text).querySelectorAll('button')].find(entry => entry.textContent?.trim() === label)
+    const state = () => host.querySelector('.prompt-queue-state')?.textContent
+    try {
+      mount([timed])
+      expect(state()).toBe('14:31 发送')
+      act(() => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!.click())
+      expect(row('Go on').querySelector('.prompt-queue-reason')?.textContent).toBe('14:31 发送')
+      await act(async () => button('Go on', '发送')!.click())
+      expect(calls).toEqual([['tasks/task/queue/t/send', { contentRevision: 0 }]])
+
+      // A turn nobody here began runs meanwhile: it is not for that one either, so nothing says why it cannot be.
+      mount([timed], { running: true, runId: 'run-1', steerRunId: 'run-1' })
+      expect(row('Go on').textContent).not.toContain('本轮')
+      expect(button('Go on', '发送')).toBeUndefined()
+
+      // The others keep their order among themselves.
+      mount([one, two, timed])
+      expect(host.querySelectorAll('.prompt-queue-grip')).toHaveLength(2)
+      expect(row('Go on').querySelector('.prompt-queue-grip')).toBeNull()
+      expect(row('Two').innerHTML).not.toContain('下移')
+      calls.length = 0
+      await act(async () => row('One').querySelector<HTMLButtonElement>('[data-label="下移"]')!.click())
+      expect(calls).toEqual([['tasks/task/queue', expect.objectContaining({ baseOrder: ['w1', 'w2'], order: ['w2', 'w1'] })]])
+
+      // What needs the person comes first. It can go on its own all the same.
+      mount([{ ...one, state: 'parked', reason: '请确认' }, timed])
+      expect(state()).toBe('已暂停 · 请确认队列')
+      expect(button('Go on', '发送')).toBeDefined()
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
   it('restores a paused queue to normal without sending (both running and idle), cleans dropped items first, and confirms clearing all', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

@@ -1,6 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { blockingSection, timedSync, frozenRows, isFrozenRows, isSizedBridge, type SessionSize } from '@latch-code/core/node-kit'
+import {
+  blockingSection,
+  timedSync,
+  frozenRows,
+  isFrozenRows,
+  isSizedBridge,
+  nameRow,
+  rowName,
+  type SessionSize,
+} from '@latch-code/core/node-kit'
 import { withHarnessPromptSource } from '@latch-code/harness-acp'
 import { githubWakeUrl, pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -34,6 +43,7 @@ import type {
 } from '@latch-code/protocol'
 import {
   AppError,
+  type ActivityCounts,
   selectConversationText,
   selectRows,
   type ConversationSelection,
@@ -181,6 +191,8 @@ export interface HubOptions {
   onSessionActive?: (sessionId: string) => void
   /** A committed pin or archive transition can move a row even if the next write puts it back. */
   onSessionPlacementChanged?: (sessionId: string) => void
+  /** How long the computer slept since a moment, which is no silence of a run. */
+  asleepSince?: (at: number) => number
   /** Silence thresholds other than the defaults, for tests. */
   silenceThresholds?: typeof SILENCE_THRESHOLDS
   /** A saved model service as 设置 › 模型 has it, turned on or off; undefined once it is deleted. */
@@ -304,6 +316,18 @@ export function listedRun(live: RunLive): RunLive {
   }
 }
 
+/** Sessions by what they do now, each in one place only (`ActivityCounts`). */
+export function countActivity(tasks: readonly Pick<TaskSummary, 'status' | 'background'>[]): Required<ActivityCounts> {
+  const counts = { running: 0, waiting: 0, backgroundTasks: 0, backgroundCommands: 0 }
+  for (const { status, background } of tasks) {
+    if (status === 'running') counts.running++
+    else if (status === 'waiting-approval') counts.waiting++
+    else if (background?.tasks) counts.backgroundTasks++
+    else if (background?.commands) counts.backgroundCommands++
+  }
+  return counts
+}
+
 function listed(task: TaskSummary): TaskSummary {
   const entry = task.runEnd ? { ...task, runEnd: runEndOutline(task.runEnd) } : task
   return entry.live ? { ...entry, live: listedRun(entry.live) } : entry
@@ -334,6 +358,8 @@ function decorateHubMessage(
   const next: Message = extra ? { ...shown, ...('fork' in extra ? { forkContext: extra.fork } : { importContext: extra.rebuilt }) } : shown
   if (cacheable && key !== undefined) {
     deepFreezePlain(next)
+    // Named after the row it shows, which a session read back from disk names as before.
+    nameRow(next, `${rowName(message)}\0${key}`)
     let perMessage = DECORATED_HUB_MESSAGES.get(message)
     if (!perMessage) DECORATED_HUB_MESSAGES.set(message, (perMessage = new Map()))
     if (perMessage.size >= 4) perMessage.delete(perMessage.keys().next().value!)
@@ -436,6 +462,7 @@ export class HarnessHub implements Bridge {
     })
     this.silence = new RunSilence({
       now: options.now ?? Date.now,
+      ...(options.asleepSince ? { asleepSince: options.asleepSince } : {}),
       ...(options.silenceThresholds ? { thresholds: options.silenceThresholds } : {}),
       runs: () => this.members().flatMap(member => this.liveOf(member)),
       reportsRuns: sessionId => {
@@ -892,17 +919,14 @@ export class HarnessHub implements Bridge {
     return merged.sort(compareIsoDesc)
   }
 
-  /** Lightweight running/waiting counts for `host-info`, skipping presentation, branch reads and sorting. */
-  async activityCounts(): Promise<{ running: number; waiting: number }> {
-    let running = 0
-    let waiting = 0
+  /** Lightweight counts for `host-info`, skipping presentation, branch reads and sorting. */
+  async activityCounts(): Promise<Required<ActivityCounts>> {
+    const all: ActivityCounts[] = []
     const slow: Member[] = []
     for (const member of this.members()) {
       if (member.bridge.activityCounts) {
         try {
-          const counts = await Promise.resolve(member.bridge.activityCounts())
-          running += counts.running
-          waiting += counts.waiting
+          all.push(await member.bridge.activityCounts())
           continue
         } catch {
           // Fall back to bounded discovery if a driver's fast counter threw.
@@ -911,15 +935,16 @@ export class HarnessHub implements Bridge {
       slow.push(member)
     }
     if (slow.length > 0) {
-      for (const [member, tasks] of await this.discover(slow, 500)) {
-        for (const task of tasks) {
-          if (this.routes.get(task.id) !== member.driver.id) continue
-          if (task.status === 'running') running++
-          else if (task.status === 'waiting-approval') waiting++
-        }
-      }
+      for (const [member, tasks] of await this.discover(slow, 500))
+        all.push(countActivity(tasks.filter(task => this.routes.get(task.id) === member.driver.id)))
     }
-    return { running, waiting }
+    const sum = (key: keyof ActivityCounts) => all.reduce((total, counts) => total + (counts[key] ?? 0), 0)
+    return {
+      running: sum('running'),
+      waiting: sum('waiting'),
+      backgroundTasks: sum('backgroundTasks'),
+      backgroundCommands: sum('backgroundCommands'),
+    }
   }
 
   /**
@@ -1086,6 +1111,13 @@ export class HarnessHub implements Bridge {
       .flatMap(({ bridge, trust }) => (trust.kind !== 'plugin' && isSizedBridge(bridge) ? bridge.largestSessions(limit) : []))
       .toSorted((a, b) => b.bytes - a.bytes)
       .slice(0, limit)
+  }
+
+  /** Whether a row of the session may carry an attachment, told without reading one. */
+  mayHaveAttachments(sessionId: string): boolean {
+    const id = this.routes.get(sessionId)
+    const member = id === undefined ? undefined : this.member(id)
+    return !member || member.trust.kind === 'plugin' || !isSizedBridge(member.bridge) || member.bridge.mayHaveAttachments(sessionId)
   }
 
   /** `detail` without its rows, for a reader that needs none. A plugin, or a driver that has only `detail`, is read whole. */
@@ -2180,6 +2212,11 @@ export class HarnessHub implements Bridge {
     return typeof (withAttachments ? bridge?.steerWithAttachments : bridge?.steerQueued) === 'function'
   }
 
+  /** Refuses input its Harness would never take, before it is queued. */
+  async checkPrompt(sessionId: string, prompt: string): Promise<void> {
+    await (await this.route(sessionId)).bridge.checkPrompt?.(sessionId, prompt)
+  }
+
   /** Adds input to the running turn. A queued item can target only the run the person saw. */
   async steer(
     sessionId: string,
@@ -2227,6 +2264,18 @@ export class HarnessHub implements Bridge {
     return member.bridge.cancelSubagent(sessionId, subagentId)
   }
 
+  /** Stops one piece of the session's background work; see `Bridge.stopBackground`. */
+  async stopBackground(sessionId: string, workId: string): Promise<boolean> {
+    const { bridge } = await this.route(sessionId)
+    return bridge.stopBackground ? bridge.stopBackground(sessionId, workId) : false
+  }
+
+  /** See `Bridge.moveToBackground`. */
+  async moveToBackground(sessionId: string, messageId: string): Promise<boolean> {
+    const { bridge } = await this.route(sessionId)
+    return bridge.moveToBackground ? bridge.moveToBackground(sessionId, messageId) : false
+  }
+
   async markOutsideContent(sessionId: string, origin?: MessageOrigin): Promise<void> {
     this.options.outsideContent?.(sessionId, 'mark')
     const { bridge } = await this.route(sessionId)
@@ -2271,6 +2320,11 @@ export class HarnessHub implements Bridge {
     } catch {
       return undefined
     }
+  }
+
+  /** Whether the session's Harness has a process to start ahead of a turn. */
+  canWarm(sessionId: string): boolean {
+    return typeof this.owner(sessionId)?.bridge?.warm === 'function'
   }
 
   /** Starts a settled session's process ahead of its next turn (`Bridge.warm`); false when its driver has none or declined. */
@@ -2510,8 +2564,22 @@ export class HarnessHub implements Bridge {
     })
     if (archived) this.options.lifecycle?.sessionArchived(sessionId, await this.projectFor('sessionArchived', member, sessionId))
     if (moved) this.options.onSessionPlacementChanged?.(sessionId)
+    if (typeof patch.title === 'string')
+      void member.bridge
+        .titleChanged?.(sessionId)
+        .catch(error => this.log(`会话 ${sessionId} 的名称没有交给 Harness：${error instanceof Error ? error.message : String(error)}`))
     this.emit(sessionId)
     return this.requiredSummary(member, sessionId, 'detail')
+  }
+
+  /** The name the person gave the session in Latch, which stands before the Harness's own. */
+  personTitleOf(sessionId: string): string | undefined {
+    return this.meta.get(sessionId)?.title
+  }
+
+  /** The person named it by the Harness's own command instead. */
+  async titledInHarness(sessionId: string): Promise<void> {
+    if (this.meta.get(sessionId)?.title !== undefined) await this.updateMeta(sessionId, { title: null })
   }
 
   private member(id: string): Member | undefined {
@@ -2687,6 +2755,7 @@ export class HarnessHub implements Bridge {
       live,
       modelRoute,
       account,
+      background,
       ...rest
     } = summary
     const meta = this.meta.get(summary.id)
@@ -2703,6 +2772,8 @@ export class HarnessHub implements Bridge {
         ? { live: this.withQueue(summary.id, this.silence.evaluate(summary.id, live)) }
         : {}),
       ...(modelRoute ? { modelRoute: this.routeOf(modelRoute) } : {}),
+      // Numbers only, whatever the driver put with them: what runs is for the session's detail.
+      ...(background ? { background: { tasks: background.tasks, commands: background.commands } } : {}),
       // Only the Host's ACP drivers run as another account, and only one the Host handed them.
       ...(typeof account === 'string' && account !== harnessId && this.entries.get(harnessId)?.trust.kind === 'acp' ? { account } : {}),
       harnessId,

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
-import { ChevronRightGlyph, Icon, Suggest } from '../src/index.ts'
+import { ChevronRightGlyph, Icon, Suggest, SuggestPanel } from '../src/index.ts'
 
 function Fixture({ choose = () => {}, top = false }: { choose?: (id: string) => void; top?: boolean }) {
   const anchor = useRef<HTMLDivElement>(null)
@@ -53,7 +53,43 @@ function Fixture({ choose = () => {}, top = false }: { choose?: (id: string) => 
   )
 }
 
+/** 200 rows whose labels say how often each row was drawn, kept across the renders of the highlight. */
+function countedRows() {
+  const drawn: string[] = []
+  const items = Array.from({ length: 200 }, (_, index) => ({
+    id: `row-${index}`,
+    get label() {
+      drawn.push(this.id)
+      return this.id
+    },
+  }))
+  return { drawn, groups: [{ id: 'rows', items }] }
+}
+
 describe('input suggestions', () => {
+  it('draws the two rows that change when the highlight moves, and keeps every row answering to the latest handler', async () => {
+    const { drawn, groups } = countedRows()
+    const choose = vi.fn()
+    const view = (active: number) => (
+      <SuggestPanel
+        id="counted"
+        label="行"
+        groups={groups}
+        activeId={`row-${active}`}
+        onActiveChange={() => {}}
+        onChoose={id => choose(id, active)}
+      />
+    )
+    const screen = await render(view(4))
+    expect(new Set(drawn).size).toBe(200)
+    drawn.length = 0
+    await screen.rerender(view(5))
+    expect([...new Set(drawn)].toSorted()).toEqual(['row-4', 'row-5'])
+    expect([...document.querySelectorAll('[aria-selected="true"]')].map(row => row.id)).toEqual(['row-5'])
+    document.getElementById('row-150')!.click()
+    expect(choose).toHaveBeenCalledExactlyOnceWith('row-150', 5)
+  })
+
   it.each([
     { width: 390, height: 320 },
     { width: 768, height: 300 },

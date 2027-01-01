@@ -28,16 +28,21 @@ import type { HarnessProfile } from './types.ts'
 
 export type {
   AcpPermissionProfile,
+  ChildEnd,
+  CommandPolicy,
   ExtensionRequest,
   HarnessProfile,
   LoginCheck,
   LoginStatus,
+  ModeAnswer,
+  PlanForm,
   ProjectConfigManaged,
   ProjectedChild,
   QuotaCommand,
   QuotaCommandOutcome,
   RetryReport,
   SubagentCallAction,
+  TerminatedReply,
   ToolDenial,
 } from './types.ts'
 

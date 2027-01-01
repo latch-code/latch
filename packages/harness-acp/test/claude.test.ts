@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { setKnownSecrets } from '@latch-code/core/node-kit'
 import {
   assertCommandVersion,
@@ -23,179 +23,14 @@ import {
   type ClaudeQueryFunction,
   type ClaudeSpawnOptions,
 } from '../src/wires/claude.ts'
-import { ConnectionClosed, type ExitInfo, type SpawnSpec } from '../src/wires/process.ts'
-import { RpcError, TOKENS_UPDATE } from '../src/protocol.ts'
+import { AgentProcess, ConnectionClosed, groupAlive, killProcess, type ExitInfo, type SpawnSpec } from '../src/wires/process.ts'
+import { RETRY_META, RpcError, TOKENS_UPDATE } from '../src/protocol.ts'
 import { claudeErrorQuota, claudeUsageQuota, claudeUsageRead } from '../src/quota.ts'
 import { ForkRefused, type WireHandlers } from '../src/wires/types.ts'
+import { FakeQuery, harness, MODELS, optionValue, SESSION, SPEC, tick, TOKEN, updates, type Harness } from './helpers/claude-query.ts'
 import { answer, claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
 
 const run = promisify(execFile)
-const SESSION = '0b7c3f2e-5d1a-4c8e-9f60-1a2b3c4d5e6f'
-/** Shaped like Latch's gateway token, and built here so the file holds none. */
-const TOKEN = ['lmg1', 'x'.repeat(40)].join('.')
-const MODELS = [
-  {
-    value: 'default',
-    displayName: 'Default',
-    resolvedModel: 'claude-opus-5',
-    supportsEffort: true,
-    supportedEffortLevels: ['low', 'medium', 'high'],
-  },
-  {
-    value: 'sonnet',
-    displayName: 'Sonnet',
-    resolvedModel: 'claude-sonnet-5',
-    supportsEffort: true,
-    supportedEffortLevels: ['low', 'high'],
-    supportsAutoMode: true,
-  },
-]
-
-/** A queue the fake reads from and writes to, as the SDK's streams would. */
-class Channel<T> implements AsyncIterable<T> {
-  private items: T[] = []
-  private waiting: Array<(result: IteratorResult<T>) => void> = []
-  private done = false
-  push(item: T): void {
-    const next = this.waiting.shift()
-    if (next) next({ value: item, done: false })
-    else this.items.push(item)
-  }
-  end(): void {
-    this.done = true
-    for (const next of this.waiting.splice(0)) next({ value: undefined, done: true })
-  }
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: () =>
-        this.items.length
-          ? Promise.resolve({ value: this.items.shift()!, done: false })
-          : this.done
-            ? Promise.resolve({ value: undefined, done: true })
-            : new Promise(resolve => this.waiting.push(resolve)),
-    }
-  }
-}
-
-/** The SDK's `query()`, as far as the wire uses it: what it was given, and messages the test sends as `claude`. */
-class FakeQuery implements ClaudeQuery {
-  readonly out = new Channel<unknown>()
-  readonly prompts: Array<Record<string, unknown>> = []
-  readonly calls: Array<[string, ...unknown[]]> = []
-  interruptAck?: () => void
-  closed = false
-  constructor(
-    readonly options: Record<string, unknown>,
-    prompt: AsyncIterable<unknown>,
-  ) {
-    void (async () => {
-      for await (const item of prompt) this.prompts.push(item as Record<string, unknown>)
-    })()
-  }
-  [Symbol.asyncIterator]() {
-    return this.out[Symbol.asyncIterator]()
-  }
-  interrupt(): Promise<unknown> {
-    this.calls.push(['interrupt'])
-    return new Promise(resolve => {
-      this.interruptAck = () => resolve({ still_queued: [] })
-    })
-  }
-  async setPermissionMode(mode: string) {
-    this.calls.push(['setPermissionMode', mode])
-  }
-  async setModel(model?: string) {
-    this.calls.push(['setModel', model])
-  }
-  async applyFlagSettings(settings: Record<string, unknown>) {
-    this.calls.push(['applyFlagSettings', settings])
-  }
-  async stopTask(taskId: string) {
-    this.calls.push(['stopTask', taskId])
-  }
-  async initializationResult() {
-    return {
-      models: MODELS,
-      commands: [{ name: 'review', description: 'Review a change', argumentHint: '<ref>' }],
-      account: { email: 'someone@example.com', organization: 'Org', subscriptionType: 'max', apiProvider: 'firstParty' },
-    }
-  }
-  async supportedCommands() {
-    return []
-  }
-  async getContextUsage() {
-    return { totalTokens: 4321, maxTokens: 200_000, model: 'claude-opus-5' }
-  }
-  close() {
-    this.closed = true
-    this.out.end()
-  }
-  canUseTool(tool: string, input: Record<string, unknown>, toolUseID: string, extra: Record<string, unknown> = {}) {
-    const ask = this.options.canUseTool as (tool: string, input: Record<string, unknown>, context: unknown) => Promise<unknown>
-    return ask(tool, input, { signal: new AbortController().signal, toolUseID, ...extra })
-  }
-}
-
-interface Harness {
-  wire: ClaudeWire
-  queries: FakeQuery[]
-  notifications: Array<Record<string, unknown>>
-  /** Every notification with the session it was sent on. */
-  sent: Array<{ method: string; sessionId?: string; update?: Record<string, unknown>; params: unknown }>
-  asked: Array<{ method: string; params: Record<string, unknown>; id?: string | number }>
-  exits: ExitInfo[]
-  answer: (params: Record<string, unknown>) => unknown
-}
-
-const SPEC: SpawnSpec = {
-  command: '/opt/people/bin/claude',
-  args: [],
-  cwd: tmpdir(),
-  env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/home/someone', TMPDIR: tmpdir(), ANTHROPIC_AUTH_TOKEN: TOKEN },
-  maxLineBytes: 1024 * 1024,
-  redact: text => text.split(TOKEN).join('[redacted]'),
-}
-
-function harness(route?: { model: string; models: string[] }, spec: SpawnSpec = SPEC, store = false): Harness {
-  const queries: FakeQuery[] = []
-  const query: ClaudeQueryFunction = ({ prompt, options }) => {
-    const made = new FakeQuery(options, prompt)
-    queries.push(made)
-    return made
-  }
-  const h: Harness = {
-    queries,
-    notifications: [],
-    sent: [],
-    asked: [],
-    exits: [],
-    answer: () => ({ outcome: { outcome: 'selected', optionId: 'allow-once' } }),
-    wire: undefined!,
-  }
-  const handlers: WireHandlers = {
-    request: async (method, params, id) => {
-      h.asked.push({ method, params: params as Record<string, unknown>, ...(id !== undefined ? { id } : {}) })
-      return h.answer(params as Record<string, unknown>)
-    },
-    notification: (method, params) => {
-      const { sessionId, update } = params as { sessionId?: string; update?: Record<string, unknown> }
-      h.sent.push({ method, ...(sessionId ? { sessionId } : {}), ...(update ? { update } : {}), params })
-      if (method === 'session/update' && update) h.notifications.push(update)
-    },
-    exit: info => h.exits.push(info),
-  }
-  h.wire = ClaudeWire.spawn(spec, handlers, route ? ({ ...route, modelCapabilities: {}, setThinking: () => {} } as never) : undefined, {
-    query,
-    ...(store ? { store: true } : {}),
-  })
-  return h
-}
-
-const updates = (h: Harness, kind: string) => h.notifications.filter(update => update.sessionUpdate === kind)
-const optionValue = (options: unknown, id: string) =>
-  (options as Array<{ id: string; currentValue: string }>).find(option => option.id === id)?.currentValue
-const tick = () => new Promise(resolve => setImmediate(resolve))
-
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -259,7 +94,12 @@ describe('Claude through the Agent SDK', () => {
     q.out.push({ ...changed, commands: [{ name: 'mcp:tools:fix', argumentHint: '<file>' }, { name: 'exit' }] })
     q.out.push({ ...changed, commands: [] })
     await tick()
-    expect(reports()).toEqual([[review], [review, { name: 'summary' }], [{ name: 'mcp:tools:fix', input: { hint: '<file>' } }], []])
+    expect(reports()).toEqual([
+      [review],
+      [review, { name: 'summary' }],
+      [{ name: 'mcp:tools:fix', input: { hint: '<file>' }, scope: 'plugin' }],
+      [],
+    ])
     expect(q.prompts).toEqual([])
   })
 
@@ -442,6 +282,16 @@ describe('Claude through the Agent SDK', () => {
       stopReason: 'end_turn',
       usage: { inputTokens: 220, outputTokens: 100, cachedReadTokens: 5000, cachedWriteTokens: 75 },
     })
+  })
+
+  it('sends whole characters only: half of one that a cut left becomes the replacement character', async () => {
+    const h = harness()
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const turn = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'cut \ud83d' }] })
+    await tick()
+    expect(h.queries[0]!.prompts[0]).toMatchObject({ message: { content: [{ type: 'text', text: 'cut \ufffd' }] } })
+    h.queries[0]!.out.push({ type: 'result', subtype: 'success', is_error: false })
+    await turn
   })
 
   it('adds nothing twice when claude sends the streamed message one content block at a time', async () => {
@@ -729,6 +579,60 @@ describe('the claude process', () => {
     expect(info.reason).toBe('stop')
     expect(() => process.kill(-pid, 0)).toThrow()
     expect(h.exits).toHaveLength(1)
+  })
+
+  it('answers for the limits at once, lets the process asked leave by itself and the next one wait for it, unless it is stopped', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'latch-limits-'))
+    onTestFinished(() => rm(folder, { recursive: true, force: true }))
+    const written = join(folder, 'written')
+    // Told to end, it goes on until the file is there.
+    const script = `process.stdin.resume().on('end', () => setInterval(() => require('node:fs').existsSync(${JSON.stringify(written)}) && process.exit(0), 10))`
+    const proto = FakeQuery.prototype as unknown as Record<string, unknown>
+    proto.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async function (this: FakeQuery) {
+      const spawn = this.options.spawnClaudeCodeProcess as (options: ClaudeSpawnOptions) => unknown
+      spawn({ ...printer(new AbortController().signal), args: ['-e', script] })
+      return { rate_limits_available: false }
+    }
+    onTestFinished(() => void delete proto.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET)
+    const open = () => harness(undefined, { ...SPEC, command: process.execPath, env: { ...SPEC.env, CLAUDE_CONFIG_DIR: folder } })
+    const [first, second] = [open(), open()]
+    await first.wire.request('_latch/quota/read', { last: true })
+    expect([first.wire.stopping, first.exits.length]).toEqual([true, 0])
+    const next = second.wire.request('_latch/quota/read', { last: true })
+    await tick()
+    expect(second.queries).toHaveLength(0)
+    await writeFile(written, '')
+    await next
+    expect(first.exits).toMatchObject([{ code: 0, signal: null }])
+    await vi.waitFor(() => expect(second.exits).toHaveLength(1))
+    // A Host that closes keeps its own limit.
+    await rm(written)
+    const third = open()
+    await third.wire.request('_latch/quota/read', { last: true })
+    await third.wire.stop('stop', 100)
+    expect(third.exits).toMatchObject([{ signal: 'SIGTERM' }])
+  })
+
+  it('ends the commands it was known to go on with once it crashes', async () => {
+    const h = harness(undefined, { ...SPEC, command: process.execPath })
+    await h.wire.request('session/new', { cwd: tmpdir(), mcpServers: [] })
+    const spawn = h.queries[0]!.options.spawnClaudeCodeProcess as (options: ClaudeSpawnOptions) => { stdout: NodeJS.ReadableStream }
+    const script = `
+      const { pid } = require('node:child_process').spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' })
+      process.stdout.write(JSON.stringify([process.pid, pid]) + '\\n')
+      setInterval(() => {}, 1000)`
+    const child = spawn({ ...printer(new AbortController().signal), args: ['-e', script] })
+    let printed = ''
+    child.stdout.on('data', (chunk: Buffer) => (printed += chunk.toString('utf8')))
+    await vi.waitFor(() => expect(printed).toContain('\n'))
+    const [claude, command] = JSON.parse(printed) as [number, number]
+    onTestFinished(() => killProcess(command, command))
+    const noted = vi.spyOn(AgentProcess.prototype, 'noteStrays')
+    onTestFinished(() => noted.mockRestore())
+    h.wire.noteCommands!()
+    await noted.mock.results[0]!.value
+    process.kill(claude, 'SIGKILL')
+    await vi.waitFor(() => expect(groupAlive(command)).toBe(false), { timeout: 5_000 })
   })
 
   it('stops at once when no session has started claude yet', async () => {
@@ -1180,6 +1084,26 @@ describe('what the adapter shows, on the direct wire', () => {
     expect(claudeUsageQuota(updates(h, 'usage_update')[0]!, Date.now())?.windows[0]).toMatchObject({ kind: 'five-hour', state: 'limited' })
   })
 
+  it('says which refused request had outgrown the context', async () => {
+    const h = harness()
+    const sessionId = await opened(h)
+    const q = h.queries[0]!
+    const answered = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'hi' }] })
+    await tick()
+    const message = { id: 'm8', content: [{ type: 'text', text: 'Prompt is too long' }] }
+    q.out.push({ type: 'assistant', parent_tool_use_id: null, error: 'invalid_request', message })
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      terminal_reason: 'prompt_too_long',
+      result: 'Prompt is too long',
+      user_message_uuid: q.prompts[0]!.uuid,
+      usage: { input_tokens: 0, output_tokens: 0 },
+    })
+    await expect(answered).rejects.toMatchObject({ data: { errorKind: 'invalid_request', terminalReason: 'prompt_too_long' } })
+  })
+
   it('pushes the login Claude reports, never its address or organization, and the gateway’s on a route', async () => {
     const own = harness()
     await opened(own)
@@ -1628,6 +1552,34 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
       stopReason: 'end_turn',
       usage: { inputTokens: 50, outputTokens: 10 },
     })
+  })
+
+  it('marks an addition that begins with a path as composed, and no command', async () => {
+    const h = harness()
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+    void h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/work/trace.log first' }] }).catch(() => {})
+    const texts = ['/work/trace.log look', '/* a comment */', '/review main/next', 'see /work/trace.log', '/']
+    for (const text of texts) await h.wire.request('_session/steering', { sessionId, prompt: [{ type: 'text', text }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(6))
+    expect(q.prompts.map(item => item.client_composed)).toEqual([undefined, true, true, undefined, undefined, undefined])
+    await h.wire.stop('kill', 0)
+  })
+
+  it('does not take Claude’s empty word on lost background work for the end of the prompt', async () => {
+    const h = harness()
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+    let over = false
+    const turn = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'go on' }] }).finally(() => (over = true))
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(1))
+    const result = { type: 'result', subtype: 'success', origin: { kind: 'task-notification' } }
+    q.out.push({ ...result, num_turns: 0, result: '' })
+    for (let i = 0; i < 5; i++) await tick()
+    expect(over).toBe(false)
+    // One that did something is a turn's end as before.
+    q.out.push({ ...result, num_turns: 1, result: 'done' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
   })
 
   it('settles a steered turn whose results name no message at idle, and fails it when that cycle failed', async () => {
@@ -2174,13 +2126,14 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
     expect(updates(h, 'plan').map(update => update.entries)).toEqual([[{ content: 'Old task', status: 'pending', priority: 'medium' }], []])
     const notices = updates(h, 'notice')
     expect(notices[0]).toMatchObject({ severity: 'info', title: 'status ok [redacted]' })
-    expect(notices[1]).toMatchObject({ severity: 'warning', title: expect.stringMatching(/第 2\/5 次.*HTTP 529.*3s 后重试/u) })
-    expect(String(notices[1]!.title)).not.toContain(TOKEN)
-    expect(notices[2]).toMatchObject({ severity: 'warning', description: 'local policy [redacted]' })
-    expect(notices[3]).toMatchObject({ severity: 'warning', title: expect.stringContaining('claude-sonnet-5') })
-    expect(notices[4]).toMatchObject({ severity: 'warning', description: 'refused [redacted]' })
-    expect(notices[5]).toMatchObject({ severity: 'warning', title: expect.stringMatching(/会话记录、全局配置.*ENOSPC/u) })
-    expect(notices[6]).toMatchObject({ severity: 'warning', title: 'Claude 进程正在关闭（host_exit [redacted]）' })
+    expect(updates(h, 'session_info_update').flatMap(item => (item._meta ? [item._meta] : []))).toEqual([
+      { [RETRY_META]: { attempt: 2, of: 5, waitMs: 2500, reason: 'overloaded [redacted]，HTTP 529' } },
+    ])
+    expect(notices[1]).toMatchObject({ severity: 'warning', description: 'local policy [redacted]' })
+    expect(notices[2]).toMatchObject({ severity: 'warning', title: expect.stringContaining('claude-sonnet-5') })
+    expect(notices[3]).toMatchObject({ severity: 'warning', description: 'refused [redacted]' })
+    expect(notices[4]).toMatchObject({ severity: 'warning', title: expect.stringMatching(/会话记录、全局配置.*ENOSPC/u) })
+    expect(notices[5]).toMatchObject({ severity: 'warning', title: 'Claude 进程正在关闭（host_exit [redacted]）' })
     // Only the session-scoped fallback emitted a config_option_update.
     expect(updates(h, 'config_option_update')).toHaveLength(1)
     expect(optionValue(updates(h, 'config_option_update')[0]!.configOptions, 'model')).toBe('sonnet')
@@ -2213,6 +2166,12 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
           },
           { type: 'mcp_tool_use', id: 'mcp_1', name: 'list_issues', server_name: 'github', input: { repo: 'a/b' } },
           { type: 'mcp_tool_result', tool_use_id: 'mcp_1', is_error: false, content: [{ type: 'text', text: '#1 open' }] },
+          { type: 'server_tool_use', id: 'adv_1', name: 'advisor', input: {} },
+          {
+            type: 'advisor_tool_result',
+            tool_use_id: 'adv_1',
+            content: { type: 'advisor_redacted_result', encrypted_content: 'c2VjcmV0' },
+          },
         ],
       },
     })
@@ -2230,6 +2189,7 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
       ['srv_1', 'web_search', 'fetch'],
       ['srv_2', 'web_fetch', 'fetch'],
       ['mcp_1', 'list_issues', 'other'],
+      ['adv_1', 'advisor', 'other'],
     ])
     expect(updates(h, 'tool_call_update')).toEqual([
       expect.objectContaining({
@@ -2247,6 +2207,8 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
         status: 'completed',
         content: [{ type: 'content', content: { type: 'text', text: '#1 open' } }],
       }),
+      // Encrypted, it has nothing to show.
+      { sessionUpdate: 'tool_call_update', toolCallId: 'adv_1', status: 'completed', _meta: { claudeCode: { toolName: 'advisor' } } },
     ])
 
     // Turn 2: zero assistant text emitted -> settle() surfaces message.result (redacted) as agent_message_chunk.

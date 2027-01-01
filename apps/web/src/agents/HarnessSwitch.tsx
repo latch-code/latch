@@ -24,7 +24,7 @@ const COPY = defineCopy(
     kept: '当前对话的记录会保留，之后的消息不带入之前的内容。',
     identity: '这位 Agent 的指令、记忆和支持的技能会交给新的 Harness。',
     external: '外部程序以你的电脑账户运行，Latch 不提供系统沙箱隔离。',
-    unasked: '这个 Harness 执行操作前不会询问你。',
+    unasked: '这个 Harness 不一定先询问你再执行操作。',
     unavailable: '此运行方式已不可用，请重新选择。',
     paused: (count: number, names: string) => `超出后台运行等级上限，${formatNumber(count)} 个定时任务将暂停（${names}）。`,
     schedules: (count: number, names: string) => `${formatNumber(count)} 个已开启的定时任务将改用新的运行方式（${names}）。`,
@@ -51,7 +51,7 @@ const COPY = defineCopy(
     kept: 'Messages stay here. Earlier messages won’t be included in the new context.',
     identity: 'The new Harness will receive this Agent’s instructions, memories and supported skills.',
     external: 'This external program runs under your computer account without an operating system sandbox.',
-    unasked: 'This Harness acts without asking you first.',
+    unasked: 'This Harness may act without asking you first.',
     unavailable: 'This Harness is no longer available. Choose another one.',
     paused: (count: number, names: string) =>
       `${plural(count, { one: '{n} schedule', other: '{n} schedules' })} will pause because the Harness exceeds the background limit (${names}).`,

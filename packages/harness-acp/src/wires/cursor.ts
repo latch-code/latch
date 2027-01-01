@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
-import { clip, patchDiff, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
-import { RPC, RpcError, STEER_METHOD, type TurnTokens } from '../protocol.ts'
+import { clip, clipOutput, patchDiff, truncateUnits } from '../mapping.ts'
+import { LatchError, RPC, RpcError, STEER_METHOD, type TurnTokens } from '../protocol.ts'
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
 import type { AgentWire, WireHandlers } from './types.ts'
 
@@ -190,12 +190,11 @@ function completedTool(event: Record<string, unknown>): { output: string; failed
   const shell = event.name === 'shell' ? shellResult.safeParse(event.result).data : undefined
   if (shell) {
     if (shell.status === 'error') return { failed: true, output: redactKnownSecrets(shell.error.message) }
-    // SDK "success" means the process ran, including a nonzero exit. Leave room for stderr after a verbose stdout.
+    // SDK "success" means the process ran, including a nonzero exit. Clipped, the output keeps its end, where stderr stands.
     const { exitCode } = shell.value
     const stdout = redactKnownSecrets(shell.value.stdout)
     const stderr = redactKnownSecrets(shell.value.stderr)
-    const first = stderr ? truncateUnits(stdout, TOOL_TEXT_LIMIT - 1 - Math.min(stderr.length, TOOL_TEXT_LIMIT / 2)) : stdout
-    const output = first && stderr && !first.endsWith('\n') ? `${first}\n${stderr}` : first + stderr
+    const output = stdout && stderr && !stdout.endsWith('\n') ? `${stdout}\n${stderr}` : stdout + stderr
     return { failed: failed || exitCode !== 0, exitCode, output }
   }
   if (isRecord(event.result)) {
@@ -455,8 +454,7 @@ export class CursorWire implements AgentWire {
       else throw new RpcError(RPC.invalidParams, `Cursor's SDK takes no ${clip(block.type, 64)} content`)
     }
     const summarize = this.state?.summarize === true && texts.length === 1 && /^\/summarize(?:\s|$)/u.test(texts[0])
-    if (summarize && (texts[0].trim() !== '/summarize' || images.length))
-      throw new RpcError(RPC.invalidParams, 'Cursor 的 /summarize 不接受参数或附件。')
+    if (summarize && (texts[0].trim() !== '/summarize' || images.length)) throw new LatchError('Cursor 的 /summarize 不接受参数或附件。')
     const turn: CursorTurn = { cancelled: false, summarize, tools: new Set(), tasks: new Set() }
     this.turn = turn
     this.replyOpen = false
@@ -476,7 +474,7 @@ export class CursorWire implements AgentWire {
       if (turn.summaryId) this.summary(turn, status === 'cancelled' ? 'cancelled' : status === 'error' ? 'failed' : 'unknown')
       if (status === 'cancelled') return { stopReason: 'cancelled', ...(counted ? { usage: counted } : {}) }
       if (status === 'error') throw new RpcError(RPC.internal, clip(error || 'Cursor 的 SDK 报告这一轮失败', 4000))
-      if (summarize && turn.summaryFailed) throw new RpcError(RPC.internal, 'Cursor 压缩上下文失败。')
+      if (summarize && turn.summaryFailed) throw new LatchError('Cursor 压缩上下文失败。', RPC.internal)
       return { stopReason: 'end_turn', ...(counted ? { usage: counted } : {}) }
     } finally {
       if (turn.summaryId) this.summary(turn, 'unknown')
@@ -586,7 +584,7 @@ export class CursorWire implements AgentWire {
             sessionUpdate: 'tool_call_update',
             toolCallId: event.callId,
             status: 'in_progress',
-            content: [{ type: 'content', content: { type: 'text', text: clip(redactKnownSecrets(event.text), TOOL_TEXT_LIMIT) } }],
+            content: [{ type: 'content', content: { type: 'text', text: clipOutput(redactKnownSecrets(event.text), true) } }],
           })
         }
         return
@@ -624,7 +622,7 @@ export class CursorWire implements AgentWire {
         turn.tools.delete(key)
         const described = event.args !== undefined ? describeTool(event.name, event.args) : undefined
         const result = completedTool(event)
-        const output = clip(result.output, TOOL_TEXT_LIMIT)
+        const output = clipOutput(result.output)
         const edited =
           event.name === 'edit' && !result.failed && isRecord(event.result) && isRecord(event.result.value) ? event.result.value : undefined
         const diff =

@@ -102,7 +102,14 @@ describe('Cursor through its official SDK', () => {
     expect(answer.sessionId).toBe('agent-1')
     const model = answer.configOptions.find(option => option.id === 'model')!
     expect(model.currentValue).toBe('composer-2?thinking=high')
-    expect(model.options.map(option => option.value)).toEqual(['composer-2?thinking=high', 'composer-2', 'gpt-5'])
+    // A variant that runs only in Max Mode says so once, whether or not Cursor's own name does.
+    expect(model.options.map(({ value, name }) => [value, name])).toEqual([
+      ['composer-2?thinking=high', 'Composer 2 High'],
+      ['composer-2', 'Composer 2'],
+      ['composer-2?context=1m', 'Composer 2 1M · Max Mode'],
+      ['composer-2?context=2m', 'Composer 2 2M (Max Mode)'],
+      ['gpt-5', 'GPT-5'],
+    ])
     const mode = answer.configOptions.find(option => option.id === 'mode')!
     expect(mode.currentValue).toBe('read-only')
     expect(mode.options.map(option => option.value)).toEqual(['read-only', 'sandbox', 'full'])
@@ -202,7 +209,7 @@ describe('Cursor through its official SDK', () => {
       toolCallId: 'verbose',
       status: 'failed',
       exitCode: 3,
-      content: [{ content: { text: expect.stringMatching(/^o+…\nlast error \[redacted\]\n$/u) } }],
+      content: [{ content: { text: expect.stringMatching(/^o{16384}\n…（中间省略 \d+ 个字符）…\no+\nlast error \[redacted\]\n$/u) } }],
     })
     expect(opened.updates[2]).toMatchObject({
       toolCallId: 'spawn-error',

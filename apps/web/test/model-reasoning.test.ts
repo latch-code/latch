@@ -357,11 +357,11 @@ describe('the 权限 chip', () => {
 
   it('makes the widest and the unconfirmable case the visible ones', () => {
     const decides = permissionView({ harness, permission: { ...permission, approvals: 'none' }, config: [], access: local })
-    // An extension's confirmation still reaches the person, so the line does not say it never asks.
+    // It may still ask about some things, so nothing says that it never does.
     expect(decides).toMatchObject({
       amber: true,
-      label: '不询问 · 由 Fake Agent 决定',
-      line: '只有扩展要求确认时才问你',
+      label: '由 Fake Agent 决定是否询问',
+      line: '可能不问你就改文件或运行命令',
     })
     // Who decides stays under the rows once it runs, with that Latch does not limit it one press away.
     expect(decides?.note).toMatchObject({ label: 'Fake Agent 自己决定', detail: 'Latch 不限制它，也不隔离它。' })
@@ -384,7 +384,7 @@ describe('the 权限 chip', () => {
       draftPermission({ ...harness, ...(declared ? { permission: declared } : {}) }, 'agent')
     expect(draft({ approvals: 'prompts', readback: 'mode' })).toMatchObject({ label: '先问你', amber: false })
     expect(draft({ approvals: 'prompts', readback: 'mode' })?.note).toBeUndefined()
-    expect(draft({ approvals: 'none', readback: 'none' })).toMatchObject({ label: '不询问 · 由 Fake Agent 决定', amber: true })
+    expect(draft({ approvals: 'none', readback: 'none' })).toMatchObject({ label: '由 Fake Agent 决定是否询问', amber: true })
     expect(draft({ approvals: 'prompts', readback: 'none' })).toMatchObject({ label: '权限无法确认', amber: true })
     expect(draft()).toMatchObject({ label: '默认', amber: false })
   })
@@ -462,7 +462,7 @@ describe('the 权限 chip', () => {
     expect(
       draftPermission({ ...readable, permission: { approvals: 'none', readback: 'none' } }, 'agent', undefined, 'reading'),
     ).toMatchObject({
-      label: '不询问 · 由 Fake Agent 决定',
+      label: '由 Fake Agent 决定是否询问',
     })
     expect(draftPermission(readable, 'chat', undefined, 'reading')).toMatchObject({ label: '不读写文件' })
     // Opening 权限 reads only where the read is what tells Latch the modes.

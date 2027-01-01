@@ -5,7 +5,7 @@ import type { AntigravityReleasePlatform } from '../update-command.ts'
 import { antigravityOwnMcpCommand, antigravityPluginCommand } from './antigravity-extensions.ts'
 import { antigravityQuotaCommand } from './antigravity-quota.ts'
 import { readAntigravitySubagentCall } from './subagent-calls.ts'
-import type { HarnessProfile, ReleaseSource } from './types.ts'
+import type { HarnessProfile, ProjectedChild, ReleaseSource, TerminatedReply } from './types.ts'
 
 const MAX_CONFIG_BYTES = 1024 * 1024
 const HOOK_DIRS = ['.agents', '.agent', '_agents', '_agent'] as const
@@ -13,6 +13,39 @@ const TOOL_PERMISSIONS: Readonly<Record<string, string>> = {
   'always-proceed': 'always-proceed（工具自动放行）',
   'proceed-in-sandbox': 'proceed-in-sandbox',
   strict: 'strict',
+}
+
+/**
+ * agy 1.6.7 writes an error as a reply of its own after 「⚠ 」. The texts are those of its binary; the executor's own, with
+ * the service's answer behind it, was seen for a 400, a 429, a 503 and a refused key.
+ */
+const ERROR_FRAME =
+  /^(?:agent executor error|failed to construct executor|[A-Z_]{2,40} \(code \d+\)|request failed(?: with empty body)? \(code \d+\))(?::|$)/u
+const ERROR_SENTENCE =
+  /^(?:Agent execution terminated due to error\.|There was a network issue connecting to the server, please try again\.)$|^Verify your account to continue/u
+const QUOTA =
+  /\b(?:(?:individual|third-party) quota|usage limit|quota limit) reached\b|\bexhausted your (?:quota|capacity) on this model\b|\bcredits balance is too low\b/iu
+/** In this order; an error none of them knows is still one. */
+const ERRORS: readonly (readonly [RegExp, TerminatedReply])[] = [
+  [QUOTA, { kind: 'quota' }],
+  [/unknown model key \S+: model not found|expected tool step at index \d+, got/u, { kind: 'model-list', endsProcess: true }],
+  [/request inline media budget exceeded/u, { kind: 'history' }],
+  [/input token count \(\d+\) exceeds the maximum/u, { kind: 'context' }],
+  [/\bAPI_KEY_INVALID\b|API key not valid|\bUNAUTHENTICATED\b|authentication expired; please sign in again/u, { kind: 'login' }],
+  [
+    /\b(?:RESOURCE_EXHAUSTED|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED)\b|\b(?:Error|code) (?:429|5\d\d)\b|network issue connecting/u,
+    { kind: 'service' },
+  ],
+]
+/** The sentences about a limit, which also come alone. */
+const QUOTA_SENTENCE =
+  /^(?:individual|third-party|quota limit|(?:5-hour )?(?:third-party )?usage limit|you have exhausted|your AI credits)\b/iu
+
+function terminatedReply(paragraph: string): TerminatedReply | undefined {
+  if (!paragraph.startsWith('⚠ ')) return undefined
+  const said = paragraph.slice(2)
+  if (!ERROR_FRAME.test(said) && !ERROR_SENTENCE.test(said) && !(QUOTA_SENTENCE.test(said) && QUOTA.test(said))) return undefined
+  return ERRORS.find(([pattern]) => pattern.test(said))?.[1] ?? { kind: 'other' }
 }
 
 async function readSafeJson(path: string): Promise<Record<string, unknown> | undefined> {
@@ -123,11 +156,51 @@ const AGY_SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 const AGY_HISTORY_IMPORT_VERSION =
   '^(?:1\\.(?:5\\.(?:[2-9]\\d|[1-9]\\d{2,})|(?:[6-9]|[1-9]\\d+)\\.\\d+)|(?:[2-9]|[1-9]\\d+)\\.\\d+\\.\\d+)(?:[-+].*)?$'
 
+/** Names of its terminal with no control of Latch's for them (its CLI reference, 1.6.6). */
+const TERMINAL_ONLY = [
+  ...['agents', 'artifact', 'boost', 'changelog', 'context', 'detach', 'exit', 'help', 'keybindings'],
+  ...['open', 'projects', 'quit', 'record', 'rewind', 'skills', 'statusline', 'tasks'],
+  ...['teamwork', 'theme', 'thinking', 'title', 'undo', 'voice'],
+]
+
+/**
+ * A subagent's call that needs a permission comes on the session, asked about there, its ID led by that of the subagent's
+ * conversation (1.6.6). Which subagent has that conversation, only Antigravity's own record of the session says.
+ */
+function askingChild(value: Record<string, unknown>): { child: ProjectedChild; value: Record<string, unknown> } | undefined {
+  const { toolCallId } = value
+  const sessionId = typeof toolCallId === 'string' ? toolCallId.slice(0, 36).toLowerCase() : ''
+  if (typeof toolCallId !== 'string' || toolCallId[36] !== ':' || !AGY_SESSION_UUID.test(sessionId)) return undefined
+  return { child: { sessionId, parentSessionId: sessionId, callId: toolCallId }, value }
+}
+
 const OTHER_AUTH = ['GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS', 'AGY_LLM_GATEWAY_API_KEY']
 
 export const antigravityProfile: HarnessProfile = {
   presetId: 'antigravity',
   version: 7,
+  // It takes a name in lower case only, and any it does not know as words for its model (1.6.6).
+  commands: {
+    refused: [
+      { names: ['logout', 'credentials', 'creds'], why: 'login', instead: 'account' },
+      { names: ['add-dir'], why: 'folders', instead: 'folders' },
+      { names: ['mcp'], why: 'extensions', instead: 'mcp' },
+      { names: ['plugin', 'plugins', 'hooks'], why: 'extensions' },
+      { names: ['remote-control', 'feedback'], why: 'publish' },
+      { names: ['config', 'settings', 'migrate-agent-settings'], why: 'settings' },
+      { names: ['model', 'effort'], why: 'terminal', instead: 'model' },
+      { names: ['permissions'], why: 'terminal', instead: 'permission' },
+      { names: ['clear', 'new'], why: 'terminal', instead: 'new-session' },
+      { names: ['resume', 'switch', 'conversation'], why: 'terminal', instead: 'history' },
+      { names: ['rename'], why: 'terminal', instead: 'rename' },
+      { names: ['fork', 'branch'], why: 'terminal', instead: 'fork' },
+      { names: ['btw'], why: 'terminal', instead: 'ask' },
+      { names: ['diff'], why: 'terminal', instead: 'changes' },
+      { names: ['copy'], why: 'terminal', instead: 'copy' },
+      { names: ['quota', 'credits'], why: 'terminal', instead: 'usage' },
+      { names: TERMINAL_ONLY, why: 'terminal' },
+    ],
+  },
   processMode: {
     only: 'turbo',
     prepare: (_directory, mode) => Promise.resolve({ args: mode === 'turbo' ? [SKIP] : [], env: {} }),
@@ -162,6 +235,23 @@ export const antigravityProfile: HarnessProfile = {
     swarm: '并行任务',
   },
   keepLeadingSlashCommand: true,
+  // Checked on 1.6.7: `/goal` in a quoted line began a goal, and did not with a zero-width space behind the slash.
+  commandsAnywhere: [
+    'agy-customizations',
+    'antigravity-guide',
+    'boost',
+    'browser',
+    'compact',
+    'goal',
+    'grill-me',
+    'learn',
+    'plan',
+    'run-workflow',
+    'schedule',
+    'swarm',
+    'teamwork',
+    'usage',
+  ],
   permission: {
     approvals: 'prompts',
     defaultEnv: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
@@ -195,10 +285,9 @@ export const antigravityProfile: HarnessProfile = {
   // running no turn (1.5.11, checked 2026-11-19 in a temporary HOME, the login side with a Gemini API key).
   loginRequest: 'session/list',
   sessionAuth: true,
-  // Latch points it at no model service of another's. Its 1.5.x changelog and settings documentation describe a Gemini
-  // API key route (`modelProvider: "gemini"`, `GEMINI_API_KEY`, and `GOOGLE_GEMINI_BASE_URL` for another address, the
-  // last in the changelog only); whether requests reach that address was not checked, and the gateway has no Gemini
-  // protocol. Display only.
+  // Latch points it at no model service of another's. It has a Gemini API key route (`modelProvider: "gemini"`,
+  // `GEMINI_API_KEY`, and `GOOGLE_GEMINI_BASE_URL` for another address, which its requests do reach on 1.6.6), and the
+  // gateway has no Gemini protocol. Display only.
   ownModelsOnly: true,
   folders: { via: 'acp', configPaths: CUSTOMIZATIONS },
   projectConfigPaths: CUSTOMIZATIONS,
@@ -218,14 +307,14 @@ export const antigravityProfile: HarnessProfile = {
   // Sending session/prompt during an active turn steers that turn and supersedes the prior session/prompt (1.5.8 docs, 1.5.17 binary).
   promptSteer: true,
   readSubagentCall: fields => readAntigravitySubagentCall(fields),
+  readProjectedChild: askingChild,
   reactiveSubagentWakeup: true,
   // 1.5.20+ keeps `session/prompt` open across background subagents and non-daemon background tasks until they settle.
   promptWaitsSubagentsSince: '1.5.20',
   // agy sums step usage since the turn's start and clears it when session/prompt ends; TotalTokens = input + cachedRead + cachedWrite + output (1.5.8 fixture, 1.5.17 binary).
   usageScope: 'turn',
   inputExcludesCache: true,
-  // All a turn its backend refused says (agy 1.5.8, observed 2026-11-15): no error and no reason reach ACP.
-  terminatedReplies: ['⚠ Agent execution terminated due to error.'],
+  terminatedReply,
   minimumVersion: {
     args: ['--version'],
     read: output => /^\s*(\d+\.\d+\.\d+)\s*$/u.exec(output)?.[1],

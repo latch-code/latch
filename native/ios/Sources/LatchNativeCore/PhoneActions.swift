@@ -292,6 +292,7 @@ public enum PhoneSubagents {
 /**
  * The stops this phone sent that the Host has not shown yet, as the web's row keeps them: one goes on any failure or
  * unknown answer, and once the Host reports the subagent stopping or no longer stoppable. Rows show what the Host read back.
+ * Background work is kept beside them by `PhoneBackgroundWork.stopKey`.
  */
 public struct PhoneSubagentStops: Equatable, Sendable {
     public private(set) var requested: Set<String> = []
@@ -306,7 +307,8 @@ public struct PhoneSubagentStops: Equatable, Sendable {
         func rows(_ messages: [NativeJSON]) -> [NativeJSON] {
             messages.flatMap { message -> [NativeJSON] in message["subagent"] == .null ? [] : [message] + rows(message["subagent"]["steps"].array) }
         }
-        let found = Dictionary(rows(detail["messages"].array).compactMap { row in row["id"].string.map { ($0, row["subagent"]) } }, uniquingKeysWith: { a, _ in a })
+        let background = detail["background"].array.compactMap { row in row["id"].string.map { (PhoneBackgroundWork.stopKey($0), row) } }
+        let found = Dictionary(rows(detail["messages"].array).compactMap { row in row["id"].string.map { ($0, row["subagent"]) } } + background, uniquingKeysWith: { a, _ in a })
         requested = requested.filter { id in found[id].map { $0["stoppable"].bool && !$0["stopping"].bool } ?? false }
     }
 }
@@ -347,24 +349,29 @@ public struct PhoneTurnActions: Equatable, Sendable {
     public let retry: PhoneRetry?
     /** The message a fork keeps up to: the turn's last. */
     public let forkFrom: String?
+    /** What a turn that went wrong offers beside its reason; its 重试 is there then, and not among these. */
+    public var next: PhoneNextSteps?
     public var isEmpty: Bool { copy == nil && retry == nil && forkFrom == nil }
     public static let none = PhoneTurnActions(copy: nil, retry: nil, forkFrom: nil)
 
     /**
      * `canSend`: this phone may type into the session now; `canFork`: the Host offers forks (`features.fork`) and this
      * phone may start a session. A running turn offers nothing. `reseeds`: its failure offers 带文字记录重新开始 instead of
-     * 重试 (`PhoneSessionAccounts.offersReseed`).
+     * 重试 (`PhoneSessionAccounts.reseedNote`). `ended`: the session at rest, for what a turn that went wrong offers.
      */
-    public static func of(_ turn: PhoneTurn, latest: Bool, running: Bool, canSend: Bool, canFork: Bool, reseeds: Bool = false) -> PhoneTurnActions {
+    public static func of(_ turn: PhoneTurn, latest: Bool, running: Bool, canSend: Bool, canFork: Bool, reseeds: Bool = false,
+                          ended: PhoneNextSteps.Context? = nil) -> PhoneTurnActions {
         guard !running else { return .none }
         let text = PhoneConversation.turnText(turn)
         var retry: PhoneRetry?
-        if latest, canSend, !reseeds, let user = turn.user {
+        // Nobody wrote what opened a turn of the Harness's own, so there is nothing to send again.
+        if latest, canSend, !reseeds, let user = turn.user, user["ownTurn"] == .null {
             let prompt = resendText(user)
             if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { retry = PhoneRetry(prompt: prompt, warning: resendWarning(turn)) }
         }
-        let end = (turn.replies.last ?? turn.user)?["id"].string
-        return PhoneTurnActions(copy: text.isEmpty ? nil : text, retry: retry, forkFrom: canFork ? end.flatMap { $0.hasPrefix("live:") ? nil : $0 } : nil)
+        let end = (turn.replies.last ?? turn.user)?["id"].string, forkFrom = canFork ? end.flatMap { $0.hasPrefix("live:") ? nil : $0 } : nil
+        let next = latest && !reseeds ? ended.flatMap { PhoneNextSteps.of(turn, retry: retry, canFork: forkFrom != nil, in: $0) } : nil
+        return PhoneTurnActions(copy: text.isEmpty ? nil : text, retry: next == nil ? retry : nil, forkFrom: forkFrom, next: next)
     }
     /**
      * What resending sends again: the person's words, without the Host's note about an undo. A fork's text record of its
@@ -411,7 +418,7 @@ public struct PhoneTurnActions: Equatable, Sendable {
 
 /** Queue writes are bound to the order and running turn shown by the Host. */
 public enum PhoneQueueControl {
-    case reorder, steer, edit, remove, send, resume, clear
+    case reorder, steer, interrupt, edit, remove, send, resume, clear
 
     public init?(_ write: NativePendingWrite) {
         guard let method = NativeHTTPMethod(rawValue: write.method), let action = Self.action(method, write.path) else { return nil }
@@ -428,6 +435,7 @@ public enum PhoneQueueControl {
         if method == .delete, LinkBytes.matches(path, item) { return .remove }
         if method == .post, LinkBytes.matches(path, item + "/send") { return .send }
         if method == .post, LinkBytes.matches(path, item + "/steer") { return .steer }
+        if method == .post, LinkBytes.matches(path, item + "/interrupt") { return .interrupt }
         return nil
     }
 
@@ -482,12 +490,24 @@ public enum PhoneQueueControl {
     }
 
     public static func steer(session: String, item: String, run: String, contentRevision: UInt64) throws -> NativePendingWrite {
-        let path = "/link/api/tasks/\(session)/queue/\(item)/steer"
-        guard action(.post, path) == .steer, contentRevision <= LinkBytes.maximumInteger,
+        try named(.steer, "steer", session, item, run, contentRevision)
+    }
+    /** Stops the named run and sends this item next. The Host answers once the run has settled. */
+    public static func interrupt(session: String, item: String, run: String, contentRevision: UInt64) throws -> NativePendingWrite {
+        try named(.interrupt, "interrupt", session, item, run, contentRevision)
+    }
+    private static func named(_ control: Self, _ action: String, _ session: String, _ item: String, _ run: String, _ contentRevision: UInt64) throws -> NativePendingWrite {
+        let path = "/link/api/tasks/\(session)/queue/\(item)/\(action)"
+        guard Self.action(.post, path) == control, contentRevision <= LinkBytes.maximumInteger,
               LinkBytes.matches(run, "[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}") else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .post, path: path, fields: [
             "runId": .string(run), "contentRevision": .number(Double(contentRevision)),
         ])
+    }
+
+    /** 「14:31 发送」, for an item that waits for its time (`PromptQueueItem.sendAt`). */
+    public static func due(_ item: NativeJSON, now: Date) -> String? {
+        PhoneTime.parse(item["sendAt"]).map { PhoneTime.due($0, now: now) + " 发送" }
     }
 
     /** Resolves the active run ID from the freshest summary or detail payload, including `live.runId`. */
@@ -505,7 +525,7 @@ public enum PhoneQueueControl {
         case .steer: "追加结果待确认"
         case .edit: "排队消息的修改结果待确认"
         case .remove: "排队消息的移除结果待确认"
-        case .send: "排队消息的发送结果待确认"
+        case .send, .interrupt: "排队消息的发送结果待确认"
         case .resume: "排队确认结果待核对"
         case .clear: "清空队列结果待确认"
         }
@@ -517,7 +537,7 @@ public enum PhoneQueueControl {
         case .steer: "steered"
         case .edit: "edited"
         case .remove, .clear: "removed"
-        case .send: "accepted"
+        case .send, .interrupt: "accepted"
         case .resume: "resumed"
         }
         return answer[key] == .bool(true)
@@ -526,16 +546,28 @@ public enum PhoneQueueControl {
 
 /** A tap follows the item across edits, never across turns or between steering and starting a turn. */
 public enum PhoneQueueDelivery: Sendable, Equatable {
-    case steer(String), send, retry
+    case steer(String), interrupt(String), send, retry
 
-    public init?(item: NativeJSON, detail: NativeJSON, summary: NativeJSON, control: Bool, stopping: Bool, resumeSupported: Bool = false) {
+    /** `interrupts`: the Host can stop the run for the first waiting item, offered where the run cannot take that item in. */
+    public init?(item: NativeJSON, detail: NativeJSON, summary: NativeJSON, control: Bool, stopping: Bool, resumeSupported: Bool = false, interrupts: Bool = false) {
         guard !stopping, let id = item["id"].string, let state = item["state"].string,
               state == "waiting" || state == "parked" else { return nil }
-        if PhoneSessionMenu.active(summary) || PhoneSessionMenu.active(detail["summary"]) {
-            guard item["delivery"] == .null, control, detail["steer"].bool, item["canSteer"].bool,
-                  (item["attachmentCount"].integer ?? 0) == 0 || detail["steerAttachments"].bool,
-                  let run = PhoneFollowUp.attachmentSteerRun(summary: summary, detail: detail) else { return nil }
-            self = .steer(run)
+        if item["sendAt"] != .null {
+            // It waits for a time and not for a turn: no run takes it in, and whatever stands before it does not hold it.
+            guard !PhoneSessionMenu.active(summary), !PhoneSessionMenu.active(detail["summary"]),
+                  item["delivery"] == .null, detail["approvals"].array.isEmpty else { return nil }
+            self = .send
+        } else if PhoneSessionMenu.active(summary) || PhoneSessionMenu.active(detail["summary"]) {
+            if item["delivery"] == .null, control, detail["steer"].bool, item["canSteer"].bool,
+               (item["attachmentCount"].integer ?? 0) == 0 || detail["steerAttachments"].bool,
+               let run = PhoneFollowUp.attachmentSteerRun(summary: summary, detail: detail) {
+                self = .steer(run)
+            } else {
+                let first = detail["queue"].array.first { $0["state"].string == "waiting" && $0["delivery"] == .null }
+                guard interrupts, first?["id"].string == id, let run = detail["summary"]["runId"].string, summary["runId"] == .null || summary["runId"].string == run
+                else { return nil }
+                self = .interrupt(run)
+            }
         } else {
             let queue = detail["queue"].array
             guard queue.first?["id"].string == id,
@@ -555,6 +587,8 @@ public enum PhoneQueueDelivery: Sendable, Equatable {
         switch self {
         case .steer(let run):
             try PhoneQueueControl.steer(session: session, item: row.id, run: run, contentRevision: row.contentRevision)
+        case .interrupt(let run):
+            try PhoneQueueControl.interrupt(session: session, item: row.id, run: run, contentRevision: row.contentRevision)
         case .send, .retry: try row.send()
         }
     }
@@ -660,6 +694,8 @@ public struct PhoneConfigRow: Equatable, Sendable, Identifiable {
     /** Under 更多: the menu's main rows are at most three. */
     public let more: Bool
     public let neverAsks: Bool
+    /** The Harness's heading for this value and its neighbours. */
+    public var group: String? = nil
     public var id: String { value }
 }
 
@@ -689,7 +725,7 @@ public enum PhoneSessionConfig {
     private static let order = ["plan": 0, "ask": 1, "rule": 2, "model": 3, "never": 4]
     private static func values(_ option: NativeJSON) -> [NativeJSON] {
         var seen = Set<String>()
-        return option["options"].array.prefix(64).filter { item in item["value"].string.map { seen.insert($0).inserted } ?? false }
+        return option["options"].array.prefix(500).filter { item in item["value"].string.map { seen.insert($0).inserted } ?? false }
     }
     /** Standard's selected level answers these approvals for the person. */
     public static func allowsBuiltinMode(_ mode: String, standard: Bool, elevated: Bool) -> Bool {
@@ -748,7 +784,7 @@ public enum PhoneSessionConfig {
             let current = option["currentValue"].string
             let rows = values(option).map { item in
                 PhoneConfigRow(value: item["value"].string ?? "", name: item["name"].string ?? item["value"].string ?? "", line: item["description"].string,
-                    current: item["value"].string == current, more: false, neverAsks: false)
+                    current: item["value"].string == current, more: false, neverAsks: false, group: PhoneOptionGroups.title(item))
             }
             guard !rows.isEmpty else { continue }
             result.append(PhoneConfigControl(kind: kind, configId: id, label: rows.first(where: \.current)?.name ?? current ?? "默认", rows: rows, amber: false,
@@ -760,7 +796,7 @@ public enum PhoneSessionConfig {
      * Each row is titled by the Harness's own name for the mode (`PhoneConversation.modeTitle`); where Latch knows its
      * modes the tier decides the order and the amber only. A mode its profile does not know (`known`) keeps its own name
      * and description, marked 未归类, last and amber. At most three main rows: asking first, the model's (else the
-     * rules'), never.
+     * rules'), never. The Harness's own headings stay only where Latch does not order the modes itself.
      */
     static func permission(_ option: NativeJSON, tiers: NativeJSON, known: NativeJSON) -> PhoneConfigControl? {
         guard let id = option["id"].string else { return nil }
@@ -777,7 +813,7 @@ public enum PhoneSessionConfig {
             let sets = tiers[value]["sets"].string.map { PhoneConversation.modeSets($0) }
             let parts = [line, sets].compactMap { $0 }
             return (PhoneConfigRow(value: value, name: name, line: parts.isEmpty ? nil : parts.joined(separator: " · "),
-                current: value == current, more: false, neverAsks: tier == "never" || stray), tier, stray)
+                current: value == current, more: false, neverAsks: tier == "never" || stray, group: ranked ? nil : PhoneOptionGroups.title(item)), tier, stray)
         }
         if ranked { rows.sort { (($0.stray ? 6 : order[$0.tier ?? ""] ?? 5)) < (($1.stray ? 6 : order[$1.tier ?? ""] ?? 5)) } }
         guard !rows.isEmpty else { return nil }
@@ -789,7 +825,7 @@ public enum PhoneSessionConfig {
         }
         let shown = rows.map { entry in
             PhoneConfigRow(value: entry.row.value, name: entry.row.name, line: entry.row.line, current: entry.row.current,
-                more: !entry.row.current && !main.contains(entry.row.value), neverAsks: entry.row.neverAsks)
+                more: !entry.row.current && !main.contains(entry.row.value), neverAsks: entry.row.neverAsks, group: entry.row.group)
         }
         let now = shown.first(where: \.current)
         return PhoneConfigControl(kind: .permission, configId: id, label: now?.name ?? current ?? "权限", rows: shown, amber: now?.neverAsks == true,
@@ -849,15 +885,15 @@ public enum PhoneSessionAccounts {
                   account["presetId"].string == owner["presetId"].string else { return nil }
             let listed = account["catalogue"]["options"].array.first { $0["category"].string == "model" }
             var seen = Set<String>()
-            let values = (listed?["options"].array ?? []).prefix(64).compactMap { item -> (String, String)? in
+            let values = (listed?["options"].array ?? []).prefix(500).compactMap { item -> (String, String, String?)? in
                 guard let value = item["value"].string, seen.insert(value).inserted else { return nil }
-                return (value, item["name"].string ?? value)
+                return (value, item["name"].string ?? value, PhoneOptionGroups.title(item))
             }
-            let models = values.isEmpty ? [("", "默认模型")] : values
+            let models = values.isEmpty ? [("", "默认模型", nil)] : values
             let store = account["sessionStore"].string
             return PhoneAccountModels(account: id, name: PhoneStart.engineName(account),
                 shared: store != nil && store == current?["sessionStore"].string,
-                rows: models.map { PhoneConfigRow(value: routed ? ownPrefix + $0.0 : $0.0, name: $0.1, line: nil, current: false, more: false, neverAsks: false) })
+                rows: models.map { PhoneConfigRow(value: routed ? ownPrefix + $0.0 : $0.0, name: $0.1, line: nil, current: false, more: false, neverAsks: false, group: $0.2) })
         }
     }
     /** Why the session cannot change accounts now: a turn runs or an approval waits. */
@@ -1379,11 +1415,14 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
     }
 }
 
-public struct PhoneConfigPick: Equatable, Sendable {
+public struct PhoneConfigPick: Equatable, Sendable, Identifiable {
     public let kind: PhoneConfigControl.Kind
     public let configId: String
     public let value: String
     public let name: String
+    /** The Harness's heading for this value and its neighbours. */
+    public var group: String? = nil
+    public var id: String { value }
 }
 /** What a fork starts on, and what it could not keep from its source. */
 public struct PhoneForkPlan: Equatable, Sendable {

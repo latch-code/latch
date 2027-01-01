@@ -16,6 +16,8 @@ data class SessionSend(
   val steer: Boolean,
   val freshContext: Boolean,
   val attachments: List<String>,
+  /** The Host sends it then, to a session that is still at rest. */
+  val sendAt: String? = null,
 ) {
   fun pending(text: String, description: String) = PendingWriteRecord(
     request, if (card) "card-prompt" else "prompt", "POST", "/link/api/tasks/$session/prompt", session, description,
@@ -33,8 +35,8 @@ data class SessionSend(
   companion object {
     private val opaque = Regex("[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,255}")
 
-    fun capture(session: String, card: Boolean, queue: Boolean, steer: Boolean, fresh: Boolean, uploaded: List<String>) =
-      SessionSend(UUID.randomUUID().toString(), session, card, queue, steer, fresh, if (card) emptyList() else uploaded.toList())
+    fun capture(session: String, card: Boolean, queue: Boolean, steer: Boolean, fresh: Boolean, uploaded: List<String>, sendAt: String? = null) =
+      SessionSend(UUID.randomUUID().toString(), session, card, queue, steer, fresh, if (card) emptyList() else uploaded.toList(), sendAt)
 
     fun restore(record: PendingWriteRecord): SessionSend? {
       val session = record.sessionId ?: return null
@@ -46,7 +48,7 @@ data class SessionSend(
       else null // Older ordinary records do not say which attachments they had.
       return send?.takeIf {
         it.request == record.requestId && it.session == session && it.card == record.isCardPrompt &&
-          it.queue == record.queue && it.steer == record.steer && (!it.card || it.attachments.isEmpty()) &&
+          it.queue == record.queue && it.steer == record.steer && (!it.card || it.attachments.isEmpty()) && (it.sendAt == null || it.queue) &&
           (text.isNotBlank() || it.attachments.isNotEmpty()) && it.attachments.all(opaque::matches)
       }
     }

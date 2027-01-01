@@ -48,6 +48,7 @@ export const DOCUMENTS: ReadonlySet<string> = new Set(
     'harnesses/accounts-and-gateway',
     'harnesses/claude-and-cursor',
     'harnesses/codex',
+    'harnesses/commands-and-turns',
     'harnesses/pi-and-opencode',
     'harnesses/sessions-and-mapping',
     'mcp/mac-and-xcode',

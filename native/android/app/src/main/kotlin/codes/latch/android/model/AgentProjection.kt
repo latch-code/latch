@@ -172,10 +172,12 @@ internal fun agentDrafts(prev: LatchUiState, next: List<PersonalAgentItem>, same
 }
 
 internal fun LatchUiState.afterSessionSend(send: codes.latch.core.SessionSend, submitted: String): LatchUiState {
-  if (send.card) return this
+  val clearing = if (send.freshContext) clearingSessions - send.session else clearingSessions
+  if (send.card) return copy(clearingSessions = clearing)
   val files = composerAttachments[send.session].orEmpty()
   val remaining = files.filterNot { it.uploadedAttachmentId in send.attachments }
   return copy(
+    clearingSessions = clearing,
     drafts = if (drafts[send.session]?.trim() == submitted) drafts - send.session else drafts,
     composerAttachments = when {
       remaining.size == files.size -> composerAttachments

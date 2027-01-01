@@ -5,7 +5,7 @@
 | `src/registry.ts` | Cordis 插件生命周期封装、能力冲突拦截、运行/传输租约与分阶段热替换 |
 | `src/runtime.ts`、`src/permission-modes.ts`、`src/run-end.ts`、`src/request-context.ts` | `standard` 模型工具循环、风险审批衔接、引导注入与回合结算 |
 | `src/store.ts`、`src/file-tracking.ts`、`src/ui-panels.ts` | 每会话单文件存储、运行期文件观察生命周期、技能与 UI 面板校验 |
-| `src/node-kit/` | 零外部依赖的 `canonicalJson`、`sha256Hex`、原子写入、会话文件布局与 `redactSecrets` |
+| `src/node-kit/` | 零外部依赖的 `canonicalJson`、`sha256Hex`、原子写入、会话存储（`session-directory.ts` 管索引与目录，其上 `session-files.ts` 整份替换、`session-log.ts` 只追加）与 `redactSecrets` |
 
 ## 不可由静态检查替代的不变量
 

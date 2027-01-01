@@ -10,6 +10,7 @@ import { canReviewSessions, EVIDENCE_COPY } from '../agents/collaboration/eviden
 import {
   projectSessionEligible,
   escapeSecurityText,
+  opensTurn,
   type ChangeTotals,
   type HarnessInfo,
   type Message,
@@ -750,7 +751,7 @@ export function SessionHeader({
 /** The newest turn's id and whether any of its messages produced files. */
 export function newestTurnOf(messages: readonly Message[] | undefined): { turnId: string | undefined; outputs: boolean } | undefined {
   if (!messages) return undefined
-  const start = messages.findLastIndex(message => message.role === 'user' && !message.steered)
+  const start = messages.findLastIndex(opensTurn)
   if (start < 0) return undefined
   let outputs = false
   for (let index = start; index < messages.length && !outputs; index++) outputs = !!messages[index]!.outputs?.length

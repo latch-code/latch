@@ -84,6 +84,8 @@ interface MentionDeps {
   /** Cancels an active turn on a session delivered by this device. */
   cancelSession?(caller: DeviceCaller, sessionId: string, runId?: string, res?: ServerResponse): Promise<void>
   detail(id: string): Promise<TaskDetail>
+  /** The rows somebody sent, which may come with others. */
+  inputs(id: string): Promise<Pick<TaskDetail, 'summary' | 'messages'>>
   deliver(caller: DeviceCaller, mention: MentionRecord, authorize: () => void, res?: ServerResponse, roomTitle?: string): Promise<string>
   audit(caller: DeviceCaller, item: MentionRecord): Promise<void>
   changed(): void
@@ -676,19 +678,19 @@ export class AgentMentions {
     if (draft.records.length < MAX_RECORDS && bytes < MAX_TEXT_BYTES) return []
     const retired: MentionRecord[] = []
     const remove = new Set<string>()
-    const details = new Map<string, TaskDetail | undefined>()
+    const details = new Map<string, Pick<TaskDetail, 'summary' | 'messages'> | undefined>()
     for (const item of draft.records) {
       if (this.sending.has(item.id)) continue
       if (!item.refusal) {
         const id = item.targetSessionId
         if (!id) continue
-        if (!details.has(id)) details.set(id, await this.deps.detail(id).catch(() => undefined))
+        if (!details.has(id)) details.set(id, await this.deps.inputs(id).catch(() => undefined))
         const detail = details.get(id)
         if (!detail) continue
-        const bound = workPostTurn(detail, item.dispatchId)
-        if (!bound) continue
-        const latest = detail.messages.findLast(row => row.role === 'user' && !row.steered)
-        if (latest?.id === bound.turn.userMessageId && !detail.summary.runOutcome) continue
+        const openers = detail.messages.filter(row => row.role === 'user' && !row.steered)
+        const [turn, again] = openers.filter(row => row.requestId === item.dispatchId)
+        if (!turn || again) continue
+        if (openers.at(-1) === turn && !detail.summary.runOutcome) continue
       }
       remove.add(item.id)
       retired.push(item)
@@ -709,7 +711,7 @@ export class AgentMentions {
       .read()
       .records.filter(row => !row.refusal && !row.destination && !row.targetSessionId && row.targetAgentId === owner)
     if (!firsts.length) return
-    const detail = await this.deps.detail(sessionId)
+    const detail = await this.deps.inputs(sessionId)
     if (detail.summary.id !== sessionId || detail.summary.automationId || detail.summary.forkOf) return
     const requestId = detail.messages.find(row => row.role === 'user')?.requestId
     const first = firsts.find(row => row.dispatchId === requestId)

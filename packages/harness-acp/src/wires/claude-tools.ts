@@ -4,7 +4,7 @@
  * (its `tool-calls/reporters/`, `diff.js`, `tools.js` and `elicitation.js`), so a session looks alike on either route.
  */
 import { relative, resolve, sep } from 'node:path'
-import { clip, TOOL_TEXT_LIMIT } from '../mapping.ts'
+import { clip, clipOutput } from '../mapping.ts'
 import { isRecord } from './process.ts'
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined)
@@ -24,7 +24,7 @@ export interface ToolFacts {
   locations?: Array<{ path: string; line?: number }>
 }
 
-export const textContent = (value: string) => ({ type: 'content', content: { type: 'text', text: clip(value, TOOL_TEXT_LIMIT) } })
+export const textContent = (value: string) => ({ type: 'content', content: { type: 'text', text: clipOutput(value) } })
 
 /** A Write's path and text, in each spelling the CLI accepts (2.1.280+: `path`, `file_text`, `file_content`). */
 function writeInput(input: Record<string, unknown>): { path?: string; content?: string } {
@@ -293,15 +293,15 @@ export function changeFromResult(output: unknown): { content: unknown[]; locatio
     content.push({
       type: 'diff',
       path,
-      oldText: before.length ? clip(before.join('\n'), TOOL_TEXT_LIMIT) : null,
-      newText: clip(after.join('\n'), TOOL_TEXT_LIMIT),
+      oldText: before.length ? before.join('\n') : null,
+      newText: after.join('\n'),
     })
   }
   if (!content.length && output.type === 'update' && typeof output.content === 'string') {
     locations.push({ path })
     content.push(
       typeof output.originalFile === 'string'
-        ? { type: 'diff', path, oldText: clip(output.originalFile, TOOL_TEXT_LIMIT), newText: clip(output.content, TOOL_TEXT_LIMIT) }
+        ? { type: 'diff', path, oldText: output.originalFile, newText: output.content }
         : textContent(`Updated \`${path}\` (previous content too large to diff)`),
     )
   }

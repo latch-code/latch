@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { AttachmentRef, Message } from '@latch-code/protocol'
 import { GeneratedImage } from '../src/components/GeneratedImage.tsx'
+import { ToolCard } from '../src/components/ToolCard.tsx'
 
 const row = (extra: Partial<Message> = {}): Message => ({
   id: 'tool:1:ig_1',
@@ -76,5 +77,29 @@ describe('the image tool where its picture goes', () => {
     const bare = html(row({ state: 'completed' }))
     expect(bare).toMatch(/^<p class="generated-image-line"/u)
     expect(bare).toContain('生成图片')
+  })
+})
+
+describe('the pictures of any other tool', () => {
+  const tool = (toolName?: string) =>
+    renderToStaticMarkup(
+      createElement(ToolCard, {
+        message: {
+          id: 'tool:1:read',
+          role: 'tool',
+          text: 'Read chart.png',
+          state: 'completed',
+          createdAt: new Date().toISOString(),
+          attachments: [picture],
+          ...(toolName ? { toolName } : {}),
+          tool: { kind: 'read', title: 'Read chart.png' },
+        },
+      }),
+    )
+  it('are drawn as the image tool draws its own, with the note on screenshots only on a screenshot', () => {
+    expect(tool()).toContain('data-inline=""')
+    expect(tool()).not.toContain('截图会发给模型服务')
+    expect(tool('browser_screenshot')).toContain('截图会发给模型服务')
+    expect(tool('browser_screenshot')).not.toContain('data-inline=""')
   })
 })

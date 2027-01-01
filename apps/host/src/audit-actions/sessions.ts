@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MAX_MODEL_FALLBACKS, MODEL_FAILURE_CLASSES } from '@latch-code/protocol'
+import { MAX_MODEL_FALLBACKS, MODEL_FAILURE_CLASSES, OWN_TURN_CAUSES } from '@latch-code/protocol'
 import { attachmentId, count, hex64, opaqueId, prefixed } from './fields.ts'
 
 const risk = z.enum(['R0', 'R1', 'R2'])
@@ -304,7 +304,7 @@ export const SESSION_ACTIONS = {
     /** Native: the ID the Host chose for the new session. */
     taskId: opaqueId.optional(),
   }),
-  'task.cancelled': z.strictObject({ sessionId: opaqueId, runId: opaqueId.optional() }),
+  'task.cancelled': z.strictObject({ sessionId: opaqueId, runId: opaqueId.optional(), forced: z.literal(true).optional() }),
   'task.config.changed': z.strictObject({ sessionId: opaqueId, configIdHash: hex64, toHash: hex64 }),
   /** `source`: the mode came from the Harness's own CLI configuration, not from a choice in the draft. */
   'task.mode.widened': z.strictObject({ sessionId: opaqueId, toHash: hex64, source: z.literal('cli-default').optional() }),
@@ -344,6 +344,12 @@ export const SESSION_ACTIONS = {
   }),
   /** A person stopped one subagent of the session; `subagentId` is its row's message ID. */
   'task.subagent.stopped': z.strictObject({ sessionId: opaqueId, subagentId: opaqueId }),
+  /** A person stopped one piece of the session's background work. What it was may be a command line, so it is not here. */
+  'task.background.stopped': z.strictObject({ sessionId: opaqueId }),
+  /** A person let the command an added message waits for go on in the background. */
+  'task.command.backgrounded': z.strictObject({ sessionId: opaqueId, messageId: opaqueId }),
+  /** The process of a session at rest was asked to start while the person writes; no prompt went to it. */
+  'task.warm.requested': z.strictObject({ sessionId: opaqueId }),
   /**
    * A call no person was asked about, in a mode where the harness's own model decides; written after the fact. Latch
    * 内置 writes it before the call runs: its model's verdict on an R2 call (`latch-model`, `referred` when it left the call
@@ -357,6 +363,8 @@ export const SESSION_ACTIONS = {
     outcome: z.enum(['approved', 'denied', 'timed-out', 'aborted', 'unknown', 'ran-unasked', 'referred']),
     source: z.enum(['agent-report', 'no-ask-seen', 'latch-model', 'mode']),
   }),
+  /** The Harness began a turn by itself after a person's message; written before Latch answers anything the turn asks. */
+  'task.turn.self-started': z.strictObject({ sessionId: opaqueId, runId: opaqueId, cause: z.enum(OWN_TURN_CAUSES) }),
   /** Cross-agent session review started, applied back to the source session, or stopped. */
   'session.review.started': z.strictObject({
     reviewId: prefixed('rev'),

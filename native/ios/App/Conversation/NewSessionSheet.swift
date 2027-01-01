@@ -55,6 +55,7 @@ struct NewSessionSheet: View {
         var value = PhoneSlashContext(bodyOpen: bodyOpen, canRun: model.canRun, harness: harness)
         value.pending = starting || model.busy || !model.pending.isEmpty; value.firstTurn = fork != nil
         value.commandSource = fork == nil ? draftCatalogue?["source"].string : nil
+        if bodyOpen && fork == nil { value.skills = draftCatalogue?["skills"].array ?? [] }
         let cacheLoading = !draftCommandsKey.isEmpty && draftCommandResult?.key != draftCommandsKey
         let catalogueLoading = readingDraftCatalogue?.hasPrefix(draftCatalogueScope) == true || harness["catalogueRead"]["running"].bool
         value.readingCommands = fork == nil && draftCommands == nil && (cacheLoading || catalogueLoading)
@@ -156,11 +157,11 @@ struct NewSessionSheet: View {
         return accounts.count > 1 && accounts.contains { $0["account"].bool }
     }
     private var blocker: String? {
-        PhoneStart.blocker(catalog, choice: choice) ?? (PhoneSlash.actionOf(prompt) == nil ? PhoneConversation.promptLengthIssue(prompt) : nil)
+        PhoneStart.blocker(catalog, choice: choice) ?? (PhoneSlash.actionOf(prompt, harness: harness) == nil ? PhoneConversation.promptLengthIssue(prompt) : nil)
     }
     private var canStart: Bool {
         guard dictation.phase == .idle, !attaches || model.canSubmitAttachments(attachKey) else { return false }
-        if PhoneSlash.actionOf(prompt) != nil {
+        if PhoneSlash.actionOf(prompt, harness: harness) != nil {
             if case .open = PhoneSlash.action(prompt, context: slashContext) { return !slash.composing }; return false
         }
         let attached = attaches && !model.tray(attachKey).isEmpty
@@ -175,7 +176,7 @@ struct NewSessionSheet: View {
             && PhoneAutoTeam.supportsProject(model.snapshot, workspaceId: choice.workspaceId)
     }
     private var canStartWithAutoTeam: Bool {
-        supportsAutoTeam && canStart && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt) == nil
+        supportsAutoTeam && canStart && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt, harness: harness) == nil
             && model.tray(attachKey).isEmpty && mentions.references.isEmpty && !prompt.contains("[conversation-ref:")
     }
     var body: some View {
@@ -229,7 +230,7 @@ struct NewSessionSheet: View {
                     DictationEditor(state: dictation, empty: prompt.isEmpty, placeholder: "要做什么？") {
                         LocalTextEditor(text: $prompt, placeholder: "要做什么？", maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
                             selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
-                            mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: draftCommands ?? [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending))
+                            mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: draftCommands ?? [], harness: harness, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending))
                     }
                 } microphone: {
                     if bodyOpen, fork == nil ? model.canRun : model.canFork {
@@ -292,7 +293,7 @@ struct NewSessionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(PhoneSlash.actionOf(prompt) == nil ? "开始" : "打开") { start() }
+                    Button(PhoneSlash.actionOf(prompt, harness: harness) == nil ? "开始" : "打开") { start() }
                         .toolbarConfirm(enabled: canStart)
                 }
             }
@@ -597,7 +598,7 @@ struct NewSessionSheet: View {
                 Button { choice.ownThinking = nil } label: {
                     menuLabel(fork == nil ? "模型默认" : "沿用分叉设置", line: nil, on: selected == nil)
                 }
-                ForEach(options, id: \.value) { pick in
+                OptionSections(picks: options, title: nil) { pick in
                     Button { choice.ownThinking = pick } label: { menuLabel(pick.name, line: nil, on: selected == pick) }
                 }
             } label: {
@@ -632,8 +633,8 @@ struct NewSessionSheet: View {
         if let control = view.control {
             Menu {
                 let main = control.rows.filter { !$0.more }, more = control.rows.filter(\.more)
-                Section(view.ownSetting ?? "") { ForEach(main) { permissionItem($0, view: view) } }
-                if !more.isEmpty { Menu("更多") { ForEach(more) { permissionItem($0, view: view) } } }
+                OptionSections(rows: main, title: view.ownSetting ?? "", prefixed: view.ownSetting != nil) { permissionItem($0, view: view) }
+                if !more.isEmpty { Menu("更多") { OptionSections(rows: more, title: nil) { permissionItem($0, view: view) } } }
             } label: { row("权限") { HStack(spacing: 6) { face; updown } } }
                 .accessibilityLabel("权限 · " + view.label)
         } else {
@@ -694,7 +695,11 @@ struct HarnessModelList: View {
     private var catalogueRead: NativeJSON { harness["catalogueRead"] }
     private var isReading: Bool { reading || catalogueRead["running"].bool }
     var body: some View {
-        let matching = models.filter { query.isEmpty || ($0.name + " " + $0.value).localizedCaseInsensitiveContains(query) }
+        let matching = models.filter { PhoneOptionGroups.matches(query, $0.name + " " + $0.value, $0.group) }
+        let groups = PhoneOptionGroups.of(matching)
+        // Values without a heading stay with 默认; the Harness's own headings follow, each a section of the same list.
+        let plain = groups.first?.title == nil ? groups.first?.rows ?? [] : []
+        let headed = groups.first?.title == nil ? groups.dropFirst() : groups[...]
         let accounts = model.snapshot["catalog"]["harnesses"].array.filter {
             harness["presetId"].string != nil && $0["presetId"] == harness["presetId"] && $0["status"].string == "ready" && $0["offer"] == .null
         }
@@ -708,20 +713,28 @@ struct HarnessModelList: View {
             // With several accounts the account row already names this group, so it stays open without a heading.
             let titled = accounts.count <= 1
             let open = !titled || !query.isEmpty || !folded.contains(key)
-            Section {
-                if open {
-                    if query.isEmpty { option("默认 · " + defaultLabel, pick: nil) }
-                    ForEach(matching, id: \.value) { pick in
-                        option(pick.name, pick: pick)
+            // A search that finds only values under a heading needs no empty section over them.
+            if query.isEmpty || !plain.isEmpty || headed.isEmpty {
+                Section {
+                    if open {
+                        if query.isEmpty { option("默认 · " + defaultLabel, pick: nil) }
+                        ForEach(plain) { pick in option(pick.name, pick: pick) }
+                        if matching.isEmpty && !isReading {
+                            Text(query.isEmpty ? "还没有可选模型" : "没有匹配的模型").foregroundStyle(PhoneTheme.muted)
+                        }
                     }
-                    if matching.isEmpty && !isReading {
-                        Text(query.isEmpty ? "还没有可选模型" : "没有匹配的模型").foregroundStyle(PhoneTheme.muted)
+                } header: {
+                    if titled {
+                        ModelGroupHeading(title: PhoneStart.engineName(harness), count: matching.count + (query.isEmpty ? 1 : 0), folded: !open,
+                            holdsChoice: true, filtering: !query.isEmpty) { folded.formSymmetricDifference([key]) }
                     }
                 }
-            } header: {
-                if titled {
-                    ModelGroupHeading(title: PhoneStart.engineName(harness), count: matching.count + (query.isEmpty ? 1 : 0), folded: !open,
-                        holdsChoice: true, filtering: !query.isEmpty) { folded.formSymmetricDifference([key]) }
+            }
+            if open {
+                ForEach(headed) { group in
+                    Section {
+                        ForEach(group.rows) { pick in option(pick.name, pick: pick) }
+                    } header: { if let title = group.title { Text(title).textCase(nil) } }
                 }
             }
             if catalogueRead != .null, model.canRun {

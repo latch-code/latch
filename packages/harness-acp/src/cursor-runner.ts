@@ -162,6 +162,11 @@ function selectionOf(value: string): ModelSelection {
   return { id: value.slice(0, at), ...(params.length ? { params } : {}) }
 }
 
+/** A variant that runs only in Max Mode costs more, so its name says so where Cursor's own does not. */
+function variantName(name: string, maxMode: boolean): string {
+  return maxMode && !/max mode/iu.test(name) ? `${clip(name, 200)} · Max Mode` : clip(name, 200)
+}
+
 /** Every model as the account lists it, each variant its own choice. */
 function choices(): Array<{ value: string; name: string; description?: string; isDefault?: boolean }> {
   const listed: Array<{ value: string; name: string; description?: string; isDefault?: boolean }> = []
@@ -171,7 +176,7 @@ function choices(): Array<{ value: string; name: string; description?: string; i
     for (const variant of variants)
       listed.push({
         value: valueOf({ id: item.id, params: variant.params }),
-        name: clip(variant.displayName || item.displayName || item.id, 200),
+        name: variantName(variant.displayName || item.displayName || item.id, variant.isMaxMode === true),
         ...(variant.description ? { description: clip(variant.description, 500) } : {}),
         ...(variant.isDefault ? { isDefault: true } : {}),
       })

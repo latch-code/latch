@@ -250,7 +250,7 @@ object SyntaxHighlighter {
 
     val spans = when {
       lang in setOf("diff", "patch") -> scanDiff(code)
-      lang in SHELL_LANGS -> tokenizeShell(code, boldProgram = true)
+      lang in SHELL_LANGS -> scanShell(code, boldProgram = true)
       lang in setOf("md", "markdown") -> scanMarkdownSource(code)
       else -> {
         val fam = familyOf(lang) ?: familyOf("kt")!!
@@ -264,8 +264,10 @@ object SyntaxHighlighter {
   fun tokenizeShell(command: String, boldProgram: Boolean = true): List<SyntaxSpan> {
     if (command.isEmpty()) return emptyList()
     val key = CacheKey(if (boldProgram) "__shell_b" else "__shell", command.length, command.hashCode(), command.take(40))
-    cache.get(key)?.let { return it }
+    return cache.get(key) ?: scanShell(command, boldProgram).also { cache.put(key, it) }
+  }
 
+  private fun scanShell(command: String, boldProgram: Boolean): List<SyntaxSpan> {
     val spans = ArrayList<SyntaxSpan>()
     var i = 0
     var expectCommand = true
@@ -336,7 +338,6 @@ object SyntaxHighlighter {
       spans.add(SyntaxSpan(i, end, role, bold = isBold))
       i = end
     }
-    cache.put(key, spans)
     return spans
   }
 
@@ -488,11 +489,19 @@ object SyntaxHighlighter {
  */
 object AnsiParser {
   private val cache = BoundedLruCache<Int, List<AnsiSegment>>(256)
-  private val CSI_REGEX = Regex("\u001B\\[([0-9;]*)([A-Za-z])")
+  private val CSI_REGEX = Regex("\u001B\\[([0-?]*)[ -/]*([@-~])|\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)?|\u001B[ -/]*[0-~]?|\u009B[0-?]*[ -/]*[@-~]")
 
-  fun parse(raw: String): List<AnsiSegment> {
-    if (raw.isEmpty()) return emptyList()
-    if (!raw.contains('\u001B')) return listOf(AnsiSegment(SecurityText.escapeSecurityText(raw)))
+  /** What breaks and sets in a line belongs to the output; every other control character is spelled out. */
+  private val PRINTED = Regex("[^\\n\\t]+")
+  private fun visible(text: String) = PRINTED.replace(text) { SecurityText.escapeSecurityText(it.value) }
+
+  /** A terminal shows what was written last over a line: a progress bar is one line. */
+  fun lastWrite(line: String): String = line.removeSuffix("\r").substringAfterLast('\r')
+
+  fun parse(output: String): List<AnsiSegment> {
+    if (output.isEmpty()) return emptyList()
+    val raw = if ('\r' in output) output.split('\n').joinToString("\n", transform = ::lastWrite) else output
+    if (!raw.contains('\u001B') && !raw.contains('\u009B')) return listOf(AnsiSegment(visible(raw)))
     val cacheKey = 31 * raw.hashCode() + raw.length
     if (raw.length <= 16_384) {
       cache.get(cacheKey)?.let { return it }
@@ -506,7 +515,7 @@ object AnsiParser {
 
     for (match in CSI_REGEX.findAll(raw)) {
       if (match.range.first > lastEnd) {
-        val slice = SecurityText.escapeSecurityText(raw.substring(lastEnd, match.range.first))
+        val slice = visible(raw.substring(lastEnd, match.range.first))
         if (slice.isNotEmpty()) out.add(AnsiSegment(slice, curColor, bold, dim))
       }
       lastEnd = match.range.last + 1
@@ -539,7 +548,7 @@ object AnsiParser {
       }
     }
     if (lastEnd < raw.length) {
-      val tail = SecurityText.escapeSecurityText(raw.substring(lastEnd))
+      val tail = visible(raw.substring(lastEnd))
       if (tail.isNotEmpty()) out.add(AnsiSegment(tail, curColor, bold, dim))
     }
     if (raw.length <= 16_384) cache.put(cacheKey, out)
@@ -562,7 +571,8 @@ sealed interface InlineRun {
 }
 
 /**
- * Pre-computed rich Markdown blocks with stable content hash keys, pre-tokenized syntax spans, and layered Mermaid DAGs.
+ * Pre-computed rich Markdown blocks with pre-tokenized syntax spans and layered Mermaid DAGs. A `stableKey` is a block's
+ * place and kind, so it holds while the block is written: what is remembered of its content hangs on the content.
  */
 sealed interface RichBlock {
   val stableKey: String
@@ -575,13 +585,15 @@ sealed interface RichBlock {
   data class CodeFence(
     override val stableKey: String,
     val language: String,
-    val code: String,
     val closed: Boolean,
     val lineCount: Int,
-    val previewCode: String,
-    val previewSpans: List<SyntaxSpan>,
-    val fullSpans: List<SyntaxSpan>?,
-  ) : RichBlock
+    /** All of it. The first part is what a long block shows until it is opened. */
+    val parts: List<CodePart>,
+    /** While a long block is being written: its last lines, shown in place of the first. */
+    val newest: CodePart?,
+  ) : RichBlock {
+    val code: String get() = parts.joinToString("\n") { it.text }
+  }
   data class MermaidDiagram(
     override val stableKey: String,
     val kind: String, // "flowchart" | "sequence" | "state"
@@ -595,10 +607,7 @@ sealed interface RichBlock {
     val headers: List<List<InlineRun>>,
     val rows: List<List<List<InlineRun>>>,
   ) : RichBlock
-  /**
-   * Inline Generative UI fence (`latch-ui` / `latch-widget`). Its `stableKey` stays invariant across streaming chunks
-   * so Compose preserves user slider/tab/filter state (`dirtyKeys`) while tokens arrive.
-   */
+  /** Inline Generative UI fence (`latch-ui` / `latch-widget`). */
   data class GenerativeUi(
     override val stableKey: String,
     val language: String,
@@ -615,7 +624,7 @@ data class RichListItem(
 )
 
 object RichMarkdownEngine {
-  private val settledCache = BoundedLruCache<String, List<RichBlock>>(256)
+  private val settledCache = BoundedLruCache<Pair<String, String>, List<RichBlock>>(256)
   private val TYPED_FENCE = Regex("^(`{3,})[^`]*$")
   private val FILE_PATH_CANDIDATE = Regex("^(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+(?:#L\\d+(?:-L?\\d+)?)?$|^[A-Za-z0-9._-]+\\.(?:kt|kts|swift|ts|tsx|js|jsx|json|md|py|go|rs|toml|yaml|yml|css|html|sh|xml|sql|gradle)$")
 
@@ -714,12 +723,11 @@ object RichMarkdownEngine {
   /** Memoized parse for settled turns (safe to pre-warm on `Dispatchers.Default` and read in O(1) on Main). */
   fun parseSettled(markdown: String, turnId: String = ""): List<RichBlock> {
     if (markdown.isEmpty()) return emptyList()
-    val cacheKey = "$turnId:${markdown.length}:${markdown.hashCode()}"
+    if (markdown.length > 65_536) return parseGrowing(markdown, turnId)
+    val cacheKey = turnId to markdown
     settledCache.get(cacheKey)?.let { return it }
     val built = parseGrowing(markdown, turnId)
-    if (markdown.length <= 65_536) {
-      settledCache.put(cacheKey, built)
-    }
+    settledCache.put(cacheKey, built)
     return built
   }
 
@@ -728,7 +736,7 @@ object RichMarkdownEngine {
    * complete stays on screen untouched when the reply ends.
    */
   fun parseGrowing(markdown: String, turnId: String = ""): List<RichBlock> =
-    buildRichBlocks(MarkdownParser.parseFull(markdown), keyPrefix = turnId.ifEmpty { "blk" }, cacheSyntax = true)
+    buildRichBlocks(MarkdownParser.parseFull(markdown), keyPrefix = turnId.ifEmpty { "blk" })
 
   /**
    * What a person typed: only complete code blocks are laid out, the rest stays as typed. As in the web's `fencedParts`,
@@ -761,7 +769,7 @@ object RichMarkdownEngine {
       }
       prose(prose, at)
       val language = lines[at].substring(fence).trim()
-      out.add(codeFence(id, out.size, MarkdownBlock.CodeFence(language, lines.subList(at + 1, end).joinToString("\n"), closed = true), cacheSyntax = true))
+      out.add(codeFence(id, out.size, MarkdownBlock.CodeFence(language, lines.subList(at + 1, end).joinToString("\n"), closed = true)))
       prose = end + 1
       at = prose
     }
@@ -770,67 +778,55 @@ object RichMarkdownEngine {
     return out
   }
 
-  private fun codeFence(keyPrefix: String, idx: Int, block: MarkdownBlock.CodeFence, cacheSyntax: Boolean): RichBlock.CodeFence {
-    val lines = block.code.split('\n')
-    val preview = if (lines.size > 18) lines.take(18).joinToString("\n") else block.code
-    val shouldCache = cacheSyntax && block.closed
-    val previewSpans = SyntaxHighlighter.tokenize(preview, block.language, cacheable = shouldCache)
-    val fullSpans = if (lines.size <= 18) previewSpans else if (shouldCache && block.code.length <= 24_000) {
-      SyntaxHighlighter.tokenize(block.code, block.language, cacheable = true)
-    } else null
-    return RichBlock.CodeFence(
-      stableKey = "$keyPrefix:code:$idx:${block.language}:${block.closed}:${block.code.hashCode()}",
-      language = block.language,
-      code = block.code,
-      closed = block.closed,
-      lineCount = lines.size,
-      previewCode = preview,
-      previewSpans = previewSpans,
-      fullSpans = fullSpans,
-    )
+  internal fun codeKey(keyPrefix: String, index: Int) = "$keyPrefix:code:$index"
+
+  private fun codeFence(keyPrefix: String, index: Int, block: MarkdownBlock.CodeFence): RichBlock.CodeFence {
+    val lines = CodeLines(block.language)
+    val code = block.code.split('\n')
+    (if (block.closed) code else code.dropLast(1)).forEach(lines::add)
+    return lines.block(codeKey(keyPrefix, index), block.closed, unfinished = if (block.closed) "" else code.last())
   }
 
   internal fun buildRichBlocks(
     rawBlocks: List<MarkdownBlock>,
     keyPrefix: String,
-    cacheSyntax: Boolean,
     startIndex: Int = 0,
   ): List<RichBlock> = rawBlocks.mapIndexed { offset, block ->
     val idx = startIndex + offset
     when (block) {
       is MarkdownBlock.Heading ->
-        RichBlock.Heading("$keyPrefix:h:$idx:${block.text.hashCode()}", block.level, parseInline(block.text), block.text)
+        RichBlock.Heading("$keyPrefix:h:$idx", block.level, parseInline(block.text), block.text)
       is MarkdownBlock.Paragraph ->
-        RichBlock.Paragraph("$keyPrefix:p:$idx:${block.text.hashCode()}", parseInline(block.text), block.text)
+        RichBlock.Paragraph("$keyPrefix:p:$idx", parseInline(block.text), block.text)
       is MarkdownBlock.Quote ->
-        RichBlock.Quote("$keyPrefix:q:$idx:${block.text.hashCode()}", parseInline(block.text), block.text)
+        RichBlock.Quote("$keyPrefix:q:$idx", parseInline(block.text), block.text)
       is MarkdownBlock.BulletList ->
         RichBlock.BulletList(
-          "$keyPrefix:ul:$idx:${block.items.hashCode()}",
+          "$keyPrefix:ul:$idx",
           block.items.map { RichListItem(parseInline(it.text), it.text, it.indent, it.checked) },
         )
       is MarkdownBlock.OrderedList ->
         RichBlock.OrderedList(
-          "$keyPrefix:ol:$idx:${block.items.hashCode()}",
+          "$keyPrefix:ol:$idx",
           block.start,
           block.items.map { RichListItem(parseInline(it.text), it.text, it.indent, it.checked) },
         )
       is MarkdownBlock.CodeFence -> {
         if (LatchUiParser.isFenceLanguage(block.language)) {
           RichBlock.GenerativeUi(
-            stableKey = "$keyPrefix:genui:$idx:${block.language.trim().lowercase()}",
+            stableKey = "$keyPrefix:genui:$idx",
             language = block.language.trim().lowercase(),
             source = block.code,
             closed = block.closed,
           )
         } else {
-          codeFence(keyPrefix, idx, block, cacheSyntax)
+          codeFence(keyPrefix, idx, block)
         }
       }
-      is MarkdownBlock.MermaidFence -> layoutMermaid("$keyPrefix:mmd:$idx:${block.source.hashCode()}", block)
+      is MarkdownBlock.MermaidFence -> layoutMermaid("$keyPrefix:mmd:$idx", block)
       is MarkdownBlock.Table ->
         RichBlock.Table(
-          stableKey = "$keyPrefix:tbl:$idx:${block.headers.hashCode()}:${block.rows.hashCode()}",
+          stableKey = "$keyPrefix:tbl:$idx",
           headers = block.headers.map(::parseInline),
           rows = block.rows.map { r -> r.map(::parseInline) },
         )
@@ -930,129 +926,16 @@ object RichMarkdownEngine {
   }
 }
 
-/**
- * Per-message incremental streaming Markdown parser matching iOS `PhoneRichText.stream` (`O(tail)` per tick!):
- * - Retains all closed leading `RichBlock`s **pointer-identically** across 30 Hz `PacedTextReveal` steps.
- * - Only parses the active tail suffix past the last safe closed block boundary (`\n\n` with balanced ``` fences
- *   where the suffix begins with an outermost heading, fence, or plain paragraph — never splitting a list or table!).
- */
-class StreamingMarkdownSession(private val streamKey: String = "live") {
-  private var committedPrefix: String = ""
-  private var committedBlocks: List<RichBlock> = emptyList()
-  private var lastInput: String = ""
-  private var lastResult: List<RichBlock> = emptyList()
-
-  fun reset() {
-    committedPrefix = ""
-    committedBlocks = emptyList()
-    lastInput = ""
-    lastResult = emptyList()
-  }
-
-  fun parseIncremental(markdown: String): List<RichBlock> {
-    if (markdown.isEmpty()) {
-      reset()
-      return emptyList()
-    }
-    if (markdown === lastInput || markdown == lastInput) return lastResult
-
-    if (committedPrefix.isNotEmpty() && !markdown.startsWith(committedPrefix)) {
-      committedPrefix = ""
-      committedBlocks = emptyList()
-    }
-
-    // Advance `committedPrefix` whenever new safe `\n\n` boundaries appear ahead of the active tail.
-    val nextCut = findSafeStreamingCut(markdown, minCut = committedPrefix.length)
-    if (nextCut > committedPrefix.length) {
-      val newlyClosedSlice = markdown.substring(committedPrefix.length, nextCut)
-      val newlyClosedRaw = MarkdownParser.parseFull(newlyClosedSlice)
-      val newlyClosedRich = RichMarkdownEngine.buildRichBlocks(
-        rawBlocks = newlyClosedRaw,
-        keyPrefix = "$streamKey:head",
-        cacheSyntax = true,
-        startIndex = committedBlocks.size,
-      )
-      committedBlocks = committedBlocks + newlyClosedRich
-      committedPrefix = markdown.substring(0, nextCut)
-    }
-
-    val tailText = markdown.substring(committedPrefix.length)
-    val tailBlocks = if (tailText.isBlank()) {
-      emptyList()
-    } else {
-      RichMarkdownEngine.buildRichBlocks(
-        rawBlocks = MarkdownParser.parseFull(tailText),
-        keyPrefix = "$streamKey:tail",
-        cacheSyntax = false,
-        startIndex = committedBlocks.size,
-      )
-    }
-
-    val combined = if (committedBlocks.isEmpty()) tailBlocks else committedBlocks + tailBlocks
-    lastInput = markdown
-    lastResult = combined
-    return combined
-  }
-
-  private fun findSafeStreamingCut(text: String, minCut: Int): Int {
-    // Only advance when the tail past `minCut` has grown past 240 chars so we batch closed blocks cleanly.
-    if (text.length - minCut < 240) return minCut
-    var searchFrom = text.length - 1
-    while (searchFrom > minCut) {
-      val split = text.lastIndexOf("\n\n", searchFrom)
-      if (split <= minCut) break
-      val candidateCut = split + 2
-      // `committedPrefix` (`[0, minCut)`) already ends at a line boundary with balanced fences,
-      // so scanning only `[minCut, candidateCut)` keeps cut discovery O(tail) instead of O(total).
-      if (candidateCut < text.length && isSafeTailStart(text, candidateCut) && hasBalancedCodeFences(text, minCut, candidateCut)) {
-        return candidateCut
-      }
-      searchFrom = split - 1
-    }
-    return minCut
-  }
-
-  private fun isSafeTailStart(text: String, cut: Int): Boolean {
-    var p = cut
-    while (p < text.length && (text[p] == '\n' || text[p] == '\r')) p++
-    if (p >= text.length) return false
-    val ch = text[p]
-    // Never cut immediately before a list continuation, blockquote, pipe table row, or indented block!
-    if (ch == '-' || ch == '*' || ch == '+' || ch == '>' || ch == '|' || ch == ' ' || ch == '\t') return false
-    if (ch.isDigit()) {
-      var d = p + 1
-      while (d < text.length && text[d].isDigit()) d++
-      if (d < text.length && text[d] == '.') return false
-    }
-    return true
-  }
-
-  private fun hasBalancedCodeFences(text: String, start: Int, end: Int): Boolean {
-    var fences = 0
-    var lineStart = start
-    while (lineStart < end) {
-      var p = lineStart
-      while (p < end && (text[p] == ' ' || text[p] == '\t')) p++
-      if (p + 3 <= end && text[p] == '`' && text[p + 1] == '`' && text[p + 2] == '`') {
-        fences++
-      }
-      val nl = text.indexOf('\n', lineStart)
-      if (nl < 0 || nl >= end) break
-      lineStart = nl + 1
-    }
-    return fences % 2 == 0
-  }
-}
-
 data class ProjectedToolCall(
   val id: String,
   val name: String,
   val displayCommand: String,
   val commandSpans: List<SyntaxSpan>,
   val shellWrapper: String?,
-  val status: String,
-  val outputPreview: String,
-  val ansiOutput: List<AnsiSegment>,
+  val state: ToolState,
+  /** All the Host sent of it, without the runtime's codes. */
+  val output: String,
+  val time: ToolTime? = null,
   val filePath: String? = null,
   val additions: Int = 0,
   val deletions: Int = 0,
@@ -1063,33 +946,86 @@ data class SteeredPromptNote(
   val text: String,
   val attachments: List<AttachmentLabel> = emptyList(),
   val delivery: String? = null,
-)
+  /** The turn waits for a command, which may go on in the background so that this is read. */
+  val waitsForCommand: Boolean = false,
+) {
+  /** What the clients say of it (`messageRow.copy.ts`). */
+  fun words(isZh: Boolean): String = when (delivery) {
+    "pending" -> if (isZh) "已提交，等待读取" else "Sent, awaiting pickup"
+    "consumed" -> if (isZh) "本轮已读取" else "Read this turn"
+    "not-delivered" -> if (isZh) "追加未送达" else "Addition not delivered"
+    "unknown" -> if (isZh) "未确认是否读取" else "Pickup unconfirmed"
+    else -> if (isZh) "已追加到本轮" else "Steered into turn"
+  }
+}
 
-data class SuggestedReply(
-  val messageId: String,
-  val title: String,
-  val options: List<String>,
-  val answer: String?,
-  val declined: Boolean,
-)
+/** A failure the Host noted in the turn. */
+data class FailureNote(val text: String, val resetsAt: Long?)
 
-/** Pair by field ID: a skipped field must not shift the later answers up by one. */
-private fun suggestedReplies(message: JsonObject, messageId: String): List<SuggestedReply> {
-  val questions = message["suggestedQuestions"] as? JsonArray ?: return emptyList()
-  val result = message["suggestedAnswer"] as? JsonObject
-  val answers = (result?.get("answers") as? JsonArray).orEmpty().take(10).filterIsInstance<JsonObject>()
-  val declined = (result?.get("declined") as? JsonPrimitive)?.booleanOrNull == true
-  return questions.take(10).mapIndexedNotNull { i, item ->
-    val choice = item as? JsonObject ?: return@mapIndexedNotNull null
-    val title = choice["title"]?.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 1000 } ?: return@mapIndexedNotNull null
-    val options = (choice["options"] as? JsonArray).orEmpty().take(20).mapNotNull { option ->
-      option.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 500 }?.let(SecurityText::escapeSecurityText)
+/** Questions of an agent's, as one line that opens to them: those beside a reply, or the one its turn `waited` for, which stands before the reply it led to. */
+data class QuestionRecord(val messageId: String, val state: State, val rows: List<Row>, val waited: Boolean = false) {
+  enum class State { OPEN, ANSWERED, SKIPPED }
+
+  data class Row(val title: String, val options: List<String>, val answer: String?)
+
+  companion object {
+    /** The questions a reply came with (`Message.suggestedQuestions`), answered or not. */
+    fun beside(message: JsonObject, messageId: String): QuestionRecord? {
+      val questions = message["suggestedQuestions"] as? JsonArray ?: return null
+      val result = message["suggestedAnswer"] as? JsonObject
+      val answers = answers(result)
+      val rows = questions.take(10).mapIndexedNotNull { i, item ->
+        val choice = item as? JsonObject ?: return@mapIndexedNotNull null
+        val title = choice["title"]?.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 1000 } ?: return@mapIndexedNotNull null
+        val options = (choice["options"] as? JsonArray).orEmpty().take(20).mapNotNull { option ->
+          option.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 500 }?.let(SecurityText::escapeSecurityText)
+        }
+        // Paired by ID: a skipped question must not shift the later answers up by one.
+        Row(SecurityText.escapeSecurityText(title), options, answers.firstOrNull { it["questionId"]?.strOrNull() == "q$i" }?.let(::said))
+      }
+      if (rows.isEmpty()) return null
+      return QuestionRecord(messageId, if (declined(result)) State.SKIPPED else if (rows.any { it.answer != null }) State.ANSWERED else State.OPEN, rows)
     }
-    val answer = answers.firstOrNull { it["questionId"]?.strOrNull() == "q$i" }?.let { row ->
-      val selected = (row["choices"] as? JsonArray).orEmpty().mapNotNull { it.strOrNull() }
-      (selected + listOfNotNull(row["other"]?.strOrNull())).joinToString(", ").takeIf { it.isNotBlank() }
+
+    /**
+     * The row of a question once it was answered (`QuestionResult` in the protocol). Null while it is open, and when it
+     * closed without an answer: that row has words of its own.
+     */
+    fun asked(message: JsonObject, messageId: String): QuestionRecord? {
+      if (message["toolName"]?.strOrNull() != "ask_user" || message["state"]?.strOrNull() != "completed") return null
+      val text = message["text"]?.strOrNull()?.takeIf { it.startsWith("{\"kind\":\"latch.question-result\"") } ?: return null
+      // The Host keeps up to 100,000 characters of a result. One that came cut says only that there was an answer.
+      val result = try { NativeJson.decodeString(text, 400_000) as? JsonObject } catch (_: Exception) { null }
+        ?: return QuestionRecord(messageId, State.ANSWERED, emptyList(), waited = true)
+      if (declined(result)) return QuestionRecord(messageId, State.SKIPPED, emptyList(), waited = true)
+      val rows = answers(result).mapNotNull { answer ->
+        answer["label"]?.strOrNull()?.let { Row(SecurityText.escapeSecurityText(it), emptyList(), said(answer)) }
+      }
+      return QuestionRecord(messageId, if (rows.isEmpty()) State.SKIPPED else State.ANSWERED, rows, waited = true)
     }
-    SuggestedReply(messageId, SecurityText.escapeSecurityText(title), options, answer?.let(SecurityText::escapeSecurityText), declined)
+
+    private fun answers(result: JsonObject?) = (result?.get("answers") as? JsonArray).orEmpty().take(50).filterIsInstance<JsonObject>()
+
+    private fun declined(result: JsonObject?) = (result?.get("declined") as? JsonPrimitive)?.booleanOrNull == true
+
+    private fun said(answer: JsonObject): String? {
+      val chosen = (answer["choices"] as? JsonArray).orEmpty().mapNotNull { it.strOrNull() }
+      return (chosen + listOfNotNull(answer["other"]?.strOrNull())).joinToString(", ").takeIf { it.isNotBlank() }?.let(SecurityText::escapeSecurityText)
+    }
+  }
+}
+
+/** Why a Harness began a turn that nobody wrote a message for (`Message.ownTurn`). A cause this version does not know is `OTHER`. */
+enum class OwnTurnCause(val key: String) {
+  TIMER("timer"), BACKGROUND("background"), GOAL("goal"), OTHER("other"),
+  ;
+
+  companion object {
+    fun of(message: JsonObject): OwnTurnCause? {
+      val own = message["ownTurn"] as? JsonObject ?: return null
+      val cause = own["cause"]?.strOrNull()
+      return entries.firstOrNull { it.key == cause } ?: OTHER
+    }
   }
 }
 
@@ -1111,15 +1047,22 @@ class ProjectedTurn internal constructor(
   val toolCalls: List<ProjectedToolCall>,
   val uiCards: List<ProjectedUiCard> = emptyList(),
   val sessionEvidence: List<SessionEvidence> = emptyList(),
-  val suggestedReplies: List<SuggestedReply> = emptyList(),
+  val questionRecords: List<QuestionRecord> = emptyList(),
   val proposedPlan: Boolean = false,
+  /** Set when the Harness opened the turn by itself: there are no words of the person's then. */
+  val ownTurn: OwnTurnCause? = null,
+  /** The person's message started on an empty context. */
+  val freshContext: Boolean = false,
+  /** The Harness never got the person's message. */
+  val undelivered: Boolean = false,
+  val failures: List<FailureNote> = emptyList(),
   val subagentLinks: List<Pair<String, String>>, // sessionId to title
   val assistantText: String,
   val assistantBlocks: List<RichBlock>,
   val assistantFileCandidates: List<String>,
   val assistantAttachments: List<AttachmentLabel>,
   val changedFilePaths: List<String>,
-  val outcome: String, // "completed" | "failed" | "stopped" | "running"
+  val outcome: String, // "completed" | "failed" | "stopped" | "interrupted"
   internal val fingerprint: TurnFingerprint,
 ) {
   override fun equals(other: Any?): Boolean =
@@ -1139,8 +1082,13 @@ internal data class TurnFingerprint(
   val toolFingerprint: Int,
   val uiCardFingerprint: Int = 0,
   val sessionEvidence: List<SessionEvidence> = emptyList(),
-  val suggestedReplies: List<SuggestedReply> = emptyList(),
+  val questionRecords: List<QuestionRecord> = emptyList(),
   val proposedPlan: Boolean = false,
+  val ownTurn: OwnTurnCause? = null,
+  val freshContext: Boolean = false,
+  /** The Harness never got the person's message. */
+  val undelivered: Boolean = false,
+  val failures: List<FailureNote> = emptyList(),
   val subagentLinks: List<Pair<String, String>>,
   val assistantText: String,
   val assistantAttachments: List<AttachmentLabel>,
@@ -1161,6 +1109,11 @@ class ConversationProjectionGate {
       summary?.get("runId") ?: (summary?.get("live") as? JsonObject)?.get("runId"), detail["liveMessageId"],
       detail["messages"] ?: detail["rows"], detail["messageWindow"],
       detail["approvals"], detail["questions"], detail["queue"], detail["queueRevision"],
+      detail["commands"], detail["skills"], detail["goal"], detail["clearContext"], detail["contextCleared"], detail["background"],
+      detail["config"], detail["startChoices"], detail["permission"], summary?.get("account"), summary?.get("permissionDrift"),
+      summary?.get("harnessId"), summary?.get("level"), summary?.get("mode"), summary?.get("archived"),
+      JsonPrimitive((detail["activity"] as? JsonObject)?.get("phase") == JsonPrimitive("cancelling")),
+      summary?.get("runEnd"), summary?.get("runOutcome"), summary?.get("board"),
     )
     if (!force && current?.cached == cached && current?.fields == fields) return null
     return Ticket(fields, cached).also { current = it }
@@ -1191,12 +1144,13 @@ object TranscriptTurnProjector {
     if (rawMessages.isEmpty()) return emptyList()
     val prevById = previousTurns.associateBy { it.id }
 
-    // Partition raw messages into logical turn buckets: each non-steered `role == "user"` message opens a turn.
+    // Partition raw messages into logical turn buckets: a non-steered `role == "user"` message opens a turn, and so does
+    // the row of a turn the Harness began by itself (`opensTurn` in `packages/protocol`).
     val buckets = ArrayList<MutableList<JsonObject>>()
     for (msg in rawMessages) {
       val role = msg["role"]?.strOrNull() ?: "assistant"
       val steered = (msg["steered"] as? JsonPrimitive)?.booleanOrNull == true
-      if (role == "user" && !steered) {
+      if (role == "user" && !steered || OwnTurnCause.of(msg) != null) {
         buckets.add(mutableListOf(msg))
       } else if (buckets.isEmpty()) {
         buckets.add(mutableListOf(msg))
@@ -1219,23 +1173,29 @@ object TranscriptTurnProjector {
     val first = bucket.firstOrNull() ?: return null
     val firstRole = first["role"]?.strOrNull() ?: "assistant"
     val firstSteered = (first["steered"] as? JsonPrimitive)?.booleanOrNull == true
-    val hasOpener = firstRole == "user" && !firstSteered
+    val ownTurn = OwnTurnCause.of(first)
+    val asked = ownTurn == null && firstRole == "user" && !firstSteered
+    val hasOpener = ownTurn != null || asked
 
     val turnId = (if (hasOpener) first["id"]?.strOrNull() else bucket.first()["id"]?.strOrNull()) ?: return null
     val turnRecordId = if (hasOpener) first["turnId"]?.strOrNull() else null
-    val userMessageId = if (hasOpener) turnId else null
-    val userText = if (hasOpener) (first["text"]?.strOrNull() ?: first["content"]?.strOrNull() ?: "") else ""
-    val userAttachments = if (hasOpener) AttachmentLabel.fromMessage(first) else emptyList()
-    val userTimestamp = if (hasOpener) (first["createdAt"]?.strOrNull() ?: first["timestamp"]?.strOrNull()) else null
+    val userMessageId = if (asked) turnId else null
+    val userText = if (asked) (first["text"]?.strOrNull() ?: first["content"]?.strOrNull() ?: "") else ""
+    val userAttachments = if (asked) AttachmentLabel.fromMessage(first) else emptyList()
+    val userTimestamp = if (asked) (first["createdAt"]?.strOrNull() ?: first["timestamp"]?.strOrNull()) else null
+    val freshContext = asked && (first["freshContext"] as? JsonPrimitive)?.booleanOrNull == true
+
+    val undelivered = asked && first["steerDelivery"]?.strOrNull() == "not-delivered"
 
     val steeredNotes = ArrayList<SteeredPromptNote>()
     val reasoningParts = ArrayList<String>()
     val toolCalls = ArrayList<ProjectedToolCall>()
     val uiCards = ArrayList<ProjectedUiCard>()
-    val suggestions = ArrayList<SuggestedReply>()
+    val questions = ArrayList<QuestionRecord>()
     var proposedPlan = false
     val subagents = ArrayList<Pair<String, String>>()
     val proseParts = ArrayList<String>()
+    val failures = ArrayList<FailureNote>()
     val assistantAttachments = ArrayList<AttachmentLabel>()
     val changedFiles = LinkedHashSet<String>()
     var outcome = "completed"
@@ -1250,18 +1210,28 @@ object TranscriptTurnProjector {
       var repeatsQuestions = false
       if (rawRole == "assistant") {
         if ((m["proposedPlan"] as? JsonPrimitive)?.booleanOrNull == true) proposedPlan = true
-        val batch = suggestedReplies(m, mid)
-        if (batch.isNotEmpty()) {
-          suggestions.addAll(batch)
-          repeatsQuestions = rawText == batch.joinToString("\n") { it.title } ||
-            rawText == batch.joinToString("\n\n") { it.title + it.options.joinToString("") { option -> "\n- $option" } }
+        QuestionRecord.beside(m, mid)?.let { record ->
+          questions.add(record)
+          repeatsQuestions = rawText == record.rows.joinToString("\n") { it.title } ||
+            rawText == record.rows.joinToString("\n\n") { it.title + it.options.joinToString("") { option -> "\n- $option" } }
         }
       }
-      if (msgState == "failed") outcome = "failed"
-      else if (msgState == "cancelled" || msgState == "stopped") outcome = "stopped"
+      // A tool that failed is a step of the turn, not its end.
+      if (rawRole == "assistant" || rawRole == "system") outcome = when {
+        outcome == "interrupted" || (m["interrupted"] as? JsonPrimitive)?.booleanOrNull == true -> "interrupted"
+        outcome == "stopped" || rawRole == "assistant" && msgState == "cancelled" -> "stopped"
+        msgState == "failed" -> "failed"
+        else -> outcome
+      }
+      if (TurnEnd.isFailureNote(m)) {
+        failures.add(FailureNote(SecurityText.escapeSecurityText(rawText.trim()), FastTime.parseIsoEpochMs(m["resetsAt"]?.strOrNull())))
+        continue
+      }
 
       if (rawRole == "user" && steered) {
-        steeredNotes.add(SteeredPromptNote(mid, rawText, AttachmentLabel.fromMessage(m), m["steerDelivery"]?.strOrNull()))
+        val delivery = m["steerDelivery"]?.strOrNull()
+        steeredNotes.add(SteeredPromptNote(mid, rawText, AttachmentLabel.fromMessage(m), delivery,
+          waitsForCommand = delivery == "pending" && m["steerWaitsFor"]?.strOrNull() == "command"))
         continue
       }
 
@@ -1283,7 +1253,6 @@ object TranscriptTurnProjector {
           val tid = to["id"]?.strOrNull() ?: "$mid:${toolCalls.size}"
           val rawCmd = to["command"]?.strOrNull() ?: to["title"]?.strOrNull() ?: tname
           val unwrapped = ShellUnwrap.unwrap(rawCmd)
-          val outPreview = (to["output"]?.strOrNull() ?: to["result"]?.strOrNull() ?: "").take(2400)
           val path = to["path"]?.strOrNull()
           if (path != null) changedFiles.add(path)
           toolCalls.add(
@@ -1293,9 +1262,8 @@ object TranscriptTurnProjector {
               displayCommand = unwrapped.command,
               commandSpans = SyntaxHighlighter.tokenizeShell(unwrapped.command),
               shellWrapper = unwrapped.shell,
-              status = to["status"]?.strOrNull() ?: "done",
-              outputPreview = outPreview,
-              ansiOutput = AnsiParser.parse(outPreview.take(800)),
+              state = ToolState.reported(to["status"]?.strOrNull()),
+              output = to["output"]?.strOrNull() ?: to["result"]?.strOrNull() ?: "",
               filePath = path,
               additions = (to["additions"] as? JsonPrimitive)?.intOrNull ?: 0,
               deletions = (to["deletions"] as? JsonPrimitive)?.intOrNull ?: 0,
@@ -1320,11 +1288,15 @@ object TranscriptTurnProjector {
           extractedTools++
           continue
         }
-        val tname = singleToolObj?.get("name")?.strOrNull() ?: "tool"
-        if (tname != "ask_user") {
+        val tname = m["toolName"]?.strOrNull() ?: singleToolObj?.get("name")?.strOrNull() ?: "tool"
+        val answered = QuestionRecord.asked(m, mid)
+        if (answered != null) questions.add(answered)
+        // While it is open its card stands below the conversation; one that closed without an answer stays a step that says so.
+        if (tname != "ask_user" || answered == null && msgState in setOf("cancelled", "failed")) {
           val rawCmd = singleToolObj?.get("command")?.strOrNull() ?: singleToolObj?.get("title")?.strOrNull() ?: tname
           val unwrapped = ShellUnwrap.unwrap(rawCmd)
-          val outPreview = (singleToolObj?.get("output")?.strOrNull() ?: rawText).take(2400)
+          val report = ToolState.report(m, rawText)
+          val state = ToolState.of(m, report)
           val path = singleToolObj?.get("path")?.strOrNull()
           if (path != null) changedFiles.add(path)
           (singleToolObj?.get("diffs") as? JsonArray)?.forEach { dEl ->
@@ -1337,9 +1309,9 @@ object TranscriptTurnProjector {
               displayCommand = unwrapped.command,
               commandSpans = SyntaxHighlighter.tokenizeShell(unwrapped.command),
               shellWrapper = unwrapped.shell,
-              status = singleToolObj?.get("status")?.strOrNull() ?: "done",
-              outputPreview = outPreview,
-              ansiOutput = AnsiParser.parse(outPreview.take(800)),
+              state = state,
+              output = ToolState.withoutCode(report),
+              time = ToolTime.of(m, state),
               filePath = path,
             ),
           )
@@ -1370,8 +1342,9 @@ object TranscriptTurnProjector {
       combinedReasoning == null &&
       toolCalls.isEmpty() &&
       uiCards.isEmpty() &&
-      suggestions.isEmpty() &&
+      questions.isEmpty() &&
       steeredNotes.isEmpty() &&
+      failures.isEmpty() &&
       assistantAttachments.isEmpty() &&
       subagents.isEmpty()
     ) {
@@ -1380,7 +1353,7 @@ object TranscriptTurnProjector {
 
     val evidence = SessionEvidence.collect(bucket)
     val toolFp = toolCalls.fold(1) { acc, tc ->
-      31 * acc + tc.id.hashCode() + tc.status.hashCode() + tc.outputPreview.length + tc.displayCommand.hashCode()
+      31 * acc + tc.id.hashCode() + tc.state.hashCode() + tc.time.hashCode() + tc.output.hashCode() + tc.displayCommand.hashCode()
     }
     val uiFp = uiCards.fold(1) { acc, card -> 31 * acc + card.hashCode() }
     val fp = TurnFingerprint(
@@ -1394,8 +1367,12 @@ object TranscriptTurnProjector {
       toolFingerprint = toolFp,
       uiCardFingerprint = uiFp,
       sessionEvidence = evidence,
-      suggestedReplies = suggestions,
+      questionRecords = questions,
       proposedPlan = proposedPlan,
+      ownTurn = ownTurn,
+      freshContext = freshContext,
+      undelivered = undelivered,
+      failures = failures,
       subagentLinks = subagents,
       assistantText = combinedProse,
       assistantAttachments = assistantAttachments,
@@ -1423,8 +1400,12 @@ object TranscriptTurnProjector {
       toolCalls = toolCalls,
       uiCards = uiCards,
       sessionEvidence = evidence,
-      suggestedReplies = suggestions,
+      questionRecords = questions,
       proposedPlan = proposedPlan,
+      ownTurn = ownTurn,
+      freshContext = freshContext,
+      undelivered = undelivered,
+      failures = failures,
       subagentLinks = subagents,
       assistantText = combinedProse,
       assistantBlocks = blocks,

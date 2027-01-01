@@ -47,7 +47,19 @@ interface HarnessSetup {
   agent: { command: (binary: string) => string; args: string[] }
   homes: string[]
   config: Array<{ configId: string; value: string }>
+  /** The reply that fills the window, where the one every other harness gets says nothing: see `FILL`. */
+  fill?: Fill
 }
+
+/** How much of the window the filling turn's usage takes, and how often its reply repeats its words (11 tokens each). */
+interface Fill {
+  share: number
+  repeats: number
+}
+
+// Long in fact, about 37,000 tokens of text, so a harness that keeps the newest part of a conversation word for word (pi
+// keeps 20,000 tokens) has an older part left to summarise.
+const FILL: Fill = { share: 0.97, repeats: 3400 }
 
 const HOMES = ['HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME']
 const HARNESSES: Record<string, HarnessSetup> = {
@@ -90,6 +102,9 @@ const HARNESSES: Record<string, HarnessSetup> = {
     agent: { command: () => 'dsh', args: ['--profile', 'acp'] },
     homes: [...HOMES, 'DSH_HOME'],
     config: [],
+    // From 0.4.0 it writes a summary only in what the conversation leaves free of the window, and a service that keeps to
+    // the 16,000 tokens it asks for in a window of 64,000 never fills one in a single reply.
+    fill: { share: 0.75, repeats: 1300 },
   },
 }
 
@@ -390,7 +405,7 @@ function failureBody(wire: ModelWire, failure: Exclude<Failure, 'cut' | 'circuit
   }
 }
 
-function plan(failure?: Failure) {
+function plan(failure?: Failure, fill = FILL) {
   return (request: UpstreamRequest): UpstreamReply => {
     const said = userText(request.wire, request.body)
     const latest = [FAIL_PROMPT, HOLD_PROMPT, AFTER_PROMPT, INFLATE_PROMPT, ...PROMPTS.toReversed()].find(prompt => said.includes(prompt))
@@ -412,16 +427,14 @@ function plan(failure?: Failure) {
       const tool = shellTool(request.body)
       if (tool) return { reasoning: 'I will run the probe.', tool }
     }
-    // The turn that fills the window says so in its usage and is long in fact: about 37,000 tokens of text, so a harness
-    // that keeps the newest part of a conversation word for word (pi keeps 20,000 tokens, dsh 16% of the window) has an
-    // older part left to summarise. Summary requests are answered like any other side request.
+    // The turn that fills the window says so in its usage. Summary requests are answered like any other side request.
     const inflating = main && latest === INFLATE_PROMPT && !endsWithToolResult(request.wire, request.body) && !summaryLike(request)
     return {
       reasoning: main ? 'Short thought before answering.' : undefined,
       text: inflating
-        ? `Measured gateway answer, long on purpose. ${'measured filler words keep this answer long '.repeat(3400)}`
+        ? `Measured gateway answer, long on purpose. ${'measured filler words keep this answer long '.repeat(fill.repeats)}`
         : 'Measured gateway answer in one short sentence here.',
-      ...(inflating ? { inflate: Math.round(WINDOW * 0.97) } : {}),
+      ...(inflating ? { inflate: Math.round(WINDOW * fill.share) } : {}),
     }
   }
 }
@@ -455,7 +468,10 @@ else
       const root = await mkdtemp(join(tmpdir(), 'latch-gw-efficiency-'))
       await homes(root, setup.homes)
       const ups: RecordingUpstream[] = []
-      const upstream = await startRecordingUpstream({ plan: plan(), usageShape: harness === 'dsh' ? 'deepseek' : 'openai' })
+      const upstream = await startRecordingUpstream({
+        plan: plan(undefined, HARNESSES[harness]!.fill),
+        usageShape: harness === 'dsh' ? 'deepseek' : 'openai',
+      })
       ups.push(upstream)
       traces.length = 0
       const host = await startTestHost({

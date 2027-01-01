@@ -21,7 +21,7 @@ public enum PhoneFailures {
         // Pending approvals answered on the Mac make room again, so a read is worth retrying.
         case .unavailable, .busy, .eventOverflow, .tooLarge:
             return .notice(retry: retryable)
-        case .unsupported, .changedElsewhere, .notStoppable, .declined, .expired:
+        case .unsupported, .changedElsewhere, .notStoppable, .workNotStoppable, .commandNotMovable, .sessionArchived, .declined, .expired:
             return .notice(retry: false)
         }
     }

@@ -29,7 +29,8 @@ import { AppError, type ModelMessage, type TeamPlanningRequest, type ToolCall } 
 import type { AtomicWriteFs } from './node-kit/atomic.ts'
 import { blockingSection, timedSync } from './node-kit/blocking.ts'
 import { sha256Hex } from './node-kit/digest.ts'
-import { SessionFilesError, sessionFiles } from './node-kit/session-files.ts'
+import { SessionFilesError } from './node-kit/session-directory.ts'
+import { sessionFiles } from './node-kit/session-files.ts'
 import { ERROR_CODE, runEndSchema } from './run-end.ts'
 
 export interface StoredHistory extends Omit<ModelMessage, 'attachments'> {
@@ -278,6 +279,7 @@ const messageSchema = z.object({
   state: z.enum(['queued', 'awaiting-approval', 'running', 'completed', 'failed', 'cancelled']).optional(),
   interrupted: z.literal(true).optional(),
   errorCode: z.string().regex(ERROR_CODE).optional(),
+  resetsAt: z.string().max(64).optional(),
   reasoning: z.string().optional(),
   tool: toolDetailSchema.optional(),
   usage: usageSchema.optional(),
@@ -516,6 +518,8 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
   /** Receipt keys the index on disk holds, as last read or written: a receipt leaves a session's file only once in here. */
   let durableIndex = new Set<string>()
   let heldIds: readonly string[] = []
+  /** A commit failed part way: what follows is measured by its state, so the next one writes everything. */
+  let incomplete = false
   /**
    * A session created before its first message carried the request (versions before 2026-12) has a creation receipt
    * nothing identifies. Its receipts read at load that are not steers may be that one, so they stay in the index,
@@ -584,7 +588,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
     return serializedIndex(async () => {
       if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
       const done = blockingSection('store.write.prepare')
-      const immutable = commitOptions?.immutableTasks === true
+      const immutable = commitOptions?.immutableTasks === true && !incomplete
       const ids = Object.keys(state.tasks)
       const previousIds = Object.keys(lastTasks)
       const reordered = ids.length !== previousIds.length || ids.some((id, i) => previousIds[i] !== id)
@@ -653,15 +657,23 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
       lastReceiptsRef = state.receipts
       lastTombstones = state.tombstones ? { ...state.tombstones } : undefined
       done(sessions.length)
-      await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
+      try {
+        await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
+      } catch (error) {
+        incomplete = true
+        for (const id of moving) misplaced.add(id)
+        throw error
+      }
+      incomplete = false
       if (header !== undefined) durableIndex = new Set(Object.keys(index))
     })
   }
 
-  function currentIndexReceipts(): RuntimeState['receipts'] {
+  /** What the index holds once `goneId`, if any, is removed. */
+  function currentIndexReceipts(goneId?: string): RuntimeState['receipts'] {
     const index: RuntimeState['receipts'] = {}
     for (const [key, receipt] of Object.entries(lastReceipts)) {
-      if (!Object.hasOwn(lastTasks, receipt.taskId) || createKeys.has(key)) index[key] = receipt
+      if (receipt.taskId === goneId || !Object.hasOwn(lastTasks, receipt.taskId) || createKeys.has(key)) index[key] = receipt
     }
     return index
   }
@@ -697,21 +709,19 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
     async commitCreate(sessionId, task, receiptKey, receipt) {
       await serializedIndex(async () => {
         if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
-        if (sessionId !== undefined && task !== undefined) {
-          lastTasks[sessionId] = task
-          createKeys.add(receiptKey)
-        } else if (!Object.hasOwn(lastTasks, receipt.taskId) || createKeys.has(receiptKey)) {
-          createKeys.add(receiptKey)
-        }
+        const created = sessionId !== undefined && task !== undefined
+        // Kept only once it is on disk: a creation that fails leaves nothing of it for a later write.
+        const index = { ...currentIndexReceipts(), [receiptKey]: receipt }
+        const order = Object.keys(lastTasks)
+        await files.commit({
+          sessions: created ? [[sessionId, sessionStateText(task, undefined)]] : [],
+          order: created ? [...order, sessionId] : order,
+          header: headerText(index, lastTombstones),
+        })
+        if (created) lastTasks[sessionId] = task
+        createKeys.add(receiptKey)
         lastReceipts[receiptKey] = receipt
         lastReceiptsRef = undefined
-        const index = currentIndexReceipts()
-        const header = headerText(index, lastTombstones)
-        const sessions =
-          sessionId !== undefined && task !== undefined
-            ? ([[sessionId, sessionStateText(task, receiptGroups.get(sessionId))]] as const)
-            : ([] as const)
-        await files.commit({ sessions, order: Object.keys(lastTasks), header })
         durableIndex = new Set(Object.keys(index))
       })
     },
@@ -719,14 +729,18 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
     async commitRemove(sessionId, deletedAt) {
       await serializedIndex(async () => {
         if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
+        const index = currentIndexReceipts(sessionId)
+        const tombstones = { ...lastTombstones, [sessionId]: { deletedAt } }
+        await files.commit({
+          sessions: [],
+          order: Object.keys(lastTasks).filter(id => id !== sessionId),
+          header: headerText(index, tombstones),
+        })
         delete lastTasks[sessionId]
         ownReceipts.delete(sessionId)
         receiptGroups.delete(sessionId)
-        lastTombstones = { ...(lastTombstones ?? {}), [sessionId]: { deletedAt } }
+        lastTombstones = tombstones
         lastReceiptsRef = undefined
-        const index = currentIndexReceipts()
-        const header = headerText(index, lastTombstones)
-        await files.commit({ sessions: [], order: Object.keys(lastTasks), header })
         durableIndex = new Set(Object.keys(index))
       })
     },

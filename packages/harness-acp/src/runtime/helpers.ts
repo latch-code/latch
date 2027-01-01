@@ -1,7 +1,7 @@
 /** Small pure helpers over rows, calls and answers. */
 import { createHash } from 'node:crypto'
-import type { DriverTaskSummary, PlanEntry } from '@latch-code/protocol'
-import type { ToolState } from '../mapping.ts'
+import { opensTurn, type DriverTaskSummary, type PlanEntry } from '@latch-code/protocol'
+import { settleToolMessage, toolRowMayHaveRun, type ToolState } from '../mapping.ts'
 import type { ToolFields } from '../protocol.ts'
 import { editableRow, type RowDraft, type StoredRow } from '../rows.ts'
 import { editableSteps, MAX_DEPTH, settleSubagent, unsettled, type Child } from '../subagents.ts'
@@ -61,7 +61,11 @@ export function isObject(value: unknown): boolean {
 
 /** Stops waiting on `promise` once `signal` aborts; the work itself continues for other waiters. */
 export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason)
+  if (signal.aborted) {
+    // Nobody waits for it any more, and it mostly fails for the same reason: not an error nobody handled.
+    promise.catch(() => {})
+    return Promise.reject(signal.reason)
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(signal.reason)
     signal.addEventListener('abort', onAbort, { once: true })
@@ -87,14 +91,25 @@ export function hasUnsettledChildren(live: Live | undefined, taskId: string): bo
   return false
 }
 
+/** A subagent that says nothing for this long keeps no process: it may be lost. */
+const CHILD_SILENCE_MS = 60 * 60_000
+
+/** Whether an idle process waits `ms` more for a subagent that it announced and nobody is stopping. */
+export const waitsForChild = (live: Live, taskId: string, now: number, ms: number): boolean =>
+  [...live.children.values()].some(
+    ({ taskId: owner, ended, stopping, heardAt = 0 }) => owner === taskId && !ended && !stopping && now + ms <= heardAt + CHILD_SILENCE_MS,
+  )
+
 /**
- * Settles every subagent row that still says it is working, with its unfinished calls, once the process that ran it is
- * gone: nobody can say what it did. Returns how many rows it settled.
+ * Settles every subagent row that still says it is working, with its unfinished calls, and every call that still runs,
+ * once the process that ran them is gone: nobody can say what they did. Returns how many rows it settled.
  */
 export function settleLostSubagents(task: AcpTask, at: string): number {
   let changed = 0
   for (const [index, message] of task.messages.entries())
-    if (message.subagent && unsettled(message, true) && settleSubagent(editableRow(task.messages, index), at, true)) changed++
+    if (message.subagent) {
+      if (unsettled(message, true) && settleSubagent(editableRow(task.messages, index), at, true)) changed++
+    } else if (toolRowMayHaveRun(message) && settleToolMessage(editableRow(task.messages, index), at)) changed++
   return changed
 }
 
@@ -111,7 +126,7 @@ export function previousTurnPlan(messages: readonly StoredRow[], beforeMessageId
       if (message.id === beforeMessageId) seenCurrent = true
       continue
     }
-    if (message.role === 'user' && !message.steered && message.turn?.plan?.length) return message.turn.plan
+    if (opensTurn(message) && message.turn?.plan?.length) return message.turn.plan
   }
   return undefined
 }
@@ -131,6 +146,11 @@ export function editableChildRow(task: AcpTask, child: Child): RowDraft | undefi
   if (!childRow(task, child)) return undefined
   const holder = child.parent && child.depth <= MAX_DEPTH ? editableChildRow(task, child.parent)! : undefined
   return editableRow(holder ? editableSteps(holder) : task.messages, child.rowIndex!)
+}
+
+/** The row that what `child` sends of its work is written to: none for one whose steps are read from a record. */
+export function reportedRow(task: AcpTask, child: Child): RowDraft | undefined {
+  return child.recorded ? undefined : editableChildRow(task, child)
 }
 
 /** Top-level index in `task.messages` containing `child`'s subagent tree, or undefined if not resolved. */

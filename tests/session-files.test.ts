@@ -300,13 +300,7 @@ function created(id: string, text = id): { task: StoredTask; key: string } {
   return { task: made, key: createReceiptKey(`${id}-request`) }
 }
 
-describe('session files, by the form a state is given in', () => {
-  /** The bytes of `text` cut at these places, inside a character where one falls there. */
-  function pieces(text: string, ...cuts: number[]): Uint8Array[] {
-    const bytes = Buffer.from(text, 'utf8')
-    return [0, ...cuts].map((from, index) => bytes.subarray(from, cuts[index] ?? bytes.length))
-  }
-
+describe('session files', () => {
   async function opened(dataDir: string, fs: AtomicWriteFs) {
     const files = sessionFiles({ directory: join(dataDir, 'runtime-store'), legacyFile: join(dataDir, 'none.json'), emptyHeader: '{}', fs })
     await files.open({
@@ -318,57 +312,7 @@ describe('session files, by the form a state is given in', () => {
     return files
   }
 
-  it('writes a state in pieces as the file its text gives, small or large, and neither again while it is the same', async () => {
-    const dataDir = await directory()
-    const { fs, renamed } = recording(dataDir)
-    const files = await opened(dataDir, fs)
-    const small = JSON.stringify({ task: { text: '旧😀 small' } })
-    const large = JSON.stringify({ task: { text: `${'x'.repeat(8 * 1024 * 1024)}新🍵` } })
-    const order = ['session-small', 'session-large']
-    const fileOf = (id: string) => readFile(join(dataDir, 'runtime-store', sessionPath(id)))
-    await files.commit({
-      sessions: [
-        ['session-small', pieces(small, 1, 19, 20)],
-        ['session-large', pieces(large, 5, 8 * 1024 * 1024)],
-      ],
-      order,
-      header: '{}',
-    })
-    expect((await fileOf('session-small')).toString('utf8')).toBe(`{"id":"session-small","state":${small}}\n`)
-    expect(sha256Hex(await fileOf('session-large'))).toBe(sha256Hex(`{"id":"session-large","state":${large}}\n`))
-    expect(files.sizes().get('session-small')).toBe((await fileOf('session-small')).length)
-    expect(files.sizes().get('session-large')).toBe((await fileOf('session-large')).length)
-
-    // The same state in other pieces, or as its text, is the file that is there.
-    renamed.length = 0
-    await files.commit({
-      sessions: [
-        ['session-small', pieces(small)],
-        ['session-large', large],
-      ],
-      order,
-    })
-    await files.commit({
-      sessions: [
-        ['session-small', small],
-        ['session-large', pieces(large, 3)],
-      ],
-      order,
-    })
-    expect(renamed).toEqual([])
-    const changed = small.replace('small', 'changed')
-    await files.commit({
-      sessions: [
-        ['session-small', pieces(changed, 7)],
-        ['session-large', pieces(large)],
-      ],
-      order,
-    })
-    expect(renamed).toEqual([sessionPath('session-small')])
-    expect((await fileOf('session-small')).toString('utf8')).toBe(`{"id":"session-small","state":${changed}}\n`)
-  })
-
-  it('encodes a small session once: the bytes that were hashed are the ones written, for a text and for pieces', async () => {
+  it('encodes a small session once: the bytes that were hashed are the ones written', async () => {
     const dataDir = await directory()
     const { fs } = recording(dataDir)
     const written: Array<string | Uint8Array> = []
@@ -385,13 +329,11 @@ describe('session files, by the form a state is given in', () => {
     }
     const files = await opened(dataDir, fs)
     const text = JSON.stringify({ task: { text: '旧😀 as a text' } })
-    const inPieces = JSON.stringify({ task: { text: '新🍵 in pieces' } })
     const alone = JSON.stringify({ task: { text: 'committed alone' } })
-    const order = ['session-text', 'session-pieces', 'session-alone']
+    const order = ['session-text', 'session-alone']
     await files.commit({
       sessions: [
         ['session-text', text],
-        ['session-pieces', pieces(inPieces, 12)],
         ['session-alone', '{}'],
       ],
       order,
@@ -401,7 +343,6 @@ describe('session files, by the form a state is given in', () => {
     expect(written.map(data => (typeof data === 'string' ? 'text' : Buffer.from(data).toString('utf8'))).sort()).toEqual(
       [
         `{"id":"session-text","state":${text}}\n`,
-        `{"id":"session-pieces","state":${inPieces}}\n`,
         '{"id":"session-alone","state":{}}\n',
         `{"id":"session-alone","state":${alone}}\n`,
       ].sort(),

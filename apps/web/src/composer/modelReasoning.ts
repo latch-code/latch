@@ -1,3 +1,4 @@
+import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import type { ModelRef, ProviderKind, SessionConfigOption } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import type { ConfigUnknownState } from './Composer.tsx'
@@ -195,6 +196,31 @@ export function agentConfigValues(option: SessionConfigOption): SessionConfigOpt
     return true
   })
 }
+
+export type Headed<T> = T & { group?: string }
+export const itemHeading = (item: { group?: string }) => (item.group ? { group: escapeHiddenCharacters(item.group) } : {})
+
+/** One list as runs under the Harness's own headings, in its order. An ID is stable, since a folded heading is kept by it. */
+export function headedRuns<T extends { group?: string }>(items: readonly T[]): Array<{ id: string; label?: string; options: T[] }> {
+  const runs: Array<{ id: string; label?: string; options: T[] }> = []
+  const seen = new Map<string, number>()
+  let last: string | undefined
+  for (const item of items) {
+    const label = item.group ?? ''
+    if (label !== last) {
+      const times = seen.get(label) ?? 0
+      seen.set(label, times + 1)
+      runs.push({ id: times ? `${label}\u0000${times}` : label, ...(label ? { label } : {}), options: [] })
+      last = label
+    }
+    runs.at(-1)!.options.push(item)
+  }
+  return runs.length ? runs : [{ id: '', options: [] }]
+}
+
+/** The values as a `ValuePicker` takes them: under headings only where the Harness gave any. */
+export const pickerValues = <T extends { group?: string }>(options: T[]) =>
+  options.some(item => item.group) ? { groups: headedRuns(options) } : { options }
 
 /** The name of the model a Harness reported among its options, as its model menu shows it. */
 export function ownModelName(config: readonly SessionConfigOption[] | undefined): string | undefined {

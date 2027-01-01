@@ -19,6 +19,7 @@ import {
   earlierFacts,
   escapeSecurityText,
   isUiPanelDocument,
+  opensTurn,
   type AppSummary,
   type TaskDetail,
   type TaskSummary,
@@ -363,7 +364,7 @@ export const SessionPanels = memo(function SessionPanels({
     [activeFile?.target.view, histories, historyDetail],
   )
   const observedFiles = useMemo(() => {
-    const turnStart = Math.max(0, detail?.messages.findLastIndex(message => message.role === 'user' && !message.steered) ?? 0)
+    const turnStart = Math.max(0, detail?.messages.findLastIndex(opensTurn) ?? 0)
     return detail?.fileChanges?.files ?? detail?.messages.slice(turnStart).flatMap(message => message.outputs ?? []) ?? []
   }, [detail?.fileChanges?.files, detail?.messages])
   const treeRevision = useMemo(

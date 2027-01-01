@@ -23,6 +23,7 @@ import {
 } from '../src/index.ts'
 import { agentProbePreview, probeAgent } from '../src/probe.ts'
 import { bareVersion } from '../src/version-line.ts'
+import { HARNESS_PROFILES, type HarnessProfile } from '../src/profiles/index.ts'
 import { readClaudeVersion } from '../src/profiles/claude-agent.ts'
 import { compareVersions } from '../src/version.ts'
 
@@ -505,6 +506,18 @@ describe('an agent that never answers', () => {
     expect(detail.summary.status).toBe('failed')
     expect(systemText(detail)).toContain('Fake 1 秒内没有完成启动握手（initialize），已停止它。确认它能在终端里正常运行后重试。')
     expect(driver.status?.()).toMatchObject({ status: 'ready', statusMessage: expect.stringContaining('没有完成启动握手') })
+  })
+
+  it('has the time its preset gives it: pi loads the person’s extensions first', async () => {
+    const pi = HARNESS_PROFILES.get('pi')!
+    expect(pi.handshakeTimeoutMs).toBe(60_000)
+    const patient = HARNESS_PROFILES.get('cline')!
+    ;(HARNESS_PROFILES as Map<string, HarnessProfile>).set('cline', { ...patient, handshakeTimeoutMs: 2_000 })
+    cleanups.push(() => void (HARNESS_PROFILES as Map<string, HarnessProfile>).set('cline', patient))
+    const where = await place()
+    const agent = { ...fake({ FAKE_ACP_INIT_SILENT: '1' }), presetId: 'cline' }
+    const bridge = await open(await activate(createAcpAgentPlugin(agent, FAST)), where)
+    expect(systemText(await ended(bridge, await start(bridge, where.workspace), 6_000))).toContain('Fake 2 秒内没有完成启动握手')
   })
 
   it('is stopped when session/new is not answered in time', async () => {

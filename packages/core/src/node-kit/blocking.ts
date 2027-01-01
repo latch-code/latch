@@ -15,6 +15,8 @@ export const BLOCKING_UNITS = {
   'store.load.hash': 'bytes',
   'store.load.assemble': 'sessions',
   'store.load.freeze': 'rows',
+  // Rows left on disk that somebody read without waiting for them: no way through the Host does.
+  'store.load.now': 'rows',
   'store.migrate': 'chars',
   // Writing them.
   'store.write.prepare': 'sessions',

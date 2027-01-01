@@ -90,6 +90,9 @@ import {
   agentConfigChoice,
   agentConfigLabel,
   agentConfigValues,
+  headedRuns,
+  itemHeading,
+  pickerValues,
   ownModelName,
   REASONING_COPY,
   feedbackFor,
@@ -218,13 +221,13 @@ export interface Board {
 }
 
 /** The rail's mark for a source: its tile, or the glyph of what it is when it has none. */
-function sourceIcon(group: PickerGroup<string>): ReactNode {
+function sourceIcon(group: ModelGroup): ReactNode {
   if (group.media) return group.media
   return <Icon icon={group.id === '~recent' ? HistoryGlyph : Box} size={16} />
 }
 
-const boardItems = (group: PickerGroup<string>): Array<BoardItem<string>> =>
-  group.options.map(option => ({
+const boardItems = (group: ModelGroup, options = group.options): Array<BoardItem<string>> =>
+  options.map(option => ({
     value: option.value,
     label: option.label,
     // Its maker's mark, read from the ID; a row that brings its own picture keeps it.
@@ -233,10 +236,13 @@ const boardItems = (group: PickerGroup<string>): Array<BoardItem<string>> =>
     ...(option.disabledReason ? { disabledReason: option.disabledReason } : {}),
   }))
 
+const headed = (group: ModelGroup) => group.options.some(option => option.group)
+
 /**
  * The panel's sources: each group its own, except the services whose requests go through Latch's gateway, which are one
  * source, 「Latch 网关」, in the place of the first of them, each service a group headed by its name. Where its requests
  * go and what a translation leaves out stay on the hover of that heading; the rail says only the name.
+ * Headings of the Harness's own divide a source, and stand after the service's name in the gateway's.
  */
 export function boardSources(groups: ReadonlyArray<ModelGroup>): Array<BoardSource<string>> {
   const gateway = groups.filter(group => group.gateway)
@@ -249,7 +255,16 @@ export function boardSources(groups: ReadonlyArray<ModelGroup>): Array<BoardSour
         ...(group.railLabel ? { railLabel: group.railLabel } : {}),
         icon: sourceIcon(group),
         ...(group.hint ? { hint: group.hint } : {}),
-        items: boardItems(group),
+        ...(headed(group)
+          ? {
+              groups: headedRuns(group.options).map(run => ({
+                id: run.label ? `${group.id}/${run.id}` : group.id,
+                label: run.label ?? group.label ?? '',
+                ...(group.hint ? { hint: group.hint } : {}),
+                items: boardItems(group, run.options),
+              })),
+            }
+          : { items: boardItems(group) }),
       })
       continue
     }
@@ -261,15 +276,17 @@ export function boardSources(groups: ReadonlyArray<ModelGroup>): Array<BoardSour
       ...(experimental ? { tip: `${ROUTING_COPY.gateway} · ${ROUTING_COPY.experimental}` } : {}),
       // Latch's own gateway: Latch's mark.
       icon: <BrandMark size={16} />,
-      groups: gateway.map(item => ({
-        id: item.id,
-        label: item.label ?? '',
-        ...(item.media ? { media: item.media } : {}),
-        ...(item.gateway?.experimental ? { tag: <Badge>{ROUTING_COPY.experimental}</Badge> } : {}),
-        ...(item.hint ? { hint: item.hint } : {}),
-        ...(item.note ? { note: item.note } : {}),
-        items: boardItems(item),
-      })),
+      groups: gateway.flatMap(item =>
+        headedRuns(item.options).map(run => ({
+          id: run.label ? `${item.id}/${run.id}` : item.id,
+          label: [item.label, run.label].filter(Boolean).join(' · '),
+          ...(item.media ? { media: item.media } : {}),
+          ...(item.gateway?.experimental ? { tag: <Badge>{ROUTING_COPY.experimental}</Badge> } : {}),
+          ...(item.hint ? { hint: item.hint } : {}),
+          ...(item.note ? { note: item.note } : {}),
+          items: boardItems(item, run.options),
+        })),
+      ),
     })
   }
   return sources
@@ -548,7 +565,7 @@ function ConfigRow({
   const values = agentConfigValues(option)
   const name = escapeHiddenCharacters(option.name)
   const disabled = disabledReason !== undefined
-  if (values.length >= 2 && values.length <= 3)
+  if (values.length >= 2 && values.length <= 3 && !values.some(item => item.group))
     return (
       <div className="model-setting" aria-busy={pending || undefined}>
         <span className="model-setting-name">{name}</span>
@@ -581,12 +598,15 @@ function ConfigRow({
         frosted
         label={name}
         value={option.currentValue}
-        options={values.map(item => ({
-          value: item.value,
-          label: escapeHiddenCharacters(item.name),
-          ...(item.description ? { description: escapeHiddenCharacters(item.description) } : {}),
-          ...(item.unavailable ? { disabledReason: escapeHiddenCharacters(item.unavailable) } : {}),
-        }))}
+        {...pickerValues(
+          values.map(item => ({
+            ...itemHeading(item),
+            value: item.value,
+            label: escapeHiddenCharacters(item.name),
+            ...(item.description ? { description: escapeHiddenCharacters(item.description) } : {}),
+            ...(item.unavailable ? { disabledReason: escapeHiddenCharacters(item.unavailable) } : {}),
+          })),
+        )}
         disabled={disabled}
         disabledReason={disabledReason}
         searchable={values.length > 8}
@@ -771,6 +791,7 @@ function harnessBoard({
           return {
             value: item.value,
             label: escapeHiddenCharacters(item.name),
+            ...itemHeading(item),
             ...defaultTag(item.value, defaultModel),
             ...(itemReason ? { disabledReason: itemReason } : {}),
           }
@@ -1002,6 +1023,7 @@ function accountModelBoard(
           ? agentConfigValues(model).map(item => ({
               value: item.value,
               label: escapeHiddenCharacters(item.name),
+              ...itemHeading(item),
               ...defaultTag(item.value, defaultModelOf(account)),
             }))
           : [{ value: OWN_MODEL, label: REASONING_COPY.defaultModel }]
@@ -1119,6 +1141,7 @@ export function sessionAccountBoard(
           ? agentConfigValues(listed).map(item => ({
               value: item.value,
               label: escapeHiddenCharacters(item.name),
+              ...itemHeading(item),
               ...defaultTag(item.value, defaultModelOf(account)),
             }))
           : [{ value: '', label: loading ? COPY.reading : REASONING_COPY.defaultModel }]

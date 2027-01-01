@@ -11,6 +11,7 @@ import {
   SESSION_REVIEW_STATUSES,
   SESSION_REVIEW_TARGETS,
   currentTurnPlan,
+  opensTurn,
   readsProjectFiles,
   type ChangeList,
   type ChangePatch,
@@ -440,23 +441,19 @@ export function resolveReviewedTurn(
     messages.findLastIndex(message => message.role === 'user' && message.freshContext),
   )
   const visibleMessages = messages.slice(startFromClear)
-  const userIndices: number[] = []
-  for (let i = 0; i < visibleMessages.length; i++) {
-    const msg = visibleMessages[i]!
-    if (msg.role === 'user' && !msg.steered) userIndices.push(i)
-  }
-  if (!userIndices.length) throw new AppError(409, 'review-empty', '这个会话还没有可审查的轮次。')
+  const turnIndices = visibleMessages.flatMap((msg, i) => (opensTurn(msg) ? [i] : []))
+  if (!turnIndices.length) throw new AppError(409, 'review-empty', '这个会话还没有可审查的轮次。')
 
-  let targetTurnPos = userIndices.length - 1
+  let targetTurnPos = turnIndices.length - 1
   if (requestedTurnMessageId) {
-    const found = userIndices.findIndex(idx => visibleMessages[idx]!.id === requestedTurnMessageId)
+    const found = turnIndices.findIndex(idx => visibleMessages[idx]!.id === requestedTurnMessageId)
     if (found < 0) throw new AppError(404, 'review-turn-missing', '找不到要审查的这一轮，请刷新后重试。')
     targetTurnPos = found
   }
 
-  const turnStartIdx = userIndices[targetTurnPos]!
-  const nextTurnStartIdx = targetTurnPos + 1 < userIndices.length ? userIndices[targetTurnPos + 1]! : visibleMessages.length
-  const isLatestTurn = targetTurnPos === userIndices.length - 1
+  const turnStartIdx = turnIndices[targetTurnPos]!
+  const nextTurnStartIdx = targetTurnPos + 1 < turnIndices.length ? turnIndices[targetTurnPos + 1]! : visibleMessages.length
+  const isLatestTurn = targetTurnPos === turnIndices.length - 1
   const turnSlice = visibleMessages.slice(turnStartIdx, nextTurnStartIdx)
 
   if (
@@ -468,7 +465,7 @@ export function resolveReviewedTurn(
 
   const turnUser = visibleMessages[turnStartIdx]!
   const upToMessage = turnSlice.at(-1)!
-  const firstUser = visibleMessages[userIndices[0]!]!
+  const firstUser = visibleMessages[turnIndices[0]!]!
 
   const assistantReplies = turnSlice.filter(msg => msg.role === 'assistant' && msg.text.trim())
   const lastAssistant = assistantReplies.at(-1)

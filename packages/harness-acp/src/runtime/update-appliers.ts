@@ -5,15 +5,17 @@
  */
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { isoTime, ReasoningTimer, type SessionNotifications } from '@latch-code/core/node-kit'
+import { isoTime, ReasoningTimer, sha256Hex, type SessionNotifications } from '@latch-code/core/node-kit'
 import {
   CONTEXT_EVENT_LIMIT,
+  opensTurn,
   type Approval,
   type AttachmentRef,
   type ContextCompactionEvent,
   type DriverTaskDetail,
   type Message,
   type PlanEntry,
+  BACKGROUND_LIMIT,
 } from '@latch-code/protocol'
 import type { z } from 'zod'
 import { compactionStatus } from '../context-telemetry.ts'
@@ -21,8 +23,12 @@ import {
   append,
   blockText,
   clip,
+  KEPT_PICTURE,
+  LOST_PICTURE,
+  afterEnd,
   mergeTool,
   modelName,
+  pictureIn,
   thinkingName,
   TOOL_TEXT_LIMIT,
   toolLabel,
@@ -40,10 +46,12 @@ import {
   toolContent,
   type compactionUpdate,
   type ContentBlock,
+  type messageReplaced,
   type ToolFields,
 } from '../protocol.ts'
 import { editableRow, type RowDraft, type StoredRow } from '../rows.ts'
 import { namedSessionReferences, type Child } from '../subagents.ts'
+import { workLabel } from './background.ts'
 import type { RuntimeContext } from './context.ts'
 import { digest, isSettledPlanStep, outputOnly, previousTurnPlan, streaming } from './helpers.ts'
 import { boardTool } from './own-tools.ts'
@@ -86,17 +94,21 @@ export function readQueue(ctx: RuntimeContext, run: Run | undefined, sessionId: 
   return true
 }
 
-function retryText(state: NonNullable<Run['retry']>, accountName: string): string {
-  const title = state.interrupted ? `回复中途中断${state.reason ? `（${state.reason}）` : ''}，从头重新生成` : (state.reason ?? '请求失败')
-  // A record that stays true after the turn: the agent never says whether a retry worked, and output that follows may
-  // come after a retry of one of its own helper calls.
-  return `${accountName} 重试：${title}${state.attempt ? `\n第 ${state.attempt.attempt} 次重试，最多 ${state.attempt.of} 次` : ''}`
+/** In words that stay true where the line outlives the turn: the harness never says whether a retry worked. */
+export function retryText({ attempt, of, waitMs, reason }: RetryReport, accountName: string): string {
+  const parts = [
+    ...(attempt !== undefined ? [`第 ${attempt}${of !== undefined ? `/${of}` : ''} 次`] : []),
+    ...(waitMs !== undefined && waitMs > 0 ? [`等待 ${formatWait(waitMs)}`] : []),
+  ]
+  return `${accountName} 重试${parts.length ? `（${parts.join('，')}）` : ''}${reason ? `：${reason}` : ''}`
 }
+
+const formatWait = (ms: number): string => (ms < 120_000 ? `${Math.ceil(ms / 1000)} 秒` : `${Math.ceil(ms / 60_000)} 分钟`)
 
 function messageId(task: AcpTask, acpMessageId: string | undefined): string {
   if (acpMessageId) {
     const id = `msg:${acpMessageId}`
-    if (!task.messages.some(item => item.id === id)) return id
+    return task.messages.some(item => item.id === id) ? `${id}#${randomUUID()}` : id
   }
   return randomUUID()
 }
@@ -133,6 +145,12 @@ export function queueImage(ctx: RuntimeContext, run: Run, data: string, mime: st
   return true
 }
 
+/** Pictures of one call's results that are kept, as the built-in harness keeps its tools'. */
+const TOOL_PICTURES = 4
+const PICTURE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+/** What the Host takes of one picture, in base64. */
+const PICTURE_LENGTH = 7_000_000
+
 /** A row Latch's own Codex wire marks as its image tool's (`IMAGE_GENERATION_META`); any other agent's mark is ignored. */
 export function imageTool(ctx: RuntimeContext, update: Record<string, unknown>): boolean {
   if (ctx.selection.profile?.wire !== 'codex') return false
@@ -143,8 +161,8 @@ export function imageTool(ctx: RuntimeContext, update: Record<string, unknown>):
 /** Moves a legacy session-only `task.plan` onto the previous turn before a new turn clears `task.plan`. */
 export function preserveLegacyPlan(task: AcpTask): void {
   if (!task.plan?.length) return
-  if (task.messages.some(row => row.role === 'user' && !row.steered && row.turn?.plan?.length)) return
-  const index = task.messages.findLastIndex(row => row.role === 'user' && !row.steered)
+  if (task.messages.some(row => opensTurn(row) && row.turn?.plan?.length)) return
+  const index = task.messages.findLastIndex(opensTurn)
   if (index < 0) return
   const previous = editableRow(task.messages, index)
   previous.turn = { ...previous.turn, plan: structuredClone(task.plan) }
@@ -185,18 +203,20 @@ interface UpdateAppliersHost {
     ): boolean
   }
   readonly subagentWaits: { noteParentPromptOutput(run: Run, kind: 'text' | 'thought' | 'tool'): void }
-  readonly requests: { openApprovals(taskId: string): Approval[] }
+  readonly requests: { openApprovals(taskId: string): Approval[]; withdraw(tool: ToolState): void }
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   recordOutput(run: Run): void
   phase(run: Run, phase: NonNullable<DriverTaskDetail['activity']>['phase'], toolName?: string, since?: string): void
   working(run: Run): void
   runAccountName(run: Run): string
+  /** An unattended run whose harness has been asking its model's service again for too long. */
+  stopRetrying(run: Run): void
   /** Running output that only waits to be announced; `dropLag` for a caller that announces the session itself. */
   batchable(run: Run | undefined): run is Run
-  lag(task: AcpTask, dirty: boolean): void
+  lag(task: AcpTask, dirty: boolean, row?: Message): void
   dropLag(taskId: string): void
 }
 
@@ -211,41 +231,51 @@ export class UpdateAppliers {
     private readonly host: UpdateAppliersHost,
   ) {}
 
-  /**
-   * One row for a run of retries, patched in place while nothing follows it. A reply that broke off loses the text that
-   * arrived of it, since it is generated again from the start under the same ID; its thinking stays, as it happened.
-   */
-  showRetry(task: AcpTask, run: Run | undefined, accountName: string, report: Exclude<RetryReport, { kind: 'restart' }>): boolean {
-    const last = task.messages.at(-1)
-    const state: NonNullable<Run['retry']> =
-      run?.retry && (run.retry.pending || last?.id === run.retry.id)
-        ? run.retry
-        : { id: randomUUID(), interrupted: false, ...(run?.segment?.text ? { pending: true } : {}) }
-    if (report.kind === 'interrupted') {
-      state.interrupted = true
-      state.pending = false
-      if (run?.segment) {
-        run.segment.text = ''
-        this.host.writePump.markDraft(task.summary.id)
-      }
-    } else {
-      state.interrupted = false
-      // The service's error can echo part of a key.
-      state.reason = clip(this.context.redact(report.reason).replace(/\s+/gu, ' ').trim(), 300) || undefined
-      state.attempt = { attempt: report.attempt, of: report.of }
+  /** One row for a run of retries, after what was written so far and patched in place. */
+  showRetry(run: Run, task: AcpTask, report: RetryReport): void {
+    if (run.segment) this.settleSegment(run, task, 'completed')
+    // The service's error can echo part of a key.
+    const reason = report.reason && clip(this.context.redact(report.reason).replace(/\s+/gu, ' ').trim(), 300)
+    const text = retryText({ ...report, reason }, this.host.runAccountName(run))
+    const last = task.messages.length - 1
+    if (run.retryRow && task.messages[last]?.id === run.retryRow) editableRow(task.messages, last).text = text
+    else {
+      run.retryRow = randomUUID()
+      task.messages.push({ id: run.retryRow, role: 'system', text, createdAt: this.host.now() })
     }
-    if (run) run.retry = state
-    if (state.pending) return false
-    const text = retryText(state, accountName)
-    if (last?.id === state.id) editableRow(task.messages, task.messages.length - 1).text = text
-    else task.messages.push({ id: state.id, role: 'system', text, createdAt: this.host.now() })
-    return true
+    if (run.unattended) run.retryTimer ??= setTimeout(() => this.host.stopRetrying(run), this.context.limits.unattendedRetryMs).unref()
+    this.retryChanged(task)
   }
 
-  /** A bounded history of explicit evidence, independent of the transcript and its arbitrary summaries. */
-  recordCompaction(task: AcpTask, run: Run | undefined, sessionId: string, report: z.infer<typeof compactionUpdate>): void {
+  /** The turn goes on or ends. With a row after it the line stays, since rows are known by their place while a turn runs. */
+  endRetry(run: Run, task: AcpTask): void {
+    if (!run.retryRow) return
+    clearTimeout(run.retryTimer)
+    delete run.retryTimer
+    const gone = task.messages.at(-1)?.id === run.retryRow
+    delete run.retryRow
+    if (!gone) return
+    task.messages.pop()
+    this.retryChanged(task)
+  }
+
+  private retryChanged(task: AcpTask): void {
+    this.host.touch(task, 'soon')
+    this.host.mark(task.summary.id)
+    this.host.notify(task.summary.id)
+  }
+
+  /**
+   * A bounded history of explicit evidence, independent of the transcript and its arbitrary summaries. Returns the state
+   * the compaction is in, which a patch need not tell.
+   */
+  recordCompaction(
+    task: AcpTask,
+    run: Run | undefined,
+    sessionId: string,
+    report: z.infer<typeof compactionUpdate>,
+  ): ContextCompactionEvent['status'] {
     const id = digest([task.summary.id, sessionId, report.compactionId])
-    const status = compactionStatus.safeParse(report.status).data ?? 'unknown'
     const wire = this.context.selection.profile?.wire
     const nativeClaude = wire === 'claude' ? report.latchClaudeCompaction : undefined
     const nativeAcp = wire === 'pi' || wire === 'opencode' ? report.latchCompaction : undefined
@@ -253,11 +283,13 @@ export class UpdateAppliers {
     const metrics = nativeClaude ? claudeMetrics : (nativeAcp ?? {})
     const events = (task.contextEvents ??= [])
     const current = events.find(event => event.id === id)
-    if (current && current.status !== status && current.status !== 'in_progress' && current.status !== 'unknown') return
+    const status =
+      report.status == null ? (current?.status ?? 'in_progress') : (compactionStatus.safeParse(report.status).data ?? 'unknown')
+    if (current && current.status !== status && current.status !== 'in_progress' && current.status !== 'unknown') return current.status
     if (status === 'completed' && current?.status !== 'completed') task.acp.contextEpoch = (task.acp.contextEpoch ?? 0) + 1
     if (current) {
       Object.assign(current, metrics, { status })
-      return
+      return status
     }
     const turnId = run?.userMessageId
     const event: ContextCompactionEvent = {
@@ -270,6 +302,7 @@ export class UpdateAppliers {
     }
     events.push(event)
     if (events.length > CONTEXT_EVENT_LIMIT) events.shift()
+    return status
   }
 
   /**
@@ -280,7 +313,7 @@ export class UpdateAppliers {
     task: AcpTask,
     run: Run | undefined,
     name: string,
-    report: { compactionId: string; status?: string; summary?: unknown[] | null; error?: string | null; content?: ContentBlock },
+    report: { compactionId: string; status?: string | null; summary?: unknown[] | null; error?: string | null; content?: ContentBlock },
   ): void {
     const id = `compaction:${report.compactionId}`
     let index = task.messages.findIndex(item => item.id === id)
@@ -292,7 +325,7 @@ export class UpdateAppliers {
     const key = `${task.summary.id}\0${id}`
     const state = this.compactions.get(key) ?? { status: 'in_progress', summary: '' }
     this.compactions.set(key, state)
-    if (report.status !== undefined) state.status = report.status
+    if (report.status != null) state.status = report.status
     if (report.error !== undefined) state.error = report.error ?? undefined
     if (report.summary === null) state.summary = ''
     else if (report.summary)
@@ -323,8 +356,8 @@ export class UpdateAppliers {
 
   appendLive(run: Run, task: AcpTask, kind: 'text' | 'reasoning', piece: string, acpMessageId: string | undefined): void {
     let segment = run.segment
-    // A new message, or output after a retry that left the reply before it standing: that reply settles, the retry after it.
-    if (segment && (run.retry?.pending || (acpMessageId && segment.acpMessageId && segment.acpMessageId !== acpMessageId))) {
+    // A new message: the reply before it settles.
+    if (segment && acpMessageId && segment.acpMessageId && segment.acpMessageId !== acpMessageId) {
       this.settleSegment(run, task, 'completed')
       segment = undefined
     }
@@ -341,8 +374,6 @@ export class UpdateAppliers {
     if (kind === 'text') {
       // Only a matching completed native item can establish the phase of the whole streamed text.
       if (this.context.selection.profile?.wire === 'codex') segment.codexPhase = 'unconfirmed'
-      // A retry after this text is another one, with its own row.
-      run.retry = undefined
       segment.text = append(segment.text, piece)
       segment.reasoningTimer.text()
     } else {
@@ -387,15 +418,10 @@ export class UpdateAppliers {
         run.openCodexRows ??= new Map()
         run.openCodexRows.set(segment.acpMessageId, { index: task.messages.length - 1, id: segment.id })
       }
-    } else if (!run.retry?.pending) return
-    if (run.retry?.pending) {
-      run.retry.pending = false
-      task.messages.push({
-        id: run.retry.id,
-        role: 'system',
-        text: retryText(run.retry, this.host.runAccountName(run)),
-        createdAt: this.host.now(),
-      })
+    } else if (!run.heldNotices) return
+    if (run.heldNotices) {
+      task.messages.push(...run.heldNotices)
+      delete run.heldNotices
     }
     this.host.touch(task, 'soon', { staticUnchanged: true })
     this.host.mark(task.summary.id, { keepCaches: true })
@@ -422,6 +448,38 @@ export class UpdateAppliers {
     this.host.notify(taskId)
   }
 
+  /**
+   * Puts what the agent now says of a message in place of what it said before: in the open reply, or in the row of the
+   * last turn that holds it. A message shown in several rows, with calls between them, stands in the last one after that.
+   */
+  replaceMessage(task: AcpTask, run: Run | undefined, message: z.infer<typeof messageReplaced>): void {
+    const id = `msg:${message.messageId}`
+    for (const [field, next] of [
+      ['text', message.text],
+      ['reasoning', message.thought],
+    ] as const) {
+      if (next === undefined) continue
+      let rest = append('', next)
+      if (run?.segment?.acpMessageId === message.messageId) {
+        run.segment[field] = rest
+        rest = ''
+        this.host.writePump.markDraft(task.summary.id)
+        this.host.notifications.stream(task.summary.id)
+      }
+      for (let index = task.messages.length - 1; index >= 0 && !opensTurn(task.messages[index]!); index--) {
+        const row = task.messages[index]!
+        if ((row.id !== id && !row.id.startsWith(`${id}#`)) || (row[field] ?? '') === rest) continue
+        if (rest || field === 'text') editableRow(task.messages, index)[field] = rest
+        else delete editableRow(task.messages, index).reasoning
+        rest = ''
+      }
+    }
+    if (run) this.host.recordOutput(run)
+    this.host.touch(task, 'soon', { staticUnchanged: true })
+    this.host.mark(task.summary.id, { keepCaches: true })
+    this.host.notify(task.summary.id)
+  }
+
   toolState(task: AcpTask, toolCallId: string): ToolState {
     const taskId = task.summary.id
     let tools = this.host.tools.get(taskId)
@@ -438,15 +496,25 @@ export class UpdateAppliers {
     return state
   }
 
+  /** Whether the session's current turn has a call of this ID. */
+  hasCall(task: AcpTask, toolCallId: string): boolean {
+    return this.host.tools.get(task.summary.id)?.calls.has(toolCallId) === true
+  }
+
   /**
    * The calls of the turn that is ending its hold on `taskId`'s calls, for the turn `seq` that begins: those the agent
-   * never finished, which Latch closed with that turn. Only the turn just before, so an ID an agent uses again later is
-   * a new call's.
+   * never finished, which Latch closed with that turn, and those of any turn that still go on. Of the others only the
+   * turn just before, so an ID an agent uses again later is a new call's.
    */
   leftTools(taskId: string, seq: number): { left?: Map<string, ToolState> } {
     const before = this.host.tools.get(taskId)
-    if (!before || before.seq !== seq - 1) return {}
-    const left = new Map([...before.calls].filter(([, state]) => state.final !== undefined && !state.coalescedSubagent).slice(0, 256))
+    if (!before) return {}
+    const calls = [...before.calls]
+    const closed = calls.filter(([, state]) => state.final !== undefined && state.status !== 'cancelled' && !state.coalescedSubagent)
+    const left = new Map([
+      ...(before.seq === seq - 1 ? closed.slice(0, 256) : []),
+      ...[...(before.left ?? []), ...calls].filter(([, state]) => state.goesOn),
+    ])
     return left.size ? { left } : {}
   }
 
@@ -457,7 +525,7 @@ export class UpdateAppliers {
    * Returns whether the report was one. A `tool_call` with such an ID begins a call of this turn, and the earlier one is
    * no longer waited for.
    */
-  lateToolReport(task: AcpTask, fields: ToolFields, created: boolean): boolean {
+  lateToolReport(task: AcpTask, fields: ToolFields, created: boolean, raw?: Record<string, unknown>): boolean {
     const tools = this.host.tools.get(task.summary.id)
     const state = tools?.left?.get(fields.toolCallId)
     if (!tools || !state || tools.calls.has(fields.toolCallId)) return false
@@ -465,17 +533,67 @@ export class UpdateAppliers {
       tools.left!.delete(fields.toolCallId)
       return false
     }
+    const printed = state.goesOn && streaming(state) && outputOnly(fields, raw)
     mergeTool(state, fields, this.host.now())
+    this.keepPictures(task, this.host.runs.get(task.summary.id), state)
+    if (printed) {
+      const index = task.messages.findLastIndex(existing => existing.id === state.id)
+      if (index >= 0) {
+        const row = (task.messages[index] = toolMessage(state))
+        this.host.lag(task, true, row)
+      }
+      return true
+    }
     // Settled by the agent itself: an ID used again from here on is another call.
-    if (state.status === 'completed' || state.status === 'failed') tools.left!.delete(fields.toolCallId)
+    if (['completed', 'failed', 'cancelled'].includes(state.status ?? '')) tools.left!.delete(fields.toolCallId)
+    this.refreshToolRow(task, state)
+    return true
+  }
+
+  /** Brings a call's row up to date and nothing else. A row that is gone (the session was cut back) stays gone. */
+  refreshToolRow(task: AcpTask, state: ToolState): void {
     const index = task.messages.findLastIndex(existing => existing.id === state.id)
-    // Its row is gone (the session was cut back): there is nothing of that turn left to bring up to date.
-    if (index < 0) return true
+    if (index < 0) return
     task.messages[index] = toolMessage(state)
     this.host.touch(task, 'soon', { staticUnchanged: true })
     this.host.mark(task.summary.id, { keepCaches: true })
     this.host.notify(task.summary.id)
-    return true
+  }
+
+  /**
+   * Takes the pictures out of a call's result: the Host keeps them as attachments of the row, which has them as soon as
+   * they are stored. One that cannot be kept, or that came with no turn running, leaves its placeholder.
+   */
+  private keepPictures(task: AcpTask, run: Run | undefined, state: ToolState): void {
+    if (!state.content.some(pictureIn)) return
+    const taskId = task.summary.id
+    const pictures = (state.pictures ??= new Map())
+    const kept = (key: string) => ({ type: KEPT_PICTURE, key })
+    state.content = state.content.map(item => {
+      const picture = pictureIn(item)
+      if (!picture) return item
+      const { data, mime } = picture
+      if (!data || data.length > PICTURE_LENGTH || !mime || !PICTURE_TYPES.has(mime)) return LOST_PICTURE
+      const key = sha256Hex(data)
+      if (!pictures.has(key)) {
+        const given =
+          run !== undefined
+          && this.context.options.saveAttachment !== undefined
+          && pictures.size < TOOL_PICTURES
+          && queueImage(this.context, run, data, mime, ref => {
+            if (this.host.state.tasks[taskId] !== task) return
+            if (ref) state.attachments = [...(state.attachments ?? []), ref]
+            else {
+              pictures.set(key, 'lost')
+              state.content = state.content.map(other => (isDeepStrictEqual(other, kept(key)) ? LOST_PICTURE : other))
+            }
+            this.refreshToolRow(task, state)
+          })
+        if (!given) return LOST_PICTURE
+        pictures.set(key, 'given')
+      }
+      return pictures.get(key) === 'given' ? kept(key) : LOST_PICTURE
+    })
   }
 
   /**
@@ -549,7 +667,7 @@ export class UpdateAppliers {
     }
     const promptIndex = run?.userMessageId
       ? task.messages.findLastIndex(message => message.id === run.userMessageId)
-      : task.messages.findLastIndex(message => message.role === 'user' && !message.steered)
+      : task.messages.findLastIndex(opensTurn)
     const prompt = promptIndex >= 0 ? task.messages[promptIndex] : undefined
     if (prompt && !prompt.turn?.plan?.length && entries.length && entries.every(isSettledPlanStep)) {
       const priorPlan = previousTurnPlan(task.messages, prompt.id)
@@ -574,7 +692,7 @@ export class UpdateAppliers {
   applyTool(
     task: AcpTask,
     run: Run | undefined,
-    fields: ToolFields,
+    sent: ToolFields,
     created: boolean,
     denial?: ToolDenial,
     live?: Live,
@@ -583,15 +701,18 @@ export class UpdateAppliers {
     // A `tool_call` begins a step of the turn, so the reply said before it ends here, as it always has; also for a
     // subagent's call that is shown on the subagent's row. An update ends it only by making a row (`placeToolRow`).
     if (created && run?.segment) this.settleSegment(run, task, 'completed')
-    const state = this.toolState(task, fields.toolCallId)
+    const state = this.toolState(task, sent.toolCallId)
+    const fields = created ? sent : afterEnd(state, sent)
     // More output of a call already running, and nothing else, as a command prints: see `lag`.
-    const progress = !created && this.host.batchable(run) && streaming(state) && outputOnly(fields, rawUpdate)
+    const progress = !created && (state.goesOn || this.host.batchable(run)) && streaming(state) && outputOnly(fields, rawUpdate)
     const activity = run?.activity
     let replaced: StoredRow | undefined
     let row: Message | undefined
     let staticUnchanged = true
     mergeTool(state, fields, this.host.now())
+    this.keepPictures(task, run, state)
     this.host.subagentRows.judge(task, state, fields.toolCallId, denial)
+    if (state.awaiting > 0 && (fields.status === 'completed' || fields.status === 'failed')) this.host.requests.withdraw(state)
     if (!state.checklistReported && !state.blocked && state.status !== 'failed' && state.awaiting === 0) {
       const plan = toolPlanEntries(state.name, state.rawInput)
       if (plan !== undefined) {
@@ -612,26 +733,36 @@ export class UpdateAppliers {
     }
     const subCall =
       !state.blocked && live && rawUpdate ? this.context.selection.profile?.readSubagentCall?.(mergedFields, rawUpdate) : undefined
-    const askedOnParent = state.awaiting > 0 || state.decision !== undefined
-    if (subCall && live && this.host.subagentRows.applySubagentCall(live, task, run, undefined, mergedFields, subCall)) {
-      if (!askedOnParent) state.coalescedSubagent = true
-      else this.placeToolRow(task, run, toolMessage(state))
-    } else if (!state.coalescedSubagent || askedOnParent) {
-      if (run && !run.reactivePhase) this.host.subagentWaits.noteParentPromptOutput(run, 'tool')
+    const applied =
+      subCall !== undefined
+      && live !== undefined
+      && subCall.kind !== 'undecided'
+      && this.host.subagentRows.applySubagentCall(live, task, run, undefined, mergedFields, subCall)
+    // The person was asked about it, or it was another tool's call at first: that row stays beside the subagent's.
+    const rowed = subCall !== undefined && task.messages.some(message => message.id === state.id)
+    if (applied && !rowed) state.coalescedSubagent = true
+    else if (rowed || (!state.coalescedSubagent && subCall?.kind !== 'undecided')) {
+      if (!applied && run && !run.reactivePhase) this.host.subagentWaits.noteParentPromptOutput(run, 'tool')
       row = toolMessage(state)
       replaced = this.placeToolRow(task, run, row)
     }
     if (this.context.selection.profile?.reactiveSubagentWakeup && live && !state.blocked && !subCall && state.status === 'completed') {
       const standing = antigravityStandingTaskChange(mergedFields)
       if (standing?.kind === 'start') {
-        const set = (live.standingBackgroundTasks ??= new Set())
+        const set = (live.standingBackgroundTasks ??= new Map())
         set.delete(standing.taskId)
-        set.add(standing.taskId)
-        while (set.size > 64) set.delete(set.values().next().value!)
+        set.set(standing.taskId, {
+          id: standing.taskId,
+          kind: standing.work,
+          label: workLabel(standing.label, this.context.redact),
+          since: this.host.now(),
+          messageId: state.id,
+        })
+        while (set.size > BACKGROUND_LIMIT) set.delete(set.keys().next().value!)
       } else if (standing?.kind === 'stop' && live.standingBackgroundTasks) {
         if (!live.standingBackgroundTasks.delete(standing.taskId)) {
           // If the initial `schedule` output omitted the native task ID, clear the oldest synthetic `call:` placeholder.
-          const placeholder = [...live.standingBackgroundTasks].find(id => id.startsWith('call:'))
+          const placeholder = [...live.standingBackgroundTasks.keys()].find(id => id.startsWith('call:'))
           if (placeholder) live.standingBackgroundTasks.delete(placeholder)
         }
       }
@@ -668,13 +799,13 @@ export class UpdateAppliers {
           run.runningTool = state
           this.host.phase(run, 'tool', toolLabel(state))
         }
-      } else if ((state.status === 'completed' || state.status === 'failed') && !(state.coalescedSubagent && run.awaitingSubagents)) {
+      } else if (['completed', 'failed', 'cancelled'].includes(state.status ?? '') && !(state.coalescedSubagent && run.awaitingSubagents)) {
         this.host.working(run)
       }
     }
     // Still running, still the turn's phase, nobody asked: the row is current, the notice waits.
     if (progress && row && !subCall && !denial && !asked && streaming(state) && run?.activity === activity) {
-      this.host.lag(task, !isDeepStrictEqual(replaced, row))
+      this.host.lag(task, !isDeepStrictEqual(replaced, row), row)
       return
     }
     // Recorded and announced now, with any output that was waiting.

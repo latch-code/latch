@@ -160,6 +160,12 @@ function sanitizedExcerpt(raw: string | undefined, limit = 120): string | undefi
   return cleaned || undefined
 }
 
+/** What a finished turn says: the reply, after what its Harness still goes on with. */
+function settledText({ background }: TaskSummary, reply: string | undefined): string | undefined {
+  const left = background ? background.tasks + background.commands : 0
+  return left ? `这一轮已结束，后台还有 ${left} 项在进行。${reply ?? ''}` : reply
+}
+
 /** The `excerpt` field of a notification, absent when nothing readable is left; redacts and trims once. */
 function excerptOf(raw: string | undefined): { excerpt?: string } {
   const excerpt = sanitizedExcerpt(raw)
@@ -905,7 +911,7 @@ export class HostNotificationHub {
                 ...(task.itemId ? { itemId: task.itemId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(title ? { sessionTitle: title } : {}),
-                ...excerptOf(input.replyExcerpts?.get(task.id)),
+                ...excerptOf(settledText(task, input.replyExcerpts?.get(task.id))),
                 ...contextOf(task, task.automationId),
                 private: input.isPrivateSession(task),
                 requiredScope: 'view',

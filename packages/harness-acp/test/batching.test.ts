@@ -148,7 +148,7 @@ it('refreshes the expired breakdown and carried plan while retaining unchanged e
         },
       })),
     )
-    await store.write(state, { sessions: new Set([id]), header: false })
+    await store.commit(state, id)
   } finally {
     await store.close()
   }
@@ -318,7 +318,7 @@ it('keeps the previous turn checklist on that turn, clears detail.plan on a new 
   try {
     const state = await store.load()
     state.tasks[id]!.plan = nextPlan
-    await store.write(state, { sessions: new Set([id]), header: false })
+    await store.commit(state, id)
   } finally {
     await store.close()
   }
@@ -371,6 +371,34 @@ it("batches a running call's output and records a settled call at once", async (
   await sleep(300)
   expect(notices).toBe(2)
   expect(toolRow(await bridge.detail(id))).toMatchObject({ state: 'completed', tool: { output: 'all done' } })
+})
+
+it('renews a long output less often, and a short one printed meanwhile as soon as ever', async () => {
+  const { bridge, id } = await running()
+  const send = agentOf(bridge, id)
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'call_2', status: 'in_progress' })
+  let notices = 0
+  cleanups.push(bridge.subscribe(sessionId => void (sessionId === id && notices++)))
+  const long = (line: string) => printed(line.repeat(TOOL_TEXT_LIMIT))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    for (let line = 0; line < 9; line++) {
+      send(long(String(line)))
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(notices).toBe(0)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(notices).toBe(1)
+    expect(toolRow(await bridge.detail(id))?.tool?.output).toBe('8'.repeat(TOOL_TEXT_LIMIT))
+    send(long('9'))
+    send({ ...printed('short'), toolCallId: 'call_2' })
+    await vi.advanceTimersByTimeAsync(125)
+    expect(notices).toBe(2)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(notices).toBe(2)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it("keeps another session's output on its own write deadline when a prompt is sent and retried", async () => {
@@ -566,7 +594,7 @@ it('forwards a long Codex plan through its active step', async () => {
   expect(plans.at(-1)).toContainEqual({ content: '249', status: 'in_progress', priority: 'medium' })
 })
 
-it("sends a command's output up to the limit with secrets redacted, then only that it still runs", async () => {
+it("sends a command's output with secrets redacted, and both ends of it past the limit", async () => {
   const { updates, output } = await codexCommand()
   const secret = `lmg1.${'A'.repeat(43)}`
   const deltas = [
@@ -584,9 +612,9 @@ it("sends a command's output up to the limit with secrets redacted, then only th
   const texts = updates.map(update => update.content?.[0]?.content?.text)
   for (const text of texts) expect(text ?? '').not.toContain(secret)
   expect(texts[1]).toContain('[redacted]')
-  // The delta that passes the limit sends the kept head; past it the text no longer moves, so none is sent again.
-  expect(texts[2]!.length).toBeGreaterThan(TOOL_TEXT_LIMIT)
-  for (const update of updates.slice(3)) expect(update.content).toBeUndefined()
+  expect(Math.max(...texts.map(text => text!.length))).toBeLessThanOrEqual(TOOL_TEXT_LIMIT + 100)
+  for (const text of texts) expect(text).toMatch(/^start /u)
+  expect(texts.at(-1)).toMatch(/xafter \[redacted\]\nmore\nlast\n$/u)
 })
 
 it('masks a secret a command prints across deltas, inside it or at a line break, after lines already masked', async () => {

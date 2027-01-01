@@ -2,7 +2,7 @@ import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, use
 import { DEFER_WORK_STEPS, messageContainsId, TranscriptHydrationContext, type TranscriptHydration } from './transcriptHydration.ts'
 import { WINDOW_FROM_TURNS, turnHeights, turnIndexOf } from './transcriptWindow.ts'
 import { TurnSlotContext, useTranscriptWindow } from '../hooks/useTranscriptWindow.ts'
-import { Eraser, RotateCcw } from 'lucide-react'
+import { AlarmClock, Eraser, RotateCcw } from 'lucide-react'
 import {
   type Approval,
   type HarnessInfo,
@@ -39,7 +39,9 @@ import {
   liveMessageId,
   outcomeWords,
   liveTurn,
+  ownTurnWords,
   resendText,
+  canPickUp,
   resendWarning,
   runEndLine,
   sameData,
@@ -65,7 +67,7 @@ import { PictureGroup } from './PictureViewer.tsx'
 import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { TurnCards } from '../conversation/TurnCards.tsx'
 import { RunEndNote, StatusLine, type StatusLineProps } from '../conversation/StatusLine.tsx'
-import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
+import { FAILURE_ACTION_LABEL, failureAction, limitStepLabel, type FailureStep } from '../conversation/failureAction.ts'
 import { ChatHistorySources, isChatHistoryResult } from '../conversation/ChatHistorySources.tsx'
 import { ProjectSessionContext, ProjectSessionSources, type ProjectSessionContextValue } from '../conversation/ProjectSessionSources.tsx'
 import { isProjectSessionResult } from '../conversation/projectSessionResults.ts'
@@ -84,6 +86,7 @@ import {
   ThinkingBody,
   settledThoughtWords,
   TurnEditLocked,
+  MoveToBackground,
   type LiveReasoning,
   type Speaker,
 } from './MessageRow.tsx'
@@ -123,6 +126,9 @@ const COPY = defineCopy(
     forkBegin: '从「',
     forkEnd: (turn: number) => `」第 ${formatNumber(turn)} 轮分叉`,
     retry: '重试',
+    pickUp: '继续',
+    // What 继续 sends, as the person's own message.
+    pickUpPrompt: '接着做刚才被打断的这一轮。先核对已经做完的部分，再做剩下的，不要重复已经做过的操作。',
     cleared: '清空了上下文',
     cancel: '取消',
     demo: '演示',
@@ -137,6 +143,8 @@ const COPY = defineCopy(
     forkBegin: 'Forked from “',
     forkEnd: (turn: number) => `”, turn ${formatNumber(turn)}`,
     retry: 'Retry',
+    pickUp: 'Continue',
+    pickUpPrompt: 'Pick up the turn that was cut off. First check what is already done, then do what is left, without repeating any of it.',
     cleared: 'Context cleared',
     cancel: 'Cancel',
     demo: 'Demo',
@@ -151,8 +159,9 @@ const COPY = defineCopy(
 
 /** What resending the latest turn takes, when this device may send now. */
 export interface RetryAccess {
-  /** The session is a full-access one: the confirmation says it will not ask before each step. */
   onResend: (prompt: string, teamRequest?: true) => void
+  /** Where the Host sends by itself at a later time and nothing waits for one here yet. */
+  later?: { busy: boolean; onSend: (prompt: string, at: string) => void }
 }
 
 type Question = NonNullable<TaskDetail['questions']>[number]
@@ -724,7 +733,14 @@ function sameTurnProps(a: TurnViewProps, b: TurnViewProps): boolean {
   if (keys.length !== Object.keys(b).length) return false
   return keys.every(key => {
     if (Object.is(a[key], b[key])) return true
-    if (key === 'retry') return a.retry !== undefined && b.retry !== undefined && a.retry.warning === b.retry.warning
+    if (key === 'retry')
+      return (
+        a.retry !== undefined
+        && b.retry !== undefined
+        && a.retry.warning === b.retry.warning
+        && a.retry.onPickUp === b.retry.onPickUp
+        && a.retry.later?.busy === b.retry.later?.busy
+      )
     if (key === 'chosen')
       return (
         a.chosen !== undefined && b.chosen !== undefined && a.chosen.model === b.chosen.model && a.chosen.reported === b.chosen.reported
@@ -755,7 +771,7 @@ function historyDetail(detail: TaskDetail): Record<string, unknown> {
   return { ...rest, summary: { ...summary, ...(live ? { live: phase } : {}) } }
 }
 
-const HISTORY_DATA = new Set(['detail', 'approvals', 'harness', 'login', 'speaker', 'changes', 'failureSteps', 'retry', 'teams'])
+const HISTORY_DATA = new Set(['detail', 'approvals', 'harness', 'login', 'speaker', 'changes', 'failureSteps', 'teams'])
 
 /** New props compare by identity unless they are one of the JSON values whose every field we already read. */
 function sameHistoryInputs(before: Record<string, unknown>, next: Record<string, unknown>): boolean {
@@ -842,10 +858,10 @@ function groupMask(start: number, end: number, mounted: (index: number) => boole
   return mask
 }
 
-/** A line across the conversation where the session itself changed between two turns. */
-function TimelineDivider({ icon: Glyph, text }: { icon?: typeof Eraser; text: string }) {
+/** A line across the conversation where the session itself changed between two turns, or went on by itself (`messageId`). */
+function TimelineDivider({ icon: Glyph, text, messageId }: { icon?: typeof Eraser; text: string; messageId?: string }) {
   return (
-    <div className="timeline-divider" role="note">
+    <div className="timeline-divider" role="note" data-message-id={messageId}>
       <span>
         {Glyph && <Glyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />}
         {text}
@@ -859,13 +875,19 @@ function TimelineDivider({ icon: Glyph, text }: { icon?: typeof Eraser; text: st
  * from this one's record. `none`: no button at all (the project recovery panel already offers the way on).
  */
 interface FailureSteps {
+  /** The session can go on as another account, chosen in the model panel. */
+  otherAccount: boolean
   has(step: FailureStep): boolean
   take(step: FailureStep): void
 }
 
 // Row actions outlive the render that made them. Keep their closures out of the scope holding the transcript.
-function stepsFor(available: readonly FailureStep[] | undefined, take: FailureSteps['take']): FailureSteps | undefined {
-  return available?.length ? { has: step => available.includes(step), take } : undefined
+function stepsFor(
+  available: readonly FailureStep[] | undefined,
+  otherAccount: boolean,
+  take: FailureSteps['take'],
+): FailureSteps | undefined {
+  return available?.length ? { has: step => available.includes(step), otherAccount, take } : undefined
 }
 
 /** Deliver changes in run state and undo eligibility directly to the file cards. */
@@ -907,6 +929,8 @@ function failureStep(
   latest: boolean,
 ): { kind: string; label: string; run: () => void } | undefined {
   if (message.role !== 'system' || message.state !== 'failed') return undefined
+  if (message.errorCode === 'usage-limited')
+    return onStep?.has('model') ? { kind: 'limit', label: limitStepLabel(onStep.otherAccount), run: () => onStep.take('model') } : undefined
   const kind = failureAction(message.errorCode)
   if (kind === 'none') return { kind, label: '', run: () => {} }
   // A new native session or in-place continuation goes on from the session as it is now: only the latest turn offers it.
@@ -916,8 +940,18 @@ function failureStep(
   return { kind, label: FAILURE_ACTION_LABEL[kind], run: () => onStep.take(kind) }
 }
 
-/** Why a turn did not simply finish, on a line that stays: a failed one in red with 重试, a stopped one quietly. */
-function OutcomeRecord({ turn, outcome, onRetry }: { turn: Turn; outcome: TurnOutcome; onRetry?: (() => void) | undefined }) {
+/** Why a turn did not simply finish, on a line that stays: a failed one in red with its ways on, a stopped one quietly. */
+function OutcomeRecord({
+  turn,
+  outcome,
+  onRetry,
+  onPickUp,
+}: {
+  turn: Turn
+  outcome: TurnOutcome
+  onRetry?: (() => void) | undefined
+  onPickUp?: (() => void) | undefined
+}) {
   const words = outcomeWords(turn, outcome)
   if (words.length === 0) return null
   const at = turnTimes(turn).sentAt
@@ -929,6 +963,11 @@ function OutcomeRecord({ turn, outcome, onRetry }: { turn: Turn; outcome: TurnOu
         </span>
       )}
       <span>{[...words.slice(0, 1), ...(at !== undefined ? [messageTime(at, Date.now())] : []), ...words.slice(1)].join(' · ')}</span>
+      {outcome === 'failed' && onPickUp && (
+        <Button size="xs" variant="ghost" onClick={onPickUp}>
+          {COPY.pickUp}
+        </Button>
+      )}
       {outcome === 'failed' && onRetry && (
         <Button size="xs" variant="ghost" icon={RotateCcw} onClick={onRetry}>
           {COPY.retry}
@@ -1090,6 +1129,7 @@ const TurnView = memo(function TurnView({
     else retry?.onResend()
   })
   const onRetry = retry ? pressRetry : undefined
+  const onPickUp = retry?.onPickUp
   // One 重试 in the turn's reading order: on what failed last. A call the harness refused itself did not fail.
   const { lastFailed, speaksFailure } = useMemo(() => {
     const failedHere = (message: Message) =>
@@ -1138,6 +1178,12 @@ const TurnView = memo(function TurnView({
         <TeamResults message={turn.user} team={teamReturn === true ? undefined : teamReturn} />
       ) : codeReturn && turn.user ? (
         <CodeReturnLine message={turn.user} />
+      ) : turn.user?.ownTurn ? (
+        <TimelineDivider
+          {...(turn.user.ownTurn.cause === 'timer' ? { icon: AlarmClock } : {})}
+          text={ownTurnWords(turn.user.ownTurn.cause)}
+          messageId={turn.user.id}
+        />
       ) : source && turn.user ? (
         <FeishuIncoming source={source} message={turn.user}>
           {userRow}
@@ -1228,13 +1274,17 @@ const TurnView = memo(function TurnView({
                     onContinue,
                     latest && turn.replies.at(-1)?.id === block.message.id,
                   )
+                  // A used-up account can wait instead: what sends again follows, as 继续 or else 重试.
+                  const again = action === undefined || action.kind === 'limit'
                   node = (
                     <MessageRow
                       key={block.message.id}
                       message={block.message}
                       coarse={rowContext.coarse}
                       {...(speaker ? { voice: speaker.name } : {})}
-                      {...(onRetry && action?.kind !== 'none' && action?.kind !== 'reseed' ? { onRetry } : {})}
+                      {...(again && onPickUp ? { onPickUp } : {})}
+                      {...(again && onRetry && !(action && onPickUp) ? { onRetry } : {})}
+                      {...(retry?.later && block.message.errorCode === 'usage-limited' ? { later: retry.later } : {})}
                       {...(action && action.kind !== 'none' ? { action } : {})}
                     />
                   )
@@ -1315,6 +1365,7 @@ const TurnView = memo(function TurnView({
               summary={summary}
               harness={endVoice}
               onRetry={onRetry}
+              onPickUp={onPickUp}
               onContinue={onContinue}
               login={login}
               shown={new Set(turn.replies.map(message => message.id))}
@@ -1322,7 +1373,7 @@ const TurnView = memo(function TurnView({
               {...(onChangesError ? { onError: onChangesError } : {})}
             />
           )}
-          {showOutcome && <OutcomeRecord turn={turn} outcome={outcome} onRetry={onRetry} />}
+          {showOutcome && <OutcomeRecord turn={turn} outcome={outcome} onRetry={onRetry} onPickUp={onPickUp} />}
           {retry?.warning && (
             <Collapse open={confirming}>
               <div
@@ -1464,11 +1515,15 @@ interface TranscriptProps {
   /** Takes a failure's next step: 设置 › Harness or 模型服务 (only where this device can change them), or the model menu. */
   failureSteps?: readonly FailureStep[]
   onFailureStep?: (step: FailureStep) => void
+  /** Another account can take the session over in the model panel: what a used-up one offers first. */
+  otherAccount?: boolean
   /** Opens the session a fork came from. */
   onSource?: (sessionId: string) => void
   onCopyError?: (error: unknown) => void
   /** Stops one subagent that can be stopped alone, by its row's ID; rejects when that failed, after saying so. */
   onStopSubagent?: (subagentId: string) => Promise<void>
+  /** Moves the command an added message waits for to the background, by the message's ID. */
+  onMoveToBackground?: (messageId: string) => Promise<void>
   /** Opens or closes the child conversation, remembering its trigger for the return. */
   onInspectSubagent?: (subagentId: string | null, opener?: HTMLElement) => void
   /** Currently inspected subagent ID, used to highlight its transcript row without invalidating turn history caches. */
@@ -1525,6 +1580,7 @@ export const Transcript = memo(function Transcript({
     onSource,
     onCopyError,
     onStopSubagent,
+    onMoveToBackground,
     onInspectSubagent,
     inspectedSubagentId,
     onReveal,
@@ -1536,6 +1592,7 @@ export const Transcript = memo(function Transcript({
     codeReturns,
     failureSteps,
     onFailureStep,
+    otherAccount = false,
     checkUnknown,
     findOpen = false,
     revealMessageId,
@@ -1585,7 +1642,7 @@ export const Transcript = memo(function Transcript({
   const changesError = useStableCallback((error: unknown) => onCopyError?.(error))
   // Stable, so a settled turn does not draw again when the shell hands down a new function.
   const failureStepTaken = useStableCallback((step: FailureStep) => onFailureStep?.(step))
-  const steps = useMemo(() => stepsFor(failureSteps, failureStepTaken), [failureSteps, failureStepTaken])
+  const steps = useMemo(() => stepsFor(failureSteps, otherAccount, failureStepTaken), [failureSteps, otherAccount, failureStepTaken])
   const handoff = useStableCallback((messageIds: string[]) => onHandoff?.(messageIds))
   const leadKey = projection.turns.length ? undefined : tail?.key
   const turnIndex = useMemo(() => (leadKey ? [{ key: leadKey, at: undefined }] : projection.index), [projection, leadKey])
@@ -1635,13 +1692,30 @@ export const Transcript = memo(function Transcript({
   const summaryOptions = useTurnSummaryOptions(sessionId, changes, active, cardsRevision, records === UNREAD_TURN_CHANGES, refreshChanges)
   const frozen = frozenAt !== undefined
   const engine = demo ? COPY.demo : undefined
+  // Nobody wrote what opened a turn of the Harness's own, so there is nothing to send again.
+  const prompt = tail?.user?.ownTurn ? undefined : tail?.user
   const resendLatest = useStableCallback(() => {
-    if (tail?.user && retry) retry.onResend(resendText(tail.user), tail.user.teamRequest)
+    if (prompt && retry) retry.onResend(resendText(prompt), prompt.teamRequest)
   })
+  const pickUpLatest = useStableCallback(() => retry?.onResend(COPY.pickUpPrompt))
   const hasRetry = Boolean(retry)
+  const pickUp = tail !== undefined && canPickUp(tail, detail.summary)
+  const sendLater = useStableCallback((at: string) => {
+    if (prompt) retry?.later?.onSend(pickUp ? COPY.pickUpPrompt : resendText(prompt), at)
+  })
+  // The Harness's own team request goes only as it is pressed.
+  const laterBusy = pickUp || !prompt?.teamRequest ? retry?.later?.busy : undefined
   const tailResend = useMemo(
-    () => (!active && hasRetry && tail?.user ? { warning: resendWarning(sideEffects(tail)), onResend: resendLatest } : undefined),
-    [active, hasRetry, tail, resendLatest, locale],
+    () =>
+      !active && hasRetry && tail && prompt
+        ? {
+            warning: resendWarning(sideEffects(tail)),
+            onResend: resendLatest,
+            ...(pickUp ? { onPickUp: pickUpLatest } : {}),
+            ...(laterBusy === undefined ? {} : { later: { busy: laterBusy, onSend: sendLater } }),
+          }
+        : undefined,
+    [active, hasRetry, tail, prompt, pickUp, laterBusy, resendLatest, pickUpLatest, sendLater, locale],
   )
   const effectiveRevealId = revealMessageId ?? contextToolMessageId
   const hydration = useMemo<TranscriptHydration>(
@@ -1844,7 +1918,8 @@ export const Transcript = memo(function Transcript({
     onReveal: !!onReveal,
     onHandoff: !!onHandoff,
     onFailureStep: !!onFailureStep,
-    retry: retry ? { ...retry, onResend: true } : undefined,
+    // Only the latest turn can be sent again.
+    retry: undefined,
     projection,
     currentLiveId: liveId,
     records,
@@ -1933,7 +2008,9 @@ export const Transcript = memo(function Transcript({
                     <TurnSlotContext.Provider value={windowing.slot}>
                       <LinkDeliveryKey.Provider value={deliveryScope ? `${deliveryScope}\0${sessionId}` : undefined}>
                         <QuestionReplySources.Provider value={questionSources}>
-                          <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                          <MoveToBackground.Provider value={onMoveToBackground}>
+                            <TurnEditLocked.Provider value={active}>{rows}</TurnEditLocked.Provider>
+                          </MoveToBackground.Provider>
                         </QuestionReplySources.Provider>
                       </LinkDeliveryKey.Provider>
                     </TurnSlotContext.Provider>

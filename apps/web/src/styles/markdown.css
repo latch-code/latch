@@ -602,6 +602,11 @@ a[data-local-link] {
   font: inherit;
   white-space: inherit;
 }
+/* As a block of its own, thousands of lines are laid out again alone. */
+.message-code[data-long] pre > code {
+  display: block;
+  min-width: min-content;
+}
 .message-code[data-diff] pre > code {
   display: inline-block;
   min-width: 100%;

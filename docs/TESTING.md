@@ -162,6 +162,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | `task-delta-v1.json`、`slash-match-v1.json`、`shell-unwrap-v1.json` | TypeScript、Swift（`native-swift.test.ts`）与 Kotlin（`:core:test`） |
 | `board-v1.json` | 等待人工判定：Host `waitKindOf`、Web `waitsOnYou`、桌面端 `attentionOf` 与原生核心 |
 | `room-fold-v1.json` | 聊天室一轮里收起哪些步骤：Web、Swift 核心与 Android |
+| `line-diff-v1.json` | Web（`client-diff.test.ts`） |
 
 ### 文件内的约定
 
@@ -192,12 +193,12 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 | --- | --- |
 | `fake-acp-agent.mjs`（`FAKE_ACP_AGENT`） | ACP v1 Agent；以 `app-server` 启动时切为假 Codex |
 | `fake-codex-app-server.mjs`（`FAKE_CODEX_APP_SERVER`） | Codex `app-server` |
-| `fake-pi-agent.mjs`（`FAKE_PI_AGENT`） | pi `--mode rpc` |
+| `fake-pi-agent.mjs`（`FAKE_PI_AGENT`） | pi `--mode rpc`；`FAKE_PI_EXTENSION=1` 装上一个扩展（`x-ask <JSON>` 发出任意扩展提问），`FAKE_PI_GOES_ON=1` 不答复停止，`FAKE_PI_STAYS=1` 拒绝切换会话 |
 | `fake-mcp-stdio.mjs`（`FAKE_MCP_STDIO`） | stdio MCP 服务器（HTTP/OAuth 替身见 [MCP.md](MCP.md#测试替身)） |
 | `fake-gh.mjs`（`installFakeGh`） | 隔离 PATH 下的假 `gh`（模拟按事件自动开始只读列表与交付命令，遇 token 参数或环境变量即记违规） |
 
 - `fake-acp-agent.mjs` 将跨进程状态与逐行日志写入 `FAKE_ACP_STATE` 与 `FAKE_ACP_LOG`；仅在 `shell-edit`、`FAKE_ACP_EDIT_QUEUE`、模拟 Qwen 设置或 `FAKE_ACP_DSH_LOG` 时写临时文件，仅在 `model` 轮次请求客户端指定的本地假模型服务（`startFakeModels()` 监听 `127.0.0.1`，只记录请求密钥与请求头名，不记头值）。
-- 支持 `--dump-config`（模拟 `dsh`，可用 `FAKE_DSH_DUMP` 覆盖）、Qwen `deleteSession` 与 goose 扩展移除；行为由 `FAKE_ACP_*` 环境变量与首词指令驱动。`FAKE_SECRET` 与 `FAKE_ACP_DUMP_ENV=1` 专用于校验 stderr 脱敏与环境白名单（`latchEnv` 必须为空）。`acp.test.ts` 用 `expectedLaunchHash` 代替 Host 确认。
+- 支持 `--dump-config`（模拟 `dsh`，可用 `FAKE_DSH_DUMP` 覆盖）、Qwen `deleteSession` 与 goose 扩展移除；行为由 `FAKE_ACP_*` 环境变量与首词指令驱动。提示词 `steps <JSON>` 按顺序执行 `say`、`update`、`notify`、`request`、`await`、`wait`、`stop`、`error` 与 `later`（答复提示词之后再发，`after` 为毫秒），`$SESSION` 换成会话 ID，`request` 带 `quiet` 时不把答复写进回复，用来编排协议外的提问、目标与自己开始的轮次；`FAKE_ACP_COMMAND_STEPS` 给某条命令配同样的步骤，`FAKE_ACP_ANSWERS` 给私有方法配回答，`FAKE_ACP_CAPS` 含 `fork`、`title` 时声明对应的 ACP 能力（v1 与 `FAKE_ACP_V2=1` 相同），`FAKE_ACP_CAPS_META` 写进 `agentCapabilities._meta`。`FAKE_SECRET` 与 `FAKE_ACP_DUMP_ENV=1` 专用于校验 stderr 脱敏与环境白名单（`latchEnv` 必须为空）。`acp.test.ts` 用 `expectedLaunchHash` 代替 Host 确认。
 
 ### 回放与录制
 

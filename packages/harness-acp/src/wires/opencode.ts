@@ -12,12 +12,36 @@ import http from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, join, resolve } from 'node:path'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { boundSessionSkills, type OwnTurnCause, type SessionSkill } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { clip } from '../mapping.ts'
-import { CONTEXT_STEP_UPDATE, PERMISSION_FACTS, QUOTA_READ_METHOD, RELEASE_CLAIM, RPC, RpcError, STEER_METHOD } from '../protocol.ts'
+import { clip, clipOutput } from '../mapping.ts'
+import {
+  LatchError,
+  CONTEXT_STEP_UPDATE,
+  GOAL_META,
+  GOAL_UPDATE,
+  PERMISSION_FACTS,
+  QUOTA_READ_METHOD,
+  RELEASE_CLAIM,
+  RPC,
+  RpcError,
+  SESSION_SKILLS_UPDATE,
+  SET_TITLE_METHOD,
+  STEER_METHOD,
+} from '../protocol.ts'
 import { OPENCODE_DIRECT_MINIMUM, OPENCODE_RULES } from '../profiles/opencode.ts'
 import { compareVersions } from '../semver.ts'
 import { eventStreamReader } from './event-stream.ts'
+import {
+  commandAsk,
+  describeCommands,
+  namedSkills,
+  ownGoal,
+  readCommandDefinitions,
+  readSkills,
+  type CommandDefinitions,
+  type ListedCommand,
+} from './opencode-commands.ts'
 import {
   addTokens,
   canonicalName,
@@ -42,6 +66,7 @@ import {
   reasoningMessageId,
   replayUpdates,
   runningToolUpdate,
+  todoPlan,
   totalTokens,
   UNSHOWN_QUESTION,
   type Child,
@@ -50,8 +75,9 @@ import {
   type Tokens,
   type Update,
 } from './opencode-events.ts'
+import { goalControl, sessionGoalOf } from './opencode-goal.ts'
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
-import type { AgentWire, PromptContext, WireHandlers } from './types.ts'
+import { saysOfTurn, type AgentWire, type PromptContext, type WireHandlers } from './types.ts'
 
 /**
  * Appended to the definition's arguments: the server, on loopback, on a port it picks itself, in its `--stdio` mode
@@ -141,10 +167,11 @@ const PASSWORD_PLUGIN = `export default {
 };\n`
 
 /**
- * Writes the plugin into the process's own temporary directory, afresh, and names it in the configuration given. Without
- * either the server does not start: its commands would see the password.
+ * What this server gets beside the profile's rules. The plugin is written into the process's own temporary directory,
+ * afresh, and named in the configuration given: without either the server does not start, as its commands would see the
+ * password. OpenCode's own schedules are off: every server runs whichever is due, and this one would do so unseen (2.7.0).
  */
-function withPasswordPlugin(env: NodeJS.ProcessEnv): void {
+function withServerConfig(env: NodeJS.ProcessEnv): void {
   const tmp = env.TMPDIR
   if (!tmp) throw new Error('OpenCode 的进程没有自己的临时目录，Latch 无法让它运行的命令看不到服务口令')
   const config = latchConfig(env.OPENCODE_CONFIG_CONTENT)
@@ -156,7 +183,7 @@ function withPasswordPlugin(env: NodeJS.ProcessEnv): void {
   chmodSync(partial, 0o600)
   renameSync(partial, path)
   const plugins = Array.isArray(config.plugins) ? config.plugins : []
-  env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...config, plugins: [...plugins, directory] })
+  env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...config, automations: false, plugins: [...plugins, directory] })
 }
 
 /**
@@ -193,13 +220,30 @@ const DIRECTORIES_KEY = 'opencode.acp.additionalDirectories'
 const AUTH_METHOD = 'opencode-login'
 /** OpenCode's built-in `/compact`, which its server runs as a compaction rather than a command. */
 const BUILTIN_COMMANDS = new Map([['compact', 'Compact the session']])
+/** OpenCode's terminal names a session with it; over its API that is a request of its own. */
+const RENAME_COMMAND = 'rename'
 const PERMISSION_OPTIONS = [
   { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
   { optionId: 'always', kind: 'allow_always', name: 'Always allow' },
   { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
 ]
-/** A command's prompt is queued by the server after it answers; how long to wait for it to show up. */
-const COMMAND_QUEUE_MS = 5_000
+const COMMAND_OPTIONS = [
+  { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
+  { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+]
+/** `metadata.source` of the notices by which work in the background wakes the session. */
+const BACKGROUND_SOURCES = new Set(['shell', 'subagent', 'image', 'video', 'codemode'])
+/** How long a run of OpenCode's own that Latch did not take has to end after its stop. */
+const REFUSED_TURN_MS = 10_000
+/** How long OpenCode then has to stop by itself once it is told to. */
+const ABANDON_MS = 2000
+/** After background work ends, how long the notice that wakes a waiting goal may take. */
+const GOAL_WAKE_MS = 3_000
+/** Bound the request that pauses a goal with a stop. */
+const GOAL_PAUSE_MS = 5_000
+/** How far back a command's own message is looked for right after the command answered. */
+const RECENT_MESSAGES = 50
+const MAX_SESSION_TREE = 100
 /** Bound inbox cleanup so a stalled local server cannot hold a stop or terminal event open. */
 const WITHDRAW_STEER_MS = 5_000
 /** Default steering deadline when the caller passes no timeout. */
@@ -220,6 +264,12 @@ const DEFAULT_VARIANT = 'default'
 const STOP_INTERRUPT_MS = 2_000
 /** How long releasing a leftover claim waits for the session to read as idle. */
 const CLAIM_RELEASE_MS = 3_000
+/** How long it waits for the session to wake at all: 2.7.0 wakes one only for work that is waiting. */
+const CLAIM_WAKE_MS = 500
+/** How much later than this server's own run another one of the same session has to begin to be told apart from it. */
+const ELSEWHERE_MS = 1_000
+/** How long the event of this server's own next run may still be on its way. */
+const ELSEWHERE_CHECK_MS = 250
 const SAVED_RULES_MAX = 20
 /** The provider the gateway's configuration adds (`profiles/opencode.ts`). */
 const GATEWAY_PROVIDER = 'latch'
@@ -244,7 +294,10 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise
-  if (signal.aborted) return Promise.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
+  if (signal.aborted) {
+    promise.catch(() => {})
+    return Promise.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
+  }
   return new Promise<T>((resolvePromise, rejectPromise) => {
     const onAbort = () => rejectPromise(new RpcError(RPC.cancelled, 'Request cancelled'))
     signal.addEventListener('abort', onAbort, { once: true })
@@ -299,7 +352,12 @@ interface Catalog {
   defaultModel: ModelRef
   modes: Array<{ id: string; name: string; description?: string }>
   defaultModeID: string
-  commands: Array<{ name: string; description?: string }>
+  commands: ListedCommand[]
+  definitions: CommandDefinitions
+  /** `/goal` is OpenCode's own rather than a command of that name someone wrote. */
+  ownGoal: boolean
+  /** Undefined when this OpenCode does not list them. */
+  skills?: SessionSkill[]
 }
 
 interface Attached {
@@ -309,7 +367,13 @@ interface Attached {
   /** Commands reported on attach. Options are tracked for changes once the first turn has started. */
   shownCommands: string
   shownOptions?: string
+  shownSkills?: string
+  shownGoal?: string
   mcp: Map<string, string>
+  /** What waits in the session's inbox, or was taken by the run under way, that Latch did not put there: ID to source. */
+  notices: Map<string, { source?: string; delivered?: true }>
+  /** When this server last began a run of the session, by OpenCode's own clock (its `time.busy`). */
+  began?: number
 }
 
 interface Tool {
@@ -354,6 +418,8 @@ interface SessionEvents {
   tools: Map<string, Tool>
   compactions: Map<string, Compaction>
   retries: Map<string, Json>
+  /** What of each open text and thought was shown as it came, so that its end adds only the rest. */
+  streamed: Map<string, string>
   stepToolCalls?: number
 }
 
@@ -362,8 +428,14 @@ interface Turn extends SessionEvents {
   scope: symbol
   /** The inbox item that starts the run: Latch's own ID, or for a command the one the server queued for it. */
   startId?: string
-  /** For a slash command, true once `awaitCommand` finished waiting for a queued inbox item. */
-  commandDone?: boolean
+  /** The embedded context sent ahead of a prompt, which starts nothing. */
+  contextId?: string
+  /** A turn OpenCode began by itself: whether the runtime took it. */
+  own?: { answered: Promise<boolean>; refused?: true }
+  /** Ends what a stop need not wait for: an open question about a command, or the command's own shell. */
+  stopping?: AbortController
+  /** The run ended with a goal still active. `held`: something in the background will wake it, so the turn goes on. */
+  rest?: { held?: true; timer?: ReturnType<typeof setTimeout> }
   /** Track delivery events even when they arrive before the HTTP reply. */
   steerItems?: Map<string, SteerItem>
   /** Each accepted addition includes its synthetic context. In-flight writes settle their own receipt. */
@@ -374,8 +446,9 @@ interface Turn extends SessionEvents {
   started: boolean
   cancelled: boolean
   interrupted: boolean
-  /** Settles once the requests that hand the prompt to the server have been answered. */
+  /** Settles once the requests that hand the prompt to the server have been answered, and `startId` is final. */
   submitted: Promise<void>
+  done: Promise<unknown>
   finish?: string
   usage?: { turn: Tokens; last?: Tokens }
   stepStartedAt?: number
@@ -385,6 +458,9 @@ interface Turn extends SessionEvents {
   resolve(result: unknown): void
   reject(error: Error): void
 }
+
+/** Which work of OpenCode's own an inbox item comes from. */
+const sourceOf = (item: Json): string | undefined => str(rec(rec(item.payload).metadata).source)
 
 function clearProgress(state: SessionEvents | undefined): void {
   if (!state) return
@@ -413,7 +489,7 @@ function modelRef(value: unknown): ModelRef | undefined {
 
 const advertised = (model: { providerID: string; id: string }): string => `${model.providerID}/${model.id}`
 
-function sameDirectory(a: string, b: string): boolean {
+export function sameDirectory(a: string, b: string): boolean {
   const real = (path: string) => {
     try {
       return realpathSync(path)
@@ -538,8 +614,16 @@ function configOptions(catalog: Catalog, selection: Attached['selection']): Json
 
 function availableCommands(catalog: Catalog): Json[] {
   return [
-    ...catalog.commands.map(command => ({ name: command.name, description: command.description ?? '' })),
+    ...catalog.commands.map(({ name, description, scope, hint }) => ({
+      name,
+      description: description ?? '',
+      ...(scope ? { scope } : {}),
+      ...(hint ? { input: { hint } } : {}),
+    })),
     ...Array.from(BUILTIN_COMMANDS, ([name, description]) => ({ name, description })),
+    ...(catalog.commands.some(command => command.name === RENAME_COMMAND)
+      ? []
+      : [{ name: RENAME_COMMAND, description: 'Rename the session', input: { hint: '新名称' } }]),
   ]
 }
 
@@ -605,8 +689,11 @@ class ServerAnswer extends RpcError {
 
 export class OpencodeWire implements AgentWire {
   readonly exited: Promise<ExitInfo>
-  readonly idleCommands = new Set<string>(BUILTIN_COMMANDS.keys())
-  readonly commandsWithoutContext = this.idleCommands
+  readonly idleCommands = new Set<string>([...BUILTIN_COMMANDS.keys(), RENAME_COMMAND])
+  readonly commandsWithoutContext = new Set<string>(this.idleCommands)
+  /** `/goal pause` and `/goal clear` act on a goal that runs; other words after it wait (`steer`). */
+  readonly steerCommands = new Set<string>()
+  readonly renames = true
   private readonly process: AgentProcess
   private readonly password = randomBytes(32).toString('base64url')
   private readonly authorization: string
@@ -614,6 +701,8 @@ export class OpencodeWire implements AgentWire {
   private readonly redact: (text: string) => string
   private readonly maxLineBytes: number
   private readonly blankedMcpEnv: readonly string[]
+  /** The server's environment, which says where its command files are. */
+  private readonly env: NodeJS.ProcessEnv
   /** On Latch's model service: the configuration adds its provider. */
   private readonly routed: boolean
   private resolveExited!: (info: ExitInfo) => void
@@ -635,7 +724,7 @@ export class OpencodeWire implements AgentWire {
   private formElicitation = false
   private standardCompaction = false
   private readonly catalogs = new Map<string, Promise<Catalog>>()
-  private readonly catalogCommands = new Map<string, string[]>()
+  private readonly catalogCommands = new Map<string, { names: string[]; ownGoal: boolean }>()
   private readonly sessions = new Map<string, Attached>()
   private readonly unprompted = new Set<string>()
   private readonly children = new Map<string, Child>()
@@ -643,6 +732,12 @@ export class OpencodeWire implements AgentWire {
   private readonly pendingChildEvents = new Map<string, Json[]>()
   private readonly foreignSessions = new Set<string>()
   private readonly turns = new Map<string, Turn>()
+  /** Prompts not yet handed over; a stop that comes this early still holds. */
+  private readonly opening = new Map<string, { cancelled?: true }>()
+  /** OpenCode's own goal of each session, as it last told it. */
+  private readonly goals = new Map<string, Json>()
+  /** Work OpenCode runs in the background for a session, by job ID: it wakes the session when it ends. */
+  private readonly jobs = new Map<string, string>()
   private readonly asks = new Map<string, Ask>()
   /** Sessions the server is running, by its execution events. */
   private readonly running = new Set<string>()
@@ -676,7 +771,8 @@ export class OpencodeWire implements AgentWire {
     // Only in the server's environment: never an argument, a file, a URL or a log line; the plugin keeps it from the
     // commands its shell tool runs.
     for (const name of PASSWORD_ENV) env[name] = password
-    withPasswordPlugin(env)
+    withServerConfig(env)
+    this.env = env
     const providers = rec(rec(JSON.parse(env.OPENCODE_CONFIG_CONTENT!) as unknown).providers)
     this.routed = isRecord(providers[GATEWAY_PROVIDER])
     this.process = AgentProcess.spawn(
@@ -702,7 +798,7 @@ export class OpencodeWire implements AgentWire {
     return this.draining || this.process.stopping
   }
   get hasRunningExecution(): boolean {
-    return !this.closed && this.running.size > 0
+    return !this.closed && (this.running.size > 0 || this.jobs.size > 0)
   }
   hasActiveSubagent(sessionId?: string): boolean {
     if (this.closed) return false
@@ -755,10 +851,12 @@ export class OpencodeWire implements AgentWire {
           return this.setOption(p, requestSignal)
         case 'session/set_mode':
           return this.setOption({ sessionId: p.sessionId, configId: 'mode', value: p.modeId }, requestSignal).then(() => ({}))
+        case SET_TITLE_METHOD:
+          return this.rename(this.require(p.sessionId).id, str(p.title) ?? '', requestSignal)
         case 'session/prompt':
-          return this.prompt(p)
+          return this.prompt(p, context)
         case STEER_METHOD:
-          return this.steer(p, guardedOnResult, requestSignal, timeoutMs !== undefined, context?.steerDelivery)
+          return this.steer(p, guardedOnResult, requestSignal, timeoutMs !== undefined, context?.steerDelivery, context?.userText)
         case QUOTA_READ_METHOD:
           return this.readQuota(requestSignal)
         default:
@@ -880,7 +978,8 @@ export class OpencodeWire implements AgentWire {
    * still holds OpenCode's claim, and the person's background service would carry that run on at its next start. With
    * nothing queued and no revert staged, waking it through OpenCode's own revert route (`DELETE …/revert`, which only
    * wakes the session then) finds nothing to do and ends the run as succeeded, which lets the claim go; no model is
-   * asked. Anything else is left as it is.
+   * asked. 2.7.0 wakes no session without work, on this route or any other that asks no model: there the claim goes with
+   * the end of the next turn. Anything else is left as it is.
    */
   private async releaseClaim(session: Json, signal?: AbortSignal): Promise<void> {
     const id = str(session.id)
@@ -893,10 +992,11 @@ export class OpencodeWire implements AgentWire {
       const inbox = rec(await this.get(`${path}/inbox`, signal)).data
       if (!Array.isArray(inbox) || inbox.length) return
       await this.call('DELETE', `${path}/revert`, undefined, signal)
-      const deadline = Date.now() + CLAIM_RELEASE_MS
-      while (Date.now() < deadline && !signal?.aborted) {
+      const asked = Date.now()
+      while (Date.now() - asked < CLAIM_RELEASE_MS && !signal?.aborted) {
         const now = rec(rec(rec(await this.get(path, signal)).data).time)
         if (typeof now.idle === 'number' && typeof now.busy === 'number' && now.idle >= now.busy) return
+        if (now.busy === busy && Date.now() - asked >= CLAIM_WAKE_MS) return
         await sleep(CATALOG_POLL_MS, signal)
       }
     } catch {
@@ -959,7 +1059,9 @@ export class OpencodeWire implements AgentWire {
     if (signal?.aborted) return Promise.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
     const port = this.port
     if (port === undefined) return Promise.reject(new RpcError(RPC.internal, 'OpenCode server is not listening yet'))
-    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
+    // Half a character, as a cut between two halves leaves it, makes a request that a model service may refuse.
+    const whole = (_key: string, value: unknown) => (typeof value === 'string' ? value.replace(/\p{Surrogate}/gu, '\ufffd') : value)
+    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body, whole))
     return new Promise((resolvePromise, rejectPromise) => {
       const onError = () => rejectPromise(signal?.aborted ? new RpcError(RPC.cancelled, 'Request cancelled') : this.unavailable())
       const request = http.request(
@@ -1019,6 +1121,8 @@ export class OpencodeWire implements AgentWire {
     const said = clip(this.redact(redactKnownSecrets(str(body.message) ?? '')), 2000)
     if (status === 401) return new ServerAnswer(status, tag, RPC.internal, 'OpenCode refused the password Latch set for this process')
     if (tag === 'SessionNotFoundError') return new ServerAnswer(status, tag, RPC.notFound, 'Session not found')
+    // A command's own words on why it did not run, such as `/goal pause` without a goal.
+    if (tag === 'CommandExecutionError' && said) return new ServerAnswer(status, tag, RPC.invalidParams, said)
     if (status === 400) return new ServerAnswer(status, tag, RPC.invalidParams, said || 'OpenCode refused the request')
     return new ServerAnswer(status, tag, RPC.internal, said ? `OpenCode answered ${status}: ${said}` : `OpenCode answered ${status}`)
   }
@@ -1196,11 +1300,13 @@ export class OpencodeWire implements AgentWire {
       await sleep(CATALOG_POLL_MS)
     }
     for (;;) {
-      const [models, preferred, agents, commands] = await Promise.all([
+      const [models, preferred, agents, commands, definitions, skills] = await Promise.all([
         this.get(`/api/model?${location}`),
         this.get(`/api/model/default?${location}`),
         this.get(`/api/agent?${location}`),
         this.get(`/api/command?${location}`),
+        this.commandDefinitions(cwd),
+        this.get(`/api/skill?${location}`).catch(() => undefined),
       ])
       const list: ModelInfo[] = (Array.isArray(rec(models).data) ? (rec(models).data as unknown[]) : []).flatMap(item => {
         const model = rec(item)
@@ -1233,6 +1339,11 @@ export class OpencodeWire implements AgentWire {
           },
         ]
       })
+      const listed = (Array.isArray(rec(commands).data) ? (rec(commands).data as unknown[]) : []).flatMap(item => {
+        const command = rec(item)
+        if (typeof command.name !== 'string' || BUILTIN_COMMANDS.has(command.name)) return []
+        return [{ name: command.name, ...(typeof command.description === 'string' ? { description: command.description } : {}) }]
+      })
       if (found && modes[0])
         return {
           models: list,
@@ -1243,11 +1354,10 @@ export class OpencodeWire implements AgentWire {
           },
           modes,
           defaultModeID: modes[0].id,
-          commands: (Array.isArray(rec(commands).data) ? (rec(commands).data as unknown[]) : []).flatMap(item => {
-            const command = rec(item)
-            if (typeof command.name !== 'string' || BUILTIN_COMMANDS.has(command.name)) return []
-            return [{ name: command.name, ...(typeof command.description === 'string' ? { description: command.description } : {}) }]
-          }),
+          commands: describeCommands(listed, definitions, new Set(modes.map(mode => mode.id))),
+          definitions,
+          ownGoal: ownGoal(listed, definitions),
+          ...(Array.isArray(rec(skills).data) ? { skills: readSkills(rec(skills).data, cwd) } : {}),
         }
       if (Date.now() >= deadline)
         throw new RpcError(RPC.internal, found ? 'OpenCode lists no primary agents' : 'OpenCode lists no models it can use')
@@ -1255,7 +1365,13 @@ export class OpencodeWire implements AgentWire {
     }
   }
 
-  /** A location's models, agents or commands changed: read again, and tell the sessions there what changed. */
+  /** The answer may hold the person's keys: only what its commands are is read from it, and it is not kept. */
+  private async commandDefinitions(cwd: string, signal?: AbortSignal): Promise<CommandDefinitions> {
+    const entries = await this.get(`/api/config?${OpencodeWire.location(cwd)}`, signal).catch(() => undefined)
+    return readCommandDefinitions(entries, this.env, cwd)
+  }
+
+  /** A location's models, agents, commands or skills changed: read again, and tell the sessions there what changed. */
   private reloadCatalog(directory: string | undefined): void {
     const keys = directory === undefined ? [...this.catalogs.keys()] : [resolve(directory)].filter(key => this.catalogs.has(key))
     for (const key of keys) {
@@ -1276,13 +1392,17 @@ export class OpencodeWire implements AgentWire {
   }
 
   private syncCommands(cwd: string, catalog: Catalog): void {
-    this.catalogCommands.set(
-      resolve(cwd),
-      catalog.commands.map(command => command.name),
-    )
+    this.catalogCommands.set(resolve(cwd), { names: catalog.commands.map(command => command.name), ownGoal: catalog.ownGoal })
+    const known = [...this.catalogCommands.values()]
+    const goal = known.some(item => item.ownGoal) && known.every(item => item.ownGoal || !item.names.includes('goal'))
     this.commandsWithoutContext.clear()
-    for (const name of BUILTIN_COMMANDS.keys()) this.commandsWithoutContext.add(name)
-    for (const names of this.catalogCommands.values()) for (const name of names) this.commandsWithoutContext.add(name)
+    this.idleCommands.clear()
+    this.steerCommands.clear()
+    if (goal) this.steerCommands.add('goal')
+    for (const name of [...BUILTIN_COMMANDS.keys(), RENAME_COMMAND, ...known.flatMap(item => item.names)]) {
+      this.commandsWithoutContext.add(name)
+      if (!this.steerCommands.has(name)) this.idleCommands.add(name)
+    }
   }
 
   /** Command changes from attach onward, and option changes after the first turn. */
@@ -1298,6 +1418,18 @@ export class OpencodeWire implements AgentWire {
       attached.shownCommands = reported
       this.send(attached.id, { sessionUpdate: 'available_commands_update', availableCommands: commands })
     }
+    this.showSkills(attached, catalog)
+    // Whether `/goal` can be offered as buttons follows the commands.
+    const goal = this.goals.get(attached.id)
+    if (goal) this.showGoal(attached, goal, catalog)
+  }
+
+  private showSkills(attached: Attached, catalog: Catalog): void {
+    const bounded = catalog.skills && boundSessionSkills(catalog.skills)
+    const shown = JSON.stringify(bounded ?? null)
+    if (shown === attached.shownSkills) return
+    attached.shownSkills = shown
+    this.send(attached.id, { sessionUpdate: SESSION_SKILLS_UPDATE, ...(bounded ?? { skills: null }) })
   }
 
   // --- Sessions ---
@@ -1331,9 +1463,11 @@ export class OpencodeWire implements AgentWire {
         ...(typeof session.agent === 'string' ? { modeID: session.agent } : {}),
       },
       mcp: previous?.mcp ?? new Map(),
+      notices: previous?.notices ?? new Map(),
     }
     this.sessions.set(id, attached)
     this.send(id, { sessionUpdate: 'available_commands_update', availableCommands: commands })
+    this.showSkills(attached, catalog)
     for (const [name, config] of configs) {
       const text = JSON.stringify(config)
       if (attached.mcp.get(name) === text) continue
@@ -1414,7 +1548,11 @@ export class OpencodeWire implements AgentWire {
     await this.activate(session, directories, signal)
     const directory = str(rec(session.location).directory) ?? cwd
     const { attached, configOptions: options } = await this.attach(session, directory, params.mcpServers, signal)
-    if (!replay) return { configOptions: options, ...(await this.facts(directory, signal)) }
+    if (!replay) {
+      const { _meta: facts } = await this.facts(directory, signal)
+      const goal = await this.readGoal(attached, signal)
+      return { configOptions: options, ...(facts || goal ? { _meta: { ...facts, ...(goal ? { [GOAL_META]: goal } : {}) } } : {}) }
+    }
     try {
       let cursor: string | undefined
       for (;;) {
@@ -1475,7 +1613,7 @@ export class OpencodeWire implements AgentWire {
     else if (sessionId.startsWith('ses'))
       await this.post(`/api/session/${encodeURIComponent(sessionId)}/interrupt`, {}, signal).catch(() => {})
     await this.cleanupChildren(sessionId, signal)
-    this.sessions.delete(sessionId)
+    this.forget(sessionId)
     // Opened and closed without a prompt: removed rather than kept as an empty session, unless another client used it.
     if (this.unprompted.delete(sessionId)) {
       const messages = rec(
@@ -1498,8 +1636,132 @@ export class OpencodeWire implements AgentWire {
         if (error instanceof ServerAnswer && (error.status === 404 || error.status === 400)) return
         throw error
       })
-    this.sessions.delete(sessionId)
+    this.forget(sessionId)
     return {}
+  }
+
+  private forget(sessionId: string): void {
+    this.sessions.delete(sessionId)
+    this.goals.delete(sessionId)
+    this.dropJobs(sessionId)
+  }
+
+  /** A stop, and the end of the session, are for what its background work would wake it for as well. */
+  private dropJobs(sessionId: string): void {
+    for (const [id, root] of this.jobs) if (root === sessionId) this.jobs.delete(id)
+  }
+
+  private async rename(sessionId: string, title: string, signal?: AbortSignal): Promise<unknown> {
+    const name = title.trim()
+    // OpenCode takes an empty title as a request to have its model write one.
+    if (!name) throw new LatchError('请在 /rename 后写上新名称。')
+    await this.call('PATCH', `/api/session/${encodeURIComponent(sessionId)}`, { title: name }, signal)
+    return {}
+  }
+
+  // --- The goal OpenCode keeps ---
+
+  private showGoal(attached: Attached, goal: Json | null, catalog: Catalog | undefined): void {
+    const read = sessionGoalOf(goal, { controlled: catalog?.ownGoal === true })
+    if (read === undefined) return
+    const shown = JSON.stringify(read)
+    if (shown === attached.shownGoal) return
+    attached.shownGoal = shown
+    this.send(attached.id, { sessionUpdate: GOAL_UPDATE, goal: read })
+  }
+
+  private goalActive(sessionId: string): boolean {
+    return this.goals.get(sessionId)?.status === 'active'
+  }
+
+  /** The goal the session was opened with; an OpenCode without goals answers with an error, which is none. */
+  private async readGoal(attached: Attached, signal?: AbortSignal): Promise<unknown> {
+    const answer = await this.post(
+      `/api/rpc/opencode.goal/get?${OpencodeWire.location(attached.cwd)}`,
+      { input: { sessionID: attached.id } },
+      signal,
+    ).catch(() => undefined)
+    const goal = rec(answer).output
+    const catalog = await this.catalog(attached.cwd, signal)
+    const resting = !this.running.has(attached.id) && ![...this.jobs.values()].includes(attached.id)
+    const read = sessionGoalOf(goal, { controlled: catalog.ownGoal, resting })
+    if (!read || !isRecord(goal)) return undefined
+    this.goals.set(attached.id, resting && goal.status === 'active' ? { ...goal, status: 'paused' } : goal)
+    attached.shownGoal = JSON.stringify(read)
+    return read
+  }
+
+  private async onGoal(sessionId: string, goal: unknown): Promise<void> {
+    const attached = this.sessions.get(sessionId)
+    if (!attached || (goal !== null && !isRecord(goal))) return
+    if (goal) this.goals.set(sessionId, goal)
+    else this.goals.delete(sessionId)
+    const turn = this.turns.get(sessionId)
+    if (turn?.rest?.held && !this.goalActive(sessionId)) void this.settle(turn, turn.cancelled ? 'interrupted' : 'succeeded')
+    const catalog = await this.catalog(attached.cwd).catch(() => undefined)
+    if (this.sessions.get(sessionId) === attached && (this.goals.get(sessionId) ?? null) === goal) this.showGoal(attached, goal, catalog)
+  }
+
+  /** `/goal pause`, only where that is OpenCode's own command. */
+  private async pauseGoal(sessionId: string): Promise<void> {
+    if (!this.goalActive(sessionId) || !this.steerCommands.has('goal')) return
+    await this.post(
+      `/api/session/${encodeURIComponent(sessionId)}/command`,
+      { name: 'goal', text: 'pause', delivery: 'steer' },
+      AbortSignal.timeout(GOAL_PAUSE_MS),
+    ).catch(() => {})
+  }
+
+  /**
+   * The run ended well. With its goal still active OpenCode waits for work of the session's own in the background and
+   * goes on by itself then: that is the same turn. Without such work, nothing would come.
+   */
+  private async rest(turn: Turn): Promise<void> {
+    clearTimeout(turn.rest?.timer)
+    if (turn.cancelled || !this.goalActive(turn.sessionId)) return this.settle(turn, 'succeeded')
+    const rest: NonNullable<Turn['rest']> = {}
+    turn.rest = rest
+    const waits = await this.goalWaits(turn.sessionId)
+    // It went on meanwhile.
+    if (turn.rest !== rest || turn.ending) return
+    if (waits && !turn.cancelled && this.goalActive(turn.sessionId)) rest.held = true
+    else await this.settle(turn, turn.cancelled ? 'interrupted' : 'succeeded')
+  }
+
+  private async goalWaits(sessionId: string): Promise<boolean> {
+    const id = encodeURIComponent(sessionId)
+    const signal = AbortSignal.timeout(USAGE_TIMEOUT_MS)
+    const [jobs, inbox] = await Promise.all(
+      [`/api/experimental/job?sessionID=${id}&status=running`, `/api/session/${id}/inbox`].map(async path => {
+        const { data } = rec(await this.get(path, signal).catch(() => undefined))
+        return Array.isArray(data) ? data.map(rec) : []
+      }),
+    )
+    return (
+      jobs!.some(job => job.sessionID === sessionId && job.status === 'running')
+      || inbox!.some(item => item.type === 'synthetic' && BACKGROUND_SOURCES.has(sourceOf(item) ?? ''))
+    )
+  }
+
+  private onJob(info: Json): void {
+    const id = str(info.id)
+    const sessionID = str(info.sessionID)
+    const owner = this.rootOf(sessionID)
+    if (!id || !owner) return
+    if (info.status === 'running') {
+      // A process the person asked to keep outlives this server and holds nothing here.
+      if (info.persistent !== true && this.jobs.size < MAX_FOREIGN_SESSIONS) this.jobs.set(id, owner.root)
+      return
+    }
+    this.jobs.delete(id)
+    const turn = this.turns.get(owner.root)
+    const rest = turn?.rest
+    if (!turn || !rest?.held || owner.child) return
+    clearTimeout(rest.timer)
+    rest.timer = setTimeout(() => {
+      if (turn.rest === rest && !turn.ending) void this.rest(turn)
+    }, GOAL_WAKE_MS)
+    rest.timer.unref()
   }
 
   private async cleanupChildren(rootSessionId: string, signal?: AbortSignal): Promise<void> {
@@ -1551,72 +1813,266 @@ export class OpencodeWire implements AgentWire {
 
   // --- Turns ---
 
-  private async prompt(params: Json): Promise<unknown> {
+  private async prompt(params: Json, context?: PromptContext): Promise<unknown> {
     const attached = this.require(params.sessionId)
-    if (this.turns.has(attached.id)) throw new RpcError(RPC.internal, `Session already has an active prompt: ${attached.id}`)
+    const busy = () => new RpcError(RPC.internal, `Session already has an active prompt: ${attached.id}`)
+    if (this.opening.has(attached.id)) throw busy()
     const blocks = (Array.isArray(params.prompt) ? params.prompt : []).filter(isRecord)
     if (blocks.some(block => block.type === 'image' && !block.data && !block.uri))
       throw new RpcError(RPC.invalidParams, 'image content has no data or uri')
     const prepared = preparePrompt(blocks)
-    if (prepared.slash?.name === 'compact' && (prepared.slash.args || prepared.files.length || prepared.synthetic.length))
-      throw new RpcError(RPC.invalidParams, 'OpenCode 的 /compact 不支持参数或附件，请单独发送 /compact。')
-    const catalog = await this.catalog(attached.cwd)
+    const compaction = prepared.slash?.name === 'compact'
+    if (compaction && (prepared.slash!.args.trim() || prepared.files.length || prepared.synthetic.length))
+      throw new LatchError('OpenCode 的 /compact 不支持参数或附件，请单独发送 /compact。')
+    const opening: { cancelled?: true } = {}
+    this.opening.set(attached.id, opening)
+    let catalog: Catalog
+    try {
+      await this.refusedTurnEnded(attached.id)
+      if (this.turns.has(attached.id)) throw busy()
+      catalog = await this.catalog(attached.cwd)
+      // A run of OpenCode's own may have begun meanwhile.
+      await this.refusedTurnEnded(attached.id)
+      if (this.turns.has(attached.id)) throw busy()
+    } finally {
+      this.opening.delete(attached.id)
+    }
+    if (opening.cancelled) return { stopReason: 'cancelled', _meta: {} }
     this.unprompted.delete(attached.id)
     attached.shownOptions ??= JSON.stringify(configOptions(catalog, attached.selection))
-    const compaction = prepared.slash?.name === 'compact'
     const command = !compaction && prepared.slash ? catalog.commands.find(item => item.name === prepared.slash!.name) : undefined
+    if (!command && prepared.slash?.name === RENAME_COMMAND) {
+      await this.rename(attached.id, prepared.slash.args)
+      return { stopReason: 'end_turn', _meta: {} }
+    }
+    const skills = namedSkills(context?.userText, catalog.skills ?? [])
     const startId = command ? undefined : messageId()
-    let turn!: Turn
     let submitted!: () => void
-    const handed = new Promise<void>(resolvePromise => {
-      submitted = resolvePromise
-    })
-    const done = new Promise<unknown>((resolvePromise, rejectPromise) => {
-      turn = {
-        scope: Symbol(),
-        submitted: handed,
-        sessionId: attached.id,
-        cwd: attached.cwd,
-        ...(startId ? { startId } : {}),
-        started: false,
-        cancelled: false,
-        interrupted: false,
-        tools: new Map(),
-        compactions: new Map(),
-        retries: new Map(),
-        resolve: resolvePromise,
-        reject: rejectPromise,
-      }
-    })
-    done.catch(() => {})
-    this.turns.set(attached.id, turn)
+    const turn = this.newTurn(attached, new Promise<void>(resolvePromise => (submitted = resolvePromise)))
+    if (startId) turn.startId = startId
     const path = `/api/session/${encodeURIComponent(attached.id)}`
     try {
-      if (prepared.synthetic.length)
-        await this.post(`${path}/synthetic`, {
-          text: prepared.synthetic.join('\n\n'),
-          description: 'ACP embedded context',
-          delivery: 'steer',
-          resume: false,
-        })
-      if (compaction) await this.post(`${path}/compact`, { id: startId, delivery: 'steer' })
-      else if (command) {
-        await this.post(`${path}/command`, {
-          name: command.name,
-          text: prepared.slash?.args ?? '',
-          files: prepared.files,
-          delivery: 'steer',
-        })
-        // The server queues the command's prompt after it answers; one that queues nothing has nothing to run.
-        void this.awaitCommand(turn)
-      } else await this.post(`${path}/prompt`, { id: startId, text: prepared.text, files: prepared.files, delivery: 'steer' })
+      if (command) {
+        const ran = await this.runCommand(turn, command.name, prepared, skills)
+        if (this.turns.get(attached.id) === turn && turn.startId === undefined) {
+          // It ran, but queued nothing: no run follows.
+          await this.finishSteers(turn)
+          turn.resolve({ stopReason: ran && !turn.cancelled ? 'end_turn' : 'cancelled', _meta: {} })
+        }
+      } else {
+        if (prepared.synthetic.length) await this.postContext(turn, prepared.synthetic)
+        if (compaction) await this.post(`${path}/compact`, { id: startId, delivery: 'steer' })
+        else
+          await this.post(`${path}/prompt`, {
+            id: startId,
+            text: prepared.text,
+            files: prepared.files,
+            ...(skills.length ? { skills } : {}),
+            delivery: 'steer',
+          })
+      }
     } catch (error) {
       if (this.turns.get(attached.id) === turn) this.turns.delete(attached.id)
       throw error
     } finally {
       submitted()
     }
-    return done
+    return turn.done
+  }
+
+  private newTurn(attached: Attached, submitted: Promise<void>): Turn {
+    let resolveTurn!: (result: unknown) => void
+    let rejectTurn!: (error: Error) => void
+    const done = new Promise<unknown>((resolvePromise, rejectPromise) => {
+      resolveTurn = resolvePromise
+      rejectTurn = rejectPromise
+    })
+    done.catch(() => {})
+    const turn: Turn = {
+      scope: Symbol(),
+      submitted,
+      done,
+      sessionId: attached.id,
+      cwd: attached.cwd,
+      started: false,
+      cancelled: false,
+      interrupted: false,
+      tools: new Map(),
+      compactions: new Map(),
+      retries: new Map(),
+      streamed: new Map(),
+      resolve: resolveTurn,
+      reject: rejectTurn,
+    }
+    this.turns.set(attached.id, turn)
+    return turn
+  }
+
+  private async postContext(turn: Turn, texts: readonly string[]): Promise<void> {
+    turn.contextId = messageId()
+    await this.post(`/api/session/${encodeURIComponent(turn.sessionId)}/synthetic`, {
+      id: turn.contextId,
+      text: texts.join('\n\n'),
+      description: 'ACP embedded context',
+      delivery: 'steer',
+      resume: false,
+    })
+  }
+
+  /**
+   * Runs one of OpenCode's commands and learns what it started. The server answers once the command has run, its own
+   * shell included, and by then whatever it queued is in the inbox or already taken: that item starts the turn
+   * (`startId`), and without one no run follows. False when the person did not let it run.
+   */
+  private async runCommand(
+    turn: Turn,
+    name: string,
+    prepared: ReturnType<typeof preparePrompt>,
+    skills: ReturnType<typeof namedSkills>,
+  ): Promise<boolean> {
+    const stopping = new AbortController()
+    turn.stopping = stopping
+    const args = prepared.slash?.args ?? ''
+    // Read again: OpenCode announces a change of a command's name or description, not of what it runs.
+    const ask = commandAsk(name, args, await this.commandDefinitions(turn.cwd))
+    if (turn.cancelled) return false
+    const callId = ask && `latch-command-${messageId()}`
+    const settled = (status: 'completed' | 'failed') => {
+      if (callId) this.send(turn.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: callId, status })
+    }
+    if (ask && !(await this.allowed(turn, callId!, ask))) return false
+    if (turn.cancelled) return false
+    const path = `/api/session/${encodeURIComponent(turn.sessionId)}`
+    const before = await this.recentItems(path)
+    if (prepared.synthetic.length) await this.postContext(turn, prepared.synthetic)
+    try {
+      await this.post(
+        `${path}/command`,
+        { name, text: args, files: prepared.files, ...(skills.length ? { skills } : {}), delivery: 'steer' },
+        stopping.signal,
+      )
+      settled('completed')
+    } catch (error) {
+      settled('failed')
+      await this.withdrawContext(path, turn)
+      // Stopped while it ran: the server ends the command with the request, unless it was just done.
+      if (!turn.cancelled) throw error
+    }
+    if (turn.startId === undefined) {
+      const known = new Set(before.map(item => item.id))
+      const started = (await this.recentItems(path)).find(item => !known.has(item.id) && this.startsTurn(turn, item))
+      turn.startId ??= started?.id
+    }
+    if (turn.startId === undefined) await this.withdrawContext(path, turn)
+    return true
+  }
+
+  private async withdrawContext(path: string, turn: Turn): Promise<void> {
+    if (turn.contextId) await this.call('DELETE', `${path}/inbox/${encodeURIComponent(turn.contextId)}`).catch(() => {})
+  }
+
+  /** What the session's inbox holds and what it took last. */
+  private async recentItems(path: string): Promise<Array<{ id: string; type?: string; source?: string }>> {
+    const [inbox, messages] = await Promise.all([
+      this.get(`${path}/inbox`),
+      this.get(`${path}/message?limit=${RECENT_MESSAGES}&order=desc`),
+    ])
+    const list = (value: unknown) => {
+      const { data } = rec(value)
+      return Array.isArray(data) ? data.filter(isRecord) : []
+    }
+    return [
+      ...list(inbox).map(item => ({ item, source: sourceOf(item) })),
+      ...list(messages).map(item => ({ item, source: str(rec(item.metadata).source) })),
+    ].flatMap(({ item, source }) => (typeof item.id === 'string' ? [{ id: item.id, type: str(item.type), source }] : []))
+  }
+
+  /** Whether an item that appeared while a command ran is what the command queued, not a notice of other work. */
+  private startsTurn(turn: Turn, item: { id?: string; type?: string; source?: string }): boolean {
+    if (!item.id || item.id === turn.contextId || turn.steerItems?.has(item.id)) return false
+    return item.type === 'user' || item.type === 'compaction' || (item.type === 'synthetic' && !BACKGROUND_SOURCES.has(item.source ?? ''))
+  }
+
+  /** Asks the person about a command that runs a shell by itself, which OpenCode asks nobody about, under any mode. */
+  private async allowed(turn: Turn, callId: string, ask: NonNullable<ReturnType<typeof commandAsk>>): Promise<boolean> {
+    const requestId = `opencode-${callId}`
+    const signal = turn.stopping!.signal
+    const answer = this.handlers.request(
+      'session/request_permission',
+      {
+        sessionId: turn.sessionId,
+        toolCall: { toolCallId: callId, title: ask.title, kind: 'execute', rawInput: ask.input },
+        options: COMMAND_OPTIONS,
+      },
+      requestId,
+    )
+    const result = await Promise.race([raceAbort(answer, signal), turn.done]).catch((error: unknown) => {
+      if (error instanceof ConnectionClosed) throw error
+      return undefined
+    })
+    if (signal.aborted) this.withdrawAsk(requestId)
+    const outcome = rec(rec(result).outcome)
+    const allowed = outcome.outcome === 'selected' && outcome.optionId === 'once'
+    if (!allowed) this.send(turn.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: callId, status: 'failed' })
+    return allowed
+  }
+
+  /** `answered`: the answer came too late to count. */
+  private withdrawAsk(requestId: string, answered = false): void {
+    try {
+      this.handlers.notification('$/cancel_request', { requestId, ...(answered ? { answered } : {}) })
+    } catch {
+      this.process.noise++
+    }
+  }
+
+  /** OpenCode began to work with no prompt of Latch's: a turn like any other when the runtime takes it, stopped when not. */
+  private beginOwn(attached: Attached): Turn {
+    const sources = [...attached.notices.values()].map(notice => notice.source)
+    const cause: OwnTurnCause =
+      this.goalActive(attached.id) || sources.includes('goal')
+        ? 'goal'
+        : sources.some(source => source !== undefined && BACKGROUND_SOURCES.has(source))
+          ? 'background'
+          : 'other'
+    const turn = this.newTurn(attached, Promise.resolve())
+    turn.started = true
+    const asked = (async () => (await this.handlers.ownTurn?.(attached.id, { cause, done: turn.done })) === true)()
+    const own: NonNullable<Turn['own']> = {
+      answered: asked
+        .catch(() => false)
+        .then(taken => {
+          if (!taken) {
+            own.refused = true
+            if (this.turns.get(attached.id) === turn) {
+              void this.cancel(attached.id)
+              setTimeout(() => void this.limitRefused(turn), REFUSED_TURN_MS).unref()
+            }
+          }
+          return taken
+        }),
+    }
+    turn.own = own
+    return turn
+  }
+
+  /** A run that Latch did not take and OpenCode does not end is ended with its process: nobody would see what it does. */
+  private async limitRefused(turn: Turn): Promise<void> {
+    const over = () => this.turns.get(turn.sessionId) !== turn
+    if (over()) return
+    const active = await this.get('/api/session/active').then(
+      answer => rec(rec(answer).data),
+      () => undefined,
+    )
+    if (over()) return
+    if (active && !Object.hasOwn(active, turn.sessionId)) await this.settle(turn, 'interrupted')
+    else await this.process.stop('kill', ABANDON_MS)
+  }
+
+  /** A prompt sent while OpenCode still ends a run Latch did not take would join that run. */
+  private async refusedTurnEnded(sessionId: string): Promise<void> {
+    const turn = this.turns.get(sessionId)
+    if (turn?.own && !(await turn.own.answered)) await turn.done.catch(() => {})
   }
 
   /**
@@ -1629,6 +2085,7 @@ export class OpencodeWire implements AgentWire {
     signal?: AbortSignal,
     hasTimeout = false,
     report?: PromptContext['steerDelivery'],
+    userText?: string,
   ): Promise<unknown> {
     const attached = this.require(params.sessionId)
     const idleBehavior = rec(rec(params._meta).steering).idleBehavior
@@ -1649,11 +2106,33 @@ export class OpencodeWire implements AgentWire {
         : signal
           ? AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_STEER_TIMEOUT_MS)])
           : AbortSignal.timeout(DEFAULT_STEER_TIMEOUT_MS)
+    if (prepared.slash && this.steerCommands.has(prepared.slash.name)) {
+      const control = goalControl(prepared.slash.args)
+      // A new objective, and going on with a paused one, start a run of their own.
+      if (control !== 'pause' && control !== 'clear') return { outcome: 'promptRequired' }
+      try {
+        await this.post(
+          `/api/session/${encodeURIComponent(attached.id)}/command`,
+          { name: prepared.slash.name, text: control, delivery: 'steer' },
+          steerSignal,
+        )
+      } catch (error) {
+        if (error instanceof ServerAnswer) throw error
+        return { outcome: 'unknown' }
+      }
+      const answer = { outcome: 'injected' as const }
+      report?.('consumed')
+      onResult?.(answer)
+      return answer
+    }
     const active = rec(rec(await this.get('/api/session/active', steerSignal)).data)
-    if (this.turns.get(attached.id) !== turn || turn.cancelled || turn.ending || !Object.hasOwn(active, attached.id))
+    // With its goal waiting for work in the background nothing runs, and what is added sets the session going again.
+    const waiting = turn.rest?.held === true
+    if (this.turns.get(attached.id) !== turn || turn.cancelled || turn.ending || (!waiting && !Object.hasOwn(active, attached.id)))
       return { outcome: 'promptRequired' }
+    const skills = namedSkills(userText, (await this.catalog(attached.cwd, steerSignal)).skills ?? [])
     const sending = (turn.sendingSteers ??= new Set())
-    const operation = this.submitSteer(turn, prepared, steerSignal, onResult, report)
+    const operation = this.submitSteer(turn, prepared, skills, waiting, steerSignal, onResult, report)
     sending.add(operation)
     try {
       return await operation
@@ -1665,6 +2144,8 @@ export class OpencodeWire implements AgentWire {
   private async submitSteer(
     turn: Turn,
     prepared: ReturnType<typeof preparePrompt>,
+    skills: ReturnType<typeof namedSkills>,
+    wakes: boolean,
     signal: AbortSignal,
     onResult?: (result: unknown) => void,
     report?: PromptContext['steerDelivery'],
@@ -1679,7 +2160,7 @@ export class OpencodeWire implements AgentWire {
       await this.call(
         'POST',
         `${path}/${type === 'user' ? 'prompt' : 'synthetic'}`,
-        { ...body, id: item.id, delivery: 'steer', resume: false },
+        { ...body, id: item.id, delivery: 'steer', resume: type === 'user' && wakes },
         signal,
       )
     }
@@ -1691,7 +2172,7 @@ export class OpencodeWire implements AgentWire {
           return { outcome: !signal.aborted && context === 'withdrawn' ? 'promptRequired' : 'unknown' }
         }
       }
-      await postItem('user', { text: prepared.text, files: prepared.files })
+      await postItem('user', { text: prepared.text, files: prepared.files, ...(skills.length ? { skills } : {}) })
     } catch (error) {
       if (items.length === 1 && error instanceof ServerAnswer && error.status >= 400 && error.status < 500 && error.status !== 408)
         throw error
@@ -1721,26 +2202,18 @@ export class OpencodeWire implements AgentWire {
     return answer
   }
 
-  private async awaitCommand(turn: Turn): Promise<void> {
-    await sleep(COMMAND_QUEUE_MS)
-    turn.commandDone = true
-    if (turn.startId !== undefined || this.turns.get(turn.sessionId) !== turn || turn.ending) return
-    if (turn.cancelled) {
-      await this.confirmPreStartCancel(turn)
-      return
-    }
-    await this.finishSteers(turn)
-    turn.resolve({ stopReason: 'end_turn', _meta: {} })
-  }
-
   /**
    * Stops the session's turn: open asks are refused, a prompt not yet taken is withdrawn, and the run is interrupted. The
    * turn ends only when the server reports that the run ended, or that none runs.
    */
   private async cancel(sessionId: string): Promise<void> {
+    const opening = this.opening.get(sessionId)
+    if (opening) opening.cancelled = true
     const turn = this.turns.get(sessionId)
     if (!turn || turn.cancelled || turn.ending) return
     turn.cancelled = true
+    this.dropJobs(sessionId)
+    turn.stopping?.abort()
     for (const [id, ask] of this.asks)
       if (ask.root === sessionId && !ask.settled) {
         ask.settled = true
@@ -1749,45 +2222,43 @@ export class OpencodeWire implements AgentWire {
       }
     // A prompt still being handed over would otherwise be queued after the stop.
     await turn.submitted
-    if (this.turns.get(sessionId) !== turn) return
+    if (this.turns.get(sessionId) !== turn) return this.pauseLeft(sessionId)
     const path = `/api/session/${encodeURIComponent(sessionId)}`
     if (!turn.started && turn.startId) await this.call('DELETE', `${path}/inbox/${encodeURIComponent(turn.startId)}`).catch(() => {})
     // Additions not yet taken would otherwise run in the next turn; the runtime tells the person the stop may have beaten them.
     await this.withdrawSteers(turn)
-    if (turn.ending || this.turns.get(sessionId) !== turn) return
+    if (turn.ending || this.turns.get(sessionId) !== turn) return this.pauseLeft(sessionId, turn)
     await this.interrupt(turn)
-    await this.confirmPreStartCancel(turn)
+    // An interrupted run pauses its goal; one that was only waiting, or had just ended, would go on by itself later.
+    await this.pauseGoal(sessionId)
+    if (turn.rest) return this.settle(turn, 'interrupted')
+    await this.confirmCancel(turn)
   }
 
-  private async cancelLateEnqueued(turn: Turn): Promise<void> {
-    if (turn.started || turn.ending || this.turns.get(turn.sessionId) !== turn) return
-    const path = `/api/session/${encodeURIComponent(turn.sessionId)}`
-    if (turn.startId) await this.call('DELETE', `${path}/inbox/${encodeURIComponent(turn.startId)}`).catch(() => {})
-    if (turn.started || turn.ending || this.turns.get(turn.sessionId) !== turn) return
-    await this.interrupt(turn)
-    await this.confirmPreStartCancel(turn)
+  /** The run ended before the stop reached it: its goal stops too, unless the session has a later turn already. */
+  private async pauseLeft(sessionId: string, turn?: Turn): Promise<void> {
+    const current = this.turns.get(sessionId)
+    if (!current || current === turn) await this.pauseGoal(sessionId)
   }
 
-  private async confirmPreStartCancel(turn: Turn): Promise<void> {
-    if (turn.started || turn.ending || this.turns.get(turn.sessionId) !== turn) return
-    // A slash command queues its prompt asynchronously after `POST /command`; wait until its inbox item or timeout is observed.
-    if (turn.startId === undefined && !turn.commandDone) return
-    let activeResponse: unknown
+  /** The run's own end settles a stopped turn. One that never began, or that the server has lost, has none to come. */
+  private async confirmCancel(turn: Turn): Promise<void> {
+    const began = turn.started
+    if (began) await sleep(ABANDON_MS)
+    const over = () => turn.ending || this.turns.get(turn.sessionId) !== turn
+    if (over()) return
+    let active: unknown
     try {
-      activeResponse = await this.get('/api/session/active')
+      active = rec(await this.get('/api/session/active')).data
     } catch {
       return
     }
-    const active = rec(activeResponse).data
-    if (
-      !isRecord(active)
-      || turn.started
-      || turn.ending
-      || this.turns.get(turn.sessionId) !== turn
-      || Object.hasOwn(active, turn.sessionId)
-      || this.running.has(turn.sessionId)
-    )
-      return
+    if (!isRecord(active) || turn.started !== began || over() || Object.hasOwn(active, turn.sessionId)) return
+    if (began) {
+      this.running.delete(turn.sessionId)
+      return this.settle(turn, 'interrupted')
+    }
+    if (this.running.has(turn.sessionId)) return
     await this.finishSteers(turn)
     turn.resolve({ stopReason: 'cancelled', _meta: {} })
   }
@@ -1851,6 +2322,7 @@ export class OpencodeWire implements AgentWire {
   /** Keep the session occupied until its pending writes have answered or timed out and their cleanup has settled. */
   private async finishSteers(turn: Turn): Promise<void> {
     turn.ending = true
+    clearTimeout(turn.rest?.timer)
     clearProgress(turn)
     for (const [id, state] of this.childEvents) {
       if (state.scope !== turn.scope || this.running.has(id)) continue
@@ -1869,15 +2341,15 @@ export class OpencodeWire implements AgentWire {
     const type = str(error?.type)
     if (terminal !== 'interrupted' && type === 'provider.auth')
       return turn.reject(new RpcError(RPC.authRequired, 'provider authentication required'))
+    await this.noteRunElsewhere(turn).catch(() => {})
     if (terminal !== 'interrupted' && error && type !== 'aborted' && type !== 'provider.content-filter') {
       await this.sendUsage(turn).catch(() => {})
       const usage = turn.usage?.turn && totalTokens(turn.usage.turn) > 0 ? promptUsage(turn.usage.turn) : undefined
       return turn.reject(
-        new RpcError(
-          RPC.internal,
-          clip(this.redact(redactKnownSecrets(str(error.message) || 'OpenCode prompt failed')), 4000),
-          usage ? { usage } : undefined,
-        ),
+        new RpcError(RPC.internal, clip(this.redact(redactKnownSecrets(str(error.message) || 'OpenCode prompt failed')), 4000), {
+          ...(usage ? { usage } : {}),
+          ...(type ? { errorName: type } : {}),
+        }),
       )
     }
     await this.sendUsage(turn).catch(() => {})
@@ -1894,6 +2366,28 @@ export class OpencodeWire implements AgentWire {
     turn.resolve({ stopReason, ...(usage ? { usage } : {}), _meta: retry ? { [RETRY_META]: retry } : {} })
   }
 
+  /**
+   * OpenCode's background service, as it starts, carries on every session whose run it does not hold itself, taking it
+   * for one a crash cut off: a turn of Latch's under way is run a second time, by the person's own settings. Latch can
+   * neither see nor stop that run, so the person is told; the session's `busy` time is then not that of a run begun here.
+   */
+  private async noteRunElsewhere(turn: Turn): Promise<void> {
+    const attached = this.sessions.get(turn.sessionId)
+    if (attached?.began === undefined) return
+    const read = await this.get(`/api/session/${encodeURIComponent(turn.sessionId)}`, AbortSignal.timeout(USAGE_TIMEOUT_MS))
+    const { busy } = rec(rec(rec(read).data).time)
+    const elsewhere = () => typeof busy === 'number' && busy - (attached.began ?? busy) > ELSEWHERE_MS
+    if (!elsewhere()) return
+    await sleep(ELSEWHERE_CHECK_MS)
+    if (!elsewhere()) return
+    this.send(turn.sessionId, {
+      sessionUpdate: 'notice',
+      severity: 'warning',
+      title:
+        '本轮运行期间，另一个 OpenCode 进程（通常是它的后台服务）也运行了这个会话：它按你自己的 OpenCode 设置执行，不经过 Latch 的审批，Latch 也停不了它。请在 OpenCode 里查看或停止，并核对改动。',
+    })
+  }
+
   /** The context the last model call used, its window, and the session's cost, as the ACP route reports them. */
   private async sendUsage(turn: Turn): Promise<void> {
     const used = turn.usage?.last ? totalTokens(turn.usage.last) : undefined
@@ -1906,8 +2400,7 @@ export class OpencodeWire implements AgentWire {
       current && catalog
         ? catalog.models.find(item => item.providerID === current.providerID && item.id === current.id)?.context
         : undefined
-    const info = rec(rec(await this.get(`/api/session/${encodeURIComponent(turn.sessionId)}`, signal).catch(() => undefined)).data)
-    const cost = typeof info.cost === 'number' && Number.isFinite(info.cost) && info.cost >= 0 ? info.cost : undefined
+    const cost = await this.treeCost(turn.sessionId, signal).catch(() => undefined)
     if (used === undefined && cost === undefined) return
     this.send(turn.sessionId, {
       sessionUpdate: 'usage_update',
@@ -1917,11 +2410,50 @@ export class OpencodeWire implements AgentWire {
     })
   }
 
+  /** What the session and its subagents cost: OpenCode keeps each one's own, and none includes another's. */
+  private async treeCost(sessionId: string, signal: AbortSignal): Promise<number | undefined> {
+    const costOf = (session: Json) => {
+      const { cost } = session
+      return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : undefined
+    }
+    let total = costOf(rec(rec(await this.get(`/api/session/${encodeURIComponent(sessionId)}`, signal)).data))
+    if (total === undefined) return undefined
+    const seen = new Set([sessionId])
+    let parents = [sessionId]
+    while (parents.length) {
+      const pages = await Promise.all(
+        parents.map(async parent => {
+          const listed = this.get(`/api/session?parentID=${encodeURIComponent(parent)}&limit=${MAX_SESSION_TREE}`, signal)
+          // An OpenCode that cannot list them has the session's own figure.
+          const { data } = rec(
+            await listed.catch((error: unknown) => {
+              if (error instanceof ServerAnswer && error.status < 500) return undefined
+              throw error
+            }),
+          )
+          return (Array.isArray(data) ? data.filter(isRecord) : []).filter(child => child.parentID === parent)
+        }),
+      )
+      parents = []
+      for (const child of pages.flat()) {
+        if (typeof child.id !== 'string' || seen.has(child.id)) continue
+        seen.add(child.id)
+        parents.push(child.id)
+        total += costOf(child) ?? 0
+      }
+      // More than Latch adds up: no figure rather than one that leaves some out.
+      if (seen.size >= MAX_SESSION_TREE) return undefined
+    }
+    return total
+  }
+
   // --- Events ---
 
   private send(sessionId: string, update: Update): void {
+    const params = { sessionId, update }
+    if (this.turns.get(sessionId)?.own?.refused && saysOfTurn(sessionId, 'session/update', params)) return
     try {
-      this.handlers.notification('session/update', { sessionId, update })
+      this.handlers.notification('session/update', params)
     } catch {
       this.process.noise++
     }
@@ -1949,6 +2481,7 @@ export class OpencodeWire implements AgentWire {
       case 'model.updated':
       case 'agent.updated':
       case 'command.updated':
+      case 'skill.updated':
         if (this.initialized) this.reloadCatalog(str(rec(event.location).directory))
         return
       case 'session.model.selected':
@@ -1988,6 +2521,16 @@ export class OpencodeWire implements AgentWire {
         }
         return
       }
+      case 'session.renamed':
+        if (this.sessions.has(str(data.sessionID) ?? '') && str(data.title)?.trim())
+          this.send(String(data.sessionID), { sessionUpdate: 'session_info_update', title: data.title })
+        return
+      case 'rpc.opencode.goal.changed':
+        void this.onGoal(str(data.sessionID) ?? '', data.goal)
+        return
+      case 'experimental.job.updated':
+        this.onJob(rec(data.info))
+        return
       case 'permission.asked': {
         const sessionID = str(data.sessionID)
         if (sessionID && !this.rootOf(sessionID)) {
@@ -2020,11 +2563,7 @@ export class OpencodeWire implements AgentWire {
         // Answered elsewhere, or no longer asked: the card the person sees is withdrawn.
         ask.settled = true
         this.asks.delete(id)
-        try {
-          this.handlers.notification('$/cancel_request', { requestId: `opencode-${id}` })
-        } catch {
-          this.process.noise++
-        }
+        this.withdrawAsk(`opencode-${id}`)
         return
       }
       default:
@@ -2032,7 +2571,11 @@ export class OpencodeWire implements AgentWire {
     }
     const sessionID = str(data.sessionID)
     if (!replayed) {
-      if (sessionID && type === 'session.execution.started') this.running.add(sessionID)
+      if (sessionID && type === 'session.execution.started') {
+        this.running.add(sessionID)
+        const attached = this.sessions.get(sessionID)
+        if (attached && typeof event.created === 'number') attached.began = event.created
+      }
       if (sessionID && type.startsWith('session.execution.') && type !== 'session.execution.started') this.running.delete(sessionID)
     }
     const owner = this.rootOf(sessionID)
@@ -2040,10 +2583,15 @@ export class OpencodeWire implements AgentWire {
       if (!replayed && sessionID) this.queueUnknownChild(sessionID, event)
       return
     }
-    const turn = this.turns.get(owner.root)
+    let turn = this.turns.get(owner.root)
     if (owner.child) {
       this.childEvent(owner.child, turn, type, event, data)
       return
+    }
+    const attached = this.sessions.get(owner.root)
+    if (attached) {
+      this.noteInbox(attached, turn, type, data)
+      if ((!turn || turn.ending) && this.beganItself(attached, type)) turn = this.beginOwn(attached)
     }
     if (!turn) return
     if (type === 'session.inbox.delivered' && typeof data.inboxID === 'string') {
@@ -2055,11 +2603,14 @@ export class OpencodeWire implements AgentWire {
       }
     }
     if (turn.ending) return
-    if (type === 'session.inbox.enqueued' && turn.startId === undefined && rec(data.item).type === 'user') {
-      turn.startId = str(data.inboxID)
-      if (turn.cancelled && turn.startId) void this.cancelLateEnqueued(turn)
+    if (type === 'session.inbox.enqueued') {
+      const item = rec(data.item)
+      const id = str(data.inboxID)
+      if (!turn.own && turn.startId === undefined && this.startsTurn(turn, { id, type: str(item.type), source: sourceOf(item) }))
+        turn.startId = id
       return
     }
+    if (type === 'session.execution.started') delete turn.rest
     if (type === 'session.inbox.delivered' && turn.startId !== undefined && data.inboxID === turn.startId) {
       turn.started = true
       // A stop asked before the run began reaches it now.
@@ -2084,48 +2635,16 @@ export class OpencodeWire implements AgentWire {
         turn.stepToolCalls = 0
         this.sessionEvent(turn, type, event, data, undefined)
         return
-      case 'session.step.ended': {
-        const tokens = readTokens(data.tokens)
-        const stepTools = turn.stepToolCalls ?? 0
-        turn.stepToolCalls = 0
-        if (tokens) {
-          turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
-          const durationMs = turn.stepStartedAt !== undefined ? Math.max(0, Date.now() - turn.stepStartedAt) : undefined
-          turn.stepStartedAt = undefined
-          this.send(turn.sessionId, {
-            sessionUpdate: CONTEXT_STEP_UPDATE,
-            stepKey: `step-${(turn.stepCount = (turn.stepCount ?? 0) + 1)}`,
-            used: totalTokens(tokens),
-            ...(durationMs !== undefined ? { durationMs } : {}),
-            ...(stepTools > 0 ? { toolCalls: stepTools } : {}),
-            usage: promptUsage(tokens),
-          })
-        }
+      case 'session.step.ended':
+        this.stepUsage(turn, data)
         turn.finish = str(data.finish)
         return
-      }
-      case 'session.step.failed': {
-        const tokens = readTokens(data.tokens)
-        const stepTools = turn.stepToolCalls ?? 0
-        turn.stepToolCalls = 0
-        if (tokens) {
-          turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
-          const durationMs = turn.stepStartedAt !== undefined ? Math.max(0, Date.now() - turn.stepStartedAt) : undefined
-          turn.stepStartedAt = undefined
-          this.send(turn.sessionId, {
-            sessionUpdate: CONTEXT_STEP_UPDATE,
-            stepKey: `step-${(turn.stepCount = (turn.stepCount ?? 0) + 1)}`,
-            used: totalTokens(tokens),
-            ...(durationMs !== undefined ? { durationMs } : {}),
-            ...(stepTools > 0 ? { toolCalls: stepTools } : {}),
-            usage: promptUsage(tokens),
-          })
-        }
+      case 'session.step.failed':
+        this.stepUsage(turn, data)
         turn.stepError = rec(data.error)
         return
-      }
       case 'session.execution.succeeded':
-        void this.settle(turn, 'succeeded')
+        void this.rest(turn)
         return
       case 'session.execution.interrupted':
         void this.settle(turn, 'interrupted')
@@ -2137,6 +2656,51 @@ export class OpencodeWire implements AgentWire {
       default:
         this.sessionEvent(turn, type, event, data, undefined)
     }
+  }
+
+  /** What a step of the model used. One that broke off says zero for everything, which is no reading of the context. */
+  private stepUsage(turn: Turn, data: Json): void {
+    const tokens = readTokens(data.tokens)
+    const toolCalls = turn.stepToolCalls ?? 0
+    turn.stepToolCalls = 0
+    if (!tokens || totalTokens(tokens) === 0) return
+    turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
+    const durationMs = turn.stepStartedAt !== undefined ? Math.max(0, Date.now() - turn.stepStartedAt) : undefined
+    turn.stepStartedAt = undefined
+    this.send(turn.sessionId, {
+      sessionUpdate: CONTEXT_STEP_UPDATE,
+      stepKey: `step-${(turn.stepCount = (turn.stepCount ?? 0) + 1)}`,
+      used: totalTokens(tokens),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(toolCalls > 0 ? { toolCalls } : {}),
+      usage: promptUsage(tokens),
+    })
+  }
+
+  /** Keeps what wakes the session that Latch did not send, to tell what a run of OpenCode's own is for. */
+  private noteInbox(attached: Attached, turn: Turn | undefined, type: string, data: Json): void {
+    const { notices } = attached
+    const id = str(data.inboxID)
+    if (type === 'session.inbox.enqueued' && id) {
+      const item = rec(data.item)
+      const source = sourceOf(item)
+      const mine = id === turn?.startId || id === turn?.contextId || turn?.steerItems?.has(id)
+      if (!mine && notices.size < MAX_PENDING_CHILD_EVENTS) notices.set(id, source === undefined ? {} : { source })
+    } else if (type === 'session.inbox.delivered' && id) {
+      const notice = notices.get(id)
+      if (notice) notice.delivered = true
+    } else if (type === 'session.inbox.cancelled' && id) notices.delete(id)
+    else if (type.startsWith('session.execution.') && type !== 'session.execution.started')
+      for (const [key, notice] of notices) if (notice.delivered) notices.delete(key)
+  }
+
+  /**
+   * Whether a root session with no turn began a run. A run with nothing in the inbox counts only once it does something:
+   * `releaseClaim` starts one that finds nothing to do.
+   */
+  private beganItself(attached: Attached, type: string): boolean {
+    if (type === 'session.execution.started') return attached.notices.size > 0
+    return (type === 'session.step.started' || type === 'session.compaction.started') && this.running.has(attached.id)
   }
 
   private childEvent(child: Child, turn: Turn | undefined, type: string, event: Json, data: Json): void {
@@ -2159,6 +2723,7 @@ export class OpencodeWire implements AgentWire {
         tools: new Map(),
         compactions: new Map(),
         retries: new Map(),
+        streamed: new Map(),
       }
       this.childEvents.set(child.id, state)
     }
@@ -2241,34 +2806,28 @@ export class OpencodeWire implements AgentWire {
         return
       }
       case 'session.text.delta':
-        send({
-          sessionUpdate: 'agent_message_chunk',
-          messageId: data.assistantMessageID,
-          content: { type: 'text', text: str(data.delta) ?? '' },
-        })
-        return
+      case 'session.text.ended':
       case 'session.reasoning.delta':
+      case 'session.reasoning.ended': {
+        const spoken = type.startsWith('session.text.')
+        const id = str(data.assistantMessageID) ?? ''
+        const ordinal = typeof data.ordinal === 'number' ? data.ordinal : 0
+        const part = `${sessionID}:${id}:${spoken ? 'text' : 'reasoning'}:${ordinal}`
+        const streamed = turn.streamed.get(part) ?? ''
+        let text = str(data.delta) ?? ''
+        if (type.endsWith('.delta')) turn.streamed.set(part, streamed + text)
+        else {
+          // The end holds the whole text, and a model may say it only there. What was shown cannot be taken back.
+          turn.streamed.delete(part)
+          const whole = str(data.text) ?? ''
+          if (whole.length <= streamed.length || !whole.startsWith(streamed)) return
+          text = whole.slice(streamed.length)
+        }
         send({
-          sessionUpdate: 'agent_thought_chunk',
-          messageId: reasoningMessageId(str(data.assistantMessageID) ?? '', typeof data.ordinal === 'number' ? data.ordinal : 0),
-          content: { type: 'text', text: str(data.delta) ?? '' },
+          sessionUpdate: spoken ? 'agent_message_chunk' : 'agent_thought_chunk',
+          messageId: spoken ? data.assistantMessageID : reasoningMessageId(id, ordinal),
+          content: { type: 'text', text },
         })
-        return
-      case 'todo.updated': {
-        if (child || !Array.isArray(data.todos)) return
-        const entries = data.todos.flatMap(item => {
-          if (!isRecord(item)) return []
-          const content = str(item.content)?.trim() ?? str(item.title)?.trim() ?? ''
-          if (!content) return []
-          return [
-            {
-              content: clip(content, 2000),
-              status: str(item.status) ?? 'pending',
-              ...(typeof item.priority === 'string' ? { priority: item.priority } : {}),
-            },
-          ]
-        })
-        send({ sessionUpdate: 'plan', entries })
         return
       }
       case 'session.tool.input.started': {
@@ -2315,10 +2874,10 @@ export class OpencodeWire implements AgentWire {
           delete current.progressTimer
           if (turn.tools.get(key) !== current) return
           // These are snapshots, not deltas. Keep incomplete lines private until they can be redacted in full.
-          const raw = str(rec(current.metadata).output)?.slice(0, 65536) ?? ''
+          const raw = str(rec(current.metadata).output) ?? ''
           const lines = raw.slice(0, raw.lastIndexOf('\n') + 1)
           if (!lines) return
-          const text = this.redact(redactKnownSecrets(lines))
+          const text = clipOutput(this.redact(redactKnownSecrets(lines)), true)
           if (text === current.output) return
           current.output = text
           send({
@@ -2340,6 +2899,8 @@ export class OpencodeWire implements AgentWire {
           sessionUpdate: 'tool_call_update',
           ...completedToolUpdate(ended.id, ended.name, ended.input, settledContent(ended, data.content), data.metadata, turn.cwd),
         })
+        const plan = child ? undefined : todoPlan(ended.name, data.metadata)
+        if (plan) send(plan)
         return
       }
       case 'session.tool.failed': {
@@ -2611,7 +3172,11 @@ export class OpencodeWire implements AgentWire {
     if (ask.kind === 'form') return this.cancelForm(ask.sessionID, id)
     await this.post(`/api/session/${encodeURIComponent(ask.sessionID)}/permission/${encodeURIComponent(id)}/reply`, {
       decision: decision ?? 'reject',
-    }).catch(() => {})
+    }).catch((error: unknown) => {
+      // The call was over and OpenCode had dropped the question without a word: nobody allowed anything.
+      if (decision && decision !== 'reject' && error instanceof ServerAnswer && error.status === 404)
+        this.withdrawAsk(`opencode-${id}`, true)
+    })
   }
 
   private async cancelForm(sessionID: string, formID: string, message?: string): Promise<void> {
@@ -2654,10 +3219,12 @@ export class OpencodeWire implements AgentWire {
     this.childEvents.clear()
     for (const turn of this.turns.values()) {
       clearProgress(turn)
+      clearTimeout(turn.rest?.timer)
       for (const steer of turn.injectedSteers ?? []) reportDelivery(steer, 'unknown')
       turn.reject(closed)
     }
     this.turns.clear()
+    this.jobs.clear()
     try {
       this.handlers.exit(info)
     } finally {

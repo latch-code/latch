@@ -356,7 +356,7 @@ public struct PhoneWorkSource: Equatable, Hashable, Sendable {
               PhoneWorkItems.same(detail["summary"]["runId"].string, run), PhoneWorkItems.same(summary["runId"].string, run),
               ["running", "waiting-approval"].contains(summary["status"].string ?? ""),
               summary["live"]["activity"].string != "cancelling",
-              let user = detail["messages"].array.last(where: { $0["role"].string == "user" && !$0["steered"].bool }),
+              let user = detail["messages"].array.last(where: PhoneConversation.opensTurn),
               PhoneWorkItems.same(user["id"].string, turn.userMessageId) else { return nil }
         switch decision.kind {
         case .question:

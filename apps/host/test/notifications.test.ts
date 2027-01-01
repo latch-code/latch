@@ -621,6 +621,27 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(hub.viewFor({ dataScope: 'all', attentionOnly: true }).items[0]?.excerpt).toBeUndefined()
   })
 
+  it('says what still goes on in the background, before the reply', () => {
+    const hub = new HostNotificationHub(() => false)
+    const running: TaskSummary = {
+      id: 'sess-bg',
+      harnessId: 'codex',
+      title: 'Build',
+      status: 'running',
+      model: 'gpt-5',
+      runId: 'run-1',
+      createdAt: '2026-12-01T12:00:00.000Z',
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    }
+    hub.reconcile(makeInput({ tasks: [running] }))
+    const background = { tasks: 1, commands: 1 }
+    const settled: TaskSummary = { ...running, status: 'idle', runOutcome: 'completed', updatedAt: '2026-12-01T12:05:00.000Z', background }
+    hub.reconcile(makeInput({ tasks: [settled], replyExcerpts: new Map([['sess-bg', 'The server is up.']]) }))
+    expect(hub.viewFor({ dataScope: 'all' }).items).toMatchObject([
+      { kind: 'completed', excerpt: '这一轮已结束，后台还有 2 项在进行。The server is up.' },
+    ])
+  })
+
   it('asks for no excerpt while a queued prompt holds the ready notification back', () => {
     const hub = new HostNotificationHub(() => false)
     const running = makeTask({ id: 'sess-queue', status: 'running', runId: 'run-1' })

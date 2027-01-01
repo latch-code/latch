@@ -1,4 +1,4 @@
-import { parsePartialPluginReplyFence, type TaskDetail, type ToolKind } from '@latch-code/protocol'
+import { opensTurn, parsePartialPluginReplyFence, type TaskDetail, type ToolKind } from '@latch-code/protocol'
 import {
   AppError,
   type PluginFeedbackEvent,
@@ -296,10 +296,10 @@ export class PluginFeedback {
     }
     if (this.closed || turn.settled) return
     const turnView = workPostTurn(detail, event.turnRequestId)
-    const latestUser = detail.messages.findLast(row => row.role === 'user' && !row.steered)?.requestId
+    const latest = detail.messages.findLast(opensTurn)?.requestId
     const stillLive = turnView
-      ? turnView.live || (latestUser === event.turnRequestId && isLiveStatus(detail.summary.status))
-      : latestUser === event.turnRequestId && isLiveStatus(detail.summary.status)
+      ? turnView.live || (latest === event.turnRequestId && isLiveStatus(detail.summary.status))
+      : latest === event.turnRequestId && isLiveStatus(detail.summary.status)
     if (!stillLive) return
 
     const directReply = this.canStreamDirect(sessionId, event)
@@ -407,8 +407,7 @@ export class PluginFeedback {
     if (this.closed || turn.settled) return
     const turnView = workPostTurn(detail, event.turnRequestId)
     if (!turnView) return
-    const latestUser = detail.messages.findLast(row => row.role === 'user' && !row.steered)?.requestId
-    const isLatest = latestUser === event.turnRequestId
+    const isLatest = detail.messages.findLast(opensTurn)?.requestId === event.turnRequestId
     const stillLive = turnView.live || (isLatest && isLiveStatus(detail.summary.status))
     if (stillLive) return
     if (

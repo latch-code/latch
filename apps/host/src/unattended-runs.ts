@@ -1,4 +1,4 @@
-import type { TaskSummary } from '@latch-code/protocol'
+import type { Message, TaskSummary } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 
 export interface UnattendedRunsOptions {
@@ -17,6 +17,13 @@ interface Watched {
   cancelled?: true
   release?: () => void
   misses: number
+}
+
+const active = ({ status }: Pick<TaskSummary, 'status'>) => status === 'running' || status === 'waiting-approval'
+
+/** The run a message opened, as its row says: the session's own may by now be a later one, begun by a person. */
+export function openedRun(summary: Pick<TaskSummary, 'status' | 'runId'>, message: Message | undefined): string | undefined {
+  return message?.turnId ?? (active(summary) ? summary.runId : undefined)
 }
 
 /** Reads of a session that fail for another reason than its deletion before the watch gives up on it. */
@@ -47,12 +54,11 @@ export class UnattendedRuns {
    */
   watch(sessionId: string, release?: () => void, runId?: string): void {
     this.end(sessionId)
-    this.watched.set(sessionId, {
-      startedAt: this.options.now(),
-      misses: 0,
-      ...(release ? { release } : {}),
-      ...(runId ? { runId } : {}),
-    })
+    const entry: Watched = { startedAt: this.options.now(), misses: 0, ...(release ? { release } : {}), ...(runId ? { runId } : {}) }
+    this.watched.set(sessionId, entry)
+    // That a known run ended before it was watched is told no more: until the next tick, a person's turn that follows at
+    // once would be taken for one nobody pressed.
+    if (runId) void this.look(sessionId, entry)
   }
 
   /** A run settled: its watch ends now rather than at the next look, so a turn that follows is not taken for it. */
@@ -95,8 +101,7 @@ export class UnattendedRuns {
     }
     if (this.watched.get(sessionId) !== entry) return
     entry.misses = 0
-    const active = summary.status === 'running' || summary.status === 'waiting-approval'
-    if (!active || (entry.runId !== undefined && summary.runId !== entry.runId)) {
+    if (!active(summary) || (entry.runId !== undefined && summary.runId !== entry.runId)) {
       this.end(sessionId, entry)
       return
     }

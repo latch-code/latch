@@ -1,9 +1,13 @@
 ---
-description: Codex 接入规范：codex app-server 直连与 codex-acp 后备、线程与规划模式、图片生成附件落盘、Fast 速度档、原生分叉、四档权限与管理策略置灰、审批与模型审阅、5 步进程树停止、自有 MCP 与钩子报告、子线程 Agent 团队及原生技能与历史接入。
+description: Codex 接入规范：codex app-server 直连与 codex-acp 后备、线程与规划模式、图片生成附件落盘、Fast 速度档、原生分叉、四档权限与管理策略置灰、审批与模型审阅、5 步进程树停止、自有 MCP 与钩子报告、子线程 Agent 团队、自带命令与目标、原生技能与历史接入。
 sources:
   - packages/harness-acp/src/wires/codex.ts
   - packages/harness-acp/src/wires/codex-images.ts
   - packages/harness-acp/src/wires/codex-hooks.ts
+  - packages/harness-acp/src/wires/codex-commands.ts
+  - packages/harness-acp/src/wires/codex-goal.ts
+  - packages/harness-acp/src/wires/codex-notices.ts
+  - packages/harness-acp/src/wires/codex-output.ts
   - packages/harness-acp/src/wires/codex-team.ts
   - packages/harness-acp/src/profiles/codex.ts
   - packages/harness-acp/src/profiles/codex-acp.ts
@@ -22,9 +26,10 @@ sources:
 `wires/codex.ts` 在定义参数后追加 `app-server` 启动 `codex app-server`（单进程单 thread），在内部将运行时的 ACP 调用双向翻译为 Codex JSON-RPC 请求与会话更新（协议结构按 Codex 0.167+ `codex app-server generate-ts` 核对），完整复用运行时的启动指纹、模式读回、审批、取消与项目配置检查。
 
 - **最低版本与后备规则**：直连要求 `codex >= 0.156.0`（此版本起中断或失败轮次保留已流出正文与计划；经 Latch 模型网关另需 `>= 0.167.0`）。本机 `codex` 过旧时直接回 409 `harness-version-unsupported` 并提示升级，**绝不退回 `codex-acp`**（适配器会经 `CODEX_PATH` 调同一个旧 `codex`）；仅当本机未装 `codex` 但装了 `codex-acp` 时草稿才保存为后备 `codex-acp`（走 `profiles/codex-acp.ts`，设置页标「经 codex-acp」，探测时另核对 `programVersion` 是否在 `checked` 兼容矩阵内）。保存定义时若含 `app-server`、`exec`、`login`、`resume`、`--help` 等改变程序形态的 `RESERVED` 参数，直接以 400 `agent-args-reserved` 拒绝。
-- **握手、登录与线程建立**：`initialize` → `initialized`（从 `userAgent` 取版本）；非网关会话建线程前先调 `account/read`，缺账号且需 OpenAI 登录时回 409 `agent-auth-required` 不开 thread。新建调 `thread/start`，恢复调 `thread/resume`（`excludeTurns`）：仅当 Codex 明确报找不到 thread 时映射为「该 Harness 已找不到这个会话」，其余错误脱敏后原样保留以便识别「正在别处使用」。不做后台进程空转预热（实测新进程握手仅 ~150 ms，大头在绑定项目目录开 thread 的 0.5–1.3 s，无法跨目录提前复用）。
-- **单轮执行、原消息回复与规划协作模式**：`turn/start` 携带输入（文字、`data:` 图片、官方清单匹配的显式技能 `name`+`path`）及当轮模型、思考与权限设置（避免开可写新线程触发 Codex 隐式项目授信保存），直至 `turn/completed` 结算（`completed`、`interrupted` → 取消、`failed`）；运行中追加调 `turn/steer`（带当前 `turnId`）。连接器原消息自动回发仅认与本轮整段已收正文一致且符合围栏的已完成 `final_answer`（`commentary` 与 `partial_answer` 留作内部过程，无阶段标记的完成回答进草稿）。启动读取并发调 `collaborationMode/list`：同时报 `plan`、`default` 且已知模型时暴露独立「协作模式」（经 `turn/start.collaborationMode` 传入，不改审批或文件权限；恢复时无法核实已选规划则拒收输入；`item/plan/delta` 流式草稿由最终 Markdown 原位替换）。
-- **流式事件、命令解析与 `systemError` 兜底**：流式拼接正文与分段推理摘要（换段自动补空行）；`commandExecution`（优先用结算完整输出，空则保留流式累计，退出码单独记录，全部动作为只读/列目录/搜索时向前端透传 `commandActions`）、`fileChange`、`mcpToolCall`、`webSearch` 映射为工具行，按 thread 区分主/子 Agent 同名调用；`thread/tokenUsage/updated` 仅在原生 `turnId` 匹配本轮（或旧版省略 `turnId`）时计入本轮上下文窗口样本（迟到样本可补下一轮计量起点）。若 Codex 将 thread 标为 `systemError` 且发出无 `willRetry` 的 `error`，3 秒内无终态也无新条目时，线主动发 `turn/interrupt`（等 2 秒）并以最后一条 `error` 将本轮结算为 `failed`（非取消，thread 仍可续聊）。
+- **握手、登录与线程建立**：`initialize` → `initialized`（从 `userAgent` 取版本）；非网关会话建线程前先调 `account/read`，缺账号且需 OpenAI 登录时回 409 `agent-auth-required` 不开 thread。新建调 `thread/start`，恢复调 `thread/resume`（`excludeTurns`）：Codex 明确报找不到 thread 时映射为「该 Harness 已找不到这个会话」，报另一个进程正在写它时说明会话正在别处打开，其余错误脱敏后原样保留。MCP 服务器逐个以 `mcp_servers.<名称>` 传入，不覆盖人写在启动参数里的；先读 `config/read`，Codex 自己的配置里有同名但按地址连接的就不传，并说一行用的是哪个。不做后台进程空转预热（实测新进程握手仅 ~150 ms，大头在绑定项目目录开 thread 的 0.5–1.3 s，无法跨目录提前复用）。
+- **单轮执行、原消息回复与规划协作模式**：`turn/start` 携带输入（文字、`data:` 图片、官方清单匹配的显式技能 `name`+`path`）及当轮模型、思考与权限设置（避免开可写新线程触发 Codex 隐式项目授信保存），直至 `turn/completed` 结算（`completed`、`interrupted` → 取消、`failed`）；运行中追加调 `turn/steer`（带当前 `turnId`）；带技能的追加，以及人已为会话换了模型、强度、权限或协作模式之后的追加，答 `promptRequired` 留给下一轮。`0.169+` 的追加以消息行 ID 作 `clientUserMessageId`，Codex 报出同 ID 的 `userMessage` 前为 `pending`，之后为 `consumed`；轮次被停止时没报出的追加与开轮消息都记 `not-delivered`。连接器原消息自动回发仅认与本轮整段已收正文一致且符合围栏的已完成 `final_answer`（`commentary` 与 `partial_answer` 留作内部过程，无阶段标记的完成回答进草稿）。启动读取并发调 `collaborationMode/list`：同时报 `plan`、`default` 且已知模型时暴露独立「协作模式」（经 `turn/start.collaborationMode` 传入，不改审批或文件权限；恢复时无法核实已选规划则拒收输入；`item/plan/delta` 流式草稿由最终 Markdown 原位替换）。
+- **流式事件、命令解析与 `systemError` 兜底**：流式拼接正文与分段推理摘要（换段自动补空行）；`commandExecution`（优先用结算完整输出，空则保留流式累计，退出码单独记录，全部动作为只读/列目录/搜索时向前端透传 `commandActions`）、`fileChange`、`mcpToolCall`、`webSearch` 映射为工具行，按 thread 区分主/子 Agent 同名调用；`thread/tokenUsage/updated` 仅在原生 `turnId` 匹配本轮（或旧版省略 `turnId`）时计入本轮上下文窗口样本（迟到样本可补下一轮计量起点）。若 Codex 将 thread 标为 `systemError` 且发出无 `willRetry` 的 `error`，3 秒内无终态也无新条目时，线主动发 `turn/interrupt`（等 2 秒）并以最后一条 `error` 将本轮结算为 `failed`（非取消，thread 仍可续聊）。`willRetry` 的断线使没写完的答复、规划与推理作废：同类的下一条开始写时撤回旧的一条（`_latch/message_replaced`），一直没有新的就留着并提示「有一段回复没有写完」。thread 已报 `idle` 而本轮没有终态时，5 秒后读一次 `thread/read`，按记录中该轮的状态结算，记录未写结束则继续等。
+- **提示与 MCP 进度**：警告、换用别的模型、钩子失败、拦下一步或让 Codex 继续等提示各成一行，同一轮只说一次；Codex 主动等待（`sleep`）是一行写明时长的工具；开会话时的提示留到第一轮（`wires/codex-notices.ts`）。MCP 调用报告的进度写在它自己的工具行上。
 - **读取引用的会话。** `latch-browser.read_conversation_reference` 返回 `status: 'failed'` 或 `result.isError: true` 时，工具行标为失败，优先显示 Codex 报告的 `error`。没有这段文字时，只从 `result.content` 接受与 Host 固定错误提示完全相符的单个文本块，其他情况显示通用的引用读取失败提示。读取成功的会话正文不写入工具行。
 - **生成的图片（`imageGeneration`）**：开始时建带 `_meta["latch/imageGeneration"]`（仅认 Codex 直连线）与 `ToolDetail.imageGeneration` 的工具行；失败标「图片生成失败」。字节优先取条目 `result` base64，为空时按绝对路径 `savedPath`（限 `png/jpg/jpeg/gif/webp`）调 Codex 自身的 `fs/readFile { path }`（限时 30 秒，兼容自定义 `CODEX_HOME`），校验规范 base64、文件魔数（含 GIF）且解码 ≤ 5 MiB；通过后经 `saveAttachment` 串行落盘为该工具行专属附件（内存待写队列上限 8 张 × 5 MiB，落盘完成后工具行才结算，确保前端绝不看到无图完成行；中途取消或重启恢复标为 `cancelled`「图片未生成」；子 Agent 与 `thread/read` 历史重放不交图片；正文中指向同一 `savedPath` 的链接不重复渲染第二遍）。
 - **模型目录与 Fast 速度档（`serviceTiers`）**：无会话读取调 `model/list`（最多 5 页）与 `config/read`（取默认模型、思考、速度及配置中的 MCP 名称与 `hooks/list`，**绝不调无 thread 的 `mcpServerStatus/list` 以免唤醒用户配置的全部 MCP 进程**）。在自有登录（非网关、非 `codex-acp`）下，仅对 `serviceTiers` 声明了 `id: 'priority'` 的模型暴露 `service_tier`（「标准 `default`」与悬停提示更费额度的「快速 `priority`」；兼容读取旧值 `fast` 与线程已处的其他档位；人显式选过才随 `turn/start` 发送，切到无 Fast 档的模型时自动收起）。
@@ -57,8 +62,10 @@ Codex `turn/interrupt` 中断轮次后不会自动杀掉该轮已派出的后台
 1. 发送单次 `turn/interrupt`（若 `turn/start` 尚在途则一拿到 `turnId` 立即补发）。
 2. 等待 `turn/completed` **且**本轮已开始的全部命令均报 `item/completed`（被拒或未运行的命令不等）。
 3. 对主 thread 及本轮活跃子 thread 依次调 `thread/backgroundTerminals/list` 与 `terminate`。
-4. 若 2 秒内仍有未结命令，在无环境变量下调 `/bin/ps` 读取进程表（首读失败且 `app-server` 仍存活并在 2 秒预算内时重读一次），按命令上报的 `osPid` 核实其确为当前 `app-server` 的子孙进程且自成独立进程组后终止整组并确认进程组消失；无法确认终态的命令记为结果未知。
+4. 若 2 秒内仍有未结命令，以固定的 `LC_ALL=C`、`TZ=UTC` 且不继承其他变量调用 `/bin/ps` 读取进程表（首读失败且 `app-server` 仍存活并在 2 秒预算内时重读一次），按命令上报的 `osPid` 核实其确为当前 `app-server` 的子孙进程且自成独立进程组后终止整组并确认进程组消失；无法确认终态的命令记为结果未知。只有命令未出现在连续两次列表里、`app-server` 下也没有可能属于本轮的新进程组，才按未运行处理，记为结果未知并保留进程。启动时间以秒显示，距本轮开始不足两秒或无法解析时仍等它结算。
 5. 满 30 秒取消时限仍未确认时，先清理已核实归属的子孙进程组，再强杀 `app-server`（强杀启动后忽略后续通知，整轮标 `interrupted`、未结命令标结果未知；Codex 自行中断的轮次同受 30 秒兜底约束）。
+
+轮次自行结束时不杀命令：线在结算前读一次 `thread/backgroundTerminals/list`（2 秒内读完所有分页），仍在列的命令继续占用原来的工具行，之后的输出与结束写回同一行，以后的轮次停止时也不动它们。不支持该请求、超时未答或已不在列的命令照旧记为结果未知；空闲计时到点时重读一次列表，进程退出或 Host 重启后剩下的也记为结果未知，并由人的下一条普通消息附带一段说明（`acp.note`，至多点名 10 条）告诉模型它们已经结束；不自动发送。
 
 ### Codex 自己的 MCP 与钩子
 
@@ -79,10 +86,19 @@ Codex `turn/interrupt` 中断轮次后不会自动杀掉该轮已派出的后台
 
 ## 会话命令、原生技能与历史接入
 
-- **`/compact` 与 `/review`**：直连暴露 `/compact`（`idleOnly`，禁带参数或附件），调 `thread/compact/start` 前先按 `thread/resume` 读回核对 thread、目录、模型、思考、完整沙箱与空 `activePermissionProfile`（刚改过配置尚未经普通轮次落地时拒跑），以对应 `turn/completed`（自动压缩以 `item/completed`）结算，支持 `turn/interrupt` 取消。原生 `/review` 因会改变询问策略与审阅模型暂未接入，直接输入或追加均明确拒绝。
+- **自带命令**：app-server 没有命令清单。`wires/codex-commands.ts` 列出 Latch 用 Codex 自己的请求执行的八条，终端里的其余命令由 `profiles/codex.ts` 拒发：
+  - `/compact`（`thread/compact/start`）、`/review`（`review/start`，默认审阅未提交的改动，也可以写明审阅什么）、`/init`（Latch 自己的提示词）与 `/plan`（换到规划协作模式，再发出后面的文字）各成一轮，运行中只能排队。
+  - `/goal`、`/rename`、`/ps`、`/stop`（别名 `/clean`）立即执行，运行中也可以发；设定或继续目标除外，它们开始新的一轮。
+  - `/compact`、`/review` 与 `/goal` 的请求不能附带设置。后两条先用 `thread/settings/update` 写入所选设置，三条都以 `thread/resume` 读回，目录、模型、思考、审批策略、审阅方、完整沙箱与空的 `activePermissionProfile` 相符才执行；`/compact` 不改设置，刚换过而未经普通轮次落地时拒跑。
+  - Codex 审阅期间从不询问，所以 `/review` 只在 `read-only` 档运行，其他档位直接拒绝并说明原因。
+- **目标（`/goal`）**：目标由 Codex 保存在 thread 上（`thread/goal/*`，0.180），进行中时它在每轮结束后自己开始下一轮。
+  - 两轮之间最多等 2 秒，连续的各轮合为一轮运行；本轮没有 Latch 的提示时，按 [Harness 自己开始的轮次](commands-and-turns.md#harness-自己开始的轮次)以 `goal` 上报，不接受就先暂停目标再中断，30 秒内停不下来则结束进程。
+  - 停止时先暂停目标再中断。恢复 thread 前先暂停进行中的目标，因为 `thread/resume` 会让它立即开始一轮；分叉与换路线一律带 `deferGoalContinuation`，由人继续后才推进。
+  - 规划模式下不能设定或继续目标，目标最多 4,000 字。目标进行中改了模型、思考或权限时立即写入 thread，写不进去就暂停目标。
+  - 从某轮之后紧接着几轮目标推进的位置分叉时，改用文字记录。
 - **原生 `$name` 技能**：thread 打开/恢复时调 `skills/list { cwds: [cwd], forceReload: true }`（监听 `skills/changed` 刷新代次；原生路径仅留线内 `enabled` 映射，绝不外发或从客户端接收路径）。Host 将未拼入 brief/引用/历史的**本轮用户原文**经内部上下文传给线，线仅匹配空白分隔的完整 `$name`（拒收转义、引号包裹或重名冲突项）补充 `{ type: 'skill', name, path }`，前端按同一词法将已注册技能渲染为令牌块。
-- **双路历史会话接入**：`historyImport` 在直连下并行拉取两路 `thread/list`（一路不带 `sourceKinds` 覆盖终端/编辑器/`atlas`/`chatgpt`，另一路带 `sourceKinds: ["exec"]` 覆盖 `codex exec`，均按 `updated_at` 倒序分页归并去重；`codex-acp` 走 `session/list` + `session/load`），重放时每条用户输入独立编号。
-- **尚未实现**：纯只读的 Codex 已装插件列表（0.169 `plugin/installed` 会触发账号插件网络同步下载）、原生 `/review`、按模型细分的额度桶、单主文件夹会话将 `.agents/skills/` 纳入启动指纹、iOS 原生技能菜单，以及用 `thread/revert` 原地回退上下文（「从这里编辑」统一走分叉以保持 Latch 历史权威）。
+- **双路历史会话接入**：`historyImport` 在直连下并行拉取两路 `thread/list`（一路不带 `sourceKinds` 覆盖终端/编辑器/`atlas`/`chatgpt`，另一路带 `sourceKinds: ["exec"]` 覆盖 `codex exec`，均按 `updated_at` 倒序分页归并去重；`codex-acp` 走 `session/list` + `session/load`），重放时每条用户输入独立编号。接入的会话里若有 `/review`，Codex 记下的审阅提示词会显示为人的消息。
+- **尚未实现**：纯只读的 Codex 已装插件列表（0.169 `plugin/installed` 会触发账号插件网络同步下载）、在会询问的权限档运行 `/review`、按模型细分的额度桶、单主文件夹会话将 `.agents/skills/` 纳入启动指纹、iOS 原生技能菜单，以及用 `thread/revert` 原地回退上下文（「从这里编辑」统一走分叉以保持 Latch 历史权威）。
 
 ### 模型网关与适配器兼容细节
 

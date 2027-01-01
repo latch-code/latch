@@ -12,6 +12,7 @@ import type {
   HarnessInfo,
   ModelRef,
   ModelCapabilities,
+  OwnTurnCause,
   RiskLevel,
   RoutedTurn,
   TeamMemberView,
@@ -85,6 +86,8 @@ export type HarnessSecurityEvent =
        */
       source: 'agent-report' | 'no-ask-seen' | 'latch-model' | 'mode'
     }
+  /** The harness began a turn by itself (`CreateTaskInput.ownTurns`): which run of Latch's it is, and why it began. */
+  | { type: 'own-turn'; sessionId: string; runId: string; cause: OwnTurnCause }
   /** A turn of a session on `CreateTaskInput.modelRoute` had a reply, and no request of it reached the gateway. */
   | { type: 'model-route-bypassed'; sessionId: string }
 
@@ -105,6 +108,11 @@ export interface FileTrackingInput {
   runId: string
   folders: ReadonlyArray<ProjectFolder>
   onChange(result: FileTrackingResult): void
+  /**
+   * Called once the Host's own modules know of the run, so what its tools may do is settled, while the folders are still
+   * being recorded: the driver may start the agent from here on. The prompt waits for the handle all the same.
+   */
+  onAnnounced?(): void
 }
 
 /**
@@ -281,9 +289,9 @@ export interface HarnessHostOptions {
   /** Private 0700 directory for per-session temporary directories. */
   tmpRoot?: string
   /**
-   * Security events; the Host audits them and never throws into the driver. For `tool-judged` it returns the audit write,
-   * which rejects when the record could not be written: the turn then stops, since a call nobody was asked about must
-   * not go unrecorded.
+   * Security events; the Host audits them and never throws into the driver. For `tool-judged` and `own-turn` it returns
+   * the audit write, which rejects when the record could not be written: the turn then stops, since a call nobody was
+   * asked about, or a turn nobody sent, must not go unrecorded.
    */
   securityEvent?(event: HarnessSecurityEvent): void | Promise<void>
   /**
@@ -375,6 +383,10 @@ export interface HarnessHostOptions {
    * calls `questionSettled`, which is what confirms the answer to the device that gave it.
    */
   askUser?(input: AskUserInput): Promise<{ text: string }>
+  /** ACP drivers: the name the person gave the session, which a harness that keeps names of its own is told too. */
+  personTitle?(sessionId: string): string | undefined
+  /** The person named the session by the harness's own command: a name given before no longer stands before that one. */
+  titledInHarness?(sessionId: string): void
   /** `unknown`: the row's result could not be written; the device that answered is told so, not that it is done. */
   questionSettled?(context: { sessionId: string; callId: string; state: 'completed' | 'failed' | 'cancelled' | 'unknown' }): Promise<void>
 }

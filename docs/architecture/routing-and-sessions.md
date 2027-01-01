@@ -52,7 +52,9 @@ sources:
   - **工具网关与 `lbt1.`**：ACP 驱动获 `0700` `tools/gateway.sock`（`0600`）转发浏览器工具与 `latch-mcp`，每次打开或恢复会话签发读后即删的 `0600` `lbt1.` 令牌文件（非设备凭据，仅限运行中回合调用，L3 中 R2 一律拒绝）。
   - **远程 MCP 与固定源出站**：远程 MCP 仅由 Host 按已确认的源与路径连接、禁重定向、头与令牌不出 Host（[MCP.md](../MCP.md#远程地址)）。Harness 版本检查（仅向 npm、Homebrew、pi 与 Antigravity 四个固定 HTTPS 源发无标识无重定向 GET）、官方 ACP 注册表（`GET /link/api/acp-registry?refresh=1` 仅拉固定 CDN 快照并清洗为裸命令，绝不自动跑 `npx`/`uvx`）与官方插件目录/npm 插件仓库均走注入的出站策略。
   - **第三方插件工具放宽（`pluginToolTrust`）**：第三方插件工具默认兜底 R2；人可在本机经 `policy.change` 确认将单个工具放宽为 `session`（R1）或 `auto`（R0）（先写 `policy.changed`；收紧与重置允许远程 `admin` 免确认执行，卸载插件自动清除），放宽后调用仍保留预览并标记会话已读外部内容。
-- **会话元数据与生命周期事件（`session-lifecycle.ts`）。** 标题、置顶、归档、标签、优先级与看板记号统一存于 `sessions-meta.json`（丢弃驱动自报标签/看板字段）；删除接入会话仅在当次显式传 `?original=1` 且先写 `history.original.deleted` 时才连同原 CLI 会话删除。每次运行分配新 `runId`；Hub 向内部模块有序广播 `runStarted`（首条提示发出前等待 `trackFiles`，最多 15s）、`runSettled`（运行与审批均结束后触发一次）、`sessionArchived` / `sessionDeleted` 与 `hostStopping`（最多等 3s，监听器异常只记脱敏日志不阻断主流程）。
+- **会话元数据与生命周期事件（`session-lifecycle.ts`）。** 标题、置顶、归档、标签、优先级与看板记号统一存于 `sessions-meta.json`（丢弃驱动自报标签/看板字段）；删除接入会话仅在当次显式传 `?original=1` 且先写 `history.original.deleted` 时才连同原 CLI 会话删除。每次运行分配新 `runId`；Hub 向内部模块有序广播 `runStarted`（首条提示发出前等待 `trackFiles`，最多 15s；监听器都收到后 Agent 进程即可先启动）、`runSettled`（运行与审批均结束后触发一次）、`sessionArchived` / `sessionDeleted` 与 `hostStopping`（最多等 3s，监听器异常只记脱敏日志不阻断主流程）。
+
+- **大项目的文件记录。** 在读完可能被改动的文件后即可发送本轮提示。下一轮仍要等上轮的记录结算。小文件先按内容去重，最后一批达到 1,024 个新对象时按哈希目录分给两个线程写入。两个线程共用原截止时间与进程内的两个名额，卡住未退出的线程仍占名额。第二个线程无法启动时沿用原线程，空闲 3 秒即释放。写入失败的文件标记为跳过，不能据此恢复内容。
 
 ### 看板的组
 
@@ -112,7 +114,7 @@ sources:
 
 ## 会话搜索与批处理
 
-- **全文检索（`POST /link/api/search`）。** 需 `view`，查询词不进 URL、日志或磁盘索引；仅在 1 秒预算内搜索可见会话（含已归档）的用户与助手正文（不搜工具入参、输出与思考），空闲会话按更新时间在内存有界缓存（≤ 500 会话 / 1,000 万字符），最多返回 30 条片段，超预算标 `truncated`。
+- **全文检索（`POST /link/api/search`）。** 需 `view`，查询词不进 URL、日志或磁盘索引；仅在 1 秒预算内搜索可见会话（含已归档）的用户与助手正文（不搜工具入参、输出与思考），空闲会话按更新时间在内存有界缓存（≤ 500 会话 / 2,000 万字符），最多返回 30 条片段，超预算标 `truncated`。
 - **批量归档与删除（`POST /link/api/tasks/batch`）。** 需 `run`，单批最多 100 个 ID，逐项执行单会话同等守卫（含打开终端拦截）并在每次异步等待后复核设备授权，部分失败不回滚已成功项。
 
 ## 提示模板
@@ -122,13 +124,14 @@ sources:
 ## 会话分叉
 
 - **已结算轮分叉（`forkOf`）与首条重编（`editOf`）。** `POST /tasks` 需同时具备新会话 `run` 与来源会话 `view`：只允许从已结算轮次分叉（若分叉点前清空过上下文则从最近一次清空算起），由 Host 的 `forks.ts` 生成上限 20 万 UTF-16 字符的背景种子（保留用户与助手原文、工具单行状态与头尾截断摘要、改动路径与附件名，不带隐藏推理与工具入参，超长从中间截断保留首条诉求，末尾声明外部输出非指令；来源含工具输出或外部起点时新会话标 `outsideStart`，来源私有时继承私有）。
-- **Code 内旁问我的 Agent（`side-questions`）与 `/btw` 旁支提问。** `POST /tasks/:id/side-questions`（需 `view` + `run` + `all`，仅发起设备可读）按 UTF-16 偏移与文件/消息修订核对选中片段，借用所选 Standard Agent 的模型与指令作无工具、无记忆、无历史的单轮回答。`/btw` 则用 `POST /tasks` 从末轮已结算回复开一个同 Harness 只对话分叉，关闭或采纳后自动取消并归档。
-- **原生分叉与跨 Harness 接续（`moved` / `brief` / `instead`）。** 声明 `capabilities.fork: 'native'` 的驱动（pi、Codex、带 `cliStore` 的 Claude 直连）在同驱动同目录分叉时直接派生原生历史（免发文本种子，标 `nativeFork`）。跨 Harness 切换传 `moved: true`（可选先在原会话生成 ≤ 1500 字无工具六项交接说明并以 `brief: true` 仅带该说明）；若后续切回 `moved` 链（≤ 8 段，逐段核验可见性）上曾用过的支持原生分叉的驱动，Host 以 `instead` 仅补发离开该驱动后的增量对话即可无缝续接原原生会话。
+- **Code 内旁问我的 Agent（`side-questions`）与旁支提问。** `POST /tasks/:id/side-questions`（需 `view` + `run` + `all`，仅发起设备可读）按 UTF-16 偏移与文件/消息修订核对选中片段，借用所选 Standard Agent 的模型与指令作无工具、无记忆、无历史的单轮回答。旁支提问（命令面板，内置 Harness 里也可输入 `/btw`）用 `POST /tasks` 从末轮已结算回复开一个同 Harness 只对话分叉，关闭或采纳后自动取消并归档。
+- **原生分叉与跨 Harness 接续（`moved` / `brief` / `instead`）。** 声明 `capabilities.fork: 'native'` 的驱动（pi、Codex、带 `cliStore` 的 Claude 直连）在同驱动同目录分叉时直接派生原生历史（免发文本种子，标 `nativeFork`）。OpenCode 直连与[有分叉方法的 ACP Harness](../harnesses/commands-and-turns.md#各家的命令与私有方法)在开新会话时才知道能否原生分叉：能则同样免发种子，拒绝或做不到时带文字记录开始并写明原因。跨 Harness 切换传 `moved: true`（可选先在原会话生成 ≤ 1500 字无工具六项交接说明并以 `brief: true` 仅带该说明）；若后续切回 `moved` 链（≤ 8 段，逐段核验可见性）上曾用过的支持原生分叉的驱动，Host 以 `instead` 仅补发离开该驱动后的增量对话即可无缝续接原原生会话。
 
 ## 排队输入
 
-- **队列编辑、调序、一键恢复与批量清理（`queues.json`）。** 运行中 `POST /tasks/:id/prompt` 带 `queue: true` 返回 202 入队（可见上限 1,000 项，回执上限单设备 1 万 / 全局 10 万项，strict `0600` 存储）。支持按 `contentRevision` 乐观锁编辑正文与附件（本机 `host.sock` 可受控预览同会话可编辑排队项中他端上传的非敏感图片而不转移草稿所有权）、按 `{ baseRevision, baseOrder, order }` 全量核对调序（409 `queue-order`），以及用 `POST …/queue/:itemId/steer { runId, contentRevision }` 将可追加项注入指定运行轮次。声明 `catalog.features.queueResume` 的 Host 另提供 `POST …/queue/resume`（按 `{ orderRevision, items: [{ id, contentRevision }], mode: 'arm' | 'send', runId? }` 核对队首连续 `parked` 前缀并遇 `dropped`/`uncertain`/`steer-unknown` 止步，先核验全部写作方并写 `task.prompt.resumed` 审计：`arm` 在运行中挂接指定 `runId` 转为 `waiting`（该轮恰好已正常完成则衔接派发），在空闲不传 `runId` 时仅把队列恢复为正常 `waiting` 而不立即发送，待下一轮启动后自动绑定并在其正常完成时按序派发；`send` 保留显式立即派发队首并恢复其余）与 `POST …/queue/clear`（按 `{ scope: 'all' | 'dropped', orderRevision, ids }` 批量移除，写容忍失败的 `task.prompt.cleared` 审计，且不释放 `uncertain` 项的附件占用）。
-- **自动续发守卫与跨端窗口豁免。** 仅当驱动明确报告当前 `runId` 的 `runOutcome === 'completed'` 且无挂起审批时才自动派发队首；失败、取消、未知或 Host 重启一律暂停队列。派发前逐一复核原作者、最后编辑者（`editor`）、合著者（`coauthors`，决定模拟器输入授权）与附件上传者仍有效且持 `run` 及匹配档位权限（失权标 `dropped` 并暂停后续）；派发前先落盘 `sending`（超时或重启归为不可编辑的 `parked` 供原标识核对）。手机在入队与编辑时已核验过正文窗口后，后续自动或手动派发无需原作者维持在线阅读窗口。
+- **队列编辑、调序、一键恢复与批量清理（`queues.json`）。** 运行中 `POST /tasks/:id/prompt` 带 `queue: true` 返回 202 入队（可见上限 1,000 项，回执上限单设备 1 万 / 全局 10 万项，strict `0600` 存储）。支持按 `contentRevision` 乐观锁编辑正文与附件（本机 `host.sock` 可受控预览同会话可编辑排队项中他端上传的非敏感图片而不转移草稿所有权）、按 `{ baseRevision, baseOrder, order }` 全量核对调序（409 `queue-order`），以及用 `POST …/queue/:itemId/steer { runId, contentRevision }` 将可追加项注入指定运行轮次；`POST …/queue/:itemId/interrupt`（同一请求体）先按普通取消停下指名的当前轮次，真正结算后只发这一项，其余仍暂停：轮次已换拒 `queue-run-changed`，强制结束或留下未知结果拒 `queue-run-unsettled` 且该项留在队列（均 409）。声明 `catalog.features.queueResume` 的 Host 另提供 `POST …/queue/resume`（按 `{ orderRevision, items: [{ id, contentRevision }], mode: 'arm' | 'send', runId? }` 核对队首连续 `parked` 前缀并遇 `dropped`/`uncertain`/`steer-unknown` 止步，先核验全部写作方并写 `task.prompt.resumed` 审计：`arm` 在运行中挂接指定 `runId` 转为 `waiting`（该轮恰好已正常完成则衔接派发），在空闲不传 `runId` 时仅把队列恢复为正常 `waiting` 而不立即发送，待下一轮启动后自动绑定并在其正常完成时按序派发；`send` 保留显式立即派发队首并恢复其余）与 `POST …/queue/clear`（按 `{ scope: 'all' | 'dropped', orderRevision, ids }` 批量移除，写容忍失败的 `task.prompt.cleared` 审计，且不释放 `uncertain` 项的附件占用）。
+- **自动续发守卫与跨端窗口豁免。** 仅当驱动明确报告当前 `runId` 的 `runOutcome === 'completed'` 且无挂起审批时才自动派发队首；失败、取消、未知或 Host 重启一律暂停队列。归档会话把等待项暂停为「会话已归档」，发送、追加与入队均拒 `session-archived`（409），取消归档后由人手动续发。[Harness 自己接着开始的轮次](../harnesses/commands-and-turns.md#harness-自己开始的轮次)也要等它完成。入队、编辑与追加前先经 `Bridge.checkPrompt` 核对，Harness 不接受的命令当即拒绝（409 `command-refused`）；命令可以排队，但不作追加（409 `queue-steer-unavailable`）。派发前逐一复核原作者、最后编辑者（`editor`）、合著者（`coauthors`，决定模拟器输入授权）与附件上传者仍有效且持 `run` 及匹配档位权限（失权标 `dropped` 并暂停后续）；派发前先落盘 `sending`（超时或重启归为不可编辑的 `parked` 供原标识核对）。手机在入队与编辑时已核验过正文窗口后，后续自动或手动派发无需原作者维持在线阅读窗口。
+- **到点发送（`sendAt`）。** 会话空闲时，`queue: true` 可带八天以内的 `sendAt`，每个会话一条（已有时 409 `queue-timed`，轮次进行中或有待批时 409 `task-running`）。它是 `queues.json` 里单独的状态 `timed`：列在最后，不参与排序，不挡其他项，Host 重启后仍等。时间过后约 30 秒，由 Host 按上面的复核发出，不算无人值守；那时若有别的轮次在进行，就转为等它结束的普通项，前面有暂停项时也暂停；安装更新期间稍后再发。人自己接着发了消息，或把对话改到别的 Harness，这一条就撤掉，改写过的则留下并暂停。停止与归档把它暂停。Host 不为它唤醒电脑：睡眠醒来后 12 小时内补发，再晚就暂停等人确认。
 
 ## Agent 提问
 
@@ -150,7 +153,7 @@ Host 从当前会话原始助手消息中的 `suggestedQuestions` 生成独立�
 
 ## 附件内容与 Agent 领域
 
-会话历史仅存附件元数据引用，私有存储、分片校验与 `0700`/`0600` 按路径交付副本规则见 [附件](security-rules.md#附件)；我的 Agent 与团队交接见 [我的 Agent、按事件自动开始与团队协作](agents-and-teams.md)。`apps/host/src/agent-relay.ts` 预留了单消息跨多 Agent 顺序转交的纯规则（最多 3 次、中途配置变化即停、等真实结算才确认停止），当前尚未接入任何路由。
+会话历史仅存附件元数据引用，私有存储、分片校验与 `0700`/`0600` 按路径交付副本规则见 [附件](security-rules.md#附件)。直接交给 Harness 或模型的图片最长边不超过 2000 像素、base64 后不超过 4.5 MiB：超限的由 `files/thumbnail.ts` 用 `sips` 缩成 JPEG 再送，会话里仍是原图；限内的逐字节原样送。缩不了时（非 macOS 或读不出），最长边 8000 像素以内且不超过 4.5 MiB 的原样送，更大的在发送前拒 413 `attachment-too-large`。我的 Agent 与团队交接见 [我的 Agent、按事件自动开始与团队协作](agents-and-teams.md)。`apps/host/src/agent-relay.ts` 预留了单消息跨多 Agent 顺序转交的纯规则（最多 3 次、中途配置变化即停、等真实结算才确认停止），当前尚未接入任何路由。
 
 ## 会话配置修改回执
 

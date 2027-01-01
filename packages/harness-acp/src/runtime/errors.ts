@@ -1,17 +1,34 @@
 /** The refusals the runtime throws, and how an agent's own error or exit reads. */
 import { AppError } from '@latch-code/sdk'
-import { RPC, type RpcError } from '../protocol.ts'
+import { LatchError, RPC, type RpcError } from '../protocol.ts'
 import type { ExitInfo } from '../wires/process.ts'
 import { isObject } from './helpers.ts'
 
 export function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
-/** An agent's error as it said it, without the JSON-RPC class every internal error starts with: 「Internal error: …」. */
+/** Where agents put what went wrong when the message is only the JSON-RPC class. */
+const REASON_FIELDS = ['message', 'details', 'detail', 'reason', 'error'] as const
+
+function reasonIn(data: unknown): string | undefined {
+  const said = isObject(data) ? REASON_FIELDS.map(field => (data as Record<string, unknown>)[field]) : [data]
+  return said.find((text): text is string => typeof text === 'string' && text.trim() !== '')?.trim()
+}
+
+/**
+ * An agent's error as it said it, without the JSON-RPC class every internal error starts with: 「Internal error: …」.
+ * One that says only the class has its reason in `data`.
+ */
 export function agentErrorText(error: RpcError): string {
   if (error.code !== RPC.internal) return error.message
-  const rest = /^Internal error:\s*(\S[\s\S]*)$/u.exec(error.message)?.[1]
-  return rest ?? error.message
+  const said = /^Internal error(?:[:.]\s*|$)([\s\S]*)$/u.exec(error.message)
+  if (!said) return error.message
+  return said[1]!.trim() || reasonIn(error.data) || error.message
+}
+
+/** An error as the person reads it, `words` being its text: with whose it is before it, unless Latch says it. */
+export function errorLine(name: string, error: RpcError, words: string): string {
+  return error instanceof LatchError ? words : `${name} 返回错误：${words}`
 }
 
 /**

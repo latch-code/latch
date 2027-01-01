@@ -11,8 +11,16 @@ import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import type { HelperEvent, LaunchTerminal, TerminalLaunch } from '../src/terminal/helper.ts'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
+/** The definitions whose login the Host said is over, which has their idle processes let go. */
+const finished = vi.hoisted(() => [] as string[])
+vi.mock('@latch-code/harness-acp', async original => ({
+  ...(await original<object>()),
+  loginFinished: (id: string) => void finished.push(id),
+}))
+
 const cleanups: Array<() => void | Promise<void>> = []
 afterEach(async () => {
+  finished.length = 0
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -164,6 +172,23 @@ describe('harness login routes', () => {
     expect(await audited(t, 'agent.login.opened')).toHaveLength(1)
   })
 
+  it('takes a login in the system terminal for over at the first check that says so, once', async () => {
+    const { loginFile, t } = await fixture()
+    const desktop = await t.enroll({ listener: 'unix', name: 'Mac', scopes: ['view', 'run', 'admin'] })
+    const open = () => desktop.request('harnesses/codex/login-terminal', { body: {} })
+    const check = () => desktop.json('harnesses/codex/login-status', { body: {} })
+    await open()
+    expect(await check()).toEqual({ status: 'unauthenticated' })
+    expect(finished).toEqual([])
+    await open()
+    await writeFile(loginFile, 'yes')
+    expect(await check()).toEqual({ status: 'authenticated' })
+    expect(finished).toEqual(['codex'])
+    await desktop.request('harnesses/codex/login-terminal', { body: { method: 'none' } })
+    await desktop.json('harnesses/codex/login-status', { body: { fresh: true } })
+    expect(finished).toEqual(['codex'])
+  })
+
   it('runs no real program and offers no login in a Host that did not ask for it', async () => {
     const { t, loginFile } = await fixture({ loginPrograms: undefined })
     const desktop = await t.enroll({ listener: 'unix', name: 'Mac', scopes: ['view', 'run', 'admin'] })
@@ -291,8 +316,10 @@ describe('a harness login in a Latch terminal', () => {
     expect(await ran()).toBe(2)
     // The command logs in and leaves with code 0: the remembered answer is dropped, without waiting out its 30 seconds.
     await writeFile(loginFile, 'yes')
+    expect(finished).toEqual([])
     launched[0]!.emit({ type: 'exit', code: 0 })
     launched[0]!.emit({ type: 'gone' })
+    expect(finished).toEqual(['codex'])
     expect(await status()).toEqual({ status: 'authenticated' })
     expect(await ran()).toBe(3)
     expect(existsSync(scriptOf(0))).toBe(false)

@@ -922,6 +922,12 @@
   line-height: var(--lh-meta);
   font-variant-numeric: tabular-nums;
 }
+/* The Harness goes on with something after the turn. */
+.session-background {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted);
+}
 .session-pin,
 .session-worktree {
   flex-shrink: 0;
@@ -1060,7 +1066,7 @@
     & .session-title {
       padding-inline-end: calc(var(--session-buttons, 1) * var(--row-action));
     }
-    & .session-handoff {
+    & :is(.session-handoff, .session-background) {
       display: none;
     }
   }
@@ -1070,6 +1076,9 @@
     }
     & .session-handoff {
       display: inline;
+    }
+    & .session-background {
+      display: inline-flex;
     }
   }
   /* Native modality makes the backdrop inert. Skip only its invisible row actions, restoring

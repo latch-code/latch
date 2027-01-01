@@ -399,6 +399,7 @@ struct LocalTextEditor: UIViewRepresentable {
     var suffixHint: String? = nil
     var onPasteImages: (@MainActor ([NSItemProvider]) async -> Void)? = nil
     var referenceDraft: Binding<String>? = nil
+    var keyboard: UIKeyboardType = .default
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> LocalPromptView {
         let view = LocalPromptView(frame: .zero, textContainer: nil)
@@ -413,6 +414,9 @@ struct LocalTextEditor: UIViewRepresentable {
         view.textDragInteraction?.isEnabled = false; view.dataDetectorTypes = []; view.allowsEditingTextAttributes = false
         view.autocorrectionType = .no; view.spellCheckingType = .no; view.smartDashesType = .no; view.smartQuotesType = .no
         view.adjustsFontForContentSizeCategory = true
+        view.keyboardType = keyboard
+        // An address, a date or a number starts with exactly what was typed.
+        if keyboard != .default { view.autocapitalizationType = .none }
         if #available(iOS 18, *) { view.writingToolsBehavior = .none }
         return view
     }

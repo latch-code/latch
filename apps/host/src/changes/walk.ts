@@ -1,10 +1,11 @@
 // Lists the regular files of a session's folders by their metadata, without following a symlink or reading content.
-import type { BigIntStats, Dirent } from 'node:fs'
-import { lstat, readdir, realpath, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { constants, type BigIntStats } from 'node:fs'
+import { lstat, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { isFileMention } from '@latch-code/protocol'
+import { FileWork, type Listed } from '../files/file-thread.ts'
 import { openRootGitIgnore, type RootGitIgnore } from '../files/git-ignore-scope.ts'
-import { isIgnoredPath, isSecretLookingPath } from '../files/ignore.ts'
+import { isIgnoredPath } from '../files/ignore.ts'
 import { ProtectedPaths, type FileRoot } from '../files/resolve.ts'
 import type { GitReader } from './git.ts'
 
@@ -14,13 +15,8 @@ export interface WalkedFile {
   path: string
   /** `dev:ino:size:mtime:ctime`; any write, replacement or rename of the file changes it. */
   sig: string
-  dev: bigint
-  ino: bigint
-  size: number
   /** Permission bits. */
   mode: number
-  /** Its name says it may hold a secret, so its content is never read. */
-  secret: boolean
 }
 
 export interface Walk {
@@ -52,31 +48,47 @@ export function splitKey(key: string): { root: string; path: string } {
   return { root: key.slice(0, at), path: key.slice(at + 1) }
 }
 
+/** The file thread writes the same. */
 export const signature = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+/** The `dev:ino` a signature was taken of. */
+export const identityOf = (sig: string) => sig.slice(0, sig.indexOf(':', sig.indexOf(':') + 1))
+/** The file a signature was taken of, and its size. */
+export function signedFile(sig: string): { dev: bigint; ino: bigint; size: number } {
+  const [dev, ino, size] = sig.split(':')
+  return { dev: BigInt(dev!), ino: BigInt(ino!), size: Number(size) }
+}
 
 const fold = (path: string) => (process.platform === 'darwin' || process.platform === 'win32' ? path.normalize('NFC').toLowerCase() : path)
-const ABSENT = new Set(['ENOENT', 'ENOTDIR'])
-const codeOf = (error: unknown) => (error instanceof Error && 'code' in error ? error.code : undefined)
 
 /**
  * Latch's private paths, by spelling and by file-system identity, read once per walk: checking each directory with
  * `ProtectedPaths.contains` would resolve every protected path again for each of them.
  */
 export class ProtectedIndex {
+  /** The names in `spelled`, by the directory each is in. */
+  private readonly named = new Map<string, Set<string>>()
+
   private constructor(
     readonly paths: ProtectedPaths,
     private readonly spelled: ReadonlySet<string>,
     private readonly ids: ReadonlySet<string>,
-  ) {}
+  ) {
+    for (const path of spelled) {
+      const names = this.named.get(dirname(path)) ?? new Set()
+      this.named.set(dirname(path), names.add(basename(path)))
+    }
+  }
 
   static async of(paths: readonly string[], managedHome?: { root: string; protectedAncestor: string }): Promise<ProtectedIndex> {
     const spelled = new Set<string>(),
       ids = new Set<string>()
-    for (const path of paths) {
-      spelled.add(fold(await realpath(path).catch(() => path)))
-      const info = await stat(path, { bigint: true }).catch(() => undefined)
-      if (info) ids.add(`${info.dev}:${info.ino}`)
-    }
+    await Promise.all(
+      paths.map(async path => {
+        const [real, info] = await Promise.all([realpath(path).catch(() => path), stat(path, { bigint: true }).catch(() => undefined)])
+        spelled.add(fold(real))
+        if (info) ids.add(`${info.dev}:${info.ino}`)
+      }),
+    )
     const guard = new ProtectedPaths(
       paths,
       managedHome && { root: managedHome.root, protectedPaths: paths.filter(path => path !== managedHome.protectedAncestor) },
@@ -88,31 +100,12 @@ export class ProtectedIndex {
   has(path: string, info: BigIntStats): boolean {
     return this.ids.has(`${info.dev}:${info.ino}`) || this.spelled.has(fold(path))
   }
-}
 
-/** The folders' real paths, in order; a folder that no longer exists, is not a directory or is protected is left out. */
-export async function realRoots(folders: readonly FileRoot[], guard: ProtectedIndex): Promise<FileRoot[]> {
-  const roots: FileRoot[] = []
-  for (const folder of folders) {
-    const path = await realpath(folder.path).catch(() => undefined)
-    if (!path || !(await stat(path).catch(() => undefined))?.isDirectory()) continue
-    if (await guard.paths.contains(path).catch(() => true)) continue
-    roots.push({ id: folder.id, path })
+  /** `has` for the entries of one directory. Most directories hold nothing protected, so most names are not compared. */
+  inside(directory: string): (name: string, sig: string) => boolean {
+    const names = this.named.get(fold(directory))
+    return (name, sig) => this.ids.has(identityOf(sig)) || (names !== undefined && names.has(fold(name)))
   }
-  return roots
-}
-
-/** Directories read ahead of the one being walked. Their results are taken in walk order, so the walk is the same. */
-const READ_AHEAD = 8
-/**
- * Process-wide budget for background turn-snapshot file-system operations across all concurrent sessions.
- * Reserves at least 2 libuv worker threads (default UV_THREADPOOL_SIZE is 4) so live HTTP `/snapshot`, `/tasks/:id`,
- * auth persistence, and static asset reads never queue behind hundreds of concurrent `lstat`/`readdir`/`read` calls.
- */
-function snapshotFsConcurrency(): number {
-  const configured = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? '', 10)
-  const pool = Number.isInteger(configured) && configured > 0 ? configured : 4
-  return Math.max(2, Math.min(12, pool - 2))
 }
 
 /** Runs at most `limit` tasks at a time, in the order they were asked for; a finished task hands its place on. */
@@ -134,57 +127,56 @@ export class FsThrottle {
   }
 }
 
-export const snapshotFsThrottle = new FsThrottle(snapshotFsConcurrency())
-
-/** One directory read: its entry count and the children kept, each with its `lstat`. */
-type Scan =
-  | { failed: true; error: unknown }
-  | {
-      failed: false
-      names: number
-      children: Array<{ entry: Dirent; path: string; info: BigIntStats | undefined }>
-      /** An `lstat` failed for a reason other than the file being gone. */
-      unsure: boolean
-    }
-
-async function scanDirectory(
-  root: FileRoot,
-  directory: string,
-  relative: string,
-  gitIgnore: RootGitIgnore | undefined,
-  throttle: FsThrottle,
-): Promise<Scan> {
-  let names: Dirent[]
-  try {
-    names = await throttle.run(() => readdir(directory, { withFileTypes: true }))
-  } catch (error) {
-    return { failed: true, error }
+/** The folders' real paths, in order; a folder that no longer exists, is not a directory or is protected is left out. */
+export async function realRoots(folders: readonly FileRoot[], guard: ProtectedIndex): Promise<FileRoot[]> {
+  const roots: FileRoot[] = []
+  for (const folder of folders) {
+    const path = await realpath(folder.path).catch(() => undefined)
+    if (!path || !(await stat(path).catch(() => undefined))?.isDirectory()) continue
+    if (await guard.paths.contains(path).catch(() => true)) continue
+    roots.push({ id: folder.id, path })
   }
-  const candidates = names
-    .map(entry => ({ entry, path: relative ? `${relative}/${entry.name}` : entry.name }))
-    .filter(({ entry, path }) => (entry.isFile() || entry.isDirectory()) && !isIgnoredPath(path) && isFileMention({ root: root.id, path }))
-    .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-  // Each verdict depends only on the path and the rules, so asking them together answers as asking one by one. They
-  // read at most the directory's own `.gitignore`, once, so only the `lstat`s below go through the throttle.
-  const omitted = gitIgnore?.inRepo
-    ? await Promise.all(
-        candidates.map(({ entry, path }) => (entry.isDirectory() ? gitIgnore.isIgnoredDir(path) : gitIgnore.isIgnored(path))),
-      )
-    : undefined
-  const children = omitted ? candidates.filter((_, index) => !omitted[index]) : candidates
-  let unsure = false
-  const infos = await Promise.all(
-    children.map(({ entry }) =>
-      throttle
-        .run(() => lstat(join(directory, entry.name), { bigint: true }))
-        .catch((error: unknown) => {
-          if (!ABSENT.has(codeOf(error) as string)) unsure = true
-          return undefined
-        }),
-    ),
-  )
-  return { failed: false, names: names.length, children: children.map((child, index) => ({ ...child, info: infos[index] })), unsure }
+  return roots
 }
+
+/**
+ * A directory's listing, when `id` was found at that path before. Another directory there now counts as well, unless a
+ * link leads to it or it is protected: then what was found is gone.
+ */
+export async function ownListing(listed: Listed, id: string | undefined, path: string, guard: ProtectedIndex): Promise<Listed> {
+  if (!listed || listed === 'gone' || id === undefined || listed.id === id) return listed
+  const [real, info] = await Promise.all([realpath(path), lstat(path, { bigint: true })]).catch(() => [])
+  return real === path && info?.isDirectory() && !guard.has(path, info) ? listed : 'gone'
+}
+
+const typeOf = (mode: number) => mode & constants.S_IFMT
+
+/** Directories asked for and not listed yet: enough that the thread is never idle, few enough that others get a turn. */
+const ASKED_AHEAD = 64
+
+/** A directory of the walk. `next` is the one after it in walk order: depth first, by name. */
+interface Folder {
+  relative: string
+  depth: number
+  next: Folder | undefined
+  /** As the listing it was found in says. */
+  id: string | undefined
+  /** Settled once its listing came, its files are in `files` and its own folders stand behind it. */
+  listed?: Promise<void>
+  entries: number
+  files: WalkedFile[]
+  /** Nothing in it was left unread. */
+  whole: boolean
+}
+const folderAt = (relative: string, depth: number, id?: string, next?: Folder): Folder => ({
+  relative,
+  depth,
+  id,
+  next,
+  entries: 0,
+  files: [],
+  whole: true,
+})
 
 /**
  * Walks each folder depth-first in name order, skipping ignored names, symlinks, other non-regular files and protected
@@ -199,85 +191,108 @@ export async function walkFolders(
   const files = new Map<string, WalkedFile>(),
     complete = new Set<string>(),
     gitScopes = new Map<string, RootGitIgnore>(),
-    // Shared across all concurrent session walks so multi-session turns never saturate libuv's threadpool.
-    throttle = snapshotFsThrottle
+    work = new FileWork(limits.deadline)
   let entries = 0
-  for (const root of roots) {
-    const gitIgnore = gitOptions?.honourGitignore
-      ? await openRootGitIgnore(root, {
-          ...(gitOptions.git ? { git: gitOptions.git } : {}),
-          ...(gitOptions.gitEntries !== undefined ? { entryLimit: gitOptions.gitEntries } : {}),
-          deadlineMs: Math.max(50, limits.deadline - Date.now()),
-        })
-      : undefined
-    if (gitIgnore) gitScopes.set(root.id, gitIgnore)
-    let finished = true
-    const stack: Array<{ relative: string; depth: number; scan?: Promise<Scan> }> = [{ relative: '', depth: 0 }]
-    const directoryOf = (relative: string) => (relative ? join(root.path, ...relative.split('/')) : root.path)
-    let reading = 0
-    const read = (item: (typeof stack)[number]): Promise<Scan> => {
-      reading++
-      const scan = scanDirectory(root, directoryOf(item.relative), item.relative, gitIgnore, throttle)
-      // A read left behind when the walk stops is never awaited.
-      scan.then(
-        () => reading--,
-        () => reading--,
-      )
-      return (item.scan = scan)
-    }
-    while (stack.length) {
-      if (Date.now() > limits.deadline) {
-        finished = false
-        break
-      }
-      const item = stack.pop()!
-      const { relative, depth } = item
-      const directory = directoryOf(relative)
-      const pending = item.scan ?? read(item)
-      // The next directories in walk order are the top of the stack.
-      const nearest = Math.max(0, stack.length - READ_AHEAD)
-      for (let index = stack.length - 1; index >= nearest; index--) {
-        if (reading >= READ_AHEAD) break
-        const next = stack[index]
-        if (next && !next.scan) void read(next)
-      }
-      const scan = await pending
-      if (scan.failed) {
-        if (!ABSENT.has(codeOf(scan.error) as string)) finished = false
-        continue
-      }
-      entries += scan.names
-      if (entries > limits.entries) {
-        finished = false
-        break
-      }
-      if (scan.unsure) finished = false
-      // Pushed in reverse, so the stack pops them in name order.
-      for (let index = scan.children.length - 1; index >= 0; index--) {
-        const { entry, path, info } = scan.children[index]!
-        if (!info || info.isSymbolicLink() || guard.has(join(directory, entry.name), info)) continue
-        if (info.isDirectory()) {
-          if (depth + 1 <= limits.depth) stack.push({ relative: path, depth: depth + 1 })
-          else finished = false
-        } else if (info.isFile()) {
-          files.set(fileKey(root.id, path), {
-            root: root.id,
-            path,
-            sig: signature(info),
-            dev: info.dev,
-            ino: info.ino,
-            size: Number(info.size),
-            mode: Number(info.mode & 0o777n),
-            secret: isSecretLookingPath(path),
+  try {
+    for (const root of roots) {
+      // The listing is under way while Git's index is read.
+      const listing = work.list(root.path, limits.entries)
+      const git = gitOptions?.honourGitignore
+        ? await openRootGitIgnore(root, {
+            ...(gitOptions.git ? { git: gitOptions.git } : {}),
+            ...(gitOptions.gitEntries !== undefined ? { entryLimit: gitOptions.gitEntries } : {}),
+            deadlineMs: Math.max(50, limits.deadline - Date.now()),
           })
-        }
+        : undefined
+      if (git) gitScopes.set(root.id, git)
+      let at: Folder | undefined = folderAt('', 0),
+        asked = 0
+      const ask = (folder: Folder, listing: Promise<Listed>) => {
+        asked++
+        folder.listed = listing.then(listed => {
+          asked--
+          return sortOut(root, folder, listed, guard, limits.depth, git)
+        })
+        // Nobody waits for one that is left behind when the walk stops.
+        folder.listed.then(askAhead, () => {})
       }
+      const list = (folder: Folder) => work.list(directoryOf(root, folder), limits.entries)
+      const askAhead = () => {
+        for (let folder = at; folder && asked < ASKED_AHEAD; folder = folder.next) if (!folder.listed) ask(folder, list(folder))
+      }
+      ask(at, listing)
+      let finished = true
+      for (; at; at = at.next) {
+        if (!at.listed) ask(at, list(at))
+        askAhead()
+        await at.listed
+        entries += at.entries
+        if (Date.now() > limits.deadline || entries > limits.entries) {
+          finished = false
+          break
+        }
+        if (!at.whole) finished = false
+        for (const file of at.files) files.set(fileKey(root.id, file.path), file)
+      }
+      at = undefined
+      if (finished) complete.add(root.id)
     }
-    if (finished) complete.add(root.id)
+  } finally {
+    work.close()
   }
   return {
     files,
     complete,
     isGitIgnored: async (root, path) => (await gitScopes.get(root)?.isIgnored(path)) ?? false,
+  }
+}
+
+const directoryOf = (root: FileRoot, folder: Folder) => (folder.relative ? join(root.path, ...folder.relative.split('/')) : root.path)
+
+/** Keeps what the walk records of one directory, and puts the folders in it behind it. */
+async function sortOut(
+  root: FileRoot,
+  folder: Folder,
+  listing: Listed,
+  guard: ProtectedIndex,
+  depth: number,
+  git: RootGitIgnore | undefined,
+): Promise<void> {
+  const directory = directoryOf(root, folder)
+  const listed = await ownListing(listing, folder.id, directory, guard)
+  if (!listed || listed === 'gone') {
+    // Gone since the directory above it was listed: nothing of the walk is missing.
+    folder.whole = listed === 'gone'
+    return
+  }
+  folder.entries = listed.entries
+  const { names, sigs, modes } = listed
+  const kept: number[] = [],
+    hidden = new Set<number>(),
+    verdicts: Array<Promise<unknown>> = []
+  const pathOf = (index: number) => (folder.relative ? `${folder.relative}/${names[index]}` : names[index])
+  for (let index = 0; index < names.length; index++) {
+    const path = pathOf(index)
+    if (isIgnoredPath(names[index]) || !isFileMention({ root: root.id, path })) continue
+    kept.push(index)
+    const isDirectory = typeOf(modes[index]) === constants.S_IFDIR
+    // Each verdict depends only on the path and the rules, so asking them together answers as asking one by one.
+    if (git && !git.keeps(path, isDirectory))
+      verdicts.push((isDirectory ? git.isIgnoredDir(path) : git.isIgnored(path)).then(ignored => ignored && hidden.add(index)))
+  }
+  if (verdicts.length) await Promise.all(verdicts)
+  const guarded = guard.inside(directory)
+  // Backwards, so that the folders end up behind this one in name order.
+  for (const index of kept.toReversed()) {
+    const sig = sigs[index]
+    if (hidden.has(index)) continue
+    if (sig === '!') folder.whole = false
+    else if (sig && !guarded(names[index], sig)) {
+      const type = typeOf(modes[index])
+      if (type === constants.S_IFREG) folder.files.push({ root: root.id, path: pathOf(index), sig, mode: modes[index] & 0o777 })
+      else if (type === constants.S_IFDIR && folder.depth < depth)
+        folder.next = folderAt(pathOf(index), folder.depth + 1, identityOf(sig), folder.next)
+      else if (type === constants.S_IFDIR) folder.whole = false
+    }
   }
 }

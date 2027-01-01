@@ -1,14 +1,15 @@
 // What the 改动 tab draws from the Host's answers: which scope is shown, the file tree, what stands in the scope row, the
 // lines above the list and the empty states. Pure, so every state of the table has a test.
-import type {
-  ChangedFile,
-  ChangeHunk,
-  ChangeList,
-  ChangeScope,
-  GitOperation,
-  Message,
-  NotRestoredFile,
-  TurnChanges,
+import {
+  opensTurn,
+  type ChangedFile,
+  type ChangeHunk,
+  type ChangeList,
+  type ChangeScope,
+  type GitOperation,
+  type Message,
+  type NotRestoredFile,
+  type TurnChanges,
 } from '@latch-code/protocol'
 import { BLOCKED_COPY } from '../../conversation/turnChanges.copy.ts'
 import { turnUndo, type TurnUndo, type UndoRights } from '../../conversation/turnChanges.ts'
@@ -162,11 +163,14 @@ export const KEPT_TURNS = 20
  * Each turn's number in the conversation, counting every turn it opened. Messages from before `Message.turnId` still
  * count, so a number means the same whether or not an old turn is on record.
  */
-export function turnNumbers(messages: readonly Pick<Message, 'role' | 'steered' | 'turnId'>[], earlierTurns = 0): Map<string, number> {
+export function turnNumbers(
+  messages: readonly Pick<Message, 'role' | 'steered' | 'ownTurn' | 'turnId'>[],
+  earlierTurns = 0,
+): Map<string, number> {
   const numbers = new Map<string, number>()
   let count = earlierTurns
   for (const message of messages) {
-    if (message.role !== 'user' || message.steered) continue
+    if (!opensTurn(message)) continue
     if (message.turnId !== undefined && numbers.has(message.turnId)) continue
     count++
     if (message.turnId !== undefined) numbers.set(message.turnId, count)

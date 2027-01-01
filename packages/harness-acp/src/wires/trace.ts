@@ -71,7 +71,7 @@ const SELECT_OPTION = object({ value: ID })
 const CONFIG_OPTION = object({
   id: ID,
   configId: ID,
-  category: at(words('mode model thought_level')),
+  category: at(words('mode model thought_level model_config speed')),
   type: at(words('select boolean')),
   currentValue: ID,
   options: list(object({ value: ID, options: list(SELECT_OPTION) })),
@@ -99,6 +99,104 @@ const SESSION_STATE = {
 }
 const RPC_ERROR = object({ code: INTEGER })
 
+/** The IDs in the methods of a harness's own that a dialect speaks (`wires/dialect.ts`), in what it sends and answers. */
+const DIALECT_IDS = {
+  runId: ID,
+  expectedRunId: ID,
+  promptId: ID,
+  interjectionId: ID,
+  clientUserMessageId: ID,
+  sourceSessionId: ID,
+  newSessionId: ID,
+  atRecordId: ID,
+}
+
+/** What Qwen Code says of the turns it begins by itself, its goal and its subagents (`wires/dialects/qwen-{work,agents}.ts`). */
+const QWEN_WORK = {
+  turnId: ID,
+  taskId: ID,
+  source: at(words('goal background_notification')),
+  reason: at(words('end_turn max_tokens max_turn_requests refusal cancelled')),
+  taskKind: at(words('agent')),
+  request: object({ action: at(words('pause clear')), expectedGoalId: ID, expectedRevision: INTEGER }),
+  sessions: list(
+    object({
+      sessionId: ID,
+      finishedBackgroundTurnId: ID,
+      holds: list(object({ category: at(words('session agent notification shell workflow')) })),
+    }),
+  ),
+}
+const QWEN_META = {
+  source: at(words('cron loop background_task_completed background_notification background_notification_response')),
+  goalState: object({
+    goal: object({ goalId: ID, revision: INTEGER, status: at(words('active paused blocked usage_limited complete')) }),
+  }),
+  parentToolCallId: ID,
+  backgroundTask: object({
+    taskId: ID,
+    toolUseId: ID,
+    status: at(words('completed failed cancelled')),
+    kind: at(words('agent shell workflow')),
+  }),
+}
+
+/** What Grok Build says of the turns it runs, and of its goal, subagents, timers and background commands (`wires/dialects/grok.ts`). */
+const GROK_WORK = { runningPromptId: ID, entries: list(object({ id: ID })) }
+const GROK_UPDATE = {
+  status: at(
+    new Set([
+      ...TOOL_STATUSES,
+      ...words('active user_paused back_off_paused no_progress_paused infra_paused blocked budget_limited complete cleared'),
+    ]),
+  ),
+  prompt_id: ID,
+  stop_reason: at(words('end_turn max_tokens max_turn_requests refusal cancelled error')),
+  subagent_id: ID,
+  child_session_id: ID,
+  parent_session_id: ID,
+  tool_call_id: ID,
+  task_id: ID,
+  will_wake: NOTHING,
+}
+
+/** The events GitHub Copilot tells beside ACP (`wires/dialects/copilot.ts`). */
+const COPILOT_EVENTS = words(`
+  assistant.turn_start assistant.idle assistant.usage session.idle session.error session.schedule_created
+  session.schedule_cancelled session.compaction_start session.compaction_complete subagent.started subagent.completed
+  subagent.failed system.notification
+`)
+const COPILOT_EVENT = object({
+  id: INTEGER,
+  toolCallId: ID,
+  parentId: ID,
+  compactionAttemptId: ID,
+  errorType: at(words('authentication authorization policy quota rate_limit context_limit query')),
+  executionMode: at(words('sync background')),
+  outcome: at(words('applied cancelled')),
+  inputTokens: INTEGER,
+  outputTokens: INTEGER,
+  cacheReadTokens: INTEGER,
+  cacheWriteTokens: INTEGER,
+  reasoningTokens: INTEGER,
+  kind: object({
+    type: at(words('agent_completed agent_idle shell_completed shell_detached_completed workflow_completed')),
+    agentId: ID,
+  }),
+})
+
+/** What Latch's plugin in DeepSeek Harness says and is asked (`wires/dialects/dsh.ts`). */
+const DSH_ACTIVITY = {
+  cause: at(words('user timer background goal other')),
+  stopReason: at(words('end_turn max_tokens cancelled')),
+  outcome: at(words('injected promptRequired renamed')),
+  // Whether one goes on by itself, or the goal.
+  goal: object({ status: at(words('active paused blocked complete')) }),
+  running: NOTHING,
+  jobs: NOTHING,
+  hears: NOTHING,
+}
+
 /** ACP v1 as `protocol.ts` reads it and the runtime writes it: the same table for every method, by where a field sits. */
 const ACP = object({
   jsonrpc: at(words('2.0')),
@@ -106,16 +204,23 @@ const ACP = object({
   method: TOKEN,
   error: RPC_ERROR,
   params: object({
+    ...DIALECT_IDS,
+    ...QWEN_WORK,
+    ...GROK_WORK,
+    ...DSH_ACTIVITY,
     protocolVersion: INTEGER,
     sessionId: ID,
     messageId: ID,
     requestId: at('envelope'),
     modeId: ID,
     configId: ID,
-    type: at(words('id boolean')),
+    type: at(new Set(['id', 'boolean', ...COPILOT_EVENTS])),
+    agentId: ID,
+    data: COPILOT_EVENT,
     value: ID,
-    replayFrom: object({ position: at(words('start end cursor')), cursor: ID }),
+    replayFrom: object({ type: at(words('start')) }),
     prompt: list(BLOCK),
+    contentBlocks: list(BLOCK),
     toolCall: object(TOOL_FIELDS),
     subject: object({
       type: at(words('tool_call command')),
@@ -126,9 +231,10 @@ const ACP = object({
     pools: QUOTA_POOLS,
     update: object({
       ...TOOL_FIELDS,
+      ...GROK_UPDATE,
       ...TOKEN_COUNTS,
       sessionUpdate: TOKEN,
-      state: at(words('working idle')),
+      state: at(words('working running requires_action idle unknown')),
       stopReason: at(words('end_turn max_tokens max_turn_requests refusal cancelled error')),
       messageId: ID,
       senderSessionId: ID,
@@ -144,19 +250,33 @@ const ACP = object({
       used: INTEGER,
       size: INTEGER,
       scope: at(words('session turn')),
+      // A tool's is a word; that of goose's own news is an object.
+      status: object({ type: at(words('notice progress')) }, { keep: TOOL_STATUSES }),
       turnId: ID,
       beforeTurnId: ID,
+      terminalId: ID,
+      error: RPC_ERROR,
+      _meta: object({
+        ...QWEN_META,
+        usage: object(TOKEN_COUNTS),
+        kiro: object({ kind: at(words('steering_queued steering_injected steering_cleared')), messageId: ID }),
+        'codebuddy.ai/requestId': ID,
+        'codebuddy.ai/unsolicitedTurn': object({ requestId: ID, reason: at(words('background_drain')) }),
+        'github.com/copilot': object({ agentId: ID }),
+        goose: object({ subagentSessionId: ID }),
+      }),
     }),
   }),
   result: object({
     ...SESSION_STATE,
+    ...DIALECT_IDS,
     protocolVersion: INTEGER,
     messageId: ID,
     stopReason: at(words('end_turn max_tokens max_turn_requests refusal cancelled')),
     usage: object(TOKEN_COUNTS),
     // A permission's answer is an object; a steering request's is one of these words.
     outcome: object({ outcome: at(words('selected cancelled')), optionId: ID }, { keep: words('injected promptRequired failed unknown') }),
-    authMethods: list(object({ id: ID, type: at(words('agent terminal env_var')) })),
+    authMethods: list(object({ id: ID, methodId: ID, type: at(words('agent terminal env_var')) })),
     sessions: list(object({ sessionId: ID })),
     pools: QUOTA_POOLS,
   }),
@@ -170,6 +290,8 @@ const CODEX_REFS = {
   thread: object({ id: ID }),
   turn: object({ id: ID, status: at(CODEX_STATUSES) }),
   item: object({ id: ID, type: TOKEN, status: at(CODEX_STATUSES) }),
+  goal: object({ status: at(words('active paused blocked usageLimited budgetLimited complete')) }),
+  reviewThreadId: ID,
 }
 /** Codex's app-server: the envelope, and which thread, turn and item a message is about. */
 const CODEX = object({
@@ -233,7 +355,7 @@ const FIELD_NAMES: ReadonlySet<string> = (() => {
       pools poolId meters meterId usedPercent used limit remaining unit window resetsAt status
       model effort approvalPolicy approvalsReviewer sandbox sandboxPolicy items delta tokenUsage total last
       success toolName partialResult isError messages contentIndex thinkingLevel provider images
-      costCents fallback summarize usage
+      costCents fallback summarize usage steered
     `),
   ])
   const collect = (shape: Shape): void => {

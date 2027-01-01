@@ -13,6 +13,7 @@ import { requestBoard } from '../board/requests.ts'
 import {
   escapeSecurityText,
   holdsOlder,
+  opensTurn,
   readsProjectFiles,
   type AgentMention,
   type AppSnapshot,
@@ -114,6 +115,7 @@ import { conversationRows, useExternalNavigation } from '../agents/externalNavig
 import { evictAgentData } from '../agents/useAgentData.ts'
 import { prefetchAgentRoom } from '../agents/rooms/roomsModel.ts'
 import { mayReadAhead, windowTitle } from './frontSession.ts'
+import { useFinishedReadAhead } from './useFinishedReadAhead.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
 import { useAgentBatches } from '../agents/agentBatches.ts'
 import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
@@ -1880,6 +1882,23 @@ export function useShellLayout({
       snapshot.tasks.some(task => task.status === 'running')
       || (snapshot.agentRooms?.some(room => (room.activeSpeakers?.length ?? 0) > 0) ?? false),
     [snapshot.tasks, snapshot.agentRooms],
+  )
+  useFinishedReadAhead(
+    snapshot.tasks,
+    task =>
+      !phone
+      && warmEngaged
+      && !remoteStageActive
+      && !task.archived
+      && !task.teamOf
+      && (codeSession(task) || isPersonalChat(snapshot, task))
+      && mayReadAhead(task, {
+        privateVisible: session.privateVisible,
+        view: access.legacy || access.scopes.has('view'),
+        connected: connection === 'connected',
+        selectedId,
+      }),
+    id => harness.warmAhead(id, true),
   )
   const idleWarmPlan = useMemo(() => {
     if (
@@ -4205,6 +4224,14 @@ export function useShellLayout({
       throw cause
     }
   })
+  const moveToBackground = useStableCallback(async (messageId: string) => {
+    if (!current) return
+    try {
+      await api(`tasks/${encodeURIComponent(current.summary.id)}/background-command`, { method: 'POST', body: { messageId } })
+    } catch (cause) {
+      setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  })
   const readContextRow = useStableCallback((sessionId: string, kind: ContextRow['kind'], messageId: string) => {
     if (!canViewContext || current?.summary.id !== sessionId) return undefined
     if (kind === 'subagent') {
@@ -4223,8 +4250,7 @@ export function useShellLayout({
     if (index < 0 || index !== current.messages.findLastIndex(message => message.id === messageId)) return undefined
     const message = current.messages[index]
     if (!message) return undefined
-    if (kind === 'turn' ? message.role === 'user' && !message.steered : message.role === 'tool' && message.contextToolId !== undefined)
-      return message
+    if (kind === 'turn' ? opensTurn(message) : message.role === 'tool' && message.contextToolId !== undefined) return message
     return undefined
   })
   const canRevealContextRow = useStableCallback(({ sessionId, kind, messageId, resultId }: ContextRow) => {
@@ -5688,6 +5714,7 @@ export function useShellLayout({
     inspectSubagent,
     stepBackSubagent,
     stopSubagent,
+    moveToBackground,
     leaveSubagentForChat,
     contextToolMessageId: activeContextRow?.kind === 'tool' ? activeContextRow.messageId : undefined,
     revealMessageId,

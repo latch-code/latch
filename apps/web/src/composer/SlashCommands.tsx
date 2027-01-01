@@ -11,7 +11,7 @@ import { harnessName } from '../core/harnessName.ts'
 import { matchSlash, slashToken } from './slash-match.ts'
 import { slashOptions, type SlashAction, type SlashContext, type SlashFilter, type SlashOption } from './slash-options.ts'
 import { SlashHistory } from '../core/slashHistory.ts'
-import { latchActionOf } from './latchActions.ts'
+import { hasLatchSlash, latchActionOf } from './latchActions.ts'
 import { SuggestionFilters, suggestionFilterKey } from './SuggestionFilters.tsx'
 import { currentLocale, defineCopy } from '../core/i18n.ts'
 
@@ -35,6 +35,8 @@ const COPY = defineCopy(
     groupedElsewhere: '没有可单独列出的 Harness 命令',
     unsupported: '当前接入方式不提供 Harness 命令',
     noSkills: (harness: string) => `${harness} 还没有可选的技能`,
+    none: '没有可用的命令',
+    afterFirst: '第一条消息之后列出命令',
     unavailable: '这个动作在当前页面不可用',
     sendAsTyped: (value1: string, value2: string) => `没有「/${value1}」· Enter 原样发给 ${value2}`,
     commands: '命令与提示模板',
@@ -60,6 +62,8 @@ const COPY = defineCopy(
     groupedElsewhere: 'No separate Harness commands to list',
     unsupported: 'This connection does not provide Harness commands',
     noSkills: (harness: string) => `${harness} has no skills to choose yet`,
+    none: 'No commands available',
+    afterFirst: 'Commands are listed after the first message',
     unavailable: 'This action is unavailable here',
     sendAsTyped: (value1: string, value2: string) => `No “/${value1}” · Enter sends it as typed to ${value2}`,
     commands: 'Commands and prompt templates',
@@ -81,18 +85,20 @@ export function harnessCommandSource(
   const unsupported =
     harness.capabilities.permission.enforcement === 'latch' || harness.extensionSupport?.reports.includes('commands') === false
   const source: CommandListSource = commands === undefined && unsupported ? 'unsupported' : session
-  return { source, name: harnessName(harness), media: <HarnessTile harness={harness} size={16} /> }
+  return { source, name: harnessName(harness), media: <HarnessTile harness={harness} size={16} />, latch: hasLatchSlash(harness) }
 }
 
 /**
  * What stands in the Harness's group without a command to list: a read under way, or why there is no list. Nothing for a
- * list that came back empty or comes with the first message: the group is left out.
+ * list that came back empty or comes with the first message: the group is left out. So is the built-in Harness's, whose
+ * commands are Latch's own actions (`latch`).
  */
 export function emptyCommandList(
   source: CommandListSource,
   commands: readonly SessionCommand[] | undefined,
-  options?: { reading?: boolean; harnessName?: string },
+  options?: { reading?: boolean; harnessName?: string; latch?: boolean },
 ): string | undefined {
+  if (options?.latch) return undefined
   if (options?.reading && !commands?.length) return COPY.reading(options.harnessName ?? COPY.thisHarness)
   if (commands?.length) return COPY.groupedElsewhere
   if (source === 'unsupported') return COPY.unsupported
@@ -129,6 +135,7 @@ export function useSlashCommands({
   firstTurn = false,
   session = false,
   source = 'session',
+  latch = false,
   historyScope,
   skillsOnly = false,
 }: {
@@ -139,12 +146,16 @@ export function useSlashCommands({
   templates?: readonly PromptTemplate[]
   actions?: readonly SlashAction[]
   enabled: boolean
+  /** A turn runs: a chosen command stays in the input, so the person sees it wait for the turn once sent. */
+  running?: boolean
   onDraft(text: string, selection?: { start: number; end: number }): void
   onCommand?(text: string): void
   harnessName?: string
   harnessMedia?: ReactNode
   reading?: boolean
   source?: CommandListSource
+  /** The built-in Harness: Latch's own action names are reserved. */
+  latch?: boolean
   historyScope?: { deviceId: string; harnessId?: string }
   /** A text for another session to run (a team member's task): its Harness's skills and the templates, no commands. */
   skillsOnly?: boolean
@@ -195,7 +206,7 @@ export function useSlashCommands({
   )
   const options = useMemo(() => {
     if (!open) return []
-    const available = slashOptions(word, commands ?? NONE, templates, actions, { running, firstTurn, session, skills }, filter)
+    const available = slashOptions(word, commands ?? NONE, templates, actions, { firstTurn, session, skills }, filter)
     if (!recentIds?.length) return available
     const recent = recentIds
       .flatMap(id => {
@@ -204,7 +215,7 @@ export function useSlashCommands({
       })
       .slice(0, 5)
     return [...recent, ...available]
-  }, [open, word, commands, templates, actions, running, firstTurn, session, skills, filter, recentIds, currentLocale()])
+  }, [open, word, commands, templates, actions, firstTurn, session, skills, filter, recentIds, currentLocale()])
   const remember = (option: SlashOption) => {
     history?.record(option.id.replace(/^recent:/u, ''), historyScope?.harnessId)
   }
@@ -279,8 +290,11 @@ export function useSlashCommands({
     reopen: () => setDismissed(null),
     harnessName,
     harnessMedia,
+    latch,
     previousSession,
-    noCommands: skillsOnly ? COPY.noSkills(harnessName) : emptyCommandList(source, commands, { reading, harnessName }),
+    noCommands: skillsOnly ? COPY.noSkills(harnessName) : emptyCommandList(source, commands, { reading, harnessName, latch }),
+    /** Said only when nothing at all is listed; beside other groups an empty command group is left out. */
+    nothing: !token?.initial ? COPY.noMatch : source === 'before-session' ? COPY.afterFirst : COPY.none,
     skillsTruncated: skillsTruncated && (filter === 'all' || filter === 'skill'),
     enterLabel:
       options[active]?.kind === 'command' && !needsInput(options[active]?.inputHint) && !running && inSession ? COPY.run : COPY.choose,
@@ -340,7 +354,15 @@ function slashGroups(menu: ReturnType<typeof useSlashCommands>, empty: string): 
     const kind = menu.query ? 'search' : option.recent ? 'recent' : option.kind
     groups.get(kind)!.items.push({
       id: menu.id + '-' + index,
-      label: highlighted(option.label, menu.query),
+      // Beside the name, as a phone's rows have no room for the hint.
+      label: option.alias ? (
+        <>
+          {highlighted(option.label, menu.query)}
+          <span className="slash-alias">{'/' + escapeSecurityText(option.alias)}</span>
+        </>
+      ) : (
+        highlighted(option.label, menu.query)
+      ),
       description: escapeSecurityText(option.description),
       ...(option.inputHint ? { hint: escapeSecurityText(option.inputHint) } : {}),
       ...(menu.query
@@ -376,10 +398,10 @@ export function SlashCommands({
     menu.query && menu.filter !== 'all'
       ? COPY.noMatch
       : menu.query
-        ? latchActionOf('/' + menu.query)
+        ? menu.latch && latchActionOf('/' + menu.query)
           ? COPY.unavailable
           : COPY.sendAsTyped(escapeSecurityText(menu.query), menu.harnessName)
-        : (menu.noCommands ?? COPY.noMatch)
+        : (menu.noCommands ?? menu.nothing)
   // Moving the highlight must not rescore the catalogue or rebuild every highlighted label.
   const groups = useMemo(
     () => slashGroups(menu, empty),

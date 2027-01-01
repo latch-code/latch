@@ -43,7 +43,9 @@ function projectMarkers(turns: readonly Turn[], locale: string) {
   const markers: Marker[] = []
   const byMessage = new Map<string, number>()
   for (const turn of turns) {
-    const target = turn.user ?? turn.replies.find(message => message.role === 'assistant' && message.text.trim())
+    const answer = () => turn.replies.find(message => message.role === 'assistant' && message.text.trim())
+    // Nobody wrote what opened a turn of the Harness's own: its mark says what the turn found.
+    const target = turn.user?.ownTurn ? (answer() ?? turn.user) : (turn.user ?? answer())
     if (!target) continue
     const index = markers.length
     markers.push({ id: target.id, excerpt: excerptFor(target, locale) })

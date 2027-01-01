@@ -245,6 +245,11 @@ public enum PhoneTime {
         let parts = calendar().dateComponents([.hour, .minute], from: date)
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
+    /** When something that waits is sent: 14:31, 明天 03:00, 1月6日 09:00. */
+    public static func due(_ date: Date, now: Date) -> String {
+        let words = PhoneAgentComputer.when(date, now: now)
+        return words.hasPrefix("今天 ") ? clock(date) : words
+    }
     /** 刚刚, 12 分钟, 3 小时, 昨天, 3 天, 上周, 10/24. */
     public static func relative(_ date: Date, now: Date = Date()) -> String {
         let elapsed = now.timeIntervalSince(date)

@@ -1,5 +1,5 @@
 import type { GitPrComment, GitPrStatus, HandoffLocale, PrFollowOutcome, TaskDetail, TaskSummary } from '@latch-code/protocol'
-import { HANDOFF_LIMITS, SESSION_PROMPT_CHARS, handoffAcceptanceLine } from '@latch-code/protocol'
+import { HANDOFF_LIMITS, SESSION_PROMPT_CHARS, handoffAcceptanceLine, opensTurn } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import {
@@ -539,11 +539,9 @@ export class AgentCodeReturns {
       ? detail.messages.findIndex(message => message.role === 'user' && message.requestId === startRequestId)
       : 0
     if (startIndex < 0) return
-    // A later human prompt owns its own reply, file totals and outcome. A missed terminal
+    // A later turn owns its own reply, file totals and outcome. A missed terminal
     // event must never release a dependent task on the strength of that later turn.
-    const boundary = batchId
-      ? detail.messages.findIndex((message, index) => index > startIndex && message.role === 'user' && !message.steered)
-      : -1
+    const boundary = batchId ? detail.messages.findIndex((message, index) => index > startIndex && opensTurn(message)) : -1
     const afterStart = detail.messages.slice(startIndex + 1, boundary < 0 ? undefined : boundary)
     const outcome = boundary >= 0 ? 'unknown' : (summary.runOutcome ?? STATUS_OUTCOME[summary.status])
     // Idle with no outcome and no reply: its turn has not run, or not been recorded, yet.

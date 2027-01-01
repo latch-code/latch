@@ -17,7 +17,7 @@ import { clip, modelName } from '../mapping.ts'
 import type { LaunchFolders } from '../permission.ts'
 import type { ProjectConfig } from '../project-config.ts'
 import type { AcpRecord } from '../store.ts'
-import { isModeOption, modeOption, type RuntimeContext } from './context.ts'
+import { chooseMode, expectedMode, isModeOption, modeOption, type RuntimeContext } from './context.ts'
 import { message } from './errors.ts'
 import { hasUnsettledChildren } from './helpers.ts'
 import { confirmedOf, gatewayThinkingAllowed, projectConfig, restoreLaunchFlag } from './launch.ts'
@@ -80,7 +80,7 @@ interface ConfigWritesHost {
   task(id: string): AcpTask
   busy(key: string, ownsModeWrite?: boolean): boolean
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   flush(taskId?: string): Promise<void>
   enter(counts: Map<string, number>, key: string): void
@@ -216,7 +216,7 @@ export class ConfigWrites {
         this.host.touch(task)
         this.host.mark(task.summary.id)
         this.host.notify(id)
-        await this.host.flush()
+        await this.host.flush(id).catch(() => {})
       }
       throw error
     } finally {
@@ -289,7 +289,7 @@ export class ConfigWrites {
       task.acp.launchThinking = selected
       this.host.touch(task)
       this.host.mark(task.summary.id)
-      await this.host.flush()
+      await this.host.flush(id)
       this.host.notify(id)
     } finally {
       this.host.launchThinkingChanges.delete(id)
@@ -337,6 +337,7 @@ export class ConfigWrites {
     if (!needsMode && !needsThinking) return undefined
     const before = {
       expectedMode: task.acp.expectedMode,
+      modeBefore: task.acp.modeBefore,
       launchMode: task.acp.launchMode,
       launchHash: task.acp.launchHash,
       accountBase: task.acp.accountBase,
@@ -352,6 +353,8 @@ export class ConfigWrites {
     return async () => {
       if (before.expectedMode !== undefined) task.acp.expectedMode = before.expectedMode
       else delete task.acp.expectedMode
+      if (before.modeBefore !== undefined) task.acp.modeBefore = before.modeBefore
+      else delete task.acp.modeBefore
       if (before.launchMode !== undefined) task.acp.launchMode = before.launchMode
       else delete task.acp.launchMode
       if (before.launchHash !== undefined) task.acp.launchHash = before.launchHash
@@ -373,14 +376,14 @@ export class ConfigWrites {
     const launch = await this.host.assertLaunch(task.acp.cwd, confirmed, mode, { preloaded: project })
     const base = task.acp.account ? this.host.currentLaunch(project, confirmed.folders, confirmed.route, mode) : undefined
     write?.authorize?.()
-    if (write) task.acp.expectedMode = mode
+    if (write) chooseMode(task, mode, expectedMode(this.context, task))
     if (launch.launchMode) task.acp.launchMode = launch.launchMode
     else delete task.acp.launchMode
     task.acp.launchHash = launch.hash
     if (base) task.acp.accountBase = base.hash
     this.host.touch(task)
     this.host.mark(task.summary.id)
-    await this.host.flush()
+    await this.host.flush(task.summary.id)
   }
 
   /**
@@ -436,7 +439,7 @@ interface ConfigReadsHost {
   assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string): Promise<Launch>
   attach(taskId: string): Promise<Binding>
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
-  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  mark(taskId: string, options?: { keepCaches?: boolean }): void
   flush(taskId?: string): Promise<void>
   scheduleIdle(key: string): void
 }
@@ -526,11 +529,11 @@ export class ConfigReads {
         && current.acp.routeThinking !== undefined
         && gatewayThinkingAllowed(this.context, current, undefined, value)
       if (modeRead || thinkingRead) {
-        if (modeRead) current.acp.expectedMode = value
+        if (modeRead) chooseMode(current, value, current.acp.modeLimit ?? expectedMode(this.context, current))
         if (thinkingRead) current.acp.routeThinking = value
         this.host.touch(current)
         this.host.mark(current.summary.id)
-        await this.host.flush()
+        await this.host.flush(sessionId)
       }
       return { kind: 'read', currentValue: option.currentValue, asked }
     } catch (error) {

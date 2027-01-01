@@ -7,7 +7,7 @@ import {
   looksSecret,
   refusedBeforeAccepting,
   type Message,
-  questionNumber,
+  questionProblem,
   type AgentQuestion,
   type DispatchReview,
   type DispatchSelection,
@@ -15,7 +15,7 @@ import {
   type QuestionResult,
   type TaskDetail,
 } from '@latch-code/protocol'
-import { AppError } from '@latch-code/sdk'
+import { AppError, type RowSelection } from '@latch-code/sdk'
 import { canonicalJson, frozenRows, maskKnownSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import type { DeviceCaller } from './routes/registry.ts'
 import {
@@ -41,6 +41,7 @@ const questionSchema = z.strictObject({
   options: z.array(optionSchema).max(20),
 })
 const inputSchema = z.strictObject({ prompt: z.string().trim().min(1).max(2000), questions: z.array(questionSchema).min(1).max(10) })
+const limit = z.number().int().nonnegative().max(2000).optional()
 // The driver can withdraw a form at any time. Its extra constraints only live with the pending request;
 // recovery never reopens one, and older Hosts can still verify the committed result in the same record.
 const formSchema = inputSchema.extend({
@@ -54,12 +55,30 @@ const formSchema = inputSchema.extend({
         minimum: z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
         maximum: z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
         initialText: z.string().max(2000).optional(),
+        initialOptionIds: z.array(key).max(20).optional(),
+        minLength: limit,
+        maxLength: limit,
+        format: z.enum(['email', 'uri', 'date', 'date-time']).optional(),
+        minAnswers: limit,
+        maxAnswers: limit,
       }),
     )
     .min(1)
     .max(10),
 })
 type Form = z.infer<typeof formSchema>
+
+/** A choice the card cannot open with is left out: the question stands without it. */
+function openable({ initialOptionIds, ...field }: Form['questions'][number]): Form['questions'][number] {
+  const ids = new Set(initialOptionIds)
+  const usable =
+    ids.size > 0
+    && ids.size === initialOptionIds!.length
+    && (field.multiple || ids.size === 1)
+    && [...ids].every(optionId => field.options.some(option => option.id === optionId))
+    && !questionProblem(field, { optionIds: [...ids] })
+  return usable ? { ...field, initialOptionIds } : field
+}
 /** What a task card hands back, from an answer to the Agent's card or from the person's own press on it. */
 export const dispatchSelectionSchema = z.strictObject({
   tasks: z.array(
@@ -96,6 +115,34 @@ export const questionSubmissionSchema = z
   .refine(value => (value.decline ? !value.answers.length && !value.dispatch : value.answers.length > 0))
 const asyncSubmission = questionSubmissionSchema.safeExtend({ asyncReply: z.string().min(1).max(128), dispatch: z.never().optional() })
 
+const FORMAT_NAMES = {
+  email: '邮箱地址',
+  uri: '完整的链接，如 https://example.com',
+  date: '日期，如 2026-01-31',
+  'date-time': '日期和时间，如 2026-01-31T09:00:00Z',
+} as const
+
+/** What to say of an answer outside the agent's own limits. */
+function problemText(
+  field: AgentQuestion['questions'][number],
+  answer: { optionIds: string[]; other?: string | undefined },
+): string | undefined {
+  const range = (least = 0, most = 0) =>
+    least && most ? ` ${least === most ? most : `${least}–${most}`} ` : least ? `至少 ${least} ` : `最多 ${most} `
+  switch (questionProblem(field, answer)) {
+    case 'number':
+      return field.input === 'integer' ? '请填写范围内的整数' : '请填写范围内的数字'
+    case 'count':
+      return `请选择${range(field.minAnswers, field.maxAnswers)}项`
+    case 'length':
+      return `请填写${range(field.minLength, field.maxLength)}个字`
+    case 'format':
+      return `请填写${FORMAT_NAMES[field.format!]}`
+    default:
+      return undefined
+  }
+}
+
 function checkedResult(
   input: z.infer<typeof questionSubmissionSchema>,
   questions: AgentQuestion['questions'],
@@ -126,8 +173,8 @@ function checkedResult(
         || answer.optionIds.some(id => !question.options.some(option => option.id === id))
       )
         throw new AppError(400, 'question-invalid', '请选择有效选项；选择其他时请填写内容')
-      if ((question.input === 'integer' || question.input === 'number') && questionNumber(question, answer.other) === undefined)
-        throw new AppError(400, 'question-invalid', question.input === 'integer' ? '请填写范围内的整数' : '请填写范围内的数字')
+      const problem = problemText(question, answer)
+      if (problem) throw new AppError(400, 'question-invalid', problem)
       if (answer.other && (looksSecret(answer.other) || maskKnownSecrets(answer.other) !== answer.other))
         throw new AppError(400, 'question-invalid', '回答可能含有密钥或凭据，请移除后再提交')
       return {
@@ -216,6 +263,7 @@ export interface QuestionsOptions {
   dataDir: string
   changed(sessionId: string): void
   detail(sessionId: string): Promise<TaskDetail>
+  rows(sessionId: string, selection: RowSelection): Promise<Pick<TaskDetail, 'messages'>>
   /** The Host log: only counts and fixed words, never a record's content. */
   log?: (text: string) => void
 }
@@ -270,15 +318,23 @@ export class Questions {
     return new Questions(options, new Map(items.map(item => [item.id, item])))
   }
 
-  async reconcile(detail: (sessionId: string) => Promise<TaskDetail>): Promise<void> {
+  /** Whether the call that asked got the answer and has it in the session's record. */
+  private async resultRecorded({ sessionId, toolCallId, result }: Record): Promise<boolean> {
+    const id = `tool:${toolCallId}`
+    const message = (await this.options.rows(sessionId, { id })).messages.find(message => message.id === id)
+    return message?.state === 'completed' && message.tool?.output === result
+  }
+
+  async reconcile(): Promise<void> {
     await this.lock(async () => {
       const next = new Map(this.items)
       for (const item of next.values()) {
         if (item.state !== 'pending' && item.state !== 'answering') continue
         if (item.id.startsWith(ASYNC_QUESTION)) {
           if (
-            await detail(item.sessionId)
-              .then(task => replyRecorded(task.messages, item))
+            await this.options
+              .rows(item.sessionId, 'spoken')
+              .then(({ messages }) => replyRecorded(messages, item))
               .catch(() => false)
           )
             next.set(item.id, { ...item, state: 'answered' })
@@ -286,10 +342,7 @@ export class Questions {
         }
         let committed = false
         if (item.state === 'answering' && item.result) {
-          const message = await detail(item.sessionId)
-            .then(value => value.messages.find(message => message.id === `tool:${item.toolCallId}`))
-            .catch(() => undefined)
-          committed = message?.state === 'completed' && message.tool?.output === item.result
+          committed = await this.resultRecorded(item).catch(() => false)
         }
         next.set(item.id, { ...item, state: committed ? 'answered' : 'closed', input: undefined, result: undefined })
       }
@@ -396,7 +449,8 @@ export class Questions {
   }
 
   async askHarness(args: unknown, context: { sessionId: string; callId: string; signal: AbortSignal }): Promise<{ text: string }> {
-    const form = formSchema.parse(args)
+    const read = formSchema.parse(args)
+    const form: Form = { ...read, questions: read.questions.map(openable) }
     if (
       form.questions.some(
         item => item.initialText && (looksSecret(item.initialText) || maskKnownSecrets(item.initialText) !== item.initialText),
@@ -517,8 +571,7 @@ export class Questions {
         const prior = this.receipts.get(questionId)
         if (item.state === 'answering' && prior) return { wait: prior.promise }
         if (item.state === 'answering' && item.result) {
-          const message = (await this.options.detail(sessionId)).messages.find(message => message.id === `tool:${item.toolCallId}`)
-          if (message?.state === 'completed' && message.tool?.output === item.result) {
+          if (await this.resultRecorded(item)) {
             const next = new Map(this.items)
             next.set(questionId, { ...item, state: 'answered', input: undefined, result: undefined })
             await this.commit(next)

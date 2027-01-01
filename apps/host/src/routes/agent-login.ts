@@ -24,7 +24,7 @@ import {
   type HarnessLoginTerminalResponse,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { checkLogin, forgetObservedLogin, loginCheckAddsDate, loginTerminalScript } from '@latch-code/harness-acp'
+import { checkLogin, forgetObservedLogin, loginCheckAddsDate, loginFinished, loginTerminalScript } from '@latch-code/harness-acp'
 import { json, jsonBody, safeDecode } from '../http-util.ts'
 import type { TerminalService } from '../terminal/service.ts'
 import { CONFIG_BODY_LIMIT, type Caller, type DeviceCaller, type RouteContext, type RouteModule } from './registry.ts'
@@ -119,6 +119,8 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
     known.delete(id)
     running.delete(id)
   }
+  /** Logins opened in this computer's own terminal, whose end only the next check that says signed in can tell. */
+  const openedOutside = new Set<string>()
   const stopping = new AbortController()
   context.lifecycle.on('hostStopping', () => {
     stopping.abort()
@@ -191,6 +193,7 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
             onEnd() {
               discard()
               clearKnown()
+              if (record) loginFinished(record.id)
             },
           },
         )
@@ -207,6 +210,7 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
     })
     // What was known before is what the person is now changing.
     clearKnown()
+    if (record) openedOutside.add(record.id)
     return { opened: true }
   }
 
@@ -289,6 +293,7 @@ export function createAgentLoginRoutes(context: RouteContext, deps: AgentLoginDe
               stepup: 'none',
               detail: { agentId: id, status: check.status },
             })
+            if (check.status === 'authenticated' && openedOutside.delete(id)) loginFinished(id)
             const entry = { at: context.now(), check, pushed: reported, fresh: fresh === true }
             if (running.get(id) === flight) known.set(id, entry)
             return entry

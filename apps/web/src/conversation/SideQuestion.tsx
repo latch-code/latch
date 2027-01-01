@@ -1,6 +1,6 @@
 import { quotedExcerpt } from '../composer/quotedExcerpt.ts'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { HarnessInfo, HostCatalog, Message, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { opensTurn, type HarnessInfo, type HostCatalog, type Message, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   ChevronLeftGlyph,
@@ -108,16 +108,15 @@ const ENDED: ReadonlySet<TaskSummary['status']> = new Set(['idle', 'failed', 'ca
 const mayAnswer = (status: TaskSummary['status'] | undefined) => status === undefined || !ENDED.has(status)
 
 /**
- * The last message of the last settled turn: while a turn runs, the message before its prompt. Undefined when no turn
+ * The last message of the last settled turn: while a turn runs, the message before what opened it. Undefined when no turn
  * has settled yet (the side question then starts without background).
  */
 export function sideQuestionPoint(messages: readonly Message[], running: boolean): string | undefined {
-  const lastUser = messages.findLastIndex(message => message.role === 'user' && !message.steered)
-  let end = running ? lastUser - 1 : messages.length - 1
+  let end = running ? messages.findLastIndex(opensTurn) - 1 : messages.length - 1
   if (messages.slice(0, end + 1).some(message => SETTLING.has(message.state ?? ''))) {
     end = messages.findIndex(message => SETTLING.has(message.state ?? '')) - 1
-    // Back to the end of a turn: the message before the next prompt.
-    while (end >= 0 && messages[end + 1]?.role !== 'user') end--
+    // Back to the end of a turn: the message before the next one opened.
+    while (end >= 0 && !opensTurn(messages[end + 1]!)) end--
   }
   return end >= 0 ? messages[end]!.id : undefined
 }

@@ -17,8 +17,8 @@ import { silentWords } from '../sessions.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 
 const COPY = defineCopy(
-  { view: '查看', checked: '已核对', retry: '重试', keepWaiting: '继续等' },
-  { view: 'View', checked: 'Checked', retry: 'Retry', keepWaiting: 'Keep waiting' },
+  { view: '查看', checked: '已核对', retry: '重试', keepWaiting: '继续等', pickUp: '继续' },
+  { view: 'View', checked: 'Checked', retry: 'Retry', keepWaiting: 'Keep waiting', pickUp: 'Continue' },
 )
 
 /** The words change at most once a second; waiting on a person, stopping, and showing/hiding the line do not wait. */
@@ -213,6 +213,7 @@ export function RunEndNote({
   summary,
   harness,
   onRetry,
+  onPickUp,
   onContinue,
   login,
   shown,
@@ -227,6 +228,8 @@ export function RunEndNote({
   /** The IDs of the turn's rows: a call shown there is not listed again. */
   shown?: ReadonlySet<string>
   onRetry?: () => void
+  /** Goes on with the turn that was cut off, where it got somewhere. */
+  onPickUp?: () => void
   onContinue?: () => void
   /** How to log in, when this run ended for want of it. */
   login?: { harnessId: string; account?: boolean | undefined; login: HarnessLogin; surface: LoginSurface } | undefined
@@ -262,6 +265,11 @@ export function RunEndNote({
         {line.check && canCheck && !check.sent && (
           <Button size="xs" variant="secondary" loading={check.busy} onClick={check.run}>
             {COPY.checked}
+          </Button>
+        )}
+        {line.retry && onPickUp && !refused && (
+          <Button size="xs" variant="secondary" onClick={onPickUp}>
+            {COPY.pickUp}
           </Button>
         )}
         {line.retry && onRetry && (

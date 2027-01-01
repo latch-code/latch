@@ -108,6 +108,26 @@ class SharedVectorsTest {
   }
 
   @Test
+  fun comparesLinesAsTheSharedVectorsSay() {
+    fun text(case: JsonObject, side: String): String {
+      val lines = case[side]!!.jsonArray.flatMap { run ->
+        val line = run.jsonArray[0].jsonPrimitive.content
+        val from = run.jsonArray.getOrNull(1)?.jsonPrimitive?.int ?: 0
+        (from..(run.jsonArray.getOrNull(2)?.jsonPrimitive?.int ?: from)).map { line.replace("#", it.toString()) + "\n" }
+      }.joinToString("")
+      return if (case[side + "FinalNewline"] == JsonPrimitive(false)) lines.removeSuffix("\n") else lines
+    }
+    for (case in parseVectorRoot("line-diff-v1.json")["cases"]!!.jsonArray.map { it.jsonObject }) {
+      val name = case["name"]!!.jsonPrimitive.content
+      val diff = LineDiff.of(text(case, "old"), text(case, "new"))
+      assertEquals(name, listOf(case["added"]!!.jsonPrimitive.int, case["removed"]!!.jsonPrimitive.int), listOf(diff.added, diff.removed))
+      assertEquals(name, case["hunks"]!!.jsonArray.map { hunk -> hunk.jsonArray.map { it.jsonPrimitive.int } },
+        diff.hunks.map { listOf(it.oldStart, it.oldLines, it.newStart, it.newLines) })
+    }
+    assertEquals("A new file", listOf(LineDiff.Kind.ADD), LineDiff.of(null, "a\r\n").hunks.single().lines.map { it.kind })
+  }
+
+  @Test
   fun verifiesLinkV1Vectors() {
     val root = parseVectorRoot("link-v1.json")
 
