@@ -2504,6 +2504,11 @@ internal fun ApprovalSecurityDrawer(
         Text(cmd, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = sec.ink)
       }
     }
+    once?.warning?.let {
+      Spacer(Modifier.height(8.dp))
+      Text(if (isZh) "Agent：$it" else "Agent: $it", style = MaterialTheme.typography.bodySmall, color = sec.amber,
+        modifier = Modifier.testTag("approval_option_warning"))
+    }
     if (showRejectNote && canNote) {
       Spacer(Modifier.height(8.dp))
       OutlinedTextField(

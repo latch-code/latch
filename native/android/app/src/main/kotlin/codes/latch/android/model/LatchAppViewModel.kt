@@ -169,7 +169,17 @@ data class ApprovalOptionItem(
   val id: String,
   val label: String,
   val kind: String? = null,
-)
+  /** What the Agent says of choosing it. */
+  val warning: String? = null,
+) {
+  companion object {
+    fun fromJson(option: JsonObject): ApprovalOptionItem? {
+      val id = option["id"]?.str() ?: return null
+      return ApprovalOptionItem(id, SecurityText.escapeSecurityText(option["label"]?.str() ?: id), option["kind"]?.str(),
+        option["warning"]?.str()?.trim()?.take(300)?.takeIf { it.isNotEmpty() }?.let(SecurityText::escapeSecurityText))
+    }
+  }
+}
 
 @Immutable
 data class ApprovalCardItem(
@@ -3746,11 +3756,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       val rawSummary = a["reason"]?.str() ?: a["description"]?.str() ?: ""
       val rawCmd = tool?.get("command")?.str() ?: tool?.get("path")?.str() ?: a["command"]?.str() ?: a["path"]?.str()
         ?: a["arguments"]?.str() ?: a["plan"]?.str()
-      val opts = (a["options"] as? JsonArray)?.mapNotNull { oel ->
-        val oo = oel as? JsonObject ?: return@mapNotNull null
-        val oid = oo["id"]?.str() ?: return@mapNotNull null
-        ApprovalOptionItem(oid, SecurityText.escapeSecurityText(oo["label"]?.str() ?: oid), oo["kind"]?.str())
-      }.orEmpty()
+      val opts = (a["options"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let(ApprovalOptionItem::fromJson) }.orEmpty()
       ApprovalCardItem(
         id = aid,
         sessionId = sid,

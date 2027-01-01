@@ -15,8 +15,10 @@ import codes.latch.core.SlashAction
 import codes.latch.core.SlashDecision
 import codes.latch.core.SlashMenus
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -61,6 +63,17 @@ class SessionFactsTest {
     assertFalse("It has no project", state("codex", project = null).copy(features = able.features).onward().fork)
     val closed = able.copy(sessions = able.sessions.map { it.copy(archived = true) }).onward()
     assertFalse(closed.send || closed.fork)
+  }
+
+  @Test fun anApprovalsOptionCarriesTheAgentsWarning() {
+    fun warning(value: String) = ApprovalOptionItem.fromJson(buildJsonObject {
+      put("id", "once")
+      put("label", "Run it")
+      put("warning", value)
+    })!!.warning
+    assertEquals("Deletes a\\u{202E}b", warning("  Deletes a\u202Eb "))
+    assertEquals(300, warning("x".repeat(400))?.length)
+    assertNull(warning("  "))
   }
 
   private fun running(vararg features: String) = state("codex").let { open ->
