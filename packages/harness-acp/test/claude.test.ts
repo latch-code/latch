@@ -581,6 +581,38 @@ describe('the claude process', () => {
     expect(h.exits).toHaveLength(1)
   })
 
+  it('answers for the limits at once, lets the process asked leave by itself and the next one wait for it, unless it is stopped', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'latch-limits-'))
+    onTestFinished(() => rm(folder, { recursive: true, force: true }))
+    const written = join(folder, 'written')
+    // Told to end, it goes on until the file is there.
+    const script = `process.stdin.resume().on('end', () => setInterval(() => require('node:fs').existsSync(${JSON.stringify(written)}) && process.exit(0), 10))`
+    const proto = FakeQuery.prototype as unknown as Record<string, unknown>
+    proto.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async function (this: FakeQuery) {
+      const spawn = this.options.spawnClaudeCodeProcess as (options: ClaudeSpawnOptions) => unknown
+      spawn({ ...printer(new AbortController().signal), args: ['-e', script] })
+      return { rate_limits_available: false }
+    }
+    onTestFinished(() => void delete proto.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET)
+    const open = () => harness(undefined, { ...SPEC, command: process.execPath, env: { ...SPEC.env, CLAUDE_CONFIG_DIR: folder } })
+    const [first, second] = [open(), open()]
+    await first.wire.request('_latch/quota/read', { last: true })
+    expect([first.wire.stopping, first.exits.length]).toEqual([true, 0])
+    const next = second.wire.request('_latch/quota/read', { last: true })
+    await tick()
+    expect(second.queries).toHaveLength(0)
+    await writeFile(written, '')
+    await next
+    expect(first.exits).toMatchObject([{ code: 0, signal: null }])
+    await vi.waitFor(() => expect(second.exits).toHaveLength(1))
+    // A Host that closes keeps its own limit.
+    await rm(written)
+    const third = open()
+    await third.wire.request('_latch/quota/read', { last: true })
+    await third.wire.stop('stop', 100)
+    expect(third.exits).toMatchObject([{ signal: 'SIGTERM' }])
+  })
+
   it('ends the commands it was known to go on with once it crashes', async () => {
     const h = harness(undefined, { ...SPEC, command: process.execPath })
     await h.wire.request('session/new', { cwd: tmpdir(), mcpServers: [] })

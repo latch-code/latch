@@ -101,6 +101,9 @@ export type ClaudeQueryFunction = (input: { prompt: AsyncIterable<unknown>; opti
 
 let replaced: ClaudeQueryFunction | undefined
 
+/** The processes opened just to ask for the limits that have not left yet, by Claude's folder. */
+const leaving = new Map<string, Promise<unknown>>()
+
 /** Tests only: the `query` every wire the runtime opens uses (`undefined` restores the SDK's). */
 export function setClaudeQuery(next: ClaudeQueryFunction | undefined): void {
   replaced = next
@@ -150,6 +153,8 @@ const MAX_TIMERS = 1_000
 const MAX_TITLE = 200
 /** Different plugin errors said in one session. */
 const MAX_PLUGIN_ERRORS = 20
+/** How long a process opened just to ask for the limits may take to leave. */
+const USAGE_LEAVE_MS = 25_000
 const MAX_NOTICES = 100
 /** `command_lifecycle` terminal states indicating a queued steer will never execute. */
 const TERMINAL_STEER_FAILURES = new Set(['cancelled', 'canceled', 'discarded', 'refused', 'dropped'])
@@ -847,7 +852,7 @@ export class ClaudeWire implements AgentWire {
       case FORK_METHOD:
         return this.bounded(this.fork(params, signal), method, timeoutMs, signal)
       case QUOTA_READ_METHOD:
-        return this.bounded(this.usage(), method, timeoutMs, signal)
+        return this.bounded(this.usage(params), method, timeoutMs, signal)
       case MCP_STATUS_METHOD:
         return this.bounded(this.mcpStatus(params), method, timeoutMs, signal)
       case 'session/close': {
@@ -2988,18 +2993,29 @@ export class ClaudeWire implements AgentWire {
   /**
    * The plan's limits, asked of Claude itself (its experimental `get_usage`, told to skip the scan of recent transcripts
    * it would otherwise make): on the session's process, or, with no session open, on one opened just to ask, which leaves
-   * no transcript and runs none of the person's hooks or MCP servers. A Claude without it answers `methodNotFound`.
+   * no transcript and runs none of the person's hooks or MCP servers. Where nothing else is asked of the
+   * wire (`last`) it ends, and its process, which may still be writing a login it renewed, gets time to leave by itself;
+   * the next one in its folder waits for that. A Claude without the request answers `methodNotFound`.
    */
-  private async usage(): Promise<unknown> {
+  private async usage(params: unknown): Promise<unknown> {
     if (this.session) return askUsage(this.session)
     if (this.turn) throw new RpcError(RPC.internal, 'This process runs another session')
+    const folder = ClaudeStore.place(this.spec.env)
+    await leaving.get(folder)
+    if (this.session) return askUsage(this.session)
     await this.open(undefined, { cwd: this.spec.cwd, mcpServers: [] }, 'usage')
     const session = this.session as Session | undefined
     if (!session) throw new RpcError(RPC.internal, 'No session opened')
     try {
       return await askUsage(session)
     } finally {
-      await this.closeSession(session)
+      if (!isRecord(params) || params.last !== true || this.session !== session) await this.closeSession(session)
+      else {
+        const left = this.stop('stop', USAGE_LEAVE_MS).finally(() => {
+          if (leaving.get(folder) === left) leaving.delete(folder)
+        })
+        leaving.set(folder, left)
+      }
     }
   }
 

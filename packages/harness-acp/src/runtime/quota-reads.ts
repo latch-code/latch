@@ -414,10 +414,10 @@ export class QuotaReads {
       return parsed.success ? (parsed.data as QuotaReport) : undefined
     }
     const deadline = Date.now() + this.quotaLookMs()
-    const ask = async (live: Live) => {
+    const ask = async (live: Live, params: Record<string, unknown> = {}) => {
       const left = deadline - Date.now()
       if (left <= 0) throw new RequestTimeout(method)
-      return read(await live.wire.request(method, {}, left, signal))
+      return read(await live.wire.request(method, params, left, signal))
     }
     // A process already running on the harness's own login answers for the same account; one on a model service not.
     const running = [...this.host.lives.values()].find(
@@ -431,19 +431,25 @@ export class QuotaReads {
     if (running) return ask(running)
     const key = `quota-${randomUUID()}`
     const cwd = await makeTemporaryDirectory(this.context, 'quota-')
+    let asked: Live | undefined
     try {
       const launch = this.host.currentLaunch(await projectConfig(this.context, cwd))
       if (launch.definitionHash !== definitionHash) return undefined
-      const live = await this.host.ensureProcess(key, cwd, confirmedLaunch(launch))
+      asked = await this.host.ensureProcess(key, cwd, confirmedLaunch(launch))
       this.host.enter(this.host.holds, key)
       try {
-        return await ask(live)
+        return await ask(asked, method === QUOTA_READ_METHOD ? { last: true } : {})
       } finally {
         this.host.leave(this.host.holds, key)
       }
     } finally {
-      await this.host.discardProcess(key)
-      await removeTemporaryDirectory(this.context, cwd).catch(() => {})
+      const discard = async () => {
+        await this.host.discardProcess(key)
+        await removeTemporaryDirectory(this.context, cwd).catch(() => {})
+      }
+      // One that is leaving by itself (Claude) keeps nobody waiting; a Host that closes meanwhile stops it like any other.
+      if (asked?.wire.stopping) void asked.wire.exited.then(discard)
+      else await discard()
     }
   }
 

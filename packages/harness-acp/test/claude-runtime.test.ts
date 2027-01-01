@@ -19,7 +19,8 @@ import {
 } from '../src/index.ts'
 import { claudeStoreAvailable } from '../src/claude-store.ts'
 import { createAcpStore } from '../src/store.ts'
-import { setClaudeQuery, type ClaudeQuery } from '../src/wires/claude.ts'
+import { setClaudeQuery, type ClaudeQuery, type ClaudeSpawnOptions } from '../src/wires/claude.ts'
+import { groupAlive } from '../src/wires/process.ts'
 import { answer, claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
 import { commitAll } from './helpers/stored.ts'
 
@@ -1285,4 +1286,25 @@ describe('Claude’s own store under the runtime (a configuration directory of t
     ])
     expect(said(continued)).toContain('answered:proxy-b-glm,proxy-b-deepseek')
   })
+})
+
+it('shows the limits while the process asked still leaves, and ends that one within its own time as it closes', async () => {
+  const t = await computer(async () => {})
+  let pid = 0
+  const usage = async function (this: ScriptedQuery) {
+    const spawn = this.options.spawnClaudeCodeProcess as (options: ClaudeSpawnOptions) => { stdout: NodeJS.ReadableStream }
+    // It does not leave when told to.
+    const script = 'console.log(process.pid); setInterval(() => {}, 1000)'
+    const { stdout } = spawn({ command: process.execPath, args: ['-e', script], env: {}, signal: new AbortController().signal })
+    pid = await new Promise<number>(resolve => stdout.once('data', (chunk: Buffer) => resolve(Number(chunk.toString()))))
+    return { rate_limits_available: true, rate_limits: { five_hour: { utilization: 42, resets_at: null } } }
+  }
+  Object.assign(ScriptedQuery.prototype, { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: usage })
+  cleanups.push(() => void Reflect.deleteProperty(ScriptedQuery.prototype, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'))
+  const bridge = await t.open()
+  await bridge.refreshQuota!()
+  expect(bridge.quota!()).toMatchObject({ windows: [{ usedPercent: 42 }] })
+  expect(groupAlive(pid)).toBe(true)
+  await bridge.close()
+  expect(groupAlive(pid)).toBe(false)
 })
