@@ -1,0 +1,510 @@
+{
+  "version": 1,
+  "about": "Which messages of a chatroom are folded into one row per round, and which stop lines are no longer shown. Every client draws a room by these cases. `round` is the person message the round began with (`head` for a page that starts inside one); `messages` are the folded ones in order, and the row stands where the first of them was; `steps` counts them without stopped ones.",
+  "cases": [
+    {
+      "name": "one member answers",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "two members answer and one sums up",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "everyone answers for themselves",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。"},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_c1--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000c","agentName":"阿丙","harnessId":"fake","sessionId":"task-c"},"text":"阿丙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "one of two is still answering",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"写到一半","triggerMessageId":"rmsg_you1------------","status":"running"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "the conclusion is still being written",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"写到一半","triggerMessageId":"rmsg_b1--------------","status":"running"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "the conclusion failed",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_b1--------------","status":"failed"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a member hands work off and answers with its result",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "the one who handed work off is still finishing",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"","triggerMessageId":"rmsg_b1--------------","status":"running"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------"],"steps":1,"agents":["agt_00000000-0000-4000-8000-00000000000a"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "two hand-offs one after the other",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","mentions":["agt_00000000-0000-4000-8000-00000000000c"],"status":"completed"},
+        {"id":"rmsg_c1--------------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000c","agentName":"阿丙","harnessId":"fake","sessionId":"task-c"},"text":"阿丙 的回答。","triggerMessageId":"rmsg_a2--------------","relayDepth":1,"status":"completed"},
+        {"id":"rmsg_a3--------------","at":"2026-12-30T08:06:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_c1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------","rmsg_a2--------------","rmsg_c1--------------"],"steps":4,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b","agt_00000000-0000-4000-8000-00000000000c"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "the last one had nothing to add",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"（没有要补充的）","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_a2--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "the last one ended without any words",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"（本轮已完成，无文字输出）","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_a2--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "nothing to add never folds a round by itself",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。"},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"（没有要补充的）","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_c1--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000c","agentName":"阿丙","harnessId":"fake","sessionId":"task-c"},"text":"（没有要补充的）","triggerMessageId":"rmsg_you1------------","status":"completed"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a member with nothing to add before the conclusion",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"（没有要补充的）","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a failure nobody has dealt with",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_you1------------","status":"failed"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a failure retried, then the conclusion",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_you1------------","status":"failed"},
+        {"id":"rmsg_b2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b2--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------","rmsg_b2--------------"],"steps":3,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a single failed answer retried",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_you1------------","status":"failed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------"],"steps":1,"agents":["agt_00000000-0000-4000-8000-00000000000a"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "an answer cut off by a restart, retried",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"写到一半","triggerMessageId":"rmsg_you1------------","status":"unknown"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------"],"steps":1,"agents":["agt_00000000-0000-4000-8000-00000000000a"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a retry still running",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_you1------------","status":"failed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"","triggerMessageId":"rmsg_you1------------","status":"running"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a retry that failed too",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_you1------------","status":"failed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_you1------------","status":"failed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------"],"steps":1,"agents":["agt_00000000-0000-4000-8000-00000000000a"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a retry the person stopped",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_you1------------","status":"failed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"","triggerMessageId":"rmsg_you1------------","status":"cancelled"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a retry sent after another question stands on its own",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_you1------------","status":"failed"},
+        {"id":"rmsg_you2------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you2------------","status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a handed-off member failed and its caller went on",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"failed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a handed-off member failed and its caller is still working on it",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"failed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"","triggerMessageId":"rmsg_b1--------------","status":"running"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "one of two handed-off members failed",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b","agt_00000000-0000-4000-8000-00000000000c"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"completed"},
+        {"id":"rmsg_c1--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000c","agentName":"阿丙","harnessId":"fake","sessionId":"task-c"},"text":"（本轮未完成：failed）","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"failed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_c1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------","rmsg_c1--------------"],"steps":3,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b","agt_00000000-0000-4000-8000-00000000000c"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "waiting for approval stays in view",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b","agt_00000000-0000-4000-8000-00000000000c"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"completed"},
+        {"id":"rmsg_c1--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000c","agentName":"阿丙","harnessId":"fake","sessionId":"task-c"},"text":"","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"waiting-approval"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------"],"steps":1,"agents":["agt_00000000-0000-4000-8000-00000000000a"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a stopped member goes with its finished batch and is not counted",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b","agt_00000000-0000-4000-8000-00000000000c"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_c1--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000c","agentName":"阿丙","harnessId":"fake","sessionId":"task-c"},"text":"","triggerMessageId":"rmsg_you1------------","status":"cancelled"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------","rmsg_c1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a stopped member with nothing after it stays",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"","triggerMessageId":"rmsg_you1------------","status":"cancelled"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a question asked on the side keeps its answer",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_you2------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000c"]},
+        {"id":"rmsg_c1--------------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000c","agentName":"阿丙","harnessId":"fake","sessionId":"task-c"},"text":"阿丙 的回答。","triggerMessageId":"rmsg_you2------------","status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:06:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a recorded conclusion does not start a new round",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_note1-----------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"就按这个办","plan":{"mode":"decision","audience":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"workspaceId":null,"responders":[]},"replyToId":"rmsg_a1--------------"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------"],"steps":1,"agents":["agt_00000000-0000-4000-8000-00000000000a"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "two rounds fold on their own",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed"},
+        {"id":"rmsg_you2------------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_b2--------------","at":"2026-12-30T08:06:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you2------------","mentions":["agt_00000000-0000-4000-8000-00000000000c"],"status":"completed"},
+        {"id":"rmsg_c1--------------","at":"2026-12-30T08:07:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000c","agentName":"阿丙","harnessId":"fake","sessionId":"task-c"},"text":"阿丙 的回答。","triggerMessageId":"rmsg_b2--------------","relayDepth":1,"status":"completed"},
+        {"id":"rmsg_b3--------------","at":"2026-12-30T08:08:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_c1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":0},
+        {"round":"rmsg_you2------------","messages":["rmsg_b2--------------","rmsg_c1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000b","agt_00000000-0000-4000-8000-00000000000c"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a page that starts in the middle of a round",
+      "messages": [
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_a0--------------","relayDepth":1,"status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"head","messages":["rmsg_b1--------------"],"steps":1,"agents":["agt_00000000-0000-4000-8000-00000000000b"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "changed files of the folded steps are added up",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed","delivery":{"files":3,"add":3,"del":0}},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed","delivery":{"files":2,"add":2,"del":0}},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed","delivery":{"files":1,"add":1,"del":0}}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":5}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a reply that is only a card counts as an answer",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"completed","hasUi":true}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------"],"steps":1,"agents":["agt_00000000-0000-4000-8000-00000000000a"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a member on another computer",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000d"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_d1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000d","agentName":"阿丁","harnessId":"fake","sessionId":"task-d"},"text":"阿丁 的回答。","triggerMessageId":"rmsg_you1------------","remote":{"customAgentId":"agt_00000000-0000-4000-8000-00000000000d","hostId":"host-remote","agentId":"agt_00000000-0000-4000-8000-00000000000d","status":"completed","revision":1}},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_d1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_d1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000d"],"files":0}
+      ],
+      "hidden": []
+    },
+    {
+      "name": "a computer that is offline stays in view",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000d"],"status":"completed"},
+        {"id":"rmsg_d1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000d","agentName":"阿丁","harnessId":"fake","sessionId":"task-d"},"text":"","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"remote":{"customAgentId":"agt_00000000-0000-4000-8000-00000000000d","hostId":"host-remote","agentId":"agt_00000000-0000-4000-8000-00000000000d","status":"offline","revision":1}}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a stop line that still stands",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_you2------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"先等等"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you2------------","status":"completed"},
+        {"id":"rmsg_hold1-----------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"system"},"letter":"handoff","triggerMessageId":"rmsg_a1--------------","text":"阿甲 想交给 阿乙，还没有开始。"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a stop line that was continued",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_you2------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"先等等"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you2------------","status":"completed"},
+        {"id":"rmsg_hold1-----------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"system"},"letter":"handoff","triggerMessageId":"rmsg_a1--------------","text":"阿甲 想交给 阿乙，还没有开始。"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:06:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"running"}
+      ],
+      "folds": [],
+      "hidden": ["rmsg_hold1-----------"]
+    },
+    {
+      "name": "a stop line continued inside its round",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"mentions":["agt_00000000-0000-4000-8000-00000000000c"],"status":"completed"},
+        {"id":"rmsg_hold1-----------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"system"},"letter":"handoff","triggerMessageId":"rmsg_b1--------------","text":"阿甲 想交给 阿乙，还没有开始。"},
+        {"id":"rmsg_c1--------------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000c","agentName":"阿丙","harnessId":"fake","sessionId":"task-c"},"text":"阿丙 的回答。","triggerMessageId":"rmsg_b1--------------","relayDepth":2,"status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":0}
+      ],
+      "hidden": ["rmsg_hold1-----------"]
+    },
+    {
+      "name": "a stop line whose next step was stopped before it began",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","mentions":["agt_00000000-0000-4000-8000-00000000000b"],"status":"completed"},
+        {"id":"rmsg_hold1-----------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"system"},"letter":"handoff","triggerMessageId":"rmsg_a1--------------","text":"阿甲 想交给 阿乙，还没有开始。"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"","triggerMessageId":"rmsg_a1--------------","relayDepth":1,"status":"cancelled"}
+      ],
+      "folds": [],
+      "hidden": []
+    },
+    {
+      "name": "a stop line about a batch whose other member went on to be summed up",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_hold1-----------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"system"},"letter":"handoff","triggerMessageId":"rmsg_a1--------------","text":"阿甲 想交给 阿乙，还没有开始。"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":0}
+      ],
+      "hidden": ["rmsg_hold1-----------"]
+    },
+    {
+      "name": "other notes stay where they were",
+      "messages": [
+        {"id":"rmsg_you1------------","at":"2026-12-30T08:01:00.000Z","author":{"kind":"person","deviceId":"dev_0000000000000000000000"},"text":"请处理。","mentions":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"]},
+        {"id":"rmsg_a1--------------","at":"2026-12-30T08:02:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_note1-----------","at":"2026-12-30T08:03:00.000Z","author":{"kind":"system"},"text":"阿丙 加入了聊天室。"},
+        {"id":"rmsg_b1--------------","at":"2026-12-30T08:04:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000b","agentName":"阿乙","harnessId":"fake","sessionId":"task-b"},"text":"阿乙 的回答。","triggerMessageId":"rmsg_you1------------","status":"completed"},
+        {"id":"rmsg_a2--------------","at":"2026-12-30T08:05:00.000Z","author":{"kind":"agent","agentId":"agt_00000000-0000-4000-8000-00000000000a","agentName":"阿甲","harnessId":"fake","sessionId":"task-a"},"text":"阿甲 的回答。","triggerMessageId":"rmsg_b1--------------","status":"completed"}
+      ],
+      "folds": [
+        {"round":"rmsg_you1------------","messages":["rmsg_a1--------------","rmsg_b1--------------"],"steps":2,"agents":["agt_00000000-0000-4000-8000-00000000000a","agt_00000000-0000-4000-8000-00000000000b"],"files":0}
+      ],
+      "hidden": []
+    }
+  ]
+}

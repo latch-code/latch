@@ -139,7 +139,7 @@ function summarizeForTray(source, snapshot) {
     })
   }
 
-  // Surface room-level relay-limit holds, room member failures, and recently finished sessions/rooms from the notification feed.
+  // Surface rooms that wait to be continued, room member failures, and recently finished sessions/rooms from the notification feed.
   let extraWaiting = 0
   const feedItems = snapshot.notifications?.items
   const activeFeedIds = Array.isArray(snapshot.notifications?.activeIds) ? new Set(snapshot.notifications.activeIds) : undefined

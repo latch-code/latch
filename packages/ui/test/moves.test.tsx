@@ -17,6 +17,7 @@ import {
   enter,
   exit,
   flip,
+  flipFrom,
   markStreaming,
   motionAllowed,
   moveLane,
@@ -180,6 +181,20 @@ describe('flip, resolve and move-lane', () => {
     const travelled = /translate\(0px, ([\d.]+)px\)/u.exec(String(keyframes(second!)[0]!.transform))
     expect(Number(travelled?.[1])).toBeGreaterThan(24)
     expect(Number(travelled?.[1])).toBeLessThan(48)
+  })
+
+  it('slides after a change made elsewhere, and lets what comes from beyond its reach arrive instead', () => {
+    const { root, rows } = list(4)
+    keep(root)
+    const slide = flipFrom(rows.slice(1), { reach: 24 })
+    rows[0]!.remove()
+    expect(slide().map(animation => keyframes(animation)[0]!.transform)).toEqual(Array(3).fill('translate(0px, 24px)'))
+
+    const far = flipFrom([rows[3]!], { reach: 24 })
+    rows[1]!.remove()
+    rows[2]!.remove()
+    expect(far()).toEqual([])
+    expect(moves(rows[3]!).map(animation => properties(animation).toSorted())).toEqual([['opacity', 'transform']])
   })
 
   it('just changes the document with reduced motion or above twelve rows', async () => {

@@ -1416,6 +1416,8 @@ it('browses attachments and generated files without opening the member session o
     const geometry = (node: Element) => [node.getBoundingClientRect().height, getComputedStyle(node).marginTop]
     const measured = await block.evaluate(geometry)
     const timelineView = page.locator('.agent-room-timeline')
+    // Only the timeline scrolls: a box a message leaves out of it would let a jump push the composer off its place.
+    expect(await page.locator('.agent-room-body').evaluate(node => node.scrollHeight - node.clientHeight)).toBe(0)
     await timelineView.hover()
     await page.mouse.wheel(0, -10000)
     await slot.waitFor({ state: 'attached' })

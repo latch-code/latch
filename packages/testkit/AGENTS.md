@@ -9,7 +9,7 @@
 | `src/{git-http,gh,documents,property}.ts` | 进程内只读 Git HTTP、`installFakeGh`、Office/PDF 样例与随机属性测试 |
 | `src/{replay,record,history,swift,android}.ts` | 协议帧回放与沙箱录制器、`writeFakeHistory`、Swift 与 Android 互操作夹具编译 |
 | `fixtures/` | `fake-{acp-agent,codex-app-server,pi-agent,mcp-stdio,gh}.mjs`、`replay-agent.mjs`、`record-tee.mjs` 与 `fixtures/replay/` |
-| `vectors/` | 跨端共享向量：`security-v1.json`、`link-v1.json`、`task-delta-v1.json`、`slash-match-v1.json`、`shell-unwrap-v1.json`、`board-v1.json`、`padding-adaptive-v1.json` |
+| `vectors/` | 跨端共享向量：`security-v1.json`、`link-v1.json`、`task-delta-v1.json`、`slash-match-v1.json`、`shell-unwrap-v1.json`、`board-v1.json`、`padding-adaptive-v1.json`、`room-fold-v1.json` |
 
 ## 不可由静态检查替代的不变量
 

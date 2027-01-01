@@ -225,6 +225,56 @@ describe('useRoomBlockWindow', () => {
     }
   })
 
+  it('stays on, and where it is, when the block it started with folds away', async () => {
+    const element = document.createElement('div')
+    document.body.append(element)
+    scroller = element
+    Object.defineProperty(element, 'clientHeight', { configurable: true, value: VIEW_HEIGHT })
+    const all = Array.from({ length: 120 }, (_, i) => `b${i}`)
+    let latest: RoomBlockWindow | undefined
+    let rendered: readonly string[] = all
+    function Harness({ keys }: { keys: readonly string[] }) {
+      const ref = useRef<Element | null>(element)
+      ref.current = element
+      const win = useRoomBlockWindow({ scroller: ref, roomId: 'rm_fold', keys, size: all.length, keepKeys: [] })
+      latest = win
+      rendered = keys
+      return createElement(
+        'div',
+        null,
+        keys.map((key, index) =>
+          createElement('div', {
+            key,
+            'data-block-index': String(index),
+            ...(win.mounted(index) ? { 'data-room-block': key } : { 'data-room-block-slot': key }),
+            ref: (node: HTMLDivElement | null) => win.slotRef(key, node),
+          }),
+        ),
+      )
+    }
+    const mounted = () => rendered.filter((_, index) => latest!.mounted(index)).slice(0, -4)
+    const root = createRoot(element)
+    try {
+      await act(async () => root.render(createElement(Harness, { keys: all })))
+      scrollTopValue = 60 * BLOCK_HEIGHT
+      await act(async () => element.dispatchEvent(new Event('scroll')))
+      expect(mounted()).toContain('b62')
+      const first = Number(mounted()[0]!.slice(1))
+
+      // The span's first two blocks fold into a row of their own, and the reader's blocks stay.
+      const folded = [...all.slice(0, first), 'fold:p', ...all.slice(first + 2)]
+      await act(async () => root.render(createElement(Harness, { keys: folded })))
+      expect(mounted().slice(0, 2)).toEqual(['fold:p', `b${first + 2}`])
+      expect(mounted()).toContain('b62')
+
+      // Fewer rows than windowing starts at, in a room that has more: it stays on.
+      await act(async () => root.render(createElement(Harness, { keys: all.slice(100) })))
+      expect(latest?.active).toBe(true)
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
   it('keeps the slot height until a remounted block is actually drawn', async () => {
     const element = document.createElement('div')
     const keys = Array.from({ length: 90 }, (_, i) => `b${i}`)

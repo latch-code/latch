@@ -1055,6 +1055,7 @@ describe('what the rows draw', () => {
         room('ask', { pinnedAt: at(1), attention: { kind: 'approval', count: 2 } }),
         room('fail', { attention: { kind: 'failed', count: 1 } }),
         room('held', { pausedReason: 'relay-limit' }),
+        room('stopped', { attention: { kind: 'limit', count: 1 } }),
         // In the one 「需要你」 list too, so its row has to say it.
         room('asks', { attention: { kind: 'question', count: 2 } }),
         room('legacy', { decision: { id: 'p1', at: at(1), count: 2 } }),
@@ -1069,7 +1070,9 @@ describe('what the rows draw', () => {
         .find(part => part.includes(title))!
     expect(row('室 ask')).toContain('2 项需要你审批')
     expect(row('室 fail')).toContain('回应失败')
-    expect(row('室 held')).toContain('连续回应已暂停')
+    expect(row('室 held')).toContain('等你继续')
+    expect(row('室 stopped')).toContain('等你继续')
+    expect(row('室 stopped')).toContain('data-tone="waiting"')
     expect(row('室 asks')).toContain('2 个问题需要你回答')
     expect(row('室 asks')).toContain('data-tone="waiting"')
     expect(row('室 legacy')).not.toContain('data-tone="waiting"')

@@ -30,14 +30,12 @@ import {
   filterMentionDirectRemotes,
   filterMentionSessions,
   filterMentionUnavailableRemotes,
-  foldRoomTimelineRounds,
   roomRecipients,
   formatRoomTimeDivider,
   groupRoomTimeline,
   indexRoomBatchAgents,
   insertMentionToken,
   isGroupedRoomContinuation,
-  isResumableRoomSystemHold,
   isRoomGatherReply,
   lastSettledMessageId,
   mergeOptimisticRoomMessages,
@@ -65,6 +63,7 @@ import {
   subscribeRoomSessionRef,
   takeRoomSessionRef,
 } from '../src/agents/rooms/roomsModel.ts'
+import { planRoomFolds } from '../src/agents/rooms/roomFold.ts'
 import { bindAgentDataAuthority } from '../src/agents/useAgentData.ts'
 import { agentIndex } from '../src/agents/agentIndex.ts'
 import { pageApi } from '../src/core/api.ts'
@@ -1592,6 +1591,23 @@ describe('agent rooms web model', () => {
       updatedAt: baseRoom.updatedAt,
     }
     expect(roomSyncKeyOf(baseRoom.id, baseRoom)).not.toBe(roomSyncKeyOf(baseRoom.id, idleSummary))
+    // The stop lines alone are a change: the page draws 「继续」 from them.
+    const heldDetail: AgentRoomDetail = { room: { ...idleSummary, held: ['rmsg_stop'] }, members: [], messages: [] }
+    expect(roomSyncKeyOf(baseRoom.id, heldDetail.room)).not.toBe(roomSyncKeyOf(baseRoom.id, idleSummary))
+    expect(reconcileRoomDetailWithSnapshot(heldDetail, idleSummary, undefined)?.room.held).toBeUndefined()
+    expect(reconcileRoomDetailWithSnapshot({ ...heldDetail, room: idleSummary }, heldDetail.room, undefined)?.room.held).toEqual([
+      'rmsg_stop',
+    ])
+    const live: AgentRoomLiveEvent = {
+      type: 'agent-room.live',
+      instanceId: 'i',
+      roomId: baseRoom.id,
+      revision: 8,
+      liveRevision: 1,
+      activeSpeakers: [],
+      messages: [],
+    }
+    expect(applyRoomLiveEvent(heldDetail, live)?.room.held).toEqual(['rmsg_stop'])
 
     const reconciled = reconcileRoomDetailWithSnapshot(preRestartDetail, idleSummary, undefined)
     expect(reconciled?.room.activeSpeakers).toBeUndefined()
@@ -1828,45 +1844,12 @@ describe('reviewed room messages', () => {
       status: 'completed',
     }
 
-    // 1. Trailing silent `（没有要补充的）` does NOT become featured; `m4` (the substantive delivery) stays featured!
-    const folded = foldRoomTimelineRounds(groupRoomTimeline([p1, m1, m2, m3, m4, m5Silent]))
-    expect(folded).toHaveLength(2)
-    expect(folded[0]).toMatchObject({ kind: 'message', message: p1 })
-    const foldBlock = folded[1]!
-    expect(foldBlock.kind).toBe('fold')
-    if (foldBlock.kind === 'fold') {
-      expect(foldBlock.stepCount).toBe(4)
-      expect(foldBlock.participantIds).toEqual(['rev', 'arch'])
-      expect(foldBlock.autoExpand).toBe(false)
-      expect(foldBlock.featuredBlocks).toEqual([{ kind: 'message', message: m4, index: 4 }])
-      expect(foldBlock.afterBlocks).toEqual([{ kind: 'message', message: m5Silent, index: 5 }])
-    }
+    // The delivery stays; what led to it and the silent reply behind it fold.
+    expect(planRoomFolds([p1, m1, m2, m3, m4, m5Silent]).folds).toEqual([
+      { round: 'p1', messages: ['m1', 'm2', 'm3', 'm5'], steps: 4, agents: ['rev', 'arch'], files: 0 },
+    ])
 
-    // 2. Auto-expands when any member in the round has pendingQuestions, waiting-approval, failed, stuck, or anchor.
-    const autoQ = foldRoomTimelineRounds(groupRoomTimeline([p1, m1, m2, m3]), {
-      taskById: new Map([
-        ['s-arch', { id: 's-arch', title: 'arch', status: 'running', harnessId: 'std', updatedAt: '', pendingQuestions: 1 }],
-      ]),
-    })
-    expect(autoQ[1]).toMatchObject({ kind: 'fold', autoExpand: true, attentionKind: 'question' })
-    const autoStuck = foldRoomTimelineRounds(groupRoomTimeline([p1, m1, m2, m3]), {
-      stuckAgentIds: new Set(['rev']),
-    })
-    expect(autoStuck[1]).toMatchObject({ kind: 'fold', autoExpand: true, attentionKind: 'stuck' })
-
-    // 3. Resumable `person-spoke` system hold detection.
-    const sysHold: AgentRoomMessage = {
-      id: 'sys1',
-      at: '2026-12-30T10:00:06.000Z',
-      author: { kind: 'system' },
-      triggerMessageId: 'm3',
-      text: '专业 Reviewer 想交给 Latch 推荐官，你刚发了新消息，还没有开始。',
-    }
-    expect(isResumableRoomSystemHold([p1, m3, sysHold], 2)).toBe(true)
-    expect(isResumableRoomSystemHold([p1, m3, sysHold, m4], 2)).toBe(false)
-    expect(isResumableRoomSystemHold([p1, m3, sysHold, { ...p1, id: 'p2' }], 2)).toBe(false)
-
-    // 4. Detects Rule-1 `gather` replies accurately even when the 2nd responder (`m2`) finished last, and scales O(N) on 500 messages (< 25ms).
+    // Detects Rule-1 `gather` replies even when the 2nd responder (`m2`) finished last.
     const smallMessages = [p1, m1, m2, m3, m4, m5Silent]
     const smallById = new Map(smallMessages.map(m => [m.id, m]))
     const smallBatches = indexRoomBatchAgents(smallMessages)
@@ -1888,14 +1871,12 @@ describe('reviewed room messages', () => {
       largeTimeline.push({ ...m4, id: rc, triggerMessageId: rg })
     }
     expect(largeTimeline).toHaveLength(500)
-    const t0 = performance.now()
     const largeById = new Map(largeTimeline.map(m => [m.id, m]))
     const largeBatches = indexRoomBatchAgents(largeTimeline)
-    const foldedLarge = foldRoomTimelineRounds(groupRoomTimeline(largeTimeline))
     const gatherChecks = largeTimeline.filter(m => isRoomGatherReply(largeTimeline, m, largeById, largeBatches)).length
-    const elapsedMs = performance.now() - t0
-    expect(foldedLarge).toHaveLength(200)
+    const { folds } = planRoomFolds(largeTimeline)
+    expect(folds).toHaveLength(100)
+    expect(folds.every(fold => fold.messages.length === 3)).toBe(true)
     expect(gatherChecks).toBe(100)
-    expect(elapsedMs).toBeLessThan(25)
   })
 })

@@ -1,11 +1,20 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AgentRoomDetail, AgentRoomMessage, AgentRoomSummary, AppSnapshot, CustomAgentSummary } from '@latch-code/protocol'
+import type {
+  AgentRoomDetail,
+  AgentRoomMessage,
+  AgentRoomSummary,
+  AppSnapshot,
+  CustomAgentSummary,
+  TaskSummary,
+} from '@latch-code/protocol'
 import { AgentRoomView } from '../src/agents/rooms/AgentRoomView.tsx'
 import { roomAnswerProgress, sameAnswerProgress } from '../src/agents/rooms/RoomAnswerProgress.tsx'
-import { evictCachedRoom, roomSummaryDraft, roomWaitingLines } from '../src/agents/rooms/roomsModel.ts'
+import { RoomDispatchCard } from '../src/agents/rooms/RoomRichCards.tsx'
+import { evictCachedRoom, roomWaitingLines } from '../src/agents/rooms/roomsModel.ts'
 import { pageApi } from '../src/core/api.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
@@ -56,6 +65,9 @@ async function open(detail: AgentRoomDetail) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   evictCachedRoom(pageApi)
   const patches: Record<string, unknown>[] = []
+  const controls: Record<string, unknown>[] = []
+  const reads: string[] = []
+  let control: () => Promise<Response> = async () => Response.json(current)
   let current = detail
   vi.stubGlobal(
     'fetch',
@@ -67,6 +79,11 @@ async function open(detail: AgentRoomDetail) {
         patches.push(body)
         current = { ...current, room: { ...current.room, revision: current.room.revision + 1, replies: body.replies } } as AgentRoomDetail
       }
+      if (url.endsWith('/control')) {
+        controls.push(JSON.parse(String(init!.body)))
+        return control()
+      }
+      reads.push(url)
       return Response.json(current)
     }),
   )
@@ -102,13 +119,25 @@ async function open(detail: AgentRoomDetail) {
   } as unknown as ShellState
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
-  await act(async () => root.render(createElement(AgentRoomView, { shell, roomId, onBack: vi.fn() })))
+  const onBack = vi.fn()
+  const render = (state: ShellState) => act(async () => root.render(createElement(AgentRoomView, { shell: state, roomId, onBack })))
+  await render(shell)
   await vi.waitFor(() => expect(container.querySelector('button[aria-label="聊天室设置"]')).not.toBeNull())
   return {
     container,
     patches,
+    controls,
+    reads,
     openMyAgent,
     setToast,
+    onControl: (reply: () => Promise<Response>) => (control = reply),
+    /** The Host moved on: a new revision in the snapshot, and the room behind it. */
+    update: async (next: Partial<AgentRoomDetail>, room: Partial<AgentRoomSummary> = {}) => {
+      current = { ...current, ...next, room: { ...current.room, revision: current.room.revision + 1, ...room } } as AgentRoomDetail
+      await render({ ...shell, snapshot: { ...snapshot, agentRooms: [current.room] } } as ShellState)
+      await vi.waitFor(() => expect(reads.length).toBeGreaterThan(0))
+      await act(async () => {})
+    },
     unmount: async () => {
       await act(async () => root.unmount())
       container.remove()
@@ -176,16 +205,6 @@ it('shows what a member that is still answering takes up next, and an empty room
   } finally {
     await view.unmount()
   }
-})
-
-it('drafts a summary that starts someone: the default member, or the first here that took part', () => {
-  const away = { ...writer, workComputer: { hostId: 'b'.repeat(52), agentId: 'agt_away' } } as unknown as CustomAgentSummary
-  const both = agents.map(({ id, name }) => ({ id, name }))
-  expect(roomSummaryDraft({ mode: 'one', agentId: reviewer.id }, members, agents, both)).toMatch(/^@老周 .*小满、老周/u)
-  expect(roomSummaryDraft({ mode: 'mentions' }, members, agents, both)).toMatch(/^@小满 /u)
-  expect(roomSummaryDraft({ mode: 'all' }, members, [away, reviewer], both)).toMatch(/^@老周 /u)
-  // An older Host sends no rule: its first member.
-  expect(roomSummaryDraft(undefined, members, agents, both)).toMatch(/^@小满 /u)
 })
 
 it('leaves out a waiting line whose member is not known here', () => {
@@ -263,6 +282,45 @@ it('shows a queue only while the Host reports it and never infers a run from a s
   expect(roomAnswerProgress([first, initial], relay, roster).get(first.id)?.at(-1)).toMatchObject({ name: reviewer.name, status: 'queued' })
 })
 
+it('marks in a card only the turn that waits, and a question as one', () => {
+  const card = (writing: 'running' | 'completed', writers: Partial<TaskSummary>, reviewers: Partial<TaskSummary> = { status: 'idle' }) => {
+    const messages = [
+      turn('a', 'p', writer.id, writing),
+      turn('b', 'p', reviewer.id, reviewers.status === 'idle' ? 'completed' : 'running'),
+    ]
+    const page = document.createElement('div')
+    page.innerHTML = renderToStaticMarkup(
+      createElement(RoomDispatchCard, {
+        roomId,
+        rowKey: 'round',
+        step: false,
+        messages: messages.map((message, index) => ({ message: { ...message, sideSessionId: 'side-' + message.id }, index })),
+        agents,
+        computers: undefined,
+        taskById: new Map([
+          ['side-a', writers as TaskSummary],
+          ['side-b', reviewers as TaskSummary],
+        ]),
+        bridge: null,
+        canWrite: true,
+        onInspectSide: vi.fn(),
+        onOpenDiff: vi.fn(),
+        onStopAll: vi.fn(),
+        onStopMember: vi.fn(),
+        onRefreshRoom: vi.fn(),
+      }),
+    )
+    return [...page.querySelectorAll('.agent-room-dispatch-summary, .ui-status-word')].map(node => node.textContent)
+  }
+  const approval = { status: 'waiting-approval' as const }
+  const question = { status: 'waiting-approval' as const, pendingQuestions: 1 }
+  expect(card('running', approval)).toEqual(['1 项需要你审批', '需要你审批', '已完成'])
+  expect(card('running', question)).toEqual(['1 项需要你回答', '需要你回答', '已完成'])
+  expect(card('running', question, approval)).toEqual(['2 项需要你', '需要你回答', '需要你审批'])
+  // The same session waits now, in a later turn: this one is over.
+  expect(card('completed', approval)).toEqual(['全部完成', '已完成', '已完成'])
+})
+
 it('jumps to a parallel placeholder in its card or to the reply once it has a body', async () => {
   const detail = detailOf({ messageCount: 3 })
   const first = answer('first', [writer.id, reviewer.id])
@@ -285,6 +343,170 @@ it('jumps to a parallel placeholder in its card or to the reply once it has a bo
       expect(document.activeElement).toBe(targets[0])
     }
     expect(view.setToast).not.toHaveBeenCalled()
+  } finally {
+    await view.unmount()
+  }
+})
+
+const minute = (value: number) => new Date(Date.parse(stamp) + value * 60_000).toISOString()
+const said = (id: string, trigger: string, relayDepth: number, agentId: string, at: number, more: Partial<AgentRoomMessage> = {}) => ({
+  ...turn(id, trigger, agentId, 'completed'),
+  at: minute(at),
+  text: id + ' 的话',
+  relayDepth,
+  ...more,
+})
+const rowOf = (view: { container: HTMLElement }, id: string) => view.container.querySelector<HTMLElement>(`[data-room-message-id="${id}"]`)
+const foldRow = (view: { container: HTMLElement }) => view.container.querySelector<HTMLButtonElement>('.agent-room-process-fold')
+const ask = (id: string, at = 0) =>
+  ({ ...answer(id), plan: undefined, replyToId: undefined, at: minute(at) }) as unknown as AgentRoomMessage
+
+it.each([
+  ['a short room', 0],
+  // One block over the limit while open, below it once folded: windowing must not come and go with a fold.
+  ['a room just long enough for windowing', 47],
+])('keeps an answer the same node in %s while its round folds, opens and closes', async (_name, before) => {
+  const older = Array.from({ length: before }, (_, i) => ask('old' + i, -100 + i))
+  // The gap before the answer puts a time over it as long as the steps are in sight.
+  const start = [...older, ask('p1'), said('a1', 'p1', 0, writer.id, 1), said('a2', 'a1', 1, writer.id, 2)]
+  const last = { ...said('b1', 'a2', 2, reviewer.id, 30), status: 'running' as const, text: '写到一半' }
+  const view = await open({ ...detailOf({ messageCount: before + 4 }), messages: [...start, last] })
+  try {
+    await vi.waitFor(() => expect(rowOf(view, 'b1')).not.toBeNull())
+    const node = rowOf(view, 'b1')!
+    const parent = node.parentElement
+    expect(foldRow(view)?.textContent).toContain('经过 1 步协作 · 小满')
+    expect(rowOf(view, 'a2')).not.toBeNull()
+
+    await view.update({ messages: [...start, { ...last, status: 'completed', text: '结论' }] })
+    await vi.waitFor(() => expect(foldRow(view)?.textContent).toContain('经过 2 步协作 · 小满'))
+    expect(rowOf(view, 'a1')).toBeNull()
+    expect(rowOf(view, 'a2')).toBeNull()
+    expect(node.previousElementSibling?.className).not.toBe('agent-room-time-divider')
+    expect(node.textContent).toContain('结论')
+
+    await press(foldRow(view)!)
+    expect(foldRow(view)?.getAttribute('aria-expanded')).toBe('true')
+    expect(['a1', 'a2', 'b1'].map(id => rowOf(view, id)?.hasAttribute('data-step'))).toEqual([true, true, false])
+    expect(rowOf(view, 'a2')?.getAttribute('data-grouped')).toBe('true')
+    expect(node.previousElementSibling?.className).toBe('agent-room-time-divider')
+    expect(rowOf(view, 'b1')).toBe(node)
+
+    await press(foldRow(view)!)
+    expect(foldRow(view)?.getAttribute('aria-expanded')).toBe('false')
+    expect(rowOf(view, 'a1')).toBeNull()
+    expect(rowOf(view, 'b1')).toBe(node)
+    expect(node.parentElement).toBe(parent)
+    expect(Boolean(view.container.querySelector('[data-room-block]'))).toBe(before > 0)
+  } finally {
+    await view.unmount()
+  }
+})
+
+it.each([0, 60])('opens the round of a folded message a quote leads to, and focuses the message (%i rows before it)', async before => {
+  const messages = [
+    ...Array.from({ length: before }, (_, i) => ask('old' + i, -100 + i)),
+    ask('p1'),
+    said('a1', 'p1', 0, writer.id, 1),
+    said('b1', 'a1', 1, reviewer.id, 2),
+    { ...ask('p2', 3), replyToId: 'a1' },
+  ]
+  const view = await open({ ...detailOf({ messageCount: before + 4 }), messages })
+  try {
+    await vi.waitFor(() => expect(foldRow(view)).not.toBeNull())
+    expect(Boolean(view.container.querySelector('[data-room-block]'))).toBe(before > 0)
+    expect(rowOf(view, 'a1')).toBeNull()
+    await press(rowOf(view, 'p2')!.querySelector<HTMLElement>('.agent-room-quote-inline')!)
+    await vi.waitFor(() => expect(document.activeElement?.getAttribute('data-room-message-id')).toBe('a1'))
+    expect(foldRow(view)?.getAttribute('aria-expanded')).toBe('true')
+    expect(view.setToast).not.toHaveBeenCalled()
+  } finally {
+    await view.unmount()
+  }
+})
+
+const stopLine = (id: string, trigger: string, at: number): AgentRoomMessage => ({
+  id,
+  at: minute(at),
+  author: { kind: 'system' },
+  letter: 'handoff',
+  text: '老周 还没有开始。',
+  triggerMessageId: trigger,
+})
+
+it('offers to continue only the stop lines the Host lists, sends one request, and re-reads the room after a refusal', async () => {
+  const messages = [ask('p1'), said('a1', 'p1', 0, writer.id, 1), stopLine('s1', 'a1', 2), stopLine('s2', 'a1', 3)]
+  const view = await open({ ...detailOf({ messageCount: 4, held: ['s2'], pausedReason: 'relay-limit' }), messages })
+  try {
+    const go = () => [...view.container.querySelectorAll<HTMLButtonElement>('.agent-room-sys-continue')]
+    await vi.waitFor(() => expect(go()).toHaveLength(1))
+    expect(rowOf(view, 's2')?.contains(go()[0]!)).toBe(true)
+    // The list replaces the older banner.
+    expect(view.container.textContent).not.toContain('Agent 已连续回应')
+
+    let answerWith!: (reply: Response) => void
+    view.onControl(() => new Promise(resolve => (answerWith = resolve)))
+    await press(go()[0]!)
+    expect(go()[0]!.getAttribute('aria-disabled')).toBe('true')
+    await press(go()[0]!)
+    expect(view.controls).toEqual([expect.objectContaining({ action: 'resume', messageId: 's2' })])
+
+    const read = view.reads.length
+    await act(async () => answerWith(Response.json({ error: 'room-hold-gone', message: '这一步已经继续过了' }, { status: 409 })))
+    await vi.waitFor(() =>
+      expect(view.setToast).toHaveBeenCalledWith(expect.objectContaining({ tone: 'error', text: '这一步已经继续过了' })),
+    )
+    await vi.waitFor(() => expect(view.reads.length).toBeGreaterThan(read))
+    expect(go()[0]!.getAttribute('aria-disabled')).toBeNull()
+
+    // The step began: the Host no longer lists the line, and the fold rule hides both.
+    await view.update({ messages: [...messages, said('b1', 'a1', 1, reviewer.id, 4)] }, { held: undefined, pausedReason: undefined })
+    await vi.waitFor(() => expect(rowOf(view, 'b1')).not.toBeNull())
+    expect(go()).toHaveLength(0)
+    expect(rowOf(view, 's1')).toBeNull()
+    expect(rowOf(view, 's2')).toBeNull()
+  } finally {
+    await view.unmount()
+  }
+})
+
+it('takes a changed list of stop lines from the snapshot even when nothing else in the room changed', async () => {
+  const messages = [ask('p1'), said('a1', 'p1', 0, writer.id, 1), stopLine('s1', 'a1', 2)]
+  const view = await open({ ...detailOf({ messageCount: 3, held: ['s1'] }), messages })
+  try {
+    await vi.waitFor(() => expect(view.container.querySelector('.agent-room-sys-continue')).not.toBeNull())
+    await view.update({}, { revision: 4, held: undefined })
+    await vi.waitFor(() => expect(view.container.querySelector('.agent-room-sys-continue')).toBeNull())
+    expect(rowOf(view, 's1')).not.toBeNull()
+  } finally {
+    await view.unmount()
+  }
+})
+
+it('keeps the older banner for a Host that sends no list', async () => {
+  const view = await open({ ...detailOf({ messageCount: 1, pausedReason: 'relay-limit' }), messages: [ask('p1')] })
+  try {
+    await vi.waitFor(() => expect(view.container.textContent).toContain('Agent 已连续回应 8 轮'))
+  } finally {
+    await view.unmount()
+  }
+})
+
+it('says once why a member failed', async () => {
+  const failed = { status: 'failed' as const, error: '需要登录认证后才能继续运行。' }
+  const messages = [
+    ask('p1'),
+    said('a1', 'p1', 0, writer.id, 1, { ...failed, text: '（本轮未完成：failed）' }),
+    said('b1', 'p1', 0, reviewer.id, 2, { ...failed, text: '（未能启动回应：需要登录认证后才能继续运行。）' }),
+    said('b2', 'p1', 1, reviewer.id, 3, { ...failed, text: '查到一半' }),
+  ]
+  const view = await open({ ...detailOf({ messageCount: 4 }), messages })
+  try {
+    await vi.waitFor(() => expect(rowOf(view, 'b2')).not.toBeNull())
+    const content = (id: string) => rowOf(view, id)!.querySelector('.agent-room-agent-content')!.textContent
+    expect(content('a1')).toBe('需要登录认证后才能继续运行。')
+    expect(content('b1')).toBe('（未能启动回应：需要登录认证后才能继续运行。）')
+    expect(content('b2')).toBe('查到一半需要登录认证后才能继续运行。')
   } finally {
     await view.unmount()
   }

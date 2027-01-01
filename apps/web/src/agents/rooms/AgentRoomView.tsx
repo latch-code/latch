@@ -60,7 +60,6 @@ import {
 import { RoomExchange, EXCHANGE_COPY, type ExchangeOrigin } from '../collaboration/RoomExchange.tsx'
 import { roomAddress } from '../collaboration/roomAddress.ts'
 import { RecordRoomAnswer } from '../collaboration/RecordRoomAnswer.tsx'
-import { QUESTION_COPY } from './QuestionReply.tsx'
 import { RoomAnswerProgress, roomAnswerProgress, sameAnswerProgress, type AnswerProgress } from './RoomAnswerProgress.tsx'
 import { RoomWork } from '../collaboration/RoomWork.tsx'
 import { RoomRound } from '../collaboration/RoomRound.tsx'
@@ -83,7 +82,7 @@ import { FileSession, type FileSessionInfo } from '../../components/FileChip.tsx
 import { FileReferences } from '../../components/FileReferences.tsx'
 import { MessageAttachments } from '../../components/MessageAttachments.tsx'
 import { JumpLatest } from '../../components/JumpLatest.tsx'
-import { VisibleText } from '../../components/VisibleText.tsx'
+import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { FileOpenContext, FolderOpenContext } from '../../preview/fileContext.ts'
 import { useHeightTransition } from '../../hooks/useHeightTransition.ts'
 import { discardAttachmentTray } from '../../hooks/useAttachments.ts'
@@ -107,7 +106,9 @@ import { AgentRoomDrawer, type RoomDrawerMode, type RoomInspectTarget } from './
 import { RemoteRoomDecisions } from './RemoteRoomDecision.tsx'
 import { RoomAttachmentModal } from './RoomAttachmentModal.tsx'
 import { RoomAgentText, RoomPersonText, RoomSystemText } from './RoomMessageText.tsx'
+import { planRoomFolds, reuseRoomFolds, roomFoldKey, roomRows, type RoomFold, type RoomFoldPlan, type RoomRow } from './roomFold.ts'
 import { useRoomBlockWindow, type RoomBlockWindow } from './useRoomBlockWindow.ts'
+import { findRoomRow, roomRowKey, useRoomFoldReading } from './useRoomFoldReading.tsx'
 import { RoomDeliveryCard, RoomDispatchCard, RoomRemoteBadge } from './RoomRichCards.tsx'
 import {
   activeRoomMemberMode,
@@ -118,14 +119,10 @@ import {
   directRemoteRoomAgentsOf,
   ensureWorkComputerAgent,
   extractReferencedSessionIds,
-  foldRoomTimelineRounds,
   formatDurationCompact,
-  formatRoomTimeDivider,
   groupRoomTimeline,
   handoffAgentRoomMember,
   indexRoomBatchAgents,
-  isGroupedRoomContinuation,
-  isResumableRoomSystemHold,
   isRoomCodeReference,
   isRoomGatherReply,
   isUnsettledLocalRoomStatus,
@@ -146,13 +143,7 @@ import {
   roomHeldByHost,
   roomMemberLabel,
   roomMemberPermissionOptions,
-  roomMessageKey,
-  type RoomDisplayBlock,
-  type RoomProcessFoldBlock,
-  type RoomTimelineBlock,
-  roomSummaryDraft,
   roomWaitingLines,
-  shouldShowRoomTimeDivider,
   useAgentRoomDetail,
   useRemoteRoomRefresh,
   type DirectRemoteRoomAgent,
@@ -718,7 +709,10 @@ interface MessageRowProps {
   onRetry: (message: AgentRoomMessage) => void
   onStopMember: (agentId: string) => void
   canResumeHold?: boolean
+  resumingHold?: boolean
   onResumeHold?: ((message: AgentRoomMessage) => void) | undefined
+  /** A folded message shown because the reader opened its round. */
+  step?: boolean
 }
 
 function sameQuotedPreview(a: QuotedPreview | undefined, b: QuotedPreview | undefined): boolean {
@@ -788,6 +782,7 @@ function sameRoomMessage(a: AgentRoomMessage, b: AgentRoomMessage): boolean {
     && a.at === b.at
     && a.replyToId === b.replyToId
     && a.sideSessionId === b.sideSessionId
+    && a.error === b.error
     && a.hasUi === b.hasUi
     && a.mentionsUser === b.mentionsUser
     && a.asksPerson === b.asksPerson
@@ -911,7 +906,9 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && a.onRetry === b.onRetry
     && a.onStopMember === b.onStopMember
     && a.canResumeHold === b.canResumeHold
+    && a.resumingHold === b.resumingHold
     && a.onResumeHold === b.onResumeHold
+    && a.step === b.step
   )
 }
 
@@ -1014,6 +1011,47 @@ function RoomBlockBox({ blockKey, compact, settled, slotRef, children }: RoomBlo
     </div>
   )
 }
+
+/** One row for the steps of a round that a later message took over. Only the reader opens or closes it. */
+const RoomFoldRow = memo(function RoomFoldRow({
+  fold,
+  open,
+  agents,
+  onToggle,
+}: {
+  fold: RoomFold
+  open: boolean
+  agents: ReadonlyMap<string, CustomAgentSummary>
+  onToggle: (fold: RoomFold, open: boolean) => void
+}) {
+  const names = fold.agents.flatMap(id => agents.get(id)?.name ?? [])
+  return (
+    <button
+      type="button"
+      className="agent-room-process-fold"
+      data-room-row={roomFoldKey(fold)}
+      aria-expanded={open}
+      onClick={() => onToggle(fold, !open)}>
+      <span className="agent-room-process-fold-avatars" aria-hidden="true">
+        {fold.agents.slice(0, 4).map(id => (
+          <span key={id} className="agent-room-process-fold-avatar">
+            <AgentAvatar avatar={agents.get(id)?.avatar ?? 'unknown'} size={18} state="idle" />
+          </span>
+        ))}
+      </span>
+      <span className="agent-room-process-fold-summary">
+        <VisibleText
+          text={names.length ? ROOM_COPY.processFoldSummary(fold.steps, names.join('、')) : ROOM_COPY.processFoldSummaryPlain(fold.steps)}
+        />
+      </span>
+      {fold.files > 0 && <span className="agent-room-process-fold-files">{ROOM_COPY.deliveryChanges(fold.files)}</span>}
+      <span className="agent-room-process-fold-toggle">
+        <span>{open ? ROOM_COPY.collapseProcess : ROOM_COPY.expandProcess}</span>
+        <Icon icon={ChevronRightGlyph} size={12} />
+      </span>
+    </button>
+  )
+})
 
 interface RoomPersonMessageProps {
   roomId: string
@@ -1175,16 +1213,16 @@ const RoomPersonMessage = memo(
         <div className="message-meta agent-room-person-meta">
           {canWrite && (onRecord || onTakeBack) && (
             <Menu
-              label={QUESTION_COPY.actions}
+              label={ROOM_COPY.answerActions}
               side="top"
               align="end"
-              trigger={props => <IconButton {...props} icon={MoreGlyph} size="xs" label={QUESTION_COPY.actions} />}
+              trigger={props => <IconButton {...props} icon={MoreGlyph} size="xs" label={ROOM_COPY.answerActions} />}
               sections={() => [
                 {
                   id: 'answer',
                   items: [
-                    ...(onRecord ? [{ id: 'record', label: QUESTION_COPY.record, onSelect: () => onRecord(message) }] : []),
-                    ...(onTakeBack ? [{ id: 'take-back', label: QUESTION_COPY.project, onSelect: () => onTakeBack(message) }] : []),
+                    ...(onRecord ? [{ id: 'record', label: ROOM_COPY.recordDecision, onSelect: () => onRecord(message) }] : []),
+                    ...(onTakeBack ? [{ id: 'take-back', label: ROOM_COPY.takeToProject, onSelect: () => onTakeBack(message) }] : []),
                   ],
                 },
               ]}
@@ -1229,6 +1267,9 @@ const RoomPersonMessage = memo(
     && a.onJumpToMessage === b.onJumpToMessage,
 )
 
+/** What the Host writes in place of an answer that failed before it said anything. */
+const HOST_STAND_IN = /^（本轮未完成/u
+
 const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   roomId,
   active,
@@ -1271,7 +1312,9 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   onRetry,
   onStopMember,
   canResumeHold,
+  resumingHold,
   onResumeHold,
+  step,
 }: MessageRowProps) {
   const remote = message.remote
   const remoteActive = Boolean(remote && (remote.status === 'prepared' || remote.status === 'running'))
@@ -1318,7 +1361,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
             size="xs"
             variant="outline"
             className="agent-room-sys-continue"
-            disabled={!canWrite}
+            disabled={!canWrite || resumingHold}
             onClick={() => onResumeHold(message)}>
             {ROOM_COPY.continueHold}
           </Button>
@@ -1357,6 +1400,9 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
 
   const author = message.author
   const failed = message.status === 'failed' || remote?.status === 'failed' || remote?.status === 'interrupted'
+  // The Host fills a turn that failed without a word with a stand-in. The stored reason says more, once.
+  const failureReason = failed && message.error && !message.text.includes(message.error) ? message.error : undefined
+  const text = failureReason && HOST_STAND_IN.test(message.text) ? '' : message.text
   const remotePostSessionRetryable = Boolean(remote?.sessionId && ['failed', 'interrupted', 'cancelled'].includes(remote.status))
   const retryable = (!remote && (failed || message.status === 'cancelled' || message.status === 'unknown')) || remotePostSessionRetryable
   const remoteCanRetry = Boolean(
@@ -1430,7 +1476,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
         messageId={message.id}
         messageAt={message.at}
         hasUi={message.hasUi}
-        text={message.text}
+        text={text}
         agents={agents}
         streaming={running}
         liveStatusText={liveStatusText}
@@ -1438,6 +1484,11 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
         onMentionClick={canWrite ? onMentionClick : undefined}
         onSessionClick={onOpenSession}
       />
+      {failureReason && (
+        <p className="agent-room-fail-reason" title={escapeHiddenCharacters(failureReason)}>
+          <VisibleText text={failureReason} />
+        </p>
+      )}
       {remoteEmptySettledStatus && (
         <div className="agent-room-live-status" role="status">
           <span>{remoteEmptySettledStatus}</span>
@@ -1458,6 +1509,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
       data-anchored={anchored ? String(anchorSeq ?? 1) : undefined}
       data-grouped={grouped ? 'true' : undefined}
       data-settled={settled ? '' : undefined}
+      data-step={step ? '' : undefined}
       data-status={message.status}
       data-hue={hue}>
       {!grouped && (
@@ -1647,7 +1699,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
               {message.text && !running && canWrite && (!message.status || message.status === 'completed') && (
                 <TransferAction message={message} roomId={roomId} />
               )}
-              {message.text && !running && <CopyButton text={message.text} label={ROOM_COPY.copy} size="xs" />}
+              {message.text && !running && <CopyButton text={text || failureReason || message.text} label={ROOM_COPY.copy} size="xs" />}
               {canWrite && !running && (
                 <button type="button" className="agent-room-subtle-link" onClick={() => onReply(message)}>
                   <Icon icon={CornerUpLeft} size={12} />
@@ -1673,8 +1725,9 @@ function roomReading(el: HTMLElement, stream: HTMLElement, firstId: string): Roo
     if (rows[mid].getBoundingClientRect().bottom <= top) from = mid + 1
     else to = mid
   }
+  while (rows[from] && !roomRowKey(rows[from]!)) from += 1
   const row = rows[from]
-  const key = row?.getAttribute('data-room-block') ?? row?.getAttribute('data-room-block-slot')
+  const key = row && roomRowKey(row)
   return {
     top: el.scrollTop,
     firstId,
@@ -1684,11 +1737,16 @@ function roomReading(el: HTMLElement, stream: HTMLElement, firstId: string): Roo
 
 function positionInRoom(el: HTMLElement, stream: HTMLElement, saved: RoomReading, firstId: string) {
   if (saved.block) {
-    const key = CSS.escape(saved.block.key)
-    const row = stream.querySelector(`[data-room-block="${key}"], [data-room-block-slot="${key}"]`)
+    const row = findRoomRow(stream, saved.block.key)
     if (row) return el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.block.offset
   }
   return firstId === saved.firstId ? saved.top : undefined
+}
+
+/** A saved position whose row is folded by now is at its round's row. */
+function shownReading(saved: RoomReading | undefined, leftOut: ReadonlyMap<string, RoomFold>): RoomReading | undefined {
+  const fold = saved?.block && leftOut.get(saved.block.key)
+  return fold ? { ...saved, block: { key: roomFoldKey(fold), offset: Math.max(0, saved.block!.offset) } } : saved
 }
 
 export function AgentRoomView({
@@ -1787,6 +1845,7 @@ export function AgentRoomView({
   const [optimisticBoundAgents, setOptimisticBoundAgents] = useState<CustomAgentSummary[]>([])
   const [stoppingRemoteIds, setStoppingRemoteIds] = useState<ReadonlySet<string>>(() => new Set())
   const [retryingRoomAgents, setRetryingRoomAgents] = useState<ReadonlySet<string>>(() => new Set())
+  const [resumingHoldIds, setResumingHoldIds] = useState<ReadonlySet<string>>(() => new Set())
   const controlInFlightRef = useRef(new Set<string>())
 
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -1978,33 +2037,32 @@ export function AgentRoomView({
     [writeRoomScrollTop],
   )
 
-  const [expandedRounds, setExpandedRounds] = useState<ReadonlySet<string>>(() => new Set())
-  const expandedRoundsRef = useRef(expandedRounds)
-  expandedRoundsRef.current = expandedRounds
-  const foldedRoundByMsgIdRef = useRef<ReadonlyMap<string, string>>(new Map())
-
-  const toggleFoldRound = useStableCallback((roundId: string) => {
-    setExpandedRounds(prev => {
-      const next = new Set(prev)
-      if (next.has(roundId)) next.delete(roundId)
-      else next.add(roundId)
-      return next
-    })
-  })
+  /** The messages of the rounds the reader opened. */
+  const [openedSteps, setOpenedSteps] = useState<ReadonlySet<string>>(() => new Set())
 
   const ensureMessageBlockMountedRef = useRef<(messageId: string) => boolean>(() => false)
+
+  /** Whether the message is folded away. Its round opens then, and the message is there after the next commit. */
+  const openRoundOf = useStableCallback((messageId: string): boolean => {
+    const fold = leftOut.get(messageId)
+    if (fold) setOpenedSteps(previous => new Set([...previous, ...fold.messages]))
+    return fold !== undefined
+  })
 
   const handleJumpToMessage = useStableCallback((targetId: string) => {
     if (!targetId) return
     pendingAnchorRef.current = null
     ensureMessageBlockMountedRef.current(targetId)
-    const foldedRoundId = foldedRoundByMsgIdRef.current.get(targetId)
-    if (foldedRoundId && !expandedRoundsRef.current.has(foldedRoundId)) {
+    if (openRoundOf(targetId)) {
       pendingAnchorRef.current = targetId
-      setExpandedRounds(prev => new Set(prev).add(foldedRoundId))
       return
     }
     if (scrollAndHighlightMessage(targetId)) return
+    // The line is over: what it asked for is further down.
+    if (foldPlan.hidden.includes(targetId)) {
+      jumpToLatest()
+      return
+    }
     if (detail?.hasOlder) {
       // A file or quote may be older than several normal pages. Fetch the remaining bounded gap in one request.
       pendingAnchorRef.current = targetId
@@ -2020,12 +2078,13 @@ export function AgentRoomView({
     // Mount a newly paged-in block or newly expanded round outside React's commit, before measuring and focusing its message.
     const frame = requestAnimationFrame(() => {
       if (pendingAnchorRef.current !== pending) return
+      if (openRoundOf(pending)) return
       pendingAnchorRef.current = null
       ensureMessageBlockMountedRef.current(pending)
       if (!scrollAndHighlightMessage(pending)) shell.setToast({ text: ROOM_COPY.quotedUnavailable, tone: 'ok' })
     })
     return () => cancelAnimationFrame(frame)
-  }, [detail, roomId, loadingOlder, expandedRounds, scrollAndHighlightMessage, shell.setToast])
+  }, [detail, roomId, loadingOlder, openedSteps, openRoundOf, scrollAndHighlightMessage, shell.setToast])
 
   const handleLocateFile = useStableCallback((messageId: string) => {
     if (phone || shell.drawerMode) {
@@ -2037,7 +2096,7 @@ export function AgentRoomView({
   useEffect(() => {
     pendingAnchorRef.current = null
     setAnchoredMessage(null)
-    setExpandedRounds(new Set())
+    setOpenedSteps(previous => (previous.size > 0 ? new Set() : previous))
     return () => {
       if (anchorTimerRef.current) {
         clearTimeout(anchorTimerRef.current)
@@ -2096,7 +2155,8 @@ export function AgentRoomView({
     if (entering) {
       pinnedRoomRef.current = roomId
       readerIntentUntilRef.current = 0
-      restoring.current = roomFocus && roomFocus.seq !== handledFocusSeqRef.current ? undefined : store.readPosition()
+      restoring.current =
+        roomFocus && roomFocus.seq !== handledFocusSeqRef.current ? undefined : shownReading(store.readPosition(), leftOut)
     }
     if (restoring.current && !sent) {
       const top = positionInRoom(el, stream, restoring.current, firstMessageId)
@@ -2318,24 +2378,12 @@ export function AgentRoomView({
     }
     return ids
   }, [history])
-  const approvalSessionIds = useMemo(() => new Set(snapshot.approvals.map(a => a.sessionId)), [snapshot.approvals])
-  const stuckAgentIds = useMemo(() => {
-    const set = new Set<string>()
-    for (const s of activeSpeakersOf(detail?.room)) {
-      if (s.stuck) set.add(s.agentId)
-    }
-    return set
-  }, [detail?.room])
+  const messages = useMemo(() => (history ? mergeOptimisticRoomMessages(history, optimisticMsg) : []), [history, optimisticMsg])
+  const timelineBlocks = useMemo(() => groupRoomTimeline(messages), [messages])
+  const lastFoldPlan = useRef<RoomFoldPlan | undefined>(undefined)
+  const foldPlan = useMemo(() => (lastFoldPlan.current = reuseRoomFolds(lastFoldPlan.current, planRoomFolds(messages))), [messages])
   // Reminder-only updates have no effect on the transcript or its window of visible rows.
   const timelineDerived = useMemo(() => {
-    const messages = history ? mergeOptimisticRoomMessages(history, optimisticMsg) : []
-    const rawBlocks = groupRoomTimeline(messages)
-    const displayBlocks = foldRoomTimelineRounds(rawBlocks, {
-      taskById,
-      approvalSessionIds,
-      stuckAgentIds,
-      ...(anchoredMessage?.id ? { anchoredMessageId: anchoredMessage.id } : {}),
-    })
     const messageById = new Map(messages.map(m => [m.id, m]))
     let latestAgentIdx = -1
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -2364,55 +2412,10 @@ export function AgentRoomView({
     const remoteBadgeByMsgId = new Map<string, RoomComputerBadge>()
     const referencedSessionsByMsgId = new Map<string, Array<{ task: TaskSummary; projectName?: string }>>()
     const surfaceKindByMsgId = new Map<string, RoomAgentSurfaceKind>()
-    const groupedByMsgId = new Map<string, boolean>()
-    const timeDividerByMsgId = new Map<string, string>()
-    const resumableHoldIds = new Set<string>()
-    const foldedRoundByMsgId = new Map<string, string>()
-
-    for (const block of displayBlocks) {
-      if (block.kind !== 'fold') continue
-      for (const inner of [...block.beforeBlocks, ...block.afterBlocks]) {
-        if (inner.kind === 'dispatch') {
-          for (const entry of inner.messages) foldedRoundByMsgId.set(entry.message.id, block.roundId)
-        } else {
-          foldedRoundByMsgId.set(inner.message.id, block.roundId)
-        }
-      }
-    }
-
-    let prevBlockMsg: AgentRoomMessage | undefined
-    for (const block of rawBlocks) {
-      if (block.kind === 'dispatch') {
-        prevBlockMsg = undefined
-        continue
-      }
-      const msg = block.message
-      const showDivider = msg.author.kind !== 'system' && shouldShowRoomTimeDivider(prevBlockMsg?.at, msg.at)
-      if (showDivider) {
-        const label = formatRoomTimeDivider(msg.at)
-        if (label) timeDividerByMsgId.set(msg.id, label)
-        groupedByMsgId.set(msg.id, false)
-      } else {
-        groupedByMsgId.set(msg.id, isGroupedRoomContinuation(prevBlockMsg, msg))
-      }
-      prevBlockMsg = msg.author.kind === 'system' ? undefined : msg
-    }
 
     const batchAgentsByTrigger = indexRoomBatchAgents(messages)
-    let lastNonDecisionPersonIdx = -1
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i]!
-      if (m.author.kind === 'person' && m.plan?.mode !== 'decision') {
-        lastNonDecisionPersonIdx = i
-        break
-      }
-    }
-
     for (let i = 0; i < messages.length; i += 1) {
       const msg = messages[i]!
-      if (i > lastNonDecisionPersonIdx && msg.author.kind === 'system' && isResumableRoomSystemHold(messages, i)) {
-        resumableHoldIds.add(msg.id)
-      }
       if (msg.replyToId) {
         const q = previewOf(messageById.get(msg.replyToId))
         if (q) {
@@ -2461,35 +2464,25 @@ export function AgentRoomView({
       }
     }
     return {
-      messages,
-      timelineBlocks: displayBlocks,
       latestAgentIdx,
       replyPreviewByMsgId,
       relayedFromByMsgId,
       remoteBadgeByMsgId,
       referencedSessionsByMsgId,
       surfaceKindByMsgId,
-      groupedByMsgId,
-      timeDividerByMsgId,
-      resumableHoldIds,
-      foldedRoundByMsgId,
     }
   }, [
-    history,
+    messages,
     hasOlder,
-    optimisticMsg,
     agentById,
     snapshot.customAgents,
     snapshot.generalAgent,
     computersView?.computers,
     taskById,
-    approvalSessionIds,
-    stuckAgentIds,
-    anchoredMessage?.id,
     workspaceNameById,
     locale,
   ])
-  foldedRoundByMsgIdRef.current = timelineDerived.foldedRoundByMsgId
+  const { rows, leftOut } = useMemo(() => roomRows(timelineBlocks, foldPlan, openedSteps), [timelineBlocks, foldPlan, openedSteps, locale])
 
   const replyBanner = useMemo<QuotedPreview | undefined>(() => {
     if (!replyTarget) return undefined
@@ -2507,83 +2500,80 @@ export function AgentRoomView({
     return undefined
   }, [replyTarget, agentById, snapshot, locale])
 
-  const roomBlockKeys = useMemo(
-    () =>
-      timelineDerived.timelineBlocks.map((block: RoomDisplayBlock) =>
-        block.kind === 'fold'
-          ? `fold:${block.roundId}`
-          : block.kind === 'dispatch'
-            ? `dispatch:${block.groupId}`
-            : roomMessageKey(block.message),
-      ),
-    [timelineDerived.timelineBlocks],
-  )
+  const roomBlockKeys = useMemo(() => rows.map(({ key }) => key), [rows])
   const blockKeyByMsgId = useMemo(() => {
     const map = new Map<string, string>()
-    const recordInner = (inner: RoomTimelineBlock, key: string) => {
-      if (inner.kind === 'dispatch') {
-        for (const entry of inner.messages) map.set(entry.message.id, key)
-      } else {
-        map.set(inner.message.id, key)
-      }
-    }
-    for (const block of timelineDerived.timelineBlocks) {
-      if (block.kind === 'fold') {
-        const key = `fold:${block.roundId}`
-        for (const inner of block.beforeBlocks) recordInner(inner, key)
-        for (const inner of block.featuredBlocks) recordInner(inner, key)
-        for (const inner of block.afterBlocks) recordInner(inner, key)
-      } else if (block.kind === 'dispatch') {
-        const key = `dispatch:${block.groupId}`
-        for (const entry of block.messages) map.set(entry.message.id, key)
-      } else {
-        map.set(block.message.id, roomMessageKey(block.message))
-      }
+    for (const row of rows) {
+      if (row.kind === 'message') map.set(row.message.id, row.key)
+      // A member that has words is a row of its own, further down.
+      else if (row.kind === 'dispatch') for (const { message } of row.messages) map.set(message.id, row.key)
     }
     return map
-  }, [timelineDerived.timelineBlocks])
+  }, [rows])
   const roomKeepKeys = useMemo(() => {
     const keep: string[] = []
     // The anchor can arrive after the first render when an older page is fetched.
-    const restoreKey = store.readPosition()?.block?.key
+    const restoreKey = shownReading(store.readPosition(), leftOut)?.block?.key
     if (restoreKey) keep.push(restoreKey)
     if (anchoredMessage) {
       const anchoredKey = blockKeyByMsgId.get(anchoredMessage.id)
       if (anchoredKey) keep.push(anchoredKey)
     }
-    const blockHasUnsettled = (b: RoomTimelineBlock): boolean =>
-      b.kind === 'dispatch'
-        ? b.messages.some(entry => isUnsettledLocalRoomStatus(entry.message.status))
-        : isUnsettledLocalRoomStatus(b.message.status)
-    for (const block of timelineDerived.timelineBlocks) {
-      if (block.kind === 'fold') {
-        if (
-          block.autoExpand
-          || block.beforeBlocks.some(blockHasUnsettled)
-          || block.featuredBlocks.some(blockHasUnsettled)
-          || block.afterBlocks.some(blockHasUnsettled)
-        ) {
-          keep.push(`fold:${block.roundId}`)
-        }
-      } else if (block.kind === 'dispatch') {
-        if (blockHasUnsettled(block)) keep.push(`dispatch:${block.groupId}`)
-      } else if (isUnsettledLocalRoomStatus(block.message.status)) {
-        keep.push(roomMessageKey(block.message))
-      }
+    for (const row of rows) {
+      const unsettled =
+        row.kind === 'message'
+          ? isUnsettledLocalRoomStatus(row.message.status)
+          : row.kind === 'dispatch' && row.messages.some(({ message }) => isUnsettledLocalRoomStatus(message.status))
+      if (unsettled) keep.push(row.key)
     }
     return keep
-  }, [anchoredMessage, blockKeyByMsgId, timelineDerived.timelineBlocks, store])
+  }, [anchoredMessage, blockKeyByMsgId, rows, leftOut, store])
   const blockWindow = useRoomBlockWindow({
     scroller: scrollRef,
     roomId,
     keys: roomBlockKeys,
     keepKeys: roomKeepKeys,
+    size: timelineBlocks.length,
     enabled: Boolean(detail),
   })
   ensureMessageBlockMountedRef.current = (messageId: string) => {
     const key = blockKeyByMsgId.get(messageId)
     return key ? blockWindow.ensureKeyMounted(key) : false
   }
+
+  const { place, press } = useRoomFoldReading(
+    {
+      scroller: scrollRef,
+      stream: streamRef,
+      following: followBottomRef,
+      moving: () => restoring.current !== undefined || performance.now() < smoothJumpUntilRef.current,
+      scrollTo: writeRoomScrollTop,
+      onFollow: following => {
+        followBottomRef.current = following
+        setAway(!following)
+        if (following) store.savePosition(undefined)
+      },
+      onKept: () => {
+        const el = scrollRef.current
+        const waiting = prependAnchorRef.current
+        if (!el || !waiting) return
+        // An older page that came with this change is made up for. One still on its way counts from here.
+        prependAnchorRef.current = waiting.firstId === firstMessageId ? { ...waiting, height: el.scrollHeight, top: el.scrollTop } : null
+      },
+    },
+    { roomId, plan: foldPlan, opened: openedSteps, leftOut },
+  )
+  const toggleFold = useStableCallback((fold: RoomFold, open: boolean) => {
+    press(fold, open)
+    setOpenedSteps(previous => {
+      const next = new Set(previous)
+      for (const id of fold.messages) {
+        if (open) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
+  })
 
   const [previewAttachment, setPreviewAttachment] = useState<{ target: FileOpenTarget; hostId?: string } | null>(null)
   /** A room change that stops members or drops their sessions, held until the person confirms it. */
@@ -2842,13 +2832,15 @@ export function AgentRoomView({
     async (action: 'pause' | 'resume' | 'stop' | 'continue-limit' | 'retry', options?: { agentId?: string; messageId?: string }) => {
       if (!detail || !canWrite) return
       const targetRoomId = detail.room.id
-      const lockKey = `${targetRoomId}:${action}:${options?.agentId ?? '*'}`
+      const holdId = action === 'resume' ? options?.messageId : undefined
+      const lockKey = `${targetRoomId}:${action}:${options?.agentId ?? holdId ?? '*'}`
       if (controlInFlightRef.current.has(lockKey)) return
       controlInFlightRef.current.add(lockKey)
       const retryKey = action === 'retry' && options?.agentId ? `${targetRoomId}:${options.agentId}` : undefined
       if (retryKey) {
         setRetryingRoomAgents(prev => (prev.has(retryKey) ? prev : new Set(prev).add(retryKey)))
       }
+      if (holdId) setResumingHoldIds(prev => new Set(prev).add(holdId))
       try {
         const updated = await controlAgentRoom(api, targetRoomId, action, options)
         setDetail(updated)
@@ -2856,8 +2848,17 @@ export function AgentRoomView({
         void shell.refresh()
       } catch (cause) {
         shell.setToast({ text: errorMessage(cause), tone: 'error' })
+        // The line may have been continued elsewhere or be over: only the Host's list says so.
+        if (holdId) reload()
       } finally {
         controlInFlightRef.current.delete(lockKey)
+        if (holdId) {
+          setResumingHoldIds(prev => {
+            const next = new Set(prev)
+            next.delete(holdId)
+            return next
+          })
+        }
         if (retryKey) {
           setRetryingRoomAgents(prev => {
             if (!prev.has(retryKey)) return prev
@@ -2902,12 +2903,6 @@ export function AgentRoomView({
   const handleOpenDiff = useStableCallback((target: string | RoomInspectTarget) => {
     setDrawerTab('changes')
     setDrawerTarget(typeof target === 'string' ? { sessionId: target } : target)
-  })
-
-  const handleSynthesize = useStableCallback((participants: { id: string; name: string }[]) => {
-    if (!detail) return
-    // Appended, so text the person was already writing is never replaced.
-    composerRef.current?.setDraftText(roomSummaryDraft(detail.room.replies, detail.members, allRoomAgents, participants), true)
   })
 
   const handleOpenRemoteAgent = useStableCallback((hostId: string, remoteAgentId: string, ownerId: string) => {
@@ -3130,19 +3125,8 @@ export function AgentRoomView({
   }
 
   const currentRoom = detail.room
-  const {
-    messages,
-    timelineBlocks,
-    latestAgentIdx,
-    replyPreviewByMsgId,
-    relayedFromByMsgId,
-    remoteBadgeByMsgId,
-    referencedSessionsByMsgId,
-    surfaceKindByMsgId,
-    groupedByMsgId,
-    timeDividerByMsgId,
-    resumableHoldIds,
-  } = timelineDerived
+  const { latestAgentIdx, replyPreviewByMsgId, relayedFromByMsgId, remoteBadgeByMsgId, referencedSessionsByMsgId, surfaceKindByMsgId } =
+    timelineDerived
   const settledCutoff = Math.max(0, messages.length - 4)
   const activeSpeakers = activeSpeakersOf(currentRoom)
   const speakingIds = new Set(activeSpeakers.map(s => s.agentId))
@@ -3463,6 +3447,7 @@ export function AgentRoomView({
                     onWheel={handleTimelineWheel}
                     onPointerDown={handleTimelinePointerDown}
                     onTouchStart={handleTimelineTouchStart}>
+                    {place}
                     <div ref={streamRef} className="agent-room-stream" data-empty={messages.length === 0 ? 'true' : undefined}>
                       {detail.hasOlder && (
                         <div className="agent-room-older-wrap">
@@ -3513,13 +3498,21 @@ export function AgentRoomView({
                       ) : (
                         <GitHubLinkScopeContext.Provider value={roomGitHubLinkScope}>
                           {(() => {
-                            const renderLeafBlock = (leaf: RoomTimelineBlock, options?: { ungrouped?: boolean }) => {
-                              if (leaf.kind === 'dispatch') {
+                            const settledAt = (row: RoomRow) =>
+                              row.kind === 'message'
+                              && row.index < settledCutoff
+                              && !isUnsettledLocalRoomStatus(row.message.status)
+                              && anchoredMessage?.id !== row.message.id
+                            const drawRow = (row: RoomRow, settled: boolean) => {
+                              if (row.kind === 'fold')
+                                return <RoomFoldRow fold={row.fold} open={row.open} agents={agentById} onToggle={toggleFold} />
+                              if (row.kind === 'dispatch') {
                                 return (
                                   <RoomDispatchCard
-                                    key={`dispatch:${leaf.groupId}`}
+                                    rowKey={row.key}
+                                    step={row.step}
                                     roomId={currentRoom.id}
-                                    messages={leaf.messages}
+                                    messages={row.messages}
                                     agents={allRoomAgents}
                                     computers={computersView?.computers}
                                     taskById={taskById}
@@ -3535,8 +3528,7 @@ export function AgentRoomView({
                                   />
                                 )
                               }
-                              const { message: msg, index: idx } = leaf
-                              const grouped = !options?.ungrouped && groupedByMsgId.get(msg.id) === true
+                              const { message: msg, index: idx } = row
                               const agentInfo =
                                 msg.author.kind === 'agent'
                                   ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId))
@@ -3565,19 +3557,15 @@ export function AgentRoomView({
                               const quoted = replyPreviewByMsgId.get(msg.id)
                               const referencedSessions = referencedSessionsByMsgId.get(msg.id)
                               const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
-                              const timeDivider = !options?.ungrouped ? timeDividerByMsgId.get(msg.id) : undefined
                               const isAnchored = anchoredMessage?.id === msg.id
-                              const isSettledRow = idx < settledCutoff && !isUnsettledLocalRoomStatus(msg.status) && !isAnchored
-                              const msgKey = roomMessageKey(msg)
                               const answer =
                                 msg.author.kind === 'person'
                                 && (!msg.status || msg.status === 'completed')
                                 && msg.replyToId
                                 && (msg.plan?.mode === 'answer' || msg.plan?.mode === 'decision')
-                              const canResumeHold = msg.author.kind === 'system' && resumableHoldIds.has(msg.id)
-                              const rowNode = (
+                              const canResumeHold = msg.author.kind === 'system' && currentRoom.held?.includes(msg.id) === true
+                              return (
                                 <AgentRoomMessageRow
-                                  key={msgKey}
                                   roomId={currentRoom.id}
                                   active={active}
                                   message={msg}
@@ -3600,9 +3588,9 @@ export function AgentRoomView({
                                   }
                                   anchored={isAnchored}
                                   {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
-                                  grouped={grouped}
+                                  grouped={row.grouped}
                                   surfaceKind={surfaceKind}
-                                  settled={isSettledRow}
+                                  settled={settled}
                                   engineOverriddenLabel={overridden}
                                   canRetry={isLiveRetryableMember}
                                   remoteBadge={remoteBadge}
@@ -3637,154 +3625,46 @@ export function AgentRoomView({
                                   onRetry={handleRetry}
                                   onStopMember={handleStopMember}
                                   canResumeHold={canResumeHold}
+                                  resumingHold={resumingHoldIds.has(msg.id)}
                                   onResumeHold={canResumeHold ? handleResumeHold : undefined}
+                                  step={row.step}
                                 />
                               )
-                              return { rowNode, timeDivider, isSettledRow, msgKey }
                             }
-
-                            const renderFoldBlock = (fold: RoomProcessFoldBlock) => {
-                              const isExpanded = fold.autoExpand || expandedRounds.has(fold.roundId)
-                              const participantNames = fold.participantIds.map(id => nameOf(id)).filter((n): n is string => Boolean(n))
-                              const summaryLabel = participantNames.length
-                                ? ROOM_COPY.processFoldSummary(fold.stepCount, participantNames.join('、'))
-                                : ROOM_COPY.processFoldSummaryPlain(fold.stepCount)
-                              const attentionLabel =
-                                fold.attentionKind === 'approval'
-                                  ? ROOM_COPY.processFoldApproval
-                                  : fold.attentionKind === 'question'
-                                    ? ROOM_COPY.processFoldQuestion
-                                    : fold.attentionKind === 'failed'
-                                      ? ROOM_COPY.processFoldFailed
-                                      : fold.attentionKind === 'stuck'
-                                        ? ROOM_COPY.processFoldStuck
-                                        : undefined
-                              const renderItem = (inner: RoomTimelineBlock, ungrouped?: boolean) => {
-                                if (inner.kind === 'dispatch') return renderLeafBlock(inner) as ReactNode
-                                const out = renderLeafBlock(inner, ungrouped ? { ungrouped: true } : undefined) as {
-                                  rowNode: ReactNode
-                                  timeDivider?: string
-                                  msgKey: string
-                                }
-                                if (!out.timeDivider) return out.rowNode
-                                return (
-                                  <Fragment key={out.msgKey}>
-                                    <div className="agent-room-time-divider" role="separator" aria-label={out.timeDivider}>
-                                      <span>{out.timeDivider}</span>
-                                    </div>
-                                    {out.rowNode}
-                                  </Fragment>
-                                )
-                              }
-                              return (
-                                <div key={`fold:${fold.roundId}`} className="agent-room-process-fold-wrap" data-round-id={fold.roundId}>
-                                  <button
-                                    type="button"
-                                    className="agent-room-process-fold"
-                                    aria-expanded={isExpanded}
-                                    onClick={() => toggleFoldRound(fold.roundId)}>
-                                    <span className="agent-room-process-fold-avatars" aria-hidden="true">
-                                      {fold.participantIds.slice(0, 4).map(id => {
-                                        const info = agentById.get(id) ?? findAgent(snapshot, id)
-                                        return (
-                                          <span key={id} className="agent-room-process-fold-avatar">
-                                            <AgentAvatar avatar={info?.avatar ?? 'unknown'} size={18} state="idle" />
-                                          </span>
-                                        )
-                                      })}
-                                    </span>
-                                    <span className="agent-room-process-fold-summary">
-                                      <VisibleText text={summaryLabel} />
-                                    </span>
-                                    {attentionLabel && (
-                                      <span
-                                        className="agent-room-process-fold-attention"
-                                        data-tone={fold.attentionKind === 'failed' ? 'failed' : 'warn'}>
-                                        {attentionLabel}
-                                      </span>
-                                    )}
-                                    {fold.changedFiles > 0 && (
-                                      <span className="agent-room-process-fold-files">{ROOM_COPY.deliveryChanges(fold.changedFiles)}</span>
-                                    )}
-                                    <span className="agent-room-process-fold-toggle">
-                                      <span>{isExpanded ? ROOM_COPY.collapseProcess : ROOM_COPY.expandProcess}</span>
-                                      <Icon icon={ChevronRightGlyph} size={12} />
-                                    </span>
-                                  </button>
-                                  {isExpanded && fold.beforeBlocks.length > 0 && (
-                                    <div className="agent-room-folded-steps">{fold.beforeBlocks.map(inner => renderItem(inner))}</div>
-                                  )}
-                                  {fold.featuredBlocks.map((inner, fIdx) => renderItem(inner, !isExpanded && fIdx === 0))}
-                                  {isExpanded && fold.afterBlocks.length > 0 && (
-                                    <div className="agent-room-folded-steps">{fold.afterBlocks.map(inner => renderItem(inner))}</div>
-                                  )}
-                                </div>
-                              )
-                            }
-
-                            return timelineBlocks.map((block, blockIdx) => {
-                              const blockKey = roomBlockKeys[blockIdx]!
-                              const grouped = block.kind === 'message' && groupedByMsgId.get(block.message.id) === true
-                              const compact = grouped && block.kind === 'message' && block.message.author.kind === 'agent'
-                              if (blockWindow.active && !blockWindow.mounted(blockIdx)) {
+                            return rows.map((row, index) => {
+                              const compact = row.kind === 'message' && row.grouped && row.message.author.kind === 'agent'
+                              if (!blockWindow.mounted(index)) {
                                 return (
                                   <RoomBlockSlot
-                                    key={blockKey}
-                                    blockKey={blockKey}
-                                    height={blockWindow.heightOf(blockKey)}
+                                    key={row.key}
+                                    blockKey={row.key}
+                                    height={blockWindow.heightOf(row.key)}
                                     compact={compact}
                                     slotRef={blockWindow.slotRef}
                                   />
                                 )
                               }
-                              if (block.kind === 'fold') {
-                                const foldNode = renderFoldBlock(block)
-                                if (!blockWindow.active) return foldNode
-                                return (
-                                  <RoomBlockBox key={blockKey} blockKey={blockKey} slotRef={blockWindow.slotRef}>
-                                    {foldNode}
-                                  </RoomBlockBox>
-                                )
-                              }
-                              if (block.kind === 'dispatch') {
-                                const dispatchCard = renderLeafBlock(block) as ReactNode
-                                if (!blockWindow.active) return dispatchCard
-                                return (
-                                  <RoomBlockBox key={blockKey} blockKey={blockKey} slotRef={blockWindow.slotRef}>
-                                    {dispatchCard}
-                                  </RoomBlockBox>
-                                )
-                              }
-                              const { rowNode, timeDivider, isSettledRow, msgKey } = renderLeafBlock(block) as {
-                                rowNode: ReactNode
-                                timeDivider?: string
-                                isSettledRow: boolean
-                                msgKey: string
-                              }
-                              if (blockWindow.active) {
-                                return (
-                                  <RoomBlockBox
-                                    key={blockKey}
-                                    blockKey={blockKey}
-                                    compact={compact}
-                                    settled={isSettledRow}
-                                    slotRef={blockWindow.slotRef}>
-                                    {timeDivider && (
-                                      <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
-                                        <span>{timeDivider}</span>
-                                      </div>
-                                    )}
-                                    {rowNode}
-                                  </RoomBlockBox>
-                                )
-                              }
-                              if (!timeDivider) return rowNode
-                              return (
-                                <Fragment key={msgKey}>
-                                  <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
-                                    <span>{timeDivider}</span>
-                                  </div>
-                                  {rowNode}
+                              const settled = settledAt(row)
+                              const divider = row.kind === 'message' && row.divider && (
+                                <div className="agent-room-time-divider" role="separator" aria-label={row.divider}>
+                                  <span>{row.divider}</span>
+                                </div>
+                              )
+                              // Both shapes hold with and without a divider, so a row stays mounted while the rows above it fold.
+                              return blockWindow.active ? (
+                                <RoomBlockBox
+                                  key={row.key}
+                                  blockKey={row.key}
+                                  compact={compact}
+                                  settled={settled}
+                                  slotRef={blockWindow.slotRef}>
+                                  {divider}
+                                  {drawRow(row, settled)}
+                                </RoomBlockBox>
+                              ) : (
+                                <Fragment key={row.key}>
+                                  {divider}
+                                  {drawRow(row, settled)}
                                 </Fragment>
                               )
                             })
@@ -3805,7 +3685,7 @@ export function AgentRoomView({
                         </p>
                       ))}
 
-                      {currentRoom.pausedReason === 'relay-limit' && (
+                      {currentRoom.pausedReason === 'relay-limit' && !currentRoom.held?.length && (
                         <InlineNotice
                           tone="warn"
                           title={ROOM_COPY.limitBannerTitle(currentRoom.relayLimit)}

@@ -12,7 +12,7 @@ import { RemoteFolderDialog } from '../components/RemoteFolderDialog.tsx'
 import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
 import { ProjectWork } from '../agents/ProjectWork.tsx'
 import { PROJECT_WORK_COPY } from '../agents/projectWork.ts'
-import { Button, CloseGlyph, Dialog, Icon, IconButton, MOTION, Toast, usePresence } from '@latch-code/ui'
+import { Button, CloseGlyph, Dialog, EASING, Icon, IconButton, MOTION, motionAllowed, Toast, usePresence } from '@latch-code/ui'
 import { settingsSections } from '../settings/sections.ts'
 import { ShortcutsOverlay } from './ShortcutsOverlay.tsx'
 import { UsageSurface } from '../usage/UsageSurface.tsx'
@@ -84,10 +84,20 @@ export function changesClearance(records: Iterable<Pick<MutationRecord, 'target'
 }
 
 /**
+ * What a notice of this height stands above: the composer at `top`, and any card or button it would lie over there, the
+ * lowest first. A card that reaches beyond `highest` leaves no room above it, so only its buttons stay free.
+ */
+export function clearOfAsks(top: number, height: number, highest: number, asks: readonly Pick<DOMRect, 'top' | 'bottom'>[]): number {
+  for (const ask of asks) if (ask.top >= highest && ask.top < top && ask.bottom > top - height - 24) top = ask.top
+  return top
+}
+
+/**
  * Lifts the window's toast 12 above the composer while one is on screen and not covered, centred on it, so it never lies
  * over the model control or the send button; without one, 12 above a phone's tab bar while it shows. The toast itself is ignored when asking what covers the composer: a tall one
  * standing at its resting place would otherwise read as covering it and stay there. It tracks the composer's height, which
- * drawers and typing change while a toast shows, and a composer that appears only after the toast does.
+ * drawers and typing change while a toast shows, and a composer that appears only after the toast does. A toast that has to
+ * stand somewhere else glides there.
  */
 function ToastClearance({ route }: { route: ShellState['route'] }) {
   const remeasure = useRef<() => void>(() => {})
@@ -110,7 +120,27 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
       measure()
     })
     let watched: readonly HTMLElement[] = []
+    let stood: HTMLElement | undefined
+    let glide: Animation | undefined
+    let scrolled = false
+    const stand = (notice: HTMLElement, from: number, clearance: string, center: string) => {
+      const moves = root.style.getPropertyValue('--toast-clearance') !== clearance
+      const glides = moves && notice === stood && !scrolled && motionAllowed()
+      const interrupted = glides && glide?.playState === 'running'
+      if (moves) glide?.cancel()
+      stood = notice
+      scrolled = false
+      root.style.setProperty('--toast-center', center)
+      root.style.setProperty('--toast-clearance', clearance)
+      if (!glides) return
+      const by = from - notice.getBoundingClientRect().bottom
+      // A line typed into the composer, as a scrolled page, carries the toast along with it at once.
+      if (interrupted || Math.abs(by) > 24)
+        glide = notice.animate([{ translate: `0 ${by}px` }, { translate: 'none' }], { duration: MOTION.panel, easing: EASING.panel })
+    }
     const measure = () => {
+      const notice = document.querySelector<HTMLElement>('.toast:not([data-leaving])')
+      if (!notice) return
       // A decision above the composer must also remain clickable when a different session raises a toast.
       const composers = [
         ...document.querySelectorAll<HTMLElement>(
@@ -119,37 +149,43 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
             + '.side-question-resume, .side-question-actions, .item-thread-post:last-child .item-thread-reply-actions, .item-thread-input',
         ),
       ]
-      const notice = document.querySelector<HTMLElement>('.toast:not([data-leaving])')
-      const observed = [...composers, ...document.querySelectorAll<HTMLElement>('.side-question, .item-page-main')]
-      if (notice) observed.push(notice)
+      const observed = [
+        notice,
+        ...composers,
+        ...document.querySelectorAll<HTMLElement>('.side-question, .item-page-main, .agent-room-timeline .work-decision'),
+      ]
       if (observed.length !== watched.length || observed.some((element, index) => element !== watched[index])) {
         resized.disconnect()
         for (const element of observed) resized.observe(element)
         watched = observed
       }
-      const size = notice?.getBoundingClientRect()
-      const composer = composerInView(composers, size?.height ?? 0)
+      const { height, width, bottom } = notice.getBoundingClientRect()
+      const composer = composerInView(composers, height)
       if (composer) {
         const wrapper = composer.closest<HTMLElement>('.project-workspace .code-home-input')
         const box =
           wrapper && wrapper.getBoundingClientRect().top > 160 ? wrapper.getBoundingClientRect() : composer.getBoundingClientRect()
         const follow = composer.classList.contains('pj-compose') ? composer.querySelector('.pj-follow')?.getBoundingClientRect() : undefined
         const side = composer.closest('.side-question:not([data-phone])')?.getBoundingClientRect()
-        const top = side && side.top >= (size?.height ?? 0) + 24 ? side.top : follow?.height ? Math.min(follow.top, box.top) : box.top
+        let top = side && side.top >= height + 24 ? side.top : follow?.height ? Math.min(follow.top, box.top) : box.top
+        // A chat room asks in its timeline, down by the composer.
+        const room = composer.closest('.agent-room-body')
+        if (room) {
+          const asks = room.querySelectorAll('.agent-room-timeline :is(.work-decision, .work-decision button, .agent-room-sys-continue)')
+          const boxes = [...asks].reverse().map(ask => ask.getBoundingClientRect())
+          top = clearOfAsks(top, height, room.getBoundingClientRect().top + height + 24, boxes)
+        }
         // A reply action can be only a few characters wide. Centre the notice over
         // the thread and keep both ends on screen even when a pane is off-centre.
         const lane = composer.closest('.item-thread')?.getBoundingClientRect() ?? box
-        const inset = Math.min(window.innerWidth / 2, (size?.width ?? 0) / 2 + 16)
+        const inset = Math.min(window.innerWidth / 2, width / 2 + 16)
         const center = Math.max(inset, Math.min(lane.left + lane.width / 2, window.innerWidth - inset))
-        root.style.setProperty('--toast-clearance', `${window.innerHeight - top + 12}px`)
-        root.style.setProperty('--toast-center', `${center}px`)
+        stand(notice, bottom, `${window.innerHeight - top + 12}px`, `${center}px`)
       } else {
-        root.style.removeProperty('--toast-center')
         // A phone's root pages keep their tab bar (and the safe area under it) at the bottom: the toast stands above it.
         const tabs = document.querySelector<HTMLElement>('.phone-tabs')
         const bar = tabs && getComputedStyle(tabs).visibility !== 'hidden' ? tabs.getBoundingClientRect() : undefined
-        if (bar && bar.height > 0) root.style.setProperty('--toast-clearance', `${window.innerHeight - bar.top + 12}px`)
-        else root.style.removeProperty('--toast-clearance')
+        stand(notice, bottom, bar && bar.height > 0 ? `${window.innerHeight - bar.top + 12}px` : '', '')
       }
     }
     measure()
@@ -162,7 +198,21 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
         })
     }
     const onScroll = (event: Event) => {
-      if (event.target instanceof Element && event.target.classList.contains('item-page-body')) later()
+      if (!(event.target instanceof Element) || !event.target.classList.contains('item-page-body')) return
+      scrolled = true
+      later()
+    }
+    // What a chat room asks scrolls with its timeline, and a reply that is followed scrolls it all the time.
+    let still = 0
+    const onScrollEnd = (event: Event) => {
+      if (!(event.target instanceof Element) || !event.target.classList.contains('agent-room-timeline')) return
+      clearTimeout(still)
+      still = window.setTimeout(measure, 120)
+    }
+    // A phone's page is first measured before it has slid in.
+    const onArrival = (event: Event) => {
+      const page = event.target
+      if (page instanceof Element && watched.some(element => element !== page && page.contains(element))) later()
     }
     remeasure.current = later
     // Pages, dialogs and popovers that open or close change what is in view without resizing anything.
@@ -172,14 +222,21 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
     changed.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] })
     document.addEventListener('toggle', later, true)
     document.addEventListener('scroll', onScroll, true)
+    document.addEventListener('scrollend', onScrollEnd, true)
+    document.addEventListener('transitionend', onArrival, true)
+    document.addEventListener('animationend', onArrival, true)
     window.addEventListener('resize', measure)
     return () => {
       cancelAnimationFrame(frame)
+      clearTimeout(still)
       remeasure.current = () => {}
       changed.disconnect()
       resized.disconnect()
       document.removeEventListener('toggle', later, true)
       document.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('scrollend', onScrollEnd, true)
+      document.removeEventListener('transitionend', onArrival, true)
+      document.removeEventListener('animationend', onArrival, true)
       window.removeEventListener('resize', measure)
       root.style.removeProperty('--toast-clearance')
       root.style.removeProperty('--toast-center')

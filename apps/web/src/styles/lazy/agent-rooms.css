@@ -538,6 +538,8 @@
 
   /* ---- Centered chat stream (matches Code session's .transcript / .transcript-content rhythm) ---- */
   .agent-room-timeline {
+    /* Holds what is positioned inside a message (.sr-only), which would otherwise stretch the room around it. */
+    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -672,10 +674,6 @@
   }
 
   /* Single-line collapsible summary for intermediate multi-Agent turns within a round */
-  .agent-room-process-fold-wrap {
-    display: grid;
-    gap: var(--sp-10);
-  }
   .agent-room-process-fold {
     display: flex;
     align-items: center;
@@ -724,14 +722,6 @@
     white-space: nowrap;
     font-weight: 500;
   }
-  .agent-room-process-fold-attention {
-    flex-shrink: 0;
-    color: var(--amber);
-    font-weight: 500;
-  }
-  .agent-room-process-fold-attention[data-tone='failed'] {
-    color: var(--red);
-  }
   .agent-room-process-fold-files {
     flex-shrink: 0;
     padding: 0 var(--sp-6);
@@ -757,9 +747,18 @@
   .agent-room-process-fold[aria-expanded='true'] .agent-room-process-fold-toggle > .ui-icon {
     transform: rotate(90deg);
   }
-  .agent-room-folded-steps {
-    display: grid;
-    gap: var(--sp-12);
+  /* A step of an opened round. The line stands beside the column, so the text keeps the place it has everywhere else. */
+  .agent-room-stream [data-step] {
+    position: relative;
+  }
+  .agent-room-stream [data-step]::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: calc(-1 * var(--sp-10));
+    width: 1px;
+    background: var(--line-strong);
+    pointer-events: none;
   }
 
   /* Quiet IM time divider between clusters separated by >= 15 min or a calendar day boundary */
@@ -787,6 +786,8 @@
   .agent-room-stream > [data-settled] {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 140px;
+    /* A step's line stands just outside its box. */
+    overflow-clip-margin: var(--sp-10);
   }
   .agent-room-stream > [data-settled][data-drawn] {
     content-visibility: visible;
@@ -2193,6 +2194,18 @@
     line-height: var(--lh-caption);
   }
   .agent-room-live-status:first-child {
+    margin-top: 0;
+  }
+  .agent-room-fail-reason {
+    margin: var(--sp-6) 0 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .agent-room-fail-reason:first-child {
     margin-top: 0;
   }
   .agent-room-retry-link {

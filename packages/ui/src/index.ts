@@ -37,7 +37,7 @@ export {
   type SharePart,
 } from './chart.tsx'
 export { Collapse, EASING, MOTION, Shimmer, Swap, usePresence } from './motion.tsx'
-export { crossFade, enter, exit, flip, moveLane, moving, resolveAndRise, sendLift, sheenOnce, stagger } from './moves.ts'
+export { crossFade, enter, exit, flip, flipFrom, moveLane, moving, resolveAndRise, sendLift, sheenOnce, stagger } from './moves.ts'
 export { markStreaming, onStreamingLayer, streamingInView, useStreamingLayer, watchStreaming } from './stream.ts'
 export {
   ChecksBar,

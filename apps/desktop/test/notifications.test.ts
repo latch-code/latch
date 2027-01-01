@@ -2191,7 +2191,7 @@ describe('what waits, from Host snapshots', () => {
     })
     expect(shown[2]).toMatchObject({
       title: '支付协同室',
-      body: '聊天室连续自动回应已达上限，需要你确认。',
+      body: '聊天室停住了，等你继续。',
     })
     expect(badges.at(-1)).toBe(1)
   })

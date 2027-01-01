@@ -29,7 +29,8 @@ const PILL_RISE = RISE * 2
 type Pose = Keyframe & { opacity: string; transform: string }
 
 /** Every move on `element`, those that ended and still hold it (an exit keeps what left hidden) included. */
-const ours = (element: Element) => element.getAnimations().filter(item => item.id === MOVE)
+const ours = (element: Element) =>
+  typeof element.getAnimations === 'function' ? element.getAnimations().filter(item => item.id === MOVE) : []
 const running = (element: Element) => ours(element).filter(item => item.playState !== 'finished')
 
 /** Stops the moves on `element` and returns where they had brought it, for the next one to start from. */
@@ -98,32 +99,48 @@ export function exit(element: HTMLElement): Promise<boolean> {
   return ended(animation)
 }
 
+interface FlipOptions {
+  duration?: number
+  easing?: string
+  limit?: number
+  /** An element that comes from further away than this arrives in its place (`enter`) instead of crossing the page. */
+  reach?: number
+}
+
 /**
  * FLIP. `elements` are measured once, `change` changes the document (a row removed, a list re-sorted), they are
  * measured once more and each slides from where it was to where it is, 200ms on the spring. An element already moving
  * is measured where it is, so the new slide starts there. Above `limit` elements, with reduced motion or on a
  * streaming layer the change just shows.
  */
-export function flip(
+export function flip(elements: Iterable<HTMLElement>, change: () => void, options?: FlipOptions): Animation[] {
+  const slide = flipFrom(elements, options)
+  change()
+  return slide()
+}
+
+/** The same for a change React makes: measures now, and returns what slides the elements once the change is in the document. */
+export function flipFrom(
   elements: Iterable<HTMLElement>,
-  change: () => void,
-  { duration = MOTION.panel, easing = EASING.spring, limit = 12 }: { duration?: number; easing?: string; limit?: number } = {},
-): Animation[] {
+  { duration = MOTION.panel, easing = EASING.spring, limit = 12, reach = Infinity }: FlipOptions = {},
+): () => Animation[] {
   const all = [...elements]
   const moved = all.length <= limit && motionAllowed() ? all.filter(canAnimate) : []
   const first = moved.map(element => element.getBoundingClientRect())
   for (const element of all) for (const item of running(element)) item.cancel()
-  change()
-  const animations: Animation[] = []
-  moved.forEach((element, index) => {
-    if (!canAnimate(element)) return
-    const last = element.getBoundingClientRect()
-    const dx = first[index]!.left - last.left
-    const dy = first[index]!.top - last.top
-    if (dx === 0 && dy === 0) return
-    animations.push(play(element, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration, easing }))
-  })
-  return animations
+  return () => {
+    const animations: Animation[] = []
+    moved.forEach((element, index) => {
+      if (!canAnimate(element)) return
+      const last = element.getBoundingClientRect()
+      const dx = first[index]!.left - last.left
+      const dy = first[index]!.top - last.top
+      if (dx === 0 && dy === 0) return
+      if (Math.hypot(dx, dy) > reach) enter(element)
+      else animations.push(play(element, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration, easing }))
+    })
+    return animations
+  }
 }
 
 /** The cards being wiped, so a second receipt for the same card does not start a second cover. */

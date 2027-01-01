@@ -4,7 +4,6 @@ import {
   BUILTIN_MODES,
   BUILTIN_MODE_TIERS,
   LADDER_MODE,
-  ROOM_NO_REPLY_TEXT,
   isValidUserTokenBoundary,
   resolveMentionDispatchTargets,
   roomDefaultResponders,
@@ -192,7 +191,7 @@ export const ROOM_COPY = defineCopy(
     noProcess: '成员开始执行后，这里会显示它的操作记录。',
     inboxApproval: (count: number) => `${count} 项需要你审批`,
     inboxQuestion: (count: number) => `${count} 个问题需要你回答`,
-    inboxLimit: '连续回应已暂停',
+    inboxLimit: '等你继续',
     inboxFailed: '回应失败',
     projectSwitched: '已更新关联项目',
     handoffDone: '已更换运行方式',
@@ -248,6 +247,7 @@ export const ROOM_COPY = defineCopy(
     remoteUnknown: '未确认送达',
     remoteRunning: '执行中',
     remoteWaitingApproval: '需要你审批',
+    waitingAnswer: '需要你回答',
     remoteCompleted: '已完成',
     remoteFailed: '执行失败',
     remoteUndelivered: '没有送达',
@@ -270,19 +270,17 @@ export const ROOM_COPY = defineCopy(
     dispatchTitle: (count: number) => `并行协作 · ${count} 项任务`,
     dispatchMultiHost: (hosts: number) => `跨 ${hosts} 台电脑`,
     dispatchRunningSummary: (running: number, done: number) => `${running} 进行中 · ${done} 已完成`,
-    dispatchApprovalSummary: (count: number) => `${count} 项需要你审批`,
+    dispatchWaitingSummary: (approvals: number, questions: number) =>
+      `${approvals + questions} 项需要你${questions === 0 ? '审批' : approvals === 0 ? '回答' : ''}`,
     dispatchDoneSummary: '全部完成',
-    dispatchSynthesize: '汇总结果',
-    dispatchSynthesizeDraft: (who: string, names: string) => `@${who} 请基于上方 ${names} 的并行结果汇总结论、冲突点与下一步行动。`,
     processFoldSummary: (steps: number, names: string) => `经过 ${steps} 步协作 · ${names}`,
     processFoldSummaryPlain: (steps: number) => `经过 ${steps} 步协作`,
-    processFoldApproval: '需要你审批',
-    processFoldQuestion: '需要你回答',
-    processFoldFailed: '有步骤未完成',
-    processFoldStuck: '可能卡住',
     expandProcess: '查看过程',
     collapseProcess: '收起过程',
     continueHold: '继续',
+    answerActions: '答复操作',
+    recordDecision: '记入项目决定',
+    takeToProject: '带回项目',
     gatheredRound: '收拢同批结论',
     deliveryChanges: (files: number) => `修改了 ${files} 个文件`,
     viewDiff: '查看改动',
@@ -451,7 +449,7 @@ export const ROOM_COPY = defineCopy(
     noProcess: 'Member activity appears here once they start working.',
     inboxApproval: (count: number) => (count > 1 ? `${count} approvals need you` : `${count} approval needs you`),
     inboxQuestion: (count: number) => (count > 1 ? `${count} questions need you` : `${count} question needs you`),
-    inboxLimit: 'Auto-replies paused',
+    inboxLimit: 'Waiting to continue',
     inboxFailed: 'Turn failed',
     projectSwitched: 'Project updated',
     handoffDone: 'Now runs with the new choice',
@@ -508,6 +506,7 @@ export const ROOM_COPY = defineCopy(
     remoteUnknown: 'Delivery unconfirmed',
     remoteRunning: 'Running',
     remoteWaitingApproval: 'Needs your approval',
+    waitingAnswer: 'Needs your answer',
     remoteCompleted: 'Completed',
     remoteFailed: 'Failed',
     remoteUndelivered: 'Not delivered',
@@ -531,20 +530,17 @@ export const ROOM_COPY = defineCopy(
     dispatchTitle: (count: number) => `Parallel run · ${count} tasks`,
     dispatchMultiHost: (hosts: number) => `Across ${hosts} computers`,
     dispatchRunningSummary: (running: number, done: number) => `${running} running · ${done} done`,
-    dispatchApprovalSummary: (count: number) => (count > 1 ? `${count} need your approval` : `${count} needs your approval`),
+    dispatchWaitingSummary: (approvals: number, questions: number) =>
+      `${approvals + questions} ${approvals + questions > 1 ? 'need' : 'needs'} ${questions === 0 ? 'your approval' : approvals === 0 ? 'your answer' : 'you'}`,
     dispatchDoneSummary: 'All completed',
-    dispatchSynthesize: 'Summarize results',
-    dispatchSynthesizeDraft: (who: string, names: string) =>
-      `@${who} Summarize the parallel results from ${names} above: conclusions, conflicts and next steps.`,
     processFoldSummary: (steps: number, names: string) => `${steps} collaboration ${steps === 1 ? 'step' : 'steps'} · ${names}`,
     processFoldSummaryPlain: (steps: number) => `${steps} collaboration ${steps === 1 ? 'step' : 'steps'}`,
-    processFoldApproval: 'Needs approval',
-    processFoldQuestion: 'Needs your answer',
-    processFoldFailed: 'Step incomplete',
-    processFoldStuck: 'May be stuck',
     expandProcess: 'Show steps',
     collapseProcess: 'Hide steps',
     continueHold: 'Continue',
+    answerActions: 'Answer actions',
+    recordDecision: 'Record project decision',
+    takeToProject: 'Take to project',
     gatheredRound: 'Round summary',
     deliveryChanges: (files: number) => `Changed ${files} file${files > 1 ? 's' : ''}`,
     viewDiff: 'View diff',
@@ -747,25 +743,6 @@ export const ROOM_REPLY_OPTIONS: readonly { mode: AgentRoomReplyMode; label: () 
   { mode: 'all', label: () => ROOM_COPY.repliesAll },
   { mode: 'mentions', label: () => ROOM_COPY.repliesMentions },
 ]
-
-/** Asks one member by name, so sending it starts someone: the default one, or the first here that took part. */
-export function roomSummaryDraft(
-  replies: AgentRoomReplies | undefined,
-  members: readonly Pick<AgentRoomMember, 'agentId'>[],
-  agents: readonly CustomAgentSummary[],
-  participants: readonly { id: string; name: string }[],
-): string {
-  const { agentId } = roomRepliesOf(
-    replies,
-    members.map(member => member.agentId),
-  )
-  const byId = new Map(agents.map(agent => [agent.id, agent]))
-  const who =
-    (agentId ? byId.get(agentId)?.name : undefined)
-    ?? (participants.find(({ id }) => byId.has(id) && !byId.get(id)!.workComputer) ?? participants[0])?.name
-    ?? ''
-  return ROOM_COPY.dispatchSynthesizeDraft(who, participants.map(({ name }) => name).join('、'))
-}
 
 /** One line per member that is still answering and already has something next. */
 export function roomWaitingLines(waiting: AgentRoomSummary['waiting'], nameOf: (agentId: string) => string | undefined): string[] {
@@ -1248,6 +1225,8 @@ export function isUnsettledLocalRoomStatus(status: AgentRoomMessage['status']): 
   return status === 'sending' || status === 'running' || status === 'waiting-approval'
 }
 
+const heldStamp = (room: Pick<AgentRoomSummary, 'held'>) => room.held?.join(',') ?? ''
+
 function activeSpeakersStamp(summary: Pick<AgentRoomSummary, 'activeSpeaker' | 'activeSpeakers'> | undefined): string {
   if (!summary) return ''
   return activeSpeakersOf(summary)
@@ -1402,7 +1381,8 @@ export function reconcileRoomDetailWithSnapshot(
       || summary.archived !== detail.room.archived
       || activeSpeakersStamp(summary) !== activeSpeakersStamp(detail.room)
       || summary.attention?.kind !== detail.room.attention?.kind
-      || summary.attention?.count !== detail.room.attention?.count)
+      || summary.attention?.count !== detail.room.attention?.count
+      || heldStamp(summary) !== heldStamp(detail.room))
 
   if (!membersDiffer && !roomDiffers) {
     const staleSpeaker =
@@ -1887,63 +1867,6 @@ export type RoomTimelineBlock =
   | { kind: 'message'; message: AgentRoomMessage; index: number }
   | { kind: 'dispatch'; groupId: string; messages: Array<{ message: AgentRoomMessage; index: number }> }
 
-type RoomFoldAttentionKind = 'approval' | 'question' | 'failed' | 'stuck'
-
-export interface RoomProcessFoldBlock {
-  kind: 'fold'
-  roundId: string
-  stepCount: number
-  participantIds: string[]
-  changedFiles: number
-  autoExpand: boolean
-  attentionKind?: RoomFoldAttentionKind
-  beforeBlocks: RoomTimelineBlock[]
-  featuredBlocks: RoomTimelineBlock[]
-  afterBlocks: RoomTimelineBlock[]
-}
-
-export type RoomDisplayBlock = RoomTimelineBlock | RoomProcessFoldBlock
-
-export function isSubstantiveRoomReply(message: AgentRoomMessage): boolean {
-  if (message.author.kind !== 'agent' || message.status === 'cancelled') return false
-  const trimmed = message.text.trim()
-  if (trimmed.length > 0 && trimmed !== ROOM_NO_REPLY_TEXT) return true
-  if (message.hasUi) return true
-  if (message.delivery && message.delivery.files > 0) return true
-  return false
-}
-
-export function isUnsettledRoomTurnMessage(message: AgentRoomMessage): boolean {
-  if (message.remote) {
-    return (
-      message.remote.status === 'prepared'
-      || message.remote.status === 'offline'
-      || message.remote.status === 'unknown'
-      || message.remote.status === 'running'
-      || message.remote.status === 'waiting-approval'
-    )
-  }
-  return isUnsettledLocalRoomStatus(message.status)
-}
-
-/**
- * True when a `person-spoke` system hold line (`author.kind === 'system'` with `triggerMessageId`) is still
- * actionable (`POST /control` `action: 'resume'` + `messageId`) and has not been resumed or superseded by a later human round.
- */
-export function isResumableRoomSystemHold(messages: readonly AgentRoomMessage[], index: number): boolean {
-  const msg = messages[index]
-  if (!msg || msg.author.kind !== 'system' || !msg.triggerMessageId) return false
-  const triggerId = msg.triggerMessageId
-  for (let i = index + 1; i < messages.length; i += 1) {
-    const later = messages[i]!
-    if (later.author.kind === 'person' && later.plan?.mode !== 'decision') return false
-    if (later.author.kind === 'agent' && later.triggerMessageId === triggerId && later.status !== 'cancelled') {
-      return false
-    }
-  }
-  return true
-}
-
 /** Pre-indexes non-cancelled Agent IDs by `triggerMessageId` in O(N) so `isRoomGatherReply` stays O(1) per row. */
 export function indexRoomBatchAgents(messages: readonly AgentRoomMessage[]): Map<string, Set<string>> {
   const map = new Map<string, Set<string>>()
@@ -1988,194 +1911,6 @@ export function isRoomGatherReply(
     }
   }
   return peerCount >= 2 && authorInBatch
-}
-
-export interface FoldRoomTimelineOptions {
-  taskById?: ReadonlyMap<string, TaskSummary>
-  approvalSessionIds?: ReadonlySet<string>
-  stuckAgentIds?: ReadonlySet<string>
-  anchoredMessageId?: string
-}
-
-/**
- * Collapses intermediate collaboration steps in multi-turn rounds (>= 2 Agent turns under one human prompt) into a
- * single expandable summary line while keeping the final substantive reply (or active streaming follow-up) prominent.
- * Automatically expands whenever any member in the round awaits approval/question, failed, may be stuck, or is anchored.
- */
-export function foldRoomTimelineRounds(blocks: readonly RoomTimelineBlock[], options: FoldRoomTimelineOptions = {}): RoomDisplayBlock[] {
-  if (blocks.length < 2) return [...blocks]
-  const { taskById, approvalSessionIds, stuckAgentIds, anchoredMessageId } = options
-  const out: RoomDisplayBlock[] = []
-
-  const flushRound = (roundId: string, promptId: string | undefined, roundBlocks: RoomTimelineBlock[]) => {
-    if (roundBlocks.length === 0) return
-    const agentMsgById = new Map<string, AgentRoomMessage>()
-    for (const block of roundBlocks) {
-      if (block.kind === 'dispatch') {
-        for (const entry of block.messages) {
-          if (entry.message.author.kind === 'agent' && entry.message.status !== 'cancelled') {
-            agentMsgById.set(entry.message.id, entry.message)
-          }
-        }
-      } else if (block.message.author.kind === 'agent' && block.message.status !== 'cancelled') {
-        agentMsgById.set(block.message.id, block.message)
-      }
-    }
-    const agentMsgs = [...agentMsgById.values()]
-    if (agentMsgs.length < 2) {
-      out.push(...roundBlocks)
-      return
-    }
-
-    const hasFollowUp = agentMsgs.some(
-      m => (m.relayDepth ?? 0) > 0 || (promptId !== undefined && m.triggerMessageId !== undefined && m.triggerMessageId !== promptId),
-    )
-    const unsettledMsgs = agentMsgs.filter(m => isUnsettledRoomTurnMessage(m))
-    // Keep the initial parallel fan-out live and unfolded until it settles or spawns a follow-up step.
-    if (unsettledMsgs.length > 0 && !hasFollowUp) {
-      out.push(...roundBlocks)
-      return
-    }
-
-    const featuredIds = new Set<string>()
-    if (unsettledMsgs.length > 0) {
-      const lastUnsettled = unsettledMsgs.at(-1)!
-      if (lastUnsettled.dispatchGroupId) {
-        for (const m of unsettledMsgs) {
-          if (m.dispatchGroupId === lastUnsettled.dispatchGroupId) featuredIds.add(m.id)
-        }
-      } else {
-        featuredIds.add(lastUnsettled.id)
-      }
-    } else {
-      const featured = agentMsgs.findLast(m => isSubstantiveRoomReply(m)) ?? agentMsgs.at(-1)!
-      featuredIds.add(featured.id)
-    }
-
-    const foldedAgentMsgs = agentMsgs.filter(m => !featuredIds.has(m.id))
-    if (foldedAgentMsgs.length === 0) {
-      out.push(...roundBlocks)
-      return
-    }
-
-    let attentionKind: RoomFoldAttentionKind | undefined
-    for (const m of agentMsgs) {
-      const sideTask = m.sideSessionId ? taskById?.get(m.sideSessionId) : undefined
-      const needsApproval =
-        m.status === 'waiting-approval'
-        || m.remote?.status === 'waiting-approval'
-        || sideTask?.status === 'waiting-approval'
-        || Boolean(m.sideSessionId && approvalSessionIds?.has(m.sideSessionId))
-      if (needsApproval) {
-        attentionKind = 'approval'
-        break
-      }
-      if (sideTask && (sideTask.pendingQuestions ?? 0) > 0) {
-        attentionKind = 'question'
-        break
-      }
-      const hasFailed =
-        m.status === 'failed'
-        || m.status === 'unknown'
-        || m.remote?.status === 'failed'
-        || m.remote?.status === 'interrupted'
-        || m.remote?.status === 'offline'
-        || m.remote?.status === 'unknown'
-      if (hasFailed && !attentionKind) {
-        attentionKind = 'failed'
-      } else if (m.author.kind === 'agent' && stuckAgentIds?.has(m.author.agentId) && !attentionKind) {
-        attentionKind = 'stuck'
-      }
-    }
-
-    const anchorInFold = anchoredMessageId !== undefined && foldedAgentMsgs.some(m => m.id === anchoredMessageId)
-    const autoExpand = attentionKind !== undefined || anchorInFold
-
-    const isFoldableBlock = (block: RoomTimelineBlock): boolean => {
-      if (block.kind === 'dispatch') {
-        return !block.messages.some(entry => featuredIds.has(entry.message.id) && isUnsettledRoomTurnMessage(entry.message))
-      }
-      return block.message.author.kind === 'agent' && !featuredIds.has(block.message.id)
-    }
-
-    let firstFeaturedBlockIdx = -1
-    let lastFeaturedBlockIdx = -1
-    for (let i = 0; i < roundBlocks.length; i += 1) {
-      if (!isFoldableBlock(roundBlocks[i]!)) {
-        const b = roundBlocks[i]!
-        const isFeaturedAgent =
-          (b.kind === 'message' && b.message.author.kind === 'agent' && featuredIds.has(b.message.id))
-          || (b.kind === 'dispatch' && b.messages.some(entry => featuredIds.has(entry.message.id)))
-        if (isFeaturedAgent) {
-          if (firstFeaturedBlockIdx < 0) firstFeaturedBlockIdx = i
-          lastFeaturedBlockIdx = i
-        }
-      }
-    }
-    if (firstFeaturedBlockIdx < 0) {
-      out.push(...roundBlocks)
-      return
-    }
-
-    const beforeBlocks: RoomTimelineBlock[] = []
-    const featuredBlocks: RoomTimelineBlock[] = []
-    const afterBlocks: RoomTimelineBlock[] = []
-    for (let i = 0; i < roundBlocks.length; i += 1) {
-      const b = roundBlocks[i]!
-      if (isFoldableBlock(b)) {
-        if (i < firstFeaturedBlockIdx) beforeBlocks.push(b)
-        else if (i > lastFeaturedBlockIdx) afterBlocks.push(b)
-        else beforeBlocks.push(b)
-      } else {
-        featuredBlocks.push(b)
-      }
-    }
-
-    if (beforeBlocks.length === 0 && afterBlocks.length === 0) {
-      out.push(...roundBlocks)
-      return
-    }
-
-    const participantIds: string[] = []
-    let changedFiles = 0
-    for (const m of foldedAgentMsgs) {
-      if (m.author.kind === 'agent' && !participantIds.includes(m.author.agentId)) {
-        participantIds.push(m.author.agentId)
-      }
-      if (m.delivery?.files) changedFiles += m.delivery.files
-    }
-
-    out.push({
-      kind: 'fold',
-      roundId,
-      stepCount: foldedAgentMsgs.length,
-      participantIds,
-      changedFiles,
-      autoExpand,
-      ...(attentionKind ? { attentionKind } : {}),
-      beforeBlocks,
-      featuredBlocks,
-      afterBlocks,
-    })
-  }
-
-  let currentRoundId = 'head'
-  let currentPromptId: string | undefined
-  let currentRound: RoomTimelineBlock[] = []
-
-  for (const block of blocks) {
-    if (block.kind === 'message' && block.message.author.kind === 'person' && block.message.plan?.mode !== 'decision') {
-      flushRound(currentRoundId, currentPromptId, currentRound)
-      currentRound = []
-      currentRoundId = block.message.id
-      currentPromptId = block.message.id
-      out.push(block)
-      continue
-    }
-    currentRound.push(block)
-  }
-  flushRound(currentRoundId, currentPromptId, currentRound)
-  return out
 }
 
 /**
@@ -2563,7 +2298,7 @@ export function controlAgentRoom(
 
 const UNSETTLED_REMOTE_STATES = new Set<AgentRoomRemoteStatus>(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
 
-function isMessageSettled(m: AgentRoomMessage): boolean {
+export function isRoomMessageSettled(m: AgentRoomMessage): boolean {
   if (m.remote) return !UNSETTLED_REMOTE_STATES.has(m.remote.status)
   if (isUnsettledLocalRoomStatus(m.status)) return false
   // Unconfirmed person submissions (`unknown`) stay unsettled; post-restart recovered local agent turns (`unknown`)
@@ -2578,7 +2313,7 @@ function isMessageSettled(m: AgentRoomMessage): boolean {
  */
 export function lastSettledMessageId(messages: readonly AgentRoomMessage[]): string | undefined {
   for (let i = 0; i < messages.length; i += 1) {
-    if (!isMessageSettled(messages[i]!)) {
+    if (!isRoomMessageSettled(messages[i]!)) {
       return i > 0 ? messages[i - 1]!.id : undefined
     }
   }
@@ -2615,7 +2350,7 @@ registerAgentDataCache(() => {
 export function roomSyncKeyOf(roomId: string, summary: AgentRoomSummary | undefined): string {
   if (!summary) return roomId
   const speakersStamp = activeSpeakersStamp(summary)
-  return `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${summary.autoRelay ? 1 : 0}:${summary.pausedReason ?? ''}:${summary.memberIds.join(',')}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}`
+  return `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${summary.autoRelay ? 1 : 0}:${summary.pausedReason ?? ''}:${summary.memberIds.join(',')}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}:${heldStamp(summary)}`
 }
 
 function resolveRoomCacheScope(deviceId?: string): string {
@@ -2901,7 +2636,7 @@ export function useAgentRoomDetail(
     const latestSummary = summaryRef.current
     const current = detailRef.current?.room.id === roomId ? detailRef.current : cached?.detail
     // Zero-RTT warm open & zero-HTTP streaming: skip GET when cached/live detail is already at or ahead of the
-    // Host snapshot's structural revision, liveRevision, members, title, pause state, and attention.
+    // Host snapshot's structural revision, liveRevision, members, title, pause state, attention and stop lines.
     const currentOrphaned = current !== undefined && hasOrphanedLocalRow(current)
     const currentLiveResetToIdle = current !== undefined && latestSummary !== undefined && hasLiveResetToIdle(current, latestSummary)
     const currentStrictlyAhead =
@@ -2926,7 +2661,8 @@ export function useAgentRoomDetail(
           && current.room.memberIds.join(',') === latestSummary.memberIds.join(',')
           && activeSpeakersStamp(current.room) === activeSpeakersStamp(latestSummary)
           && current.room.attention?.kind === latestSummary.attention?.kind
-          && current.room.attention?.count === latestSummary.attention?.count))
+          && current.room.attention?.count === latestSummary.attention?.count
+          && heldStamp(current.room) === heldStamp(latestSummary)))
     if ((nonce === 0 && !currentOrphaned && cached && latestSummary && cached.syncKey === syncKey) || alreadyCaughtUp) {
       setLoading(false)
       return

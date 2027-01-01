@@ -85,7 +85,7 @@ const COPY = defineCopy(
     question: '有问题需要你回答',
     questions: (count: number) => `有 ${count} 个问题需要你回答`,
     proposalReady: '团队分工草案已就绪，需要你确认',
-    roomLimit: '连续自动回应达上限，需要你确认',
+    roomLimit: '停住了，等你继续',
     stuck: '会话遇到阻塞，需要你处理',
     failed: '会话执行失败',
     roomFailed: '聊天室有成员执行失败',
@@ -122,7 +122,7 @@ const COPY = defineCopy(
     question: 'Question waiting for answer',
     questions: (count: number) => plural(count, { one: '{n} question waiting', other: '{n} questions waiting' }),
     proposalReady: 'Team proposal ready for review',
-    roomLimit: 'Auto-reply cap reached, waiting for you',
+    roomLimit: 'Stopped, waiting for you to continue',
     stuck: 'Session blocked',
     failed: 'Session failed',
     roomFailed: 'Chat room member failed',
@@ -666,7 +666,7 @@ export function buildNotificationCenter(
     }
   }
 
-  // 4. Hydrate live room relay-limit pauses and unhandled room failures on cold load before feed catch-up.
+  // 4. Hydrate rooms that wait to be continued and unhandled room failures on cold load before feed catch-up.
   for (const room of snapshot.agentRooms ?? []) {
     if (room.archived) continue
     const roomTitle = cleanNotificationTitle(room.title, 80) || undefined
@@ -674,8 +674,10 @@ export function buildNotificationCenter(
       room.workspaceId && room.workspaceId !== 'default'
         ? cleanNotificationTitle(workspaceNames.get(room.workspaceId), 60) || undefined
         : undefined
-    if (room.pausedReason === 'relay-limit' && !coveredRoomCategories.has(`${room.id}\u0000decision`)) {
-      const eventId = `lim:live:${room.id}:${room.revision}`
+    // An older Host gives only the pause, a newer one both: one entry either way.
+    const stopped = room.attention?.kind === 'limit' ? room.attention : undefined
+    if ((stopped || room.pausedReason === 'relay-limit') && !coveredRoomCategories.has(`${room.id}\u0000decision`)) {
+      const eventId = `lim:live:${room.id}:${stopped?.messageId ?? room.revision}`
       coveredRoomCategories.add(`${room.id}\u0000decision`)
       byEventId.set(eventId, {
         eventId,
@@ -685,6 +687,7 @@ export function buildNotificationCenter(
         active: true,
         unread: true,
         roomId: room.id,
+        ...(stopped?.messageId ? { targetId: stopped.messageId } : {}),
         ...(roomTitle ? { sessionTitle: roomTitle } : {}),
         ...(projectName ? { projectName } : {}),
         isAgentSpace: true,
