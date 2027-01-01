@@ -292,6 +292,7 @@ public enum PhoneSubagents {
 /**
  * The stops this phone sent that the Host has not shown yet, as the web's row keeps them: one goes on any failure or
  * unknown answer, and once the Host reports the subagent stopping or no longer stoppable. Rows show what the Host read back.
+ * Background work is kept beside them by `PhoneBackgroundWork.stopKey`.
  */
 public struct PhoneSubagentStops: Equatable, Sendable {
     public private(set) var requested: Set<String> = []
@@ -306,7 +307,8 @@ public struct PhoneSubagentStops: Equatable, Sendable {
         func rows(_ messages: [NativeJSON]) -> [NativeJSON] {
             messages.flatMap { message -> [NativeJSON] in message["subagent"] == .null ? [] : [message] + rows(message["subagent"]["steps"].array) }
         }
-        let found = Dictionary(rows(detail["messages"].array).compactMap { row in row["id"].string.map { ($0, row["subagent"]) } }, uniquingKeysWith: { a, _ in a })
+        let background = detail["background"].array.compactMap { row in row["id"].string.map { (PhoneBackgroundWork.stopKey($0), row) } }
+        let found = Dictionary(rows(detail["messages"].array).compactMap { row in row["id"].string.map { ($0, row["subagent"]) } } + background, uniquingKeysWith: { a, _ in a })
         requested = requested.filter { id in found[id].map { $0["stoppable"].bool && !$0["stopping"].bool } ?? false }
     }
 }

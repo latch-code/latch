@@ -642,7 +642,7 @@ import UIKit
             stageInboxNotifications(model, base: value, urgent: name != "inbox-notifications", openSheet: name == "notification-center")
         case "goal", "goal-details", "goal-paused", "goal-blocked", "goal-limited", "goal-complete", "goal-queue", "goal-cycle",
              "question-limits", "question-email", "question-date", "option-headings", "tool-pictures", "slash-many", "start-headings",
-             "turn-limit", "turn-timed", "turn-cut-off":
+             "turn-limit", "turn-timed", "turn-cut-off", "background-one", "background-many", "background-list":
             stageHarness(model, name)
         case "question-reminder":
             stageQuestionReminder(model)
@@ -2371,7 +2371,7 @@ import UIKit
       {"id":"ses_run","title":"审阅配对页的粘贴入口","status":"running","updatedAt":"{{-30}}","harnessId":"codex","workspaceId":"latch","mode":"agent","agent":{"customAgentId":"\(review)"},"live":{"activity":"model","runStartedAt":"{{-95}}","lastEventAt":"{{-5}}"}},
       {"id":"ses_old","title":"检查 relay 的超时","status":"idle","runOutcome":"failed","updatedAt":"{{-180000}}","harnessId":"codex","workspaceId":"latch","mode":"agent","agent":{"customAgentId":"\(review)"}},
       {"id":"ses_daily","title":"每日依赖检查","status":"idle","updatedAt":"{{-21000}}","harnessId":"standard","mode":"chat","agent":{"customAgentId":"\(daily)"},"automationId":"\(checks)"},
-      {"id":"ses_site","title":"官网首页换新截图","status":"idle","updatedAt":"{{-86400}}","harnessId":"standard","workspaceId":"site","mode":"agent"},
+      {"id":"ses_site","title":"官网首页换新截图","status":"idle","updatedAt":"{{-86400}}","background":{"tasks":1,"commands":2},"harnessId":"standard","workspaceId":"site","mode":"agent"},
       {"id":"ses_actions","title":"让 relay 的超时可配置","status":"idle","updatedAt":"{{-400}}","harnessId":"codex","workspaceId":"latch","mode":"agent","level":"L3","pinned":true},
       {"id":"ses_arch1","title":"整理旧的配对文档","status":"idle","archived":true,"updatedAt":"{{-400000}}","harnessId":"standard","workspaceId":"site","mode":"agent"},
       {"id":"ses_arch2","title":"试验 relay 的 v2 填充","status":"idle","archived":true,"runOutcome":"failed","updatedAt":"{{-900000}}","harnessId":"codex","workspaceId":"latch","mode":"agent"}]}

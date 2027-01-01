@@ -23,7 +23,7 @@ extension ScreensStage {
         }
         model.sessionId = harnessSession
         if name.hasPrefix("turn-") { stageCutOffCatalog(model) }
-        let running = ["goal", "goal-details", "goal-queue"].contains(name)
+        let running = ["goal", "goal-details", "goal-queue", "background-many", "background-list"].contains(name)
         model.detail = patched(harnessDetail(running: running)) { detail in
             switch name {
             case "goal", "goal-details": detail["goal"] = goal("active")
@@ -40,6 +40,10 @@ extension ScreensStage {
             case "option-headings": detail["config"] = .array([headedModels, headedThinking])
             case "tool-pictures": detail["messages"] = toolPictures()
             case "slash-many": detail["commands"] = manyCommands
+            case "background-one": detail["background"] = .array([backgroundWork.array[0]])
+            case "background-many", "background-list":
+                detail["goal"] = goal("active")
+                detail["background"] = backgroundWork
             case "turn-limit", "turn-timed":
                 detail["summary"] = patched(detail["summary"]!) { $0["status"] = .string("failed") }
                 detail["messages"] = cutOff(note: #"{"id":"c4","role":"system","state":"failed","errorCode":"usage-limited","text":"Codex 的使用额度已用完。","resetsAt":"{{8040}}","createdAt":"{{-30}}"}"#)
@@ -60,6 +64,15 @@ extension ScreensStage {
         // The list stands only over an input that is being written in.
         if name == "slash-many" { Task { @MainActor in await focusComposer()?.insertText("/") } }
         if name == "goal-cycle" { cycleGoal(model) }
+    }
+
+    private static var backgroundWork: NativeJSON {
+        json(#"""
+        [{"id":"b1","kind":"command","label":"pnpm --filter @latch-code/web dev --host 127.0.0.1 --port 5174 --strictPort","since":"{{-754}}","stoppable":true},
+         {"id":"b2","kind":"agent","label":"复核发布脚本","since":"{{-42}}","stoppable":true,"stopping":true},
+         {"id":"b3","kind":"timer","label":"十分钟后检查公证结果"},
+         {"id":"b4","kind":"task","label":"等待上传完成","since":"{{-4210}}"}]
+        """#)
     }
 
     /** A second account of the Harness, and a Host that can send at a time. */

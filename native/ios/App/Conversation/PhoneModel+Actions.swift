@@ -33,24 +33,31 @@ extension PhoneModel {
 
     /** 停止 on one subagent's row, as the web's: 正在停止… until the Host says otherwise, gone on any failure or unknown answer. */
     func stopSubagent(_ id: String) async {
+        await stopPart(id, action: "停止子 Agent") { _ = try await $0.stopSubagent(sessionId: $1, subagentId: id) }
+    }
+    /** 停止 on one piece of background work, by the same rules. */
+    func stopBackground(_ id: String) async {
+        await stopPart(PhoneBackgroundWork.stopKey(id), action: "停止后台工作") { _ = try await $0.stopBackground(sessionId: $1, workId: id) }
+    }
+    private func stopPart(_ key: String, action: String, send: (NativeWorkspace, String) async throws -> Void) async {
         guard let session = sessionId else { return }
         guard transportReady, let workspace else {
             notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
-                action: "停止子 Agent", restoring: restoringTransport, offline: offline, computer: currentComputerName
+                action: action, restoring: restoringTransport, offline: offline, computer: currentComputerName
             ))
             feel(.error)
             return
         }
         let current = generation
-        let outcome = await PhoneSubagentStops.run(id, get: { subagentStops }, set: { subagentStops = $0 }, current: { generation == current }) {
+        let outcome = await PhoneSubagentStops.run(key, get: { subagentStops }, set: { subagentStops = $0 }, current: { generation == current }) {
             try await ensureVerified()
-            _ = try await workspace.stopSubagent(sessionId: session, subagentId: id)
+            try await send(workspace, session)
         }
         guard let outcome, generation == current else { return }
         if case let .failure(error) = outcome {
             if wentAway(error) {
                 notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
-                    action: "停止子 Agent", restoring: restoringTransport, offline: offline, computer: currentComputerName
+                    action: action, restoring: restoringTransport, offline: offline, computer: currentComputerName
                 ))
             } else {
                 report(error)

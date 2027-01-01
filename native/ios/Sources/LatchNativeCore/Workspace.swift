@@ -2172,14 +2172,25 @@ public actor NativeWorkspace {
      * replay: a lost answer leaves the row to say what the subagent reports. It still needs the content window.
      */
     public func stopSubagent(sessionId: String, subagentId: String) async throws -> NativeJSON {
-        guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), !subagentId.isEmpty, subagentId.utf8.count <= 256,
-              subagentId.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }) else { throw NativeFailure.invalidRecord }
+        try await touchRun(sessionId, "stop-subagent", "subagentId", subagentId)
+    }
+    /** Stops one piece of background work alone, kept as little as the stop of a subagent. */
+    public func stopBackground(sessionId: String, workId: String) async throws -> NativeJSON {
+        try await touchRun(sessionId, "stop-background", "workId", workId)
+    }
+    /** Lets the command a message waits for go on in the background. Asked twice, the second finds nothing to move. */
+    public func moveToBackground(sessionId: String, messageId: String) async throws -> NativeJSON {
+        try await touchRun(sessionId, "background-command", "messageId", messageId)
+    }
+    private func touchRun(_ sessionId: String, _ action: String, _ field: String, _ id: String) async throws -> NativeJSON {
+        guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), !id.isEmpty, id.utf8.count <= 256,
+              id.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }) else { throw NativeFailure.invalidRecord }
         let (connection, current) = try transport()
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
         try lease.requireValid()
-        let body = try NativeJSON.object(["subagentId": .string(subagentId)]).encoded()
+        let body = try NativeJSON.object([field: .string(id)]).encoded()
         let response: NativeHTTPResponse
-        do { response = try await connection.request(.post, path: "/link/api/tasks/\(sessionId)/stop-subagent", body: body) }
+        do { response = try await connection.request(.post, path: "/link/api/tasks/\(sessionId)/\(action)", body: body) }
         catch { throw NativeFailure.resultUnknown }
         guard epoch == current else { throw NativeFailure.resultUnknown }
         guard response.status == 200 else { throw await responseFailure(response, lease: lease) }
@@ -2999,6 +3010,9 @@ public actor NativeWorkspace {
         if code == "terminal-running" { return .terminalOpen }
         if response.status == 429 { return .busy }
         if code == "subagent-not-stoppable" { return .notStoppable }
+        if code == "background-not-stoppable" { return .workNotStoppable }
+        if code == "command-not-movable" { return .commandNotMovable }
+        if code == "session-archived" { return .sessionArchived }
         if code == "harness-session-lost" { return .sessionLost }
         if code == "task-state-too-large" { return .tooLarge }
         if response.status == 401 || response.status == 403 { return .forbidden }

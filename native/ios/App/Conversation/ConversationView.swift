@@ -691,6 +691,14 @@ struct ConversationView: View {
                         QuestionDrawer(question: question, sessionId: id, total: model.detail["questions"].array.count, asker: engine)
                             .transition(PhoneMotion.rise(reduce: reduceMotion))
                     }
+                    if model.hasContentWindow {
+                        let work = PhoneBackgroundWork.list(model.detail, stops: model.subagentStops)
+                        if !work.isEmpty {
+                            BackgroundStrip(work: work)
+                                .id(id)
+                                .transition(PhoneMotion.rise(reduce: reduceMotion))
+                        }
+                    }
                     if model.hasContentWindow, let goal = PhoneSessionGoal(model.detail["goal"]) {
                         GoalStrip(goal: goal, sessionId: id, canSend: inputReason == nil && !model.lostSessions.contains(id) && rebuiltInto == nil)
                             .id(id)
@@ -804,6 +812,7 @@ struct ConversationView: View {
         return DockMotion(approval: approval, question: question,
             queue: hasContent && model.hasContentWindow && !model.detail["queue"].array.isEmpty,
             goal: hasContent && model.hasContentWindow && PhoneSessionGoal(model.detail["goal"]) != nil,
+            background: hasContent && model.hasContentWindow && !model.detail["background"].array.isEmpty,
             rebuilt: rebuilt?["id"].string,
             reconnecting: model.showsReconnectingBanner,
             notice: model.hostNotice != nil,
@@ -1354,6 +1363,7 @@ private struct DockMotion: Equatable {
     let queue: Bool
     /** Only whether the strip is there: its state changes in place. */
     let goal: Bool
+    let background: Bool
     let rebuilt: String?
     let reconnecting: Bool
     let notice: Bool
