@@ -4220,6 +4220,19 @@ describe('ACP cancellation', () => {
 })
 
 describe('ACP cancellation before the prompt is sent', () => {
+  it('settles an aborted initialization before confirming cancellation or closing the driver', async () => {
+    const fixture = await setup({ FAKE_ACP_INIT_SILENT: '1', FAKE_ACP_IGNORE_TERM: '1', FAKE_ACP_EXIT_DELAY: '300' })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'echo never sent', requestId: rid() })
+    await vi.waitFor(async () => expect(received(await fixture.log(), 'initialize')).toHaveLength(1), { timeout: 5_000 })
+    const { pid } = received(await fixture.log(), 'initialize')[0]!
+    expect(alive(pid)).toBe(true)
+    expect(await bridge.cancel(sessionId)).toBe(true)
+    expect(alive(pid)).toBe(false)
+    await bridge.close()
+    expect(received(await fixture.log(), 'session/prompt')).toHaveLength(0)
+  })
+
   it.each(['prompt', 'steer'])('cancels the file copy for a %s without sending the attachment', async mode => {
     const movie = {
       id: 'm'.repeat(22),

@@ -6121,7 +6121,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     } catch (error) {
       if (spawnSignal?.aborted) {
         if (this.lives.get(key) === live) this.lives.delete(key)
-        void wire.stop('stop', this.limits.stopGraceMs)
+        // Keep the spawn in flight until the child is gone. Neither close nor a retry can find it in lives now.
+        await wire.stop('stop', this.limits.stopGraceMs)
         throw spawnSignal.reason ?? cancelledBeforeSend()
       }
       const info = error instanceof ConnectionClosed ? error.info : await wire.stop('kill', this.limits.stopGraceMs)
@@ -6386,6 +6387,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       rollbackDeferred = undefined
       return binding
     } catch (error) {
+      // An aborted wait can finish before initialize has stopped its child. A shared warm-up keeps its own signal.
+      if (signal.aborted && this.spawningControllers.get(taskId)?.signal.aborted) await this.spawning.get(taskId)?.catch(() => {})
       // A process whose existing-session restore (`session/resume` or `session/load`) was cancelled or timed out may
       // still hold that session ID locked as "already being loaded" if `$/cancel_request` was ignored.
       const evictWedgedRestore =
@@ -6396,8 +6399,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
           await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
         }
         await rollbackDeferred().catch(() => {})
-      } else if (evictWedgedRestore && live && !live.wire.stopping) {
-        void live.wire.stop('stop', this.limits.stopGraceMs)
+      } else if (evictWedgedRestore && live) {
+        await (live.wire.stopping ? live.wire.exited : live.wire.stop('stop', this.limits.stopGraceMs))
       }
       if (signal.aborted) throw signal.reason
       throw this.publicError(error, live)
