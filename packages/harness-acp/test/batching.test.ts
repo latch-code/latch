@@ -373,6 +373,34 @@ it("batches a running call's output and records a settled call at once", async (
   expect(toolRow(await bridge.detail(id))).toMatchObject({ state: 'completed', tool: { output: 'all done' } })
 })
 
+it('renews a long output less often, and a short one printed meanwhile as soon as ever', async () => {
+  const { bridge, id } = await running()
+  const send = agentOf(bridge, id)
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'call_2', status: 'in_progress' })
+  let notices = 0
+  cleanups.push(bridge.subscribe(sessionId => void (sessionId === id && notices++)))
+  const long = (line: string) => printed(line.repeat(TOOL_TEXT_LIMIT))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    for (let line = 0; line < 9; line++) {
+      send(long(String(line)))
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(notices).toBe(0)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(notices).toBe(1)
+    expect(toolRow(await bridge.detail(id))?.tool?.output).toBe('8'.repeat(TOOL_TEXT_LIMIT))
+    send(long('9'))
+    send({ ...printed('short'), toolCallId: 'call_2' })
+    await vi.advanceTimersByTimeAsync(125)
+    expect(notices).toBe(2)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(notices).toBe(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it("keeps another session's output on its own write deadline when a prompt is sent and retried", async () => {
   const { bridge, dataDir, workspace } = await open()
   const sending = await start(bridge, workspace, 'echo ready')

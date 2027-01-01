@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { maskKnownSecretsIn, sha256Hex } from '@latch-code/core/node-kit'
+import type { Message } from '@latch-code/protocol'
 import type { HarnessSecurityEvent } from '@latch-code/sdk'
 import type { AntigravityStorePlace } from '../antigravity-store.ts'
 import {
@@ -164,7 +165,7 @@ interface SubagentRowsHost {
   scheduleIdle(key: string): void
   /** Running output that only waits to be announced; `dropLag` for a caller that announces the session itself. */
   batchable(run: Run | undefined): run is Run
-  lag(task: AcpTask, dirty: boolean): void
+  lag(task: AcpTask, dirty: boolean, row?: Message): void
   dropLag(taskId: string): void
 }
 
@@ -672,6 +673,7 @@ export class SubagentRows {
     const batching = (this.host.batchable(run) || (!run && !live.wire.stopping)) && !child.stopping
     /** Set when only routine output came: whether it changed anything. */
     let progress: boolean | undefined
+    let printed: Message | undefined
     /** True when the update carries a lifecycle transition or security/approval change that must persist at once. */
     let urgentWrite = false
     switch (update.sessionUpdate) {
@@ -723,7 +725,10 @@ export class SubagentRows {
           Boolean(nestedCall ?? denial) || state.awaiting > 0 || Boolean(state.blocked) || state.judged?.outcome === 'denied'
         if (attention) urgentWrite = true
         else if (backgroundBatch) progress = true
-        else if (shown && state === prior && streaming(state)) progress = !isDeepStrictEqual(shown, next)
+        else if (shown && state === prior && streaming(state)) {
+          progress = !isDeepStrictEqual(shown, next)
+          printed = next
+        }
         break
       }
       case 'subagent_update': {
@@ -777,7 +782,7 @@ export class SubagentRows {
     }
     if (run) this.host.recordOutput(run)
     if (progress !== undefined) {
-      this.host.lag(task, progress)
+      this.host.lag(task, progress, printed)
       return
     }
     this.host.dropLag(task.summary.id)

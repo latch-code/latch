@@ -351,7 +351,9 @@ import {
   HELD_NOTICES,
   IMAGE_BACKLOG,
   MCP_FAILURE_TEXT,
+  OUTPUT_NOTIFY_MOST_MS,
   OUTPUT_NOTIFY_MS,
+  OUTPUT_NOTIFY_UNITS,
   PLANS_PER_TURN,
   PREVIEWS,
   PROCESS_POOL_TARGET,
@@ -538,7 +540,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * Sessions whose rows took running output in place: their revision, snapshot and notice wait for `OUTPUT_NOTIFY_MS`.
    * `dirty` is false when the output changed nothing (the notice still reports the session alive).
    */
-  private readonly lagging = new Map<string, { task: AcpTask; timer: ReturnType<typeof setTimeout>; dirty: boolean }>()
+  private readonly lagging = new Map<string, { task: AcpTask; timer: ReturnType<typeof setTimeout>; due: number; dirty: boolean }>()
   /** Per-session message and static revisions, so an update that says so leaves the rows or the other fields as last read. */
   readonly messagesRevisions = new Map<string, number>()
   readonly staticRevisions = new Map<string, number>()
@@ -3627,18 +3629,22 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   /**
    * Running output reached the session's rows in place, so whatever reads or settles them next sees it; the session's
-   * revision, snapshot and notice follow within `OUTPUT_NOTIFY_MS`. `dirty` is false when the output changed nothing.
+   * revision, snapshot and notice follow (`OUTPUT_NOTIFY_MS`). `dirty` is false when the output changed nothing.
    */
-  lag(task: AcpTask, dirty: boolean): void {
+  lag(task: AcpTask, dirty: boolean, row?: Message): void {
     const taskId = task.summary.id
+    const steps = Math.ceil((row?.tool?.output?.length ?? 0) / OUTPUT_NOTIFY_UNITS)
+    const wait = Math.min(OUTPUT_NOTIFY_MS * Math.max(1, steps), OUTPUT_NOTIFY_MOST_MS)
+    const due = performance.now() + wait
     const pending = this.lagging.get(taskId)
     if (pending) {
       pending.dirty ||= dirty
-      return
+      if (pending.due <= due) return
+      clearTimeout(pending.timer)
     }
-    const timer = setTimeout(() => this.catchUp(taskId), OUTPUT_NOTIFY_MS)
+    const timer = setTimeout(() => this.catchUp(taskId), wait)
     timer.unref()
-    this.lagging.set(taskId, { task, timer, dirty })
+    this.lagging.set(taskId, { task, timer, due, dirty: pending?.dirty ?? dirty })
   }
 
   private catchUp(taskId: string): void {

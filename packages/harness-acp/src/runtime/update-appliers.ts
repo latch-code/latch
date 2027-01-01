@@ -216,7 +216,7 @@ interface UpdateAppliersHost {
   stopRetrying(run: Run): void
   /** Running output that only waits to be announced; `dropLag` for a caller that announces the session itself. */
   batchable(run: Run | undefined): run is Run
-  lag(task: AcpTask, dirty: boolean): void
+  lag(task: AcpTask, dirty: boolean, row?: Message): void
   dropLag(taskId: string): void
 }
 
@@ -539,8 +539,8 @@ export class UpdateAppliers {
     if (printed) {
       const index = task.messages.findLastIndex(existing => existing.id === state.id)
       if (index >= 0) {
-        task.messages[index] = toolMessage(state)
-        this.host.lag(task, true)
+        const row = (task.messages[index] = toolMessage(state))
+        this.host.lag(task, true, row)
       }
       return true
     }
@@ -805,7 +805,7 @@ export class UpdateAppliers {
     }
     // Still running, still the turn's phase, nobody asked: the row is current, the notice waits.
     if (progress && row && !subCall && !denial && !asked && streaming(state) && run?.activity === activity) {
-      this.host.lag(task, !isDeepStrictEqual(replaced, row))
+      this.host.lag(task, !isDeepStrictEqual(replaced, row), row)
       return
     }
     // Recorded and announced now, with any output that was waiting.

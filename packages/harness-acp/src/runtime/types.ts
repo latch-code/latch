@@ -95,8 +95,13 @@ export const QUEUE_ENDS = new Set(['agent_message_chunk', 'agent_thought_chunk',
 export const UNRECOGNIZED_METHOD_LIMIT = 200
 /** Plans an agent may name by ID in one turn (`plan_update`); one past them is not taken. */
 export const PLANS_PER_TURN = 16
-/** How often a running call's output alone moves the session's revision and notifies the Host. */
+/**
+ * How often a running call's output alone moves the session's revision and notifies the Host: a notice has the whole
+ * output sent to everyone who watches, so it waits this long for every `OUTPUT_NOTIFY_UNITS` of it.
+ */
 export const OUTPUT_NOTIFY_MS = 125
+export const OUTPUT_NOTIFY_UNITS = 8 * 1024
+export const OUTPUT_NOTIFY_MOST_MS = 1_000
 /** Fields of a tool update that only carry its output (and its running status). */
 export const OUTPUT_FIELDS: ReadonlySet<string> = new Set(['sessionUpdate', 'toolCallId', 'status', 'content', 'rawOutput'])
 export const UNRECOGNIZED_METHODS = 8
