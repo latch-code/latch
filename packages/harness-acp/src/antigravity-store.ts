@@ -232,6 +232,68 @@ async function readJsonLines(handle: FileHandle, size: number, startOffset = 0):
   return entries
 }
 
+const TRUNCATION_TAIL_RE = /^(?:\.{2,}|…)?\s*(?:\[[^\]]*truncat[^\]]*\]|\([^)]*truncat[^)]*\))$/iu
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu
+const toWellFormedUtf16 = (value: string): string => value.replace(LONE_SURROGATE_RE, '\uFFFD')
+
+/**
+ * Antigravity's compact `transcript.jsonl` serializes each tool argument as JSON text and truncates oversized strings
+ * mid-literal (before the closing `"` or mid-escape). Unescape truncated JSON string prefixes so prompts and paths
+ * never surface raw leading quotes or literal `\n` escapes.
+ */
+function unescapeTruncatedJsonString(trimmed: string): string | undefined {
+  if (!trimmed.startsWith('"') || trimmed.length < 2) return undefined
+  let out = ''
+  for (let i = 1; i < trimmed.length; i++) {
+    const ch = trimmed[i]!
+    if (ch === '"') {
+      const rest = trimmed.slice(i + 1).trim()
+      if (!rest) return toWellFormedUtf16(out)
+      if (TRUNCATION_TAIL_RE.test(rest)) return `${toWellFormedUtf16(out)}…`
+      return undefined
+    }
+    if (ch !== '\\') {
+      out += ch
+      continue
+    }
+    if (i + 1 >= trimmed.length) break
+    const esc = trimmed[++i]!
+    switch (esc) {
+      case '"':
+      case '\\':
+      case '/':
+        out += esc
+        break
+      case 'b':
+        out += '\b'
+        break
+      case 'f':
+        out += '\f'
+        break
+      case 'n':
+        out += '\n'
+        break
+      case 'r':
+        out += '\r'
+        break
+      case 't':
+        out += '\t'
+        break
+      case 'u': {
+        const hex = trimmed.slice(i + 1, i + 5)
+        if (!/^[0-9a-fA-F]{4}$/u.test(hex)) return toWellFormedUtf16(out)
+        out += String.fromCharCode(Number.parseInt(hex, 16))
+        i += 4
+        break
+      }
+      default:
+        out += esc
+        break
+    }
+  }
+  return toWellFormedUtf16(out)
+}
+
 function decodeToolArgs(raw: unknown): Record<string, unknown> {
   if (!isRecord(raw)) return {}
   const decoded: Record<string, unknown> = {}
@@ -254,7 +316,14 @@ function decodeToolArgs(raw: unknown): Record<string, unknown> {
         decoded[key] = JSON.parse(trimmed)
         continue
       } catch {
-        /* Keep the original string when it is not JSON. */
+        /* Fall through to truncated JSON string recovery when applicable. */
+      }
+    }
+    if (trimmed.startsWith('"')) {
+      const unescaped = unescapeTruncatedJsonString(trimmed)
+      if (unescaped !== undefined) {
+        decoded[key] = unescaped
+        continue
       }
     }
     decoded[key] = value

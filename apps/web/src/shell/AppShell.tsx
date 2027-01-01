@@ -1085,7 +1085,7 @@ export function AppShell({
                           onKeyDown={event => {
                             if (event.key === 'Escape' && !event.defaultPrevented) {
                               event.preventDefault()
-                              if (shell.inspectedSubagentId) shell.inspectSubagent(null)
+                              if (shell.inspectedSubagentId) shell.stepBackSubagent()
                               else closeInfoPage()
                             }
                           }}>
@@ -1147,7 +1147,7 @@ export function AppShell({
                           return
                         event.preventDefault()
                         overlayDismissed()
-                        if (shell.inspectedSubagentId) shell.inspectSubagent(null)
+                        if (shell.inspectedSubagentId) shell.stepBackSubagent()
                         else if (shell.homeInspector) shell.togglePanel()
                         else shell.closePanel()
                       }}>

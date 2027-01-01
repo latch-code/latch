@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Approval } from '@latch-code/protocol'
-import { Badge, Button, ChevronLeftGlyph, ChevronRightGlyph, IconButton, StatusWord } from '@latch-code/ui'
+import { Badge, BranchGlyph, Button, ChevronLeftGlyph, ChevronRightGlyph, Icon, IconButton, StatusWord } from '@latch-code/ui'
 import {
   asyncBackgroundBadge,
   SUBAGENT_STATUS,
@@ -10,18 +10,19 @@ import {
 } from '../components/SubagentRow.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
-import { subagentStepCount } from '../conversation.ts'
-import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
+import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import type { ObservedAgent } from './overviewAgents.ts'
 
 const COPY = defineCopy(
   {
     region: '子 Agent 对话',
+    breadcrumb: '子 Agent 层级',
     back: '返回',
+    overview: '概要',
+    mainChat: '主对话',
     previous: '上一个子 Agent',
     next: '下一个子 Agent',
-    parentPrefix: '由 ',
-    parentSuffix: ' 派出',
+    childrenCount: (count: number) => `${formatNumber(count)} 个子 Agent`,
     stopping: '正在停止…',
     unreported: '未报告状态',
     lastSeen: (status: string) => `上次：${status}`,
@@ -29,16 +30,20 @@ const COPY = defineCopy(
     stopName: (name: string) => `停止子 Agent ${name}`,
     tokensFact: (count: number) => `${formatNumber(count)} tokens`,
     approval: '查看此成员的审批',
+    autoRunning: '自动运行 · 只读',
+    readOnly: '只读记录',
     reveal: '定位到对话位置',
     followUp: '回主对话追问',
   },
   {
     region: 'Subagent conversation',
+    breadcrumb: 'Subagent path',
     back: 'Back',
+    overview: 'Overview',
+    mainChat: 'Main chat',
     previous: 'Previous subagent',
     next: 'Next subagent',
-    parentPrefix: 'Started by ',
-    parentSuffix: '',
+    childrenCount: (count: number) => plural(count, { one: '{n} subagent', other: '{n} subagents' }),
     stopping: 'Stopping…',
     unreported: 'No status reported',
     lastSeen: (status: string) => `Last seen: ${status}`,
@@ -46,6 +51,8 @@ const COPY = defineCopy(
     stopName: (name: string) => `Stop subagent ${name}`,
     tokensFact: (count: number) => `${formatNumber(count)} tokens`,
     approval: 'Review this member’s approval',
+    autoRunning: 'Runs on its own · Read-only',
+    readOnly: 'Read-only transcript',
     reveal: 'Locate in conversation',
     followUp: 'Follow up in main chat',
   },
@@ -55,7 +62,9 @@ export function SubagentInspector({
   row,
   approvals,
   connected,
+  returnsToPanel,
   onBack,
+  onClose,
   onInspect,
   onReveal,
   onReview,
@@ -65,7 +74,9 @@ export function SubagentInspector({
   row: ObservedAgent
   approvals: readonly Approval[]
   connected: boolean
+  returnsToPanel?: boolean | undefined
   onBack: () => void
+  onClose?: (() => void) | undefined
   onInspect: (id: string) => void
   onReveal: (id: string) => void
   onReview: (approvalId: string) => void
@@ -73,7 +84,9 @@ export function SubagentInspector({
   onFollowUp?: () => void
 }) {
   const locale = useLocale()
-  const { agent, message, siblingIds, parent, parentId, approval } = row
+  const { agent, message, siblingIds, parent, parentId, ancestors, approval, childCount } = row
+  const crumbTrail = ancestors.length > 0 ? ancestors : parent ? [{ id: parentId ?? '', title: parent }] : []
+  const rootCrumb = returnsToPanel === false ? COPY.mainChat : COPY.overview
   const [requested, setRequested] = useState(false)
   useEffect(() => {
     setRequested(false)
@@ -90,12 +103,9 @@ export function SubagentInspector({
       : { tone: 'neutral' as const, words: COPY.unreported }
   const stale = !connected && (status.tone === 'running' || status.tone === 'waiting' || stopping)
   const canStop = Boolean(onStop && connected && agent.stoppable && !stopping)
+  const isLive = connected && (agent.status === 'running' || agent.status === 'waiting')
 
-  const liveClock =
-    connected
-    && (agent.status === 'running' || agent.status === 'waiting')
-    && Boolean(agent.stats?.startedAt || message.startedAt || message.createdAt)
-  const stepsCount = useMemo(() => subagentStepCount(agent), [agent])
+  const liveClock = isLive && Boolean(agent.stats?.startedAt || message.startedAt || message.createdAt)
   const tokenTotal = agent.stats?.usage ? agent.stats.usage.inputTokens + agent.stats.usage.outputTokens : undefined
   const tokensFact = tokenTotal && tokenTotal > 0 ? COPY.tokensFact(tokenTotal) : undefined
 
@@ -113,7 +123,7 @@ export function SubagentInspector({
       ? agent.stats?.completedAt || message.completedAt || agent.status === 'running' || agent.status === 'waiting'
       : false,
   )
-  const hasMeta = Boolean(roleBadge || workspaceBadge || backgroundBadge || agent.model || stepsCount > 0 || tokensFact || hasTiming)
+  const hasMeta = Boolean(roleBadge || workspaceBadge || backgroundBadge || childCount > 0 || agent.model || tokensFact || hasTiming)
   const navRef = useRef<HTMLDivElement>(null)
   const backRef = useRef<HTMLButtonElement>(null)
   const pagerRef = useRef<HTMLSpanElement>(null)
@@ -229,18 +239,36 @@ export function SubagentInspector({
       </div>
 
       <div className="subagent-inspector-body">
-        {parent && (
-          <p className="subagent-inspector-parent">
-            {COPY.parentPrefix}
-            {parentId ? (
-              <button type="button" className="subagent-inspector-parent-link" onClick={() => onInspect(parentId)}>
-                <VisibleText text={parent} />
-              </button>
-            ) : (
-              <VisibleText text={parent} />
+        {crumbTrail.length > 0 && (
+          <nav className="subagent-inspector-crumbs" aria-label={COPY.breadcrumb}>
+            {onClose && (
+              <>
+                <button type="button" className="subagent-inspector-crumb" onClick={onClose}>
+                  {rootCrumb}
+                </button>
+                <Icon className="subagent-inspector-crumb-sep" icon={ChevronRightGlyph} size={12} />
+              </>
             )}
-            {COPY.parentSuffix}
-          </p>
+            {crumbTrail.flatMap((crumb, index) => [
+              crumb.id ? (
+                <button
+                  key={`crumb-${crumb.id}-${index}`}
+                  type="button"
+                  className="subagent-inspector-crumb"
+                  onClick={() => onInspect(crumb.id)}>
+                  <VisibleText text={crumb.title} />
+                </button>
+              ) : (
+                <span key={`crumb-text-${index}`} className="subagent-inspector-crumb-text">
+                  <VisibleText text={crumb.title} />
+                </span>
+              ),
+              <Icon key={`sep-${index}`} className="subagent-inspector-crumb-sep" icon={ChevronRightGlyph} size={12} />,
+            ])}
+            <span className="subagent-inspector-crumb-current">
+              <VisibleText text={agent.title} />
+            </span>
+          </nav>
         )}
 
         <div className="subagent-inspector-header">
@@ -278,19 +306,18 @@ export function SubagentInspector({
             )}
             {workspaceBadge && <Badge>{workspaceBadge}</Badge>}
             {backgroundBadge && <Badge>{backgroundBadge}</Badge>}
+            {childCount > 0 && (
+              <Badge className="subagent-inspector-children">
+                <Icon icon={BranchGlyph} size={12} />
+                {COPY.childrenCount(childCount)}
+              </Badge>
+            )}
             {agent.model && (
               <Badge>
                 <VisibleText text={agent.model} />
               </Badge>
             )}
-            <SubagentFacts
-              agent={agent}
-              message={message}
-              stepsCount={stepsCount}
-              live={liveClock}
-              className="subagent-inspector-facts"
-              tokensFact={tokensFact}
-            />
+            <SubagentFacts agent={agent} message={message} live={liveClock} className="subagent-inspector-facts" tokensFact={tokensFact} />
           </div>
         )}
 
@@ -309,14 +336,17 @@ export function SubagentInspector({
         )}
         <SubagentConversation key={row.id} agent={agent} parent={parent} approvals={approvals} frozen={!connected} onInspect={onInspect} />
         <div className="subagent-inspector-actions">
-          {onFollowUp && (
-            <Button size="xs" variant="outline" onClick={onFollowUp}>
-              {COPY.followUp}
+          <span className="subagent-inspector-readonly">{isLive ? COPY.autoRunning : COPY.readOnly}</span>
+          <span className="subagent-inspector-links">
+            <Button size="xs" variant="ghost" onClick={() => onReveal(row.id)}>
+              {COPY.reveal}
             </Button>
-          )}
-          <Button size="xs" variant="ghost" onClick={() => onReveal(row.id)}>
-            {COPY.reveal}
-          </Button>
+            {onFollowUp && (
+              <Button size="xs" variant="ghost" onClick={onFollowUp}>
+                {COPY.followUp}
+              </Button>
+            )}
+          </span>
         </div>
       </div>
     </section>

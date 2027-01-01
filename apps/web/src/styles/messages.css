@@ -958,6 +958,9 @@
   min-height: 30px;
   margin-right: 0;
 }
+.subagent-head > .subagent-toggle[data-active] {
+  background: var(--press);
+}
 .subagent-toggle > .kind-glyph {
   margin-right: 0;
 }
@@ -1115,13 +1118,39 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.subagent-delegation[data-compact] .user-bubble-text {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
 .subagent-nested-link {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) max-content max-content;
+  grid-template-columns: 16px minmax(0, 1fr) max-content 12px;
   align-items: center;
-  column-gap: var(--sp-8);
+  gap: var(--sp-2) var(--sp-8);
   width: 100%;
-  min-height: 30px;
+  min-height: 32px;
+  padding-block: var(--sp-4);
+}
+@media (pointer: coarse) {
+  .subagent-nested-link {
+    min-height: 44px;
+  }
+}
+.subagent-nested-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.subagent-nested-detail {
+  grid-column: 2 / -1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* An opened run or section: its steps on a rail of their own, with breathing room between rows and before each new thought. */

@@ -41,7 +41,7 @@ import {
   type TokenUsage,
   type ToolKind,
 } from '@latch-code/protocol'
-import { appliedDiffs } from '../conversation.ts'
+import { appliedDiffs, subagentStepCount } from '../conversation.ts'
 import { parseDuration } from '../core/hostClock.ts'
 import { inferHomePrefix, isSecretUncoveredPath, normalizeUncoveredPath } from './changes/uncoveredPaths.ts'
 import { cachedToolTiming } from './contextToolStats.ts'
@@ -1452,7 +1452,7 @@ export function projectRichSessionActivity(opts: ActivityProjectionOptions): {
       const sub = message.subagent
       const key = sub.continuationOf ?? message.id
       const existing = subagentMap.get(key)
-      const stepTools = sub.stats?.toolCount ?? (Array.isArray(sub.steps) ? sub.steps.filter(s => s.role === 'tool').length : 0)
+      const stepTools = subagentStepCount(sub)
       const startMs = Date.parse(sub.stats?.startedAt ?? message.startedAt ?? '')
       const endMs = Date.parse(sub.stats?.completedAt ?? message.completedAt ?? '')
       const durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs ? Math.round(endMs - startMs) : undefined

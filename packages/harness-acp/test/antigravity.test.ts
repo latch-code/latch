@@ -3616,3 +3616,53 @@ it('allows switching process-restarting turbo mode mid-turn without blocking and
   expect(turn4.config?.find(option => option.category === 'mode')?.currentValue).toBe('auto')
   expect(turn4.config?.find(option => option.category === 'mode')?.source).toBeUndefined()
 })
+
+it('unescapes truncated JSON string arguments in compact subagent transcripts without exposing raw quotes or \\n', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-trunc-args-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const appDir = join(cliHome, '.gemini', 'antigravity-cli')
+  const coordinatorId = 'cccccccc-1111-4111-8111-cccccccccccc'
+  const workerId = 'dddddddd-2222-4222-8222-dddddddddddd'
+  const place = { home: cliHome, uid: process.getuid!(), args: ['acp'], redact: (s: string) => s, leaves: new Map() }
+  const writeTranscript = async (id: string, rows: unknown[]) => {
+    const dir = join(appDir, 'brain', id, '.system_generated', 'logs')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'transcript.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  }
+
+  await writeTranscript(workerId, [
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 1,
+      status: 'DONE',
+      tool_calls: [{ name: 'read_file', args: { Path: '"/repo/apps/host/src/server.ts"', StartLine: '11545' } }],
+    },
+  ])
+  // Simulate Antigravity compact transcript truncating an oversized JSON-serialized Prompt string mid-literal.
+  await writeTranscript(coordinatorId, [
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 1,
+      status: 'DONE',
+      tool_calls: [
+        {
+          name: 'invoke_subagent',
+          args: {
+            Role: '"Improvement Investigation Worker"',
+            TypeName: '"DeepInvestigatorImprovementWorker"',
+            Prompt:
+              '"<original_task>\\n**Task**:\\n/boost 盘点安全与体验冲突\\n\\n**Additional Context**:\\n前序对话背景:\\n\\u4e2d\\u6587\\',
+          },
+        },
+      ],
+    },
+    { type: 'GENERIC', step_index: 2, status: 'DONE', content: `{"conversationId":"${workerId}"}` },
+  ])
+
+  const snap = await readAntigravitySubagent(place, coordinatorId)
+  const nested = snap?.steps.find(step => step.subagent)?.subagent
+  expect(nested?.title).toBe('Improvement Investigation Worker')
+  expect(nested?.prompt).toBe('<original_task>\n**Task**:\n/boost 盘点安全与体验冲突\n\n**Additional Context**:\n前序对话背景:\n中文')
+  expect(nested?.prompt).not.toContain('\\n')
+  expect(nested?.prompt?.startsWith('"')).toBe(false)
+})

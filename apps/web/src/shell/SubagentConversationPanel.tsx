@@ -46,7 +46,8 @@ export function SubagentConversationPanel({ shell, id }: { shell: ShellState; id
       panel.current.querySelector('button')?.focus({ preventScroll: true })
     }
   }, [id, hasRow])
-  const back = () => shell.inspectSubagent(null)
+  const close = () => shell.inspectSubagent(null)
+  const back = () => shell.inspectSubagent(row?.parentId ?? null)
   const connected = shell.connection === 'connected'
   return (
     <div className="subagent-reader" ref={panel}>
@@ -56,7 +57,9 @@ export function SubagentConversationPanel({ shell, id }: { shell: ShellState; id
           row={row}
           approvals={detail.approvals}
           connected={connected}
+          returnsToPanel={shell.workspacePanelOpen}
           onBack={back}
+          onClose={close}
           onInspect={shell.inspectSubagent}
           onReveal={() => {
             if (shell.revealContextRow(detail.summary.id, 'subagent', row.rootId)) shell.leaveSubagentForChat()

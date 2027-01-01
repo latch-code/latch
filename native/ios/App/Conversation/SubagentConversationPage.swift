@@ -268,13 +268,14 @@ private struct SubagentDetail: View {
                     }
                 }
             }
-            let hasStats = row.stepCount > 0 || row.durationMs != nil || (live && row.startedAt != nil) || (row.tokens ?? 0) > 0
+            let childCount = row.steps.filter { if case .object = $0["subagent"] { return true }; return false }.count
+            let hasStats = childCount > 0 || row.durationMs != nil || (live && row.startedAt != nil) || (row.tokens ?? 0) > 0
             if hasStats {
                 HStack(spacing: 12) {
-                    if row.stepCount > 0 {
+                    if childCount > 0 {
                         HStack(spacing: 4) {
-                            Image(systemName: "list.bullet").font(PhoneIcon.mark).accessibilityHidden(true)
-                            Text("\(row.stepCount) 步").monospacedDigit()
+                            Image(systemName: "arrow.triangle.branch").font(PhoneIcon.mark).accessibilityHidden(true)
+                            Text("\(childCount) 个子 Agent").monospacedDigit()
                         }
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(PhoneTheme.muted)
@@ -388,18 +389,33 @@ private struct SubagentDetail: View {
 
     @ViewBuilder private func stepRow(_ step: NativeJSON, title: String, sender: String) -> some View {
         if case .object = step["subagent"], let id = step["id"].string {
+            let approval = model.detail["approvals"].array.first { $0["subagentId"].string == id }
+            let nested = PhoneSubagents.row(step, requested: model.subagentStops.contains(id), canStop: false, approval: approval)
             NavigationLink(value: SubagentDestination(session: target.session, path: target.path + [id])) {
                 PhoneNavigationLabel {
-                    HStack(spacing: 8) {
-                        let approval = model.detail["approvals"].array.first { $0["subagentId"].string == id }
-                        let nested = PhoneSubagents.row(step, requested: model.subagentStops.contains(id), canStop: false, approval: approval)
-                        SubagentLeadingMark(rawStatus: nested?.rawStatus, waiting: nested?.waiting == true, stopping: nested?.stopping == true, connected: model.connected)
-                        Text(PhoneConversation.visible(step["subagent"]["title"].string ?? "子 Agent"))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(PhoneTheme.ink)
-                        Spacer(minLength: 4)
-                        if let nested, let status = nested.status {
-                            SubagentStatusBadge(status: status, rawStatus: nested.rawStatus, waiting: nested.waiting, stopping: nested.stopping, connected: model.connected, compact: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            SubagentLeadingMark(rawStatus: nested?.rawStatus, waiting: nested?.waiting == true, stopping: nested?.stopping == true, connected: model.connected)
+                            Text(PhoneConversation.visible(step["subagent"]["title"].string ?? "子 Agent"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(PhoneTheme.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if let ms = nested?.durationMs, let duration = PhoneSubagents.formatDuration(seconds: Double(ms) / 1000) {
+                                Text(duration).font(.caption2.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
+                            } else if nested?.rawStatus == "running" && model.connected && nested?.stopping != true, let startedAt = nested?.startedAt {
+                                SubagentElapsedText(since: startedAt, clockOffset: model.hostClockOffset)
+                            }
+                            if let nested, let status = nested.status {
+                                SubagentStatusBadge(status: status, rawStatus: nested.rawStatus, waiting: nested.waiting, stopping: nested.stopping, connected: model.connected, compact: true)
+                            }
+                        }
+                        if let detail = nested?.ticker, !detail.isEmpty {
+                            Text(PhoneConversation.visible(detail))
+                                .font(PhoneTheme.caption)
+                                .foregroundStyle(PhoneTheme.muted)
+                                .lineLimit(1)
+                                .padding(.leading, 22)
                         }
                     }
                 }

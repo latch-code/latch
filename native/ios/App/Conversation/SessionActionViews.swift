@@ -204,9 +204,6 @@ struct SubagentRowView: View {
                                     .phoneMark()
                             }
                             Spacer(minLength: 4)
-                            if row.stepCount > 0 {
-                                Text("\(row.stepCount) 步").font(.caption.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
-                            }
                             if let ms = row.durationMs, let duration = PhoneSubagents.formatDuration(seconds: Double(ms) / 1000) {
                                 Text(duration).font(.caption.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
                             } else if live, let startedAt = row.startedAt {

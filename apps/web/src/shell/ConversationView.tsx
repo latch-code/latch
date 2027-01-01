@@ -1350,6 +1350,7 @@ export function ConversationView({
                                                           {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
                                                           onReveal={reading.reveal}
                                                           onInspectSubagent={shell.inspectSubagent}
+                                                          inspectedSubagentId={shell.inspectedSubagentId}
                                                           contextToolMessageId={shell.contextToolMessageId}
                                                           findOpen={searching}
                                                           revealMessageId={shell.revealMessageId}

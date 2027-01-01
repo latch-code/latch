@@ -142,6 +142,7 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
   }
   const agentSection = {
     connected,
+    inspectedSubagentId: shell.inspectedSubagentId,
     harnesses: shell.catalog?.harnesses ?? [],
     actions: {
       openSession: (id: string) => shell.choose(id, showConversation),
