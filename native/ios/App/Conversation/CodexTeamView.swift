@@ -130,7 +130,8 @@ struct CodexTeamView: View {
             }
             .buttonStyle(.plain)
         }
-        if let requestID = chosen.userMessageId, let request = model.transcriptTurns.turns.first(where: { $0.user?["id"].string == requestID })?.user?["text"].string {
+        if let requestID = chosen.userMessageId, let asked = model.transcriptTurns.turns.first(where: { $0.user?["id"].string == requestID })?.user,
+           asked["ownTurn"] == .null, let request = asked["text"].string {
             let words = request.replacingOccurrences(of: Self.request, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
             Text(PhoneConversation.visible(words.isEmpty ? request : words))
                 .font(.subheadline)

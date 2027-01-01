@@ -93,7 +93,7 @@ struct WorkItemStartSheet: View {
                             get: { choice.permission ?? control.rows.first(where: \.current)?.value ?? "" },
                             set: { choice.permission = $0.isEmpty ? nil : $0 }
                         )) {
-                            ForEach(control.rows, id: \.value) { row in
+                            OptionSections(rows: control.rows, title: nil) { row in
                                 Text(PhoneConversation.visible(row.name)).tag(row.value)
                             }
                         }

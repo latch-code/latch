@@ -12,11 +12,14 @@ func phoneSlashFixture(_ input: Data) throws -> [String: Any] {
         guard let token = PhoneSlash.token(item["draft"].string ?? "", caret: item["caret"].integer.map(Int.init)) else { return NSNull() }
         return ["query": token.query, "start": token.start, "end": token.end, "initial": token.initial] as [String: Any]
     }
+    let builtin = NativeJSON.object(["capabilities": .object(["permission": .object(["enforcement": .string("latch")])]),
+        "extensionSupport": .object(["reports": .array([.string("commands")])])])
+    let external = NativeJSON.object(["capabilities": .object(["permission": .object(["enforcement": .string("harness")])])])
     let actions: [Any] = vectors["actions"].array.map { item in
-        guard let action = PhoneSlash.actionOf(item["draft"].string ?? "") else { return NSNull() }
+        guard let action = PhoneSlash.actionOf(item["draft"].string ?? "", harness: builtin) else { return NSNull() }
         return ["name": action.action.rawValue, "argument": action.argument]
     }
-    var context = PhoneSlashContext(bodyOpen: true, canRun: true)
+    var context = PhoneSlashContext(bodyOpen: true, canRun: true, harness: builtin)
     context.harnessId = "native-fixture"; context.projectId = "project-a"; context.session = true
     let commands = (0..<200).map { NativeJSON.object(["name": .string("command\($0)")]) }
     let all = PhoneSlash.menu("/", commands: commands, templates: [], context: context)!
@@ -27,8 +30,18 @@ func phoneSlashFixture(_ input: Data) throws -> [String: Any] {
     let reserved = PhoneSlash.menu("/", commands: raw, templates: [], context: context)!
     guard reserved.options.filter({ $0.kind == .command && $0.unavailable == nil }).map(\.label) == ["/init"],
           reserved.options.first?.description == "A\\u{202E}B" else { throw NativeFailure.invalidRecord }
+    // In any other Harness `/` is its own: every reported name is listed, and none of Latch's is listed or intercepted.
+    var own = PhoneSlashContext(bodyOpen: true, canRun: true, harness: external)
+    own.session = true; own.actions = Set(PhoneSlashAction.allCases)
+    guard PhoneSlash.menu("/", commands: raw, templates: [], context: own)?.options.map(\.label) == ["/clear", "/MODEL", "/init"],
+          PhoneSlash.menu("/think", commands: raw, templates: [], context: own)?.namesAction == false,
+          PhoneSlash.menu("/think", commands: raw, templates: [], context: context)?.namesAction == true,
+          PhoneSlash.menu("/", commands: commands + raw, templates: [], context: own)?.options.count == 203 else { throw NativeFailure.invalidRecord }
     for action in PhoneSlashAction.allCases {
-        guard case .unavailable = PhoneSlash.action("/" + action.rawValue, context: context) else { throw NativeFailure.invalidRecord }
+        guard case .unavailable = PhoneSlash.action("/" + action.rawValue, context: context),
+              PhoneSlash.action("/" + action.rawValue, context: own).isText,
+              PhoneSlash.actionOf("/" + action.rawValue, harness: external) == nil,
+              PhoneSlash.actionOf("/" + action.rawValue, harness: .null) == nil else { throw NativeFailure.invalidRecord }
     }
     context.actions = [.model]
     guard case let .open(action, argument) = PhoneSlash.action("／MODEL fixture", context: context), action == .model, argument == "fixture" else { throw NativeFailure.invalidRecord }
@@ -69,7 +82,7 @@ func phoneSlashFixture(_ input: Data) throws -> [String: Any] {
     let native: [NativeJSON] = [.object(["name": .string("compact"), "idleOnly": .bool(true)]), .object(["name": .string("status")])]
     var unsupported = PhoneSlashContext(bodyOpen: true, canRun: true, harness: .object(["extensionSupport": .object(["reports": .array([])])]))
     unsupported.session = true
-    let draftContext = PhoneSlashContext(bodyOpen: true, canRun: true)
+    let draftContext = PhoneSlashContext(bodyOpen: true, canRun: true, harness: external)
     var readingDraft = draftContext; readingDraft.readingCommands = true
     var previousDraft = draftContext; previousDraft.commandSource = "previous-session"
     var harnessDraft = draftContext; harnessDraft.commandSource = "harness"
@@ -77,20 +90,28 @@ func phoneSlashFixture(_ input: Data) throws -> [String: Any] {
           PhoneSlash.menu("/", commands: nil, templates: [], context: readingDraft)?.commandNotice == "正在读取命令列表…",
           PhoneSlash.menu("/", commands: [], templates: [], context: previousDraft)?.commandNotice == "上次会话没有列出命令",
           PhoneSlash.menu("/", commands: [], templates: [], context: harnessDraft)?.commandNotice == "当前 Harness 没有列出命令",
-          PhoneSlash.menu("/", commands: nil, templates: [], context: context)?.commandNotice == "当前连接尚未提供命令列表",
-          PhoneSlash.menu("/", commands: [], templates: [], context: context)?.commandNotice == "当前会话没有可用的 Harness 命令",
+          PhoneSlash.menu("/", commands: nil, templates: [], context: own)?.commandNotice == "当前连接尚未提供命令列表",
+          PhoneSlash.menu("/", commands: [], templates: [], context: own)?.commandNotice == "当前会话没有可用的 Harness 命令",
           PhoneSlash.menu("/", commands: nil, templates: [], context: unsupported)?.commandNotice == "当前接入方式不提供 Harness 命令",
+          // Latch's own actions are the built-in Harness's commands: nothing says that it has none.
+          PhoneSlash.menu("/", commands: nil, templates: [], context: context)?.commandNotice == nil,
+          PhoneSlash.menu("/", commands: [], templates: [], context: context)?.commandNotice == nil,
           PhoneSlash.menu("/", commands: native, templates: [], context: unsupported)?.options.first?.label == "/compact",
           PhoneSlash.menu("/", commands: native, templates: [], context: unsupported)?.commandNotice == nil,
           PhoneSlash.menu("/", commands: [], templates: [], context: context)?.options.contains(where: { $0.label == "/compact" }) == false,
           PhoneSlash.menu("/compact", commands: [], templates: [], context: context)?.options.first?.unavailable == "这个 Harness 尚不支持",
           PhoneSlash.menu("/compact", commands: nil, templates: [], context: context)?.options.contains(where: { $0.label == "/compact" }) == false
     else { throw NativeFailure.invalidRecord }
-    context.running = true
-    let running = PhoneSlash.menu("/", commands: native, templates: [], context: context)!
-    guard running.options[0].label == "/status", running.options[1].label == "/compact",
-          running.options[1].unavailable == "这一轮结束后可用" else { throw NativeFailure.invalidRecord }
-    context.running = false; context.firstTurn = true
+    own.running = true
+    let running = PhoneSlash.menu("/", commands: native, templates: [], context: own)!
+    let named: [NativeJSON] = [.object(["name": .string("clear"), "aliases": .array([.string("reset"), .string("new")])])]
+    // A command sent during a turn waits in the queue, so none is held back.
+    guard running.options.map(\.label) == ["/compact", "/status"], running.options.allSatisfy({ $0.unavailable == nil }),
+          let byAlias = PhoneSlash.menu("/reset", commands: named, templates: [], context: own), byAlias.options.first?.label == "/clear",
+          PhoneSlash.complete(byAlias, optionId: byAlias.options[0].id, draft: "/reset", caret: 6, enabled: true)?.text == "/clear ",
+          PhoneSlash.menu("/renew", commands: named, templates: [], context: own)?.options.isEmpty == true
+    else { throw NativeFailure.invalidRecord }
+    context.firstTurn = true
     guard PhoneSlash.menu("/compact", commands: native, templates: [], context: context)?.options.first?.unavailable == "第一条消息之后可用" else { throw NativeFailure.invalidRecord }
     context.firstTurn = false; context.pending = true
     guard PhoneSlash.menu("/", commands: native, templates: templates, context: context)?.options.allSatisfy({ $0.unavailable != nil }) == true,

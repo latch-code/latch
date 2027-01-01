@@ -850,6 +850,38 @@ struct ClearingDrawer: View {
     }
 }
 
+/**
+ * The values of a Harness's setting in a menu or a list, under its own headings. `title` heads the values without one, and
+ * with `prefixed` it goes before every heading, where another account's values follow in the same menu.
+ */
+struct OptionSections<Row: Identifiable & Sendable, Content: View>: View {
+    private let groups: [PhoneOptionGroup<Row>]
+    private let title: String?
+    private let prefixed: Bool
+    private let content: (Row) -> Content
+
+    init(rows: [Row], title: String?, prefixed: Bool = false, @ViewBuilder content: @escaping (Row) -> Content) where Row == PhoneConfigRow {
+        self.init(groups: PhoneOptionGroups.of(rows), title: title, prefixed: prefixed, content: content)
+    }
+    init(picks: [Row], title: String?, @ViewBuilder content: @escaping (Row) -> Content) where Row == PhoneConfigPick {
+        self.init(groups: PhoneOptionGroups.of(picks), title: title, prefixed: false, content: content)
+    }
+    private init(groups: [PhoneOptionGroup<Row>], title: String?, prefixed: Bool, content: @escaping (Row) -> Content) {
+        self.groups = groups; self.title = title; self.prefixed = prefixed; self.content = content
+    }
+    var body: some View {
+        ForEach(groups) { group in
+            if let words = words(group.title) { Section(words) { ForEach(group.rows, content: content) } }
+            else if groups.count == 1 { ForEach(group.rows, content: content) }
+            else { Section { ForEach(group.rows, content: content) } }
+        }
+    }
+    private func words(_ heading: String?) -> String? {
+        guard let heading else { return title }
+        return prefixed ? [title, heading].compactMap { $0 }.joined(separator: " · ") : heading
+    }
+}
+
 /** 权限, 模型 and 思考 the Harness reported for this session, each its own menu in the input box. */
 struct ConfigChips: View {
     @EnvironmentObject private var model: PhoneModel
@@ -864,16 +896,15 @@ struct ConfigChips: View {
             Menu {
                 let main = control.rows.filter { !$0.more }, more = control.rows.filter(\.more)
                 let scoped = control.kind == .model && !accounts.isEmpty
-                Section(scoped ? model.engineName(model.runningEngine(model.detail["summary"])) : control.title) { ForEach(main) { row in rowButton(control, row) } }
-                if !more.isEmpty { Menu("更多") { ForEach(more) { row in rowButton(control, row) } } }
+                OptionSections(rows: main, title: scoped ? model.engineName(model.runningEngine(model.detail["summary"])) : control.title,
+                    prefixed: scoped) { row in rowButton(control, row) }
+                if !more.isEmpty { Menu("更多") { OptionSections(rows: more, title: nil) { row in rowButton(control, row) } } }
                 if scoped {
                     ForEach(accounts) { account in
-                        Section(account.name) {
-                            ForEach(account.rows) { row in
-                                Button(row.name) { Task { await model.setAccount(account.account, value: row.value) } }
-                                    .disabled(blocked != nil)
-                                    .accessibilityHint(blocked ?? account.storeWords)
-                            }
+                        OptionSections(rows: account.rows, title: account.name, prefixed: true) { row in
+                            Button(row.name) { Task { await model.setAccount(account.account, value: row.value) } }
+                                .disabled(blocked != nil)
+                                .accessibilityHint(blocked ?? account.storeWords)
                         }
                     }
                     if let blocked { Section { Text(blocked) } }

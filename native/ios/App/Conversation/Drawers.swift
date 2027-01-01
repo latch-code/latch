@@ -469,13 +469,16 @@ struct QuestionDrawer: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(PhoneConversation.visible(item["label"].string ?? "") + (item["optional"].bool ? "（选填）" : ""))
                             .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                        if !item["options"].array.isEmpty && PhoneQuestionField.hint(item) != nil { limitLine(item) }
                         ForEach(item["options"].array, id: \.id) { option in optionRow(option, question: item).disabled(!mayEditAnswers) }
                         if mayEditAnswers && item["input"].string != "options" { textAnswer(item, id: id) }
                         else if asyncReply != nil && awaitingThisAnswer, let text = other[id], !text.isEmpty {
                             Text(PhoneConversation.visible(text)).font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                         }
                     }
-                }.id(id)
+                }
+                // Two cards may name their questions alike; a field keeps the keyboard it was made with.
+                .id([questionId ?? "", id])
                 if !model.connected && !model.showsReconnectingBanner {
                     Text("\(model.currentComputerName) 不在线，已选内容会保留，连上后可提交").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -508,12 +511,8 @@ struct QuestionDrawer: View {
     private var asyncSession: String? { asyncReply == nil ? nil : sessionId }
     private func restoreDraft(for id: String?) {
         guard let id, let saved = model.questionDrafts[id], saved.asyncSession == asyncSession else {
-            page = 0; choices = [:]; other = [:]; writing = false; collapsed = false
-            for item in items {
-                if let key = item["id"].string, let initial = item["initialText"].string, item["input"].string != "options" {
-                    other[key] = initial
-                }
-            }
+            page = 0; writing = false; collapsed = false
+            (choices, other) = PhoneQuestionField.opening(question)
             return
         }
         page = items.indices.contains(saved.page) ? saved.page : 0
@@ -556,19 +555,22 @@ struct QuestionDrawer: View {
         let note = item["input"].string == "note" && !(choices[id] ?? []).isEmpty
         let label = note ? "补充说明" : item["options"].array.isEmpty ? "你的回答" : "其他答案"
         if writing || item["options"].array.isEmpty || other[id] != nil {
-            if let hint = PhoneQuestionField.numberHint(item) {
-                Text(hint).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            let kind = PhoneQuestionField.kind(item)
+            HStack(spacing: 0) {
+                LocalTextEditor(text: Binding(get: { other[id] ?? "" }, set: { text in
+                    other[id] = text
+                    if !text.isEmpty && !item["multiple"].bool && item["input"].string != "note" { choices[id] = nil }
+                    persistDraft()
+                }), placeholder: label, keyboard: keyboard(kind))
+                    .accessibilityLabel(label)
+                    .padding(10)
+                if kind == .date || kind == .dateTime {
+                    QuestionDateButton(text: other[id] ?? "", kind: kind) { other[id] = $0; persistDraft() }
+                }
             }
-            LocalTextEditor(text: Binding(get: { other[id] ?? "" }, set: { text in
-                other[id] = text
-                if !text.isEmpty && !item["multiple"].bool && item["input"].string != "note" { choices[id] = nil }
-                persistDraft()
-            }), placeholder: label)
-                .accessibilityLabel(label)
-                .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
-            if let problem = PhoneQuestionField.problem(item, text: other[id] ?? "") {
-                Text(problem).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
-            }
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+            // Beside options the line of limits stands over them.
+            if item["options"].array.isEmpty || PhoneQuestionField.hint(item) == nil { limitLine(item) }
         } else {
             Button { writing = true; persistDraft() } label: {
                 Label(note ? "补充说明" : "填写其他答案", systemImage: "square.and.pencil")
@@ -577,15 +579,65 @@ struct QuestionDrawer: View {
             }.buttonStyle(.plain)
         }
     }
+    /** The limits of a question and what is wrong with the answer take turns in one line, so nothing moves while typing. */
+    @ViewBuilder private func limitLine(_ item: NativeJSON) -> some View {
+        let problem = problem(item)
+        if let words = problem ?? PhoneQuestionField.hint(item) {
+            Text(words).font(PhoneTheme.caption).monospacedDigit().foregroundStyle(problem == nil ? PhoneTheme.muted : PhoneTheme.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    private func problem(_ item: NativeJSON) -> String? {
+        guard let id = item["id"].string else { return nil }
+        return PhoneQuestionField.problem(item, chosen: choices[id]?.count ?? 0, text: other[id] ?? "")
+    }
+    private func keyboard(_ kind: PhoneQuestionField.Kind) -> UIKeyboardType {
+        switch kind {
+        case .words: .default
+        case .email: .emailAddress
+        case .uri: .URL
+        // The number pads have no minus, exponent or colon.
+        case .number, .date, .dateTime: .numbersAndPunctuation
+        }
+    }
     private func answered(_ item: NativeJSON) -> Bool {
         guard let id = item["id"].string else { return false }
         let text = (other[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if PhoneQuestionField.problem(item, text: text) != nil { return false }
+        if problem(item) != nil { return false }
         return item["optional"].bool || !(choices[id] ?? []).isEmpty || !text.isEmpty
     }
     private func answer(decline: Bool = false) {
         guard let id = questionId, let payload = PhoneQuestionField.submission(question, choices: choices, other: other, decline: decline) else { return }
         Task { await model.mutate(.post, path: "/link/api/tasks/\(sessionId)/questions/\(id)/answer", fields: payload, context: room ?? work?.decision(in: model)) }
+    }
+}
+
+/** Picks the day or moment a question asks for and writes it into the field beside it. */
+private struct QuestionDateButton: View {
+    let text: String
+    let kind: PhoneQuestionField.Kind
+    let write: (String) -> Void
+    @State private var shown = false
+
+    var body: some View {
+        Button {
+            // The picker opens on today, and a press on a day already chosen reports nothing.
+            if PhoneQuestionField.date(text, kind: kind) == nil { write(PhoneQuestionField.text(.now, kind: kind)) }
+            shown = true
+        } label: {
+            Label("选日期", systemImage: "calendar").labelStyle(.iconOnly).font(PhoneIcon.action).foregroundStyle(PhoneTheme.ink2)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $shown, arrowEdge: .bottom) {
+            DatePicker("", selection: Binding(get: { PhoneQuestionField.date(text, kind: kind) ?? .now },
+                                              set: { write(PhoneQuestionField.text($0, kind: kind)) }),
+                       displayedComponents: kind == .date ? [.date] : [.date, .hourAndMinute])
+                .datePickerStyle(.graphical).labelsHidden()
+                .environment(\.calendar, Calendar(identifier: .gregorian))
+                .frame(width: 320).padding(12)
+                .presentationCompactAdaptation(.popover)
+        }
     }
 }
 

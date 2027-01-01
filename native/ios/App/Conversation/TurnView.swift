@@ -99,7 +99,9 @@ struct TurnView: View, Equatable {
             if let words = PhoneConversation.origin(turn) {
                 Text(words).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .trailing)
             }
-            if let user = turn.user {
+            if let own = PhoneConversation.ownTurn(turn) {
+                TimelineDivider(words: own.words, symbol: own.timer ? "alarm" : nil)
+            } else if let user = turn.user {
                 if let teamCard { TeamResultsView(message: user, card: teamCard) }
                 else if external != nil { LarkIncomingBubble(message: user) }
                 else {
@@ -138,16 +140,14 @@ struct TurnView: View, Equatable {
                 Group {
                     switch entry.element {
                     case let .work(_, items):
-                        if !folds || unfolded {
-                            let gathered = PhoneSubagents.gather(items)
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(PhoneConversation.keyed(gathered, key: \.key)) { row in
-                                    switch row.element {
-                                    case let .group(messages):
-                                        SubagentGroupView(messages: messages, frozen: frozen)
-                                    case let .work(item):
-                                        WorkRow(session: session, item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
-                                    }
+                        let gathered = PhoneSubagents.gather(items)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(PhoneConversation.keyed(gathered, key: \.key)) { row in
+                                switch row.element {
+                                case let .group(messages):
+                                    SubagentGroupView(messages: messages, frozen: frozen)
+                                case let .work(item):
+                                    WorkRow(session: session, item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
                                 }
                             }
                         }
@@ -209,9 +209,7 @@ struct TurnView: View, Equatable {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
-                            if !message["suggestedQuestions"].array.isEmpty {
-                                SuggestedReplies(items: message["suggestedQuestions"].array, result: message["suggestedAnswer"])
-                            }
+                            if let questions = PhoneQuestionRecord(reply: message) { QuestionRecordView(record: questions) }
                             messageCards(message)
                             ReplyAttachments(message: message, open: open)
                         }
@@ -232,12 +230,16 @@ struct TurnView: View, Equatable {
                             messageCards(message)
                         }.frame(maxWidth: .infinity, alignment: .trailing)
                     case let .note(message):
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(message["text"].string ?? "").font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
-                            if !running, let id = message["id"].string, reseedNote == id {
-                                Button("带文字记录重新开始") { Task { await phone.model?.reseedSession() } }
-                                    .buttonStyle(PhoneActionStyle(.secondary))
-                                    .disabled(reseedBlocked)
+                        if let answered = PhoneQuestionRecord(asked: message) {
+                            QuestionRecordView(record: answered)
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(PhoneConversation.withoutCode(message["text"].string ?? "")).font(PhoneTheme.caption).foregroundStyle(message["state"].string == "failed" ? PhoneTheme.red : PhoneTheme.muted)
+                                if !running, let id = message["id"].string, reseedNote == id {
+                                    Button("带文字记录重新开始") { Task { await phone.model?.reseedSession() } }
+                                        .buttonStyle(PhoneActionStyle(.secondary))
+                                        .disabled(reseedBlocked)
+                                }
                             }
                         }
                     }
@@ -308,34 +310,29 @@ struct TurnView: View, Equatable {
     }
 }
 
-private struct SuggestedReplies: View {
-    let items: [NativeJSON]
-    let result: NativeJSON
+/** One line for an agent's questions, which opens to what was asked and answered. */
+private struct QuestionRecordView: View {
+    let record: PhoneQuestionRecord
 
-    private var summary: String {
-        if result["declined"].bool { return "已跳过提问" }
-        if result["answers"].array.isEmpty { return "查看 \(items.count) 个问题" }
-        return "已回答 \(result["answers"].array.count) 题"
-    }
     var body: some View {
-        DisclosureGroup(summary) {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(items.prefix(10).enumerated()), id: \.offset) { index, question in
-                    if let title = question["title"].string {
-                        Text(PhoneConversation.visible(title)).font(.subheadline).foregroundStyle(PhoneTheme.ink)
-                        if let answer = result["answers"].array.first(where: { $0["questionId"].string == "q\(index)" }) {
-                            let values = answer["choices"].array.compactMap(\.string) + [answer["other"].string].compactMap { $0 }
-                            Text(PhoneConversation.visible(values.joined(separator: "、"))).foregroundStyle(PhoneTheme.ink2)
-                        } else if result != .null {
-                            Text("已跳过").foregroundStyle(PhoneTheme.muted)
-                        } else {
-                            ForEach(Array(question["options"].array.prefix(20).enumerated()), id: \.offset) { _, option in
-                                Text("• " + PhoneConversation.visible(option.string ?? "")).foregroundStyle(PhoneTheme.ink2)
+        Group {
+            if record.rows.isEmpty { Text(record.words) } else {
+                DisclosureGroup(record.words) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(record.rows.enumerated()), id: \.offset) { _, row in
+                            Text(row.title).font(.subheadline).foregroundStyle(PhoneTheme.ink)
+                            switch row.answer {
+                            case let .given(answer): Text(answer).foregroundStyle(PhoneTheme.ink2)
+                            case .skipped: Text("已跳过").foregroundStyle(PhoneTheme.muted)
+                            case let .open(options):
+                                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                                    Text("• " + option).foregroundStyle(PhoneTheme.ink2)
+                                }
                             }
                         }
-                    }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .font(PhoneTheme.caption)
         .foregroundStyle(PhoneTheme.muted)

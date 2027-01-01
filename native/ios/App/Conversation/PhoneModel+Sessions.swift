@@ -312,7 +312,7 @@ extension PhoneModel {
     /** Attachments keep the session and, for an immediate steer, the turn selected before the upload. */
     @discardableResult func send(text: String, followUp: PhoneFollowUp = .send, steerRun: String? = nil, nextModel: PhoneModelChoice? = nil,
         attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, draftOwner: UUID? = nil,
-        autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
+        autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false, keepsClearing: Bool = false) async -> Bool {
         let queue = followUp == .queue, steer = followUp == .steer
         awayFirstNew = nil
         guard transportReady else {
@@ -372,7 +372,7 @@ extension PhoneModel {
             if steer { fields["steer"] = .bool(true) }
             else if queue { fields["queue"] = .bool(true) }
             else if sessionId == nil { fields["mode"] = .string("agent") }
-            let fresh = sessionId.map { clearing.contains($0) && !queue && !steer } ?? false
+            let fresh = sessionId.map { clearing.contains($0) && !queue && !steer && !keepsClearing } ?? false
             if fresh { fields["freshContext"] = .bool(true) }
             if !fileRefs.isEmpty {
                 guard let selected else { throw NativeFailure.forbidden }
@@ -384,6 +384,11 @@ extension PhoneModel {
             if sent, fresh, pending.isEmpty, let selected { clearing.remove(selected) }
             return sent
         } catch { noteWriteFailure(error); report(error); return false }
+    }
+    /** A press on the goal strip: the Harness's own command as the person's message. Their draft and 清空上下文 wait for what they type. */
+    func runGoalCommand(_ command: String, session: String) async {
+        guard sessionId == session, detail["summary"]["id"].string == session, pending.isEmpty, !busy else { return }
+        await send(text: command, followUp: PhoneSessionGoal.followUp(currentSummary != .null ? currentSummary : detail["summary"]), keepsClearing: true)
     }
     func sendTeamRound(_ round: PhoneMemberMentions.Round, draft: String, session: String, hasMaterials: Bool) async -> Bool {
         guard round.reason == nil, sessionId == session, detail["summary"]["id"].string == session, pending.isEmpty,

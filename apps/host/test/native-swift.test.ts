@@ -50,7 +50,9 @@ import {
   NOT_ACCEPTED_5XX,
   TEAM_RETURN_HEADING,
   pairRoute,
+  questionProblem,
   rejectionNote,
+  type AgentQuestion,
   type AppSnapshot,
   type TaskDetail,
   type CustomAgent,
@@ -58,6 +60,7 @@ import {
   type HarnessInfo,
   type HostCatalog,
   type Message,
+  type QuestionResult,
   type SideQuestionList,
 } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
@@ -448,6 +451,127 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(await invoke({ operation: 'phoneProjection', questionFields })).toEqual({
       accepted: [true, false, false, false, true, false, false, true, false],
     })
+  })
+
+  it('reads an answered question as its questions and answers, never as the stored result', async () => {
+    const asked = (result: Partial<QuestionResult>, extra: Record<string, unknown> = {}) => ({
+      id: 'tool:ask',
+      role: 'tool',
+      toolName: 'ask_user',
+      state: 'completed',
+      text: JSON.stringify({ kind: 'latch.question-result', requestId: 'r', ...result }),
+      ...extra,
+    })
+    const questions = [{ title: '用哪种方式？', options: ['稳妥', '快速'] }, { title: '还要什么？' }, { title: '要测试吗？' }]
+    const reply = (suggestedAnswer?: Record<string, unknown>) => ({
+      id: 'a',
+      role: 'assistant',
+      text: '',
+      suggestedQuestions: questions,
+      ...(suggestedAnswer ? { suggestedAnswer } : {}),
+    })
+    const { records } = await invoke({
+      operation: 'phoneProjection',
+      questionRecords: [
+        asked({
+          answers: [
+            { questionId: 'strategy', label: 'Strategy', optionIds: ['a', 'b'], choices: ['careful', 'fast'], other: 'and\u202E small' },
+            { questionId: 'note', label: 'Note', optionIds: [], choices: [], other: 'looks fine' },
+          ],
+        }),
+        asked({ declined: true, answers: [] }),
+        asked({ answers: [] }, { text: '{"kind":"latch.question-result","requestId":"r","answers":[{"label":"cut' }),
+        asked({ answers: [] }, { state: 'running', text: 'Which one?' }),
+        asked({ answers: [] }, { state: 'cancelled', text: 'QUESTION_CLOSED: 提问已结束，没有回答。' }),
+        reply(),
+        reply({
+          answers: [
+            { questionId: 'q0', choices: ['稳妥'] },
+            { questionId: 'q2', choices: [], other: '要' },
+          ],
+        }),
+        reply({ declined: true, answers: [] }),
+      ],
+    })
+    expect(records).toEqual([
+      {
+        words: '已回答 2 题',
+        text: 'Strategy\ncareful、fast、and\\u{202E} small\nNote\nlooks fine',
+        rows: [
+          { title: 'Strategy', answer: 'careful、fast、and\\u{202E} small' },
+          { title: 'Note', answer: 'looks fine' },
+        ],
+      },
+      { words: '已跳过提问', text: '已跳过提问', rows: [] },
+      { words: '已回答提问', text: '已回答提问', rows: [] },
+      'Which one?',
+      '提问已结束，没有回答。',
+      {
+        words: '查看 3 个问题',
+        text: '用哪种方式？\n还要什么？\n要测试吗？',
+        rows: [
+          { title: '用哪种方式？', options: ['稳妥', '快速'] },
+          { title: '还要什么？', options: [] },
+          { title: '要测试吗？', options: [] },
+        ],
+      },
+      {
+        words: '已回答 2 题',
+        text: '用哪种方式？\n稳妥\n还要什么？\n要测试吗？\n要',
+        rows: [
+          { title: '用哪种方式？', answer: '稳妥' },
+          { title: '还要什么？', skipped: true },
+          { title: '要测试吗？', answer: '要' },
+        ],
+      },
+      {
+        words: '已跳过提问',
+        text: '用哪种方式？\n还要什么？\n要测试吗？',
+        rows: questions.map(({ title }) => ({ title, skipped: true })),
+      },
+    ])
+  })
+
+  it('holds an answer to the limits of its question exactly as the Host does', async () => {
+    const field = (limits: Partial<AgentQuestion['questions'][number]>) => ({
+      id: 'q',
+      label: 'Q',
+      multiple: false,
+      options: [],
+      ...limits,
+    })
+    const options = ['a', 'b', 'c'].map(id => ({ id, label: id }))
+    const several = field({ multiple: true, minAnswers: 2, maxAnswers: 2, options })
+    const words = field({ minLength: 2, maxLength: 4 })
+    const cases: Array<[ReturnType<typeof field>, string, string[]?]> = [
+      [several, '', []],
+      [several, '', ['a']],
+      [several, 'own', ['a']],
+      [several, 'own', ['a', 'b']],
+      [field({ minAnswers: 2, options }), '', ['a']],
+      [field({ input: 'integer', options }), '', ['a']],
+      [words, ' a '],
+      [words, 'four'],
+      [words, '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'],
+      [field({ input: 'note', maxLength: 2, options }), 'a remark', ['a']],
+      [field({ maxLength: 2, options }), 'other words'],
+      ...['a@b', 'a@b@c', 'a b@c'].map(text => [field({ format: 'email' }), text] as [ReturnType<typeof field>, string]),
+      ...['https://example.test/a', 'example.test', 'https:'].map(
+        text => [field({ format: 'uri' }), text] as [ReturnType<typeof field>, string],
+      ),
+      ...['2028-02-29', '2026-02-29', '2026-13-01', '0000-01-01', '26-1-1'].map(
+        text => [field({ format: 'date' }), text] as [ReturnType<typeof field>, string],
+      ),
+      ...['2026-12-31T09:30Z', '2026-12-31T09:30:15.250+08:00', '2026-12-31', '2026-12-31T25:00Z'].map(
+        text => [field({ format: 'date-time' }), text] as [ReturnType<typeof field>, string],
+      ),
+    ]
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        questionFields: cases.map(([question, text, optionIds = []]) => ({ ...question, text, optionIds })),
+      }),
+    ).toEqual({ accepted: cases.map(([question, other, optionIds = []]) => questionProblem(question, { optionIds, other }) === undefined) })
   })
 
   it('keeps a fork on its source account when the account is disabled or removed', async () => {
@@ -1919,7 +2043,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(permissions.speech).toMatchObject([
       { permission: '权限没确认', blocked: true },
       { permission: null, blocked: false },
-      { permission: '不先问你', blocked: false },
+      { permission: '不一定先问你', blocked: false },
       { permission: '权限没确认', blocked: false },
     ])
   })
@@ -4779,6 +4903,18 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         { id: '8', role: 'user', text: 'x' },
         { id: 'a8', role: 'assistant', text: 'x', model: 'other', thinking: 'low' },
       ],
+      // Turns the Harness began by itself, between the person's.
+      own: [
+        { id: 'p1', role: 'user', text: '等构建完成' },
+        { id: 'r1', role: 'assistant', text: '好' },
+        { id: 'o1', role: 'system', text: '-', ownTurn: { cause: 'timer', after: 'run-1' }, turn: { activeMs: 65_000 } },
+        { id: 'r2', role: 'assistant', text: '还在构建' },
+        { id: 's1', role: 'user', text: '也看看测试', steered: true },
+        { id: 'p2', role: 'user', text: '继续' },
+        { id: 'o2', role: 'system', text: '-', ownTurn: { cause: 'background' } },
+        { id: 'o3', role: 'system', text: '-', ownTurn: { cause: 'later-cause' } },
+        { id: 'f1', role: 'system', text: '模型服务没有响应', state: 'failed' },
+      ],
       outputs: [{ path: 'a.ts' }, { path: 'made.pptx', root: 'r' }],
       canApprove: true,
       canApproveElevated: true,
@@ -4959,6 +5095,14 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(keys[0].live[0].rows).toEqual(expect.arrayContaining(keys[0].settled[0].rows ?? []))
     expect(result.fallbackKeys).toEqual(['tool:a', 'tool:#1', 'tool:a#2', '#3', 'prose:b'])
     expect(result.dividers).toEqual(['', '清空了上下文'])
+    expect(result.own).toEqual([
+      { id: 'p1', replies: ['r1'], line: '', timer: false, fold: '已工作', retry: false },
+      { id: 'o1', replies: ['r2', 's1'], line: '定时继续', timer: true, fold: '已工作 1 分 5 秒', retry: false },
+      { id: 'p2', replies: [], line: '', timer: false, fold: '已工作', retry: false },
+      { id: 'o2', replies: [], line: '后台任务结束后继续', timer: false, fold: '已工作', retry: false },
+      // A cause this phone does not know yet, and nothing to send again though it failed.
+      { id: 'o3', replies: ['f1'], line: '自行继续', timer: false, fold: '已工作', retry: false },
+    ])
     expect(result.switches).toEqual({
       '2': '思考 低 → 高',
       '4': '模型 small → large',
@@ -8411,6 +8555,7 @@ S4 -->|是\n继续| End["保留\\n"]`
     const list = (id: string) =>
       tool(id, { tool: { kind: 'execute', input: '{"command":"ls src"}', actions: [{ kind: 'list', path: 'src' }] } })
     const thought = (id: string) => ({ id, role: 'assistant', text: '', state: 'completed', reasoning: '想' })
+    const added = { id: 'added', role: 'user', text: '顺便加上测试', steered: true }
     const failed = run('f', 'pnpm test', { state: 'failed', text: 'boom' })
     const edit = tool('e', { tool: { kind: 'edit', diffs: [{ path: 'a.ts', newText: 'x' }] } })
     const judged = (id: string, judgement: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
@@ -8454,6 +8599,13 @@ S4 -->|是\n继续| End["保留\\n"]`
         [run('c1')],
         [{ id: 'image', role: 'assistant', text: '', attachments: [{ id: 'png' }] }],
         [run('c1'), { id: 'q', role: 'tool', toolName: 'ask_user' }, { id: 'a', role: 'assistant', reasoning: '思考', text: '答复' }],
+        // What the person adds to a running turn, or answers in it, asks again; a step above may still run.
+        [added],
+        [run('c1'), added],
+        [run('c1', 'sleep 3', { state: 'running' }), added],
+        [{ id: 'a', role: 'assistant', text: '答复' }, added, { id: 'live', role: 'assistant', text: '' }],
+        [added, run('c1')],
+        [run('c1'), { id: 'q', role: 'tool', toolName: 'ask_user', state: 'completed' }],
       ],
       cases: cases.map(([replies, live]) => ({ replies, live: live === true })),
       words: [steps, [read('r1'), read('r2'), read('r3')], [unasked('u1'), unasked('u2'), approved('o1')]],
@@ -8550,6 +8702,12 @@ S4 -->|是\n继续| End["保留\\n"]`
       { waiting: false, folded: [] },
       { waiting: false, folded: ['prose:image'] },
       { waiting: false, folded: ['note:q', 'prose:a'] },
+      { waiting: true, folded: ['note:added'] },
+      { waiting: true, folded: ['note:added'] },
+      { waiting: false, folded: ['note:added'] },
+      { waiting: true, folded: ['prose:a', 'note:added'] },
+      { waiting: false, folded: ['note:added'] },
+      { waiting: true, folded: ['note:q'] },
     ])
     expect(result.cases).toEqual([
       [['run[c1,r1,c2]']],

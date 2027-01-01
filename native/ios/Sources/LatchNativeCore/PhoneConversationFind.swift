@@ -45,7 +45,9 @@ public struct PhoneConversationFinder: Sendable {
                 let isTool = role == "tool"
                 guard prompt || role == "assistant" || (includeWork && isTool) else { continue }
                 let body: String
-                if isTool {
+                if isTool, let record = PhoneQuestionRecord(asked: message) {
+                    body = record.text
+                } else if isTool {
                     let cmd = PhoneConversation.commandInfo(message)?.command ?? ""
                     let out = PhoneAnsi.strip(message["tool"]["output"].string ?? message["text"].string ?? "")
                     body = [cmd, out].filter { !$0.isEmpty }.joined(separator: "\n")

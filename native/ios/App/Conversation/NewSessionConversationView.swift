@@ -198,11 +198,11 @@ struct NewSessionConversationView: View {
     }
     private var blocker: String? {
         if !model.connected { return "\(model.currentComputerName) 不在线，连上后可开始会话。" }
-        return PhoneStart.blocker(catalog, choice: choice) ?? (PhoneSlash.actionOf(prompt) == nil ? PhoneConversation.promptLengthIssue(prompt) : nil)
+        return PhoneStart.blocker(catalog, choice: choice) ?? (PhoneSlash.actionOf(prompt, harness: harness) == nil ? PhoneConversation.promptLengthIssue(prompt) : nil)
     }
     private var canStart: Bool {
         guard model.connected, dictation.phase == .idle, model.canBeginAttachmentSend(attachKey) else { return false }
-        if PhoneSlash.actionOf(prompt) != nil {
+        if PhoneSlash.actionOf(prompt, harness: harness) != nil {
             if case .open = PhoneSlash.action(prompt, context: slashContext) { return !slash.composing }
             return false
         }
@@ -217,7 +217,7 @@ struct NewSessionConversationView: View {
             && PhoneAutoTeam.supportsProject(model.snapshot, workspaceId: choice.workspaceId)
     }
     private var canStartWithAutoTeam: Bool {
-        supportsAutoTeam && canStart && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt) == nil
+        supportsAutoTeam && canStart && !phonePromptTrim(prompt).isEmpty && PhoneSlash.actionOf(prompt, harness: harness) == nil
             && !model.hasAttachments(attachKey) && mentions.references.isEmpty && !prompt.contains("[conversation-ref:")
     }
     private var defaultExternalModelLabel: String {
@@ -409,6 +409,7 @@ struct NewSessionConversationView: View {
             case "start-ready": prompt = "整理这周的发布说明"
             case "start-permission":
                 choice.harnessId = "codex"; choice.permission = "read-only"; prompt = "整理这周的发布说明"
+            case "start-headings": modelPicker = true
             case "start-models": foldedModels = [ModelGroupHeading.key(provider: "openrouter")]; modelPicker = true
             default: break
             }
@@ -506,7 +507,7 @@ struct NewSessionConversationView: View {
                         } label: {
                             sheetRow(defaultTitle, selected: selected == nil)
                         }
-                        ForEach(options, id: \.value) { pick in
+                        OptionSections(picks: options, title: nil) { pick in
                             Button {
                                 choice.ownThinking = pick
                                 chipTaps += 1
@@ -519,25 +520,23 @@ struct NewSessionConversationView: View {
                 case .permissions:
                     let view = permission
                     if let control = view.control {
-                        Section(view.ownSetting ?? "") {
-                            ForEach(control.rows) { item in
-                                let reason = item.current ? nil : view.unavailable[item.value]
-                                Button {
-                                    choice.permission = item.value
-                                    chipTaps += 1
-                                    slashPicker = nil
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(item.name).foregroundStyle(reason == nil ? PhoneTheme.ink : PhoneTheme.muted)
-                                            if let reason { Text(reason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-                                        }
-                                        Spacer()
-                                        if item.current { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
+                        OptionSections(rows: control.rows, title: view.ownSetting ?? "", prefixed: view.ownSetting != nil) { item in
+                            let reason = item.current ? nil : view.unavailable[item.value]
+                            Button {
+                                choice.permission = item.value
+                                chipTaps += 1
+                                slashPicker = nil
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.name).foregroundStyle(reason == nil ? PhoneTheme.ink : PhoneTheme.muted)
+                                        if let reason { Text(reason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                                     }
+                                    Spacer()
+                                    if item.current { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
                                 }
-                                .disabled(reason != nil)
                             }
+                            .disabled(reason != nil)
                         }
                     }
                 }
@@ -787,7 +786,7 @@ struct NewSessionConversationView: View {
                         maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
                         selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
                         mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey,
-                        suffixHint: slash.hint(prompt, commands: draftCommands ?? [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending),
+                        suffixHint: slash.hint(prompt, commands: draftCommands ?? [], harness: harness, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending),
                         onPasteImages: imagePasteHandler)
                         .disabled(starting && sendingAttachments == 0)
                 }
@@ -821,7 +820,7 @@ struct NewSessionConversationView: View {
     }
 
     private var sendButton: some View {
-        let isAction = PhoneSlash.actionOf(prompt) != nil
+        let isAction = PhoneSlash.actionOf(prompt, harness: harness) != nil
         let highlighted = canStart
         let ink = highlighted ? Color.white : PhoneTheme.faint
         let fill = highlighted ? PhoneTheme.accent : PhoneTheme.bubble
@@ -965,7 +964,7 @@ struct NewSessionConversationView: View {
                     choice.ownThinking = nil
                     chipTaps += 1
                 } label: { menuLabel(defaultMenuTitle, line: nil, on: selected == nil) }
-                ForEach(options, id: \.value) { pick in
+                OptionSections(picks: options, title: nil) { pick in
                     Button {
                         choice.ownThinking = pick
                         chipTaps += 1
@@ -1021,8 +1020,8 @@ struct NewSessionConversationView: View {
         if let control = view.control {
             Menu {
                 let main = control.rows.filter { !$0.more }, more = control.rows.filter(\.more)
-                Section(view.ownSetting ?? "") { ForEach(main) { permissionItem($0, view: view) } }
-                if !more.isEmpty { Menu("更多") { ForEach(more) { permissionItem($0, view: view) } } }
+                OptionSections(rows: main, title: view.ownSetting ?? "", prefixed: view.ownSetting != nil) { permissionItem($0, view: view) }
+                if !more.isEmpty { Menu("更多") { OptionSections(rows: more, title: nil) { permissionItem($0, view: view) } } }
             } label: {
                 chip(amber: view.amber) { face }
             }
@@ -1140,7 +1139,8 @@ struct NewSessionConversationView: View {
             default:
                 return
             }
-            prompt = ""
+            // What followed an action that takes no words is the first message, and stays.
+            prompt = action.inputHint == nil ? argument : ""
             slash.clear()
             return
         }

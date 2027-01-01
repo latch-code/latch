@@ -150,7 +150,7 @@ import UIKit
         }
         return nil
     }
-    private static func focusComposer() async -> LocalPromptView? {
+    static func focusComposer() async -> LocalPromptView? {
         for _ in 0..<100 {
             if let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first(where: \.isKeyWindow),
                let editor = find(in: window, matching: { $0 is LocalPromptView }) as? LocalPromptView, editor.becomeFirstResponder() {
@@ -640,6 +640,9 @@ import UIKit
             stageInboxAttention(model, base: value)
         case "inbox-notifications", "inbox-notifications-urgent", "notification-center":
             stageInboxNotifications(model, base: value, urgent: name != "inbox-notifications", openSheet: name == "notification-center")
+        case "goal", "goal-details", "goal-paused", "goal-blocked", "goal-limited", "goal-complete", "goal-queue", "goal-cycle",
+             "question-limits", "question-email", "question-date", "option-headings", "tool-pictures", "slash-many", "start-headings":
+            stageHarness(model, name)
         case "question-reminder":
             stageQuestionReminder(model)
         case "completion-reminder":
@@ -2092,14 +2095,14 @@ import UIKit
         return try PhoneFileDirectory(.object(value), session: session, folder: folder)
     }
 
-    private static func patched(_ value: NativeJSON, _ change: (inout [String: NativeJSON]) -> Void) -> NativeJSON {
+    static func patched(_ value: NativeJSON, _ change: (inout [String: NativeJSON]) -> Void) -> NativeJSON {
         var object = value.object; change(&object); return .object(object)
     }
     private static let stamp: ISO8601DateFormatter = {
         let value = ISO8601DateFormatter(); value.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return value
     }()
     /** `{{-300}}` is five minutes ago. */
-    private static func json(_ text: String) -> NativeJSON {
+    static func json(_ text: String) -> NativeJSON {
         let now = Date()
         var output = text
         while let range = output.range(of: "\\{\\{-?[0-9]+\\}\\}", options: .regularExpression) {
@@ -2215,7 +2218,7 @@ import UIKit
             ])
         }
     }
-    private static func stagedPicture(_ size: CGSize, title: String, hue: CGFloat) -> UIImage {
+    static func stagedPicture(_ size: CGSize, title: String, hue: CGFloat) -> UIImage {
         UIGraphicsImageRenderer(size: size).image { context in
             let colors = [UIColor(hue: hue, saturation: 0.35, brightness: 0.95, alpha: 1).cgColor, UIColor(hue: hue + 0.08, saturation: 0.55, brightness: 0.6, alpha: 1).cgColor]
             let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 1])!

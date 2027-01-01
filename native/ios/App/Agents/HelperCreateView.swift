@@ -380,7 +380,7 @@ struct HelperCreateSheet: View {
                         .foregroundStyle(PhoneTheme.ink)
                         .lineLimit(1)
                     if candidate.unasked {
-                        Text("不先问你")
+                        Text("不一定先问你")
                             .phoneMark(PhoneTheme.amber)
                     }
                     Spacer(minLength: 4)
@@ -957,14 +957,12 @@ struct HelperDefaultFields: View {
                                 if option["category"].string == "model" { selectNativeModel(nil) }
                                 else { draft.engineOptions[id] = nil }
                             } label: { checked("默认", on: draft.engineOptions[id] == nil) }
-                            ForEach(Array(option["options"].array.enumerated()), id: \.offset) { _, item in
-                                if let raw = item["value"].string {
-                                    Button {
-                                        if option["category"].string == "model" {
-                                            selectNativeModel(raw)
-                                        } else { draft.engineOptions[id] = raw }
-                                    } label: { checked(item["name"].string ?? raw, on: draft.engineOptions[id] == raw) }
-                                }
+                            OptionSections(picks: PhoneStart.picks(option), title: nil) { pick in
+                                Button {
+                                    if option["category"].string == "model" {
+                                        selectNativeModel(pick.value)
+                                    } else { draft.engineOptions[id] = pick.value }
+                                } label: { checked(pick.name, on: draft.engineOptions[id] == pick.value) }
                             }
                         } label: { value(draft.engineOptions[id].flatMap { selected in option["options"].array.first { $0["value"].string == selected }?["name"].string } ?? draft.engineOptions[id] ?? "默认") }
                     }
@@ -1027,7 +1025,7 @@ struct HelperPermissionPicker: View {
             Spacer(minLength: 8)
             if modes.isEmpty {
                 let unasked = harness["permission"]["approvals"].string == "none"
-                Text(unasked ? "不先问你" : "先问你").foregroundStyle(unasked ? PhoneTheme.amber : PhoneTheme.ink)
+                Text(unasked ? "不一定先问你" : "先问你").foregroundStyle(unasked ? PhoneTheme.amber : PhoneTheme.ink)
             } else {
                 Menu {
                     Button { select(nil) } label: { choice("默认", current: picked == nil) }

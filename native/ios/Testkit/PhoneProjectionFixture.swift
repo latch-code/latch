@@ -17,7 +17,21 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
     if case let .array(cases) = value["questionFields"] {
         return ["accepted": cases.map { item in
-            PhoneQuestionField.problem(item, text: item["text"].string ?? "") == nil
+            PhoneQuestionField.problem(item, chosen: item["optionIds"].array.count, text: item["text"].string ?? "") == nil
+        }]
+    }
+    if case let .array(cases) = value["questionRecords"] {
+        return ["records": cases.map { message -> Any in
+            guard let record = PhoneQuestionRecord(asked: message) ?? PhoneQuestionRecord(reply: message) else {
+                return PhoneConversation.withoutCode(message["text"].string ?? "")
+            }
+            return ["words": record.words, "text": record.text, "rows": record.rows.map { row -> [String: Any] in
+                switch row.answer {
+                case let .given(answer): ["title": row.title, "answer": answer]
+                case .skipped: ["title": row.title, "skipped": true]
+                case let .open(options): ["title": row.title, "options": options]
+                }
+            }] as [String: Any]
         }]
     }
     if case let .array(cases) = value["forkAccountCases"] {
@@ -463,6 +477,14 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         },
         "fallbackKeys": PhoneConversation.keyed(["tool:a", "tool:", "tool:a", "", "prose:b"], key: { $0 }).map(\.id),
         "dividers": turns.map { PhoneConversation.divider($0) ?? "" },
+        "own": {
+            let turns = PhoneConversation.turns(value["own"].array)
+            return turns.enumerated().map { index, turn -> [String: Any] in
+                let offered = PhoneTurnActions.of(turn, latest: index == turns.count - 1, running: false, canSend: true, canFork: true)
+                return ["id": turn.id, "replies": turn.replies.compactMap { $0["id"].string }, "line": PhoneConversation.ownTurn(turn)?.words ?? "",
+                    "timer": PhoneConversation.ownTurn(turn)?.timer ?? false, "fold": PhoneConversation.foldWords(turn), "retry": offered.retry != nil]
+            }
+        }(),
         "switches": PhoneConversation.switches(PhoneConversation.turns(value["switching"].array)),
         "cleared": [detail, value["delivered"]].map { PhoneConversation.clearedNote($0, engine: "Codex").map { [$0.title, $0.line] } ?? [] },
         "status": ["text": status.text, "clock": status.clock ?? "", "tone": "\(status.tone)"],

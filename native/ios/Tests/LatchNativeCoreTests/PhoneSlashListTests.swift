@@ -1,0 +1,50 @@
+import XCTest
+@testable import LatchNativeCore
+
+/** A long list from an external Harness, as a project with many plugins reports it. */
+final class PhoneSlashListTests: XCTestCase {
+    private let commands: [NativeJSON] = (0..<300).map { index in
+        let scopes = ["", "project", "user", "plugin", "mcp"]
+        var fields: [String: NativeJSON] = ["name": .string("tool-\(index)"), "description": .string("第 \(index) 项"),
+            "aliases": .array([.string("Shortcut\(index)")]), "inputHint": .string("参数 \(index)")]
+        if index >= 60 { fields["scope"] = .string(scopes[index / 60]) }
+        return .object(fields)
+    } + [.object(["name": .string("newer"), "scope": .string("somewhere-new"), "aliases": .string("tool-1")])]
+    private var context: PhoneSlashContext {
+        var value = PhoneSlashContext(bodyOpen: true, canRun: true, harness: .null)
+        value.session = true
+        return value
+    }
+    private func menu(_ draft: String) throws -> PhoneSlashMenu {
+        try XCTUnwrap(PhoneSlash.menu(draft, commands: commands, templates: [], context: context))
+    }
+
+    func testAnOpenMenuListsAllInTheHostsOrderWithTheirScopes() throws {
+        let options = try menu("/").options
+        XCTAssertEqual(options.map(\.label), (0..<300).map { "/tool-\($0)" } + ["/newer"])
+        XCTAssertEqual([0, 60, 120, 180, 240, 300].map { options[$0].scope?.label }, [nil, "项目", "个人", "插件", "MCP", nil])
+        XCTAssertTrue(options.allSatisfy { $0.alias == nil })
+    }
+
+    func testASearchFindsAnotherNameAndSaysWhichOne() throws {
+        let found = try menu("/shortcut250").options
+        XCTAssertEqual(found.map(\.label), ["/tool-250"])
+        XCTAssertEqual(found.first?.alias, "Shortcut250")
+        XCTAssertNil(try menu("/tool-250").options.first?.alias)
+        let edit = PhoneSlash.complete(try menu("/shortcut250"), optionId: try XCTUnwrap(found.first).id, draft: "/shortcut250", caret: 12, enabled: true)
+        XCTAssertEqual(edit?.text, "/tool-250 ")
+    }
+
+    func testARefusedCommandIsExplainedInTheHostsWords() throws {
+        let body = Data(#"{"error":"command-refused","message":"/logout 会退出登录，没有发送。","command":"logout","why":"account"}"#.utf8)
+        let refusal = try XCTUnwrap(NativeHostRefusal.parse(status: 409, body: body))
+        XCTAssertTrue(refusal.explainsQueueFailure(.busy))
+        XCTAssertEqual(refusal.message, "/logout 会退出登录，没有发送。")
+    }
+
+    func testTheHintFollowsAnotherNameToo() {
+        XCTAssertEqual(PhoneSlash.inputHint("TOOL-7", commands: commands), "参数 7")
+        XCTAssertEqual(PhoneSlash.inputHint("shortcut7", commands: commands), "参数 7")
+        XCTAssertNil(PhoneSlash.inputHint("short", commands: commands))
+    }
+}

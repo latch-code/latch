@@ -130,9 +130,6 @@ struct PromptComposer: View {
         slashSpace < 44 ? nil : slash.menu(display, commands: slashCommands, context: context, focused: focused)
     }
     private var slashRead: SlashReadKey { SlashReadKey(model: model, enabled: focused && slashBodyOpen, retry: slash.retry) }
-    private func slashReason(_ context: PhoneSlashContext, display: String) -> String? {
-        if case let .unavailable(reason) = PhoneSlash.action(display, context: context) { return reason }; return nil
-    }
     /** Every keystroke redraws the composer; the turns are read again only once the transcript has moved. */
     private var forkDraft: PhoneForkDraft? {
         guard model.canFork, !running, model.currentSummary["personal"] == .null, let id = draftId else { return nil }
@@ -154,6 +151,7 @@ struct PromptComposer: View {
         let context: PhoneSlashContext
         let mentions: MentionComposer
         let menu: PhoneSlashMenu?
+        let slashAction: PhoneSlashActionResult
         let fileRefs: [PhoneFileMatches.Hit]
         let hasRoundMaterials: Bool
         let memberRound: PhoneMemberMentions.Round?
@@ -173,12 +171,13 @@ struct PromptComposer: View {
         let context = buildSlashContext(controls: controls)
         let mentionInput = mentions(context, rawText: draft.raw)
         let menu = slashMenu(context, display: draft.display)
+        let slashAction = PhoneSlash.action(draft.display, context: context), prose = slashAction.isText
         let attachmentCount = attachKey.map { model.attachSending[$0] == nil ? model.attachmentCount($0) : 0 } ?? 0
         let attached = attachmentCount > 0
         let hasDraft = !draft.trimmed.isEmpty || attached
         let fileRefs = mentionInput.references
         let hasRoundMaterials = attached || !fileRefs.isEmpty || draft.hasConversationRef || draft.hasCodeQuote
-        let memberRound: PhoneMemberMentions.Round? = (gate == nil && !drawerOpen && !draft.hasCodeQuote && draft.slashAction == nil && draft.hasAt)
+        let memberRound: PhoneMemberMentions.Round? = (gate == nil && !drawerOpen && !draft.hasCodeQuote && prose && draft.hasAt)
             ? mentionInput.team?.round(in: draft.raw, hasMaterials: hasRoundMaterials, fileRefs: fileRefs)
             : nil
         let summary = model.currentSummary
@@ -196,17 +195,17 @@ struct PromptComposer: View {
         let isRunning = running
         let heldBack: String? = {
             if let round = memberRound { return round.reason }
-            if let issue = draft.lengthIssue { return issue }
+            if prose, let issue = draft.lengthIssue { return issue }
             if isRunning, !fileRefs.isEmpty { return "本轮结束后才能发送文件引用" }
-            if isRunning, hasDraft, draft.slashAction == nil, followUp == .none { return "本轮结束后才能发送这条消息" }
+            if isRunning, hasDraft, prose, followUp == .none { return "本轮结束后才能发送这条消息" }
             if (followUp == .queue && model.canQueueAttachments) || (followUp == .steer && model.detail["steerAttachments"].bool) { return nil }
             return PhoneAttachments.heldBack(followUp, running: isRunning, count: attachmentCount)
         }()
         let sendHighlighted: Bool = {
             guard model.transportReady, dictation.phase == .idle, !sending,
                   attachKey.map({ model.canBeginAttachmentSend($0) }) ?? true else { return false }
-            if draft.slashAction != nil {
-                if case .open = PhoneSlash.action(draft.display, context: context) { return true }
+            if !prose {
+                if case .open = slashAction { return true }
                 return false
             }
             if let round = memberRound {
@@ -217,9 +216,9 @@ struct PromptComposer: View {
         // Marked text may toggle on every syllable. Keep the face steady but block every submission path until committed.
         let canSend = sendHighlighted && !slash.composing
         let canSendWithAutoTeam = canSend && !draft.trimmed.isEmpty && !drawerOpen && memberRound == nil && !hasRoundMaterials
-            && draft.slashAction == nil && PhoneAutoTeam.supportsTurn(model.snapshot, detail: model.detail, session: draftId)
+            && prose && PhoneAutoTeam.supportsTurn(model.snapshot, detail: model.detail, session: draftId)
         let alternate: PhoneFollowUp? = hasDraft && !drawerOpen && memberRound == nil
-            && draft.slashAction == nil && heldBack == nil ? choices.alternate : nil
+            && prose && heldBack == nil ? choices.alternate : nil
         let showsStop = isRunning && !hasDraft
         return RenderFrame(
             draft: draft,
@@ -227,6 +226,7 @@ struct PromptComposer: View {
             context: context,
             mentions: mentionInput,
             menu: menu,
+            slashAction: slashAction,
             fileRefs: fileRefs,
             hasRoundMaterials: hasRoundMaterials,
             memberRound: memberRound,
@@ -388,7 +388,7 @@ struct PromptComposer: View {
                     Text(heldBack).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
                 }
             }
-            if let slashReason = slashReason(frame.context, display: frame.draft.display) { Text(slashReason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
+            if case let .unavailable(reason) = frame.slashAction { Text(reason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16) }
             if !dictation.isActive && addressing == nil { MentionSuggestions(input: frame.mentions, maximumHeight: slashSpace).padding(.horizontal, 12) }
             if !dictation.isActive, let menu = frame.menu {
                 SlashSuggestions(menu: menu, active: slash.active(menu, text: frame.draft.display), engine: engine,
@@ -421,7 +421,7 @@ struct PromptComposer: View {
                 }.padding(.horizontal, 16)
             }
             if running && !dictation.isActive && gate == nil && !frame.showsStop
-                && frame.memberRound == nil && frame.draft.slashAction == nil && frame.heldBack == nil && frame.followUp != .none {
+                && frame.memberRound == nil && frame.slashAction.isText && frame.heldBack == nil && frame.followUp != .none {
                 followUpModeBar(frame)
             }
             if let gate, !editsOffline {
@@ -546,7 +546,7 @@ struct PromptComposer: View {
         let input = LocalTextEditor(text: draftText, placeholder: hint, maximumLines: frame.menu == nil && !frame.mentions.isOpen ? 6 : 3, focused: $focused,
             selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
             mentionMarkers: frame.mentions.markers, commandKeys: slashKeys(frame), onCommand: slashKey,
-            suffixHint: slash.hint(display, commands: slashCommands ?? [], enabled: context.bodyOpen && context.canRun && !context.pending),
+            suffixHint: slash.hint(display, commands: slashCommands ?? [], harness: harness, enabled: context.bodyOpen && context.canRun && !context.pending),
             onPasteImages: imagePasteHandler, referenceDraft: rawDraft)
         return DictationEditor(state: dictation, empty: display.isEmpty, placeholder: hint) {
             // UIKit's undo history belongs to a single session and unlocked window.
@@ -558,7 +558,7 @@ struct PromptComposer: View {
         let stop = frame.showsStop
         let showSpinner = sending && attachKey.flatMap { model.attachSending[$0] } == nil
         let roundTarget = frame.memberRound
-        let followUp = frame.draft.slashAction == nil ? frame.followUp : .send
+        let followUp = frame.slashAction.isText ? frame.followUp : .send
         let stopContext = stop ? model.currentStopContext : nil
         let stopping = stop && model.stoppingCurrent
         let enabled = stop
@@ -692,11 +692,11 @@ struct PromptComposer: View {
         switch PhoneSlash.action(live.draft.display, context: live.context) {
         case .text: break
         case .unavailable: return
-        case let .open(action, _):
+        case let .open(action, rest):
             let draft = PhoneInputReferences(live.draft.raw, collapseQuotes: true)
             guard let words = draft.readableText(in: NSRange(location: 0, length: draft.display.utf16.count)),
-                  let request = PhoneSlash.actionOf(words) else { return }
-            runSlash(action, argument: request.argument)
+                  let request = PhoneSlash.actionOf(words, harness: harness) else { return }
+            runSlash(action, argument: request.argument, rest: rest)
             return
         }
         let input = live.draft.raw, next = override ?? live.followUp
@@ -810,30 +810,35 @@ struct PromptComposer: View {
         if key == "\r", option.kind == .action { send() }
         else if key == "\r", option.kind == .command, option.inputHint == nil, !running { send() }
     }
-    private func runSlash(_ action: PhoneSlashAction, argument: String) {
+    /** `rest`: the same words as they stand in the input. After an action that takes none they are the next message and stay. */
+    private func runSlash(_ action: PhoneSlashAction, argument: String, rest: String) {
         guard !slash.composing, let id = draftId, id == model.sessionId, !slashContext.pending else { return }
+        func consume() { text = action.inputHint == nil ? rest : ""; slash.clear() }
         switch action {
         case .clear: if !model.openClearing { model.toggleClearing(id) }
         case .new:
-            if person { guard let newTopic else { return }; newTopic(argument) }
+            // Opening another page closes this session, and its draft can no longer be written then.
+            if person { guard let newTopic else { return }; consume(); newTopic(argument) }
             else {
                 let harnessId = model.currentSummary["harnessId"].string, workspaceId = model.currentSummary["workspaceId"].string
                 let service = PhoneStart.newSessionModel(model.snapshot["catalog"], harnessId: harnessId, workspaceId: workspaceId)
+                consume()
                 model.openNewSession(choice: PhoneStartChoice(harnessId: harnessId, workspaceId: workspaceId, model: service),
                     prompt: argument.isEmpty ? nil : argument)
             }
+            return
         case .fork:
             guard let draft = forkDraft else { return }
             slashStart = SlashStartDraft(choice: draft.choice(model.snapshot["catalog"], source: model.currentSummary),
                 prompt: argument.isEmpty ? PhoneForkDraft.prompt : argument, fork: draft)
         case .model, .think, .permissions:
-            slashControl = SlashControlRequest(action: action, sessionId: id, query: argument, host: model.generation, content: model.privateSnapshot.epoch)
+            slashControl = SlashControlRequest(action: action, sessionId: id, query: action.inputHint == nil ? "" : argument, host: model.generation, content: model.privateSnapshot.epoch)
         case .changes:
             PhoneKeyboard.dismiss()
             guard openChanges?() == true else { return }
         case .btw: return
         }
-        text = ""; slash.clear()
+        consume()
     }
     private func showsChips(controls: [PhoneConfigControl]) -> Bool {
         guard !person && gate == nil && model.sessionId != nil else { return false }
@@ -1046,7 +1051,6 @@ private final class DraftDisplayMemo {
         let hasCodeQuote: Bool
         let hasConversationRef: Bool
         let hasAt: Bool
-        let slashAction: (action: PhoneSlashAction, argument: String)?
         let lengthIssue: String?
     }
     private var cached: Snapshot?
@@ -1055,7 +1059,6 @@ private final class DraftDisplayMemo {
         if let cached, cached.raw.utf8.elementsEqual(raw.utf8) { return cached }
         let references = PhoneInputReferences(raw, collapseQuotes: true)
         let display = references.display
-        let slashAction = PhoneSlash.actionOf(display)
         let snapshot = Snapshot(
             raw: raw,
             display: display,
@@ -1064,8 +1067,7 @@ private final class DraftDisplayMemo {
             hasCodeQuote: PhoneSideQuestions.firstChatQuoteLine(raw) != nil,
             hasConversationRef: raw.contains("[conversation-ref:"),
             hasAt: display.utf8.contains(0x40),
-            slashAction: slashAction,
-            lengthIssue: slashAction == nil ? PhoneConversation.promptLengthIssue(raw) : nil
+            lengthIssue: PhoneConversation.promptLengthIssue(raw)
         )
         cached = snapshot
         return snapshot

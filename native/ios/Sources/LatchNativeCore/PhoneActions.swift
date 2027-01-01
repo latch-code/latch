@@ -359,7 +359,8 @@ public struct PhoneTurnActions: Equatable, Sendable {
         guard !running else { return .none }
         let text = PhoneConversation.turnText(turn)
         var retry: PhoneRetry?
-        if latest, canSend, !reseeds, let user = turn.user {
+        // Nobody wrote what opened a turn of the Harness's own, so there is nothing to send again.
+        if latest, canSend, !reseeds, let user = turn.user, user["ownTurn"] == .null {
             let prompt = resendText(user)
             if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { retry = PhoneRetry(prompt: prompt, warning: resendWarning(turn)) }
         }
@@ -660,6 +661,8 @@ public struct PhoneConfigRow: Equatable, Sendable, Identifiable {
     /** Under 更多: the menu's main rows are at most three. */
     public let more: Bool
     public let neverAsks: Bool
+    /** The Harness's heading for this value and its neighbours. */
+    public var group: String? = nil
     public var id: String { value }
 }
 
@@ -689,7 +692,7 @@ public enum PhoneSessionConfig {
     private static let order = ["plan": 0, "ask": 1, "rule": 2, "model": 3, "never": 4]
     private static func values(_ option: NativeJSON) -> [NativeJSON] {
         var seen = Set<String>()
-        return option["options"].array.prefix(64).filter { item in item["value"].string.map { seen.insert($0).inserted } ?? false }
+        return option["options"].array.prefix(500).filter { item in item["value"].string.map { seen.insert($0).inserted } ?? false }
     }
     /** Standard's selected level answers these approvals for the person. */
     public static func allowsBuiltinMode(_ mode: String, standard: Bool, elevated: Bool) -> Bool {
@@ -748,7 +751,7 @@ public enum PhoneSessionConfig {
             let current = option["currentValue"].string
             let rows = values(option).map { item in
                 PhoneConfigRow(value: item["value"].string ?? "", name: item["name"].string ?? item["value"].string ?? "", line: item["description"].string,
-                    current: item["value"].string == current, more: false, neverAsks: false)
+                    current: item["value"].string == current, more: false, neverAsks: false, group: PhoneOptionGroups.title(item))
             }
             guard !rows.isEmpty else { continue }
             result.append(PhoneConfigControl(kind: kind, configId: id, label: rows.first(where: \.current)?.name ?? current ?? "默认", rows: rows, amber: false,
@@ -760,7 +763,7 @@ public enum PhoneSessionConfig {
      * Each row is titled by the Harness's own name for the mode (`PhoneConversation.modeTitle`); where Latch knows its
      * modes the tier decides the order and the amber only. A mode its profile does not know (`known`) keeps its own name
      * and description, marked 未归类, last and amber. At most three main rows: asking first, the model's (else the
-     * rules'), never.
+     * rules'), never. The Harness's own headings stay only where Latch does not order the modes itself.
      */
     static func permission(_ option: NativeJSON, tiers: NativeJSON, known: NativeJSON) -> PhoneConfigControl? {
         guard let id = option["id"].string else { return nil }
@@ -777,7 +780,7 @@ public enum PhoneSessionConfig {
             let sets = tiers[value]["sets"].string.map { PhoneConversation.modeSets($0) }
             let parts = [line, sets].compactMap { $0 }
             return (PhoneConfigRow(value: value, name: name, line: parts.isEmpty ? nil : parts.joined(separator: " · "),
-                current: value == current, more: false, neverAsks: tier == "never" || stray), tier, stray)
+                current: value == current, more: false, neverAsks: tier == "never" || stray, group: ranked ? nil : PhoneOptionGroups.title(item)), tier, stray)
         }
         if ranked { rows.sort { (($0.stray ? 6 : order[$0.tier ?? ""] ?? 5)) < (($1.stray ? 6 : order[$1.tier ?? ""] ?? 5)) } }
         guard !rows.isEmpty else { return nil }
@@ -789,7 +792,7 @@ public enum PhoneSessionConfig {
         }
         let shown = rows.map { entry in
             PhoneConfigRow(value: entry.row.value, name: entry.row.name, line: entry.row.line, current: entry.row.current,
-                more: !entry.row.current && !main.contains(entry.row.value), neverAsks: entry.row.neverAsks)
+                more: !entry.row.current && !main.contains(entry.row.value), neverAsks: entry.row.neverAsks, group: entry.row.group)
         }
         let now = shown.first(where: \.current)
         return PhoneConfigControl(kind: .permission, configId: id, label: now?.name ?? current ?? "权限", rows: shown, amber: now?.neverAsks == true,
@@ -849,15 +852,15 @@ public enum PhoneSessionAccounts {
                   account["presetId"].string == owner["presetId"].string else { return nil }
             let listed = account["catalogue"]["options"].array.first { $0["category"].string == "model" }
             var seen = Set<String>()
-            let values = (listed?["options"].array ?? []).prefix(64).compactMap { item -> (String, String)? in
+            let values = (listed?["options"].array ?? []).prefix(500).compactMap { item -> (String, String, String?)? in
                 guard let value = item["value"].string, seen.insert(value).inserted else { return nil }
-                return (value, item["name"].string ?? value)
+                return (value, item["name"].string ?? value, PhoneOptionGroups.title(item))
             }
-            let models = values.isEmpty ? [("", "默认模型")] : values
+            let models = values.isEmpty ? [("", "默认模型", nil)] : values
             let store = account["sessionStore"].string
             return PhoneAccountModels(account: id, name: PhoneStart.engineName(account),
                 shared: store != nil && store == current?["sessionStore"].string,
-                rows: models.map { PhoneConfigRow(value: routed ? ownPrefix + $0.0 : $0.0, name: $0.1, line: nil, current: false, more: false, neverAsks: false) })
+                rows: models.map { PhoneConfigRow(value: routed ? ownPrefix + $0.0 : $0.0, name: $0.1, line: nil, current: false, more: false, neverAsks: false, group: $0.2) })
         }
     }
     /** Why the session cannot change accounts now: a turn runs or an approval waits. */
@@ -1379,11 +1382,14 @@ public struct PhoneForkDraft: Equatable, Sendable, Identifiable {
     }
 }
 
-public struct PhoneConfigPick: Equatable, Sendable {
+public struct PhoneConfigPick: Equatable, Sendable, Identifiable {
     public let kind: PhoneConfigControl.Kind
     public let configId: String
     public let value: String
     public let name: String
+    /** The Harness's heading for this value and its neighbours. */
+    public var group: String? = nil
+    public var id: String { value }
 }
 /** What a fork starts on, and what it could not keep from its source. */
 public struct PhoneForkPlan: Equatable, Sendable {

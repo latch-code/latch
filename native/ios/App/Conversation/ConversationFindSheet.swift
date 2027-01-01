@@ -87,10 +87,13 @@ struct ConversationFindSheet: View {
     }
 
     @ViewBuilder private func questions(_ turns: [PhoneTurn]) -> some View {
-        if !turns.contains(where: { $0.user != nil }) {
+        // A turn the Harness began by itself counts as a round, and nobody asked it.
+        let userTurns = turns.enumerated().compactMap { index, turn in
+            turn.user.flatMap { $0["ownTurn"] == .null ? (round: index + 1, turn: turn, user: $0) : nil }
+        }
+        if userTurns.isEmpty {
             PhoneStateView(title: "还没有提问", symbol: "text.bubble")
         } else {
-            let userTurns = turns.enumerated().compactMap { index, turn in turn.user.map { (round: index + 1, turn: turn, user: $0) } }
             results {
                 Section {
                     ForEach(Array(userTurns.enumerated()), id: \.element.turn.id) { pos, item in
