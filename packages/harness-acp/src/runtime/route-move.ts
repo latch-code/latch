@@ -167,8 +167,8 @@ export class RouteMoves {
       }
       if (target) acp.route = target
       else delete acp.route
-      acp.definitionHash ??= launch.definitionHash
-      acp.bindingHash ??= launch.bindingHash
+      acp.definitionHash = launch.definitionHash
+      acp.bindingHash = launch.bindingHash
       acp.launchHash = launch.hash
       if (base) acp.accountBase = base.hash
       delete acp.routeModelSet

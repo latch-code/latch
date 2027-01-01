@@ -1466,9 +1466,16 @@ function createShellProxy(options) {
     if (!store.current()) return { refused: refusal(401, 'unauthorized', NOT_ENROLLED) }
     if (renewing || (renewAfter !== 0 && renewDue())) await renew()
     for (let attempt = 0; ; attempt++) {
+      if (renewing) await renewing
       const used = store.current()?.credential
       if (used === undefined) return { refused: refusal(401, 'unauthorized', NOT_ENROLLED) }
-      const result = await send(used)
+      const release = trackCredentialStart(used)
+      let result
+      try {
+        result = await send(used)
+      } finally {
+        release()
+      }
       if (result.status === status) return { result }
       const action = authFailureAction(result.status, result.json)
       if (action === 'renew' && attempt === 0) {
@@ -1598,19 +1605,22 @@ function createShellProxy(options) {
       return errorResponse(401, 'unauthorized', NOT_ENROLLED)
     }
     const upload = await uploadOptions(request, target)
-    if (renewDue()) await renew()
+    if (renewing || (renewAfter !== 0 && renewDue())) await renew()
+    let socketPath
+    try {
+      socketPath = await options.resolveSocket()
+    } catch (error) {
+      await discardRequestBody(request)
+      throw hostUnreachable(error)
+    }
+    if (renewing) await renewing
     const current = store.current()
     if (!current) {
       await discardRequestBody(request)
       return errorResponse(401, 'unauthorized', NOT_ENROLLED)
     }
     const headers = forwardRequestHeaders(request.headers, current.credential)
-    let socketPath
-    try {
-      socketPath = await options.resolveSocket()
-    } catch (error) {
-      throw hostUnreachable(error)
-    }
+    const release = trackCredentialStart(current.credential)
     let result
     try {
       result = await socketRequest(socketPath, {
@@ -1629,6 +1639,8 @@ function createShellProxy(options) {
         throw new ProxyError(413, 'body-too-large', '请求内容过长')
       options.invalidateSocket?.()
       throw error instanceof ProxyError ? error : hostUnreachable(error)
+    } finally {
+      release()
     }
     hostAnswered()
     if (result.response.statusCode !== 401) return finish(result, request.method, { kind: 'forward' })

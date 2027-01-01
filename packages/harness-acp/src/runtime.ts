@@ -2965,10 +2965,20 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const recordedDefinition = task.acp.definitionHash ?? task.acp.launchHash
       const canMigrate = Boolean(this.agent.migratedFrom)
       const earlierBase = canMigrate ? earlierLaunch(this.context, project, folders, from, task.acp.launchMode) : undefined
+      const legacyOwnerConfirmed =
+        task.acp.bindingHash === undefined
+          ? {
+              ...confirmedOf(task.acp),
+              account: undefined,
+              ...(task.acp.definitionHash === undefined ? { launchHash: task.acp.accountBase } : {}),
+            }
+          : undefined
       if (
         base.definitionHash !== recordedDefinition
         && base.hash !== task.acp.accountBase
         && (task.acp.bindingHash === undefined || base.bindingHash !== task.acp.bindingHash)
+        && (!legacyOwnerConfirmed
+          || !matchesLegacyCompatibleLaunch(this.context, base.command, this.agent.args, this.selection, legacyOwnerConfirmed, project))
         && (!earlierBase
           || (earlierBase.definitionHash !== recordedDefinition
             && earlierBase.hash !== task.acp.accountBase
@@ -3067,8 +3077,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         else delete acp.account
         if (base) acp.accountBase = base.hash
         else delete acp.accountBase
-        acp.definitionHash ??= launch.definitionHash
-        acp.bindingHash ??= launch.bindingHash
+        acp.definitionHash = launch.definitionHash
+        acp.bindingHash = launch.bindingHash
         acp.launchHash = launch.hash
         if (leaving || wanted !== option.currentValue) delete acp.launchThinking
         if (!sameStore) {
@@ -3181,8 +3191,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       else delete acp.account
       if (base) acp.accountBase = base.hash
       else delete acp.accountBase
-      acp.definitionHash ??= launch.definitionHash
-      acp.bindingHash ??= launch.bindingHash
+      acp.definitionHash = launch.definitionHash
+      acp.bindingHash = launch.bindingHash
       acp.launchHash = launch.hash
       // Thinking set for the model stays with it; another model, or the harness's own login, has its own default.
       if (leaving || wanted !== option.currentValue) delete acp.launchThinking
@@ -5298,8 +5308,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       })
       command = finalLaunch.command
       if (taskNow && preloaded && finalLaunch.hash !== taskNow.acp.launchHash) {
-        taskNow.acp.definitionHash ??= finalLaunch.definitionHash
-        taskNow.acp.bindingHash ??= finalLaunch.bindingHash
+        taskNow.acp.definitionHash = finalLaunch.definitionHash
+        taskNow.acp.bindingHash = finalLaunch.bindingHash
         taskNow.acp.launchHash = finalLaunch.hash
         if (taskNow.acp.account) {
           taskNow.acp.accountBase = this.currentLaunch(preloaded, confirmed.folders, confirmed.route, confirmed.launchMode).hash

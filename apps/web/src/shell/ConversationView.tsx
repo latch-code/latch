@@ -1118,25 +1118,42 @@ export function ConversationView({
     const queuedTexts = queuedItems.map(item => item.text.trim()).filter(Boolean)
     const draft = [...queuedTexts, ownDraft].filter(Boolean).join('\n\n')
     // A Personal Agent's primary 1:1 chat stays in 我的 Agent: retire the stopped segment into inline history and carry its draft.
-    if (projectOwner && personalAgent && catalog?.features?.agentHarnessSwitch && snapshot.device.dataScope === 'all') {
+    if (
+      projectOwner
+      && personalAgent
+      && !personalAgent.workComputer
+      && catalog?.features?.agentHarnessSwitch
+      && snapshot.device.dataScope === 'all'
+    ) {
       if (retiringPersonalChat || executionWrites.saving) return
       setRetiringPersonalChat(true)
       const stoppedId = current.summary.id
+      const preserveDrainedDraft = () => {
+        if (!draft) return
+        submission.setDraft(draft)
+        shell.firstChatDrafts.save(projectOwner, draft, true)
+      }
       void (async () => {
+        let drainedAny = false
         try {
           for (const item of queuedItems) {
             await shell.api(`tasks/${encodeURIComponent(stoppedId)}/queue/${encodeURIComponent(item.id)}`, { method: 'DELETE' })
+            drainedAny = true
           }
           const updated = await executionWrites.submit({
             baseRevision: personalAgent.revision,
             harnessId: personalAgent.harnessId,
             switchHarness: true,
           })
-          if (!updated) return
+          if (!updated) {
+            if (drainedAny) preserveDrainedDraft()
+            return
+          }
           if (draft) shell.firstChatDrafts.save(projectOwner, draft, true)
           submission.setDraft('')
           shell.openMyAgent({ id: projectOwner })
         } catch (error) {
+          if (drainedAny) preserveDrainedDraft()
           shell.setToast({ text: errorMessage(error), tone: 'error' })
         } finally {
           setRetiringPersonalChat(false)

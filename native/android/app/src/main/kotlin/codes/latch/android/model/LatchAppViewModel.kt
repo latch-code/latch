@@ -592,6 +592,7 @@ data class LatchUiState(
   val confirmedInlineFiles: Set<String> = emptySet(),
   val sideQuestionAnswer: String? = null,
   val drafts: Map<String, String> = emptyMap(),
+  internal val retainedPrivateDraftIds: Set<String> = emptySet(),
   val followUpSteerPreferred: Boolean = true,
   val workItems: List<WorkBoardItem> = emptyList(),
   val workProposals: List<WorkProposalItem> = emptyList(),
@@ -818,6 +819,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     projectionGate.clear()
     _liveStreamState.value = LiveStreamSnapshot()
     _uiState.update {
+      val privateDraftIds = it.retainedPrivateDraftIds + it.personalAgents.mapNotNull { row -> row.chatSessionId }
       it.copy(
         privacyCurtainVisible = background || it.privacyCurtainVisible,
         contentWindowOpen = false,
@@ -828,7 +830,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         agentMemories = emptyList(), agentMemoryProposals = emptyList(), agentBatches = emptyList(),
         personalAgents = emptyList(), automations = emptyList(), agentInstructions = null, agentRequest = null,
         agentProfileLoading = false, agentProfileError = false,
-        drafts = if (background) it.drafts else it.drafts.filterKeys { id -> !id.startsWith("agent_") && it.personalAgents.none { row -> row.chatSessionId == id } },
+        drafts = if (background) it.drafts else it.drafts.filterKeys { id -> !id.startsWith("agent_") && id !in privateDraftIds },
+        retainedPrivateDraftIds = if (background) privateDraftIds else emptySet(),
         activeQuestions = emptyList(),
         activeApprovals = emptyList(),
         loadingEarlier = false,
@@ -1477,9 +1480,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
               _uiState.value.activeHostId == activeLease.hostId
           }
           if (canSign()) {
-            val renewed = runCatching {
+            val renewed = try {
               withContext(Dispatchers.IO) { client.renewVerificationWindow(activeLease, canSign) }
-            }.getOrNull()
+            } catch (cancelled: CancellationException) {
+              throw cancelled
+            } catch (_: Exception) {
+              null
+            }
             if (renewed != null && renewed.expiresAtMs > activeLease.expiresAtMs) {
               activeLease = renewed
               _uiState.update { state ->
@@ -3572,6 +3579,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         selectedAgentId = prev.selectedAgentId?.takeIf { key -> roster.agents.any { it.id == key } },
         returnToAgentId = prev.returnToAgentId?.takeIf { key -> roster.agents.any { it.id == key } },
         drafts = agentDrafts(prev, roster.agents, same && access.full),
+        retainedPrivateDraftIds = emptySet(),
       )
     }
   }

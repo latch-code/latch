@@ -1580,6 +1580,54 @@ describe('desktop shell proxy', () => {
     expect(await (await send()).json()).toMatchObject({ method: 'PUT', body: 'last' })
   })
 
+  it('waits for an in-flight attachment upload carrying the prior credential to drain before promoting a renewed credential', async () => {
+    const context = await shell()
+    await enroll(context)
+    const before = context.store.current()!.credential
+    const path = '/link/api/attachments/uploads/0123456789abcdefghij_-/parts/1234567890'
+    let finishStream!: () => void
+    let startedStream!: () => void
+    const streamStarted = new Promise<void>(resolve => {
+      startedStream = resolve
+    })
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('part-1:'))
+        startedStream()
+        finishStream = () => {
+          controller.enqueue(new TextEncoder().encode('part-2'))
+          controller.close()
+        }
+      },
+    })
+    const uploadPromise = context.request(path, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/octet-stream' },
+      body,
+      duplex: 'half',
+    } as RequestInit)
+    await streamStarted
+    // Give socketRequest a tick to enter trackCredentialStart and begin writing chunks.
+    await new Promise(resolve => setTimeout(resolve, 30))
+    let renewSettled = false
+    const renewPromise = context.handler.renew().then(ok => {
+      renewSettled = true
+      return ok
+    })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(renewSettled).toBe(false)
+    expect(context.host.seen.some(item => item.url === '/link/api/credentials/renew')).toBe(true)
+    expect(
+      context.host.seen.filter(item => item.url === '/link/api/host-info' && item.headers.authorization !== `Latch-Device ${before}`),
+    ).toEqual([])
+    finishStream()
+    const [uploadRes, renewed] = await Promise.all([uploadPromise, renewPromise])
+    expect(uploadRes.status).toBe(200)
+    expect(await uploadRes.json()).toMatchObject({ method: 'PUT', body: 'part-1:part-2' })
+    expect(renewed).toBe(true)
+    expect(context.store.current()!.credential).not.toBe(before)
+  })
+
   it('forwards larger plugin drafts with a finite limit without widening execution routes', async () => {
     const context = await shell()
     await enroll(context)

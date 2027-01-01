@@ -97,6 +97,7 @@ import {
   findHarness,
   findProvider,
   harnessName as harnessLabel,
+  resolveRouteServiceModel,
   runningHarness,
   sessionHarness,
   sessionModel,
@@ -2464,6 +2465,7 @@ export function useSessionController({
     const permission = option?.category === 'mode'
     const route = current?.summary.modelRoute
     const targetError = sessionTarget ? submission.errorCodeFor(sessionTarget) : undefined
+    const routeRefreshNeeded = targetError === 'model-route-changed' || current?.messages.at(-1)?.errorCode === 'model-route-changed'
     const effectiveValue =
       !configMove.account
       && !configMove.reseed
@@ -2471,8 +2473,8 @@ export function useSessionController({
       && route
       && Boolean(runningInfo?.capabilities.models.routeSwitch)
       && !parseModelChoice(value)
-      && targetError === 'model-route-changed'
-        ? serviceChoice({ providerId: route.providerId, model: value })
+      && routeRefreshNeeded
+        ? serviceChoice({ providerId: route.providerId, model: resolveRouteServiceModel(catalog, route, option, value) })
         : value
     const request = beginConfig(selectedId, configId, effectiveValue, permission ? { ...configMove, blocksSend: 'permission' } : configMove)
     if (!request) return false

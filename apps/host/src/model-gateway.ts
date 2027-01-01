@@ -61,8 +61,6 @@ export interface GatewayService {
   managedLoopback?: true
 }
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost'])
-
 function sameServiceOrigin(service: GatewayService, expectedOrigin: string): boolean {
   const actualOrigin = originOf(service.baseURL)
   if (actualOrigin === expectedOrigin) return true
@@ -73,8 +71,10 @@ function sameServiceOrigin(service: GatewayService, expectedOrigin: string): boo
     return (
       actual.protocol === 'http:'
       && expected.protocol === 'http:'
-      && LOOPBACK_HOSTS.has(actual.hostname)
-      && actual.hostname === expected.hostname
+      && actual.hostname === '127.0.0.1'
+      && expected.hostname === '127.0.0.1'
+      && actual.port !== ''
+      && expected.port !== ''
     )
   } catch {
     return false

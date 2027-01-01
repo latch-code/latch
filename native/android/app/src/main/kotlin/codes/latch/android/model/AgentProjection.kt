@@ -138,6 +138,23 @@ internal data class AgentProfile(
 internal fun agentDrafts(prev: LatchUiState, next: List<PersonalAgentItem>, same: Boolean): Map<String, String> {
   if (prev.drafts.isEmpty()) return prev.drafts
   val result = LinkedHashMap(prev.drafts)
+  if (!same) {
+    result.keys.removeAll { key -> key.startsWith("agent_") || key in prev.retainedPrivateDraftIds }
+  } else {
+    for (chatId in prev.retainedPrivateDraftIds) {
+      if (next.none { it.chatSessionId == chatId }) result.remove(chatId)
+    }
+    if (prev.personalAgents.isEmpty()) {
+      result.keys.removeAll { key -> key.startsWith("agent_") && next.none { "agent_${it.id}" == key } }
+      for (current in next) {
+        val chat = current.chatSessionId ?: continue
+        val key = "agent_${current.id}"
+        if (prev.agentRequest == null && prev.pendingWrite?.fromAgent != true && chat !in result) {
+          result.remove(key)?.let { result[chat] = it }
+        }
+      }
+    }
+  }
   for (agent in prev.personalAgents) {
     val current = if (same) next.find { it.id == agent.id } else null
     val key = "agent_${agent.id}"

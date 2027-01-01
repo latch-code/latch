@@ -42,6 +42,7 @@ import {
   findProvider,
   harnessName,
   harnessPicks,
+  resolveRouteServiceModel,
   sameModel,
   servicePick,
   sharedStoreAccounts,
@@ -854,9 +855,11 @@ function harnessBoard({
       if (modelOption && !blocked) void onConfig(modelOption.id, next)
       return
     }
-    // Re-selecting the active model on a gateway route after `model-route-changed` dispatches a route refresh.
-    if (session?.route && session.routeRefreshNeeded && modelOption && next === modelOption.currentValue && !blocked) {
-      void onConfig(modelOption.id, serviceValue({ providerId: session.route.providerId, model: next }))
+    // Re-selecting or changing models on the active gateway service after `model-route-changed` dispatches a route refresh
+    // using the service's own model ID rather than a Harness-prefixed option value.
+    if (session?.route && session.routeRefreshNeeded && modelOption && !blocked) {
+      const model = resolveRouteServiceModel(catalog, session.route, modelOption, next)
+      void onConfig(modelOption.id, serviceValue({ providerId: session.route.providerId, model }))
       return
     }
     const ref = serviceRef(next)
