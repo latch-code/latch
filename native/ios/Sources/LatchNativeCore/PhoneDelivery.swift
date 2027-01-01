@@ -48,7 +48,8 @@ public struct NativeHostRefusal: Error, Equatable, Sendable {
         switch code {
         case "queue-full", "queue-capacity", "queue-paused", "queue-context-changed", "queue-settled", "queue-not-found",
              "queue-item-invalid", "queue-writers-unknown", "queue-attachments-unsupported", "queue-run-changed",
-             "steer-failed", "steer-unavailable", "command-queued", "command-refused", "harness-version-unsupported": return !message.isEmpty
+             "steer-failed", "steer-unavailable", "command-queued", "command-refused", "harness-version-unsupported",
+             "queue-timed": return !message.isEmpty
         default: return false
         }
     }
