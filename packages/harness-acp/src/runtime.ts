@@ -5221,7 +5221,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       const stillWorking = new Set<string>()
       const activeChildren = new Set<Child>()
-      const liveAttached = status === 'idle' && run.live !== undefined && this.lives.get(run.taskId) === run.live && !run.live.wire.stopping
+      // A stop or a failure of the turn ends those the agent says it ended: one of an earlier turn may go on.
+      const liveAttached =
+        status !== 'interrupted' && run.live !== undefined && this.lives.get(run.taskId) === run.live && !run.live.wire.stopping
       const isLiveChild = (child: Child): boolean => {
         if (!liveAttached || !run.live) return false
         const row = childRow(task, child)

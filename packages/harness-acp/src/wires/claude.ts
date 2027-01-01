@@ -521,6 +521,8 @@ interface Child {
   parentSessionId: string
   /** Claude's task ID (`task_started` or `async_launched`), which `stopTask` takes. */
   taskId?: string
+  /** The run of it that Claude reported last: each time it goes on again is a new one, and sorts after those before. */
+  runId?: string
   /** Running asynchronously in the background after its launching Agent tool call returned. */
   backgrounded?: boolean
   /** Final outcome (`tool_result` for foreground, or `task_notification` for background) already delivered. */
@@ -539,6 +541,11 @@ function asyncLaunchTaskId(output: unknown): string | undefined {
   if (typeof output.agentId === 'string' && output.agentId) return output.agentId
   if (typeof output.taskId === 'string' && output.taskId) return output.taskId
   return undefined
+}
+
+/** Whether a report is of a run before the one the subagent is in. */
+function ofEarlierRun(child: Child | undefined, runId: unknown): boolean {
+  return child?.runId !== undefined && typeof runId === 'string' && runId < child.runId
 }
 
 function isAsyncLaunchText(value: string): boolean {
@@ -1065,6 +1072,8 @@ export class ClaudeWire implements AgentWire {
       canUseTool: (tool: string, input: Record<string, unknown>, context: AskOptions) =>
         this.canUseTool(session as Session, tool, input, context),
       ...(parsed.additionalDirectories?.length ? { additionalDirectories: parsed.additionalDirectories } : {}),
+      // A stop then ends the turn alone: work in the background has a stop of its own in Latch.
+      perTaskStopAffordance: true,
       // Only here does Claude say which timers it has set. The hook runs in this process and decides nothing.
       ...(probe ? {} : { hooks: { Stop: [{ hooks: [(input: unknown) => this.onStopHook(session as Session, input)] }] } }),
       // A session opened only to read what it offers leaves no transcript behind.
@@ -2124,7 +2133,14 @@ export class ClaudeWire implements AgentWire {
     if (message.subtype === 'task_started' && typeof message.task_id === 'string') {
       // Claude's ID for the subagent, which stops it alone: from now on its row can be stopped.
       const child = this.findChild(session, message.tool_use_id, message.task_id)
-      if (!child || child.ended) return
+      if (!child) return
+      const again = child.ended === true
+      const runId = typeof message.run_id === 'string' ? message.run_id : undefined
+      // Ended, only a later run of it is at work again.
+      if (again && !(runId && child.runId && runId > child.runId)) return
+      child.runId = runId ?? child.runId
+      child.ended = false
+      child.notified = false
       child.taskId = message.task_id
       remember(session.tasksById, message.task_id, child)
       if (message.is_backgrounded === true) {
@@ -2135,6 +2151,7 @@ export class ClaudeWire implements AgentWire {
         sessionUpdate: 'subagent_update',
         sessionId: child.sessionId,
         ...(child.backgrounded ? { async: true } : {}),
+        ...(again ? { state: { state: 'running' } } : {}),
         capabilities: { cancel: {} },
       })
       return
@@ -2142,6 +2159,7 @@ export class ClaudeWire implements AgentWire {
     if (message.subtype === 'task_updated' && typeof message.task_id === 'string' && isRecord(message.patch)) {
       const patch = message.patch
       const child = session.tasksById.get(message.task_id)
+      if (ofEarlierRun(child, message.run_id)) return
       if (patch.is_backgrounded === true) {
         session.backgroundTasks.add(message.task_id)
         if (child) child.backgrounded = true
@@ -2190,6 +2208,7 @@ export class ClaudeWire implements AgentWire {
       return
     }
     if (message.subtype === 'task_notification' && typeof message.task_id === 'string') {
+      if (ofEarlierRun(session.tasksById.get(message.task_id), message.run_id)) return
       session.backgroundTasks.delete(message.task_id)
       session.notified = true
       const child = this.findChild(session, message.tool_use_id, message.task_id)

@@ -783,6 +783,87 @@ describe('the Claude Agent SDK wire under the runtime', () => {
     expect(subDone.stats?.completedAt).toBeDefined()
   })
 
+  it('keeps a subagent of an earlier turn open through a stop and a failure, and shows each time it goes on again', async () => {
+    const task = (subtype: string, run_id: string, rest: Record<string, unknown>) => ({
+      type: 'system',
+      subtype,
+      task_id: 'task-1',
+      run_id,
+      ...rest,
+    })
+    const t = await computer(async (query, prompt) => {
+      if (query.prompts.length > 1) return
+      query.send({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: {
+          id: 'm-1',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'toolu_bg',
+              name: 'Agent',
+              input: { subagent_type: 'Explore', prompt: 'look', run_in_background: true },
+            },
+          ],
+        },
+      })
+      query.send(task('task_started', '01', { tool_use_id: 'toolu_bg', is_backgrounded: true }))
+      query.send({
+        type: 'user',
+        parent_tool_use_id: null,
+        tool_use_result: { status: 'async_launched', agentId: 'task-1' },
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'toolu_bg', content: 'Async agent launched successfully.' }],
+        },
+      })
+      query.reply(prompt, 'left one')
+    })
+    const bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({ prompt: 'go', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+    await settled(bridge, sessionId)
+    const query = t.queries.at(-1)!
+    expect(query.options.perTaskStopAffordance).toBe(true)
+    const subagent = (detail: DriverTaskDetail) => detail.messages.find(message => message.subagent)!.subagent!
+    const ended = { type: 'result', subtype: 'error_during_execution', is_error: true }
+
+    await bridge.prompt(sessionId, 'stopped', rid())
+    await vi.waitFor(() => expect(query.prompts).toHaveLength(2))
+    const stop = bridge.cancel(sessionId)
+    query.send(ended)
+    await stop
+    const stopped = await settled(bridge, sessionId)
+    expect(stopped.summary.status).toBe('cancelled')
+    expect(subagent(stopped)).toMatchObject({ status: 'running', stoppable: true })
+
+    await bridge.prompt(sessionId, 'fails', rid())
+    await vi.waitFor(() => expect(query.prompts).toHaveLength(3))
+    query.send(ended)
+    const failed = await settled(bridge, sessionId)
+    expect(failed.summary.status).toBe('failed')
+    expect(subagent(failed).status).toBe('running')
+
+    query.send(task('task_notification', '01', { status: 'completed', summary: 'first' }))
+    const done = await until(bridge, sessionId, detail => subagent(detail).status === 'done')
+    expect(subagent(done)).toMatchObject({ result: 'first', stats: { completedAt: expect.any(String) } })
+    query.send(task('task_started', '01', {}))
+    query.send(task('task_started', '02', { tool_use_id: 'toolu_message', is_backgrounded: true }))
+    query.send(task('task_updated', '01', { patch: { status: 'completed' } }))
+    query.send(task('task_notification', '01', { status: 'completed', summary: 'late' }))
+    const again = await until(bridge, sessionId, detail => subagent(detail).status === 'running')
+    expect(subagent(again)).toMatchObject({ stoppable: true })
+    expect(subagent(again).stats?.completedAt).toBeUndefined()
+    query.send(task('task_notification', '02', { status: 'completed', summary: 'second' }))
+    const last = await until(bridge, sessionId, detail => subagent(detail).status === 'done')
+    expect(subagent(last).result).toBe('second')
+    expect(last.messages.filter(message => message.subagent)).toHaveLength(1)
+
+    await bridge.close()
+    expect(subagent(await (await t.open()).detail(sessionId)).status).toBe('done')
+  })
+
   it('withdraws pending permission and question cards in the runtime when the SDK aborts their AbortSignal', async () => {
     let permAbort!: AbortController
     let qAbort!: AbortController
