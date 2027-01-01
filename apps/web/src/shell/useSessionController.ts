@@ -3178,6 +3178,7 @@ export function useSessionController({
   const startWords = mode === 'chat' ? COPY.ask : COPY.prompt
   // A topic of a conversation in 我的 Agent says whom the message goes to.
   const topicName = selectedId !== null && summary ? sessionAgent(snapshot, summary)?.name : undefined
+  const startingTurnSend = submission.sending && submission.pending !== null && !submission.pending.steer && !submission.pending.queue
   const placeholder =
     submission.pending !== null && !submission.sending
       ? COPY.pending
@@ -3189,7 +3190,7 @@ export function useSessionController({
             : COPY.answer
           : selectedId === null
             ? startWords
-            : active
+            : active && !startingTurnSend
               ? catalog?.features?.queue
                 ? COPY.steerOrQueue
                 : COPY.writeNow

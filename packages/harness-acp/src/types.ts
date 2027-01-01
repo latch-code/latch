@@ -235,6 +235,12 @@ export class AgentHealth {
     if (this.crashes.length >= CRASH_LIMIT) this.pauseEnd = at + CRASH_WINDOW_MS
   }
 
+  /** A completed turn proves the Harness works; earlier transient crashes no longer form a streak. */
+  recovered(): void {
+    this.crashes = []
+    this.pauseEnd = undefined
+  }
+
   recent(at = Date.now()): number[] {
     return this.crashes.filter(time => at - time < CRASH_WINDOW_MS)
   }

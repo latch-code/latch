@@ -164,7 +164,7 @@ export const antigravityProfile: HarnessProfile = {
   keepLeadingSlashCommand: true,
   permission: {
     approvals: 'prompts',
-    defaultEnv: {},
+    defaultEnv: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
     expectedMode: 'default',
     // Plan adds instructions, not a tool boundary. It is deliberately not ordered as a stricter permission mode.
     modeLadder: ['default', 'accept-edits', 'auto', 'turbo'],

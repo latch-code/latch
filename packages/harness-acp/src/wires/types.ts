@@ -37,6 +37,8 @@ export interface AgentWire {
   readonly stopping: boolean
   /** The process still reports work, including background sessions that outlive the parent prompt. */
   readonly hasRunningExecution?: boolean
+  /** A request withdrawn via `$/cancel_request` has still not received any reply from the process. */
+  readonly hasUnansweredCancel?: boolean
   /** The wire received session MCP servers, but its current mode withholds them from the model. */
   readonly mcpDisabled?: boolean
   /** Wire-local session ID for nested events that carry a parent tool call ID instead of a child session ID. */

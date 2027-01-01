@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AGENT_PRESETS, type DriverTaskDetail } from '@latch-code/protocol'
+import { AGENT_PRESETS, LADDER_MODE, type DriverTaskDetail } from '@latch-code/protocol'
 import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, FAKE_PI_AGENT } from '@latch-code/testkit'
 import {
@@ -541,5 +541,290 @@ describe('an agent that never answers', () => {
     const detail = await bridge.detail(id)
     expect(detail.summary.status).toBe('failed')
     expect(systemText(detail)).toContain('Fake 1 秒内没有完成建立会话（session/new），已停止它。')
+  })
+
+  it('aborts an in-flight initialize on cancel, kills the hung process without recording a crash, and lets an immediate retry succeed', async () => {
+    const where = await place()
+    const gate = join(where.workspace, '..', 'hang-init')
+    const pidLog = join(where.workspace, '..', 'pids.log')
+    const wrapper = join(where.workspace, '..', 'gated-fake.sh')
+    await writeFile(
+      wrapper,
+      [
+        '#!/bin/sh',
+        `echo "$$" >> '${pidLog}'`,
+        `if [ -f '${gate}' ]; then export FAKE_ACP_INIT_SILENT=1; fi`,
+        'export FAKE_ACP_CAPS=resume',
+        `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    const record: AgentRecord = {
+      id: 'fake',
+      name: 'Fake',
+      command: wrapper,
+      args: [],
+      env: { FAKE_ACP_STATE: join(where.workspace, '..', 'init-cancel-state.json') },
+      enabled: true,
+    }
+    const driver = await activate(createAcpAgentPlugin(record, { ...FAST, idleMs: 40, handshakeTimeoutMs: 15_000 }))
+    const bridge = await open(driver, where)
+    const sessionId = await start(bridge, where.workspace)
+    expect((await ended(bridge, sessionId, 4_000)).summary.status).toBe('idle')
+
+    // Let the initial process exit on idle reclaim so the next turn cold-spawns and enters `initialize`.
+    await vi.waitFor(async () => {
+      const pids = (await readFile(pidLog, 'utf8')).trim().split('\n').map(Number).filter(Boolean)
+      expect(pids).toHaveLength(1)
+      expect(alive(pids[0]!)).toBe(false)
+    })
+
+    await writeFile(gate, '1')
+    const promptPromise = bridge.prompt(sessionId, 'echo first', rid())
+    let hungInitPid: number | undefined
+    await vi.waitFor(async () => {
+      const pids = (await readFile(pidLog, 'utf8')).trim().split('\n').map(Number).filter(Boolean)
+      expect(pids).toHaveLength(2)
+      hungInitPid = pids[1]
+    })
+
+    const cancelT0 = Date.now()
+    expect(await bridge.cancel(sessionId)).toBe(true)
+    await promptPromise
+    expect(Date.now() - cancelT0).toBeLessThan(2_000)
+    await vi.waitFor(() => expect(hungInitPid !== undefined && alive(hungInitPid)).toBe(false), { timeout: 3_000, interval: 10 })
+    expect(driver.status?.()).toEqual({ status: 'ready' })
+
+    // Remove the weak-network gate and send again right away: a 3rd fresh process starts and completes without waiting 15s.
+    await rm(gate, { force: true })
+    await bridge.prompt(sessionId, 'echo recovered', rid())
+    const settled = await ended(bridge, sessionId, 4_000)
+    expect(settled.summary.status).toBe('idle')
+  })
+
+  it('evicts and stops a process whose cold session/resume was cancelled so an immediate retry never reuses the wedged pipe', async () => {
+    const where = await place()
+    const gate = join(where.workspace, '..', 'hang-resume')
+    const pidLog = join(where.workspace, '..', 'resume-pids.log')
+    const wrapper = join(where.workspace, '..', 'resume-fake.sh')
+    await writeFile(
+      wrapper,
+      [
+        '#!/bin/sh',
+        `echo "$$" >> '${pidLog}'`,
+        `if [ -f '${gate}' ]; then export FAKE_ACP_RESUME_DELAY=20000; fi`,
+        'export FAKE_ACP_CAPS=resume',
+        `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    const record: AgentRecord = {
+      id: 'fake',
+      name: 'Fake',
+      command: wrapper,
+      args: [],
+      env: { FAKE_ACP_STATE: join(where.workspace, '..', 'acp-state.json') },
+      enabled: true,
+    }
+    const driver = await activate(createAcpAgentPlugin(record, { ...FAST, idleMs: 40, sessionSetupTimeoutMs: 20_000 }))
+    const bridge = await open(driver, where)
+    const id = await start(bridge, where.workspace)
+    expect((await ended(bridge, id, 4_000)).summary.status).toBe('idle')
+
+    // Let the first process stop on idle reclaim so the next turn must cold-resume.
+    await vi.waitFor(async () => {
+      const pids = (await readFile(pidLog, 'utf8')).trim().split('\n').map(Number).filter(Boolean)
+      expect(pids.length).toBe(1)
+      expect(alive(pids[0]!)).toBe(false)
+    })
+
+    // Simulate weak network stalling session/resume.
+    await writeFile(gate, '1')
+    const stuckPrompt = bridge.prompt(id, 'echo stuck-turn', rid())
+    let secondPid: number | undefined
+    await vi.waitFor(async () => {
+      const pids = (await readFile(pidLog, 'utf8')).trim().split('\n').map(Number).filter(Boolean)
+      expect(pids.length).toBe(2)
+      secondPid = pids[1]
+    })
+
+    expect(await bridge.cancel(id)).toBe(true)
+    await stuckPrompt
+    await vi.waitFor(() => expect(secondPid !== undefined && alive(secondPid)).toBe(false), { timeout: 3_000, interval: 10 })
+
+    // Network recovers: immediate retry must spawn a 3rd fresh process instead of hitting the wedged 2nd process.
+    await rm(gate, { force: true })
+    await bridge.prompt(id, 'echo after-cancel', rid())
+    const recovered = await ended(bridge, id, 4_000)
+    expect(recovered.summary.status).toBe('idle')
+    const allPids = (await readFile(pidLog, 'utf8')).trim().split('\n').map(Number).filter(Boolean)
+    expect(allPids.length).toBe(3)
+  })
+
+  it('bounds startConfig option writes by configTimeoutMs rather than requestTimeoutMs and stops the wedged process', async () => {
+    const where = await place()
+    const log = join(where.workspace, '..', 'cfg-timeout.log')
+    const driver = await activate(
+      createAcpAgentPlugin(fake({ FAKE_ACP_CONFIG: 'options', FAKE_ACP_CONFIG_ANSWER: 'silent', FAKE_ACP_LOG: log }), {
+        ...FAST,
+        configTimeoutMs: 300,
+        requestTimeoutMs: 15_000,
+      }),
+    )
+    const bridge = await open(driver, where)
+    const preview = await bridge.launchPreview!({ cwd: where.workspace })
+    const began = Date.now()
+    const { sessionId } = await bridge.createTask({
+      prompt: 'echo hi',
+      requestId: rid(),
+      cwd: where.workspace,
+      expectedLaunchHash: preview.launchHash,
+      config: [{ configId: 'effort', value: 'high' }],
+    })
+    const detail = await ended(bridge, sessionId, 4_000)
+    expect(Date.now() - began).toBeLessThan(3_000)
+    expect(detail.summary.status).toBe('failed')
+    expect(systemText(detail)).toContain('没有完成启动设置')
+
+    // A hung mode verification also fails fast as `agent-handshake-timeout` without emitting a false `permission-unverified`.
+    const securityEvents: string[] = []
+    const modeDriver = await activate(
+      createAcpAgentPlugin(
+        {
+          id: 'agy-mode-timeout',
+          name: 'Antigravity',
+          presetId: 'antigravity',
+          command: process.execPath,
+          args: [FAKE_ACP_AGENT],
+          env: {
+            FAKE_ACP_CONFIG: 'options',
+            FAKE_ACP_MODES: 'default,accept-edits,auto,turbo',
+            FAKE_ACP_INITIAL_MODE: 'default',
+            FAKE_ACP_CONFIG_ANSWER: 'silent-drop',
+          },
+          enabled: true,
+        },
+        { ...FAST, configTimeoutMs: 300, requestTimeoutMs: 15_000 },
+      ),
+    )
+    const modeBridge = modeDriver.create({
+      dataDir: join(where.dataDir, 'mode'),
+      workspaceRoot: where.workspace,
+      tmpRoot: where.tmpRoot,
+      providerId: 'unused',
+      registry: {
+        acquire() {
+          throw new Error('unused')
+        },
+      },
+      securityEvent: event => {
+        securityEvents.push(event.type)
+      },
+    })
+    cleanups.push(() => modeBridge.close())
+    await modeBridge.start()
+    const modePreview = await modeBridge.launchPreview!({ cwd: where.workspace })
+    const modeStart = Date.now()
+    const { sessionId: modeSid } = await modeBridge.createTask({
+      prompt: 'echo hi',
+      requestId: rid(),
+      cwd: where.workspace,
+      expectedLaunchHash: modePreview.launchHash,
+      config: [{ configId: LADDER_MODE, value: 'accept-edits' }],
+    })
+    const modeDetail = await ended(modeBridge, modeSid, 4_000)
+    expect(Date.now() - modeStart).toBeLessThan(3_000)
+    expect(modeDetail.summary.status).toBe('failed')
+    expect(systemText(modeDetail)).toContain('没有完成启动设置')
+    expect(securityEvents).toEqual([])
+  })
+
+  it('does not count idle process exits as crashes or pause healthy sibling sessions, and resets consecutive crashes after a completed turn', async () => {
+    const where = await place()
+    const pidLog = join(where.workspace, '..', 'idle-exit-pids.log')
+    const wrapper = join(where.workspace, '..', 'idle-exit-fake.sh')
+    await writeFile(
+      wrapper,
+      [
+        '#!/bin/sh',
+        `echo "$$" >> '${pidLog}'`,
+        'export FAKE_ACP_CAPS=resume',
+        `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    const record: AgentRecord = {
+      id: 'fake',
+      name: 'Fake',
+      command: wrapper,
+      args: [],
+      env: { FAKE_ACP_STATE: join(where.workspace, '..', 'idle-exit-state.json') },
+      enabled: true,
+    }
+    const driver = await activate(createAcpAgentPlugin(record, FAST))
+    let globalNotifications = 0
+    const bridge = await open(driver, where)
+    cleanups.push(
+      bridge.subscribe(sessionId => {
+        if (sessionId === undefined) globalNotifications++
+      }),
+    )
+
+    const preview = await bridge.launchPreview!({ cwd: where.workspace })
+    const sessions: string[] = []
+    for (let i = 0; i < 4; i++) {
+      const { sessionId } = await bridge.createTask({
+        prompt: 'echo ok',
+        requestId: rid(),
+        cwd: where.workspace,
+        expectedLaunchHash: preview.launchHash,
+      })
+      sessions.push(sessionId)
+      expect((await ended(bridge, sessionId, 4_000)).summary.status).toBe('idle')
+    }
+    const pids = (await readFile(pidLog, 'utf8')).trim().split('\n').map(Number).filter(Boolean)
+    expect(pids).toHaveLength(4)
+    const globalBeforeIdleExits = globalNotifications
+
+    // Kill 3 idle background processes (simulating a transient network drop terminating idle processes).
+    for (const pid of pids.slice(0, 3)) process.kill(pid, 'SIGTERM')
+    await vi.waitFor(() => expect(pids.slice(0, 3).some(alive)).toBe(false), { timeout: 3_000, interval: 10 })
+
+    // Neither driver readiness, lastError, global refresh notifications, nor the 4th warm session or cold restarts are disrupted.
+    expect(driver.status?.()).toEqual({ status: 'ready' })
+    expect(globalNotifications).toBe(globalBeforeIdleExits)
+    await bridge.prompt(sessions[3]!, 'echo warm-still-works', rid())
+    expect((await ended(bridge, sessions[3]!, 4_000)).summary.status).toBe('idle')
+    await bridge.prompt(sessions[0]!, 'echo cold-restart-works', rid())
+    expect((await ended(bridge, sessions[0]!, 4_000)).summary.status).toBe('idle')
+
+    // Two active crashes followed by one completed turn reset the streak, so a subsequent crash does not pause restarts.
+    for (let i = 0; i < 2; i++) {
+      const { sessionId } = await bridge.createTask({
+        prompt: 'crash',
+        requestId: rid(),
+        cwd: where.workspace,
+        expectedLaunchHash: preview.launchHash,
+      })
+      expect((await ended(bridge, sessionId, 4_000)).summary.status).toBe('failed')
+    }
+    const { sessionId: okId } = await bridge.createTask({
+      prompt: 'echo streak-reset',
+      requestId: rid(),
+      cwd: where.workspace,
+      expectedLaunchHash: preview.launchHash,
+    })
+    expect((await ended(bridge, okId, 4_000)).summary.status).toBe('idle')
+    const { sessionId: crashAfterOk } = await bridge.createTask({
+      prompt: 'crash',
+      requestId: rid(),
+      cwd: where.workspace,
+      expectedLaunchHash: preview.launchHash,
+    })
+    expect((await ended(bridge, crashAfterOk, 4_000)).summary.status).toBe('failed')
+    expect(driver.status?.().status).toBe('ready')
   })
 })

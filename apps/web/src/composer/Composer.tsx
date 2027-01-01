@@ -678,7 +678,25 @@ export function Composer({
     )
       submit()
   }, [draft, sendable, submit, textareaRef, slashSendRevision, run, answer])
-  const escapeAt = useRef({ at: 0, run: run?.id })
+  const escapeAt = useRef<{ at: number; run: string | undefined; event?: globalThis.KeyboardEvent }>({ at: 0, run: run?.id })
+  const pressEscapeToStop = useStableCallback((event: globalThis.KeyboardEvent): boolean => {
+    if (!run || run.cancel !== 'idle') return false
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      escapeAt.current = { at: 0, run: run.id, event }
+      return false
+    }
+    // Never count the same KeyboardEvent twice if `.cm-content` handled it and it then bubbled to `window`.
+    if (escapeAt.current.event === event) return true
+    const now = Math.max(1, performance.now())
+    if (escapeAt.current.at && escapeAt.current.run === run.id && now - escapeAt.current.at <= 500) {
+      event.preventDefault()
+      escapeAt.current = { at: 0, run: run.id, event }
+      run.onCancel()
+    } else {
+      escapeAt.current = { at: now, run: run.id, event }
+    }
+    return true
+  })
   const promptWalk = useRef<PromptWalk | null>(null)
   const recalled = useRef<{ draft: string; caret: number } | null>(null)
   // ↑ past the oldest prompt held, while the page before it is read: where the walk stood, over how many prompts.
@@ -767,18 +785,10 @@ export function Composer({
     if (event.key === 'Escape' && escapeIsLeftover(event)) return
     // Esc belongs to the approval drawer while one waits (it refuses once), or to the text just written.
     if (event.key === 'Escape' && approvalWaits) {
-      escapeAt.current.at = 0
+      escapeAt.current = { at: 0, run: run?.id, event }
       return
     }
-    if (event.key === 'Escape' && run?.cancel === 'idle') {
-      const now = performance.now()
-      if (escapeAt.current.at && escapeAt.current.run === run.id && now - escapeAt.current.at <= 500) {
-        event.preventDefault()
-        run.onCancel()
-        escapeAt.current = { at: 0, run: run.id }
-      } else escapeAt.current = { at: now, run: run.id }
-      return
-    }
+    if (event.key === 'Escape' && pressEscapeToStop(event)) return
     escapeAt.current.at = 0
     const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
     // Only from the first line upwards or the last line downwards, so the keys still move the caret inside a longer text.
@@ -870,9 +880,38 @@ export function Composer({
     ?? (locked ? COPY.waitForSubmit : empty ? COPY.writeFirst : (heldReason ?? (queueDraft && !steerable ? COPY.sendAfterTurn : undefined)))
 
   // The toolbar has one action slot. A draft replaces Stop with its send action until it is cleared.
+  // While an existing session's turn-starting prompt waits on cold process/session setup (`preparing`), hold the send slot
+  // steady across fast (<500ms) acknowledgements or immediate startup refusals, then expose Stop in sync with `发送中…`
+  // (while `Esc Esc` works immediately once `run` is reserved even while the editor is locked).
+  const preparingTurnSend = sending && pending !== null && !pending.steer && !pending.queue
+  const showPreparingStop = useDelayedFlag(preparingTurnSend && !!run, 500)
   const answering = answer?.kind === 'question' && !empty
   const choosing = typedAction !== undefined
-  const stopInSlot = !!run && !sending && !queueDraft && !heldDraft && !answering && !choosing && !rounding
+  const stopInSlot = !!run && (!sending || showPreparingStop) && !queueDraft && !heldDraft && !answering && !choosing && !rounding
+  useEffect(() => {
+    if (!preparingTurnSend || run?.cancel !== 'idle' || approvalWaits || covered) return
+    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (box.current?.closest('[inert], [hidden], [aria-hidden="true"]')) return
+      if (document.querySelector('dialog[open], :popover-open:not([role="tooltip"])')) return
+      if (
+        event.target instanceof Element
+        && event.target.closest(
+          'input, textarea, select, [contenteditable="true"], [role="menu"], [role="dialog"], .ui-popover, [data-own-escape]',
+        )
+        && !box.current?.contains(event.target)
+      )
+        return
+      if (event.key !== 'Escape') {
+        escapeAt.current.at = 0
+        return
+      }
+      if (escapeIsLeftover(event)) return
+      pressEscapeToStop(event)
+    }
+    window.addEventListener('keydown', onWindowKeyDown)
+    return () => window.removeEventListener('keydown', onWindowKeyDown)
+  }, [preparingTurnSend, run, approvalWaits, covered, pressEscapeToStop])
   const slot = attachments?.preparing
     ? 'cancel-prepare'
     : stopInSlot

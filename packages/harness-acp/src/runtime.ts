@@ -466,6 +466,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly unpublishedImports = new Set<string>()
   /** Options currently being changed by `writeConfig`, so resuming during `setConfig` does not carry and refuse on the old value. */
   private readonly changingConfigs = new Map<string, string>()
+  private readonly spawningControllers = new Map<string, AbortController>()
+  private pauseTimer?: ReturnType<typeof setTimeout>
   private definitionLookup?: { at: number; hash: string | undefined }
   private started?: Promise<void>
   private closing?: Promise<void>
@@ -820,6 +822,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   close(): Promise<void> {
     return (this.closing ??= (async () => {
       this.closed = true
+      this.clearPauseTimer()
       this.lifetime.abort()
       for (const timer of this.proposals.proposalWatches.values()) clearTimeout(timer)
       this.proposals.proposalWatches.clear()
@@ -2200,10 +2203,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (matchingOwner && supplied?.note) this.task(sessionId).acp.note = supplied.note
         // Reattach and confirm the mode before recording, so a refused turn leaves no side effects. A stop meanwhile is no
         // refusal: the prompt is recorded as sent and stopped before it reached the agent, as a new session's is.
-        let binding = await this.attach(sessionId).catch((error: unknown) => {
-          if (!run.cancelRequested || this.closed || !(error instanceof AppError && error.code === 'cancelled-before-send')) throw error
-          return undefined
-        })
+        let binding = run.cancelRequested
+          ? undefined
+          : await this.attach(sessionId).catch((error: unknown) => {
+              if (!run.cancelRequested || this.closed || !(error instanceof AppError && error.code === 'cancelled-before-send')) throw error
+              return undefined
+            })
         // An earlier warm or setting attach may have bound the session before a conversation reference was authorized (or
         // before its token was revoked). Reattach once so the tool gateway state is settled before recording the turn.
         if (binding && !run.cancelRequested && this.toolsStaleOn(binding.live) && this.canReloadConfig(binding.live)) {
@@ -3791,7 +3796,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * the process was restarted, is set once and read back from the response or the agent's notifications; anything
    * short of a confirmed match refuses the turn.
    */
-  async verifyMode(taskId: string, binding: Binding, signal: AbortSignal): Promise<void> {
+  async verifyMode(
+    taskId: string,
+    binding: Binding,
+    signal: AbortSignal,
+    remainingMs?: (ceilingMs: number, method: string) => number,
+  ): Promise<void> {
     const task = this.task(taskId)
     const expected = expectedMode(this.context, task)
     if (expected === undefined) return
@@ -3806,10 +3816,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     if (launched && option && (option.currentValue !== expected || this.unconfirmed.has(taskId))) {
       try {
-        await this.applyMode(taskId, binding, option, expected, signal)
+        await this.applyMode(taskId, binding, option, expected, signal, remainingMs)
       } catch (error) {
         if (signal.aborted) throw signal.reason
         if (error instanceof ConnectionClosed || error instanceof ConnectionStopping) throw error
+        if (error instanceof RequestTimeout) {
+          if (this.lives.get(taskId) === binding.live) this.lives.delete(taskId)
+          await binding.live.wire.stop('stop', this.limits.stopGraceMs)
+          throw this.handshakeTimeout(error.method, Math.min(this.limits.configTimeoutMs, this.limits.requestTimeoutMs))
+        }
         // Any other failure leaves the mode unconfirmed, which refuses the turn below.
       }
     }
@@ -3820,16 +3835,25 @@ export class AgentRuntime implements Bridge, SizedBridge {
     throw new AppError(409, 'permission-unverified', `无法确认 ${this.agent.name} 已进入预期的权限模式，未发送本轮输入。`)
   }
 
-  async applyMode(taskId: string, binding: Binding, option: SessionConfigOption, value: string, signal: AbortSignal): Promise<void> {
+  async applyMode(
+    taskId: string,
+    binding: Binding,
+    option: SessionConfigOption,
+    value: string,
+    signal: AbortSignal,
+    remainingMs?: (ceilingMs: number, method: string) => number,
+  ): Promise<void> {
     const legacy = legacySelector(this.task(taskId), option)
     const agentValue = this.selection.profile?.processMode?.agentMode?.(value) ?? value
+    const method = legacy ? 'session/set_mode' : 'session/set_config_option'
+    const timeoutMs = remainingMs ? remainingMs(this.limits.configTimeoutMs, method) : this.limits.configTimeoutMs
     await this.changeMode(taskId, [value, option.currentValue], async () => {
       const result = await binding.live.wire.request(
-        legacy ? 'session/set_mode' : 'session/set_config_option',
+        method,
         legacy
           ? { sessionId: binding.acpSessionId, modeId: agentValue }
           : { sessionId: binding.acpSessionId, configId: option.id, value: agentValue },
-        this.limits.requestTimeoutMs,
+        timeoutMs,
         signal,
       )
       const task = this.state.tasks[taskId]
@@ -4174,6 +4198,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // next turn: its successor gets a token for the service as it is now, or the turn says why it cannot.
       const stale = this.lives.get(run.taskId)
       if (stale?.gateway && !stale.gateway.active() && !stale.wire.stopping) await stale.wire.stop('stop', this.limits.stopGraceMs)
+      if (run.cancelRequested) {
+        status = 'cancelled'
+        return
+      }
       // Binding also confirms the permission mode, right before the prompt is written.
       let binding = await this.attach(run.taskId)
       if (!run.cancelRequested && this.toolsStaleOn(binding.live) && this.canReloadConfig(binding.live))
@@ -4836,6 +4864,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.touch(task)
       this.mark(task.summary.id, { keepCaches: true })
     }
+    if (status === 'idle') {
+      const wasPaused = this.health.pausedUntil() !== undefined
+      this.health.recovered()
+      this.clearPauseTimer()
+      if (wasPaused) this.notify()
+    }
     if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId)
     this.notify(run.taskId)
     this.afterRunProcess(run)
@@ -4902,42 +4936,88 @@ export class AgentRuntime implements Bridge, SizedBridge {
     await Promise.all([...all].map(live => live.wire.stop('stop', this.limits.stopGraceMs)))
   }
 
-  async ensureProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live> {
-    for (;;) {
-      const account = this.envAccount(confirmed.account)
-      if (account.accountDirectory !== undefined) {
-        accountEnvironment(account)
-        assertAccountWorkspace(account, cwd, confirmed.folders?.paths)
+  private clearPauseTimer(): void {
+    if (this.pauseTimer !== undefined) {
+      clearTimeout(this.pauseTimer)
+      this.pauseTimer = undefined
+    }
+  }
+
+  private schedulePauseRecovery(): void {
+    this.clearPauseTimer()
+    const until = this.health.pausedUntil()
+    if (until === undefined || this.closed) return
+    const timer = setTimeout(
+      () => {
+        if (this.pauseTimer === timer) this.pauseTimer = undefined
+        if (this.closed) return
+        if (this.health.pausedUntil() !== undefined) this.schedulePauseRecovery()
+        else this.notify()
+      },
+      Math.max(20, until - Date.now() + 25),
+    )
+    timer.unref()
+    this.pauseTimer = timer
+  }
+
+  private abortUnusedSpawn(key: string, reason: unknown): void {
+    if (this.warming.has(key) || this.holds.has(key) || this.checking.has(key)) return
+    const activeRun = this.runs.get(key)
+    if (activeRun && !activeRun.cancelRequested) return
+    this.spawningControllers.get(key)?.abort(reason)
+  }
+
+  async ensureProcess(key: string, cwd: string, confirmed: Confirmed, signal?: AbortSignal): Promise<Live> {
+    if (signal?.aborted) throw signal.reason
+    const waitFor = <T>(promise: Promise<T>): Promise<T> => (signal ? abortable(promise, signal) : promise)
+    const onAbort = signal ? () => this.abortUnusedSpawn(key, signal.reason) : undefined
+    signal?.addEventListener('abort', onAbort!, { once: true })
+    try {
+      for (;;) {
+        if (signal?.aborted) throw signal.reason
+        const account = this.envAccount(confirmed.account)
+        if (account.accountDirectory !== undefined) {
+          accountEnvironment(account)
+          assertAccountWorkspace(account, cwd, confirmed.folders?.paths)
+        }
+        const pending = this.spawning.get(key)
+        if (pending) {
+          await waitFor(pending)
+          continue
+        }
+        const live = this.lives.get(key)
+        const run = this.runs.get(key)
+        const consultationId = run?.recordConsultationGuard ? run.id : undefined
+        if (live?.initialized && !live.wire.stopping) {
+          const task = Object.hasOwn(this.state.tasks, key) ? this.state.tasks[key] : undefined
+          const configStale =
+            !confirmed.route
+            && (live.configHash !== this.configHashNow(true, confirmed.account)
+              || (task !== undefined && this.liveMissingModels(task, live)))
+            && this.canReloadConfig(live)
+          const toolsStale = this.toolsStaleOn(live) && this.canReloadConfig(live)
+          const processSettingsStale = this.processSettingsStaleOn(task, live) && this.canReloadConfig(live)
+          const wedgedSetup = live.wire.hasUnansweredCancel === true && (!live.sessions.size || this.canReloadConfig(live))
+          if (live.consultationRun === consultationId && !configStale && !toolsStale && !processSettingsStale && !wedgedSetup) return live
+          await waitFor(live.wire.stop('stop', this.limits.stopGraceMs))
+        }
+        // A process being stopped would drop new requests; start its successor only once it is gone.
+        if (live) {
+          await waitFor(live.wire.exited)
+          continue
+        }
+        const spawnController = new AbortController()
+        this.spawningControllers.set(key, spawnController)
+        const spawn = this.spawnProcess(key, cwd, confirmed, spawnController.signal).finally(() => {
+          if (this.spawningControllers.get(key) === spawnController) this.spawningControllers.delete(key)
+          if (this.spawning.get(key) === spawn) this.spawning.delete(key)
+        })
+        this.spawning.set(key, spawn)
+        void spawn.catch(() => {})
+        return await waitFor(spawn)
       }
-      const pending = this.spawning.get(key)
-      if (pending) {
-        await pending
-        continue
-      }
-      const live = this.lives.get(key)
-      const run = this.runs.get(key)
-      const consultationId = run?.recordConsultationGuard ? run.id : undefined
-      if (live?.initialized && !live.wire.stopping) {
-        const task = Object.hasOwn(this.state.tasks, key) ? this.state.tasks[key] : undefined
-        const configStale =
-          !confirmed.route
-          && (live.configHash !== this.configHashNow(true, confirmed.account) || (task !== undefined && this.liveMissingModels(task, live)))
-          && this.canReloadConfig(live)
-        const toolsStale = this.toolsStaleOn(live) && this.canReloadConfig(live)
-        const processSettingsStale = this.processSettingsStaleOn(task, live) && this.canReloadConfig(live)
-        if (live.consultationRun === consultationId && !configStale && !toolsStale && !processSettingsStale) return live
-        await live.wire.stop('stop', this.limits.stopGraceMs)
-      }
-      // A process being stopped would drop new requests; start its successor only once it is gone.
-      if (live) {
-        await live.wire.exited
-        continue
-      }
-      const spawn = this.spawnProcess(key, cwd, confirmed).finally(() => {
-        if (this.spawning.get(key) === spawn) this.spawning.delete(key)
-      })
-      this.spawning.set(key, spawn)
-      return spawn
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort)
     }
   }
 
@@ -4986,7 +5066,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     void victim.wire.stop('stop', this.limits.stopGraceMs)
   }
 
-  private async spawnProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live> {
+  private async spawnProcess(key: string, cwd: string, confirmed: Confirmed, spawnSignal?: AbortSignal): Promise<Live> {
     const name = accountName(this.context, confirmed.account)
     const paused = this.health.pausedUntil()
     if (paused) throw new AppError(503, 'agent-paused', `${name} 在一分钟内连续崩溃 3 次，已暂停自动重启。请检查安装与登录状态，稍后再试。`)
@@ -5016,7 +5096,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
         )
       : undefined
     const wait = this.health.restartDelay(this.limits.restartDelayMs)
-    if (wait) await sleep(wait, undefined, { signal: this.lifetime.signal, ref: false }).catch(() => {})
+    const waitSignal = spawnSignal ? AbortSignal.any([this.lifetime.signal, spawnSignal]) : this.lifetime.signal
+    if (wait) await sleep(wait, undefined, { signal: waitSignal, ref: false }).catch(() => {})
+    if (spawnSignal?.aborted) throw spawnSignal.reason ?? cancelledBeforeSend()
     this.assertOpen()
     const sessionTmpDir = await prepareTmpDir(this.context, key).catch((error: unknown) => {
       this.noteStartFailure(key, error)
@@ -5102,10 +5184,16 @@ export class AgentRuntime implements Bridge, SizedBridge {
     let wire: AgentWire
     const startedAt = this.clock()
     const trace = this.openTrace(key)
-    const selectedModel = savedModel && gateway?.models.includes(savedModel) ? savedModel : route?.model
-    const savedEffort = moving
-      ? undefined
-      : this.state.tasks[key]?.config?.find(option => option.category === 'thought_level')?.currentValue
+    let selectedModel: string | undefined
+    let savedEffort: string | undefined
+    try {
+      if (spawnSignal?.aborted) throw spawnSignal.reason ?? cancelledBeforeSend()
+      selectedModel = savedModel && gateway?.models.includes(savedModel) ? savedModel : route?.model
+      savedEffort = moving ? undefined : this.state.tasks[key]?.config?.find(option => option.category === 'thought_level')?.currentValue
+    } catch (error) {
+      gateway?.close()
+      throw error
+    }
     try {
       const args = [...this.agent.args, ...folderArgs(this.context, confirmed.folders)]
       const end = processMode?.only ? args.indexOf('--') : -1
@@ -5236,6 +5324,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
             clientInfo: { name: 'latch', title: 'Latch', version: CLIENT_VERSION },
           },
           Math.min(this.limits.handshakeTimeoutMs, this.limits.requestTimeoutMs),
+          spawnSignal,
         ),
       )
       if (!result.success) throw new Error('initialize 响应无效')
@@ -5308,7 +5397,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
       }
       if (gateway && this.selection.profile?.gateway?.via === 'providers')
-        await setProvider(this.context, wire, capabilities?.providers !== undefined, gateway)
+        await setProvider(this.context, wire, capabilities?.providers !== undefined, gateway, spawnSignal)
       live.initialized = true
       if (live.capabilities.quota && live.account === undefined && !live.gateway && !this.selection.profile?.quota) {
         this.quotaReads.askQuota(live)
@@ -5318,6 +5407,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.telemetry.handshake(key, live.handshakeMs, result.data.protocolVersion, wire.noise ?? 0)
       return live
     } catch (error) {
+      if (spawnSignal?.aborted) {
+        if (this.lives.get(key) === live) this.lives.delete(key)
+        void wire.stop('stop', this.limits.stopGraceMs)
+        throw spawnSignal.reason ?? cancelledBeforeSend()
+      }
       const info = error instanceof ConnectionClosed ? error.info : await wire.stop('kill', this.limits.stopGraceMs)
       if (error instanceof AppError) {
         this.health.lastError = clip(error.message, 300)
@@ -5333,7 +5427,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const refused =
           error.method === 'initialize'
             ? this.handshakeTimeout('initialize', Math.min(this.limits.handshakeTimeoutMs, this.limits.requestTimeoutMs))
-            : this.handshakeTimeout(error.method, this.limits.requestTimeoutMs)
+            : this.handshakeTimeout(error.method, this.limits.configTimeoutMs)
         this.health.lastError = clip(refused.message, 300)
         throw refused
       }
@@ -5391,6 +5485,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   private onExit(live: Live, info: ExitInfo): void {
+    const activeWork =
+      !live.initialized || this.busy(live.key) || [...this.requests.permissions.values()].some(permission => permission.live === live)
     const current = this.lives.get(live.key) === live
     if (current) {
       this.lives.delete(live.key)
@@ -5424,13 +5520,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (permission.live === live) this.requests.closePermission(permission, CANCELLED_OUTCOME, this.unanswered(), true)
     }
     const unexpected = !info.reason || info.reason === 'overflow'
-    // A process only warmed ahead of a turn says nothing yet about whether the Harness keeps crashing on real work.
-    if (unexpected && !live.warmOnly) {
+    const pausedBefore = this.health.pausedUntil() !== undefined
+    const errorBefore = this.health.lastError
+    // A process only warmed ahead of a turn or sitting idle between turns says nothing about whether the Harness keeps
+    // crashing on active work; counting idle disconnects would pause healthy sibling sessions on a transient network drop.
+    if (unexpected && !live.warmOnly && activeWork) {
       this.health.crashed()
+      this.schedulePauseRecovery()
       if (live.initialized) this.health.lastError = `进程意外退出（${describeExit(info)}）`
     }
-    // Normal idle exits do not change global catalog/health state; avoid aborting other sessions' detail requests.
-    if (unexpected || authChanged) this.notify()
+    const healthChanged = (this.health.pausedUntil() !== undefined) !== pausedBefore || this.health.lastError !== errorBefore
+    // Normal or idle exits that leave global catalog/health unchanged do not emit a global refresh that aborts detail reads.
+    if (healthChanged || authChanged) this.notify()
     try {
       // Every process's end is said once; what it wrote to stderr only for one that ended by itself or never started up.
       const exit = this.redact(describeExit(info))
@@ -5479,7 +5580,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const { cwd } = task.acp
     const running = this.lives.get(taskId)
     if (running) this.holdIdle(running)
+    const bindBudgetMs = Math.min(
+      this.limits.requestTimeoutMs,
+      this.limits.handshakeTimeoutMs + this.limits.sessionSetupTimeoutMs + this.limits.configTimeoutMs,
+    )
+    const deadline = this.clock() + bindBudgetMs
+    const remainingMs = (ceilingMs: number, method: string): number => {
+      const left = deadline - this.clock()
+      if (left <= 0) throw new RequestTimeout(method)
+      return Math.min(ceilingMs, left)
+    }
     let live: Live | undefined
+    let current: string | undefined
+    let sessionOpened = false
     let quiet = false
     let rollbackDeferred: (() => Promise<void>) | undefined
     try {
@@ -5496,16 +5609,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
       ) {
         rollbackDeferred = await this.configWrites.prepareDeferredProcessSettings(task)
       }
-      live = await abortable(this.ensureProcess(taskId, cwd, confirmedOf(task.acp)), signal)
+      live = await abortable(this.ensureProcess(taskId, cwd, confirmedOf(task.acp), signal), signal)
       this.holdIdle(live)
-      const current = this.task(taskId).acp.acpSessionId
+      current = this.task(taskId).acp.acpSessionId
+      sessionOpened = Boolean(current && live.sessions.get(current) === taskId)
       // Mode reports while a session is set up and first checked are its starting point, not drift. A bound session
       // may be mid-turn, where only the modes of Latch's own changes are expected.
-      if (!current || live.sessions.get(current) !== taskId) {
+      if (!sessionOpened) {
         this.enter(this.quiet, taskId)
         quiet = true
       }
-      const binding = await this.session(taskId, live, signal)
+      const binding = await this.session(taskId, live, signal, remainingMs)
+      sessionOpened = true
       // 核对 only reads: no start choice and no mode is set, and no turn can follow until it ends; the next turn's
       // binding sets and reads back the mode as always.
       if (this.checking.has(taskId) || this.processModeChanges.has(taskId) || this.launchThinkingChanges.has(taskId)) {
@@ -5514,10 +5629,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       if (live.consultationRun) this.verifyConsultation(taskId, binding)
       const unrouted = this.routeModel(taskId)
-      const refused = unrouted ?? (await this.applyStart(taskId, binding, signal))
+      const refused = unrouted ?? (await this.applyStart(taskId, binding, signal, remainingMs))
       // applyStart reads back model and other settings. Only an ordinary turn may repair a mismatched permission mode.
       if (live.consultationRun) this.verifyConsultation(taskId, binding)
-      else await this.verifyMode(taskId, binding, signal)
+      else await this.verifyMode(taskId, binding, signal, remainingMs)
       if (refused) {
         const latest = this.state.tasks[taskId]
         const passiveWarm = this.warming.has(taskId) && !this.runs.has(taskId) && !this.holds.has(taskId)
@@ -5539,9 +5654,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
       rollbackDeferred = undefined
       return binding
     } catch (error) {
+      // A process whose existing-session restore (`session/resume` or `session/load`) was cancelled or timed out may
+      // still hold that session ID locked as "already being loaded" if `$/cancel_request` was ignored.
+      const evictWedgedRestore =
+        !sessionOpened && current !== undefined && live !== undefined && (signal.aborted || error instanceof RequestTimeout)
+      if (evictWedgedRestore && this.lives.get(taskId) === live) this.lives.delete(taskId)
       if (rollbackDeferred) {
-        if (live && live !== running) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
+        if (live && (live !== running || evictWedgedRestore) && !live.wire.stopping) {
+          await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
+        }
         await rollbackDeferred().catch(() => {})
+      } else if (evictWedgedRestore && live && !live.wire.stopping) {
+        void live.wire.stop('stop', this.limits.stopGraceMs)
       }
       if (signal.aborted) throw signal.reason
       throw this.publicError(error, live)
@@ -5744,17 +5868,32 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return context
   }
 
-  private async session(taskId: string, live: Live, signal: AbortSignal): Promise<Binding> {
+  private async session(
+    taskId: string,
+    live: Live,
+    signal: AbortSignal,
+    remainingMs?: (ceilingMs: number, method: string) => number,
+  ): Promise<Binding> {
     const wire = live.wire
     // Opening a session is bounded more tightly than other requests: an agent that never answers is stopped and the
     // start refused, so the session fails with a reason instead of running until the general timeout.
-    const setupMs = Math.min(this.limits.sessionSetupTimeoutMs, this.limits.requestTimeoutMs)
+    const baseSetupMs = Math.min(this.limits.sessionSetupTimeoutMs, this.limits.requestTimeoutMs)
     const setup = (method: string, params: unknown, extraMeta?: Record<string, unknown>): Promise<unknown> => {
       if (live.consultationRun) this.authorizeConsultation(taskId, live.consultationRun)
       else this.runs.get(taskId)?.authorizeConsultation?.()
       this.processModeChanges.get(taskId)?.authorize?.()
       this.launchThinkingChanges.get(taskId)?.authorize?.()
       this.routeChanges.get(taskId)?.authorize?.()
+      let setupMs: number
+      try {
+        setupMs = remainingMs ? remainingMs(baseSetupMs, method) : baseSetupMs
+      } catch (error) {
+        if (!(error instanceof RequestTimeout)) return Promise.reject(error)
+        if (this.lives.get(taskId) === live) this.lives.delete(taskId)
+        return wire.stop('stop', this.limits.stopGraceMs).then(() => {
+          throw this.handshakeTimeout(method, baseSetupMs)
+        })
+      }
       const mergedMeta = live.gatewayMeta || extraMeta ? { ...(live.gatewayMeta ?? {}), ...(extraMeta ?? {}) } : undefined
       const request = mergedMeta && params && typeof params === 'object' ? { ...params, _meta: mergedMeta } : params
       live.openingCommands = {
@@ -5770,6 +5909,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return wire.request(method, request, setupMs, signal).then(opened, async (error: unknown) => {
         if (!(error instanceof RequestTimeout)) throw error
         // The turn fails once the process is gone, as after an initialize that timed out: stdin closed, then signals.
+        if (this.lives.get(taskId) === live) this.lives.delete(taskId)
         await wire.stop('stop', this.limits.stopGraceMs)
         throw this.handshakeTimeout(method, setupMs)
       })
@@ -6248,7 +6388,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * set too, and the mode after it, so that nothing of the draft is left for later and the session shows what the next
    * send runs on. Any explicit choice that cannot be applied refuses this prompt, including thinking.
    */
-  private async applyStart(taskId: string, binding: Binding, signal: AbortSignal): Promise<AppError | undefined> {
+  private async applyStart(
+    taskId: string,
+    binding: Binding,
+    signal: AbortSignal,
+    remainingMs?: (ceilingMs: number, method: string) => number,
+  ): Promise<AppError | undefined> {
     const task = this.task(taskId)
     const chosen = task.acp.startConfig
     if (!chosen?.length) return undefined
@@ -6322,7 +6467,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       if (option.currentValue !== choice.value) {
         try {
-          await this.writeStart(taskId, binding, option, choice.value, signal)
+          await this.writeStart(taskId, binding, option, choice.value, signal, remainingMs)
         } catch (error) {
           // A refusal of the value is the agent's answer; anything else, such as a login or a lost process, is its own.
           // A stop withdraws the write as a cancelled request: the draft stays for the next send, as it would before it.
@@ -6381,12 +6526,23 @@ export class AgentRuntime implements Bridge, SizedBridge {
     option: SessionConfigOption,
     value: string,
     signal: AbortSignal,
+    remainingMs?: (ceilingMs: number, method: string) => number,
   ): Promise<void> {
     const legacy = legacySelector(this.task(taskId), option)
     // A legacy agent has a method for its model and its mode only.
     if (legacy && option.category !== 'model') return
     const write = configWrite(this.context, this.task(taskId), binding.acpSessionId, option, value)
-    const result = await binding.live.wire.request(write.method, write.params, this.limits.requestTimeoutMs, signal)
+    let timeoutMs = this.limits.configTimeoutMs
+    let result: unknown
+    try {
+      timeoutMs = remainingMs ? remainingMs(this.limits.configTimeoutMs, write.method) : this.limits.configTimeoutMs
+      result = await binding.live.wire.request(write.method, write.params, timeoutMs, signal)
+    } catch (error) {
+      if (!(error instanceof RequestTimeout)) throw error
+      if (this.lives.get(taskId) === binding.live) this.lives.delete(taskId)
+      await binding.live.wire.stop('stop', this.limits.stopGraceMs)
+      throw this.handshakeTimeout(write.method, timeoutMs)
+    }
     const task = this.state.tasks[taskId]
     if (!task) return
     const parsed = configUpdate.safeParse(result)
@@ -6427,9 +6583,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.health.counters.handshakeTimeouts++
     const seconds = Math.max(1, Math.round(ms / 1000))
     const step =
-      method === 'initialize' ? '启动握手' : method.startsWith('session/') || method.startsWith('_latch/') ? '建立会话' : '启动设置'
+      method === 'initialize'
+        ? '启动握手'
+        : Object.hasOwn(SESSION_OPENINGS, method) || method === 'session/fork' || method.startsWith('_latch/')
+          ? '建立会话'
+          : '启动设置'
     const minimum = this.selection.profile?.minimumVersion?.minimum
-    const hint = minimum ? `确认它是 ${minimum} 或更高版本、能在终端里正常运行后重试。` : '确认它能在终端里正常运行后重试。'
+    const hint =
+      step === '启动握手'
+        ? minimum
+          ? `确认它是 ${minimum} 或更高版本、能在终端里正常运行后重试。`
+          : '确认它能在终端里正常运行后重试。'
+        : '检查网络连接与它的 MCP 或扩展配置，确认能在终端里正常运行后重试。'
     return new AppError(504, 'agent-handshake-timeout', `${this.agent.name} ${seconds} 秒内没有完成${step}（${method}），已停止它。${hint}`)
   }
 

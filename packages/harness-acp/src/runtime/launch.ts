@@ -515,12 +515,18 @@ export async function deliverGateway(
  * Points an agent that takes ACP `providers/*` at the gateway, the token in a header that goes nowhere else. One that
  * does not advertise it, or lists no such provider, is refused rather than left on its own login.
  */
-export async function setProvider(ctx: RuntimeContext, wire: AgentWire, advertised: boolean, lease: ModelGatewayLease): Promise<void> {
+export async function setProvider(
+  ctx: RuntimeContext,
+  wire: AgentWire,
+  advertised: boolean,
+  lease: ModelGatewayLease,
+  signal?: AbortSignal,
+): Promise<void> {
   const gateway = ctx.selection.profile?.gateway
   if (gateway?.via !== 'providers') return
   const refuse = (why: string) => new AppError(409, 'model-route-refused', `${ctx.agent.name} ${why}，不能经 Latch 使用这个模型服务。`)
   if (!advertised) throw refuse('这个版本不接受 Latch 设置模型服务')
-  const listed = providersList.safeParse(await wire.request('providers/list', {}, ctx.limits.requestTimeoutMs))
+  const listed = providersList.safeParse(await wire.request('providers/list', {}, ctx.limits.configTimeoutMs, signal))
   const slot = listed.success ? listed.data.providers.find(item => item.providerId === gateway.providerId) : undefined
   if (!slot?.supported.includes(gateway.apiType)) throw refuse('没有可以设置的模型服务')
   await wire.request(
@@ -531,7 +537,8 @@ export async function setProvider(ctx: RuntimeContext, wire: AgentWire, advertis
       baseUrl: lease.baseURL,
       headers: { authorization: `Bearer ${lease.token}` },
     },
-    ctx.limits.requestTimeoutMs,
+    ctx.limits.configTimeoutMs,
+    signal,
   )
 }
 
