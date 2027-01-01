@@ -1,75 +1,209 @@
 package codes.latch.android.model
 
+import codes.latch.android.ui.roomProgress
 import codes.latch.core.ProjectRequests
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ProjectRoomCollaborationTest {
   private val roomId = "rm_" + "a".repeat(22)
-  private fun msgId(n: Int) = "rmsg_" + n.toString().padStart(16, '0')
+  private val holdId = "rmsg_" + "h".repeat(16)
 
-  @Test
-  fun foldsIntermediateStepsKeepsLastSubstantiveReplyAndAutoExpandsOnQuestion() {
-    val p1 = RoomPost(msgId(1), mine = true, by = null, text = "@Reviewer @Architect 讨论", attachments = 0, status = null, kind = "person")
-    val m1 = RoomPost(
-      msgId(2), mine = false, by = "Reviewer", text = "初稿一", attachments = 0, status = "completed",
-      trigger = p1.id, kind = "agent", agentId = "agt_1", sideSessionId = "s1",
-    )
-    val m2 = RoomPost(
-      msgId(3), mine = false, by = "Architect", text = "初稿二", attachments = 0, status = "completed",
-      trigger = p1.id, kind = "agent", agentId = "agt_2", sideSessionId = "s2",
-    )
-    val m3 = RoomPost(
-      msgId(4), mine = false, by = "Recommender", text = "已完成官网更新", attachments = 0, status = "completed",
-      trigger = m2.id, kind = "agent", agentId = "agt_3", sideSessionId = "s3", relayDepth = 1, changedFiles = 2,
-    )
-    val m4Silent = RoomPost(
-      msgId(5), mine = false, by = "Reviewer", text = ROOM_SILENT_REPLY_TEXT, attachments = 0, status = "completed",
-      trigger = m3.id, kind = "agent", agentId = "agt_1", sideSessionId = "s1",
-    )
+  private val cases: List<JsonObject> by lazy {
+    val name = "packages/testkit/vectors/room-fold-v1.json"
+    val file = listOf("../../../$name", "../../$name", name).map(::File).firstOrNull { it.isFile }
+      ?: error("$name not found from ${File(".").absolutePath}")
+    Json.parseToJsonElement(file.readText()).jsonObject.getValue("cases").jsonArray.map { it.jsonObject }
+  }
 
-    val folded = foldProjectRoomTimeline(listOf(p1, m1, m2, m3, m4Silent))
-    assertEquals(2, folded.size)
-    val fold = folded[1] as RoomDisplayEntry.Fold
-    assertEquals(3, fold.stepCount)
-    assertEquals(listOf("Reviewer", "Architect"), fold.participantNames)
-    assertFalse(fold.autoExpand)
-    assertEquals(listOf(m3), fold.featuredPosts)
-    assertEquals(listOf(m4Silent), fold.afterPosts)
+  private fun posts(case: JsonObject) =
+    ProjectRoomPage.read(buildJsonObject { put("messages", case.getValue("messages")) }).messages
 
-    val autoQ = foldProjectRoomTimeline(listOf(p1, m1, m2, m3), questionSessionIds = setOf("s2"))
-    val expandedFold = autoQ[1] as RoomDisplayEntry.Fold
-    assertTrue(expandedFold.autoExpand)
-    assertEquals("question", expandedFold.attentionKind)
+  private fun posts(name: String) = posts(cases.single { it.getValue("name").jsonPrimitive.content == name })
+
+  private fun JsonElement.strings() = jsonArray.map { it.jsonPrimitive.content }
+
+  private fun id(short: String) = "rmsg_$short".padEnd(21, '-')
+
+  private fun summary(rows: List<RoomRow>) = rows.map { row ->
+    when (row) {
+      is RoomRow.Fold -> if (row.open) "open" else "fold"
+      is RoomRow.Post -> row.post.id.removePrefix("rmsg_").trimEnd('-') + if (row.step) "|" else ""
+    }
   }
 
   @Test
-  fun detectsResumableSystemHoldsAndValidatesControlPayloads() {
-    val p1 = RoomPost(msgId(1), mine = true, by = null, text = "开始", attachments = 0, status = null, kind = "person")
-    val m1 = RoomPost(
-      msgId(2), mine = false, by = "Reviewer", text = "@Recommender 开工", attachments = 0, status = "completed",
-      trigger = p1.id, kind = "agent", agentId = "agt_1",
-    )
-    val sysHold = RoomPost(
-      msgId(3), mine = false, by = null, text = "你刚发了新消息，还没有开始。", attachments = 0, status = null,
-      trigger = m1.id, kind = "system",
-    )
-    val resumed = RoomPost(
-      msgId(4), mine = false, by = "Recommender", text = "已开工", attachments = 0, status = "completed",
-      trigger = m1.id, kind = "agent", agentId = "agt_2", relayDepth = 1,
-    )
+  fun foldsEverySharedCaseAsEveryOtherClientDoes() {
+    assertEquals(41, cases.size)
+    for (case in cases) {
+      val name = case.getValue("name").jsonPrimitive.content
+      val posts = posts(case)
+      assertEquals(name, case.getValue("messages").jsonArray.size, posts.size)
+      val folding = foldRoom(posts)
+      val expected = case.getValue("folds").jsonArray.map { it.jsonObject }
+      assertEquals(name, expected.map { it.getValue("round").jsonPrimitive.content }, folding.folds.map { it.round })
+      assertEquals(name, expected.map { it.getValue("messages").strings() }, folding.folds.map { it.messages })
+      assertEquals(name, expected.map { it.getValue("steps").jsonPrimitive.int }, folding.folds.map { it.steps })
+      assertEquals(name, expected.map { it.getValue("agents").strings() }, folding.folds.map { fold -> fold.speakers.map { it.id } })
+      assertEquals(name, expected.map { it.getValue("files").jsonPrimitive.int }, folding.folds.map { it.files })
+      assertEquals(name, case.getValue("hidden").strings().toSet(), folding.hidden)
+    }
+  }
 
-    assertTrue(isResumableProjectRoomHold(listOf(p1, m1, sysHold), 2))
-    assertFalse(isResumableProjectRoomHold(listOf(p1, m1, sysHold, resumed), 2))
+  @Test
+  fun everyMessageKeepsItsPlaceAndKeyWhenItsRoundOpensAndCloses() {
+    for (case in cases) {
+      val posts = posts(case)
+      val folding = foldRoom(posts)
+      val visible = posts.filterNot { it.id in folding.hidden }.map { "p:${it.id}" }
+      val folded = folding.folds.flatMap { it.messages }.toSet()
+      val closed = roomRows(posts, folding, emptySet())
+      val open = roomRows(posts, folding, folded)
+      assertEquals(visible, open.filterIsInstance<RoomRow.Post>().map { it.key })
+      assertEquals(visible.filterNot { it.removePrefix("p:") in folded }, closed.filterIsInstance<RoomRow.Post>().map { it.key })
+      for (rows in listOf(closed, open)) {
+        assertEquals(folding.folds.size, rows.count { it is RoomRow.Fold })
+        assertEquals(rows.size, rows.map { it.key }.distinct().size)
+      }
+    }
+  }
 
-    val resumeRecord = ProjectRequests.roomControl("proj_1", roomId, "resume", sysHold.id, "继续")
-    assertEquals(roomId, ProjectRequests.roomControlOf(resumeRecord))
-    assertNotNull(ProjectRequests.payload(resumeRecord))
+  @Test
+  fun aFoldRowStandsWhereItsFirstMessageWasAndNotesStayBetweenOpenedSteps() {
+    val posts = posts("other notes stay where they were")
+    val folding = foldRoom(posts)
+    assertEquals(listOf("you1", "fold", "note1", "a2"), summary(roomRows(posts, folding, emptySet())))
+    assertEquals(listOf("you1", "open", "a1|", "note1", "b1|", "a2"),
+      summary(roomRows(posts, folding, folding.folds.single().messages.toSet())))
+    assertEquals(listOf("阿甲", "阿乙"), folding.folds.single().speakers.map { it.name })
+  }
 
-    val limitRecord = ProjectRequests.roomControl("proj_1", roomId, "continue-limit", null, "继续")
-    assertNotNull(ProjectRequests.payload(limitRecord))
+  @Test
+  fun anOpenedRoundStaysOpenWhenItsQuestionLeavesThePageAndOpensNoOther() {
+    val posts = posts("two rounds fold on their own")
+    val first = foldRoom(posts).folds.first()
+    assertEquals(id("you1"), first.round)
+    val opened = first.messages.toSet()
+    assertEquals(listOf("you1", "open", "a1|", "b1|", "a2", "you2", "fold", "b3"), summary(roomRows(posts, foldRoom(posts), opened)))
+
+    val slid = posts.drop(1)
+    assertEquals("head", foldRoom(slid).folds.first().round)
+    assertEquals(listOf("open", "a1|", "b1|", "a2", "you2", "fold", "b3"), summary(roomRows(slid, foldRoom(slid), opened)))
+
+    val later = posts.dropWhile { it.id != id("you2") }.drop(1)
+    assertEquals("head", foldRoom(later).folds.single().round)
+    assertEquals(listOf("fold", "b3"), summary(roomRows(later, foldRoom(later), opened)))
+  }
+
+  @Test
+  fun theReadersLineStaysWhereItIsWhenTheRowsAroundItChange() {
+    val posts = posts("two rounds fold on their own")
+    val rows = roomRows(posts, foldRoom(posts), emptySet())
+    assertEquals(listOf("you1", "fold", "a2", "you2", "fold", "b3"), summary(rows))
+    fun key(short: String) = "p:" + id(short)
+
+    assertNull(roomPlace(rows, listOf(key("you1") to -10, key("a1") to 90)))
+    assertEquals(1 to 40, roomPlace(rows, listOf(key("a1") to 40, key("b1") to 500)))
+    assertEquals("past its start, the round's row comes into sight", 1 to 0, roomPlace(rows, listOf(key("b1") to -500, key("a2") to 200)))
+    assertEquals("a round's row is named anew when its question leaves the page", 2 to 90, roomPlace(rows, listOf("f:gone" to -20, key("a2") to 90)))
+    assertNull(roomPlace(rows, listOf(key("gone") to 0)))
+    assertNull(roomPlace(rows, emptyList()))
+  }
+
+  private val access = ProjectAccess("host", "device", "process", true, true, true, true, "standard", false, false)
+
+  @Test
+  fun theHostsStandInGivesWayToTheReason() {
+    fun post(text: String, error: String?, status: String = "failed") = ProjectRoomPage.read(buildJsonObject {
+      putJsonArray("messages") {
+        addJsonObject {
+          put("id", id("a1"))
+          put("text", text)
+          put("status", status)
+          if (error != null) put("error", error)
+          putJsonObject("author") { put("kind", "agent") }
+        }
+      }
+    }).messages.single()
+    assertEquals("", post("（本轮未完成：failed）", "额度用完了。").words)
+    assertEquals("（本轮未完成：failed）", post("（本轮未完成：failed）", null).words)
+    assertEquals("写到一半", post("写到一半", "额度用完了。").words)
+    assertEquals("（本轮未完成：cancelled）", post("（本轮未完成：cancelled）", null, "cancelled").words)
+  }
+
+  @Test
+  fun anUnfinishedReplySaysWhereItHasGotTo() {
+    fun post(fields: String, waiting: Boolean = false) = ProjectRoomPage.read(Json.parseToJsonElement("""{
+      "room":{"activeSpeakers":[{"agentId":"a","messageId":"${id("a1")}"${if (waiting) ""","waitingApproval":true""" else ""}}]},
+      "messages":[{"id":"${id("a1")}","author":{"kind":"agent"}$fields}]
+    }""").jsonObject).messages.single()
+    fun says(post: RoomPost) = roomProgress(post, true) to roomProgress(post, false)
+
+    val approval = post(""","status":"running","liveActivity":"需要你审批"""", waiting = true)
+    assertTrue(approval.waiting)
+    assertEquals("需要你审批" to "Needs you", says(approval))
+    assertEquals("等你处理" to "Needs you", says(post(""","remote":{"status":"waiting-approval"}""")))
+
+    val busy = post(""","status":"running","liveActivity":"正在执行 Read"""")
+    assertFalse(busy.waiting)
+    assertEquals("正在执行 Read" to "Replying…", says(busy))
+    assertEquals("正在回复…" to "Replying…", says(post(""","status":"sending"""")))
+    assertEquals(null to null, says(post(""","status":"running","text":"写到一半"""")))
+    assertEquals("工作电脑离线" to "Computer offline", says(post(""","remote":{"status":"offline"}""")))
+    assertEquals("未确认送达" to "Delivery unconfirmed", says(post(""","remote":{"status":"unknown"}""")))
+    assertEquals(null to null, says(post(""","status":"completed","liveActivity":"需要你审批"""")))
+  }
+
+  private fun room(fields: String): ProjectRoom = ProjectRoom.list(Json.parseToJsonElement("""{
+    "catalog":{"features":{"agentRooms":true}},
+    "agentRooms":[{"id":"$roomId","title":"Room","workspaceId":"shared","memberIds":[],"autoRelay":true,"relayLimit":6$fields}]
+  }""").jsonObject, access, setOf("shared")).single()
+
+  @Test
+  fun readsOnlyBoundedValidHeldLines() {
+    assertTrue(room("").held.isEmpty())
+    assertTrue(room(""","held":"$holdId"""").held.isEmpty())
+    assertEquals(setOf(holdId), room(""","held":["$holdId","../control",7,null,"rmsg_short"]""").held)
+    val many = (0 until 100).map { "rmsg_" + it.toString().padStart(16, '0') }
+    assertEquals(many.takeLast(64).toSet(), room(""","held":[${many.joinToString(",") { "\"$it\"" }}]""").held)
+  }
+
+  @Test
+  fun theOldPauseCountsOnlyWhenTheHostListsNoHeldLine() {
+    val old = room(""","pausedReason":"relay-limit"""")
+    assertEquals("relay-limit", old.pausedReason)
+    assertEquals(false, old.relay)
+    val current = room(""","pausedReason":"relay-limit","held":["$holdId"],"attention":{"kind":"limit","count":1,"messageId":"$holdId"}""")
+    assertNull(current.pausedReason)
+    assertEquals(true, current.relay)
+    assertEquals("limit", current.attentionKind)
+    assertEquals("manual", room(""","pausedReason":"manual","held":["$holdId"]""").pausedReason)
+  }
+
+  @Test
+  fun continuingNamesTheLine() {
+    val resume = ProjectRequests.roomControl("proj_1", roomId, "resume", holdId, "继续")
+    assertEquals(roomId, ProjectRequests.roomControlOf(resume))
+    val body = checkNotNull(ProjectRequests.payload(resume))
+    assertEquals("resume", body.getValue("action").jsonPrimitive.content)
+    assertEquals(holdId, body.getValue("messageId").jsonPrimitive.content)
+    assertNotNull(ProjectRequests.payload(ProjectRequests.roomControl("proj_1", roomId, "continue-limit", null, "继续")))
   }
 }

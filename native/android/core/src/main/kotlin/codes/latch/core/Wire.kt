@@ -41,6 +41,8 @@ class NativeException(
   val hostErrorCode: String? = null,
   override val message: String = code.messageZh,
   cause: Throwable? = null,
+  /** The Host's own words for a refusal, safe to show. */
+  val hostMessage: String? = null,
 ) : Exception(message, cause)
 
 enum class RelayTransportProfile(val wireName: String) {

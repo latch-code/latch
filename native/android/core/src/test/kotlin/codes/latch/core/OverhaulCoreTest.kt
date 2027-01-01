@@ -15,6 +15,16 @@ import java.time.Instant
 class OverhaulCoreTest {
 
   @Test
+  fun aRefusalCarriesTheHostsWordsWithoutHiddenCharactersOrUnboundedText() {
+    fun body(message: String) = buildJsonObject { put("error", "room-nothing-held"); put("message", message) }
+    assertEquals("这一步已经开始了。", NativeEnrollmentClient.extractErrorMessage(body(" 这一步已经开始了。 ")))
+    assertFalse(NativeEnrollmentClient.extractErrorMessage(body("a\u202Eb"))!!.contains('\u202E'))
+    assertEquals(500, NativeEnrollmentClient.extractErrorMessage(body("a".repeat(5_000)))!!.length)
+    assertEquals(null, NativeEnrollmentClient.extractErrorMessage(body(" ")))
+    assertEquals(null, NativeEnrollmentClient.extractErrorMessage(null))
+  }
+
+  @Test
   fun cardRetryDoesNotBorrowAttachmentsOrAcceptAnotherCardsReceipt() {
     val record = PendingWriteRecord(
       requestId = "confirmed-card",

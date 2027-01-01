@@ -870,6 +870,10 @@ object NativeEnrollmentClient {
       ?: (obj["error"] as? JsonObject)?.get("code")?.strOrNull()
   }
 
+  internal fun extractErrorMessage(json: JsonElement?): String? =
+    (json as? JsonObject)?.get("message")?.strOrNull()?.trim()?.take(500)?.takeIf { it.isNotEmpty() }
+      ?.let(SecurityText::escapeSecurityText)
+
   private fun mapPairingError(status: Int, code: String?): NativeException = when (code) {
     "invitation-invalid", "invitation-expired" ->
       NativeException(NativeFailureCode.EXPIRED, status, code, "配对二维码已过期，请在 Mac 上重新打开二维码。")
@@ -2576,6 +2580,7 @@ class LatchWorkspaceClient(
       httpStatus = res.status,
       hostErrorCode = errCode,
       message = failure.messageZh,
+      hostMessage = NativeEnrollmentClient.extractErrorMessage(res.json),
     )
   }
 

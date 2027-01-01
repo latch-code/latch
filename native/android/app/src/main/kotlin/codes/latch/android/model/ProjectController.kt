@@ -546,8 +546,13 @@ class ProjectController internal constructor(
         if (!read.permitted()) return@launch
         if (unknown) state.update {
           it.copy(pendingWrite = PendingWriteBanner(record.requestId, record.description, null, null, projectId = read.id))
+        } else if (controlRoom != null) {
+          // A refused line may already have begun or been given up: read the messages and the Host's list again.
+          state.update { it.copy(projectPulse = it.projectPulse + 1) }
+          refreshAfterWrite(read)
         } else if (failure.code == NativeFailureCode.CHANGED_ELSEWHERE) refreshAfterWrite(read)
-        model.postToast(if (unknown) record.description else failure.message.orEmpty(), true)
+        val refusal = failure?.hostMessage?.takeIf { controlRoom != null } ?: failure?.message.orEmpty()
+        model.postToast(if (unknown) record.description else refusal, true)
       } finally {
         if (connection() === read.client && state.value.activeHostId == hostId)
           state.update { it.copy(projectBusy = false) }
