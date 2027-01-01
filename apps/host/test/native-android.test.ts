@@ -9,7 +9,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { createTransportCertificate } from '@latch-code/link-client'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
 import { ascii, concat, field, hex, routeId, uint } from '@latch-code/link-wire'
-import { androidFixturePath, androidToolchainEnv, buildAndroidFixture, resolveAndroidJavaHome } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, androidFixturePath, androidToolchainEnv, buildAndroidFixture, resolveAndroidJavaHome } from '@latch-code/testkit'
 import { loadOrCreateHostIdentity } from '../src/identity.ts'
 import { NativeNetwork } from '../src/native-network.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -325,6 +325,19 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
         body: { requestId: randomUUID(), text: '不能写到其他项目', targetAgentId: reviewer.id, expectedWorkspaceId: 'somewhere-else' },
       })
       expect(moved.status).toBe(409)
+      await desktop.confirmedJson('agents', {
+        body: {
+          id: 'android-settings',
+          name: 'Test Harness',
+          command: process.execPath,
+          args: [FAKE_ACP_AGENT],
+          env: { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'build,plan' },
+        },
+      })
+      const { sessionId: settingsSession } = await desktop.confirmedJson<{ sessionId: string }>('tasks', {
+        body: { prompt: 'echo settings', requestId: randomUUID(), harnessId: 'android-settings', mode: 'agent' },
+      })
+      await expect.poll(async () => (await host.host.bridge.summary(settingsSession))?.status).toBe('idle')
       const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', {
         method: 'POST',
         body: {},
@@ -341,6 +354,7 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
         harnessId: 'standard',
         prompt: 'Verify Kotlin Android live workspace',
         fileToRead: 'README-android.md',
+        settingsSession,
         desk: workspace.id,
       })
 
@@ -355,6 +369,7 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
         secondNotModified304: true,
         readFileText: 'Pure Kotlin Android file preview verified',
         controls: {
+          settings: ['large', 'high', 'plan'],
           warm: 'ok',
           stopBackground: 'background-not-stoppable',
           moveCommand: 'command-not-movable',

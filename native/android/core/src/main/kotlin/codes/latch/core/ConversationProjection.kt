@@ -1111,6 +1111,8 @@ class ConversationProjectionGate {
       detail["messages"] ?: detail["rows"], detail["messageWindow"],
       detail["approvals"], detail["questions"], detail["queue"], detail["queueRevision"],
       detail["commands"], detail["goal"], detail["clearContext"], detail["contextCleared"], detail["background"],
+      detail["config"], detail["startChoices"], detail["permission"], summary?.get("account"), summary?.get("permissionDrift"),
+      summary?.get("harnessId"), summary?.get("level"), summary?.get("mode"), summary?.get("archived"),
       JsonPrimitive((detail["activity"] as? JsonObject)?.get("phase") == JsonPrimitive("cancelling")),
       summary?.get("runEnd"), summary?.get("runOutcome"), summary?.get("board"),
     )

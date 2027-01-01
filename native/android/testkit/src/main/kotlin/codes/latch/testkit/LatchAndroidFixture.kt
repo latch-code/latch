@@ -2,6 +2,8 @@ package codes.latch.testkit
 
 import codes.latch.core.AddressBookCodec
 import codes.latch.core.AttachmentLabel
+import codes.latch.core.ConfigChange
+import codes.latch.core.SessionConfig
 import codes.latch.core.EncryptedVault
 import codes.latch.core.LatchWorkspaceClient
 import codes.latch.core.LinkBinding
@@ -951,6 +953,22 @@ private suspend fun handleNativePairAndWorkspace(input: JsonObject): JsonObject 
       // Nothing runs, so each is turned down for what it names. A body the Host cannot read would be `invalid-input`.
       suspend fun answer(send: suspend () -> Any) = JsonPrimitive(try { send(); "ok" } catch (e: NativeException) { e.hostErrorCode })
       val controls = buildJsonObject {
+        input["settingsSession"]?.jsonPrimitive?.content?.let { session ->
+          suspend fun config() = requireNotNull(SessionConfig.read(workspace.getTaskDetail(session, useConditionalEtag = false).first))
+          val confirmed = listOf(SessionConfig.Kind.MODEL to "large", SessionConfig.Kind.THINKING to "high",
+            SessionConfig.Kind.PERMISSION to "plan").map { (kind, value) ->
+            val before = config()
+            val option = before.controls.single { it.kind == kind }
+            val change = requireNotNull(before.choose(option.id, value))
+            workspace.setSessionConfig(change)
+            val replay = requireNotNull(ConfigChange.restore(change.pending("Pending")))
+            workspace.setSessionConfig(replay)
+            check(workspace.configReceipt(replay, check = false) == "applied")
+            check(workspace.configReceipt(replay, check = true) == "applied")
+            JsonPrimitive(config().controls.single { it.kind == kind }.current)
+          }
+          put("settings", JsonArray(confirmed))
+        }
         put("warm", answer { workspace.warmSession(sessionId) })
         put("stopBackground", answer { workspace.stopBackground(sessionId, "gone") })
         put("moveCommand", answer { workspace.moveCommandToBackground(sessionId, "gone") })

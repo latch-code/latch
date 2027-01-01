@@ -517,7 +517,7 @@ object EventCursorCodec {
 @Serializable
 data class PendingWriteRecord(
   val requestId: String,
-  val kind: String, // "prompt" | "card-prompt" | "create-session" | "answer-question" | "work-item" | "project" | "agent-command"
+  val kind: String, // "prompt" | "card-prompt" | "create-session" | "answer-question" | "work-item" | "project" | "agent-command" | "session-config"
   val method: String,
   val path: String,
   val sessionId: String? = null,

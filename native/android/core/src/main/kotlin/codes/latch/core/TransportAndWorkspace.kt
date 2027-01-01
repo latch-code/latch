@@ -1696,6 +1696,27 @@ class LatchWorkspaceClient(
   suspend fun warmSession(sessionId: String) =
     requireOk(transport.requestJson("POST", "/link/api/tasks/$sessionId/warm", buildJsonObject {}))
 
+  suspend fun setSessionConfig(change: ConfigChange) {
+    val opened = projectLease()
+    val connection = epoch
+    val reply = transport.requestJson("POST", change.path, change.body(), timeoutMs = 150_000L)
+    requireProjectLease(opened, connection)
+    requireOk(reply)
+    if ((reply.json as? JsonObject)?.get("accepted") != JsonPrimitive(true)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+  }
+
+  /** A check reads the original receipt and, where supported, the Harness. It never submits a new setting. */
+  suspend fun configReceipt(change: ConfigChange, check: Boolean): String {
+    val opened = projectLease()
+    val connection = epoch
+    val reply = if (check) transport.requestJson("POST", "${change.receipt}/check", change.body(check = true), timeoutMs = 150_000L)
+      else transport.requestJson("GET", change.receipt)
+    requireProjectLease(opened, connection)
+    requireOk(reply)
+    return (reply.json as? JsonObject)?.get("state")?.strOrNull()
+      ?.takeIf { it in setOf("applied", "failed", "pending", "unknown") } ?: throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+  }
+
   suspend fun getQueueItemContent(sessionId: String, itemId: String): JsonObject {
     val res = transport.requestJson("GET", "/link/api/tasks/$sessionId/queue/$itemId")
     requireOk(res)
