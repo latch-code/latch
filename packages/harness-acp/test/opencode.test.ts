@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppError } from '@latch-code/sdk'
 import { PERMISSION_FACTS, RELEASE_CLAIM, RPC, RpcError } from '../src/protocol.ts'
+import { openCodeFailure } from '../src/profiles/failure-codes.ts'
 import { opencodeProfile } from '../src/profiles/opencode.ts'
 import { elicitationAsk } from '../src/questions.ts'
 import { formSchema, formAnswer } from '../src/wires/opencode-events.ts'
@@ -372,13 +373,17 @@ describe('OpenCode server wire', () => {
       finish: 'tool-calls',
       tokens: { input: 80, output: 15, reasoning: 0, cache: { read: 20, write: 0 } },
     })
-    fake.emit('session.step.failed', { sessionID, error: { type: 'provider.error', message: 'Upstream 500' } })
-    fake.emit('session.execution.failed', { sessionID, error: { type: 'provider.error', message: 'Upstream 500' } })
+    fake.emit('session.step.failed', { sessionID, error: { type: 'provider.internal', message: 'Upstream 500' } })
+    fake.emit('session.execution.failed', { sessionID, error: { type: 'provider.internal', message: 'Upstream 500' } })
     const failed = await second.catch((error: unknown) => error)
     expect(failed).toMatchObject({
       message: expect.stringContaining('Upstream 500'),
-      data: { usage: { inputTokens: 80, outputTokens: 15, totalTokens: 115, cachedReadTokens: 20, cachedWriteTokens: 0 } },
+      data: {
+        usage: { inputTokens: 80, outputTokens: 15, totalTokens: 115, cachedReadTokens: 20, cachedWriteTokens: 0 },
+        errorName: 'provider.internal',
+      },
     })
+    expect(openCodeFailure(failed as RpcError)).toBe('service-busy')
   })
 
   it('puts a permission request to the person and sends back allow once, always or reject', async () => {

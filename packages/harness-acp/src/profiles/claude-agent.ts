@@ -2,6 +2,7 @@ import { QUOTA_READ_METHOD } from '../protocol.ts'
 import { claudeErrorQuota, claudeUsageQuota, claudeUsageRead } from '../quota.ts'
 import type { ModelRoute } from '@latch-code/sdk'
 import type { CommandPolicy, GatewayPlace, HarnessProfile, LoginCheck, SessionUpdate, ToolDenial } from './types.ts'
+import { claudeFailure } from './failure-codes.ts'
 import { routeContextTokens } from './route-window.ts'
 import { readClaudeSubagentCall } from './subagent-calls.ts'
 
@@ -321,6 +322,7 @@ const CLAUDE_SHARED = {
   },
   // Each window's share used and status as each turn reports them; Latch never sends `/usage` for them.
   quota: { update: claudeUsageQuota, error: claudeErrorQuota },
+  failureCode: claudeFailure,
   // Checked on the adapter 2026-11-16: each answer counts its own turn, with cache reads and writes outside the input.
   usageScope: 'turn',
   inputExcludesCache: true,

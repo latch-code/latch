@@ -1,4 +1,5 @@
 import { codexRouteCatalog } from './codex-catalog.ts'
+import { codexFailure } from './failure-codes.ts'
 import type {
   CommandPolicy,
   ExtensionRequest,
@@ -218,6 +219,7 @@ const COMMANDS: CommandPolicy = {
  * each mode's approval policy, sandbox and reviewer with every turn. Definitions on the adapter keep `codex-acp.ts`.
  */
 export const codexProfile: HarnessProfile = {
+  failureCode: codexFailure,
   presetId: 'codex',
   // 2: Codex's reviews and refusals reach the session, the wire's own refusals are said and recorded. 3: sessions on a
   // Responses service through the gateway. 9: modes this computer's Codex policy refuses are greyed and never sent, and a

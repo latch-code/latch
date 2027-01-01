@@ -335,8 +335,8 @@ export interface Run {
   end?: RunEnd['reason']
   /** Questions this turn has put to the person and still waits on: a stop, cancel_request, or the turn's end withdraws them. */
   asking?: Set<{ controller: AbortController; rpcId?: RpcId; nonBlocking?: boolean }>
-  /** The note that says why the turn failed, and the error's code, so a client offers the next step that fits. */
-  failure?: { note: string; code: string }
+  /** The note that says why the turn failed, and the error's code, so a client offers the next step that fits; `Message.resetsAt`. */
+  failure?: { note: string; code: string; resetsAt?: string }
   unrecognized?: UnrecognizedRequests
   /** Methods already recorded in the transcript for this turn. */
   unrecognizedMethods?: Set<string>

@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import { QUOTA_READ_METHOD } from '../protocol.ts'
 import { opencodeQuota } from '../quota.ts'
 import { bareVersion } from '../version-line.ts'
+import { openCodeFailure } from './failure-codes.ts'
 import { prefixedModels } from './gateway-model.ts'
 import type { CommandRule, HarnessProfile, LoginStatus, ProjectedChild, ReleaseSource } from './types.ts'
 import { routeContextTokens } from './route-window.ts'
@@ -192,6 +193,7 @@ export function readOpenCodeAuthList({ code, stdout, output }: { code: number | 
  * was the preset's only route, so its sessions keep their launch fingerprint.
  */
 export const opencodeAcpProfile: HarnessProfile = {
+  failureCode: openCodeFailure,
   presetId: 'opencode',
   version: 7,
   // It lists `effort` only for a model with variants (2.x `config-option.ts`).
@@ -362,6 +364,7 @@ export const OPENCODE_DIRECT_MINIMUM = '2.2.6'
  * acp` does, so the modes, option IDs, session IDs, configuration, rules and the gateway's delivery are those above.
  */
 export const opencodeProfile: HarnessProfile = {
+  failureCode: openCodeFailure,
   ...opencodeAcpProfile,
   // 2: `serve --stdio` with its warnings on stderr, leftover claims of Latch's sessions released (`wires/opencode.ts`).
   version: 2,

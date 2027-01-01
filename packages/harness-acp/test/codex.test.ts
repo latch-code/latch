@@ -3262,6 +3262,42 @@ describe('Codex over its app-server', () => {
     expect(said(detail, 'system')).toContain('The model service failed')
   })
 
+  const overloaded = {
+    message: 'Reconnecting... 1/2',
+    codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 529 } },
+    additionalDetails: 'unexpected status 529: Overloaded',
+  }
+  const broke = {
+    message: 'stream disconnected before completion',
+    codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+    additionalDetails: null,
+  }
+  const errors = (...list: unknown[]) => `errors ${JSON.stringify(list)}`
+
+  it('says what Codex retried for when only the broken stream is left to say, unless output came between', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, errors(overloaded, { message: 'Reconnecting... 2/2' }, broke))
+    const last = (await settled(bridge, id)).messages.at(-1)!
+    expect(last).toMatchObject({ state: 'failed', errorCode: 'service-busy' })
+    expect(last.text).toContain('stream disconnected before completion\nunexpected status 529: Overloaded')
+    await bridge.prompt(id, errors(overloaded, { say: 'going on' }, broke), rid())
+    expect((await settled(bridge, id)).messages.at(-1)!.text).not.toContain('Overloaded')
+  })
+
+  it('records a used-up plan as that, with the time Codex gave for it and never another', async () => {
+    const refused = { message: 'You’ve hit your usage limit.', codexErrorInfo: 'usageLimitExceeded', additionalDetails: null }
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600
+    for (const usedPercent of [100, 40]) {
+      const pushed = { primary: { usedPercent, windowDurationMins: 300, resetsAt }, secondary: null, planType: 'plus' }
+      const t = await computer({ FAKE_CODEX_RATE_LIMITS_UPDATE: JSON.stringify(pushed) })
+      const bridge = await t.open()
+      const last = (await settled(bridge, await start(bridge, t.main, errors(refused)))).messages.at(-1)!
+      expect(last).toMatchObject({ state: 'failed', errorCode: 'usage-limited' })
+      expect(last.resetsAt && Date.parse(last.resetsAt) / 1000).toBe(usedPercent === 100 ? resetsAt : undefined)
+    }
+  })
+
   it('fails a turn whose thread Codex marked systemError and then left, with Codex’s own error, instead of hanging', async () => {
     setCodexStopLimits({ systemErrorMs: 200 })
     cleanups.push(() => setCodexStopLimits(undefined))

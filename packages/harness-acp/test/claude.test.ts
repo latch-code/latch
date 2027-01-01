@@ -1042,6 +1042,26 @@ describe('what the adapter shows, on the direct wire', () => {
     expect(claudeUsageQuota(updates(h, 'usage_update')[0]!, Date.now())?.windows[0]).toMatchObject({ kind: 'five-hour', state: 'limited' })
   })
 
+  it('says which refused request had outgrown the context', async () => {
+    const h = harness()
+    const sessionId = await opened(h)
+    const q = h.queries[0]!
+    const answered = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'hi' }] })
+    await tick()
+    const message = { id: 'm8', content: [{ type: 'text', text: 'Prompt is too long' }] }
+    q.out.push({ type: 'assistant', parent_tool_use_id: null, error: 'invalid_request', message })
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      terminal_reason: 'prompt_too_long',
+      result: 'Prompt is too long',
+      user_message_uuid: q.prompts[0]!.uuid,
+      usage: { input_tokens: 0, output_tokens: 0 },
+    })
+    await expect(answered).rejects.toMatchObject({ data: { errorKind: 'invalid_request', terminalReason: 'prompt_too_long' } })
+  })
+
   it('pushes the login Claude reports, never its address or organization, and the gateway’s on a route', async () => {
     const own = harness()
     await opened(own)

@@ -2833,10 +2833,12 @@ export class ClaudeWire implements AgentWire {
       const counted =
         usage
         && (usage.inputTokens > 0 || usage.outputTokens > 0 || (usage.cachedReadTokens ?? 0) > 0 || (usage.cachedWriteTokens ?? 0) > 0)
+      const tooLong = message.terminal_reason === 'prompt_too_long'
       const data =
-        turn.errorKind || counted
+        turn.errorKind || counted || tooLong
           ? {
               ...(turn.errorKind ? { errorKind: turn.errorKind } : {}),
+              ...(tooLong ? { terminalReason: 'prompt_too_long' } : {}),
               ...(turn.errorKind === 'rate_limit' && session?.rateLimit !== undefined ? { rateLimit: session.rateLimit } : {}),
               ...(counted ? { usage } : {}),
             }

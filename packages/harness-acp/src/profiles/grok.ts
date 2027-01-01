@@ -9,6 +9,7 @@ import { elicitationAsk, toolQuestionAsk } from '../questions.ts'
 import { grokDialect } from '../wires/dialects/grok.ts'
 import { CLAUDE_PROJECT_SKIP } from './claude-agent.ts'
 import { CURSOR_PROJECT_SKIP } from './cursor.ts'
+import { grokFailure } from './failure-codes.ts'
 import type { CommandDetails, ExtensionRequest, HarnessProfile, ProjectedChild, SessionUpdate, SubagentCallAction } from './types.ts'
 import { readStandardSubagentCall } from './subagent-calls.ts'
 
@@ -496,6 +497,7 @@ export function grokUpdate(update: SessionUpdate): SessionUpdate {
 }
 
 export const grokProfile: HarnessProfile = {
+  failureCode: grokFailure,
   presetId: 'grok',
   // 2: a session on a model service runs in a home of its own that holds its custom models.
   // 3: that home reads no other tool's MCP servers or hooks; Claude's, Cursor's and agents' project files count.

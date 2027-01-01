@@ -130,7 +130,7 @@ import {
 import { errorCodeOf, interruptedNote, runEndRecord } from '@latch-code/core/run-end'
 import { declaredThinking, START_ORDER, startChoices } from './catalogue.ts'
 import { authFacts, CURSOR_SDK_SIGN_IN, reportedLogin, statusLogin, terminalLogins, type AuthFacts } from './auth.ts'
-import { acpQuota, QUOTA_UPDATE, quotaReport, type QuotaReport } from './quota.ts'
+import { acpQuota, limitEnd, QUOTA_UPDATE, quotaReport, type QuotaReport } from './quota.ts'
 import { CODEX_COLLABORATION_ID, GATEWAY_DEFAULT_EFFORT } from './codex-models.ts'
 import { commandMoved, commandUnconfirmed, harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
@@ -5098,11 +5098,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
         notes.push(note)
         return 'failed'
       }
-      if (run.live && !this.state.tasks[run.taskId]?.acp.route)
-        this.quotaReads.noteQuota(run.live, this.selection.profile?.quota?.error?.(error.data, this.clock()))
+      const { failureCode, quota } = this.selection.profile ?? {}
+      const limits = quota?.error?.(error.data, this.clock())
+      const own = run.live && !this.state.tasks[run.taskId]?.acp.route
+      if (own) this.quotaReads.noteQuota(run.live!, limits)
       const said = hideOutput ? `${name} 未能处理本轮附件请求。` : errorLine(name, error, clip(this.redact(agentErrorText(error)), 1000))
       // A client offers to start over with the text record (`reseed`) where in-place text recovery is supported.
-      if (nativeHistoryRejected(error)) run.failure = { note: said, code: 'native-session-rejected' }
+      const code = nativeHistoryRejected(error) ? 'native-session-rejected' : failureCode?.(error)
+      if (code) {
+        // Said with the error, or by the same account's program before it.
+        const windows = limits?.windows ?? (own && run.live!.account === undefined ? this.quotaReads.quota()?.windows : undefined)
+        run.failure = { note: said, code, ...(code === 'usage-limited' ? { resetsAt: limitEnd(windows, this.clock()) } : {}) }
+      }
       notes.push(said)
       return 'failed'
     }
@@ -5348,7 +5355,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
           role: 'system',
           text: note,
           ...(status === 'failed' || status === 'interrupted' ? { state: 'failed' as const } : {}),
-          ...(status === 'failed' && run.failure?.note === note ? { errorCode: run.failure.code } : {}),
+          ...(status === 'failed' && run.failure?.note === note
+            ? { errorCode: run.failure.code, ...(run.failure.resetsAt ? { resetsAt: run.failure.resetsAt } : {}) }
+            : {}),
           createdAt: at,
         })
       }

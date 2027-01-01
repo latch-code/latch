@@ -583,7 +583,9 @@ interface Turn {
   cancelled: boolean
   /** `turn/interrupt` went out: the turn's ID can arrive twice (the `turn/start` answer and `turn/started`) after a stop. */
   interrupted?: true
-  error?: string
+  error?: Record<string, unknown>
+  /** The last error it retried after that gave a reason, until the turn goes on: a final one may only say the stream broke. */
+  retried?: string
   usage?: TurnTokens
   /** The current model call's message and reasoning time by Codex's own item times, and whether it also called a tool. */
   call?: { ms: number; tool?: true; tools?: number }
@@ -613,7 +615,25 @@ interface Turn {
   /** It did, after an error that ends turns: the turn fails unless it completes or goes on first. */
   systemError?: NodeJS.Timeout
   /** It failed so: its answer, whatever Codex then says of the interrupted turn. */
-  systemFailure?: string
+  systemFailure?: Record<string, unknown>
+}
+
+/** Why Codex retries: its details, or its message where that is more than the count. */
+function retryReason(error: unknown): string | undefined {
+  if (!isRecord(error)) return undefined
+  return [error.additionalDetails, error.message].find(
+    (said): said is string => typeof said === 'string' && said.trim() !== '' && !/^Reconnecting\b/u.test(said),
+  )
+}
+
+/** The error a turn failed with, its kind beside it. Where only the connection broke, the reason it was retried for too. */
+function turnError(error: Record<string, unknown>, retried: string | undefined): RpcError {
+  const { codexErrorInfo, additionalDetails } = error
+  const message = typeof error.message === 'string' && error.message ? error.message : 'Codex stopped with an error'
+  const broke = isRecord(codexErrorInfo) || /^stream disconnected\b/iu.test(message)
+  const details = typeof additionalDetails === 'string' && additionalDetails ? additionalDetails : broke ? retried : undefined
+  const said = details && !message.includes(details) ? `${message}\n${details}` : message
+  return new RpcError(RPC.internal, clip(redactKnownSecrets(said), 4000), codexErrorInfo == null ? undefined : { codexErrorInfo })
 }
 
 interface McpCall {
@@ -2229,6 +2249,7 @@ export class CodexWire implements AgentWire {
       'systemError',
       'systemErrorSeen',
       'systemFailure',
+      'retried',
     ] as const)
       delete turn[key]
     this.routeThinking()
@@ -2558,7 +2579,7 @@ export class CodexWire implements AgentWire {
     }
     const usage = turn.usage ? { usage: turn.usage } : {}
     this.finish(turn, () => {
-      if (turn.systemFailure && !turn.cancelled) this.answer(turn, 'failed', { message: turn.systemFailure })
+      if (turn.systemFailure && !turn.cancelled) this.answer(turn, 'failed', turn.systemFailure)
       else if (root.status === 'interrupted' || (turn.cancelled && root.status !== 'failed'))
         turn.resolve({ stopReason: 'cancelled', ...usage })
       else this.answer(turn, root.status, root.error)
@@ -2693,8 +2714,7 @@ export class CodexWire implements AgentWire {
       // Codex's own word for a login the service no longer takes: the session asks for a login, as ACP's refusal does.
       if (isRecord(error) && error.codexErrorInfo === 'unauthorized')
         return turn.reject(new RpcError(RPC.authRequired, 'Codex is not logged in'))
-      const said = isRecord(error) && typeof error.message === 'string' ? error.message : turn.error
-      return turn.reject(new RpcError(RPC.internal, clip(redactKnownSecrets(said || 'Codex stopped with an error'), 4000)))
+      return turn.reject(turnError(isRecord(error) && typeof error.message === 'string' ? error : (turn.error ?? {}), turn.retried))
     }
     turn.resolve({ stopReason: 'end_turn', ...usage })
   }
@@ -3496,9 +3516,10 @@ export class CodexWire implements AgentWire {
     }
     const turn = this.turn
     // Work on the turn after a `systemError`: Codex went on with it, so it is not failed for that.
-    if (turn?.systemError && SYSTEM_ERROR_RECOVERY.has(method)) {
+    if (turn && SYSTEM_ERROR_RECOVERY.has(method)) {
       clearTimeout(turn.systemError)
       turn.systemError = undefined
+      turn.retried = undefined
     }
     switch (method) {
       case 'thread/status/changed': {
@@ -3617,6 +3638,7 @@ export class CodexWire implements AgentWire {
       case 'error': {
         const message = isRecord(params.error) && typeof params.error.message === 'string' ? params.error.message : ''
         if (params.willRetry === true) {
+          if (turn) turn.retried = retryReason(params.error) ?? turn.retried
           if (message)
             this.update({
               sessionUpdate: 'notice',
@@ -3625,7 +3647,7 @@ export class CodexWire implements AgentWire {
               description: 'Codex 正在重试',
             })
         } else if (turn) {
-          turn.error = message
+          turn.error = isRecord(params.error) ? params.error : {}
           this.systemErrorFailure(turn)
         }
         return
@@ -3669,13 +3691,13 @@ export class CodexWire implements AgentWire {
       turn.systemError = undefined
       if (this.turn !== turn || turn.rootResult) return
       const thread = this.threadId
-      turn.systemFailure = turn.error || 'Codex 报告这个会话出了内部错误，这一轮没有结束'
+      turn.systemFailure = turn.error?.message ? turn.error : { message: 'Codex 报告这个会话出了内部错误，这一轮没有结束' }
       void (
         thread && turn.id
           ? this.send('turn/interrupt', { threadId: thread, turnId: turn.id }, stopLimits.commandMs).catch(() => {})
           : Promise.resolve()
       ).then(() => {
-        if (this.turn === turn && !turn.rootResult) this.settle('failed', { message: turn.systemFailure })
+        if (this.turn === turn && !turn.rootResult) this.settle('failed', turn.systemFailure)
       })
     }, stopLimits.systemErrorMs)
     turn.systemError.unref()

@@ -58,7 +58,8 @@
 // Policy: FAKE_CODEX_REQUIREMENTS is configRequirements/read's `requirements` (JSON; none: null), and a turn whose
 // approval policy, sandbox or reviewer it does not allow is refused as Codex refuses one. FAKE_CODEX_HOOKS is the
 // hooks hooks/list reports for every folder (JSON array of `HookMetadata`). A turn `system-error` reports an error and the
-// thread's `systemError` status and never completes; `system-quiet` reports the status alone and completes later. Threads carry a `source` (`vscode`; FAKE_CODEX_EXEC_THREADS is a
+// thread's `systemError` status and never completes; `errors <JSON>` reports each error of the list as retried, says an
+// entry's `say` instead, and fails the turn with the last error; `system-quiet` reports the status alone and completes later. Threads carry a `source` (`vscode`; FAKE_CODEX_EXEC_THREADS is a
 // JSON array of `exec` threads listed only for `sourceKinds: ["exec"]`).
 //
 // Goals (0.180): thread/goal/set|get|clear keep a goal on the thread, loaded or not. While it is active a turn begins
@@ -1297,6 +1298,13 @@ async function play(text) {
       'unexpected status 400 Bad Request: {"error":{"code":"invalid_encrypted_content","message":"The encrypted content could not be verified."}}'
     notify('error', { threadId: thread.id, turnId: turn.id, willRetry: false, error: { message: said } })
     return { status: 'failed', error: { message: said, codexErrorInfo: null, additionalDetails: null } }
+  }
+  if (word === 'errors') {
+    const errors = JSON.parse(text.trim().slice(word.length))
+    for (const error of errors)
+      if (error.say) await reply(error.say)
+      else notify('error', { threadId: thread.id, turnId: turn.id, willRetry: error !== errors.at(-1), error })
+    return { status: 'failed', error: errors.at(-1) }
   }
   if (word === 'fail') {
     notify('error', { threadId: thread.id, turnId: turn.id, willRetry: true, error: { message: 'stream disconnected, retrying' } })

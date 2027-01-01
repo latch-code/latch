@@ -2340,11 +2340,10 @@ export class OpencodeWire implements AgentWire {
       await this.sendUsage(turn).catch(() => {})
       const usage = turn.usage?.turn && totalTokens(turn.usage.turn) > 0 ? promptUsage(turn.usage.turn) : undefined
       return turn.reject(
-        new RpcError(
-          RPC.internal,
-          clip(this.redact(redactKnownSecrets(str(error.message) || 'OpenCode prompt failed')), 4000),
-          usage ? { usage } : undefined,
-        ),
+        new RpcError(RPC.internal, clip(this.redact(redactKnownSecrets(str(error.message) || 'OpenCode prompt failed')), 4000), {
+          ...(usage ? { usage } : {}),
+          ...(type ? { errorName: type } : {}),
+        }),
       )
     }
     await this.sendUsage(turn).catch(() => {})

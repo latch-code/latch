@@ -14,11 +14,12 @@ import type {
 } from '@latch-code/protocol'
 import type { ModelRoute } from '@latch-code/sdk'
 import type { QuotaReport } from '../quota.ts'
-import type { ToolFields, TurnTokens } from '../protocol.ts'
+import type { RpcError, ToolFields, TurnTokens } from '../protocol.ts'
 import type { AgentAsk } from '../questions.ts'
 import type { ReleaseLookup } from '../update-command.ts'
 import type { AcpDialectFactory } from '../wires/dialect.ts'
 import type { WireKind } from '../wires/index.ts'
+import type { FailureCode } from './failure-codes.ts'
 
 /** An answer to an ask that moves the harness to another mode, because the person chose that (leaving a plan, say). */
 export interface ModeAnswer {
@@ -570,6 +571,8 @@ export interface HarnessProfile {
   readonly wire?: WireKind
   /** Over ACP: how it takes text into a running turn, forks its record or begins turns itself, by methods of its own. */
   readonly dialect?: AcpDialectFactory
+  /** Which of the failures a client has a next step for this turn's error was, by the kind the harness names in it. */
+  failureCode?(error: RpcError): FailureCode | undefined
   /** Over ACP: whether an error says that nobody is signed in, where the harness gives it another code than ACP's. */
   notSignedIn?(error: { message: string; data?: unknown }): boolean
   /**

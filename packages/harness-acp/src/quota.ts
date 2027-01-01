@@ -885,3 +885,10 @@ export class QuotaFacts {
     }
   }
 }
+
+/** When the last of the windows at their limit opens again. One that gives no time says nothing of when that is. */
+export function limitEnd(windows: readonly QuotaWindow[] | undefined, now: number): string | undefined {
+  const ends = (windows ?? []).filter(window => quotaWindowState(window) === 'limited').map(window => Date.parse(window.resetsAt ?? ''))
+  const last = Math.max(...ends)
+  return ends.length && last > now ? isoTime(last) : undefined
+}
