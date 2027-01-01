@@ -153,7 +153,7 @@ const COARSE: Record<Exclude<RunLive['activity'], 'approval'>, 'starting' | 'thi
  * The coarse word for the lists and the header, which have only the summary's `RunLive.activity`: a tool there is any
  * tool, so it is 在动手. Absent while nothing runs.
  */
-export function personActivity(live: RunLive | undefined): PersonWord | undefined {
+export function personActivity(live: Pick<RunLive, 'activity'> | undefined): PersonWord | undefined {
   if (!live) return undefined
   return live.activity === 'approval' ? WAITS_ON_YOU : running(COPY[COARSE[live.activity]])
 }

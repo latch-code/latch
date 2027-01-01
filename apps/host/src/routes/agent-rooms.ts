@@ -862,6 +862,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   const settling = new Set<string>()
   /** Messages of the person on their way into a room, by room, device and request. */
   const posting = new Map<string, Promise<void>>()
+  /** The interval between stopping a run and recording its reply, excluding any subsequent handoff. */
+  const savingReplies = new Set<ActiveRun>()
   let closed = false
   /** Rooms on their way out: their members are being stopped and their sessions retired. */
   const deleting = new Set<string>()
@@ -1289,6 +1291,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       revision: room.revision,
       liveRevision: live.liveRevision ?? 0,
       activeSpeakers: live.activeSpeakers ?? [],
+      ...(live.savingAgentIds ? { savingAgentIds: live.savingAgentIds } : {}),
       messages,
     })
   }
@@ -1611,6 +1614,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       }
     }
     const liveRevision = roomLiveRevisions.get(room.id)
+    const savingAgentIds: string[] = []
+    for (const run of savingReplies) {
+      if (run.roomId === room.id && !run.cancelled && room.members.some(member => member.agentId === run.agentId))
+        savingAgentIds.push(run.agentId)
+    }
     const remoteHosts = [...remoteHostSet]
     const waiting = waitingOf(room)
     return {
@@ -1618,6 +1626,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       ...(held.length ? { held: held.map(step => step.lineId) } : {}),
       ...(atRelayLimit(room, held) ? { atRelayLimit: true } : {}),
       ...(activeSpeakers.length ? { activeSpeakers } : {}),
+      ...(savingAgentIds.length ? { savingAgentIds } : {}),
       ...(waiting.length ? { waiting } : {}),
       ...(attention ? { attention } : {}),
       ...(liveRevision ? { liveRevision } : {}),
@@ -3107,6 +3116,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         saved: () => {
           // What follows has its place by now, so the room is as busy as it looks.
           settling.delete(run.messageId)
+          savingReplies.delete(run)
           const liveTimer = roomLiveTimers.get(run.roomId)
           if (liveTimer) {
             clearTimeout(liveTimer)
@@ -3164,6 +3174,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       const store = deps.store()
       const currentRoom = store.get(run.roomId)
       if (!currentRoom) return
+      // A new direct send is still refused until the message leaves its running state on disk. No stop is possible now.
+      savingReplies.add(run)
+      bumpLiveRevision(run.roomId)
+      scheduleRoomLive(run.roomId)
 
       const allMemberCandidates = currentRoom.members
         .map(m => ({ id: m.agentId, name: deps.findAgent(m.agentId)?.name ?? '' }))
@@ -3206,6 +3220,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       })
     } finally {
       settling.delete(run.messageId)
+      if (savingReplies.delete(run) && !closed) {
+        // A failed save must not keep the client disabled.
+        bumpLiveRevision(run.roomId)
+        scheduleRoomLive(run.roomId, true)
+      }
       takeUpWaiting(run)
     }
   }

@@ -21,7 +21,16 @@ import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { FolderControl } from '../composer/FolderControl.tsx'
 import { Menu, type MenuSection } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { cliStartMode, draftConfig, withCliStartMode, withLadderMode, worktreeProject, type ComposerChoice } from '../composerChoice.ts'
+import {
+  cliStartMode,
+  draftConfig,
+  harnessFolderLimit,
+  projectGitFolderCount,
+  withCliStartMode,
+  withLadderMode,
+  worktreeProject,
+  type ComposerChoice,
+} from '../composerChoice.ts'
 import { errorMessage, newRequestId } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { useLasting, useMounted } from '../hooks/useMounted.ts'
@@ -124,6 +133,7 @@ const NO_CHOICE: ComposerChoice = { mode: 'agent', workspaceId: 'default' }
 function topicSections({
   catalog,
   harness,
+  allowRepositorySelection,
   general,
   workspaceId,
   canCarry,
@@ -132,6 +142,7 @@ function topicSections({
 }: {
   catalog: HostCatalog
   harness: HarnessInfo | undefined
+  allowRepositorySelection: boolean
   general: boolean
   workspaceId: string | undefined
   canCarry: boolean
@@ -169,7 +180,10 @@ function topicSections({
                 const folders = projectFolders(project).length
                 const limit = harness?.projectFolders?.access === 'all' ? harness.projectFolders.max : undefined
                 const blocked =
-                  project.unavailable ?? (limit !== undefined && folders > limit ? COPY.folderLimit(limit, folders) : undefined)
+                  project.unavailable
+                  ?? (limit !== undefined && folders > limit && !(allowRepositorySelection && projectGitFolderCount(project) > 0)
+                    ? COPY.folderLimit(limit, folders)
+                    : undefined)
                 return {
                   id: project.id,
                   label: projectName(project),
@@ -330,11 +344,14 @@ export function NewTopic({
       attachments.markReleased(COPY.released)
   }, [refused, attachments.items, attachments.markReleased])
   if (!catalog) return null
-  const project = general ? undefined : worktreeProject(catalog, choice, false)
+  const project = general ? undefined : worktreeProject(catalog, choice, false, worktree)
   const place = general ? undefined : catalog.workspaces.find(item => item.id === choice.workspaceId && item.id !== 'default')
   const sessions = agentSessions(snapshot.tasks, owner)
   const available = agent?.available === true
-  const canStart = chat?.state === 'empty' && !switching && !offline && available && harness !== undefined && access.scopes.has('run')
+  const selectedCount = worktree?.from === 'selected-head' ? worktree.folderIds.length : undefined
+  const folderLimit = project ? harnessFolderLimit(project, harness, selectedCount) : undefined
+  const canStart =
+    chat?.state === 'empty' && !switching && !offline && available && harness !== undefined && access.scopes.has('run') && !folderLimit
   const blockReason = switching
     ? COPY.clearing
     : offline
@@ -351,7 +368,7 @@ export function NewTopic({
                 ? (agent?.unavailableReason ?? COPY.cannotStart)
                 : !harness
                   ? COPY.cannotStart
-                  : undefined
+                  : folderLimit
   const canAutoTeam =
     supportsAutoTeam(catalog, harness)
     && snapshot.device.dataScope === 'all'
@@ -484,6 +501,7 @@ export function NewTopic({
   const menu = topicSections({
     catalog,
     harness,
+    allowRepositorySelection: choice.mode === 'agent',
     general,
     workspaceId: choice.workspaceId,
     canCarry: sessions.length > 0,
@@ -631,6 +649,7 @@ export function NewTopic({
                     <ComposerControl name="model">
                       <DraftModelControl
                         withLevel
+                        selectedCount={selectedCount}
                         catalog={catalog}
                         choice={modelChoice}
                         onChoice={applyDefaultChoice}
@@ -675,7 +694,13 @@ export function NewTopic({
                   </span>
                 )}
                 {project && (
-                  <FolderControl project={project} worktree={worktree} onWorktree={setWorktree} disabled={draftLocked || offline} />
+                  <FolderControl
+                    project={project}
+                    worktree={worktree}
+                    onWorktree={setWorktree}
+                    disabled={draftLocked || offline}
+                    repositories
+                  />
                 )}
                 {teamEntry}
               </div>

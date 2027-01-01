@@ -91,6 +91,28 @@ describe('bounded per-run workspace changes', () => {
       expect(outputEntry(tree, 'note.txt').entry !== undefined).toBe(folder !== 'private/nested')
     }
   })
+  it('drains pending file metadata up to the shared entry limit, including a partial batch', async () => {
+    const f = await fixture()
+    const root = { id: 'main', path: f.root }
+    await mkdir(join(f.root, 'docs'))
+    await Promise.all(Array.from({ length: 36 }, (_, index) => writeFile(join(f.root, 'docs', `${index}.txt`), 'public')))
+    const identities = new Set<string>()
+    const scans = await scanOutputs(
+      [
+        { root, path: 'docs' },
+        { root, path: '' },
+      ],
+      new ProtectedPaths([f.privateDir]),
+      [f.privateDir],
+      { entries: 19, deadline: Date.now() + 2000, stopped: () => false },
+      identities,
+    )
+    const { tree } = scans.get('main\ndocs')!
+    expect(tree.gap).toBe('entry-limit')
+    expect(tree.entries.size).toBe(19)
+    expect(identities.size).toBe(19)
+    expect(scans.get('main\n')?.tree.entries.size).toBe(0)
+  })
   it('shares a byte budget across output digests and still records files it could not hash', async () => {
     const { root, handle, changed } = await watchOutputs({ hashBytes: 8 })
     for (const [path, content] of [

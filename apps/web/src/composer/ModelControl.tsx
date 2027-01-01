@@ -331,6 +331,7 @@ function EngineAddPanel({
 export function DraftHarnessControl({
   catalog,
   choice,
+  selectedCount,
   onChoice,
   access,
   disabled,
@@ -342,6 +343,7 @@ export function DraftHarnessControl({
 }: {
   catalog: HostCatalog
   choice: ComposerChoice
+  selectedCount?: number | undefined
   onChoice: (patch: Partial<ComposerChoice>) => void
   access: Access
   disabled: boolean
@@ -355,7 +357,7 @@ export function DraftHarnessControl({
 }) {
   const api = useApi()
   const [adding, setAdding] = useState(false)
-  const entries = useMemo(() => engineEntries(catalog, choice.workspaceId), [catalog, choice.workspaceId])
+  const entries = useMemo(() => engineEntries(catalog, choice.workspaceId, selectedCount), [catalog, choice.workspaceId, selectedCount])
   const chosen = entries.find(entry => entry.harness.id === choice.harnessId)
   const harness = chosen?.harness
   // Accounts of one preset are one row here; the trigger keeps the chosen account's own name.

@@ -241,9 +241,15 @@ export function projectSessionCount(project: WorkspaceInfo, tasks: readonly Task
  * The selected driver's actual multi-folder support before a session starts: the folder it gets, and behind ⓘ what it
  * does past it (a Harness that does not limit itself must not read as limited).
  */
-export function projectScopeCaption(project: WorkspaceInfo | undefined, harness: HarnessInfo | undefined): Brief | undefined {
-  if (!project || !harness || projectFolders(project).length < 2 || harness.projectFolders?.access === 'all') return undefined
-  const primary = basename(project.path)
+export function projectScopeCaption(
+  project: WorkspaceInfo | undefined,
+  harness: HarnessInfo | undefined,
+  selected?: readonly string[],
+): Brief | undefined {
+  if (!project || !harness || harness.projectFolders?.access === 'all') return undefined
+  const folders = projectFolders(project).filter(folder => !selected || selected.includes(folder.id))
+  if (folders.length < 2) return undefined
+  const primary = basename(folders[0].path)
   const name = harness.capabilities.display.label
   const access = harness.projectFolders?.access
   return access === 'primary-asks'

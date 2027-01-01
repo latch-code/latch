@@ -24,6 +24,7 @@ import { sha256Hex } from '@latch-code/core/node-kit'
 import { authFailure, localOnly, scopeRequired, type RateLimiter } from '../access.ts'
 import type { AuditActor, AuditLog } from '../audit.ts'
 import { KIB, json, jsonBody, safeDecode } from '../http-util.ts'
+import { worktreeSelectionSchema } from '../worktrees.ts'
 import { FileHandles, HANDLE, type HandleEntry } from './handles.ts'
 import { type FileDirectoryReader, validDirectory } from './directory.ts'
 import { auditType } from './kinds.ts'
@@ -80,7 +81,9 @@ const EDIT_KINDS = new Set(['text', 'code', 'markdown'])
 const EDIT_RECEIPTS = 512
 const EDIT_RECEIPT_MS = 60 * 60 * 1000
 const workspaceResolveSchema = resolveSchema.extend({ harnessId: z.string().min(1).max(128) })
-const workspaceSearchSchema = searchSchema.extend({ harnessId: z.string().min(1).max(128) })
+const workspaceSearchSchema = searchSchema.extend({ harnessId: z.string().min(1).max(128), worktree: worktreeSelectionSchema.optional() })
+type RepositorySelection = z.infer<typeof worktreeSelectionSchema>
+type SearchContext = FileContext & { worktree?: RepositorySelection }
 /** The text to find is data: literal, one line, never a pattern or an option. */
 const grepSchema = z.strictObject({
   q: z.string().min(1).max(GREP_QUERY_MAX),
@@ -170,7 +173,7 @@ export interface FileRoutesOptions {
   sessionRoots(sessionId: string): Promise<FileRoot[] | 'removed' | undefined>
   /** Additional session privacy gates (for example an agent's memory); applies also to an already issued handle. */
   sessionAccess?(caller: FileCaller, sessionId: string): void | Promise<void>
-  workspaceRoots?(workspaceId: string, harnessId: string): Promise<FileRoot[] | 'removed' | undefined>
+  workspaceRoots?(workspaceId: string, harnessId: string, selection?: RepositorySelection): Promise<FileRoot[] | 'removed' | undefined>
   /** Synchronous configuration generation, checked again after every awaited operation. */
   contextRevision?(context: FileContext): string
   directoryReader?: FileDirectoryReader
@@ -326,13 +329,15 @@ export function createFileRoutes(options: FileRoutesOptions) {
     if (context.kind === 'workspace' && !readsProjectFiles(caller.device?.dataScope))
       throw new AppError(403, 'file-scope', '这台设备只能打开本会话提到过的文件，不能浏览项目文件夹')
   }
-  async function contextRoots(caller: FileCaller, context: FileContext, checkAccess: () => void): Promise<FileRoot[]> {
+  async function contextRoots(caller: FileCaller, context: SearchContext, checkAccess: () => void): Promise<FileRoot[]> {
     if (context.kind === 'session') {
       await options.sessionAccess?.(caller, context.sessionId)
       checkAccess()
     }
     const roots =
-      context.kind === 'session' ? await rootsOf(context.sessionId) : await options.workspaceRoots?.(context.workspaceId, context.harnessId)
+      context.kind === 'session'
+        ? await rootsOf(context.sessionId)
+        : await options.workspaceRoots?.(context.workspaceId, context.harnessId, context.worktree)
     if (context.kind === 'session') await options.sessionAccess?.(caller, context.sessionId)
     checkAccess()
     if (!roots) throw new AppError(404, 'workspace-not-found', '找不到该项目')
@@ -375,7 +380,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
       }
     return managedGuard.guard
   }
-  async function contextLease(caller: FileCaller, context: FileContext, entry?: HandleEntry) {
+  async function contextLease(caller: FileCaller, context: SearchContext, entry?: HandleEntry) {
     const revision = entry?.revision ?? revisionOf(context)
     options.recheck(caller, 'view')
     const roots = await contextRoots(caller, context, () => options.recheck(caller, 'view'))
@@ -1074,7 +1079,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
     req: IncomingMessage,
     res: ServerResponse,
     caller: FileCaller,
-    context: FileContext,
+    context: SearchContext,
     supplied?: z.infer<typeof searchSchema>,
   ): Promise<void> {
     admitRead(caller)
@@ -1310,8 +1315,10 @@ export function createFileRoutes(options: FileRoutesOptions) {
           const { harnessId, ...input } = workspaceGrepSchema.parse(body)
           await searching(caller, slot => grep(req, res, caller, { kind: 'workspace', workspaceId, harnessId }, input, slot))
         } else {
-          const { harnessId, ...input } = workspaceSearchSchema.parse(body)
-          await enumerate(caller, () => search(req, res, caller, { kind: 'workspace', workspaceId, harnessId }, input))
+          const { harnessId, worktree, ...input } = workspaceSearchSchema.parse(body)
+          await enumerate(caller, () =>
+            search(req, res, caller, { kind: 'workspace', workspaceId, harnessId, ...(worktree ? { worktree } : {}) }, input),
+          )
         }
         return true
       }

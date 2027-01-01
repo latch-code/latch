@@ -74,6 +74,7 @@ const HEADER_COPY = defineCopy(
     open: (title: string) => `打开 ${title}`,
     toDo: (title: string) => `待办：${title}`,
     worktree: (path: string) => `工作树 · ${path}`,
+    repositories: (count: string) => `${count} 仓`,
     worktreeBranch: '工作树的分支属于它的会话，不在这里切换',
     bridgeHeading: '带入我的 Agent',
     handToAgent: '交给 Agent…',
@@ -92,6 +93,7 @@ const HEADER_COPY = defineCopy(
     open: (title: string) => `Open ${title}`,
     toDo: (title: string) => `To-do: ${title}`,
     worktree: (path: string) => `Worktree · ${path}`,
+    repositories: (count: string) => `${count} repos`,
     worktreeBranch: 'A worktree’s branch belongs to its session and isn’t switched here',
     bridgeHeading: 'Bring into My Agents',
     handToAgent: 'Hand to an Agent…',
@@ -231,12 +233,18 @@ function ProjectCrumb({
     (wtSlots?.length ? (wtSlots.find(s => !s.removed)?.branch ?? wtSlots[0]!.branch) : undefined)
     ?? (summary.worktree && (summary.branch ?? summary.worktree.branch))
   const lead = allRemoved ? SHELL_COPY.worktreeRemoved : SHELL_COPY.worktree
-  const repoCountTag = totalSlots > 1 ? (activeSlots === totalSlots ? `${totalSlots} 仓` : `${activeSlots}/${totalSlots} 仓`) : ''
-  const [crumb, cut] = useCutText<HTMLButtonElement>(`${project ?? ''}\n${worktree || ''}`)
+  const repository =
+    totalSlots > 1
+      ? HEADER_COPY.repositories(activeSlots === totalSlots ? String(totalSlots) : `${activeSlots}/${totalSlots}`)
+      : wtSlots?.length === 1
+        ? escapeSecurityText(wtSlots[0].folderName)
+        : ''
+  const [crumb, cut] = useCutText<HTMLButtonElement>(`${project ?? ''}\n${worktree || ''}\n${repository}`)
   // The whole place while the line cuts it short; a worktree's branch also says why it is not switched here.
   const hint = [
     cut && (project ?? SHELL_COPY.noProject),
     cut && worktree && `${lead} · ${escapeSecurityText(worktree)}`,
+    repository,
     worktree && HEADER_COPY.worktreeBranch,
   ]
     .filter(Boolean)
@@ -260,7 +268,7 @@ function ProjectCrumb({
               }}
               type="button"
               className="topbar-crumb-button"
-              aria-label={`${project ? HEADER_COPY.project(project) : SHELL_COPY.sessionFolder}${worktree ? `，${lead} · ${escapeSecurityText(worktree)}` : ''}`}>
+              aria-label={`${project ? HEADER_COPY.project(project) : SHELL_COPY.sessionFolder}${worktree ? `，${lead} · ${escapeSecurityText(worktree)}` : ''}${repository ? ` · ${repository}` : ''}`}>
               {/* Without a project there is no folder chip to draw: the words say so and still open where it runs. */}
               {worktree ? (
                 <FolderGit2 size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
@@ -278,7 +286,7 @@ function ProjectCrumb({
                 <span className="topbar-crumb-worktree">
                   <span className="topbar-crumb-lead">{lead} · </span>
                   <BranchName branch={worktree} />
-                  {repoCountTag && <span className="topbar-crumb-repos">{repoCountTag}</span>}
+                  {repository && <span className="topbar-crumb-repos">{repository}</span>}
                 </span>
               )}
             </button>
@@ -922,7 +930,13 @@ export function ConversationHeader({
     const { harnessId, workspaceId, model, worktree } = starting.submission
     const harness = snapshot.catalog?.harnesses.find(item => item.id === harnessId)
     const place = snapshot.catalog?.workspaces.find(item => item.id === workspaceId && item.id !== 'default')
-    const startingBranch = worktree && worktree !== true && worktree.from === 'branch' ? worktree.branch : place?.branch
+    const start = worktree === true ? undefined : worktree
+    const startingBranch =
+      start?.from === 'branch'
+        ? start.branch
+        : start?.from === 'selected-head'
+          ? place?.folders?.find(folder => start.folderIds.includes(folder.id))?.branch
+          : place?.branch
     return (
       <SessionHeader
         startingTitle={`${harness ? harnessName(harness) : SHELL_COPY.newSession} · ${place ? escapeSecurityText(place.name) : SHELL_COPY.noProject}`}

@@ -3,9 +3,9 @@ import { existsSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { sha256Hex } from '@latch-code/core/node-kit'
-import { findGit } from '../src/changes/git.ts'
+import { findGit, GitReader } from '../src/changes/git.ts'
 import { legacyDefaultPaths } from '../src/legacy-defaults.ts'
 import { SessionMetaStore } from '../src/session-meta.ts'
 import { WORKTREE_BRANCH, WORKTREE_NAME, Worktrees, type WorktreeOptions } from '../src/worktrees.ts'
@@ -1572,6 +1572,143 @@ describe.skipIf(!git)('trial merges of members’ branches', () => {
         { id: 'f_nested', path: nested },
       ])
       expect(nestedPlan.items.filter(i => i.status === 'blocked').map(i => i.folderId)).toEqual(['f_nested'])
+    })
+
+    it('keeps a repository selection closed across retries and reuse, even without the project primary', async () => {
+      const t = await setup()
+      const backend = join(t.base, 'backend')
+      const docs = join(t.base, 'docs')
+      await initRepo(backend, t.home)
+      await mkdir(docs)
+      const folders = [
+        { id: 'web', path: t.root },
+        { id: 'docs', path: docs },
+        { id: 'api', path: backend },
+      ]
+      const trees = t.service()
+      const selectionKey = (await trees.baseProject(folders)).selectionKey!
+      const runs = vi.spyOn(GitReader.prototype, 'run')
+      onTestFinished(() => {
+        runs.mockRestore()
+      })
+      const input = {
+        workspaceId: 'ws',
+        folders,
+        requestId: 'pick',
+        start: { from: 'selected-head' as const, folderIds: ['api'], selectionKey },
+      }
+      const insideExcluded = join(t.root, 'other-worktrees')
+      await expect(t.service({ root: insideExcluded }).createBundle(input)).rejects.toMatchObject({ code: 'worktree-location' })
+      expect(existsSync(insideExcluded)).toBe(false)
+      const bundle = await trees.createBundle(input)
+      expect(runs.mock.calls.some(([layout]) => layout.root === t.root)).toBe(false)
+      expect(runs.mock.calls.some(([layout]) => layout.root === backend)).toBe(true)
+      const slot = bundle.entries[0]
+      expect(bundle.entries).toHaveLength(1)
+      expect(bundle.folders).toEqual([{ id: 'api', path: slot.path }])
+      expect(bundle.primaryPath).toBe(slot.path)
+      expect(slot.sourcePath).toBe(backend)
+      expect(await trees.createBundle(input)).toBe(bundle)
+      expect((await t.service().createBundle(input)).folders).toEqual(bundle.folders)
+      const changed = { ...input, start: { ...input.start, folderIds: ['web'] } }
+      await expect(trees.createBundle(changed)).rejects.toMatchObject({ code: 'request-conflict' })
+      await expect(t.service().createBundle(changed)).rejects.toMatchObject({ code: 'request-conflict' })
+      await trees.bindBundle(bundle, input.requestId, 'session')
+      const reused = await trees.createBundle({
+        workspaceId: 'ws',
+        folders,
+        requestId: 'again',
+        start: { from: 'reuse', name: bundle.bundleId },
+      })
+      expect(reused.folders).toEqual(bundle.folders)
+      expect(t.registered()).toEqual([`worktree ${t.root}`])
+      expect(t.branches()).toEqual(['refs/heads/main'])
+    })
+
+    it('keeps project order and distinct names across checkout batches when four selected repositories have the same basename', async () => {
+      const t = await setup()
+      const repos = ['first', 'second', 'third', 'fourth'].map(id => ({ id, path: join(t.base, id, 'api') }))
+      for (const repo of repos) await initRepo(repo.path, t.home)
+      const folders = [{ id: 'excluded', path: t.root }, ...repos]
+      const trees = t.service()
+      const { selectionKey } = await trees.baseProject(folders)
+      const run = Reflect.get(GitReader.prototype, 'run')
+      let checkedOut = 0
+      let finishedBeforeFourth = 0
+      const spy = vi.spyOn(GitReader.prototype, 'run').mockImplementation(async function (this: GitReader, layout, args, options) {
+        if (layout.root === repos[3].path && args.includes('worktree') && args.includes('add')) finishedBeforeFourth = checkedOut
+        const answer = await run.call(this, layout, args, options)
+        if (args.includes('reset')) checkedOut++
+        return answer
+      })
+      onTestFinished(() => {
+        spy.mockRestore()
+      })
+      const bundle = await trees.createBundle({
+        workspaceId: 'ws',
+        folders,
+        requestId: 'ordered',
+        start: { from: 'selected-head', folderIds: repos.map(repo => repo.id).toReversed(), selectionKey: selectionKey! },
+      })
+      expect(finishedBeforeFourth).toBe(3)
+      expect(bundle.folders.map(folder => folder.id)).toEqual(repos.map(repo => repo.id))
+      expect(bundle.entries.map(entry => basename(entry.path))).toEqual(['api', 'api-2', 'api-3', 'api-4'])
+      expect(bundle.primaryPath).toBe(bundle.entries[0].path)
+      expect(t.registered()).toEqual([`worktree ${t.root}`])
+      expect(await trees.discardBundle(bundle, 'ordered')).toBe(true)
+    })
+
+    it('waits for a parallel checkout to finish before rolling back its failed sibling', async () => {
+      const t = await setup()
+      const other = join(t.base, 'backend')
+      const runOther = await initRepo(other, t.home)
+      let began!: () => void
+      let resume!: () => void
+      const first = new Promise<void>(resolve => {
+        began = resolve
+      })
+      const held = new Promise<void>(resolve => {
+        resume = resolve
+      })
+      const run = Reflect.get(GitReader.prototype, 'run')
+      let secondFailed = false
+      const spy = vi.spyOn(GitReader.prototype, 'run').mockImplementation(async function (this: GitReader, layout, args, options) {
+        if (args.includes('reset')) {
+          if (basename(layout.root) === 'backend') {
+            await first
+            secondFailed = true
+            throw new Error('checkout failed')
+          }
+          began()
+          await held
+        }
+        return run.call(this, layout, args, options)
+      })
+      onTestFinished(() => {
+        spy.mockRestore()
+      })
+      const result = t
+        .service()
+        .createBundle({
+          workspaceId: 'ws',
+          requestId: 'parallel-rejection',
+          folders: [
+            { id: 'web', path: t.root },
+            { id: 'api', path: other },
+          ],
+        })
+        .catch((error: unknown) => error)
+      try {
+        await vi.waitFor(() => expect(secondFailed).toBe(true), { timeout: 5000 })
+      } finally {
+        resume()
+        began()
+        await result
+      }
+      expect(await result).toBeInstanceOf(Error)
+      expect(t.branches()).toEqual(['refs/heads/main'])
+      expect(t.registered()).toEqual([`worktree ${t.root}`])
+      expect(runOther('for-each-ref', '--format=%(refname)', 'refs/heads').trim()).toBe('refs/heads/main')
     })
 
     it('creates co-located multi-repo bundles with one shared bundleId/branch and rolls back atomically on partial failure', async () => {

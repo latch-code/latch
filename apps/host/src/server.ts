@@ -724,7 +724,15 @@ import { RUN_ID, type ApprovalRecord, type CancelRecord } from './session-meta.t
 import { sendNotFoundPage } from './not-found.ts'
 import { SessionFolders, homeBelongsTo } from './session-folders.ts'
 import { WorktreeCleanupReceipts } from './worktree-cleanup-receipts.ts'
-import { WORKTREE_NAME, Worktrees, type MarkedWorktree, type Worktree, type WorktreeBundle } from './worktrees.ts'
+import {
+  WORKTREE_NAME,
+  Worktrees,
+  selectedWorktreeFolders,
+  worktreeSelectionSchema,
+  type MarkedWorktree,
+  type Worktree,
+  type WorktreeBundle,
+} from './worktrees.ts'
 import { RepositoryHolds } from './git-delivery.ts'
 import { writeProjectContext } from './project-context.ts'
 import { AgentProbes } from './agent-probes.ts'
@@ -1079,6 +1087,7 @@ const createTaskSchema = promptSchema.extend({
     .union([
       z.literal(true),
       z.strictObject({ from: z.literal('head') }),
+      worktreeSelectionSchema,
       z.strictObject({
         from: z.literal('verified-head'),
         folderId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
@@ -4697,19 +4706,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (text !== lastRevision.text) lastRevision = { text, hash: sha256Hex(text) }
         return lastRevision.hash
       },
-      async workspaceRoots(workspaceId, harnessId) {
+      async workspaceRoots(workspaceId, harnessId, selection) {
         const harness = draftHarness(harnessId)
         if (!harness || harness.status !== 'ready') throw new AppError(409, 'file-harness-unavailable', '当前 Harness 不可用，请重新选择')
         if (workspaceId === 'default') {
+          if (selection) throw new AppError(400, 'worktree-project', '新工作树要从一个项目开始，请先选项目。')
           if ((await canonicalPath(workspaceRoot).catch(() => undefined)) !== canonicalWorkspace) return 'removed'
           return [{ id: 'default', path: workspaceRoot }]
         }
         const record = savedProject(workspaceId)
         if (!record) return undefined
         await assertWorkspaceUsable(record)
+        const folders = selection ? selectedWorktreeFolders(record.folders, selection) : record.folders
         return harness.projectFolders?.access === 'all'
-          ? record.folders.map(folder => ({ id: folder.id, path: folder.path }))
-          : [{ id: 'default', path: record.folders[0].path }]
+          ? folders.map(folder => ({ id: folder.id, path: folder.path }))
+          : [{ id: selection ? folders[0].id : 'default', path: folders[0].path }]
       },
       protectedPaths: guardedPaths,
       outsidePaths,
@@ -22755,11 +22766,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const chosen = workspaceId === 'default' ? undefined : savedProject(workspaceId)
         if (workspaceId !== 'default' && !chosen) throw new AppError(400, 'workspace-unavailable', '找不到所选项目')
         if (chosen) await assertWorkspaceUsable(chosen)
+        const selection = input.worktree && input.worktree !== true && input.worktree.from === 'selected-head' ? input.worktree : undefined
+        const selectedFolders = chosen && selection ? selectedWorktreeFolders(chosen.folders, selection) : chosen?.folders
         const requestedFolderId = input.folderId
         let chosenStartFolder: ProjectFolder | undefined
         if (requestedFolderId !== undefined) {
           if (!chosen) throw new AppError(400, 'workspace-unavailable', '指定启动目录前请先选择项目。')
-          chosenStartFolder = chosen.folders.find(folder => folder.id === requestedFolderId)
+          chosenStartFolder = selectedFolders?.find(folder => folder.id === requestedFolderId)
           if (!chosenStartFolder) throw new AppError(409, 'worktree-folder-missing', '目标项目的指定仓库目录已不存在，请重新确认。')
           if (
             input.worktree
@@ -22770,12 +22783,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             throw new AppError(400, 'invalid-input', '启动目录与工作树核验目录不一致。')
           }
         }
-        const chosenFolders: readonly ProjectFolder[] | undefined = chosen
-          ? chosenStartFolder
-            ? [chosenStartFolder, ...chosen.folders.filter(folder => folder.id !== chosenStartFolder!.id)]
-            : chosen.folders
-          : undefined
-        const folderCount = chosen?.folders.length ?? 1
+        const chosenFolders =
+          selectedFolders && chosenStartFolder
+            ? [chosenStartFolder, ...selectedFolders.filter(folder => folder.id !== chosenStartFolder.id)]
+            : selectedFolders
+        const folderCount = chosenFolders?.length ?? 1
         const limit = harness.projectFolders?.access === 'all' ? harness.projectFolders.max : undefined
         if (limit !== undefined && folderCount > limit)
           throw new AppError(
@@ -22854,7 +22866,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           : chosenFolders
             ? harness.projectFolders?.access === 'all'
               ? [...chosenFolders]
-              : [{ id: 'default', path: chosenFolders[0]!.path }]
+              : [{ id: selection ? chosenFolders[0].id : 'default', path: chosenFolders[0].path }]
             : [{ id: 'default', path: helperHome?.path ?? sharedSessionFolder?.cwd ?? reviewStart?.explicitCwd ?? workspaceRoot }]
         const managedStart =
           helperHome && managedGeneralPath(helperHome.path) && harnessId === STANDARD
@@ -22998,7 +23010,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   : [{ id: 'default', path: madeBundle.primaryPath }]
             startRefs = await checkedFileMentions(
               fileRefs.map(ref => ({
-                root: chosen.folders.length === 1 ? 'default' : ref.root,
+                root: chosen.folders.length === 1 || harness.projectFolders?.access !== 'all' ? 'default' : ref.root,
                 path: ref.path,
                 ...(ref.directory ? { directory: true as const } : {}),
               })),
@@ -23114,7 +23126,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? {
                 cwd: madeBundle.primaryPath,
                 worktree: { path: made.path, branch: made.branch, ...(made.unfiltered ? { unfiltered: made.unfiltered } : {}) },
-                ...(madeBundle.folders.length > 1
+                ...(chosen && chosen.folders.length > 1
                   ? {
                       worktrees: madeBundle.entries.map(entry => ({
                         folderId: entry.folderId,
@@ -23163,6 +23175,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }
           }
           recheck(caller, 'run')
+          if (selection) selectedWorktreeFolders(savedProject(workspaceId)?.folders ?? [], selection)
           if (codeContext !== undefined) authorizeCodeContext(caller, input.customAgentId)
           if (input.worktree && input.worktree !== true && input.worktree.from === 'pr') {
             recheck(caller, 'view')
@@ -23231,7 +23244,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             )
           }
           const folders =
-            madeBundle && madeBundle.folders.length > 1
+            madeBundle && task.worktrees
               ? madeBundle.folders
               : task.cwd === undefined || helperHome || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
                 ? undefined
@@ -23281,7 +23294,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
         // As for L1; the audit below counts the ones the driver says it passes to the agent.
         const folders =
-          madeBundle && madeBundle.folders.length > 1
+          madeBundle && task.worktrees
             ? madeBundle.folders.map(({ id, path }) => ({ id, path }))
             : task.cwd === undefined || helperHome || own || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
               ? undefined

@@ -2099,6 +2099,7 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'workspace-unprintable': '目录路径包含无法显示的字符，不能添加到项目。',
     'project-setup-failed': '工作树初始化未完成。请检查脚本、授权和已有文件，再发起新任务。',
     'worktree-include-if': '仓库配置（.git/config）里有 includeIf，未新建工作树。请把 includeIf 移到全局配置或删除后再试。',
+    'worktree-selection-changed': '所选仓库已不可用或项目文件夹已变更。请打开「新工作树」重新选择仓库。',
     'branches-unreadable': '读不到这个仓库的分支。',
     'branch-switch-unknown': '这个仓库里没有这个本地分支，没有切换。',
     'branch-switch-checked-out': '这个分支已在另一个工作树检出，没有切换。',
@@ -2251,6 +2252,8 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'terminal-open-failed': 'Couldn’t open the terminal. Run this command in your terminal.',
     'workspace-unprintable': 'The folder path contains characters that cannot be displayed. It cannot be added to a project.',
     'project-setup-failed': 'Worktree setup did not complete. Review the script, approval and files before starting another task.',
+    'worktree-selection-changed':
+      'The selected repositories are unavailable or the project folders changed. Open New worktree and select repositories again.',
     'worktree-include-if':
       'The repository configuration (.git/config) uses includeIf, so no worktree was created. Move includeIf to your global Git configuration or remove it, then try again.',
     'branches-unreadable': 'Couldn’t read this repository’s branches.',

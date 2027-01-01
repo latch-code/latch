@@ -749,6 +749,20 @@ function worktreeStartOf(value: unknown): true | WorktreeStart | undefined {
   const item = value as Record<string, unknown>
   const text = (field: unknown) => typeof field === 'string' && field.length > 0 && field.length <= 200
   if (item.from === 'head') return { from: 'head' }
+  if (item.from === 'selected-head') {
+    const { folderIds, selectionKey } = item
+    if (
+      !Array.isArray(folderIds)
+      || !folderIds.length
+      || folderIds.length > 8
+      || !folderIds.every((id): id is string => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/u.test(id))
+      || new Set(folderIds).size !== folderIds.length
+      || typeof selectionKey !== 'string'
+      || !/^[a-f0-9]{64}$/u.test(selectionKey)
+    )
+      return undefined
+    return { from: 'selected-head', folderIds, selectionKey }
+  }
   if (
     item.from === 'pr'
     && typeof item.repository === 'string'

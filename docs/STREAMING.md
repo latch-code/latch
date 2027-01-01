@@ -76,7 +76,7 @@ Provider.stream             Standard Runtime             Host                   
 | `refresh` | 设备、配置、Harness 版本检测等全局变化，流刚建立，或本轮有会话详情读取失败 | 重新同步 `/snapshot` 与当前选中的会话 `detail` |
 | `host-state` | Host 即将停止应答（`stopping`、`sleeping`）或睡眠唤醒（`awake`） | 按 `retryAfter` 推迟重连并展示原因横幅，`awake` 后立即重同步 |
 | `app.data`、`app.updated` | 插件页面存储文档或已应用的插件页面更新（仅发有权读取该作用域的连接） | 刷新对应插件页面数据或沙箱资源，见 [APP-PAGES.md](./APP-PAGES.md) |
-| `agent-room.live` | 聊天室本机成员启动、流式生成正文或更新工具进度（按聊天室 75 ms 节流，仅非原生 `dataScope: 'all'` 流） | 按 `roomId` 原地叠加到已打开聊天室的内存状态，不触发 `/snapshot` 或聊天室 HTTP 轮询 |
+| `agent-room.live` | 聊天室本机成员启动、流式生成正文、更新工具进度或保存回复（按聊天室 75 ms 节流，仅非原生 `dataScope: 'all'` 流） | 按 `roomId` 原地叠加到已打开聊天室的内存状态。每帧替换 `activeSpeakers` 和正在保存的成员列表 `savingAgentIds`（省略表示空），不触发 `/snapshot` 或聊天室 HTTP 轮询 |
 
 **列表阶段更新与聊天室实时流。** 网页以 `activity=1` 订阅时，普通代码会话的运行阶段变化可携带 `activityUpdate`（涉及私有数据、待办或团队汇总时沿用完整列表同步）；网页仅在连接已同步、完整快照版本不低于 `baseRevision` 且列表仍是同一次 `runId` 时原地更新运行状态、更新时间与用量，不推进原快照版本。聊天室成员流式回应时，Host 向非原生 `all` 连接按 75 ms 合并推送 `agent-room.live`，向原生连接（及 `nativeReplay`）按 260 ms 节流发送附带 `roomLive: { roomId, liveRevision }` 的私有 `tasks-invalidated`（不推进 `listGeneration` 与快照版本，同时屏蔽 `roomOf`/`reviewOf` 支线会话单纯阶段切换的列表失效），原生端仅对当前打开的聊天室拉取 `?after=` 增量并按修订号单调合并；回合进入审批、完成或失败终态时跳过节流立即结算。
 

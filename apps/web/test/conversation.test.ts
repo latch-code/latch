@@ -1405,11 +1405,12 @@ describe('a settled turn', () => {
       runStartedAt: '2026-11-11T10:00:00Z',
       lastEventAt: '2026-11-11T10:01:10Z',
     }
-    const turn = (status: TaskStatus, liveText: string, speaker = false, activity: RunLive['activity'] = 'model') =>
+    const turn = (status: TaskStatus, liveText: string, speaker = false, activity: RunLive['activity'] = 'model', tracking = false) =>
       renderToStaticMarkup(
         createElement(Transcript, {
           detail: {
             ...detail([user('u')], { liveText, liveMessageId: 'live' }, status),
+            ...(tracking ? { activity: { phase: 'tracking' as const } } : {}),
             summary: {
               harnessId: 'standard',
               id: 's',
@@ -1432,6 +1433,10 @@ describe('a settled turn', () => {
     expect(waiting).not.toContain('在等模型')
     // 我的 Agent says what it is doing as a person does, by the run's activity, never 思考中.
     const line = (html: string) => /<div class="thinking-line"[^>]*>(.*?)<\/div>/su.exec(html)?.[1]?.replace(/<[^>]+>/gu, ' ')
+    expect(line(turn('running', '', false, 'starting', true))).toMatch(/^\s*正在记录项目文件…\s+1:12\s*$/u)
+    expect(line(turn('running', '', false, 'model', true))).toMatch(/^\s*正在记录项目文件…\s+1:12\s*$/u)
+    expect(line(turn('running', '', true, 'model', true))).toMatch(/^\s*在准备\s+1:12\s*$/u)
+    expect(line(turn('running', '', false, 'starting'))).toMatch(/^\s*正在启动 Latch…\s+1:12\s*$/u)
     const person = turn('running', '', true)
     expect(person).not.toContain('思考')
     expect(line(person)).toMatch(/^\s*在想\s+1:12\s*$/u)

@@ -1,6 +1,6 @@
 import { mentionMarker } from '../fileMentions.ts'
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode, type RefObject } from 'react'
-import type { FileMention, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import type { FileMention, HostCatalog, TaskSummary, WorktreeStart } from '@latch-code/protocol'
 import { ChevronRightGlyph, Hint, Icon, Kbd, MessageGlyph, Spinner, Suggest, Tooltip } from '@latch-code/ui'
 import { runningHarness } from '../composerChoice.ts'
 import { SuggestionFilters, suggestionFilterKey } from '../composer/SuggestionFilters.tsx'
@@ -99,6 +99,7 @@ export interface FileMentionChoice {
   hidden?: true
   sessionId?: string
   workspaceId?: string
+  worktree?: Extract<WorktreeStart, { from: 'selected-head' }>
   harnessId: string
   refs: FileMention[]
   onRefs(refs: FileMention[]): void
@@ -290,7 +291,7 @@ export function useFileMentions(
         : { kind: 'workspace', workspaceId: scope, harnessId: choice.harnessId }
       : undefined,
     query,
-    { directories: true },
+    { directories: true, worktree: choice?.worktree },
   )
   useEffect(() => {
     setSelected(undefined)

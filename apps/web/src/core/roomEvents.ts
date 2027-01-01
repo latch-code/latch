@@ -1,4 +1,4 @@
-import type { AgentRoomLiveEvent } from '@latch-code/protocol'
+import { AGENT_ROOM_LIMITS, type AgentRoomLiveEvent } from '@latch-code/protocol'
 import type { HostSource } from './hostEvents.ts'
 
 type RoomLiveListener = (event: AgentRoomLiveEvent) => void
@@ -35,6 +35,10 @@ export function publishAgentRoomLive(host: HostSource, data: string, instanceId:
       || !Number.isSafeInteger(event.revision)
       || !Number.isSafeInteger(event.liveRevision)
       || !Array.isArray(event.activeSpeakers)
+      || (event.savingAgentIds !== undefined
+        && (!Array.isArray(event.savingAgentIds)
+          || event.savingAgentIds.length > AGENT_ROOM_LIMITS.members
+          || !event.savingAgentIds.every(id => typeof id === 'string' && id.length > 0 && !id.includes(','))))
       || !Array.isArray(event.messages)
     )
       return

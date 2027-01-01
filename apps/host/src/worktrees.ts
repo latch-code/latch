@@ -17,12 +17,13 @@ import {
 import { redactSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { z } from 'zod'
 import { readGitLayout, type GitLayout } from './branch-reader.ts'
+import { FOLDER_ID } from './config.ts'
 import { GitError, GitReader, findGit } from './changes/git.ts'
 import { commonDirOf as gitCommonDir } from './changes/git-status.ts'
 import { signature, FsThrottle } from './changes/walk.ts'
 import { isSecretLookingPath } from './files/ignore.ts'
 import { codeOf } from './http-util.ts'
-import { canonicalPath, isInsidePath } from './paths.ts'
+import { canonicalPath, isInsidePath, PROJECT_FOLDER_LIMIT } from './paths.ts'
 import { sessionFolderName } from './session-folders.ts'
 
 /**
@@ -63,6 +64,8 @@ const COMMIT_REF = /^[0-9a-f]{7,64}$/u
 const BRANCH_LIMIT = 200
 /** Long enough for a large checkout; a stopped one is rolled back. */
 const CHECKOUT_TIMEOUT_MS = 10 * 60_000
+/** Bound concurrent Git processes and disk pressure even for eight-folder projects. */
+const CHECKOUT_BATCH = 3
 
 /** Added to every Git process here, after the runner's own (`changes/git.ts`). */
 const WRITE_CONFIG = [
@@ -191,6 +194,34 @@ export interface WorktreeOptions {
 }
 
 const refuse = (code: string, message: string, details?: Record<string, unknown>) => new AppError(409, code, message, details)
+const selectionChanged = () => refuse('worktree-selection-changed', '所选仓库已不可用或项目文件夹已变更。请重新选择仓库。')
+const conflictingRequest = () => refuse('request-conflict', '同一个请求标识不能用于不同输入。')
+
+export const worktreeSelectionSchema = z.strictObject({
+  from: z.literal('selected-head'),
+  folderIds: z
+    .array(z.string().regex(FOLDER_ID))
+    .min(1)
+    .max(PROJECT_FOLDER_LIMIT)
+    .refine(ids => new Set(ids).size === ids.length),
+  selectionKey: z.string().regex(/^[a-f0-9]{64}$/u),
+})
+
+// Folder IDs are derived from names and may be reused when a project is edited. Never accept paths from the client.
+function selectionKey(folders: readonly ProjectFolder[]): string {
+  return sha256Hex(JSON.stringify(folders.map(({ id, path }) => [id, path])))
+}
+
+/** The same ordered roots for file mentions, the Harness limit and the actual checkout. */
+export function selectedWorktreeFolders(
+  folders: readonly ProjectFolder[],
+  start: Extract<WorktreeStart, { from: 'selected-head' }>,
+): ProjectFolder[] {
+  const selected = folders.filter(folder => start.folderIds.includes(folder.id))
+  if (folders.length < 2 || !selected.length || selected.length !== start.folderIds.length || selectionKey(folders) !== start.selectionKey)
+    throw selectionChanged()
+  return selected
+}
 /** A hook in the configuration whose name the restricted Git cannot switch off (`changes/git.ts`). */
 const hookRefusal = (error: unknown) =>
   error instanceof GitError && error.reason === 'unsafe-config'
@@ -628,7 +659,7 @@ export class Worktrees {
   /** By request ID: a retried start gets the same worktree. */
   private readonly requests = new Map<string, Promise<Worktree>>()
   /** By request ID: a retried multi-folder start gets the same worktree bundle. */
-  private readonly bundleRequests = new Map<string, Promise<WorktreeBundle>>()
+  private readonly bundleRequests = new Map<string, { scope: string; result: Promise<WorktreeBundle> }>()
   /** Made by this process for a start whose session does not own it yet, with optional project/folder metadata. */
   private readonly unbound = new Map<string, { workspaceId?: string; folderId?: string }>()
   /** Being removed now: no start reuses one, and no second removal begins. */
@@ -659,6 +690,7 @@ export class Worktrees {
     folderId?: string
     held?: (sessionId: string | undefined, secret: boolean) => Promise<string | undefined>
   }): Promise<Worktree> {
+    if (input.start?.from === 'selected-head') return Promise.reject(selectionChanged())
     const known = this.requests.get(input.requestId)
     if (known) return known
     const start = input.start ?? { from: 'head' }
@@ -689,8 +721,12 @@ export class Worktrees {
   /**
    * Preflights every folder of a 1..8 folder project without writing anything: detects Git repositories, deduplicates
    * folders sharing the same Git common directory, rejects nested distinct Git repositories, and checks hooks/filters.
+   * When checking an explicit selection, still check the whole layout but only run Git for the selected repositories.
    */
-  async preflightProject(folders: readonly ProjectFolder[]): Promise<{
+  async preflightProject(
+    folders: readonly ProjectFolder[],
+    selectedIds?: readonly string[],
+  ): Promise<{
     items: Array<
       WorktreeFolderBase & {
         sourcePath: string
@@ -765,8 +801,13 @@ export class Worktrees {
         })
         continue
       }
+      if (selectedIds && !selectedIds.includes(folder.id)) {
+        seenByCommon.set(canonicalCommon, { folderId: folder.id, sourceRoot: layout.root, canonicalRoot })
+        continue
+      }
       try {
         const prepared = await this.prepare(folder.path)
+        if (prepared.common !== common || prepared.source.root !== layout.root) throw selectionChanged()
         const branch = 'branch' in prepared.source.head ? shownName(prepared.source.head.branch) : undefined
         seenByCommon.set(canonicalCommon, { folderId: folder.id, sourceRoot: prepared.source.root, canonicalRoot })
         items.push({
@@ -788,7 +829,7 @@ export class Worktrees {
         })
       }
     }
-    return { items }
+    return { items: selectedIds ? items.filter(item => selectedIds.includes(item.folderId)) : items }
   }
 
   /**
@@ -798,13 +839,13 @@ export class Worktrees {
   async baseProject(folders: readonly ProjectFolder[]): Promise<WorktreeBase> {
     if (folders.length === 1) return this.base(folders[0]!.path)
     const { items } = await this.preflightProject(folders)
-    const ready = items.filter(item => item.status === 'ready')
-    if (!ready.length) {
+    const prepared = items.find(item => item.status === 'ready')?.prepared
+    if (!prepared) {
       const blocked = items.find(item => item.status === 'blocked')
       if (blocked?.reason) throw refuse('worktree-project-blocked', blocked.reason)
       throw refuse('worktree-not-repository', '这个项目里没有可用的 Git 仓库文件夹，无法新建工作树。')
     }
-    const primary = await this.base(ready[0]!.sourcePath)
+    const primary = await this.branchChoices(prepared)
     const folderBases: WorktreeFolderBase[] = items.map(item => ({
       folderId: item.folderId,
       name: item.name,
@@ -814,7 +855,7 @@ export class Worktrees {
       ...(item.commit ? { commit: item.commit } : {}),
       ...(item.reason ? { reason: item.reason } : {}),
     }))
-    return { ...primary, folders: folderBases }
+    return { ...primary, folders: folderBases, selectionKey: selectionKey(folders) }
   }
 
   /**
@@ -862,9 +903,10 @@ export class Worktrees {
         }
       })
     }
-    const known = this.bundleRequests.get(input.requestId)
-    if (known) return known
     const start = input.start ?? { from: 'head' }
+    const scope = JSON.stringify([input.workspaceId, preferredFolderId, start, selectionKey(input.folders)])
+    const known = this.bundleRequests.get(input.requestId)
+    if (known) return known.scope === scope ? known.result : Promise.reject(conflictingRequest())
     const made = (
       start.from === 'reuse'
         ? this.reuseBundle(input.workspaceId, input.folders, start.name, input.requestId, input.held, preferredFolderId)
@@ -877,10 +919,10 @@ export class Worktrees {
       while (this.requestOf.size > REQUEST_LIMIT) this.requestOf.delete(this.requestOf.keys().next().value!)
       return bundle
     })
-    this.bundleRequests.set(input.requestId, made)
+    this.bundleRequests.set(input.requestId, { scope, result: made })
     while (this.bundleRequests.size > REQUEST_LIMIT) this.bundleRequests.delete(this.bundleRequests.keys().next().value!)
     made.catch(() => {
-      if (this.bundleRequests.get(input.requestId) === made) this.bundleRequests.delete(input.requestId)
+      if (this.bundleRequests.get(input.requestId)?.result === made) this.bundleRequests.delete(input.requestId)
     })
     return made
   }
@@ -993,7 +1035,10 @@ export class Worktrees {
    * refs, the worktree list and the configuration's key names.
    */
   async base(sourcePath: string): Promise<WorktreeBase> {
-    const { git, source, base } = await this.prepare(sourcePath)
+    return this.branchChoices(await this.prepare(sourcePath))
+  }
+
+  private async branchChoices({ git, source, base }: Awaited<ReturnType<Worktrees['prepare']>>): Promise<WorktreeBase> {
     const branch = 'branch' in source.head ? source.head.branch : undefined
     const shown = branch && shownName(branch)
     const [listing, checkedOut] = await Promise.all([
@@ -1053,7 +1098,7 @@ export class Worktrees {
     start: Exclude<WorktreeStart, { from: 'reuse' }>,
     head: string,
   ): Promise<{ commit: string; existing?: string }> {
-    if (start.from === 'head') return { commit: head }
+    if (start.from === 'head' || start.from === 'selected-head') return { commit: head }
     if (start.from === 'verified-head') {
       if (head.toLowerCase() !== start.expectedCommit.toLowerCase()) {
         const branch = 'branch' in source.head ? shownName(source.head.branch) : undefined
@@ -2347,8 +2392,10 @@ export class Worktrees {
           const slotPath = join(bundleDir, slot)
           const found = await this.marked(slotPath)
           if (!found || found.marker.request !== request || !found.marker.folderId) continue
+          const item = preflight.find(candidate => candidate.folderId === found.marker.folderId)
+          if (!item?.prepared || commonDirOf(found.layout) !== item.prepared.common || entriesByFolder.has(item.folderId))
+            throw conflictingRequest()
           const head = 'branch' in found.layout.head && BRANCH_NAME.test(found.layout.head.branch) ? found.layout.head.branch : undefined
-          const orig = folders.find(f => f.id === found.marker.folderId)
           entriesByFolder.set(found.marker.folderId, {
             path: slotPath,
             branch: head ?? `latch/${bundleId}`,
@@ -2356,16 +2403,16 @@ export class Worktrees {
             copied: 0,
             bundleId,
             folderId: found.marker.folderId,
-            folderName: orig ? basename(orig.path) : slot,
-            sourcePath: orig?.path ?? slotPath,
+            folderName: item.name,
+            sourcePath: item.sourcePath,
             ...(found.marker.existingBranch ? { existingBranch: true as const } : {}),
           })
         }
+        if (!entriesByFolder.size) continue
         const readyItems = preflight.filter(item => item.status === 'ready')
-        if (readyItems.length && readyItems.every(item => entriesByFolder.has(item.folderId))) {
-          const rawEntries = readyItems.map(item => entriesByFolder.get(item.folderId)!)
-          return this.bundleView(bundleId, folders, preflight, entriesByFolder, rawEntries, preferredFolderId)
-        }
+        if (entriesByFolder.size !== readyItems.length) throw conflictingRequest()
+        const rawEntries = readyItems.map(item => entriesByFolder.get(item.folderId)!)
+        return this.bundleView(bundleId, folders, preflight, entriesByFolder, rawEntries, preferredFolderId)
       }
     }
     return undefined
@@ -2406,13 +2453,20 @@ export class Worktrees {
 
   private async makeBundle(
     workspaceId: string,
-    folders: readonly ProjectFolder[],
+    project: readonly ProjectFolder[],
     requestId: string,
     start: Exclude<WorktreeStart, { from: 'reuse' }>,
     preferredFolderId?: string,
   ): Promise<WorktreeBundle> {
-    const { items } = await this.preflightProject(folders)
+    const folders = start.from === 'selected-head' ? selectedWorktreeFolders(project, start) : project
+    if (preferredFolderId && !folders.some(folder => folder.id === preferredFolderId)) throw selectionChanged()
+    // Check before creating even the root directory. An excluded repository cannot be used for the selected checkouts.
+    if (start.from === 'selected-head' && project.some(folder => isInsidePath(this.options.root, folder.path)))
+      throw refuse('worktree-location', '工作树的位置在项目文件夹内，没有新建工作树。请换一个项目之外的工作树位置。')
+    // Check the entire project for nested and shared repositories, but never map a deselected root to its source path.
+    const { items } = await this.preflightProject(project, start.from === 'selected-head' ? start.folderIds : undefined)
     const ready = items.filter(item => item.status === 'ready' && item.prepared)
+    if (start.from === 'selected-head' && ready.length !== folders.length) throw selectionChanged()
     if (!ready.length) {
       const blocked = items.find(item => item.status === 'blocked')
       if (blocked?.reason) throw refuse('worktree-project-blocked', blocked.reason)
@@ -2426,7 +2480,7 @@ export class Worktrees {
       )
     }
 
-    const projectBucket = projectBucketName(workspaceId, folders[0]!.path)
+    const projectBucket = projectBucketName(workspaceId, project[0].path)
     const earlier = await this.earlierBundle(projectBucket, folders, requestId, items, preferredFolderId)
     if (earlier) return earlier
 
@@ -2509,53 +2563,69 @@ export class Worktrees {
       throw failed('工作树名称连续重复')
     }
 
-    // Create each repo slot in deterministic order; roll back all prior slots atomically on any failure.
+    // Preflight deduplicated common directories. Allocate slot names in project order before starting concurrent Git.
     const takenSlots = new Set<string>()
     const created: WorktreeBundleEntry[] = []
     const entriesByFolder = new Map<string, WorktreeBundleEntry>()
+    const checkout = async (item: (typeof ready)[number]): Promise<WorktreeBundleEntry> => {
+      const prep = item.prepared!
+      const startPoint = resolved.get(item.folderId)!
+      const slotName = slotNameFor(item.sourcePath, takenSlots)
+      const slotPath = join(bundleDir, slotName)
+      try {
+        await mkdir(slotPath, { mode: 0o755 })
+      } catch {
+        throw failed(`新建 ${item.name} 工作树目录`)
+      }
+      const branch = startPoint.existing ?? `latch/${bundleId}`
+      const made = await this.checkoutInto({
+        git: prep.git,
+        source: prep.source,
+        common: prep.common,
+        sourceDrivers: prep.drivers,
+        path: slotPath,
+        branch,
+        base: startPoint.commit,
+        ...(startPoint.existing ? { existing: startPoint.existing } : {}),
+        requestId,
+        bundleId,
+        workspaceId,
+        folderId: item.folderId,
+      })
+      return {
+        ...made,
+        bundleId,
+        folderId: item.folderId,
+        folderName: item.name,
+        sourcePath: item.sourcePath,
+      }
+    }
     try {
-      for (const item of ready) {
-        const prep = item.prepared!
-        const startPoint = resolved.get(item.folderId)!
-        const slotName = slotNameFor(item.sourcePath, takenSlots)
-        const slotPath = join(bundleDir, slotName)
-        try {
-          await mkdir(slotPath, { mode: 0o755 })
-        } catch {
-          throw failed(`新建 ${item.name} 工作树目录`)
+      for (let index = 0; index < ready.length; index += CHECKOUT_BATCH) {
+        // A rejection must not release the project lock or start rollback while a sibling is still writing.
+        const results = await Promise.allSettled(ready.slice(index, index + CHECKOUT_BATCH).map(checkout))
+        let failure: PromiseRejectedResult | undefined
+        for (const result of results) {
+          if (result.status === 'fulfilled') {
+            created.push(result.value)
+            entriesByFolder.set(result.value.folderId, result.value)
+          } else if (!failure || (result.reason instanceof AppError && result.reason.code === 'worktree-rollback-failed')) {
+            // A sibling that needs manual cleanup takes precedence over an ordinary checkout failure.
+            failure = result
+          }
         }
-        const branch = startPoint.existing ?? `latch/${bundleId}`
-        const made = await this.checkoutInto({
-          git: prep.git,
-          source: prep.source,
-          common: prep.common,
-          sourceDrivers: prep.drivers,
-          path: slotPath,
-          branch,
-          base: startPoint.commit,
-          ...(startPoint.existing ? { existing: startPoint.existing } : {}),
-          requestId,
-          bundleId,
-          workspaceId,
-          folderId: item.folderId,
-        })
-        const entry: WorktreeBundleEntry = {
-          ...made,
-          bundleId,
-          folderId: item.folderId,
-          folderName: item.name,
-          sourcePath: item.sourcePath,
-        }
-        created.push(entry)
-        entriesByFolder.set(item.folderId, entry)
+        if (failure) throw failure.reason
       }
     } catch (error) {
       // Atomic reverse rollback of every already-created repository worktree in this bundle.
-      for (let i = created.length - 1; i >= 0; i -= 1) {
-        await this.discard(created[i]!, requestId).catch(() => {})
+      let retained = false
+      for (const entry of created.toReversed()) {
+        if (!(await this.discard(entry, requestId).catch(() => false))) retained = true
       }
       await rmdir(bundleDir).catch(() => {})
       await rmdir(projDir).catch(() => {})
+      if (retained)
+        throw new AppError(500, 'worktree-rollback-failed', '新建工作树失败，部分工作树未移除。请在项目设置中检查保留的工作树。')
       throw error
     }
 
@@ -2579,22 +2649,31 @@ export class Worktrees {
     if (!listed.length) throw unknown()
 
     const request = sha256Hex(requestId)
-    const checked: Array<{ entry: MarkedWorktree; found: NonNullable<Awaited<ReturnType<Worktrees['marked']>>> }> = []
+    const checked: Array<{ entry: MarkedWorktree; found: NonNullable<Awaited<ReturnType<Worktrees['marked']>>>; folderId: string }> = []
+    const available = new Set<string>()
     for (const entry of listed) {
       const found = await this.marked(entry.path)
       if (!found) throw unknown()
+      const folderId = entry.folderId ?? found.marker.folderId ?? ready[0].folderId
+      const source = ready.find(item => item.folderId === folderId)?.prepared
+      if (available.has(folderId) || !source || source.common !== commonDirOf(found.layout)) throw unknown()
+      available.add(folderId)
       if (found.marker.request !== request) {
         if (this.unbound.has(entry.path) || this.removing.has(entry.path))
           throw refuse('worktree-reuse-busy', '这个工作树组正被另一次开始或移除使用，没有开始会话。')
         const reason = await held?.(found.marker.sessionId, found.marker.private === true)
         if (reason) throw refuse('worktree-reuse-held', reason)
       }
-      checked.push({ entry, found })
+      checked.push({ entry, found, folderId })
     }
 
+    // A selected or partially released bundle cannot bring the missing repositories back at their original paths.
+    const partial = ready.some(item => !available.has(item.folderId)) || items.some(item => item.status === 'blocked')
+    const included = partial ? folders.filter(folder => available.has(folder.id)) : folders
+    if (preferredFolderId && !included.some(folder => folder.id === preferredFolderId)) throw unknown()
     const entries: WorktreeBundleEntry[] = []
     const entriesByFolder = new Map<string, WorktreeBundleEntry>()
-    for (const { entry, found } of checked) {
+    for (const { entry, found, folderId } of checked) {
       if (found.marker.request !== request) {
         const marker = {
           ...found.marker,
@@ -2608,7 +2687,6 @@ export class Worktrees {
         })
       }
       const head = 'branch' in found.layout.head && BRANCH_NAME.test(found.layout.head.branch) ? found.layout.head.branch : undefined
-      const folderId = entry.folderId ?? found.marker.folderId ?? ready[0]!.folderId
       const orig = folders.find(f => f.id === folderId)
       const built: WorktreeBundleEntry = {
         path: entry.path,
@@ -2625,7 +2703,7 @@ export class Worktrees {
       entries.push(built)
       entriesByFolder.set(folderId, built)
     }
-    return { ...this.bundleView(bundleId, folders, items, entriesByFolder, entries, preferredFolderId), reused: true }
+    return { ...this.bundleView(bundleId, included, items, entriesByFolder, entries, preferredFolderId), reused: true }
   }
 
   /**

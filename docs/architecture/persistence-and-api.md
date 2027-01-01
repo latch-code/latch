@@ -143,6 +143,8 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | `POST /search`、`GET /prompts`、`PUT` / `DELETE /prompts/:id` | 搜索与读模板 `view`；写删模板 `admin` | 会话正文搜索与提示模板 |
 | `GET /workspaces/:id/(folder-)branches`、`POST …/branches/switch`、`/tasks/:id/worktree(s)…`、`/workspaces/:id/worktree(s)…`、`/worktree-cleanup-policy` | 读分支与策略 `view`，切换与工作树操作 `run`（除读策略外均需 `files`，私有工作树需 `all`） | 分支读取与安全切换、单仓/多仓工作树检查、释放与自动回收策略 |
 
+多仓项目的 `GET /workspaces/:id/worktree` 若返回 `selectionKey`，新会话 `POST /tasks` 和草稿 `POST /workspaces/:id/files/search` 可带 `worktree: { from: "selected-head", selectionKey, folderIds }`。使用本次预检的有序目录摘要和 1–8 个不重复的 `ready` 文件夹 ID。目录列表变化或创建时所选仓库不可用，拒绝开始并要求重新选择。重试保留原请求号和整个选择。未指定范围的 `worktree: true` 保持原行为。
+
 ### 项目与协作路由
 
 个人 Agent 的 `PATCH /custom-agents/:id` 可带 `autoMemory`、`baseRevision` 与 `requestId`。关闭开关单独提交时属于收紧权限。Host 在同一次日志写入中记录对话来源和新记忆，先完成 `agent.memory.proposed` 及 `agent.changed`（`via: automatic`）审计。自动写的前后摘要只覆盖该 Agent 的记忆与提议。提议以来源键去重。保存或忽略时可传 `expectedKind: 'memory'`，Host 在回执查找后拒绝处理其他类型，提议淘汰后原请求仍可重试。查看 `GET /custom-agents/:id/proposals` 时，仍在记忆列表的自动记录带 `automatic` 和 `memoryId`。分层和使用范围见[个人对话记忆](agents-and-teams.md#人格共享画像与记忆)。

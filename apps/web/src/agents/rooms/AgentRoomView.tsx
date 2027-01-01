@@ -127,6 +127,7 @@ import {
   isRoomCodeReference,
   isRoomGatherReply,
   isUnsettledLocalRoomStatus,
+  isSavingRoomReply,
   mergeOptimisticRoomMessages,
   hasRoomReceipt,
   patchAgentRoom,
@@ -670,6 +671,7 @@ interface QuotedPreview {
 interface MessageRowProps {
   roomId: string
   active: boolean
+  saving: boolean
   message: AgentRoomMessage
   authorName: string
   /** The member whose @ woke this turn, and that member's message: why this member is answering. */
@@ -888,6 +890,7 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && sameSideTask(a.sideTask, b.sideTask)
     && sameReferencedSessions(a.referencedSessions, b.referencedSessions)
     && a.isLatestAgent === b.isLatestAgent
+    && a.saving === b.saving
     && a.coarse === b.coarse
     && a.canWrite === b.canWrite
     && a.canProxyRemote === b.canProxyRemote
@@ -1274,6 +1277,7 @@ const HOST_STAND_IN = /^（本轮未完成/u
 const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   roomId,
   active,
+  saving,
   message,
   authorName,
   relayedFrom,
@@ -1468,7 +1472,8 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
       : (message.liveActivity ?? ROOM_COPY.speaking(authorName))
     : ''
   const steadyLiveStatus = useSteady(rawLiveStatus, rawLiveStatus, 650)
-  const liveStatusText = running ? steadyLiveStatus || ROOM_COPY.speaking(authorName) : undefined
+  const liveStatusText = saving ? ROOM_COPY.saving : running ? steadyLiveStatus || ROOM_COPY.speaking(authorName) : undefined
+  const canStop = running && !remote && !saving && canWrite
 
   const renderedReply = (
     <>
@@ -1615,7 +1620,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
           || remoteCanRetry
           || remoteCanCancel
           || remoteCanRefresh
-          || (running && !remote)
+          || canStop
           || Boolean(settledDuration)
           || Boolean(message.text)) && (
           <footer className="agent-room-trace-row" data-quiet={quietTrace ? 'true' : undefined}>
@@ -1651,7 +1656,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
 
             {settledDuration && <span className="agent-room-duration-pill">{settledDuration}</span>}
 
-            {running && !remote && canWrite && (
+            {canStop && (
               <button type="button" className="agent-room-subtle-link" onClick={() => onStopMember(author.agentId)}>
                 <Icon icon={Square} size={12} />
                 <span>{ROOM_COPY.stop}</span>
@@ -3557,6 +3562,7 @@ export function AgentRoomView({
                                     rowKey={row.key}
                                     step={row.step}
                                     roomId={currentRoom.id}
+                                    savingAgentIds={currentRoom.savingAgentIds}
                                     messages={row.messages}
                                     agents={allRoomAgents}
                                     computers={computersView?.computers}
@@ -3613,6 +3619,7 @@ export function AgentRoomView({
                                 <AgentRoomMessageRow
                                   roomId={currentRoom.id}
                                   active={active}
+                                  saving={isSavingRoomReply(msg, currentRoom.savingAgentIds)}
                                   message={msg}
                                   authorName={authorName}
                                   relayedFrom={relayedFromByMsgId.get(msg.id)}
@@ -3782,6 +3789,7 @@ export function AgentRoomView({
                 members={detail.members}
                 activeSpeakerCount={activeSpeakers.length}
                 speakingLocalIds={speakingLocalIds}
+                savingLocalIds={currentRoom.savingAgentIds?.join(',') ?? ''}
                 localReplies={activeSpeakers
                   .filter(s => !s.remoteHostId && s.messageId)
                   .map(s => s.agentId + ':' + s.messageId)

@@ -2,7 +2,7 @@
 import { act, createElement, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { FileContext, FileMention } from '@latch-code/protocol'
+import type { FileContext, FileMention, WorktreeStart } from '@latch-code/protocol'
 import { ApiError, pageApi } from '../src/core/api.ts'
 import { useFileMentions } from '../src/hooks/useFileMentions.tsx'
 import { clearMentionFileSearchCache, heldMatches, useMentionFileSearch } from '../src/hooks/useMentionFileSearch.ts'
@@ -20,8 +20,9 @@ function picker() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const root = createRoot(document.createElement('div'))
   let state!: ReturnType<typeof useMentionFileSearch>
-  function Probe({ query, scope }: { query: string; scope?: FileContext }) {
-    const result = useMentionFileSearch(scope, query)
+  type Selection = Extract<WorktreeStart, { from: 'selected-head' }>
+  function Probe({ query, scope, worktree }: { query: string; scope?: FileContext; worktree?: Selection }) {
+    const result = useMentionFileSearch(scope, query, { worktree })
     useLayoutEffect(() => {
       state = result
     })
@@ -29,8 +30,8 @@ function picker() {
   }
   return {
     state: () => state,
-    update: async (query: string, scope?: FileContext) =>
-      act(async () => root.render(createElement(Probe, { query, ...(scope && { scope }) }))),
+    update: async (query: string, scope?: FileContext, worktree?: Selection) =>
+      act(async () => root.render(createElement(Probe, { query, ...(scope && { scope }), ...(worktree && { worktree }) }))),
     more: async () => act(async () => state.readMore(state.nextCursor)),
     close: () => act(() => root.unmount()),
   }
@@ -41,6 +42,21 @@ afterEach(() => {
   search.mockReset()
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+it('does not reuse a whole-project file list while a repository selection is loading', async () => {
+  const list = picker()
+  search.mockResolvedValueOnce({ files: [file('outside.ts')], truncated: false }).mockReturnValueOnce(new Promise(() => {}))
+  try {
+    await list.update('', context)
+    expect(list.state().files).toHaveLength(1)
+    const selection = { from: 'selected-head' as const, folderIds: ['api'], selectionKey: 'a'.repeat(64) }
+    await list.update('', context, selection)
+    expect(list.state()).toMatchObject({ loading: true, files: [] })
+    expect(search.mock.calls.at(-1)?.[1]?.body).toMatchObject({ worktree: selection })
+  } finally {
+    list.close()
+  }
 })
 
 it('opens immediately, appends a page once, and retries without losing loaded files', async () => {

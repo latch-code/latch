@@ -119,6 +119,47 @@ async function fixture(agentEnv: Record<string, string> = {}, hostOptions: TestH
   }
 }
 
+async function multiProject(extraFolders = 0) {
+  const f = await fixture()
+  const repo1 = join(f.t.root, 'repo-one')
+  const repo2 = join(f.t.root, 'repo-two')
+  const docs = join(f.t.root, 'plain-docs')
+  await mkdir(repo1, { recursive: true })
+  await mkdir(repo2, { recursive: true })
+  await mkdir(docs, { recursive: true })
+  for (const [dir, file] of [
+    [repo1, 'web.txt'],
+    [repo2, 'api.txt'],
+  ] as const) {
+    const runRepo = (...args: string[]) =>
+      execFileSync(git!, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
+        cwd: dir,
+        env: { PATH: process.env.PATH, HOME: f.t.root, GIT_CONFIG_NOSYSTEM: '1' },
+        stdio: 'pipe',
+      }).toString('utf8')
+    runRepo('init', '-q')
+    await writeFile(join(dir, file), 'v1\n')
+    runRepo('add', '-A')
+    runRepo('commit', '-qm', `init ${file}`)
+  }
+
+  const paths = [repo1, repo2, docs]
+  for (let i = 0; i < extraFolders; i++) {
+    const path = join(f.t.root, `reference-${i}`)
+    await mkdir(path)
+    paths.push(path)
+  }
+  const addRes = await f.owner.addFolders({ paths, name: 'multi-proj' })
+  expect(addRes.status).toBe(201)
+  const {
+    workspace: multiWs,
+  }: {
+    workspace: { id: string; folders: Array<{ id: string; name: string; branch?: string }> }
+  } = await addRes.json()
+  expect(multiWs.folders).toHaveLength(paths.length)
+  return { f, multiWs }
+}
+
 const summaryOf = async (owner: TestDevice, sessionId: string) => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary
 
 describe.skipIf(!git)('sessions in a new worktree', () => {
@@ -805,40 +846,61 @@ describe.skipIf(!git)('sessions in a new worktree', () => {
     }
   })
 
+  it('starts in exactly the checked Git repositories and never substitutes a project path', SLOW, async () => {
+    // The complete project exceeds Qwen's five-folder limit. Only the selected roots count for a scoped start.
+    const { f, multiWs } = await multiProject(3)
+    const [web, api, notes] = multiWs.folders.map(folder => folder.id)
+    const { selectionKey } = await f.owner.json<WorktreeBase>(`workspaces/${multiWs.id}/worktree`)
+    expect(selectionKey).toMatch(/^[a-f0-9]{64}$/u)
+    const select = (folderIds: string[]) => ({ from: 'selected-head', folderIds, selectionKey })
+    const start = (extra: Record<string, unknown>) => f.start(f.owner, { workspaceId: multiWs.id, ...extra })
+    expect(await (await start({ worktree: true })).json()).toMatchObject({ error: 'harness-folder-limit' })
+    for (const ids of [[], [api, api], ['../api'], [api, 'missing'], [notes]]) {
+      expect([400, 409]).toContain((await start({ worktree: select(ids) })).status)
+    }
+    expect((await start({ worktree: select([api]), folderId: web })).status).toBe(409)
+    expect((await start({ worktree: { ...select([api]), selectionKey: '0'.repeat(64) } })).status).toBe(409)
+    const mentions = await f.owner.json<{ files: Array<{ root: string; path: string }> }>(`workspaces/${multiWs.id}/files/search`, {
+      body: { harnessId: 'qwen', worktree: select([api]), q: '.txt' },
+    })
+    expect(mentions.files.map(file => [file.root, file.path])).toEqual([[api, 'api.txt']])
+    const refused = await start({ worktree: select([api]), fileRefs: [{ root: web, path: 'web.txt' }] })
+    expect(await refused.json()).toMatchObject({ error: 'file-reference-refused' })
+    expect((await f.owner.json<{ worktrees: LatchWorktree[] }>(`workspaces/${multiWs.id}/worktrees`)).worktrees).toEqual([])
+
+    const input = { requestId: randomUUID(), worktree: select([api]), fileRefs: [{ root: api, path: 'api.txt' }] }
+    const started = await start(input)
+    expect(started.status).toBe(201)
+    const { sessionId }: { sessionId: string } = await started.json()
+    await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+    const summary = await summaryOf(f.owner, sessionId)
+    expect(summary.worktrees?.map(slot => slot.folderId)).toEqual([api])
+    expect(summary.folders).toEqual([{ id: api, path: summary.cwd }])
+    expect(await readFile(join(summary.cwd!, 'api.txt'), 'utf8')).toBe('v1\n')
+    expect(
+      (await f.owner.json<{ repos: Array<{ folderId: string }> }>(`tasks/${sessionId}/git/repos`)).repos.map(repo => repo.folderId),
+    ).toEqual([api])
+    expect(await (await start(input)).json()).toEqual({ sessionId })
+    expect(await (await start({ ...input, worktree: select([web]) })).json()).toMatchObject({ error: 'request-conflict' })
+    expect((await f.owner.json<{ worktrees: LatchWorktree[] }>(`workspaces/${multiWs.id}/worktrees`)).worktrees).toHaveLength(1)
+    const follow = await f.owner.request(`tasks/${sessionId}/prompt`, { body: { requestId: randomUUID(), prompt: 'hello again' } })
+    expect(follow.status).toBe(200)
+    await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+    expect(
+      (
+        await f.owner.request(`tasks/${sessionId}/worktrees/remove`, {
+          body: { requestId: randomUUID(), slots: [{ folderId: api, deleteBranch: true }] },
+        })
+      ).status,
+    ).toBe(200)
+    expect((await summaryOf(f.owner, sessionId)).worktree?.removed).toBe(true)
+  })
+
   it(
     'creates multi-folder worktree bundles, supports per-folder git delivery, partial slot release, user-controlled deletion, and cleanup policy',
     SLOW,
     async () => {
-      const f = await fixture()
-      const repo1 = join(f.t.root, 'repo-one')
-      const repo2 = join(f.t.root, 'repo-two')
-      const docs = join(f.t.root, 'plain-docs')
-      await mkdir(repo1, { recursive: true })
-      await mkdir(repo2, { recursive: true })
-      await mkdir(docs, { recursive: true })
-      for (const [dir, file] of [
-        [repo1, 'web.txt'],
-        [repo2, 'api.txt'],
-      ] as const) {
-        const runRepo = (...args: string[]) =>
-          execFileSync(git!, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
-            cwd: dir,
-            env: { PATH: process.env.PATH, HOME: f.t.root, GIT_CONFIG_NOSYSTEM: '1' },
-            stdio: 'pipe',
-          }).toString('utf8')
-        runRepo('init', '-q')
-        await writeFile(join(dir, file), 'v1\n')
-        runRepo('add', '-A')
-        runRepo('commit', '-qm', `init ${file}`)
-      }
-
-      // Create a 3-folder project (2 Git repos + 1 non-Git folder).
-      const addRes = await f.owner.addFolders({ paths: [repo1, repo2, docs], name: 'multi-proj' })
-      expect(addRes.status).toBe(201)
-      const { workspace: multiWs } = (await addRes.json()) as {
-        workspace: { id: string; folders: Array<{ id: string; name: string; branch?: string }> }
-      }
-      expect(multiWs.folders).toHaveLength(3)
+      const { f, multiWs } = await multiProject()
       // Verify catalog snapshot populates branch per Git folder (`WorkspaceFolder.branch`) once BranchReader settles.
       await vi.waitFor(async () => {
         const snap = await f.owner.json<{

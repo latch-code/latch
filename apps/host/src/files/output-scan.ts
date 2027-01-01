@@ -2,7 +2,7 @@ import type { BigIntStats } from 'node:fs'
 import { lstat, opendir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { isFileMention, type FileObservationReason } from '@latch-code/protocol'
-import { fileKey, ProtectedIndex, signature } from '../changes/walk.ts'
+import { fileKey, ProtectedIndex, signature, snapshotFsThrottle } from '../changes/walk.ts'
 import { isIgnoredPath, isSecretLookingPath } from './ignore.ts'
 import type { FileRoot, ProtectedPaths } from './resolve.ts'
 
@@ -68,12 +68,12 @@ export async function scanOutputs(
     }
   }
   let visited = 0
-  const limitReason = (): FileObservationReason | undefined => {
+  const stopReason = (): FileObservationReason | undefined => {
     if (limits.stopped()) return 'interrupted'
     if (Date.now() > limits.deadline) return 'scan-time'
-    if (visited >= limits.entries) return 'entry-limit'
     return undefined
   }
+  const limitReason = (): FileObservationReason | undefined => stopReason() ?? (visited >= limits.entries ? 'entry-limit' : undefined)
   for (let at = 0; at < queue.length; at++) {
     const { root, path, depth, tree, scan } = queue[at]!
     const incomplete = (reason: FileObservationReason) => {
@@ -86,6 +86,18 @@ export async function scanOutputs(
       continue
     }
     const full = join(root.path, path)
+    // Overlap metadata reads within this directory without queueing a whole project ahead of interactive I/O.
+    const pending: Array<{ name: string; file: string; info: Promise<BigIntStats | undefined> }> = []
+    const flush = async () => {
+      for (const entry of pending) {
+        const info = await entry.info
+        if (info?.isFile() && !index.has(entry.file, info)) {
+          tree.entries.set(entry.name, signature(info))
+          baselineIdentities?.add(fileIdentity(info))
+        }
+      }
+      pending.length = 0
+    }
     try {
       if (!(await canOpenDirectory(root, full))) continue
       const directory = await opendir(full)
@@ -99,23 +111,34 @@ export async function scanOutputs(
         const child = path ? `${path}/${item.name}` : item.name
         if (item.isSymbolicLink() || ignoredOutput(child) || !isFileMention({ root: root.id, path: child })) continue
         if (item.isDirectory()) {
+          if (pending.length) await flush()
           const subtree: Directory = { entries: new Map() }
           tree.entries.set(item.name, subtree)
           queue.push({ root, path: child, depth: depth + 1, tree: subtree, scan })
         } else if (item.isFile()) {
           const file = join(full, item.name)
-          const info = await lstat(file, { bigint: true }).catch((error: unknown) => {
-            if (!missingPath(error)) incomplete('unreadable')
-            return undefined
-          })
-          if (info?.isFile() && !index.has(file, info)) {
-            tree.entries.set(item.name, signature(info))
-            baselineIdentities?.add(fileIdentity(info))
-          }
+          const info = snapshotFsThrottle
+            .run(async () => {
+              // The entry already counts toward the budget, but the scan might have stopped while waiting for I/O.
+              const stop = stopReason()
+              if (stop) {
+                incomplete(stop)
+                return undefined
+              }
+              return lstat(file, { bigint: true })
+            })
+            .catch((error: unknown) => {
+              if (!missingPath(error)) incomplete('unreadable')
+              return undefined
+            })
+          pending.push({ name: item.name, file, info })
+          if (pending.length === 16) await flush()
         }
       }
     } catch (error) {
       if (!missingPath(error)) incomplete('unreadable')
+    } finally {
+      if (pending.length) await flush()
     }
   }
   return scans

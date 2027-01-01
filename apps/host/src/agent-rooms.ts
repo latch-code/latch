@@ -647,6 +647,7 @@ export interface RoomLiveMessageOverlay {
 
 export interface RoomLiveProjection {
   activeSpeakers?: AgentRoomActiveSpeaker[]
+  savingAgentIds?: string[]
   waiting?: AgentRoomWaiting[]
   attention?: AgentRoomAttention
   /** True when `liveOf` already evaluated `attention` (including `undefined`), avoiding duplicate failure scans. */
@@ -978,6 +979,7 @@ export function projectRoomSummary(record: AgentRoomRecord, live?: RoomLiveProje
     ...(live?.held?.length ? { held: live.held } : {}),
     ...(speakers?.[0] ? { activeSpeaker: speakers[0] } : {}),
     ...(speakers ? { activeSpeakers: speakers } : {}),
+    ...(live?.savingAgentIds?.length ? { savingAgentIds: live.savingAgentIds } : {}),
     ...(live?.waiting?.length ? { waiting: live.waiting } : {}),
     ...(attention ? { attention } : {}),
     messageCount: record.messages.length,

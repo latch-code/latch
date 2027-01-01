@@ -57,7 +57,7 @@ function mount(
   document.body.append(container)
   const root = createRoot(container)
   const composerRef = { current: null as Handle | null }
-  const render = (speakingLocalIds: string) =>
+  const render = (speakingLocalIds: string, savingLocalIds = '') =>
     act(async () => {
       root.render(
         createElement(AgentRoomComposer, {
@@ -72,6 +72,7 @@ function mount(
           members,
           activeSpeakerCount: speakingLocalIds ? speakingLocalIds.split(',').length : 0,
           speakingLocalIds,
+          savingLocalIds,
           directMentions: options.directMentions ?? false,
           allRoomAgents: agents,
           directRemotes: [],
@@ -262,6 +263,36 @@ it('waits for a busy default responder instead of interrupting it, and still off
     await submit(view)
     expect(sent[0]).toMatchObject({ expectedResponders: [laozhou.id] })
     expect(sent[0]).not.toHaveProperty('interruptMessageIds')
+  } finally {
+    view.unmount()
+  }
+})
+
+it('holds only the draft addressed to a member whose reply is being saved, without sending it on release', async () => {
+  const sent = recordPosts()
+  const view = mount({ textRouting: true, directMentions: true, plan: vi.fn(), replies: { mode: 'one', agentId: laozhou.id } })
+  const button = () => view.container.querySelector<HTMLButtonElement>('.send-button')!
+  try {
+    await view.render(xiaoman.id)
+    const draft = '@小满 帮我检查一下'
+    await view.type(draft)
+    expect(button().getAttribute('aria-label')).toBe('打断并发送')
+    await view.render('', xiaoman.id)
+    expect(view.hint()?.textContent).toContain('正在保存 小满 的回应')
+    expect(button().getAttribute('aria-disabled')).toBe('true')
+    await submit(view)
+    expect(sent).toHaveLength(0)
+    await view.type('@老周 请继续')
+    await submit(view)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ expectedMentions: { responders: [laozhou.id] } })
+    await view.type(draft)
+    await view.render('')
+    expect(button().getAttribute('aria-disabled')).not.toBe('true')
+    expect(sent).toHaveLength(1)
+    await submit(view)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toMatchObject({ text: draft, expectedMentions: { responders: [xiaoman.id] } })
   } finally {
     view.unmount()
   }

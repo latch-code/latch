@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium, webkit, type Locator, type Page } from '@playwright/test'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -1795,6 +1795,10 @@ it('keeps the draft on touch screens, disallows a mistyped mention and confirms 
   const host = await startTestHost({ demo: false, hostName: '演示 Mac' })
   const browser = await chromium.launch(browserLaunchOptions())
   const gate = join(host.root, 'first-reply-ready')
+  let allowSave!: () => void
+  const saving = new Promise<void>(resolve => {
+    allowSave = resolve
+  })
   await mkdir(output, { recursive: true })
   try {
     const owner = await host.enroll({ listener: 'unix' })
@@ -1887,11 +1891,34 @@ it('keeps the draft on touch screens, disallows a mistyped mention and confirms 
       await expect.poll(() => promptValue(input)).toBe(question)
       await open.tap()
       await confirm.waitFor()
+      // The agent has stopped, but the Host still has to collect its file changes before saving the reply.
+      const read = host.host.bridge.detailSummary.bind(host.host.bridge)
+      const summary = vi.spyOn(host.host.bridge, 'detailSummary').mockImplementation(async id => {
+        const result = await read(id)
+        if (result.status === 'idle') await saving
+        return result
+      })
       await writeFile(gate, 'ok')
       await expect.poll(() => stop.isDisabled(), { timeout: 10000 }).toBe(true)
       await button(confirm, '继续等待').tap()
+      const sendDraft = button(page.locator('.agent-room-composer'), '发送')
+      await page.getByRole('status').filter({ hasText: '正在保存 Alex 的回应' }).waitFor()
+      expect(await sendDraft.isDisabled()).toBe(true)
+      await page.getByText('正在保存回应…', { exact: true }).waitFor()
+      expect(await button(page, '停止').count()).toBe(0)
+      await input.press('ControlOrMeta+Enter')
+      expect(await promptValue(input)).toBe(question)
+      for (const width of [390, 768, 1440]) {
+        await page.setViewportSize({ width, height: 844 })
+        await themes(page, 'saving-reply', page.locator('.agent-room-composer-wrap'))
+      }
+      await page.setViewportSize({ width: 390, height: 844 })
+      allowSave()
+      summary.mockRestore()
+      await expect.poll(() => sendDraft.isEnabled()).toBe(true)
+      expect(await promptValue(input)).toBe(question)
       expect((await state()).messages.filter(m => m.author.kind === 'person')).toHaveLength(1)
-      await button(page, '发送').tap()
+      await sendDraft.tap()
       await expect.poll(async () => (await state()).messages.at(-1)?.text, { timeout: 10000 }).toBe('新问题已收到。')
       expect((await state()).messages.filter(m => m.author.kind === 'person').map(m => m.text)).toEqual(['@Alex 保留这段说明', question])
       expect(errors).toEqual([])
@@ -1900,6 +1927,7 @@ it('keeps the draft on touch screens, disallows a mistyped mention and confirms 
       throw error
     }
   } finally {
+    allowSave()
     await writeFile(gate, 'ok').catch(() => {})
     await browser.close()
     await host.close()

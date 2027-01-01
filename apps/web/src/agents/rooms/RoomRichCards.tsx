@@ -13,6 +13,7 @@ import {
   computerBadgeOf,
   formatDurationCompact,
   isUnsettledLocalRoomStatus,
+  isSavingRoomReply,
   remoteStatusLabel,
   ROOM_COPY,
   type RoomComputerBadge,
@@ -119,6 +120,7 @@ interface RoomDispatchCardProps {
   rowKey: string
   /** Every member in it is folded, and the reader opened the round. */
   step: boolean
+  savingAgentIds?: readonly string[] | undefined
   messages: ReadonlyArray<{ message: AgentRoomMessage; index: number }>
   agents: readonly CustomAgentSummary[]
   computers: readonly ComputerSummary[] | undefined
@@ -181,6 +183,7 @@ export const RoomDispatchCard = memo(
     roomId,
     rowKey,
     step,
+    savingAgentIds,
     messages,
     agents,
     computers,
@@ -222,6 +225,7 @@ export const RoomDispatchCard = memo(
         else if (message.remote.status === 'completed') doneCount += 1
       } else {
         hostSet.add('local')
+        if (isSavingRoomReply(message, savingAgentIds)) continue
         const wait = waitOf(message, message.sideSessionId ? taskById.get(message.sideSessionId) : undefined)
         if (wait === 'approval') approvalCount += 1
         else if (wait === 'question') questionCount += 1
@@ -233,7 +237,9 @@ export const RoomDispatchCard = memo(
     const allDone = doneCount === messages.length && messages.length > 0
     const hasRemote = messages.some(item => Boolean(item.message.remote))
     const hasAnyRunning =
-      messages.some(item => !item.message.remote && isUnsettledLocalRoomStatus(item.message.status))
+      messages.some(
+        item => !item.message.remote && isUnsettledLocalRoomStatus(item.message.status) && !isSavingRoomReply(item.message, savingAgentIds),
+      )
       || messages.some(
         item =>
           Boolean(item.message.remote)
@@ -319,6 +325,7 @@ export const RoomDispatchCard = memo(
             const sideTask = !remote && message.sideSessionId ? taskById.get(message.sideSessionId) : undefined
             const localRunning = !remote && (message.status === 'running' || message.status === 'sending')
             const localWait = waitOf(message, sideTask)
+            const saving = isSavingRoomReply(message, savingAgentIds)
             const duration = formatDurationCompact(message.durationMs)
             const remoteBusy = busyId === message.id
             const err = remote && rowError[message.id]?.rev === remote.revision ? rowError[message.id]?.text : undefined
@@ -390,6 +397,8 @@ export const RoomDispatchCard = memo(
                           ? (message.liveActivity ?? ROOM_COPY.stepsCount(message.toolCount!))
                           : remoteStatusLabel(remote.status, Boolean(remote.sessionId))}
                     </StatusWord>
+                  ) : saving ? (
+                    <StatusWord tone="neutral">{ROOM_COPY.saving}</StatusWord>
                   ) : localWait ? (
                     <StatusWord tone="waiting">
                       {localWait === 'question' ? ROOM_COPY.waitingAnswer : ROOM_COPY.remoteWaitingApproval}
@@ -438,7 +447,7 @@ export const RoomDispatchCard = memo(
                           {ROOM_COPY.viewProcess}
                         </button>
                       )}
-                      {(localRunning || localWait) && canWrite && (
+                      {(localRunning || localWait) && !saving && canWrite && (
                         <button type="button" className="agent-room-subtle-link" onClick={() => onStopMember(author.agentId)}>
                           {ROOM_COPY.stop}
                         </button>
@@ -513,6 +522,7 @@ export const RoomDispatchCard = memo(
     a.roomId === b.roomId
     && a.rowKey === b.rowKey
     && a.step === b.step
+    && a.savingAgentIds === b.savingAgentIds
     && a.agents === b.agents
     && a.computers === b.computers
     && a.bridge === b.bridge

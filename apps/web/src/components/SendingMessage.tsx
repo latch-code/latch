@@ -15,6 +15,7 @@ const COPY = defineCopy(
     ),
     unknown: '未确认送达 · 在输入框重试或放弃这次提交',
     sending: '发送中…',
+    worktree: '正在准备工作树…',
     preparing: '在准备',
   },
   {
@@ -25,6 +26,7 @@ const COPY = defineCopy(
     ),
     unknown: 'Delivery unconfirmed · Retry or discard from the input box',
     sending: 'Sending…',
+    worktree: 'Preparing worktree…',
     preparing: 'Getting ready',
   },
 )
@@ -85,7 +87,7 @@ export function SendingMessage({
       {unshownAttachments > 0 && <p className="sending-attachments">{COPY.attachments(unshownAttachments)}</p>}
       {((view.state === 'unknown' && showUnknown) || (!showReplyLoading && view.state === 'sending' && slow)) && (
         <div className="sending-message-status" data-state={view.state} role="status">
-          {view.state === 'unknown' ? COPY.unknown : COPY.sending}
+          {view.state === 'unknown' ? COPY.unknown : view.submission.worktree ? COPY.worktree : COPY.sending}
         </div>
       )}
       {showReplyLoading && (

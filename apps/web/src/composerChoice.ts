@@ -17,6 +17,7 @@ import {
   type TaskMode,
   type TaskSummary,
   type WorkspaceInfo,
+  type WorktreeStart,
 } from '@latch-code/protocol'
 import { HARNESS_MARKS, presetOf } from './brands.ts'
 import { storageScope, type HostRef } from './core/apiHost.ts'
@@ -51,6 +52,7 @@ const CHOICE_COPY = defineCopy(
     readsAndRuns: '读写文件、运行命令',
     filesOnly: '只读写文件，不运行命令',
     folderLimit: (max: number, count: number) => `最多 ${max} 个文件夹，这个项目有 ${count} 个`,
+    selectedLimit: (name: string, max: number, count: number) => `已选 ${count} 个仓库，${name} 最多使用 ${max} 个。请减少勾选的仓库。`,
     newFolder: '在一个新的空文件夹里开始',
     chatsOnly: (name: string) => `${name} 只回复文字，不读写文件`,
     startsInNewFolder: (name: string) => `${name} 在一个新的空文件夹里开始`,
@@ -72,6 +74,8 @@ const CHOICE_COPY = defineCopy(
     filesOnly: 'Reads and writes files, no commands',
     folderLimit: (max, count) =>
       `At most ${plural(max, { one: '{n} folder', other: '{n} folders' })}; this project has ${formatCount(count)}`,
+    selectedLimit: (name, max, count) =>
+      `${formatCount(count)} repositories selected. ${name} can use up to ${formatCount(max)}. Select fewer repositories.`,
     newFolder: 'Starts in a new empty folder',
     chatsOnly: name => `${name} replies with text only, no files`,
     startsInNewFolder: name => `${name} starts in a new empty folder`,
@@ -567,20 +571,19 @@ function harnessRank(harness: HarnessInfo): number {
  * The engines a new session can run on, in a fixed order with the built-in one last. What is not installed is not
  * offered; one whose command is too old is listed greyed with 需要升级, so a draft that chose it keeps it.
  */
-export function engineEntries(catalog: HostCatalog, workspaceId?: string): EngineEntry[] {
+export function engineEntries(catalog: HostCatalog, workspaceId?: string, selectedCount?: number): EngineEntry[] {
   const project = catalog.workspaces.find(item => item.id === workspaceId)
-  const count = project?.folders?.length ?? 1
   return catalog.harnesses
     .filter(harness => harness.status === 'ready' || needsUpgrade(harness))
     .toSorted((a, b) => harnessRank(a) - harnessRank(b) || Number(!!a.account) - Number(!!b.account))
     .map(harness => {
       if (needsUpgrade(harness)) return { harness, label: harnessName(harness), line: '', disabledReason: COMPOSER_WORDS.upgrade }
-      const max = harness.projectFolders?.access === 'all' ? harness.projectFolders.max : undefined
+      const disabledReason = harnessFolderLimit(project, harness, selectedCount, 'menu')
       return {
         harness,
         label: harnessName(harness),
         line: harness.capabilities.tools.shell ? (harness.statusMessage ?? CHOICE_COPY.readsAndRuns) : CHOICE_COPY.filesOnly,
-        ...(max !== undefined && count > max ? { disabledReason: CHOICE_COPY.folderLimit(max, count) } : {}),
+        ...(disabledReason ? { disabledReason } : {}),
       }
     })
 }
@@ -891,10 +894,17 @@ export function projectGitFolderCount(project: WorkspaceInfo | undefined): numbe
  * The project a new session could start in a new worktree (or multi-repo bundle) of: a saved project with at least one
  * Git repository folder whose branch the Host read, for a session that reads and writes files and is not a fork.
  */
-export function worktreeProject(catalog: HostCatalog | undefined, choice: ComposerChoice, forking: boolean): WorkspaceInfo | undefined {
-  if (!catalog || forking || choice.mode !== 'agent' || choice.workspaceId === undefined || choice.workspaceId === 'default') return
+export function worktreeProject(
+  catalog: HostCatalog | undefined,
+  choice: ComposerChoice,
+  forking: boolean,
+  start?: WorktreeStart | null,
+): WorkspaceInfo | undefined {
+  if (!catalog || forking || choice.mode !== 'agent' || choice.workspaceId === undefined || choice.workspaceId === 'default')
+    return undefined
   const project = catalog.workspaces.find(item => item.id === choice.workspaceId)
-  return project && projectGitFolderCount(project) > 0 ? project : undefined
+  // A temporary loss of branch metadata must not turn an explicit selection into a start in the source folders.
+  return project && (start?.from === 'selected-head' || projectGitFolderCount(project) > 0) ? project : undefined
 }
 
 /**
@@ -934,8 +944,22 @@ export type StartBlock =
   | { kind: 'harness-unavailable'; message: string }
   | { kind: 'model-required'; message: string; hint?: string; action?: string; settable?: false }
 
+/** The Host checks the number of roots that will actually join this session. */
+export function harnessFolderLimit(
+  project: WorkspaceInfo | undefined,
+  harness: HarnessInfo | undefined,
+  selectedCount?: number,
+  display: 'menu' | 'start' = 'start',
+): string | undefined {
+  const count = selectedCount ?? project?.folders?.length ?? 1
+  const max = harness?.projectFolders?.access === 'all' ? harness.projectFolders.max : undefined
+  if (!harness || max === undefined || count <= max) return undefined
+  if (selectedCount !== undefined) return CHOICE_COPY.selectedLimit(harnessName(harness), max, count)
+  return display === 'menu' ? CHOICE_COPY.folderLimit(max, count) : CHOICE_COPY.projectTooBig(count, harnessName(harness), max)
+}
+
 /** Why a new session cannot start with this choice, or null when it can. */
-export function startBlock(snapshot: AppSnapshot, choice: ComposerChoice): StartBlock | null {
+export function startBlock(snapshot: AppSnapshot, choice: ComposerChoice, selectedRepositories?: readonly string[]): StartBlock | null {
   const catalog = snapshot.catalog
   if (!catalog) {
     // A Host from before the catalog has no model-service pages to send anyone to.
@@ -973,10 +997,8 @@ export function startBlock(snapshot: AppSnapshot, choice: ComposerChoice): Start
   if (choice.mode !== 'chat') {
     const project = catalog.workspaces.find(item => item.id === choice.workspaceId)
     if (project?.unavailable) return { kind: 'harness-unavailable', message: project.unavailable }
-    const count = project?.folders?.length ?? 1
-    const max = harness.projectFolders?.access === 'all' ? harness.projectFolders.max : undefined
-    if (max !== undefined && count > max)
-      return { kind: 'harness-unavailable', message: CHOICE_COPY.projectTooBig(count, harnessName(harness), max) }
+    const limit = harnessFolderLimit(project, harness, selectedRepositories?.length)
+    if (limit) return { kind: 'harness-unavailable', message: limit }
   }
   if (harness.capabilities.models.owner === 'latch' && !choice.model) {
     const held = heldBackService(catalog, snapshot.hostName)

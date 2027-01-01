@@ -1111,6 +1111,7 @@ export function useSessionController({
     enabled: mentionable && !mentionsHidden,
     ...(mentionsHidden ? { hidden: true as const } : {}),
     ...(inputId ? { sessionId: inputId } : {}),
+    ...(!inputId && submission.worktree?.from === 'selected-head' ? { worktree: submission.worktree } : {}),
     ...(choice.workspaceId && choice.workspaceId !== 'default' ? { workspaceId: choice.workspaceId } : {}),
     harnessId: mentionHarness?.id ?? '',
     refs: heldRefs,
@@ -2937,7 +2938,8 @@ export function useSessionController({
 
   // Creator sessions use a dedicated Host folder and do not depend on the ordinary default folder.
   const launchChoice = creating ? { ...choice, workspaceId: undefined } : choice
-  const block = selectedId === null ? startBlock(snapshot, launchChoice) : null
+  const selectedRepositories = submission.worktree?.from === 'selected-head' ? submission.worktree.folderIds : undefined
+  const block = selectedId === null ? startBlock(snapshot, launchChoice, selectedRepositories) : null
   const chosenHarness = selectedId === null ? catalog?.harnesses.find(item => item.id === choice.harnessId) : undefined
   const chosenScopeCaption =
     creating || choice.mode === 'chat'
@@ -2945,6 +2947,7 @@ export function useSessionController({
       : projectScopeCaption(
           catalog?.workspaces.find(project => project.id === choice.workspaceId),
           chosenHarness,
+          selectedRepositories,
         )
   const startsL3 = !access.legacy && chosenHarness !== undefined && chosenHarness.level === 'L3'
   const stopCode: SessionStopCode | undefined =
@@ -3388,7 +3391,7 @@ export function useSessionController({
       currentModel: undefined,
       effectiveModel: undefined,
       approvals: [],
-      block: startBlock(snapshot, launchChoice),
+      block: startBlock(snapshot, launchChoice, selectedRepositories),
       chosenHarness: draftHarness,
       chosenScopeCaption:
         creating || choice.mode === 'chat'
@@ -3396,6 +3399,7 @@ export function useSessionController({
           : projectScopeCaption(
               catalog?.workspaces.find(item => item.id === choice.workspaceId),
               draftHarness,
+              selectedRepositories,
             ),
       codeRootChoice:
         creating || choice.mode === 'chat' ? undefined : codeRootWorkspace(catalog?.workspaces, { id: choice.workspaceId ?? 'default' }),
