@@ -1436,6 +1436,28 @@ describe('host-level session metadata', () => {
     expect(setConfig).toHaveBeenCalledExactlyOnceWith('s-3', 'model', 'fast')
   })
 
+  it('suppresses driver notifications during quiet removal on success and flushes them on failure', async () => {
+    let failNext = false
+    const outside = external([summary('s-ok'), summary('s-fail')], [], {
+      remove: vi.fn(async (id: string) => {
+        outside.notify(id)
+        outside.notify(undefined)
+        if (failNext) throw new Error('disk full')
+      }),
+    })
+    const { hub: value } = await hub()
+    await value.attach(driver('ext'), mount(outside.bridge))
+    const events: Array<string | undefined> = []
+    value.subscribe(sessionId => events.push(sessionId))
+
+    await value.remove('s-ok', { quiet: true })
+    expect(events).toEqual([])
+
+    failNext = true
+    await expect(value.remove('s-fail', { quiet: true })).rejects.toThrow('disk full')
+    expect(events).toEqual(['s-fail', undefined])
+  })
+
   it('refuses a corrupt metadata file instead of replacing it', async () => {
     const dataDir = await directory()
     await writeFile(join(dataDir, 'sessions-meta.json'), '{broken')

@@ -932,7 +932,11 @@ it.skipIf(!git)(
     const started = await f.start(f.owner)
     expect(started.status).toBe(201)
     const { sessionId } = (await started.json()) as { sessionId: string }
-    await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+    await vi.waitFor(async () => {
+      const detail = await f.owner.json<{ summary: { status: string }; fileChanges?: { state?: string } }>(`tasks/${sessionId}`)
+      expect(detail.summary.status).toBe('idle')
+      expect(detail.fileChanges?.state).not.toBe('settling')
+    }, SLOW)
     const cwd = (await summaryOf(f.owner, sessionId)).cwd!
     expect(existsSync(cwd)).toBe(true)
 
@@ -946,7 +950,7 @@ it.skipIf(!git)(
     let readySeen = false
     let deleteStarted = false
     const prematureFrames: string[] = []
-    let postDeleteEvents = 0
+    let postDeleteRefreshes = 0
 
     const readLoop = (async () => {
       let buffer = ''
@@ -964,7 +968,7 @@ it.skipIf(!git)(
               continue
             }
             if (!deleteStarted) continue
-            postDeleteEvents += 1
+            if (frame.includes('event: refresh')) postDeleteRefreshes += 1
             if (existsSync(cwd)) prematureFrames.push(frame)
           }
         }
@@ -981,7 +985,7 @@ it.skipIf(!git)(
     })
     expect(delRes.status).toBe(200)
     expect(existsSync(cwd)).toBe(false)
-    await vi.waitFor(() => expect(postDeleteEvents).toBeGreaterThanOrEqual(1), SLOW)
+    await vi.waitFor(() => expect(postDeleteRefreshes).toBeGreaterThanOrEqual(1), SLOW)
     streamController.abort()
     await readLoop
     expect(prematureFrames).toEqual([])
@@ -1035,7 +1039,11 @@ it.skipIf(!git)(
     })
     expect(started.status).toBe(201)
     const { sessionId } = (await started.json()) as { sessionId: string }
-    await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+    await vi.waitFor(async () => {
+      const detail = await f.owner.json<{ summary: { status: string }; fileChanges?: { state?: string } }>(`tasks/${sessionId}`)
+      expect(detail.summary.status).toBe('idle')
+      expect(detail.fileChanges?.state).not.toBe('settling')
+    }, SLOW)
     const summary = await summaryOf(f.owner, sessionId)
     const cwd = summary.cwd!
     expect(existsSync(cwd)).toBe(true)
@@ -1051,7 +1059,7 @@ it.skipIf(!git)(
     let readySeen = false
     let deleteStarted = false
     const prematureFrames: string[] = []
-    let postDeleteEvents = 0
+    let postDeleteRefreshes = 0
     const readLoop = (async () => {
       let buffer = ''
       try {
@@ -1068,7 +1076,7 @@ it.skipIf(!git)(
               continue
             }
             if (!deleteStarted) continue
-            postDeleteEvents += 1
+            if (frame.includes('event: refresh')) postDeleteRefreshes += 1
             if (existsSync(cwd)) prematureFrames.push(frame)
           }
         }
@@ -1085,7 +1093,7 @@ it.skipIf(!git)(
     })
     expect(delRes.status).toBe(200)
     expect(existsSync(cwd)).toBe(false)
-    await vi.waitFor(() => expect(postDeleteEvents).toBeGreaterThanOrEqual(1), SLOW)
+    await vi.waitFor(() => expect(postDeleteRefreshes).toBeGreaterThanOrEqual(1), SLOW)
     streamController.abort()
     await readLoop
     expect(prematureFrames).toEqual([])
@@ -1142,6 +1150,50 @@ it.skipIf(!git)(
     expect(delBody.worktrees?.results[0]).toMatchObject({ removed: false, branch: 'kept' })
     expect(existsSync(cwd)).toBe(true)
     expect((await f.owner.request(`tasks/${sessionId}`)).status).toBe(404)
+  },
+  25000,
+)
+
+it.skipIf(!git)(
+  'deduplicates repeated folderIds in mode selected fallback when the project is already removed',
+  async () => {
+    const f = await fixture()
+    const started = await f.start(f.owner)
+    expect(started.status).toBe(201)
+    const { sessionId } = (await started.json()) as { sessionId: string }
+    await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+    const inv = await f.owner.json<{ slots: Array<{ folderId: string }> }>(`tasks/${sessionId}/worktrees`)
+    const fid = inv.slots[0]!.folderId
+    const cwd = (await summaryOf(f.owner, sessionId)).cwd!
+
+    // Remove the project first so `afterDelete` hits the `!record` fallback path.
+    const rmProj = await f.owner.request(`workspaces/${f.workspaceId}`, { method: 'DELETE' })
+    expect(rmProj.status).toBe(200)
+
+    const delRes = await f.owner.request(`tasks/${sessionId}`, {
+      method: 'DELETE',
+      body: {
+        worktree: {
+          mode: 'selected',
+          requestId: randomUUID(),
+          slots: [
+            { folderId: fid, deleteBranch: true },
+            { folderId: fid, deleteBranch: true },
+          ],
+        },
+      },
+    })
+    expect(delRes.status).toBe(200)
+    const delBody = (await delRes.json()) as {
+      deleted: boolean
+      worktrees?: { removedCount: number; keptCount: number; results: Array<{ folderId: string; removed: boolean; code?: string }> }
+    }
+    expect(delBody.deleted).toBe(true)
+    expect(delBody.worktrees?.removedCount).toBe(0)
+    expect(delBody.worktrees?.keptCount).toBe(1)
+    expect(delBody.worktrees?.results).toHaveLength(1)
+    expect(delBody.worktrees?.results[0]).toMatchObject({ folderId: fid, removed: false, code: 'workspace-not-found' })
+    expect(existsSync(cwd)).toBe(true)
   },
   25000,
 )

@@ -1419,6 +1419,10 @@ export function useSessionController({
   }, [toast])
   const selfDeletingIdsRef = useRef<Set<string>>(new Set())
   const selfDeletedAtRef = useRef<Map<string, number>>(new Map())
+  useEffect(() => {
+    selfDeletingIdsRef.current.clear()
+    selfDeletedAtRef.current.clear()
+  }, [snapshot.host?.hostId, snapshot.device.id])
   const markDeletingSession = useCallback((sessionId: string, active: boolean) => {
     if (active) selfDeletingIdsRef.current.add(sessionId)
     else selfDeletingIdsRef.current.delete(sessionId)

@@ -665,3 +665,75 @@ it('supports arrow-key radiogroup navigation and keeps user selection when defau
   expect(wtCalls).toBe(1)
   expect(radios()[1]!.getAttribute('aria-checked')).toBe('true')
 })
+
+it('pre-selects the single dirty worktree when entering manual selection and uses single-repo wording for 1 remaining active slot', async () => {
+  const dirtySingleRemaining: WorktreeBundleInventory = {
+    bundleId: '20270101-abcd',
+    slots: [
+      { folderId: 'f1', folderName: 'repo-web', branch: 'latch/20270101-abcd', removed: true },
+      {
+        folderId: 'f2',
+        folderName: 'repo-api',
+        branch: 'latch/20270101-abcd',
+        inventory: {
+          ...pristineBundle().slots[0]!.inventory!,
+          folderId: 'f2',
+          folderName: 'repo-api',
+          files: 2,
+          unstaged: 2,
+          tier: 'dirty',
+        },
+      },
+    ],
+    summary: { total: 2, active: 1, pristine: 0, mergedClean: 0, committedUnmerged: 0, dirty: 1, blocked: 0, busy: 0 },
+  }
+  const payloads: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/preview')) return preview(0)
+    if (url.endsWith('/worktrees')) return Response.json(dirtySingleRemaining)
+    payloads.push(init?.body ? JSON.parse(String(init.body)) : undefined)
+    return Response.json({ deleted: true })
+  })
+
+  await act(async () =>
+    root.render(
+      createElement(DeleteSessionDialog, {
+        task: worktreeTask,
+        harnesses: [],
+        canCheckOutputs: true,
+        authority: 'all',
+        missingFromCompleteList: false,
+        onClose: vi.fn(),
+        onDeleted,
+      }),
+    ),
+  )
+
+  // Only 1 active repo remains: manual choice copy should use single-repo wording, not "按仓库勾选".
+  const selectedRadio = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(el =>
+    el.textContent?.includes('自主选择释放项'),
+  )!
+  expect(selectedRadio.textContent).toContain('自定义工作树与分支释放选项')
+  expect(selectedRadio.textContent).not.toContain('按仓库勾选')
+
+  // Switching into manual mode immediately selects the lone dirty worktree and surfaces the discard confirmation gate.
+  act(() => selectedRadio.click())
+  expect(container.textContent).toContain('确认丢弃 2 个未提交文件')
+  expect(button('删除并清理').getAttribute('aria-disabled')).toBe('true')
+
+  // Confirming discard unlocks submission and sends the selected slot with discard + digest.
+  const discardLabel = [...container.querySelectorAll('label')].find(el => el.textContent?.includes('确认丢弃 2 个未提交文件'))!
+  const discardBox =
+    discardLabel.querySelector<HTMLInputElement>('input[type="checkbox"]')
+    ?? (discardLabel.htmlFor ? container.querySelector<HTMLInputElement>(`#${CSS.escape(discardLabel.htmlFor)}`) : null)!
+  act(() => discardBox.click())
+  expect(button('删除并清理').getAttribute('aria-disabled')).not.toBe('true')
+  await act(async () => button('删除并清理').click())
+  expect(payloads).toHaveLength(1)
+  expect(payloads[0]).toMatchObject({
+    worktree: {
+      mode: 'selected',
+      slots: [{ folderId: 'f2', discard: 2, digest: 'c'.repeat(64) }],
+    },
+  })
+})

@@ -5205,25 +5205,25 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         sessionObservations.forget(id)
         forgetObservedHistory(id)
         pendingTasks.delete(id)
-        await Promise.all([
-          sideQuestions.forget('session', id).catch(() => log('已删除会话的旁支问题将在下次核对时清理。')),
-          agentBatches?.forget('session', id),
-          agentMentions.forget('session', id),
-          conversationRefs.forget(id),
-          promptQueues.forgetSession(id),
-          questions.forgetSession(id),
-          attachmentStore.removeTask(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的附件')),
-          fileReferences.remove(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的文件引用记录')),
-          sessionReviews.deleteSession(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的审查记录')),
-        ])
-        for (const childId of reviewChildren) {
-          if (!removingSessions.has(childId)) {
-            await removeSessionRecords(childId, { suppressRefresh: true }).catch(() => {})
-          }
-        }
-        // Keep SSE silent until optional post-delete worktree cleanup finishes so clients never see a premature
-        // session-removed event while the delete dialog is still waiting on worktree removal.
+        // `harnessHub.remove(..., { quiet: true })` already removed the session and suppressed driver SSE; keep SSE
+        // silent through store cleanup, review children, and optional worktree cleanup, then always emit one `refresh()`.
         try {
+          await Promise.all([
+            sideQuestions.forget('session', id).catch(() => log('已删除会话的旁支问题将在下次核对时清理。')),
+            agentBatches?.forget('session', id),
+            agentMentions.forget('session', id),
+            conversationRefs.forget(id),
+            promptQueues.forgetSession(id),
+            questions.forgetSession(id),
+            attachmentStore.removeTask(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的附件')),
+            fileReferences.remove(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的文件引用记录')),
+            sessionReviews.deleteSession(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的审查记录')),
+          ])
+          for (const childId of reviewChildren) {
+            if (!removingSessions.has(childId)) {
+              await removeSessionRecords(childId, { suppressRefresh: true }).catch(() => {})
+            }
+          }
           await options.afterDelete?.()
         } finally {
           if (!options.suppressRefresh) refresh()
@@ -24873,8 +24873,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? async () => {
                 const record = worktreeWorkspaceId ? savedProject(worktreeWorkspaceId) : undefined
                 if (worktreeDelete.mode === 'selected' && worktreeDelete.slots?.length) {
-                  if (!record) {
-                    const failedSlots = worktreeDelete.slots.flatMap(pick => {
+                  const buildFailedSlots = (message: string, code?: string): WorktreeBatchRemovalResult => {
+                    const seen = new Set<string>()
+                    const failedSlots = worktreeDelete.slots!.flatMap(pick => {
+                      if (seen.has(pick.folderId)) return []
+                      seen.add(pick.folderId)
                       const slot = worktreeMeta.find(s => s.folderId === pick.folderId)
                       if (!slot) return []
                       return [
@@ -24885,12 +24888,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                           removed: false,
                           discarded: 0,
                           branch: 'none' as const,
-                          error: '找不到所属项目，工作树已保留。',
-                          code: 'workspace-not-found',
+                          error: message,
+                          ...(code ? { code } : {}),
                         },
                       ]
                     })
-                    worktreeResult = { results: failedSlots, removedCount: 0, keptCount: failedSlots.length, branchesDeleted: 0 }
+                    return { results: failedSlots, removedCount: 0, keptCount: failedSlots.length, branchesDeleted: 0 }
+                  }
+                  if (!record) {
+                    worktreeResult = buildFailedSlots('找不到所属项目，工作树已保留。', 'workspace-not-found')
                     return
                   }
                   try {
@@ -24907,23 +24913,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   } catch (cause) {
                     const message = cause instanceof Error ? cause.message : String(cause)
                     const code = cause instanceof AppError ? cause.code : undefined
-                    const failedSlots = worktreeDelete.slots.flatMap(pick => {
-                      const slot = worktreeMeta.find(s => s.folderId === pick.folderId)
-                      if (!slot) return []
-                      return [
-                        {
-                          folderId: slot.folderId,
-                          folderName: slot.folderName,
-                          name: slot.bundleId ?? basename(slot.path),
-                          removed: false,
-                          discarded: 0,
-                          branch: 'none' as const,
-                          error: message,
-                          ...(code ? { code } : {}),
-                        },
-                      ]
-                    })
-                    worktreeResult = { results: failedSlots, removedCount: 0, keptCount: failedSlots.length, branchesDeleted: 0 }
+                    worktreeResult = buildFailedSlots(message, code)
                   }
                 } else if (worktreeDelete.mode === 'clean') {
                   const results = await runByCommonDir(

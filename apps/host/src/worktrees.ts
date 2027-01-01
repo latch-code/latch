@@ -1361,7 +1361,7 @@ export class Worktrees {
         source,
         [
           'for-each-ref',
-          '--format=%(refname)%00%(objectname)%00%(symref)',
+          '--format=%(refname)%00%(objecttype)%00%(objectname)%00%(symref)',
           ...[...names].map(name => `refs/heads/${name}`),
           ...[...names, 'HEAD'].map(name => `refs/remotes/*/${name}`),
         ],
@@ -1373,8 +1373,8 @@ export class Worktrees {
       .toString('utf8')
       .split('\n')
       .flatMap(line => {
-        const [ref = '', oid = '', symref = ''] = line.split('\0')
-        if (ref && !symref && OID.test(oid)) refOids.set(ref, oid)
+        const [ref = '', objectType = '', oid = '', symref = ''] = line.split('\0')
+        if (ref && !symref && objectType === 'commit' && OID.test(oid)) refOids.set(ref, oid)
         const local = /^refs\/heads\/(.+)$/u.exec(ref)?.[1]
         if (local !== undefined) return names.has(local) && !symref ? [ref] : []
         const remote = /^refs\/remotes\/[^/]+\/(.+)$/u.exec(ref)?.[1]

@@ -495,10 +495,17 @@ export function DeleteSessionDialog({
       ).length,
     [activeWtSlots],
   )
-  const wtSelectableCount = useMemo(
-    () => activeWtSlots.filter(slot => !slot.inventory!.busy && slot.inventory!.tier !== 'blocked').length,
+  const selectableWtSlots = useMemo(
+    () => activeWtSlots.filter(slot => !slot.inventory!.busy && slot.inventory!.tier !== 'blocked'),
     [activeWtSlots],
   )
+  const wtSelectableCount = selectableWtSlots.length
+  const selectWtMode = (nextMode: 'clean' | 'keep' | 'selected') => {
+    setWtMode(nextMode)
+    if (nextMode === 'selected' && wtSelected.size === 0 && selectableWtSlots.length === 1) {
+      setWtSelected(new Set([selectableWtSlots[0]!.folderId]))
+    }
+  }
   const wtKeptOnClean = Math.max(0, (wtBundle?.summary.active ?? 0) - wtCleanCount)
   const wtModes = useMemo<readonly ('clean' | 'keep' | 'selected')[]>(() => {
     const modes: ('clean' | 'keep' | 'selected')[] = []
@@ -801,7 +808,7 @@ export function DeleteSessionDialog({
                         if (nextIndex < 0) return
                         event.preventDefault()
                         const nextMode = wtModes[nextIndex]!
-                        setWtMode(nextMode)
+                        selectWtMode(nextMode)
                         wtRadioRefs.current[nextMode]?.focus()
                       }}>
                       {wtCleanCount > 0 && (
@@ -815,7 +822,7 @@ export function DeleteSessionDialog({
                           tabIndex={wtMode === 'clean' ? 0 : -1}
                           disabled={locked}
                           className="worktree-choice-card"
-                          onClick={() => setWtMode('clean')}>
+                          onClick={() => selectWtMode('clean')}>
                           <strong>{COPY.wtClean}</strong>
                           <span>{COPY.wtCleanDesc(wtCleanCount, wtKeptOnClean)}</span>
                         </button>
@@ -830,7 +837,7 @@ export function DeleteSessionDialog({
                         tabIndex={wtMode === 'keep' ? 0 : -1}
                         disabled={locked}
                         className="worktree-choice-card"
-                        onClick={() => setWtMode('keep')}>
+                        onClick={() => selectWtMode('keep')}>
                         <strong>{COPY.wtKeep}</strong>
                         <span>{COPY.wtKeepDesc}</span>
                       </button>
@@ -845,9 +852,9 @@ export function DeleteSessionDialog({
                           tabIndex={wtMode === 'selected' ? 0 : -1}
                           disabled={locked}
                           className="worktree-choice-card"
-                          onClick={() => setWtMode('selected')}>
+                          onClick={() => selectWtMode('selected')}>
                           <strong>{COPY.wtSelected}</strong>
-                          <span>{COPY.wtSelectedDesc(isMultiRepoBundle)}</span>
+                          <span>{COPY.wtSelectedDesc(activeWtSlots.length > 1)}</span>
                         </button>
                       )}
                     </div>

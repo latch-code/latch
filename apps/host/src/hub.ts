@@ -408,7 +408,7 @@ export class HarnessHub implements Bridge {
   private readonly detailApprovals = new Map<string, string>()
   private readonly listeners = new Set<(sessionId?: string) => void>()
   /** Session IDs whose bridge-level removal notification is deferred to the caller's post-delete refresh. */
-  private readonly quietRemovals = new Set<string>()
+  private readonly quietRemovals = new Map<string, { suppressed: boolean }>()
   /** Drivers currently running a quiet removal whose global `notify()` should wait for the caller's refresh. */
   private readonly quietGlobalDrivers = new Map<string, { count: number; suppressed: boolean; anySucceeded: boolean }>()
   private readonly collisions = new Set<string>()
@@ -486,7 +486,13 @@ export class HarnessHub implements Bridge {
       entry.unsubscribe = bridge.subscribe(sessionId => {
         if (this.entries.get(driver.id) !== entry) return
         if (sessionId && !this.claim(driver.id, sessionId, 'notice')) return
-        if (sessionId && this.quietRemovals.has(sessionId)) return
+        if (sessionId) {
+          const quietSession = this.quietRemovals.get(sessionId)
+          if (quietSession) {
+            quietSession.suppressed = true
+            return
+          }
+        }
         if (!sessionId) {
           const quiet = this.quietGlobalDrivers.get(driver.id)
           if (quiet) {
@@ -2352,9 +2358,12 @@ export class HarnessHub implements Bridge {
     await this.options.beforeRemove?.(sessionId, this.agentPrivate(sessionId))
     // Finish the cleanup the person confirmed while the driver's output records are still available.
     await options.beforeDelete?.()
+    let sessionQuiet: { suppressed: boolean } | undefined
     let driverQuiet: { count: number; suppressed: boolean; anySucceeded: boolean } | undefined
+    let removed = false
     if (options.quiet) {
-      this.quietRemovals.add(sessionId)
+      sessionQuiet = { suppressed: false }
+      this.quietRemovals.set(sessionId, sessionQuiet)
       driverQuiet = this.quietGlobalDrivers.get(member.driver.id)
       if (driverQuiet) driverQuiet.count += 1
       else {
@@ -2364,10 +2373,17 @@ export class HarnessHub implements Bridge {
     }
     try {
       await member.bridge.remove(sessionId, options.original ? { original: true } : undefined)
+      removed = true
       if (driverQuiet) driverQuiet.anySucceeded = true
     } finally {
       if (options.quiet) {
-        this.quietRemovals.delete(sessionId)
+        if (this.quietRemovals.get(sessionId) === sessionQuiet) this.quietRemovals.delete(sessionId)
+        if (!removed && sessionQuiet?.suppressed) {
+          this.emit(sessionId)
+          const current = this.entries.get(member.driver.id)
+          if (current?.bridge) this.readRun(current.bridge, sessionId)
+          this.silence.check()
+        }
         if (driverQuiet) {
           driverQuiet.count -= 1
           if (driverQuiet.count <= 0) {
