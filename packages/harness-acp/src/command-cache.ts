@@ -192,7 +192,7 @@ export class CommandCache {
     this.writing = (async () => {
       while (this.dirty) {
         this.dirty = false
-        await writeFileAtomic(this.file, this.serialized())
+        await writeFileAtomic(this.file, this.serialized(), { durable: false })
       }
     })()
       .catch(() => {

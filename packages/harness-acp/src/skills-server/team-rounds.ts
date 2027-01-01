@@ -158,7 +158,7 @@ export async function writeTeamRoster(directory: string, roster: TeamRoster | un
     await rm(join(directory, TEAM_FILE), { force: true })
     return
   }
-  await writePrivateJson(directory, TEAM_FILE, roster ?? { role: 'member', contract: member!.contract })
+  await writePrivateJson(directory, TEAM_FILE, roster ?? { role: 'member', contract: member!.contract }, { durable: false })
 }
 
 /** As `clearTakenProposals`, for the rounds file and its answers. */

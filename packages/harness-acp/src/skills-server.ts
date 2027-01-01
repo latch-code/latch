@@ -100,7 +100,7 @@ export async function ensureSessionSkills(directory: string): Promise<void> {
  * lists after the agent's skills. In the session's private directory only; never in an agent CLI's own skills folders.
  */
 export function writeSessionGuides(directory: string, guides: readonly AgentSkillBody[]): Promise<void> {
-  return writePrivateJson(directory, 'guides.json', guides)
+  return writePrivateJson(directory, 'guides.json', guides, { durable: false })
 }
 
 export async function removeSessionSkills(directory: string): Promise<void> {

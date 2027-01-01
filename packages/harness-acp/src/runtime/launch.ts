@@ -4,7 +4,7 @@
  */
 import { realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { writeFilesAtomic } from '@latch-code/core/node-kit'
 import { LADDER_MODE, type HarnessCatalogue, type SessionConfigOption } from '@latch-code/protocol'
 import { AppError, type CreateTaskInput, type ModelGatewayLease, type ModelRoute, type ProjectFolder } from '@latch-code/sdk'
 import { gatewayThinkingLevels } from '../catalogue.ts'
@@ -586,7 +586,10 @@ export async function deliverGateway(
     await assertPrivateDirectory(ctx, tmpRoot(ctx), '会话临时根目录')
     await assertPrivateDirectory(ctx, sessionTmpDir, '会话临时目录')
     await makePrivateDirectory(ctx, directory, '网关配置目录')
-    for (const [name, text] of files) await writeFileAtomic(join(directory, name), text)
+    await writeFilesAtomic(
+      files.map(([name, data]) => ({ path: join(directory, name), data })),
+      { durable: false },
+    )
   }
   return {
     env: { ...env, [tokenEnvOf(gateway, route.wire)]: lease.token },

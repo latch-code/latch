@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { writeFilesAtomic, type AtomicFile } from '@latch-code/core/node-kit'
 import { MAX_SESSION_SKILLS_BYTES } from '@latch-code/protocol'
 import { z } from 'zod'
 import { SESSION_SKILLS_UPDATE } from '../protocol.ts'
@@ -198,24 +198,20 @@ export async function prepareDshMode(
 ): Promise<{ args: string[]; env: Record<string, string> }> {
   if (mode !== undefined && !(DSH_MODES as readonly string[]).includes(mode)) throw new Error('Unknown DeepSeek Harness permission mode')
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  const plugin = join(directory, 'latch-permission.mjs')
-  const patch = join(directory, 'latch-permission.patch.json')
-  await writeFileAtomic(plugin, SOURCE)
-  const skills = join(directory, 'latch-skills.mjs')
-  await writeFileAtomic(skills, SKILLS_SOURCE)
-  const activity = join(directory, 'latch-activity.mjs')
-  await writeFileAtomic(activity, ACTIVITY_SOURCE)
-  const insert: Array<{ id: string; name: string; config: Record<string, string> }> = [
-    { id: 'latch-permission', name: plugin, config: mode ? { mode } : {} },
-    { id: 'latch-skills', name: skills, config: {} },
-    // Another Agent's question is words for the model, never one of dsh's commands.
-    { id: 'latch-activity', name: activity, config: consultationExecution ? { commands: 'off' } : {} },
-  ]
-  if (consultationExecution) {
-    const guard = join(directory, 'latch-text-only-consultation.mjs')
-    await writeFileAtomic(guard, CONSULTATION_SOURCE)
-    insert.push({ id: 'latch-text-only-consultation', name: guard, config: { executionId: consultationExecution } })
+  const files: AtomicFile[] = []
+  const insert: Array<{ id: string; name: string; config: Record<string, string> }> = []
+  const plugin = (id: string, data: string, config: Record<string, string>) => {
+    const path = join(directory, `${id}.mjs`)
+    files.push({ path, data })
+    insert.push({ id, name: path, config })
   }
-  await writeFileAtomic(patch, JSON.stringify([{ insert }]))
+  plugin('latch-permission', SOURCE, mode ? { mode } : {})
+  plugin('latch-skills', SKILLS_SOURCE, {})
+  // Another Agent's question is words for the model, never one of dsh's commands.
+  plugin('latch-activity', ACTIVITY_SOURCE, consultationExecution ? { commands: 'off' } : {})
+  if (consultationExecution) plugin('latch-text-only-consultation', CONSULTATION_SOURCE, { executionId: consultationExecution })
+  const patch = join(directory, 'latch-permission.patch.json')
+  files.push({ path: patch, data: JSON.stringify([{ insert }]) })
+  await writeFilesAtomic(files, { durable: false })
   return { args: ['--patch', patch], env: mode ? { DSH_PERMISSION_MODE: mode } : {} }
 }

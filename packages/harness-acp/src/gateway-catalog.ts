@@ -47,7 +47,7 @@ export async function buildGatewayCatalog(
   if (stdout === undefined) return undefined
   const text = build(stdout)
   if (text === undefined) return undefined
-  await writeFileAtomic(path, text)
+  await writeFileAtomic(path, text, { durable: false })
   const digest = sha256Hex(text)
   if (known.accepted.has(digest)) return path
   const checked = await runPresetProgram(record, catalog.check(path), { timeoutMs: catalog.read.timeoutMs, maxOutput: 1024 })

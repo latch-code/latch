@@ -1,7 +1,7 @@
 import { constants, type Stats } from 'node:fs'
 import { chmod, mkdir, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { writeFileAtomic, type AtomicWriteOptions } from '@latch-code/core/node-kit'
 
 /** Where the Host has read up to: lines handed over and the byte just past the last of them. */
 export interface ProposalCursor {
@@ -23,10 +23,15 @@ export function isPrivateRegularFile(stat: Stats): boolean {
 }
 
 /** Writes `value` as JSON into a `0700` private session directory via atomic `0600` replacement. */
-export async function writePrivateJson(directory: string, name: string, value: unknown): Promise<void> {
+export async function writePrivateJson(
+  directory: string,
+  name: string,
+  value: unknown,
+  options?: Pick<AtomicWriteOptions, 'durable'>,
+): Promise<void> {
   await mkdir(directory, { recursive: true, mode: 0o700 })
   await chmod(directory, 0o700)
-  await writeFileAtomic(join(directory, name), JSON.stringify(value))
+  await writeFileAtomic(join(directory, name), JSON.stringify(value), options)
 }
 
 /**
