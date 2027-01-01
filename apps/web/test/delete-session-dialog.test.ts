@@ -195,13 +195,173 @@ const worktreeTask = {
   worktree: { branch: 'latch/20270101-abcd' },
 } as TaskSummary
 
+it.each([true, false])(
+  'separates ignored directories from changes and only adds explicitly reviewed worktrees (clean=%s)',
+  async defaultClean => {
+    const bundle = pristineBundle()
+    const clean = bundle.slots[0]!
+    bundle.slots.push(
+      {
+        folderId: 'generated',
+        folderName: 'latch',
+        inventory: {
+          ...clean.inventory!,
+          tier: 'dirty',
+          ownBranch: false,
+          merged: undefined,
+          ignored: 46958,
+          generatedFolders: { dependencies: 44732, builds: 858, tests: 1368 },
+        },
+      },
+      {
+        folderId: 'local',
+        folderName: 'private',
+        inventory: { ...clean.inventory!, tier: 'dirty', ignored: 2, includeIgnored: 1, ignoredExample: 'local.config' },
+      },
+    )
+    bundle.summary = { ...bundle.summary, active: 3, total: 3, dirty: 2 }
+    const writes: unknown[] = []
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/preview')) return preview(42)
+      if (url.endsWith('/worktrees?preview=1')) return Response.json(bundle)
+      writes.push(JSON.parse(String(init?.body)))
+      if (writes.length === 1) throw new TypeError('connection lost')
+      return Response.json({ deleted: true })
+    })
+    await act(async () =>
+      root.render(
+        createElement(DeleteSessionDialog, {
+          task: worktreeTask,
+          harnesses: [],
+          canCheckOutputs: true,
+          authority: 'all',
+          missingFromCompleteList: false,
+          defaultClean,
+          onClose: vi.fn(),
+          onDeleted,
+        }),
+      ),
+    )
+    const summary = container.querySelector('.worktree-delete-summary')!
+    expect(summary.textContent).not.toContain('有未提交改动')
+    expect(summary.textContent).toContain('0 个未提交')
+    expect(summary.textContent).toContain('46,958')
+    expect(summary.textContent).toContain('node_modules')
+    expect(summary.textContent).toContain('44,732')
+    expect(summary.textContent).toContain('local.config')
+    const checks = summary.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+    expect(checks).toHaveLength(1)
+    const release = checks[0]!
+    expect(release.checked).toBe(false)
+    act(() => checkbox()!.click())
+    act(() => release.click())
+    const chosen = () => container.querySelector('[role="radio"][aria-checked="true"]')!.textContent!
+    expect(chosen()).toContain(defaultClean ? '释放 2 个' : '释放 1 个')
+    act(() => release.click())
+    expect(chosen()).toContain(defaultClean ? '释放 1 个' : '保留工作树')
+    act(() => release.click())
+    expect(container.textContent).toContain('随工作树')
+    await act(async () => button('删除并清理').click())
+    expect(release.disabled).toBe(true)
+    await act(async () => button('重试删除').click())
+    expect(writes[1]).toEqual(writes[0])
+    expect(writes[0]).toMatchObject({
+      temporaryOutputs: { confirm: 'b'.repeat(64) },
+      worktree: {
+        mode: 'selected',
+        slots: [
+          ...(defaultClean ? [{ folderId: 'f1', digest: 'c'.repeat(64), deleteBranch: true }] : []),
+          { folderId: 'generated', discard: 46958, digest: 'c'.repeat(64), deleteBranch: false },
+        ],
+      },
+    })
+  },
+)
+
+it.each(['unchecked', 'changed', 'confirmed'])('binds release to the reviewed repositories with temporary cleanup (%s)', async choice => {
+  const bundle = pristineBundle()
+  const inventory = {
+    ...bundle.slots[0]!.inventory!,
+    folderId: 'artifacts',
+    ignored: 1,
+    tier: 'dirty' as const,
+    previewOnly: true as const,
+    generatedFolders: { dependencies: 0, builds: 0, tests: 1 },
+  }
+  bundle.slots.push({ folderId: 'artifacts', folderName: 'repo-api', inventory })
+  bundle.summary = { ...bundle.summary, total: 2, active: 2, dirty: 1 }
+  let resolveReview!: (response: Response) => void
+  const reviewed = new Promise<Response>(resolve => {
+    resolveReview = resolve
+  })
+  const writes: unknown[] = []
+  const reviews = vi.fn(() => reviewed)
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/preview')) return preview(1)
+    if (url.endsWith('/worktrees?preview=1')) return Response.json(bundle)
+    if (url.endsWith('/worktree?folderId=artifacts')) return reviews()
+    writes.push(JSON.parse(String(init?.body)))
+    return Response.json({ deleted: true })
+  })
+  await act(async () =>
+    root.render(
+      createElement(DeleteSessionDialog, {
+        task: worktreeTask,
+        harnesses: [],
+        canCheckOutputs: true,
+        authority: 'all',
+        missingFromCompleteList: false,
+        onClose: vi.fn(),
+        onDeleted,
+      }),
+    ),
+  )
+  act(() => checkbox()!.click())
+  expect(reviews).not.toHaveBeenCalled()
+  if (choice !== 'unchecked') {
+    act(() => container.querySelector<HTMLInputElement>('.worktree-delete-summary input')!.click())
+    expect(button('检查中…').getAttribute('aria-disabled')).toBe('true')
+    await act(async () =>
+      resolveReview(
+        Response.json({
+          ...inventory,
+          previewOnly: undefined,
+          digest: 'd'.repeat(64),
+          listingDigest: choice === 'changed' ? 'e'.repeat(64) : inventory.digest,
+        }),
+      ),
+    )
+    expect(reviews).toHaveBeenCalledOnce()
+    if (choice === 'changed') {
+      expect(container.textContent).toContain('请重新检查')
+      expect(container.querySelector('.worktree-delete-summary')).toBeNull()
+      expect(writes).toHaveLength(0)
+      return
+    }
+  }
+  await act(async () => button('删除并清理').click())
+  // Cleaning the sole output in the unchecked repo must not make it eligible for automatic release.
+  expect(writes).toMatchObject([
+    {
+      temporaryOutputs: { confirm: 'b'.repeat(64) },
+      worktree: {
+        mode: 'selected',
+        slots: [
+          { folderId: 'f1', digest: 'c'.repeat(64) },
+          ...(choice === 'confirmed' ? [{ folderId: 'artifacts', discard: 1, digest: 'd'.repeat(64) }] : []),
+        ],
+      },
+    },
+  ])
+})
+
 it('keeps worktree choices and button label frozen if SSE removes the task mid-deletion, and disables delete while inspecting', async () => {
   let resolveWorktrees!: (res: Response) => void
   let resolveDelete!: (res: Response) => void
   const deletePayloads: unknown[] = []
   vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
     if (url.endsWith('/preview')) return Promise.resolve(preview(0))
-    if (url.endsWith('/worktrees'))
+    if (url.endsWith('/worktrees?preview=1'))
       return new Promise<Response>(resolve => {
         resolveWorktrees = resolve
       })
@@ -275,7 +435,7 @@ it('keeps worktree choices and button label frozen if SSE removes the task mid-d
 it('unmounts protected worktree state immediately when authority narrows while a delete is pending', async () => {
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/preview')) return preview(0)
-    if (url.endsWith('/worktrees')) return Response.json(pristineBundle())
+    if (url.endsWith('/worktrees?preview=1')) return Response.json(pristineBundle())
     throw new TypeError('connection lost')
   })
 
@@ -311,7 +471,7 @@ it('respects defaultClean=false and recovers from worktree inspection errors', a
   let wtCalls = 0
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/preview')) return preview(0)
-    if (url.endsWith('/worktrees')) {
+    if (url.endsWith('/worktrees?preview=1')) {
       wtCalls += 1
       if (wtCalls === 1) return Response.json({ error: 'worktree-read-failed' }, { status: 500 })
       return Response.json(pristineBundle())
@@ -393,7 +553,7 @@ it('formats concise post-delete toasts for worktree outcomes', () => {
 it('treats 404 worktree-not-found on borrowed worktrees cleanly without showing an error banner', async () => {
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/preview')) return preview(0)
-    if (url.endsWith('/worktrees')) return Response.json({ error: 'worktree-not-found' }, { status: 404 })
+    if (url.endsWith('/worktrees?preview=1')) return Response.json({ error: 'worktree-not-found' }, { status: 404 })
     return Response.json({ deleted: true })
   })
 
@@ -438,7 +598,7 @@ it('shows repo folder name for partial multi-repo bundles and surfaces per-slot 
   }
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/preview')) return preview(0)
-    if (url.endsWith('/worktrees')) return Response.json(partialBundle)
+    if (url.endsWith('/worktrees?preview=1')) return Response.json(partialBundle)
     return Response.json({ deleted: true })
   })
 
@@ -477,7 +637,7 @@ it('preserves chosen worktree cleanup when retrying after temporaryOutputsRemove
   const deletingStates: boolean[] = []
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url.endsWith('/preview')) return preview(2)
-    if (url.endsWith('/worktrees')) return Response.json(pristineBundle())
+    if (url.endsWith('/worktrees?preview=1')) return Response.json(pristineBundle())
     writes.push(init)
     if (writes.length === 1) throw new TypeError('connection lost')
     if (writes.length === 2) return Response.json({ error: 'request-in-progress', temporaryOutputsRemoved: 2 }, { status: 409 })
@@ -527,7 +687,7 @@ it('excludes busy pristine worktrees from clean auto-release so the choice cards
   }
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/preview')) return preview(0)
-    if (url.endsWith('/worktrees')) return Response.json(busyBundle)
+    if (url.endsWith('/worktrees?preview=1')) return Response.json(busyBundle)
     return Response.json({ deleted: true })
   })
 
@@ -566,7 +726,7 @@ it('uses single-repo wording in manual choice for single-repo worktrees and keep
       previewCalls += 1
       return preview(0)
     }
-    if (url.endsWith('/worktrees')) {
+    if (url.endsWith('/worktrees?preview=1')) {
       wtCalls += 1
       return Response.json(pristineBundle())
     }
@@ -622,7 +782,7 @@ it('supports arrow-key radiogroup navigation and keeps user selection when defau
   let wtCalls = 0
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/preview')) return preview(0)
-    if (url.endsWith('/worktrees')) {
+    if (url.endsWith('/worktrees?preview=1')) {
       wtCalls += 1
       return Response.json(pristineBundle())
     }
@@ -690,7 +850,7 @@ it('pre-selects the single dirty worktree when entering manual selection and use
   const payloads: unknown[] = []
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url.endsWith('/preview')) return preview(0)
-    if (url.endsWith('/worktrees')) return Response.json(dirtySingleRemaining)
+    if (url.endsWith('/worktrees?preview=1')) return Response.json(dirtySingleRemaining)
     payloads.push(init?.body ? JSON.parse(String(init.body)) : undefined)
     return Response.json({ deleted: true })
   })
@@ -710,6 +870,7 @@ it('pre-selects the single dirty worktree when entering manual selection and use
   )
 
   // Only 1 active repo remains: manual choice copy should use single-repo wording, not "按仓库勾选".
+  expect(container.querySelector('.worktree-delete-summary')?.textContent).toContain('有未提交改动')
   const selectedRadio = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(el =>
     el.textContent?.includes('自主选择释放项'),
   )!

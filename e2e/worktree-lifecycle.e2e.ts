@@ -1,7 +1,7 @@
 import { chromium, type Locator, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -12,10 +12,13 @@ import { startTestHost } from './helpers/host.ts'
 import {
   backToPhoneSessions,
   closeSettings,
+  motionEnded,
   noHorizontalOverflow,
   openPanelTab,
   openSection,
+  openSession,
   openSettings,
+  reachable,
   settleShell,
 } from './helpers/layout.ts'
 
@@ -24,6 +27,52 @@ const OUT = 'test-results/worktree-lifecycle'
 /** A choice in a menu, or in the phone's sheet. */
 const choice = (page: Page, name: RegExp): Locator =>
   page.getByRole('menuitemradio', { name }).or(page.getByRole('radio', { name })).first()
+
+async function openDelete(page: Page) {
+  await page.getByRole('button', { name: '会话操作' }).first().click()
+  await page.getByRole('menuitem', { name: '删除' }).click()
+  const dialog = page.getByRole('dialog', { name: '删除会话' })
+  await dialog.locator('.worktree-choice-group').waitFor()
+  return dialog
+}
+
+const releaseIgnored = (dialog: Locator) => dialog.locator('.worktree-delete-summary').getByRole('checkbox', { name: /同时释放.*被忽略/u })
+
+async function reviewIgnoredRelease(page: Page, dialog: Locator, width: number, height: number) {
+  await page.setViewportSize({ width, height })
+  const touch = width <= 768
+  expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(touch)
+  const activate = (control: Locator) => (touch ? control.tap() : control.click())
+  const summary = dialog.locator('.worktree-delete-summary')
+  const release = releaseIgnored(dialog)
+  const label = summary.locator('.ui-check label', { hasText: /同时释放.*被忽略/u })
+  const manual = dialog.getByRole('radio', { name: /自主选择释放项/u })
+  const keep = dialog.getByRole('radio', { name: /^保留工作树/u })
+  const clean = dialog.getByRole('radio', { name: /同时释放空白\/已合并工作树/u })
+  const web = dialog.getByRole('checkbox', { name: 'repo-web', exact: true })
+  const api = dialog.getByRole('checkbox', { name: 'repo-api', exact: true })
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    await motionEnded(page)
+    expect(await release.isChecked()).toBe(false)
+    await reachable(label, { touchTarget: true })
+    await noHorizontalOverflow(page, summary)
+    await page.screenshot({ path: `${OUT}/delete-ignored--${width}--${colorScheme}.png` })
+    await activate(label)
+    await expect.poll(() => release.isChecked()).toBe(true)
+    await activate(manual)
+    expect(await web.isChecked()).toBe(true)
+    expect(await api.isChecked()).toBe(true)
+    await noHorizontalOverflow(page, dialog.locator('.worktree-bundle-list'))
+    await activate(keep)
+    expect(await release.isChecked()).toBe(false)
+    await reachable(dialog.getByRole('button', { name: '删除', exact: true }))
+    await activate(manual)
+    expect(await web.isChecked()).toBe(false)
+    expect(await api.isChecked()).toBe(false)
+    await activate(clean)
+  }
+}
 
 it('starts a worktree from another branch, then removes a dirty one after the discard confirmation and a clean one', async () => {
   await mkdir(OUT, { recursive: true })
@@ -56,6 +105,7 @@ it('starts a worktree from another branch, then removes a dirty one after the di
       }).toString('utf8')
     git('init', '-q')
     await writeFile(join(project, 'README.md'), '# lifecycle\n')
+    await writeFile(join(project, '.gitignore'), 'dist/\n.env\n')
     git('add', '-A')
     git('commit', '-qm', 'first')
     git('checkout', '-q', '-b', 'feature/login')
@@ -225,7 +275,24 @@ it('starts a worktree from another branch, then removes a dirty one after the di
     ).sessionId
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${third}`)).summary.status, { timeout: 30_000 }).toBe('idle')
     const thirdCwd = (await owner.json<TaskDetail>(`tasks/${third}`)).summary.cwd!
-    expect((await owner.request(`tasks/${third}`, { method: 'DELETE' })).status).toBe(200)
+    await mkdir(join(thirdCwd, 'dist'))
+    await writeFile(join(thirdCwd, 'dist', 'index.js'), 'export {}\n')
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await openSession(page, third)
+    const generated = await openDelete(page)
+    expect(await releaseIgnored(generated).isChecked()).toBe(false)
+    await generated.getByRole('button', { name: '取消' }).click()
+    await generated.waitFor({ state: 'detached' })
+
+    // A local configuration file among the ignored outputs must prevent the shortcut and survive session deletion.
+    const localConfig = join(thirdCwd, '.env')
+    await writeFile(localConfig, 'PORT=3000\n')
+    const mixed = await openDelete(page)
+    expect(await releaseIgnored(mixed).count()).toBe(0)
+    expect(await mixed.locator('.worktree-delete-summary').textContent()).not.toContain('有未提交改动')
+    await mixed.getByRole('button', { name: '删除', exact: true }).click()
+    await mixed.waitFor({ state: 'detached' })
+    expect(await readFile(localConfig, 'utf8')).toBe('PORT=3000\n')
     await page.setViewportSize({ width: 768, height: 1024 })
     await page.emulateMedia({ colorScheme: 'dark' })
     await page.reload()
@@ -242,6 +309,8 @@ it('starts a worktree from another branch, then removes a dirty one after the di
     await leftover.getByRole('button', { name: '移除…' }).click()
     const confirm = page.getByRole('dialog', { name: /的工作树$/u })
     await confirm.getByText('没有新提交', { exact: true }).waitFor()
+    expect(await confirm.getByRole('button', { name: '移除工作树' }).isDisabled()).toBe(true)
+    await confirm.getByRole('checkbox', { name: '丢弃 2 个被忽略的文件' }).check()
     await confirm.getByRole('button', { name: '移除工作树' }).click()
     await confirm.waitFor({ state: 'detached' })
     await leftover.waitFor({ state: 'detached' })
@@ -292,6 +361,7 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
         }).toString('utf8')
       git('init', '-q')
       await writeFile(join(dir, file), `export const ok = true\n`)
+      await writeFile(join(dir, '.gitignore'), 'node_modules/\ndist/\ntest-results/\n')
       git('add', '-A')
       git('commit', '-qm', 'init')
     }
@@ -317,25 +387,8 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
       },
     })
 
-    // Start a multi-repo worktree session via API and wait for idle.
-    const started = await owner.json<{ sessionId: string }>('tasks', {
-      method: 'POST',
-      body: {
-        prompt: 'hello multi repo',
-        requestId: crypto.randomUUID(),
-        mode: 'agent',
-        harnessId: 'qwen',
-        workspaceId: ws.id,
-        worktree: true,
-      },
-    })
-    await expect
-      .poll(async () => (await owner.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status, { timeout: 30_000 })
-      .toBe('idle')
-
     const gitIn = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: 'pipe' })
-    const trees: string[] = []
-    for (const repo of [repoWeb, repoApi]) {
+    const linkedTree = async (repo: string) => {
       const paths = gitIn(repo, 'worktree', 'list', '--porcelain', '-z')
         .split('\0')
         .filter(line => line.startsWith('worktree '))
@@ -343,9 +396,20 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
       expect(paths).toHaveLength(2)
       const tree = paths[1]!
       expect(await realpath(tree)).not.toBe(await realpath(repo))
+      return tree
+    }
+    const startBundle = async (prompt: string) => {
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { prompt, requestId: crypto.randomUUID(), mode: 'agent', harnessId: 'qwen', workspaceId: ws.id, worktree: true },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status, { timeout: 30_000 }).toBe('idle')
+      return { sessionId, trees: await Promise.all([linkedTree(repoWeb), linkedTree(repoApi)]) }
+    }
+    const { trees } = await startBundle('hello multi repo')
+    for (const tree of trees) {
       await writeFile(join(tree, 'only-here.txt'), 'worktree only\n', { flag: 'wx' })
       gitIn(tree, 'add', '--', 'only-here.txt')
-      trees.push(tree)
     }
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
     const page = await context.newPage()
@@ -479,10 +543,7 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
 
     // 3. Open Delete Session dialog -> verify worktree status summary (including remaining repo name), manual selection,
     //    responsive tablet/phone layouts, and smooth deletion with ZERO mid-delete UI collapse ("二次删除跳变")!
-    await page.getByRole('button', { name: '会话操作' }).first().click()
-    await page.getByRole('menuitem', { name: '删除' }).click()
-    const delDialog = page.getByRole('dialog', { name: '删除会话' })
-    await delDialog.locator('.worktree-choice-group').waitFor({ timeout: 15_000 })
+    const delDialog = await openDelete(page)
     const summaryBar = delDialog.locator('.worktree-delete-summary')
     await summaryBar.waitFor({ timeout: 5_000 })
     expect(await summaryBar.textContent()).toContain('repo-api')
@@ -544,8 +605,53 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
       .catch(() => null)
     if (toastText !== null) expect(toastText).toMatch(/会话已删除，已释放 1 个工作树/u)
     // Both worktrees (repo-web released earlier + repo-api released on delete) are completely gone on disk.
-    expect(existsSync(trees[0]!)).toBe(false)
-    expect(existsSync(trees[1]!)).toBe(false)
+    expect(existsSync(trees[0])).toBe(false)
+    expect(existsSync(trees[1])).toBe(false)
+
+    // Explicitly include an ignored-only repo alongside a clean one. Neither repo has changes to commit.
+    const generated = await startBundle('核对构建产物')
+    const [web, api] = generated.trees
+    for (const folder of ['packages/web/node_modules', 'dist', 'test-results']) {
+      await mkdir(join(web, folder), { recursive: true })
+      await writeFile(join(web, folder, 'output.txt'), 'generated\n')
+    }
+    expect(gitIn(web, 'status', '--porcelain')).toBe('')
+    await openSession(page, generated.sessionId)
+    const preview = page.waitForResponse(response => response.url().endsWith('/outputs/cleanup/preview'))
+    const disposition = await openDelete(page)
+    const response = await preview
+    expect(response.status(), (await response.json()).error).toBe(200)
+    const summary = disposition.locator('.worktree-delete-summary')
+    const text = await summary.innerText()
+    expect(text).toContain('0 个未提交')
+    expect(text).not.toContain('有未提交改动')
+    for (const folder of ['node_modules', 'dist', 'test-results']) expect(text).toContain(folder)
+    // Keep a real touch context separate from the mouse and keyboard context.
+    const touch = await browser.newPage({
+      viewport: { width: 768, height: 1024 },
+      locale: 'zh-CN',
+      isMobile: true,
+      hasTouch: true,
+      reducedMotion: 'reduce',
+    })
+    await enrollBrowser(touch, host, { name: '触屏工作树', scopes: ['admin'], dataScope: 'all' })
+    await openSession(touch, generated.sessionId)
+    const sheet = await openDelete(touch)
+    await reviewIgnoredRelease(touch, sheet, 768, 1024)
+    await reviewIgnoredRelease(touch, sheet, 390, 844)
+    await reviewIgnoredRelease(touch, sheet, 320, 640)
+    await sheet.getByRole('button', { name: '取消' }).tap()
+    await sheet.waitFor({ state: 'detached' })
+    await touch.close()
+    expect(existsSync(web) && existsSync(api)).toBe(true)
+
+    await reviewIgnoredRelease(page, disposition, 1440, 900)
+    await releaseIgnored(disposition).press('Space')
+    expect(await releaseIgnored(disposition).isChecked()).toBe(true)
+    await disposition.getByRole('button', { name: '删除并清理', exact: true }).click()
+    await disposition.waitFor({ state: 'detached' })
+    expect(existsSync(web)).toBe(false)
+    expect(existsSync(api)).toBe(false)
 
     // 4. Open Settings › 数据 -> verify Worktree auto-cleanup policy section!
     await page.emulateMedia({ colorScheme: 'light' })

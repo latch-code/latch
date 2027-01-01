@@ -275,6 +275,8 @@ export interface WorktreeInventory {
   ignoredExample?: string
   /** The largest ignored folders with how many files each holds (at most three). */
   ignoredFolders?: Array<{ path: string; files: number }>
+  /** All ignored files live under node_modules, dist or test-results. A hint for explicit review only, never automatic cleanup. */
+  generatedFolders?: { dependencies: number; builds: number; tests: number }
   /** An untracked or ignored folder that is another Git repository: removal is refused. */
   nested?: string
   /** A folder with too many entries to look through for a repository: removal is refused. */
@@ -285,6 +287,10 @@ export interface WorktreeInventory {
   submoduleData?: { path: string }
   /** Of the listing above: a removal that discards anything sends it back and is refused (`worktree-changed`) if it moved. */
   digest: string
+  /** A listing alone cannot authorize discard. Fetch the selected slot's inventory before confirming. */
+  previewOnly?: true
+  /** Full review's listing fingerprint, compared with the preview before accepting its version-bound digest. */
+  listingDigest?: string
   /** Lines added and removed in tracked files against HEAD; absent when too large to count. */
   insertions?: number
   deletions?: number

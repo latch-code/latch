@@ -965,11 +965,22 @@ describe.skipIf(!git)('removing a worktree', () => {
     const worktrees = t.service()
     const made = await worktrees.create({ source: t.root, requestId: 'request-0001' })
     await worktrees.bind(made.path, 'request-0001', 'session-1')
+    const initial = await worktrees.inventory(made.path)
+    expect(initial).toMatchObject({ tier: 'pristine', ignored: 1, includeIgnored: 1 })
     await writeFile(join(made.path, '.env'), 'A=edited\n')
-    expect(await worktrees.inventory(made.path)).toMatchObject({ files: 0, ignored: 1, ignoredExample: '.env' })
+    await expect(worktrees.remove(made.path, { discard: 1, digest: initial.digest, audit: noAudit })).rejects.toMatchObject({
+      code: 'worktree-changed',
+    })
+    const edited = await worktrees.inventory(made.path)
+    expect(edited).toMatchObject({ tier: 'dirty', files: 0, ignored: 1, ignoredExample: '.env' })
     // Git would delete it without --force: Latch asks first.
     await expect(worktrees.remove(made.path, { audit: noAudit })).rejects.toMatchObject({ code: 'worktree-dirty', details: { files: 1 } })
     expect(await readFile(join(made.path, '.env'), 'utf8')).toBe('A=edited\n')
+    // The same direct Git entry changed again, with no change to the count or the safety tier.
+    await writeFile(join(made.path, '.env'), 'A=edited-again\n')
+    await expect(worktrees.remove(made.path, { discard: 1, digest: edited.digest, audit: noAudit })).rejects.toMatchObject({
+      code: 'worktree-changed',
+    })
     await worktrees.remove(made.path, { ...(await confirmed(worktrees, made.path)), audit: noAudit })
     expect(existsSync(made.path)).toBe(false)
   })
@@ -1251,6 +1262,99 @@ describe.skipIf(!git)('removing a worktree', () => {
       details: { folder: facts.tooLarge },
     })
     expect(existsSync(join(made.path, 'vendor', 'lib', '.git'))).toBe(true)
+  })
+
+  it('summarizes ignored dependencies, builds and tests across folders but still requires an explicit discard', async () => {
+    const t = await setup()
+    await writeFile(join(t.root, '.gitignore'), 'node_modules/\ndist/\ntest-results/\n.env\ncache/\n')
+    t.run('add', '.gitignore')
+    t.run('commit', '-qm', 'ignore')
+    const worktrees = t.service()
+    const made = await worktrees.create({ source: t.root, requestId: 'generated-folders' })
+    await worktrees.bind(made.path, 'generated-folders', 'session-1')
+    for (const folder of ['node_modules/pkg', 'apps/web/node_modules/pkg', 'dist', 'test-results']) {
+      await mkdir(join(made.path, folder), { recursive: true })
+      await writeFile(join(made.path, folder, 'out'), 'generated')
+    }
+    const facts = await worktrees.inventory(made.path)
+    expect(facts).toMatchObject({
+      tier: 'dirty',
+      files: 0,
+      ignored: 4,
+      generatedFolders: { dependencies: 2, builds: 1, tests: 1 },
+    })
+    expect(facts.ignoredFolders).toHaveLength(3)
+    const preview = await worktrees.inventory(made.path, 'preview')
+    expect(preview).toMatchObject({ previewOnly: true, digest: facts.listingDigest, generatedFolders: facts.generatedFolders })
+    expect(await worktrees.summary(made.path)).toMatchObject({ files: 0, ignored: 4, tier: 'dirty' })
+    await expect(worktrees.remove(made.path, { discard: 4, digest: preview.digest, audit: noAudit })).rejects.toMatchObject({
+      code: 'worktree-changed',
+    })
+    expect(await worktrees.removeAutoClean(made.path, { allowMergedClean: true, audit: noAudit })).toEqual({
+      removed: false,
+      tier: 'dirty',
+    })
+    await expect(worktrees.remove(made.path, { audit: noAudit })).rejects.toMatchObject({ code: 'worktree-dirty' })
+
+    for (const extra of ['.env', 'dist/.env.local', 'untracked.txt', 'cache/user.db']) {
+      const path = join(made.path, extra)
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, 'local')
+      expect((await worktrees.inventory(made.path)).generatedFolders).toBeUndefined()
+      await rm(path)
+    }
+    await rm(join(made.path, 'cache'), { recursive: true })
+    await symlink(t.root, join(made.path, 'node_modules', 'linked'), 'dir')
+    expect(await worktrees.inventory(made.path)).toMatchObject({
+      tier: 'dirty',
+      ignored: 5,
+      generatedFolders: { dependencies: 3, builds: 1, tests: 1 },
+    })
+    t.run('-C', made.path, 'commit', '--allow-empty', '-qm', 'not merged')
+    expect((await worktrees.inventory(made.path)).generatedFolders).toBeUndefined()
+  })
+
+  it('binds explicit release to ignored file names and versions and preserves externally owned branches', async () => {
+    const t = await setup()
+    await writeFile(join(t.root, '.gitignore'), 'dist/\n')
+    t.run('add', '.gitignore')
+    t.run('commit', '-qm', 'ignore')
+    t.run('branch', 'external')
+    const worktrees = t.service()
+    const made = await worktrees.create({ source: t.root, requestId: 'builds', start: { from: 'branch', branch: 'external' } })
+    await worktrees.bind(made.path, 'builds', 'session-1')
+    const dist = join(made.path, 'dist')
+    await mkdir(dist)
+    await writeFile(join(dist, 'index.js'), 'initial')
+    const facts = await worktrees.inventory(made.path)
+    expect(facts.generatedFolders).toEqual({ dependencies: 0, builds: 1, tests: 0 })
+    await writeFile(join(dist, 'index.js'), 'modified')
+    await expect(worktrees.remove(made.path, { discard: 1, digest: facts.digest, audit: noAudit })).rejects.toMatchObject({
+      code: 'worktree-changed',
+    })
+    const reviewed = await confirmed(worktrees, made.path)
+    await rm(join(dist, 'index.js'))
+    await writeFile(join(dist, '.env'), 'personal')
+    const replaced = await worktrees.inventory(made.path)
+    expect(replaced.generatedFolders).toBeUndefined()
+    expect(replaced.listingDigest).not.toBe(facts.listingDigest)
+    await expect(worktrees.remove(made.path, { ...reviewed, audit: noAudit })).rejects.toMatchObject({ code: 'worktree-changed' })
+    expect(await readFile(join(dist, '.env'), 'utf8')).toBe('personal')
+    await rm(join(dist, '.env'))
+    await expect(worktrees.remove(made.path, { ...reviewed, audit: noAudit })).rejects.toMatchObject({ code: 'worktree-changed' })
+    await writeFile(join(dist, 'index.js'), 'rebuilt')
+    await worktrees.remove(made.path, { ...(await confirmed(worktrees, made.path)), deleteBranch: true, audit: noAudit })
+    expect(t.branches()).toContain('refs/heads/external')
+  })
+
+  it('refuses an incomplete scan if an ignored folder disappeared after Git listed it', async () => {
+    const t = await setup()
+    const worktrees = t.service({ git: await wrapper(t.base, '--ignored=matching', "printf '! dist/\\000'; exit 0") })
+    const made = await worktrees.create({ source: t.root, requestId: 'missing-folder' })
+    await worktrees.bind(made.path, 'missing-folder', 'session-1')
+    await expect(worktrees.inventory(made.path)).rejects.toMatchObject({ code: 'worktree-read-failed' })
+    expect(await worktrees.removeAutoClean(made.path, { audit: noAudit })).toEqual({ removed: false })
+    expect(existsSync(made.path)).toBe(true)
   })
 
   it('binds the confirmation to the files shown: a swap with the same count is refused as changed', async () => {

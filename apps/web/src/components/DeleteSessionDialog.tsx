@@ -18,8 +18,8 @@ import { useLasting } from '../hooks/useMounted.ts'
 import { DELETION_COPY, originalDeletion, sessionDeletionMessage } from '../deletionCopy.ts'
 import { formatSize } from '../format.ts'
 import { SHELL_COPY } from '../shell/copy.ts'
-import { VisiblePath, VisibleText } from './VisibleText.tsx'
-import { worktreeTierBadge } from './RemoveWorktreeDialog.tsx'
+import { escapeHiddenCharacters, VisiblePath, VisibleText } from './VisibleText.tsx'
+import { effectiveIgnored, IgnoredWorktreeFiles, slotClean, worktreeTierBadge } from './RemoveWorktreeDialog.tsx'
 
 export interface DeleteSessionResult {
   deleted: true
@@ -40,7 +40,7 @@ const COPY = defineCopy(
     retryPreview: '重新检查',
     choose: (count: number, size: string) => `同时清理临时产物（${formatNumber(count)} 个文件 · ${size}）`,
     scope: '仅清理这个会话记录为新增、被 .gitignore 忽略且内容未变的文件。',
-    skipped: (count: number) => `保留 ${formatNumber(count)} 个已修改或无法校验的临时产物。`,
+    skipped: (count: number) => `单独清理时会跳过 ${formatNumber(count)} 个已修改或无法校验的文件。`,
     paths: '查看文件路径',
     more: (count: number) => `查看更多路径（剩余 ${formatNumber(count)} 个）`,
     stale: '临时产物已变化。请重新核对，如需清理请再次勾选。',
@@ -52,6 +52,7 @@ const COPY = defineCopy(
     abandon: '放弃重试',
     permissionChanged: '设备权限已变化，无法核对这次删除。',
     wtLoading: '正在检查会话工作树…',
+    wtStale: '文件或分支已变化，或暂时无法核对。请重新检查并选择要释放的工作树。',
     wtReadFailed: '暂时无法检查会话工作树。仍可只删除会话，工作树会保留在项目残留中。',
     wtHeading: (count: number) => (count > 1 ? `会话工作树处置（${formatNumber(count)} 个仓库）` : '会话工作树处置'),
     wtClean: '同时释放空白/已合并工作树（推荐）',
@@ -60,10 +61,19 @@ const COPY = defineCopy(
         ? `释放 ${formatNumber(clean)} 个无改动/已合并工作树，其余 ${formatNumber(kept)} 个保留在项目残留中。`
         : `释放 ${formatNumber(clean)} 个无改动/已合并工作树，不留磁盘残留。`,
     wtKeep: '保留工作树',
-    wtKeepDesc: '仅删除会话记录，工作树移至项目残留项，后续可沿用或移除。',
+    wtKeepDesc: '工作树移至项目残留项，后续可沿用或移除。',
+    wtInclude: (count: number) => `同时释放此工作树，丢弃 ${formatNumber(count)} 个被忽略的文件`,
+    wtDropBranch: (branch: string) => `同时删除 Latch 创建的分支 ${branch}`,
+    wtIncluded: '释放上方勾选的工作树',
+    wtCombined: '释放已勾选和空白/已合并工作树',
+    wtTotal: (count: number, kept: number) =>
+      kept
+        ? `共释放 ${formatNumber(count)} 个工作树，另有 ${formatNumber(kept)} 个保留在项目残留中。`
+        : `共释放 ${formatNumber(count)} 个工作树。`,
+    wtOverlap: '临时产物和清理时跳过的文件都会随工作树一起删除。',
     wtSelected: '自主选择释放项',
     wtSelectedDesc: (multiRepo: boolean) =>
-      multiRepo ? '按仓库勾选要释放的工作树，或确认丢弃未提交改动。' : '自定义工作树与分支释放选项，或确认丢弃未提交改动。',
+      multiRepo ? '按仓库勾选工作树，单独确认要丢弃的文件。' : '自定义工作树与分支释放选项，确认要丢弃的文件。',
     wtConfirmDirty: (files: number, ignored: number) =>
       files && ignored
         ? `确认丢弃 ${formatNumber(files)} 个未提交与 ${formatNumber(ignored)} 个被忽略文件`
@@ -71,8 +81,8 @@ const COPY = defineCopy(
           ? `确认丢弃 ${formatNumber(files)} 个未提交文件`
           : `确认丢弃 ${formatNumber(ignored)} 个被忽略文件`,
     wtDeleteBranch: '删已合并/空白分支',
-    wtFilesCount: (count: number) => `${formatNumber(count)} 个未提交`,
-    wtIgnoredCount: (count: number) => `${formatNumber(count)} 个被忽略`,
+    wtFilesCount: (count: number) => `${formatNumber(count)} 个未提交文件`,
+    wtIgnoredCount: (count: number) => `${formatNumber(count)} 个被忽略的文件`,
     wtCommitsCount: (count: number) => `${formatNumber(count)} 个未推送提交`,
     wtBusyTurn: '运行中，将保留',
     wtBusyDelivery: '交付进行中，将保留',
@@ -106,7 +116,7 @@ const COPY = defineCopy(
       `Also clean up temporary outputs (${plural(count, { one: '{n} file', other: '{n} files' })} · ${size})`,
     scope: 'Only unchanged files recorded as new in this session and ignored by .gitignore will be removed.',
     skipped: (count: number) =>
-      `Keeping ${plural(count, { one: '{n} modified or unverifiable temporary file', other: '{n} modified or unverifiable temporary files' })}.`,
+      `Separate cleanup skips ${plural(count, { one: '{n} modified or unverifiable temporary file', other: '{n} modified or unverifiable temporary files' })}.`,
     paths: 'View file paths',
     more: (count: number) => `Show more paths (${formatNumber(count)} remaining)`,
     stale: 'Temporary outputs have changed. Review the updated list and select cleanup again if needed.',
@@ -120,15 +130,24 @@ const COPY = defineCopy(
     abandon: 'Stop retrying',
     permissionChanged: 'Permissions have changed. This deletion can’t be verified.',
     wtLoading: 'Checking session worktrees…',
+    wtStale: 'Files or branches changed or could not be verified. Check again and select the worktrees to release.',
     wtReadFailed: 'Session worktrees could not be checked. You can still delete the session and keep worktrees as leftovers.',
     wtHeading: (count: number) => (count > 1 ? `Session worktrees (${formatNumber(count)} repos)` : 'Session worktree'),
     wtClean: 'Release clean & merged worktrees (Recommended)',
     wtCleanDesc: (clean: number, kept: number) =>
       kept > 0
-        ? `Release ${formatNumber(clean)} clean worktrees and keep ${formatNumber(kept)} dirty/unmerged ones as leftovers.`
+        ? `Release ${formatNumber(clean)} clean worktrees and keep ${formatNumber(kept)} as leftovers.`
         : `Release ${formatNumber(clean)} clean worktrees without leaving leftovers.`,
     wtKeep: 'Keep worktrees',
-    wtKeepDesc: 'Delete the session only; worktrees remain in project leftovers for reuse or manual cleanup.',
+    wtKeepDesc: 'Worktrees remain in project leftovers for reuse or manual cleanup.',
+    wtInclude: (count: number) =>
+      `Also release this worktree and discard ${plural(count, { one: '{n} ignored file', other: '{n} ignored files' })}`,
+    wtDropBranch: (branch: string) => `This also deletes the branch ${branch} created by Latch.`,
+    wtIncluded: 'Release the worktrees checked above',
+    wtCombined: 'Release checked and clean worktrees',
+    wtTotal: (count: number, kept: number) =>
+      `Release ${plural(count, { one: '{n} worktree', other: '{n} worktrees' })}${kept ? ` and keep ${formatNumber(kept)} as leftovers` : ''}.`,
+    wtOverlap: 'Releasing a worktree also deletes temporary files and files skipped by separate cleanup.',
     wtSelected: 'Choose manually',
     wtSelectedDesc: (multiRepo: boolean) =>
       multiRepo ? 'Pick exact repositories to release or discard.' : 'Choose worktree and branch options, or confirm discarding changes.',
@@ -207,8 +226,8 @@ function worktreeBusyReason(busy: WorktreeInventory['busy']): string | undefined
 
 function worktreeSlotFacts(inv: WorktreeInventory): string {
   const parts: string[] = []
-  if (inv.files > 0) parts.push(COPY.wtFilesCount(inv.files))
-  const effIgnored = Math.max(0, inv.ignored - (inv.includeIgnored ?? 0))
+  const effIgnored = effectiveIgnored(inv)
+  if (inv.files > 0 || effIgnored > 0) parts.push(COPY.wtFilesCount(inv.files))
   if (effIgnored > 0) parts.push(COPY.wtIgnoredCount(effIgnored))
   const unpushed = inv.upstream !== undefined ? (inv.ahead ?? 0) : (inv.unpushed ?? 0)
   if (unpushed > 0) parts.push(COPY.wtCommitsCount(unpushed))
@@ -350,7 +369,7 @@ export function DeleteSessionDialog({
   const [cleanup, setCleanup] = useState(false)
   const [read, setRead] = useState<OutputsCleanupPreview | 'failed' | null>(null)
   const [wtBundle, setWtBundle] = useState<WorktreeBundleInventory | null>(null)
-  const [wtError, setWtError] = useState(false)
+  const [wtError, setWtError] = useState<'wtReadFailed' | 'wtStale'>()
   const [wtLoading, setWtLoading] = useState(hasActiveWorktree && canCheckWorktrees)
   const [wtMode, setWtMode] = useState<'clean' | 'keep' | 'selected'>(defaultClean ? 'clean' : 'keep')
   const [wtSelected, setWtSelected] = useState<Set<string>>(() => new Set())
@@ -434,7 +453,7 @@ export function DeleteSessionDialog({
     wtAuthorityRef.current = authority
     if (!hasActiveWorktree) {
       setWtBundle(null)
-      setWtError(false)
+      setWtError(undefined)
       setWtLoading(false)
       return
     }
@@ -443,28 +462,28 @@ export function DeleteSessionDialog({
     if (!authorityChanged && (sending.current || pendingRef.current !== undefined)) return
     if (!canCheckWorktrees) {
       setWtBundle(null)
-      setWtError(false)
+      setWtError(undefined)
       setWtLoading(false)
       return
     }
     const controller = new AbortController()
     setWtLoading(true)
-    setWtError(false)
-    void api<WorktreeBundleInventory>(`${path}/worktrees`, { signal: controller.signal })
+    setWtError(undefined)
+    void api<WorktreeBundleInventory>(`${path}/worktrees?preview=1`, { signal: controller.signal })
       .then(result => {
         if (controller.signal.aborted) return
         setWtBundle(result)
-        setWtError(false)
+        setWtError(undefined)
         const initSel = new Set<string>()
         const initBranches = new Set<string>()
         for (const slot of result.slots) {
           if (slot.removed || !slot.inventory || slot.inventory.busy) continue
-          if (slot.inventory.tier === 'pristine' || slot.inventory.tier === 'merged-clean') {
+          if (slotClean(slot.inventory)) {
             initSel.add(slot.folderId)
           }
           if (slot.inventory.ownBranch && slot.inventory.merged !== undefined) initBranches.add(slot.folderId)
         }
-        setWtSelected(initSel)
+        setWtSelected(defaultCleanRef.current ? initSel : new Set())
         setWtDeleteBranch(initBranches)
         setWtDiscard(new Set())
         setWtMode(defaultCleanRef.current && initSel.size > 0 ? 'clean' : 'keep')
@@ -474,7 +493,7 @@ export function DeleteSessionDialog({
         setWtBundle(null)
         // A borrowed/shared worktree (`sharedFrom`) returns 404 worktree-not-found because this session does not own
         // a removable worktree; render cleanly without showing a permanent error warning.
-        setWtError(!(cause instanceof ApiError && cause.status === 404))
+        setWtError(cause instanceof ApiError && cause.status === 404 ? undefined : 'wtReadFailed')
       })
       .finally(() => {
         if (!controller.signal.aborted) setWtLoading(false)
@@ -488,46 +507,80 @@ export function DeleteSessionDialog({
     [wtBundle],
   )
   const isMultiRepoBundle = (wtBundle?.slots.length ?? 0) > 1
-  const wtCleanCount = useMemo(
-    () =>
-      activeWtSlots.filter(
-        slot => !slot.inventory!.busy && (slot.inventory!.tier === 'pristine' || slot.inventory!.tier === 'merged-clean'),
-      ).length,
-    [activeWtSlots],
-  )
-  const selectableWtSlots = useMemo(
-    () => activeWtSlots.filter(slot => !slot.inventory!.busy && slot.inventory!.tier !== 'blocked'),
-    [activeWtSlots],
-  )
-  const wtSelectableCount = selectableWtSlots.length
-  const selectWtMode = (nextMode: 'clean' | 'keep' | 'selected') => {
-    setWtMode(nextMode)
-    if (nextMode === 'selected' && wtSelected.size === 0 && selectableWtSlots.length === 1) {
-      setWtSelected(new Set([selectableWtSlots[0]!.folderId]))
+  const cleanSlots = activeWtSlots.filter(slot => slotClean(slot.inventory))
+  const selectable = activeWtSlots.filter(slot => !slot.inventory!.busy && slot.inventory!.tier !== 'blocked')
+  const chosen = selectable.filter(slot => wtSelected.has(slot.folderId))
+  const included = chosen.some(slot => slot.inventory!.generatedFolders)
+  const showPreset = cleanSlots.length > 0 || (wtMode === 'clean' && included)
+  const wtModes: Array<typeof wtMode> = []
+  if (showPreset) wtModes.push('clean')
+  wtModes.push('keep')
+  if (selectable.length) wtModes.push('selected')
+  const selectWtMode = (next: typeof wtMode) => {
+    if (wtMode === next) return
+    setWtMode(next)
+    // Manual review starts with exactly what is already checked, including discard consent.
+    if (next === 'selected') {
+      if (!chosen.length && selectable.length === 1) setWtSelected(new Set([selectable[0]!.folderId]))
+      return
     }
+    setWtSelected(new Set(next === 'clean' ? cleanSlots.map(slot => slot.folderId) : []))
+    setWtDiscard(new Set())
+    setWtDeleteBranch(new Set(selectable.filter(slot => slot.inventory!.ownBranch && slot.inventory!.merged).map(slot => slot.folderId)))
   }
-  const wtKeptOnClean = Math.max(0, (wtBundle?.summary.active ?? 0) - wtCleanCount)
-  const wtModes = useMemo<readonly ('clean' | 'keep' | 'selected')[]>(() => {
-    const modes: ('clean' | 'keep' | 'selected')[] = []
-    if (wtCleanCount > 0) modes.push('clean')
-    modes.push('keep')
-    if (wtSelectableCount > 0) modes.push('selected')
-    return modes
-  }, [wtCleanCount, wtSelectableCount])
-  const willReleaseWorktrees = Boolean(
-    wtBundle && activeWtSlots.length > 0 && wtMode !== 'keep' && (wtMode === 'clean' ? wtCleanCount > 0 : wtSelected.size > 0),
-  )
-  const wtSelectedReady = useMemo(() => {
-    if (!wtBundle || wtMode !== 'selected') return true
-    for (const slot of wtBundle.slots) {
-      if (!wtSelected.has(slot.folderId)) continue
-      const inv = slot.inventory
-      if (!inv || inv.busy || inv.tier === 'blocked') return false
-      const effIgnored = Math.max(0, inv.ignored - (inv.includeIgnored ?? 0))
-      if ((inv.files > 0 || effIgnored > 0) && !wtDiscard.has(slot.folderId)) return false
+  const toggleIncluded = (folderId: string, checked: boolean) => {
+    const next = new Set(wtSelected)
+    const discard = new Set(wtDiscard)
+    if (checked) {
+      next.add(folderId)
+      discard.add(folderId)
+    } else {
+      next.delete(folderId)
+      discard.delete(folderId)
     }
-    return true
-  }, [wtBundle, wtMode, wtSelected, wtDiscard])
+    setWtSelected(next)
+    setWtDiscard(discard)
+    setWtMode(next.size ? 'clean' : 'keep')
+  }
+  const wtActive = wtBundle?.summary.active ?? 0
+  const willReleaseWorktrees = chosen.length > 0
+  // A temporary cleanup can make a kept tree pristine. Never extend the selection after review.
+  const explicitSlots = wtMode === 'clean' && !included && chosen.length === wtActive ? [] : chosen
+  const review = explicitSlots.find(
+    slot => slot.inventory!.previewOnly && (wtDiscard.has(slot.folderId) || !effectiveIgnored(slot.inventory!)),
+  )
+  useEffect(() => {
+    if (!review || !canCheckWorktrees || wtLoading || pending || busy) return
+    const controller = new AbortController()
+    // Fetch file versions only for a worktree the person intends to discard. Never silently accept a changed listing.
+    const invalidate = () => {
+      if (controller.signal.aborted) return
+      setWtBundle(null)
+      setWtError('wtStale')
+    }
+    void api<WorktreeInventory>(`${path}/worktree?folderId=${encodeURIComponent(review.folderId)}`, { signal: controller.signal }).then(
+      inventory => {
+        if (controller.signal.aborted) return
+        if (inventory.busy || inventory.previewOnly || inventory.listingDigest !== review.inventory!.digest) return invalidate()
+        setWtBundle(
+          bundle =>
+            bundle && {
+              ...bundle,
+              slots: bundle.slots.map(slot => (slot === review ? { ...slot, inventory } : slot)),
+            },
+        )
+      },
+      invalidate,
+    )
+    return () => controller.abort()
+  }, [api, authority, busy, canCheckWorktrees, path, pending, review, wtLoading])
+
+  const wtSelectedReady =
+    !review
+    && chosen.every(slot => {
+      const inv = slot.inventory!
+      return (inv.files === 0 && !effectiveIgnored(inv)) || wtDiscard.has(slot.folderId)
+    })
 
   const refreshPreview = (message: string) => {
     setCleanup(false)
@@ -540,21 +593,20 @@ export function DeleteSessionDialog({
     if (sending.current || permissionChanged || !wtSelectedReady || wtLoading) return
     const worktreeChoice: DeleteChoice['worktree'] = willReleaseWorktrees
       ? {
-          mode: wtMode,
+          mode: explicitSlots.length ? 'selected' : 'clean',
           requestId: newRequestId(),
-          ...(wtMode === 'selected'
+          ...(explicitSlots.length
             ? {
-                slots: wtBundle!.slots
-                  .filter(slot => wtSelected.has(slot.folderId) && slot.inventory && !slot.removed)
-                  .map(slot => {
-                    const inv = slot.inventory!
-                    const totalDiscard = inv.files + inv.ignored
-                    return {
-                      folderId: slot.folderId,
-                      ...(totalDiscard > 0 ? { discard: totalDiscard, digest: inv.digest } : {}),
-                      deleteBranch: Boolean(inv.ownBranch && inv.merged !== undefined && wtDeleteBranch.has(slot.folderId)),
-                    }
-                  }),
+                slots: explicitSlots.map(slot => {
+                  const inv = slot.inventory!
+                  const totalDiscard = inv.files + inv.ignored
+                  return {
+                    folderId: slot.folderId,
+                    ...(totalDiscard > 0 ? { discard: totalDiscard } : {}),
+                    digest: inv.digest,
+                    deleteBranch: Boolean(inv.ownBranch && inv.merged !== undefined && wtDeleteBranch.has(slot.folderId)),
+                  }
+                }),
               }
             : {}),
         }
@@ -649,7 +701,7 @@ export function DeleteSessionDialog({
       : COPY.deleting
     : pending || cleaned !== undefined
       ? COPY.retry
-      : wtLoading
+      : wtLoading || review
         ? COPY.checking
         : (cleanup && preview) || willReleaseWorktrees
           ? COPY.deleteAndClean
@@ -659,14 +711,19 @@ export function DeleteSessionDialog({
     <Modal
       label={SHELL_COPY.deleteSession}
       variant={phone ? 'sheet' : 'dialog'}
-      size={hasActiveWorktree ? 'md' : undefined}
+      size={hasActiveWorktree ? 'lg' : undefined}
       className="confirm-dialog"
       dismissible={!locked}
       onClose={onClose}>
       <ModalHeader title={SHELL_COPY.deleteSession} {...(!locked ? { onClose } : {})} />
       <div className="ui-modal-body">
         <p className="ui-confirm-message">
-          {sessionDeletionMessage([task], harnesses, task.title || SHELL_COPY.untitled, Boolean(preview?.remove) || cleaned !== undefined)}
+          {sessionDeletionMessage(
+            [task],
+            harnesses,
+            task.title || SHELL_COPY.untitled,
+            hasActiveWorktree || Boolean(preview?.remove) || cleaned !== undefined,
+          )}
         </p>
         <div className="outputs-confirm-extra">
           {original && (
@@ -730,7 +787,7 @@ export function DeleteSessionDialog({
                 </div>
               ) : wtError ? (
                 <InlineNotice tone="warn">
-                  {COPY.wtReadFailed}{' '}
+                  {COPY[wtError]}{' '}
                   <Button size="xs" variant="ghost" disabled={locked} onClick={() => setWtRound(previous => previous + 1)}>
                     {COPY.retryPreview}
                   </Button>
@@ -742,9 +799,13 @@ export function DeleteSessionDialog({
                     <div className="worktree-delete-summary">
                       {activeWtSlots.map(slot => {
                         const inv = slot.inventory!
-                        const badge = worktreeTierBadge(inv.tier)
+                        const badge = worktreeTierBadge(inv)
                         const factsText = worktreeSlotFacts(inv)
                         const busyText = worktreeBusyReason(inv.busy)
+                        const releaseLabel =
+                          !inv.busy && inv.tier === 'dirty' && inv.files === 0 && inv.generatedFolders
+                            ? COPY.wtInclude(inv.ignored)
+                            : undefined
                         return (
                           <div key={slot.folderId} className="worktree-delete-summary-item">
                             <span className="worktree-delete-summary-main">
@@ -759,13 +820,23 @@ export function DeleteSessionDialog({
                                   <VisibleText text={slot.branch} />
                                 </span>
                               )}
-                              {busyText ? (
-                                <StatusWord tone="warn">{busyText}</StatusWord>
-                              ) : factsText ? (
-                                <span className="worktree-delete-summary-stat">{factsText}</span>
-                              ) : null}
+                              {busyText && <StatusWord tone="warn">{busyText}</StatusWord>}
                             </span>
                             <Badge tone={badge.tone}>{badge.label}</Badge>
+                            {factsText && <span className="worktree-delete-summary-stat">{factsText}</span>}
+                            {effectiveIgnored(inv) > 0 && <IgnoredWorktreeFiles facts={inv} />}
+                            {releaseLabel && (
+                              <Checkbox
+                                checked={wtSelected.has(slot.folderId)}
+                                disabled={locked}
+                                onChange={event => toggleIncluded(slot.folderId, event.currentTarget.checked)}
+                                label={releaseLabel}
+                                description={
+                                  inv.ownBranch && inv.merged ? COPY.wtDropBranch(`latch/${escapeHiddenCharacters(inv.name)}`) : undefined
+                                }
+                                aria-label={isMultiRepoBundle ? `${escapeHiddenCharacters(slot.folderName)} · ${releaseLabel}` : undefined}
+                              />
+                            )}
                           </div>
                         )
                       })}
@@ -811,7 +882,7 @@ export function DeleteSessionDialog({
                         selectWtMode(nextMode)
                         wtRadioRefs.current[nextMode]?.focus()
                       }}>
-                      {wtCleanCount > 0 && (
+                      {showPreset && (
                         <button
                           ref={element => {
                             wtRadioRefs.current.clean = element
@@ -823,8 +894,17 @@ export function DeleteSessionDialog({
                           disabled={locked}
                           className="worktree-choice-card"
                           onClick={() => selectWtMode('clean')}>
-                          <strong>{COPY.wtClean}</strong>
-                          <span>{COPY.wtCleanDesc(wtCleanCount, wtKeptOnClean)}</span>
+                          {wtMode === 'clean' && included ? (
+                            <>
+                              <strong>{chosen.some(slot => slotClean(slot.inventory)) ? COPY.wtCombined : COPY.wtIncluded}</strong>
+                              <span>{COPY.wtTotal(chosen.length, wtActive - chosen.length)}</span>
+                            </>
+                          ) : (
+                            <>
+                              <strong>{COPY.wtClean}</strong>
+                              <span>{COPY.wtCleanDesc(cleanSlots.length, wtActive - cleanSlots.length)}</span>
+                            </>
+                          )}
                         </button>
                       )}
                       <button
@@ -841,7 +921,7 @@ export function DeleteSessionDialog({
                         <strong>{COPY.wtKeep}</strong>
                         <span>{COPY.wtKeepDesc}</span>
                       </button>
-                      {wtSelectableCount > 0 && (
+                      {selectable.length > 0 && (
                         <button
                           ref={element => {
                             wtRadioRefs.current.selected = element
@@ -865,8 +945,8 @@ export function DeleteSessionDialog({
                         const inv = slot.inventory!
                         const picked = wtSelected.has(slot.folderId)
                         const blocked = Boolean(inv.busy || inv.tier === 'blocked')
-                        const badge = worktreeTierBadge(inv.tier)
-                        const effIgnored = Math.max(0, inv.ignored - (inv.includeIgnored ?? 0))
+                        const badge = worktreeTierBadge(inv)
+                        const effIgnored = effectiveIgnored(inv)
                         const factsText = worktreeSlotFacts(inv)
                         const busyText = worktreeBusyReason(inv.busy)
                         return (
@@ -904,6 +984,7 @@ export function DeleteSessionDialog({
                                   </span>
                                 )}
                                 {factsText && <span>{factsText}</span>}
+                                {effIgnored > 0 && <IgnoredWorktreeFiles facts={inv} />}
                                 {busyText && <StatusWord tone="warn">{busyText}</StatusWord>}
                                 {!busyText && inv.tier === 'blocked' && <StatusWord tone="failed">{COPY.wtBlockedHint}</StatusWord>}
                               </div>
@@ -977,6 +1058,9 @@ export function DeleteSessionDialog({
                 </>
               ) : null}
             </div>
+          )}
+          {showWorktrees && (cleanup || !!preview?.skipped) && explicitSlots.some(slot => effectiveIgnored(slot.inventory!) > 0) && (
+            <p className="outputs-confirm-note">{COPY.wtOverlap}</p>
           )}
           {busy && activeSubmit?.releasingWorktrees && (
             <p className="worktree-delete-progress" role="status">

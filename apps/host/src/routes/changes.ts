@@ -153,6 +153,7 @@ export type ChangeRoutes = RouteModule & {
     confirm: string,
     requestId: string,
     recheckDeletion: () => void,
+    selectedWorktrees: readonly string[],
   ): Promise<OutputsCleanupResult>
   /**
    * The files a session's own turns changed (session scope, without what changed between its turns), for an Agent's
@@ -202,7 +203,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
   const open = new Map<string, OpenRun>()
   /** A run's settlement under way, which the session's next run waits for: it would otherwise find the run still open. */
   const settling = new Map<string, Promise<void>>()
-  const cleanupReceipts = new Map<string, OutputsCleanupResult>()
+  const cleanupReceipts = new Map<string, { hash: string; result: OutputsCleanupResult }>()
 
   /** Told once both turns are on record; no run waits for this. */
   async function noteOverlap(run: OpenRun, others: readonly OpenRun[]): Promise<void> {
@@ -368,8 +369,8 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     json(res, body)
   }
 
-  /** Room readers don't subscribe to the backing transcript, whose file observation ends after the reply. */
-  async function roomOutputDetail(id: string, res: ServerResponse, authorize: () => void): Promise<TaskDetail> {
+  /** Room readers and deletion previews don't subscribe to file observation settling after the reply. */
+  async function settledOutputDetail(id: string, res: ServerResponse, authorize: () => void): Promise<TaskDetail> {
     let wake!: () => void
     let stopped = false
     const stop = () => {
@@ -419,11 +420,17 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     confirm: string,
     requestId: string,
     recheckDeletion?: () => void,
+    selectedWorktrees?: readonly string[],
   ): Promise<OutputsCleanupResult> {
     const session = await writable(caller, sessionId)
-    const replayKey = `${sessionId}\n${wanted === 'temporary' ? 'temporary' : 'files'}\n${requestId}\n${confirm}`
+    const replayKey = `${caller.device.id}\n${requestId}`
+    // The same preview can defer different outputs to whole-worktree removal.
+    const hash = sha256Hex(canonicalJson([sessionId, confirm, wanted, selectedWorktrees?.toSorted() ?? []]))
     const cached = cleanupReceipts.get(replayKey)
-    if (cached) return { ...cached, replay: true }
+    if (cached) {
+      if (cached.hash !== hash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的清理操作。')
+      return { ...cached.result, replay: true }
+    }
     const recheck = () => {
       assertFilesVisible(caller, 'run')
       recheckDeletion?.()
@@ -433,6 +440,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       ...(await outputContext(session)),
       wanted,
       confirm,
+      selectedWorktrees,
       beforeWrite: async plan => {
         recheck()
         await audited({ action: 'change.outputs-clean', actor: actorOf(caller), target: sessionId, detail: plan })
@@ -452,7 +460,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       const failure = cause instanceof AppError ? cause : new AppError(500, 'internal-error', '临时文件未全部清理。')
       throw new AppError(failure.status, failure.code, failure.message, { ...failure.details, temporaryOutputsPartiallyRemoved: removed })
     })
-    cleanupReceipts.set(replayKey, result)
+    cleanupReceipts.set(replayKey, { hash, result })
     if (cleanupReceipts.size > 512) cleanupReceipts.delete(cleanupReceipts.keys().next().value!)
     refresh(session.id)
     return result
@@ -489,7 +497,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
         }
         authorize()
         limits.files.take(caller.device.id)
-        const settled = room ? await roomOutputDetail(sessionId, res, authorize) : undefined
+        const settled = room ? await settledOutputDetail(sessionId, res, authorize) : undefined
         const { session } = await sessionOf(sessionId)
         authorize()
         const body = await listSessionOutputs(await outputContext(session, settled))
@@ -502,8 +510,14 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
         const input = outputsPreviewSchema.parse(await jsonBody(req, OUTPUTS_CLEANUP_BODY_LIMIT))
         const session = await writable(caller, sessionId)
         const wanted = 'scope' in input ? input.scope : input.files
+        const settled =
+          wanted === 'temporary' ? await settledOutputDetail(sessionId, res, () => assertFilesVisible(caller, 'run')) : undefined
+        if (settled) {
+          await context.assertSessionInput(caller, sessionId)
+          if (ACTIVE_STATUSES.has(settled.summary.status)) throw new AppError(409, 'change-running', '会话运行中，结束后才能清理。')
+        }
         const preview = await previewOutputsCleanup({
-          ...(await outputContext(session)),
+          ...(await outputContext(session, settled)),
           wanted,
           ...('offset' in input ? { page: { offset: input.offset, confirm: input.confirm } } : {}),
         })
@@ -734,7 +748,7 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
         return undefined
       }
     },
-    cleanupTemporary: (caller, sessionId, confirm, requestId, recheckDeletion) =>
-      clean(caller, sessionId, 'temporary', confirm, requestId, recheckDeletion),
+    cleanupTemporary: (caller, sessionId, confirm, requestId, recheckDeletion, selectedWorktrees) =>
+      clean(caller, sessionId, 'temporary', confirm, requestId, recheckDeletion, selectedWorktrees),
   }
 }

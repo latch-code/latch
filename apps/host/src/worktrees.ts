@@ -1,8 +1,9 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, type Hash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { setImmediate as yieldToHost } from 'node:timers/promises'
 import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import {
   escapeSecurityText,
@@ -18,6 +19,8 @@ import { z } from 'zod'
 import { readGitLayout, type GitLayout } from './branch-reader.ts'
 import { GitError, GitReader, findGit } from './changes/git.ts'
 import { commonDirOf as gitCommonDir } from './changes/git-status.ts'
+import { signature, FsThrottle } from './changes/walk.ts'
+import { isSecretLookingPath } from './files/ignore.ts'
 import { codeOf } from './http-util.ts'
 import { canonicalPath, isInsidePath } from './paths.ts'
 import { sessionFolderName } from './session-folders.ts'
@@ -218,18 +221,21 @@ function countStatus(out: Buffer) {
     untrackedDirs: [] as string[],
     /** Every record but the branch headers, for the digest the confirmation is bound to. */
     listing: [] as string[],
-    ahead: 0,
+    ahead: undefined as number | undefined,
     upstream: undefined as string | undefined,
-    head: false,
+    head: undefined as string | undefined,
   }
   for (const record of out.toString('utf8').split('\0')) {
     const kind = record[0]
     if (kind === '#') {
       const [key, ...rest] = record.slice(2).split(' ')
       const value = rest.join(' ')
-      if (key === 'branch.oid') counted.head = OID.test(value)
+      if (key === 'branch.oid' && OID.test(value)) counted.head = value
       else if (key === 'branch.upstream') counted.upstream = shownName(value)
-      else if (key === 'branch.ab') counted.ahead = Number(/^\+(\d+) /u.exec(value)?.[1] ?? 0)
+      else if (key === 'branch.ab') {
+        const ahead = /^\+(\d+) /u.exec(value)?.[1]
+        if (ahead) counted.ahead = Number(ahead)
+      }
       continue
     }
     if (record) counted.listing.push(record)
@@ -271,45 +277,103 @@ interface FolderScan {
   tooLarge?: string
   /** Files (anything but a folder) under each ignored folder. */
   files: Map<string, number>
+  /** Names and file versions bound to an explicit discard without opening ignored files. */
+  digest?: string
+  versions?: string
+  generatedFolders?: WorktreeInventory['generatedFolders']
 }
 
-/**
- * Looks through the untracked and ignored folders Git listed whole: removing the worktree deletes them, and Git does
- * that even without `--force`, so Latch counts their files and refuses a nested repository itself. Links are never
- * followed. Past `limit` entries it stops and names the folder, which refuses the removal: it never passes unchecked.
- */
-async function scanFolders(root: string, untracked: readonly string[], ignored: readonly string[], limit: number): Promise<FolderScan> {
+const OUTPUT_FOLDER_KINDS = new Map<string, keyof NonNullable<WorktreeInventory['generatedFolders']>>([
+  ['node_modules', 'dependencies'],
+  ['dist', 'builds'],
+  ['test-results', 'tests'],
+])
+
+// Bound the number of batches across concurrent multi-repository inspections.
+const scanIO = new FsThrottle(2)
+
+async function recordFileVersions(hash: Hash, root: string, paths: readonly string[]) {
+  for (let i = 0; i < paths.length; i += 32) {
+    const batch = paths.slice(i, i + 32)
+    const stats = await scanIO.run(() => Promise.all(batch.map(path => lstat(join(root, path), { bigint: true }))))
+    for (const [index, info] of stats.entries()) {
+      if (info.isDirectory()) throw new Error('worktree-directory-changed')
+      hash.update(JSON.stringify([batch[index], signature(info)]))
+    }
+  }
+}
+
+/** Count everything Git collapses into ignored directories. Review also binds each file version to the discard. */
+async function scanFolders(
+  root: string,
+  counted: ReturnType<typeof countStatus>,
+  limit: number,
+  purpose: 'review' | 'preview' | 'summary',
+): Promise<FolderScan> {
   const scan: FolderScan = { files: new Map() }
-  const ignoredSet = new Set(ignored)
-  let seen = 0
-  for (const entry of [...untracked, ...ignored]) {
+  const hash = purpose === 'summary' ? undefined : createHash('sha256')
+  const versions = purpose === 'review' ? createHash('sha256') : undefined
+  let seen = counted.ignoredFilePaths.length
+  if (seen > limit) return { ...scan, tooLarge: '.' }
+  if (versions && seen) {
+    // Check each parent once. Git's own listing can contain newlines or backslashes.
+    for (const parent of new Set(counted.ignoredFilePaths.map(path => dirname(join(root, path))))) {
+      if (!isInsidePath(parent, root) || (await realpath(parent)) !== parent) throw new Error('worktree-directory-changed')
+    }
+    await recordFileVersions(versions, root, counted.ignoredFilePaths.toSorted())
+  } else if (hash && !seen) scan.generatedFolders = { dependencies: 0, builds: 0, tests: 0 }
+  const ignoredSet = new Set(counted.ignoredDirs)
+  for (const entry of [...counted.untrackedDirs, ...counted.ignoredDirs.toSorted()]) {
     const folder = entry.replace(/\/+$/u, '')
     if (folder === '.git' || folder.endsWith('/.git')) {
       scan.nested ??= folder
       continue
     }
+    const kind = OUTPUT_FOLDER_KINDS.get(basename(folder))
+    if (!kind) scan.generatedFolders = undefined
     let files = 0
-    const stack = [join(root, folder)]
+    const stack = [folder]
     while (stack.length) {
-      const dir = stack.pop()!
-      let children
-      try {
-        children = await readdir(dir, { withFileTypes: true })
-      } catch {
-        continue
-      }
-      for (const child of children) {
-        if (++seen > limit) {
-          scan.tooLarge = folder
-          return scan
+      // Consume batches in traversal order regardless of how the reads finish.
+      const dirs = stack.splice(-8)
+      const listings = await scanIO.run(() =>
+        Promise.all(
+          dirs.map(async path => {
+            const dir = join(root, path)
+            if (!(await lstat(dir)).isDirectory()) throw new Error('worktree-directory-changed')
+            return readdir(dir, { withFileTypes: true })
+          }),
+        ),
+      )
+      const leaves: string[] = []
+      for (const [index, children] of listings.entries()) {
+        seen += children.length
+        if (seen > limit) return { ...scan, tooLarge: folder }
+        const parent = dirs[index]!
+        if (hash) children.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        for (const [i, child] of children.entries()) {
+          if (i && i % 1024 === 0) await yieldToHost()
+          const path = `${parent}/${child.name}`
+          if (child.name === '.git') scan.nested ??= parent
+          if (scan.generatedFolders && isSecretLookingPath(path)) scan.generatedFolders = undefined
+          if (child.isDirectory()) stack.push(path)
+          else {
+            if (!child.isFile() && !child.isSymbolicLink()) scan.generatedFolders = undefined
+            if (hash) leaves.push(path)
+            files++
+          }
         }
-        if (child.name === '.git') scan.nested ??= relative(root, dir) || '.'
-        if (child.isDirectory() && !child.isSymbolicLink()) stack.push(join(dir, child.name))
-        else files++
+      }
+      if (hash && leaves.length) {
+        hash.update(leaves.join('\0') + '\0')
+        if (versions) await recordFileVersions(versions, root, leaves)
       }
     }
+    if (kind && scan.generatedFolders) scan.generatedFolders[kind] += files
     if (ignoredSet.has(entry)) scan.files.set(entry, files)
   }
+  scan.digest = hash?.digest('hex')
+  scan.versions = versions?.digest('hex')
   return scan
 }
 
@@ -1555,7 +1619,7 @@ export class Worktrees {
   /** A setup command is never authorized by a marker alone. This process must still own this exact fresh start. */
   async freshForSetup(tree: Worktree, workspaceId: string, requestId: string): Promise<boolean> {
     if (this.unbound.get(tree.path)?.workspaceId !== workspaceId || this.requestOf.get(tree.path) !== requestId) return false
-    const { found, facts, own } = await this.inspect(tree.path)
+    const { found, facts, own } = await this.inspect(tree.path, 'summary')
     return (
       found.marker.workspaceId === workspaceId
       && !found.marker.sessionId
@@ -1573,11 +1637,17 @@ export class Worktrees {
    * What removing a worktree would lose: uncommitted files (staged, unstaged, untracked), a short diffstat, and commits
    * not pushed. Read with the restricted Git, every filter driver emptied, so nothing the repository names runs.
    */
-  async inventory(path: string): Promise<WorktreeInventory> {
-    return (await this.inspect(path)).facts
+  async inventory(path: string, purpose: 'review' | 'preview' = 'review'): Promise<WorktreeInventory> {
+    return (await this.inspect(path, purpose)).facts
   }
 
-  private async inspect(path: string) {
+  /** Read-only lists have no discard action and must never receive a confirmation digest. */
+  async summary(path: string) {
+    const { files, ignored, includeIgnored, tier, unpushed } = (await this.inspect(path, 'summary')).facts
+    return { files, ignored, includeIgnored, tier, unpushed }
+  }
+
+  private async inspect(path: string, purpose: 'review' | 'preview' | 'summary' = 'review') {
     const found = await this.marked(path)
     if (!found) throw new AppError(404, 'worktree-not-found', '找不到这个工作树，或它不是 Latch 新建的。')
     const git = this.git
@@ -1626,7 +1696,9 @@ export class Worktrees {
           })
         const counted = countStatus(status)
         const [scan, includeIgnored, stat, unpushed] = await Promise.all([
-          scanFolders(path, counted.untrackedDirs, counted.ignoredDirs, this.options.scanLimit ?? SCAN_LIMIT),
+          scanFolders(path, counted, this.options.scanLimit ?? SCAN_LIMIT, purpose).catch(() => {
+            throw unreadable()
+          }),
           countUnmodifiedIncludeCopies(path, counted.ignoredFilePaths, counted.ignoredDirs, found.marker.copiedFiles),
           !counted.head
             ? Promise.resolve(undefined)
@@ -1695,10 +1767,6 @@ export class Worktrees {
     const modules = submodules ? undefined : rawModules
     const ignoredFolders = [...scan.files].toSorted((a, b) => b[1] - a[1])
     const ignored = counted.ignoredFiles + ignoredFolders.reduce((sum, [, files]) => sum + files, 0)
-    // What the confirmation is bound to: every path with its status, ignored entries, and what is under ignored folders.
-    const digest = sha256Hex(
-      JSON.stringify([counted.listing.toSorted(), ignoredFolders.toSorted((a, b) => (a[0] < b[0] ? -1 : 1)), submodules, modules ?? null]),
-    )
     const shown = head ? shownName(head) : undefined
     const mergedView = merged
       ? merged.into === 'default'
@@ -1719,6 +1787,33 @@ export class Worktrees {
       ahead: counted.upstream ? counted.ahead : undefined,
       unpushed,
     })
+    // Directory names hint at likely contents. They never change the tier or authorize an automatic removal.
+    const generatedFolders =
+      tier === 'dirty'
+      && counted.files === 0
+      && counted.ignoredFiles === 0
+      && includeIgnored === 0
+      && head
+      && counted.head
+      && (counted.upstream ? counted.ahead : unpushed) === 0
+      && (ownBranch ? merged !== undefined : head !== own)
+        ? scan.generatedFolders
+        : undefined
+    const listingDigest = sha256Hex(
+      JSON.stringify([
+        counted.listing.toSorted(),
+        scan.digest,
+        submodules,
+        modules ?? null,
+        generatedFolders,
+        head,
+        counted.head,
+        tier,
+        includeIgnored,
+        ownTip,
+        mergedView,
+      ]),
+    )
     const facts: WorktreeInventory = {
       name,
       ...(shown ? { branch: shown } : {}),
@@ -1730,6 +1825,7 @@ export class Worktrees {
       untracked: counted.untracked,
       files: counted.files,
       ignored,
+      ...(generatedFolders ? { generatedFolders } : {}),
       ...(includeIgnored > 0 ? { includeIgnored } : {}),
       ...(counted.ignoredExample ? { ignoredExample: counted.ignoredExample } : {}),
       ...(ignoredFolders.length
@@ -1743,9 +1839,12 @@ export class Worktrees {
       ...(scan.tooLarge !== undefined ? { tooLarge: shownName(scan.tooLarge) ?? '…' } : {}),
       ...(submodules ? { submodules } : {}),
       ...(modules ? { submoduleData: modules } : {}),
-      digest,
+      // A preview with ignored files cannot authorize a discard. Only the full review binds versions.
+      digest: ignored && scan.versions ? sha256Hex(listingDigest + scan.versions) : listingDigest,
+      ...(ignored && purpose === 'preview' ? { previewOnly: true as const } : {}),
+      ...(ignored && purpose === 'review' ? { listingDigest } : {}),
       ...(stat ? { insertions: stat.insertions, deletions: stat.deletions } : {}),
-      ...(counted.upstream ? { upstream: counted.upstream, ahead: counted.ahead } : {}),
+      ...(counted.upstream ? { upstream: counted.upstream, ahead: counted.ahead ?? 0 } : {}),
       ...(unpushed !== undefined ? { unpushed } : {}),
       ownBranch,
       ...(mergedView ? { merged: mergedView } : {}),
@@ -1780,7 +1879,7 @@ export class Worktrees {
     if (facts.tooLarge !== undefined)
       throw refuse(
         'worktree-too-large',
-        `工作树的 ${facts.tooLarge} 里文件太多，Latch 无法确认其中没有另一个 Git 仓库，没有移除。请先在终端里删除或移走这个文件夹。`,
+        `工作树的 ${facts.tooLarge} 里文件太多，Latch 无法确认其中没有另一个 Git 仓库，没有移除。请核对目录内容，减少文件数量后重试。`,
         { folder: facts.tooLarge },
       )
     if (facts.nested !== undefined)
@@ -1806,7 +1905,7 @@ export class Worktrees {
         files: discarded,
       })
     // The confirmation names what was shown: anything changed since, and it is asked again.
-    if (discarded > 0 && input.digest !== facts.digest)
+    if ((discarded > 0 || input.digest !== undefined) && input.digest !== facts.digest)
       throw refuse('worktree-changed', '工作树里的文件在确认之后变了，请重新查看后再移除。', { files: discarded })
     await input.audit(facts)
     try {
@@ -1886,7 +1985,7 @@ export class Worktrees {
     if (this.busy(path)) return { removed: false }
     this.removing.set(path, input.directory ?? path)
     try {
-      const inspected = await this.inspect(path).catch(() => undefined)
+      const inspected = await this.inspect(path, 'summary').catch(() => undefined)
       if (!inspected) return { removed: false }
       const { facts } = inspected
       const allowed = facts.tier === 'pristine' || (input.allowMergedClean === true && facts.tier === 'merged-clean')

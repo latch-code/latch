@@ -4,7 +4,6 @@ import type {
   WorktreeBatchRemovalResult,
   WorktreeBundleInventory,
   WorktreeBundleSlot,
-  WorktreeCleanupTier,
   WorktreeInventory,
   WorktreeRemoval,
 } from '@latch-code/protocol'
@@ -18,8 +17,11 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     ignoredCount: (count: number) => `${formatNumber(count)} 个被忽略的文件`,
-    exampleStart: '（例如 ',
-    exampleEnd: '）',
+    unchangedCopies: (count: number) => `含 ${formatNumber(count)} 个未改动的副本`,
+    example: '例如',
+    folders: '主要目录',
+    folderTotals: '按目录名合计',
+    unlistedFiles: (count: number) => `另有 ${formatNumber(count)} 个文件未列出`,
     folderCount: (count: number) => `${formatNumber(count)} 个`,
     turnBusy: 'Agent 正在这个工作树里运行，这一轮结束后再移除',
     deliveryBusy: '交付操作进行中，结束后再移除',
@@ -63,7 +65,7 @@ const COPY = defineCopy(
     retry: '重试',
     loading: '正在读取工作树',
     nestedRepo: ' 是另一个 Git 仓库，先在终端里移走它',
-    tooMany: ' 里文件太多，无法检查，先在终端里删除或移走它',
+    tooMany: ' 里文件太多，无法检查。请核对内容，减少文件数量后重试。',
     submoduleData: (value1: string | number) => `子模块仓库留在 ${value1}，确认其中的提交已推送后在终端里删除它`,
     deinit: (count: number) => `有 ${formatNumber(count)} 个已检出的子模块，先在终端里运行 git submodule deinit --all`,
     discardBoth: (uncommitted: number, ignored: number) =>
@@ -83,6 +85,8 @@ const COPY = defineCopy(
     tierMerged: '已合并且干净',
     tierUnmerged: '有未合并提交',
     tierDirty: '有未提交改动',
+    tierIgnored: '有 Git 忽略的文件',
+    tierReview: '需核对文件',
     tierBlocked: '受安全限制阻断',
     bundleSummary: (active: number, total: number) =>
       `共 ${formatNumber(total)} 个仓库工作树，当前活跃 ${formatNumber(active)} 个。你可以按仓库自由选择要释放的工作树。`,
@@ -99,8 +103,11 @@ const COPY = defineCopy(
   },
   {
     ignoredCount: (count: number) => plural(count, { one: '{n} ignored file', other: '{n} ignored files' }),
-    exampleStart: ' (e.g. ',
-    exampleEnd: ')',
+    unchangedCopies: (count: number) => plural(count, { one: 'Includes {n} unchanged copy', other: 'Includes {n} unchanged copies' }),
+    example: 'For example',
+    folders: 'Largest folders',
+    folderTotals: 'Totals by folder name',
+    unlistedFiles: (count: number) => plural(count, { one: '{n} other file not shown', other: '{n} other files not shown' }),
     folderCount: (count: number) => plural(count, { one: '{n} file', other: '{n} files' }),
     turnBusy: 'The agent is running in this worktree. Remove it after this turn.',
     deliveryBusy: 'Delivery is in progress. Remove the worktree when it ends.',
@@ -145,7 +152,7 @@ const COPY = defineCopy(
     retry: 'Retry',
     loading: 'Reading worktree',
     nestedRepo: ' is another Git repository. Move it out in Terminal first.',
-    tooMany: ' has too many files to inspect. Delete it or move it in Terminal first.',
+    tooMany: ' has too many files to inspect. Review the contents and reduce the number of files before trying again.',
     submoduleData: (value1: string | number) =>
       `The submodule repository stays at ${value1}. Confirm its commits have been pushed before deleting it in Terminal.`,
     deinit: (count: number) =>
@@ -167,6 +174,8 @@ const COPY = defineCopy(
     tierMerged: 'Merged & clean',
     tierUnmerged: 'Unmerged commits',
     tierDirty: 'Uncommitted changes',
+    tierIgnored: 'Files ignored by Git',
+    tierReview: 'Review files',
     tierBlocked: 'Blocked',
     bundleSummary: (active: number, total: number) =>
       `${formatNumber(active)} of ${formatNumber(total)} repository worktrees active. Choose which ones to release.`,
@@ -221,7 +230,19 @@ const BUSY: Record<NonNullable<WorktreeInventory['busy']>, string> = {
   },
 }
 
-export function worktreeTierBadge(tier: WorktreeCleanupTier | undefined): { label: string; tone: 'neutral' | 'ok' | 'warn' | 'err' } {
+export function effectiveIgnored({ ignored, includeIgnored }: Pick<WorktreeInventory, 'ignored' | 'includeIgnored'>): number {
+  return Math.max(0, ignored - (includeIgnored ?? 0))
+}
+
+export function worktreeTierBadge({
+  tier,
+  files,
+  ignored,
+  includeIgnored,
+}: Partial<Pick<WorktreeInventory, 'tier' | 'files' | 'ignored' | 'includeIgnored'>>): {
+  label: string
+  tone: 'neutral' | 'ok' | 'warn' | 'err'
+} {
   switch (tier) {
     case 'pristine':
       return { label: COPY.tierPristine, tone: 'neutral' }
@@ -231,9 +252,60 @@ export function worktreeTierBadge(tier: WorktreeCleanupTier | undefined): { labe
       return { label: COPY.tierUnmerged, tone: 'warn' }
     case 'blocked':
       return { label: COPY.tierBlocked, tone: 'err' }
-    default:
-      return { label: COPY.tierDirty, tone: 'warn' }
+    case 'dirty':
+      if ((files ?? 0) > 0) return { label: COPY.tierDirty, tone: 'warn' }
+      if (files === 0 && ignored !== undefined && effectiveIgnored({ ignored, includeIgnored }) > 0)
+        return { label: COPY.tierIgnored, tone: 'warn' }
   }
+  return { label: COPY.tierReview, tone: 'neutral' }
+}
+
+type IgnoredFileFacts = Pick<
+  WorktreeInventory,
+  'ignored' | 'includeIgnored' | 'generatedFolders' | 'ignoredFolders' | 'ignoredExample' | 'tooLarge'
+>
+
+export function IgnoredWorktreeFiles({ facts }: { facts: IgnoredFileFacts }) {
+  if (!facts.ignored) return null
+  const totals = facts.generatedFolders
+  const folders = totals
+    ? [
+        { path: 'node_modules', files: totals.dependencies },
+        { path: 'dist', files: totals.builds },
+        { path: 'test-results', files: totals.tests },
+      ]
+        .filter(folder => folder.files > 0)
+        .toSorted((a, b) => b.files - a.files)
+    : facts.ignoredFolders?.slice(0, 3)
+  if (!folders?.length && !facts.ignoredExample) return null
+  // Folder totals include unchanged copies, but exemptions are only counted across the entire worktree.
+  const unlisted =
+    folders?.length && !facts.includeIgnored && !facts.tooLarge ? facts.ignored - folders.reduce((n, folder) => n + folder.files, 0) : 0
+  return (
+    <span className="worktree-ignored-files">
+      {folders?.length ? (
+        <>
+          {totals ? COPY.folderTotals : COPY.folders}
+          {folders.map(folder => (
+            <span key={folder.path}>
+              <bdi>
+                <VisibleText text={folder.path} />
+              </bdi>
+              {!facts.includeIgnored && ` ${COPY.folderCount(folder.files)}`}
+            </span>
+          ))}
+          {unlisted > 0 && <span>{COPY.unlistedFiles(unlisted)}</span>}
+        </>
+      ) : (
+        <span>
+          {COPY.example}{' '}
+          <bdi>
+            <VisibleText text={facts.ignoredExample!} />
+          </bdi>
+        </span>
+      )}
+    </span>
+  )
 }
 
 /** What happened, in a few words, for the toast after it is gone. */
@@ -258,7 +330,7 @@ function slotBlocked(inv: WorktreeInventory | undefined): boolean {
   )
 }
 
-function slotClean(inv: WorktreeInventory | undefined): boolean {
+export function slotClean(inv: WorktreeInventory | undefined): boolean {
   return Boolean(inv && !slotBlocked(inv) && (inv.tier === 'pristine' || inv.tier === 'merged-clean'))
 }
 
@@ -286,7 +358,7 @@ function Facts({ facts, deleteBranch }: { facts: WorktreeInventory; deleteBranch
       : facts.unpushed
         ? { tone: 'warn' as const, text: COPY.unpushed(facts.unpushed) }
         : { tone: 'neutral' as const, text: COPY.noNewCommits }
-  const badge = facts.tier ? worktreeTierBadge(facts.tier) : undefined
+  const badge = facts.tier ? worktreeTierBadge(facts) : undefined
   return (
     <dl className="worktree-facts">
       {badge && (
@@ -306,21 +378,9 @@ function Facts({ facts, deleteBranch }: { facts: WorktreeInventory; deleteBranch
       </Line>
       {facts.ignored > 0 && (
         <Line label={COPY.ignored}>
-          <StatusWord tone="warn">
-            {COPY.ignoredCount(facts.ignored)}
-            {!facts.ignoredFolders?.length && facts.ignoredExample && (
-              <>
-                {COPY.exampleStart}
-                <VisibleText text={facts.ignoredExample} />
-                {COPY.exampleEnd}
-              </>
-            )}
-          </StatusWord>
-          {facts.ignoredFolders?.map(folder => (
-            <span key={folder.path} className="worktree-facts-stat">
-              <VisibleText text={folder.path} /> {COPY.folderCount(folder.files)}
-            </span>
-          ))}
+          <StatusWord tone="warn">{COPY.ignoredCount(facts.ignored)}</StatusWord>
+          {!!facts.includeIgnored && <span>{COPY.unchangedCopies(facts.includeIgnored)}</span>}
+          <IgnoredWorktreeFiles facts={facts} />
         </Line>
       )}
       <Line label={COPY.commits}>{commits.tone === 'warn' ? <StatusWord tone="warn">{commits.text}</StatusWord> : commits.text}</Line>
@@ -406,10 +466,10 @@ function MultiRepoBundleBody({
           const blocked = !isRemoved && slotBlocked(inv)
           const isSelected = selected.has(slot.folderId)
           const totalDiscard = inv ? inv.files + inv.ignored : 0
-          const effectiveIgnored = inv ? Math.max(0, inv.ignored - (inv.includeIgnored ?? 0)) : 0
-          const needsDirtyConfirm = Boolean(inv && (inv.files > 0 || effectiveIgnored > 0))
+          const ignored = inv ? effectiveIgnored(inv) : 0
+          const needsDirtyConfirm = Boolean(inv && (inv.files > 0 || ignored > 0))
           const canDeleteBranch = Boolean(inv && inv.ownBranch && inv.merged !== undefined)
-          const tier = inv ? worktreeTierBadge(inv.tier) : undefined
+          const tier = inv ? worktreeTierBadge(inv) : undefined
           const stat =
             inv && inv.insertions !== undefined && (inv.insertions || inv.deletions) ? `+${inv.insertions} −${inv.deletions}` : ''
           const err = slotErrors[slot.folderId] ?? slot.error
@@ -447,11 +507,13 @@ function MultiRepoBundleBody({
                     {stat && <span className="worktree-facts-stat">{stat}</span>}
                   </StatusWord>
                 )}
+                {ignored > 0 && <span>{COPY.ignoredCount(ignored)}</span>}
                 {inv && inv.unpushed ? (
                   <StatusWord tone="warn">{COPY.unpushed(inv.unpushed)}</StatusWord>
                 ) : inv && inv.ahead && inv.upstream ? (
                   <StatusWord tone="warn">{COPY.ahead(inv.ahead, inv.upstream)}</StatusWord>
                 ) : null}
+                {inv && ignored > 0 && <IgnoredWorktreeFiles facts={inv} />}
               </div>
 
               {inv?.busy && <InlineNotice tone="warn">{BUSY[inv.busy]}</InlineNotice>}
@@ -488,7 +550,7 @@ function MultiRepoBundleBody({
                       checked={discardConfirmed.has(slot.folderId)}
                       disabled={busy}
                       onChange={() => onToggleDiscard(slot.folderId)}
-                      label={COPY.confirmDirtySlot(inv.files, effectiveIgnored)}
+                      label={COPY.confirmDirtySlot(inv.files, ignored)}
                       description={COPY.irreversible}
                     />
                   )}
@@ -716,7 +778,7 @@ export function RemoveWorktreeDialog({
     || !!facts?.submodules
     || facts?.submoduleData !== undefined
   const discarded = facts ? facts.files + facts.ignored : 0
-  const effectiveSingleIgnored = facts ? Math.max(0, facts.ignored - (facts.includeIgnored ?? 0)) : 0
+  const effectiveSingleIgnored = facts ? effectiveIgnored(facts) : 0
   const needsSingleDiscardBox = Boolean(facts && (facts.files > 0 || effectiveSingleIgnored > 0))
   const singleReady = facts !== null && !blocked && (!needsSingleDiscardBox || discard || uncertain)
 
@@ -726,8 +788,7 @@ export function RemoveWorktreeDialog({
       const slot = bundle.slots.find(s => s.folderId === folderId)
       if (!slot || slot.removed || slotBlocked(slot.inventory)) return false
       const inv = slot.inventory!
-      const effIgnored = Math.max(0, inv.ignored - (inv.includeIgnored ?? 0))
-      if ((inv.files > 0 || effIgnored > 0) && !discardSlots.has(folderId)) return false
+      if ((inv.files > 0 || effectiveIgnored(inv) > 0) && !discardSlots.has(folderId)) return false
     }
     return true
   }, [bundle, selectedSlots, discardSlots])

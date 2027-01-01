@@ -426,7 +426,7 @@ function Worktrees({ shell, projectId, info, disabled, save }: Controls) {
             <VisibleText text={[tree.folderName, tree.branch ?? tree.name].filter(Boolean).join(' / ')} />
             <small>{tree.state === 'session' ? COPY.active : tree.state === 'archived' ? COPY.archived : COPY.leftover}</small>
           </span>
-          {tree.tier && <small>{worktreeTierBadge(tree.tier).label}</small>}
+          {tree.tier && <small>{worktreeTierBadge(tree).label}</small>}
         </div>
       ))}
       {reclaimable && !cleanRequest && (

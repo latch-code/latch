@@ -26,6 +26,7 @@ const COPY = defineCopy(
     cleaning: '正在清理…',
     includeArchived: '包含已归档会话的空白/已合并工作树',
     uncommitted: (n: number) => `${formatNumber(n)} 个未提交`,
+    ignored: (n: number) => `${formatNumber(n)} 个被 Git 忽略`,
     unpushed: (n: number) => `${formatNumber(n)} 个未推送提交`,
     cleanDoneNone: '没有可安全清理的空白或已合并工作树。',
   },
@@ -45,6 +46,7 @@ const COPY = defineCopy(
     cleaning: 'Cleaning up…',
     includeArchived: 'Include clean worktrees of archived sessions',
     uncommitted: (n: number) => `${formatNumber(n)} uncommitted`,
+    ignored: (n: number) => `${formatNumber(n)} ignored by Git`,
     unpushed: (n: number) => `${formatNumber(n)} unpushed`,
     cleanDoneNone: 'No pristine or merged worktrees available to clean up safely.',
   },
@@ -163,12 +165,14 @@ export function LeftoverWorktrees({ project }: { project: WorkspaceInfo }) {
       {listing.state === 'ready' && filtered.length === 0 && <SettingsRow title={COPY.none} />}
       {listing.state === 'ready'
         && filtered.map(entry => {
-          const badge = entry.tier ? worktreeTierBadge(entry.tier) : undefined
+          const badge = entry.tier ? worktreeTierBadge(entry) : undefined
           const key = `${entry.name}:${entry.folderId ?? ''}:${entry.folderName ?? ''}`
           const titleLabel = entry.folderName ? `${entry.folderName} · ${entry.name}` : entry.name
-          const stats = [entry.files ? COPY.uncommitted(entry.files) : '', entry.unpushed ? COPY.unpushed(entry.unpushed) : ''].filter(
-            Boolean,
-          )
+          const stats = [
+            entry.files ? COPY.uncommitted(entry.files) : '',
+            entry.ignored ? COPY.ignored(entry.ignored) : '',
+            entry.unpushed ? COPY.unpushed(entry.unpushed) : '',
+          ].filter(Boolean)
           return (
             <SettingsRow
               key={key}

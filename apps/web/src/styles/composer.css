@@ -2687,6 +2687,8 @@ button.prompt-chip {
 }
 .worktree-bundle-card {
   display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: var(--sp-8);
   padding: var(--sp-12) var(--sp-16);
   border: 1px solid var(--line);
@@ -2729,6 +2731,7 @@ button.prompt-chip {
   color: var(--muted);
 }
 .worktree-bundle-branch {
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   color: var(--ink-2);
 }
@@ -2747,6 +2750,8 @@ button.prompt-chip {
 /* Delete dialog worktree disposition radio cards */
 .worktree-delete-section {
   display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-10);
   margin-top: var(--sp-10);
   padding-top: var(--sp-12);
@@ -2763,7 +2768,8 @@ button.prompt-chip {
 }
 .worktree-delete-summary {
   display: grid;
-  gap: var(--sp-6);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-10);
   padding: var(--sp-8) var(--sp-12);
   border: 1px solid var(--line);
   border-radius: var(--r-8);
@@ -2774,8 +2780,38 @@ button.prompt-chip {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-8);
+  gap: var(--sp-6) var(--sp-8);
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.worktree-delete-summary-item + .worktree-delete-summary-item {
+  padding-top: var(--sp-10);
+  border-top: 1px solid var(--line);
+}
+.worktree-ignored-files {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: var(--sp-4) var(--sp-10);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.worktree-ignored-files bdi {
+  font-family: var(--mono);
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .worktree-delete-section .ui-check-label {
+    display: flex;
+    align-items: center;
+    min-height: var(--touch);
+  }
+  .worktree-delete-section .ui-check > input {
+    margin-top: calc((var(--touch) - 16px) / 2);
+  }
 }
 .worktree-delete-summary-main {
   display: inline-flex;
@@ -2792,7 +2828,11 @@ button.prompt-chip {
   color: var(--ink);
 }
 .worktree-delete-summary-stat {
-  color: var(--muted);
+  flex-basis: 100%;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
 }
 .worktree-delete-progress {
   display: inline-flex;

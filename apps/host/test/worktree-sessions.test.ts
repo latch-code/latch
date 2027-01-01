@@ -1,11 +1,19 @@
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { LatchWorktree, TaskDetail, TaskSummary, WorktreeBase, WorktreeInventory } from '@latch-code/protocol'
+import type {
+  LatchWorktree,
+  OutputsCleanupPreview,
+  TaskDetail,
+  TaskSummary,
+  WorktreeBase,
+  WorktreeBundleInventory,
+  WorktreeInventory,
+} from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { findGit, GitReader } from '../src/changes/git.ts'
 import { Worktrees } from '../src/worktrees.ts'
@@ -114,6 +122,66 @@ async function fixture(agentEnv: Record<string, string> = {}, hostOptions: TestH
 const summaryOf = async (owner: TestDevice, sessionId: string) => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary
 
 describe.skipIf(!git)('sessions in a new worktree', () => {
+  it.each([false, true])('does not invalidate a selected worktree by cleaning its temporary files first (changed=%s)', async changed => {
+    const f = await fixture()
+    await writeFile(join(f.project, '.gitignore'), 'test-results/\n')
+    f.run('add', '.gitignore')
+    f.run('commit', '-qm', 'ignore test results')
+    const { sessionId } = (await (await f.start(f.owner)).json()) as { sessionId: string }
+    await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+    const task = `tasks/${sessionId}`
+    const detail = structuredClone(await f.t.host.bridge.detail(sessionId))
+    const root = detail.summary.cwd!
+    const path = 'test-results/result.txt'
+    const sha256 = createHash('sha256').update('temporary').digest('hex')
+    await mkdir(join(root, 'test-results'))
+    await writeFile(join(root, path), 'temporary')
+    await writeFile(join(root, 'test-results', 'other.txt'), 'other')
+    const last = detail.messages.at(-1)!
+    delete last.outputsPending
+    last.outputs = [
+      { root: detail.summary.folders?.[0]?.id ?? 'default', path, change: 'created', sha256, gitIgnored: true, creationVerified: true },
+    ]
+    const mocked = vi.spyOn(f.t.host.bridge, 'detail').mockResolvedValue(detail)
+    onTestFinished(() => mocked.mockRestore())
+    const preview = await f.owner.json<OutputsCleanupPreview>(`${task}/outputs/cleanup/preview`, {
+      method: 'POST',
+      body: { scope: 'temporary' },
+    })
+    expect(preview.remove).toBe(1)
+    const slot = (await f.owner.json<WorktreeBundleInventory>(`${task}/worktrees`)).slots[0]!
+    const inv = slot.inventory!
+    expect(inv.ignored).toBe(2)
+    if (changed) await writeFile(join(root, 'test-results', 'other.txt'), 'changed')
+    const body = {
+      temporaryOutputs: { confirm: preview.planHash, requestId: randomUUID() },
+      worktree: {
+        mode: 'selected',
+        requestId: randomUUID(),
+        slots: [{ folderId: slot.folderId, discard: inv.ignored, digest: inv.digest }],
+      },
+    }
+    if (!changed) {
+      // Fail after cleanup has deferred this file to its worktree, leaving the session available for a retry.
+      const interrupted = vi.spyOn(f.t.host.bridge, 'remove').mockImplementationOnce(async (_id, options) => {
+        await options?.beforeDelete?.()
+        throw new Error('interrupted')
+      })
+      const first = await f.owner.request(task, { method: 'DELETE', body })
+      interrupted.mockRestore()
+      expect(await first.json()).toMatchObject({ temporaryOutputsRemoved: 0 })
+      const conflict = await f.owner.request(task, { method: 'DELETE', body: { temporaryOutputs: body.temporaryOutputs } })
+      expect(conflict.status).toBe(409)
+      expect(await conflict.json()).toMatchObject({ error: 'request-conflict' })
+      expect(await readFile(join(root, path), 'utf8')).toBe('temporary')
+    }
+    const result = await f.owner.json<{ worktrees: { removedCount: number; keptCount: number } }>(task, { method: 'DELETE', body })
+    expect(result.worktrees).toMatchObject(changed ? { removedCount: 0, keptCount: 1 } : { removedCount: 1, keptCount: 0 })
+    expect(existsSync(root)).toBe(changed)
+    expect((await f.audits()).filter(entry => entry.action === 'change.outputs-clean')).toHaveLength(1)
+    if (changed) expect(await readFile(join(root, path), 'utf8')).toBe('temporary')
+  })
+
   it('starts in a worktree beside the start directory, fingerprinted on its own configuration, and keeps the project', async () => {
     const f = await fixture()
     const head = f.run('rev-parse', 'HEAD').trim()
