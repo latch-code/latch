@@ -367,7 +367,7 @@ function UserMessage({
     steer === 'consumed'
       ? [COPY.steerConsumed, COPY.steerConsumedTip]
       : steer === 'not-delivered'
-        ? [COPY.steerRejected, COPY.steerRejectedTip]
+        ? [message.steered ? COPY.steerRejected : COPY.undelivered, COPY.steerRejectedTip]
         : steer === 'unknown'
           ? [COPY.steerUnconfirmed, COPY.steerUnconfirmedTip]
           : steer === 'pending'
@@ -411,7 +411,7 @@ function UserMessage({
           <p className="message-change-note">{COPY.undoTold(voice ?? 'Harness')}</p>
         </Tooltip>
       )}
-      {message.steered && (
+      {(message.steered || steer) && (
         <Tooltip content={steerCopy?.[1] ?? COPY.steeredTip(voice ?? 'Harness')}>
           <p className="message-change-note message-steered" data-delivery={steer}>
             {steerCopy?.[0] ?? COPY.steered}

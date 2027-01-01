@@ -578,6 +578,13 @@ interface Turn {
   /** Commands added to the turn that are still being carried out: their rows go before its end. */
   acting: number
   messageId?: string
+  /** What the turn was begun with: a later choice is for the next one, and so is what the person says after it. */
+  settings: string
+  /** Says what became of the turn's own message. `marked`: Codex reported it, and whether with Latch's ID for it. */
+  opener?: PromptContext['steerDelivery']
+  marked?: boolean
+  /** Additions Codex took and has not put before the model yet, by Latch's ID. */
+  additions?: Map<string, NonNullable<PromptContext['steerDelivery']>>
   compact?: boolean
   compactions?: Set<string>
   resolve(result: unknown): void
@@ -2140,6 +2147,7 @@ export class CodexWire implements AgentWire {
     const input = native ? [] : this.input(blocks, context)
     const { turn, done } = this.beginTurn({
       messageId: context?.messageId,
+      ...(!native && this.marksTurns && context?.messageId ? { opener: context.steerDelivery } : {}),
       ...(native?.name === 'compact' ? { compact: true } : {}),
       ...(native?.name === 'review' ? { review: {} } : {}),
     })
@@ -2213,6 +2221,7 @@ export class CodexWire implements AgentWire {
         resolve,
         reject,
         began: Date.now(),
+        settings: JSON.stringify(this.settings()),
         cancelled: false,
         checkingMembers: 0,
         acting: 0,
@@ -2263,6 +2272,7 @@ export class CodexWire implements AgentWire {
     clearTimeout(turn.nextTurn)
     clearTimeout(turn.systemError)
     turn.id = id
+    turn.settings = JSON.stringify(this.settings())
     for (const key of [
       'nextTurn',
       'goalOver',
@@ -2509,16 +2519,26 @@ export class CodexWire implements AgentWire {
       return injected
     }
     if (!turn?.id || turn.cancelled || turn.rootResult || turn.compact || turn.review) return { outcome: 'promptRequired' }
+    if (turn.settings !== JSON.stringify(this.settings())) return { outcome: 'promptRequired' }
     const input = this.input(parsed.data.prompt, context)
+    // Codex reads a skill only at the start of a turn.
+    if (input.some(part => isRecord(part) && part.type === 'skill')) return { outcome: 'promptRequired' }
+    const report = this.marksTurns && turn.marked !== false ? context?.steerDelivery : undefined
+    const messageId = report && context?.messageId
+    if (messageId) {
+      ;(turn.additions ??= new Map()).set(messageId, report)
+      report('pending')
+    }
     try {
       await this.send(
         'turn/steer',
-        { threadId: this.threadId, expectedTurnId: turn.id, input },
+        { threadId: this.threadId, expectedTurnId: turn.id, input, ...(messageId ? { clientUserMessageId: messageId } : {}) },
         timeoutMs,
         signal,
         onResult ? () => onResult(injected) : undefined,
       )
     } catch (error) {
+      if (messageId) turn.additions?.delete(messageId)
       // Only turn-ended / turn-mismatch refusals become the next prompt; auth, unsupported, or input errors stay errors.
       if (
         error instanceof RpcError
@@ -2536,6 +2556,11 @@ export class CodexWire implements AgentWire {
     const turn = this.turn
     if (!turn || turn.rootResult) return
     turn.rootResult = { status, error }
+    if (turn.cancelled || status === 'interrupted') {
+      // Codex drops what it had not put before the model yet, the turn's own message among it.
+      if (turn.marked === undefined) turn.opener?.('not-delivered')
+      for (const delivery of turn.additions?.values() ?? []) delivery('not-delivered')
+    }
     for (const id of turn.compactions ?? [])
       this.update({
         sessionUpdate: 'compaction_update',
@@ -2891,6 +2916,16 @@ export class CodexWire implements AgentWire {
         if (!done || !this.turn.compact)
           emit({ sessionUpdate: 'compaction_update', compactionId, status: done ? 'completed' : 'in_progress' })
         if (done && !this.turn.compact) this.turn.compactions.delete(compactionId)
+        return
+      }
+      case 'userMessage': {
+        const turn = this.turn
+        if (child || !turn || nativeTurn !== turn.id) return
+        const added = turn.additions?.get(String(item.clientId))
+        if (added) {
+          turn.additions!.delete(String(item.clientId))
+          added('consumed')
+        } else turn.marked ??= item.clientId === turn.messageId
         return
       }
       case 'plan': {

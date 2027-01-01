@@ -1407,19 +1407,20 @@ async function review(answered, target) {
   if (status === 'completed') goOn()
 }
 
+/** A message of the person's goes into the turn: Codex reports it as an item then, and not before. */
+function taken(message) {
+  turn.items.push(message)
+  item(message, () => message)()
+}
 async function runTurn(input, clientId = null) {
   const text = input.flatMap(part => (part.type === 'text' ? [part.text] : [])).join('\n')
   if (text === 'skills-changed') notify('skills/changed', {})
   turn.text = text
   // As Codex 0.169: `clientUserMessageId` stays on the turn's user message, unless FAKE_CODEX_NO_CLIENT_ID drops it.
-  if (!turn.goal)
-    turn.items.push({
-      type: 'userMessage',
-      id: `user-${randomUUID()}`,
-      clientId: env.FAKE_CODEX_NO_CLIENT_ID === '1' ? null : clientId,
-      content: input,
-    })
+  const id = env.FAKE_CODEX_NO_CLIENT_ID === '1' ? null : clientId
   notify('turn/started', { threadId: thread.id, turn: { id: turn.id, status: 'inProgress', items: [] } })
+  // FAKE_CODEX_UNREAD=1: something holds the message up until the turn is stopped.
+  if (!turn.goal && env.FAKE_CODEX_UNREAD !== '1') taken({ type: 'userMessage', id: `user-${randomUUID()}`, clientId: id, content: input })
   let outcome
   try {
     // A login gone since the thread started fails the turn as Codex reports an expired login.
@@ -1427,7 +1428,11 @@ async function runTurn(input, clientId = null) {
       outcome = { status: 'failed', error: { message: 'unexpected status 401 Unauthorized', codexErrorInfo: 'unauthorized' } }
     else if (!provider || text.trim().split(/\s+/u)[0] === 'team' || text.startsWith('请启动 Codex 的子 Agent')) outcome = await play(text)
     else outcome = await viaProvider(thread.model, text, thread.effort)
-    while (outcome === undefined && turn.steered.length) outcome = await reply(`steered: ${turn.steered.shift()}`)
+    while (outcome === undefined && turn.steered.length) {
+      const added = turn.steered.shift()
+      taken(added)
+      outcome = await reply(`steered: ${added.content.flatMap(part => (part.type === 'text' ? [part.text] : [])).join('\n')}`)
+    }
   } catch (error) {
     outcome = { status: 'failed', error: { message: String(error) } }
   }
@@ -1999,7 +2004,12 @@ async function handle(method, params) {
     }
     case 'turn/steer': {
       if (!turn || params.expectedTurnId !== turn.id) throw Object.assign(new Error('no running turn'), { code: -32600 })
-      turn.steered.push(params.input.flatMap(part => (part.type === 'text' ? [part.text] : [])).join('\n'))
+      turn.steered.push({
+        type: 'userMessage',
+        id: `user-${randomUUID()}`,
+        clientId: params.clientUserMessageId ?? null,
+        content: params.input,
+      })
       return { turnId: turn.id }
     }
     case 'turn/interrupt': {

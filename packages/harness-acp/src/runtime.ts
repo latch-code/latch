@@ -4793,7 +4793,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
             promptTurn || this.selection.profile?.reactiveSubagentWakeup ? result => this.onPromptResult(run, answer, result) : undefined,
             {
               ...(run.userText === undefined ? {} : { userText: run.userText }),
-              ...(run.userMessageId ? { messageId: run.userMessageId } : {}),
+              ...(run.userMessageId
+                ? {
+                    messageId: run.userMessageId,
+                    steerDelivery: state => state === 'not-delivered' && this.turnSteering.openerDropped(run),
+                  }
+                : {}),
             },
           )
         const answer: Promise<unknown> = busy ? sendWhenFree(run, busy, ask) : ask()

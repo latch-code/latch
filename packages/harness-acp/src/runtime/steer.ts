@@ -11,6 +11,7 @@ import { clip } from '../mapping.ts'
 import { harnessPromptSource } from '../prompt-source.ts'
 import { codexQuestionReply } from '../questions.ts'
 import { addTurnTokens, promptResult, STEER_METHOD, steerResult } from '../protocol.ts'
+import { editableRow } from '../rows.ts'
 import { ConnectionClosed, ConnectionStopping, RequestTimeout } from '../wires/process.ts'
 import type { CatalogueReads } from './catalogue-reads.ts'
 import { accountName, type RuntimeContext } from './context.ts'
@@ -177,6 +178,16 @@ export class TurnSteering {
     )
   }
 
+  /** The Harness dropped the message a turn was to begin with, unread. */
+  openerDropped(run: Run): void {
+    const task = this.host.state.tasks[run.taskId]
+    const index = task?.messages.findLastIndex(row => row.id === run.userMessageId) ?? -1
+    if (!task || index < 0) return
+    editableRow(task.messages, index).steerDelivery = 'not-delivered'
+    this.host.touch(task, 'soon', { staticUnchanged: true })
+    this.host.mark(task.summary.id, { keepCaches: true })
+  }
+
   private async steerOnce(
     run: Run,
     key: string,
@@ -300,7 +311,7 @@ export class TurnSteering {
             timeoutMs,
             undefined,
             add,
-            { userText: options?.questionReply ? undefined : userText, steerDelivery },
+            { userText: options?.questionReply ? undefined : userText, messageId, steerDelivery },
           )
       const answer = steerResult.safeParse(result)
       outcome = answer.success ? answer.data.outcome : 'unknown'

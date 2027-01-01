@@ -66,7 +66,10 @@ export interface WireHandlers {
 export interface PromptContext {
   userText?: string
   messageId?: string
-  /** Local to one steer, never encoded on the wire. Terminal reports can arrive after the enqueue receipt. */
+  /**
+   * Local to one steer, never encoded on the wire. Terminal reports can arrive after the enqueue receipt. Of a prompt,
+   * only `not-delivered` counts: the Harness dropped it unread.
+   */
   steerDelivery?: (state: NonNullable<Message['steerDelivery']>) => void
 }
 

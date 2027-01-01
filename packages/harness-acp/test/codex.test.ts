@@ -2412,6 +2412,81 @@ describe('Codex over its app-server', () => {
     await settled(bridge, id)
   })
 
+  describe('what becomes of a message Codex has not put before the model', () => {
+    const marks = { FAKE_CODEX_VERSION: '0.180.0' }
+    const users = (detail: DriverTaskDetail) => detail.messages.filter(row => row.role === 'user').map(row => [row.text, row.steerDelivery])
+    async function working(prompt: string, env: Record<string, string> = {}) {
+      const t = await computer({ ...marks, ...env })
+      const bridge = await t.open()
+      const id = await start(bridge, t.main, prompt)
+      await vi.waitFor(async () => expect(sent(await t.log(), 'turn/start')).toHaveLength(1), { timeout: 5_000 })
+      return { t, bridge, id }
+    }
+
+    it('shows an addition as waiting until Codex reports it, and then as read', async () => {
+      const prompt = `echo ${'long '.repeat(100)}`.trim()
+      const { t, bridge, id } = await working(prompt)
+      expect(await bridge.steer!(id, 'also this', rid())).toBe('injected')
+      expect(users(await bridge.detail(id))).toEqual([
+        [prompt, undefined],
+        ['also this', 'pending'],
+      ])
+      const detail = await settled(bridge, id)
+      expect(users(detail)[1]).toEqual(['also this', 'consumed'])
+      const [steered] = sent(await t.log(), 'turn/steer')
+      expect(steered!.params!.clientUserMessageId).toBe(detail.messages.find(row => row.steered)!.id)
+    })
+
+    it('says an addition was not delivered when the turn is stopped before', async () => {
+      const { bridge, id } = await working('sleep until told')
+      await bridge.steer!(id, 'also this', rid())
+      await bridge.cancel(id)
+      expect(users(await settled(bridge, id))).toEqual([
+        ['sleep until told', undefined],
+        ['also this', 'not-delivered'],
+      ])
+    })
+
+    it('says so of the turn’s own message', async () => {
+      const { bridge, id } = await working('sleep until told', { FAKE_CODEX_UNREAD: '1' })
+      await bridge.cancel(id)
+      expect(users(await settled(bridge, id))).toEqual([['sleep until told', 'not-delivered']])
+    })
+
+    it('claims nothing of a Codex that does not send Latch’s ID back', async () => {
+      const { t, bridge, id } = await working('async-choices-running', { FAKE_CODEX_NO_CLIENT_ID: '1' })
+      await until(bridge, id, detail => said(detail, 'assistant') !== '')
+      await bridge.steer!(id, 'also this', rid())
+      expect(sent(await t.log(), 'turn/steer')[0]!.params).not.toHaveProperty('clientUserMessageId')
+      expect(users(await settled(bridge, id))).toEqual([
+        ['async-choices-running', undefined],
+        ['also this', undefined],
+      ])
+    })
+  })
+
+  it('leaves an addition with a skill, or after another choice for the session, to the next turn', async () => {
+    const t = await computer({
+      FAKE_CODEX_SKILLS: JSON.stringify([{ name: 'known', path: '/private/known/SKILL.md', scope: 'user', enabled: true }]),
+    })
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, 'sleep until told')
+    await vi.waitFor(async () => expect(sent(await t.log(), 'turn/start')).toHaveLength(1), { timeout: 5_000 })
+    const add = (text: string) => {
+      const requestId = rid()
+      return withHarnessPromptSource({ method: 'steer', sessionId: id, requestId, text }, () => bridge.steer!(id, text, requestId))
+    }
+    expect(await add('use $known here')).toBe('prompt-required')
+    expect(await add('look in $HOME and $unknown')).toBe('injected')
+    await bridge.setConfig!(id, 'model', 'gpt-fake-mini')
+    expect(await add('with the other model')).toBe('prompt-required')
+    expect(sent(await t.log(), 'turn/steer').map(entry => entry.params!.input)).toEqual([
+      [expect.objectContaining({ text: 'look in $HOME and $unknown' })],
+    ])
+    await bridge.cancel(id)
+    await settled(bridge, id)
+  })
+
   it('takes a name typed as a command during a turn as the person’s own, and no name Codex reports by itself', async () => {
     const titledInHarness = vi.fn()
     const t = await computer({}, [], {}, { titledInHarness })
