@@ -108,6 +108,11 @@ export interface AcpRecord {
    * Absent on sessions confirmed before project configuration counted, whose `launchHash` is only that part.
    */
   definitionHash?: string
+  /**
+   * The owner-confirmed execution identity (`resolvedCommand`, `args`, `definitionEnv`, `accountDirectory`,
+   * `sharedSessions`, `presetId`), decoupled from Host profile version / `inheritEnv` / dynamic `programs` / `runningCode`.
+   */
+  bindingHash?: string
   /** Mode the owner chose through Latch; overrides the profile's expected mode. */
   expectedMode?: string
   /** For each opaque Codex member, the Host's hash of its last observed work turn. */
@@ -722,6 +727,10 @@ const taskSchema = z.object({
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
     definitionHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    bindingHash: z
       .string()
       .regex(/^[0-9a-f]{64}$/)
       .optional(),

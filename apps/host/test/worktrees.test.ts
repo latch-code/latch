@@ -374,6 +374,12 @@ describe.skipIf(!git)('worktrees', () => {
           code: 'worktree-lfs-program',
         })
         await nothingLeft(t)
+
+        // Global `~/.gitconfig` LFS transfer helpers do not block creating a worktree with `GIT_LFS_SKIP_SMUDGE=1`.
+        const g = await setup()
+        await writeFile(join(g.home, '.gitconfig'), `[lfs "customtransfer.mine"]\n\tpath = /bin/sh\n`)
+        const created = await g.service().create({ source: g.root, requestId: 'request-global-lfs' })
+        expect(existsSync(created.path)).toBe(true)
       }
     })
 

@@ -534,6 +534,7 @@ export class ExternalSessions {
           turnSeq: 0,
           launchHash: launch.hash,
           definitionHash: launch.definitionHash,
+          bindingHash: launch.bindingHash,
           deletable: false,
           ...(this.context.selection.profile ? { profilePresetId: this.context.selection.profile.presetId } : {}),
           ...(scope.passed ? { folders: [...scope.passed.paths], folderVia: scope.passed.via } : {}),

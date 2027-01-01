@@ -393,10 +393,10 @@ function readConfig(listing: Buffer, creating = true): string[] {
         'worktree-include-if',
         '仓库配置（.git/config）里有 includeIf，Latch 无法确定建工作树时 Git 会读到哪些设置，没有新建工作树。请把 includeIf 移到全局配置（~/.gitconfig）或删除后再试。',
       )
-    if (creating && (/^lfs\.customtransfer\..+\.path$/u.test(name) || /^lfs\.extension\..+\.(?:clean|smudge)$/u.test(name)))
+    if (creating && repository && (/^lfs\.customtransfer\..+\.path$/u.test(name) || /^lfs\.extension\..+\.(?:clean|smudge)$/u.test(name)))
       throw refuse(
         'worktree-lfs-program',
-        'Git 配置里有指向程序的 LFS 设置（lfs.customtransfer.*.path 或 lfs.extension.*），没有新建工作树。请删除这项设置后再试。',
+        '仓库配置（.git/config）里有指向程序的 LFS 设置（lfs.customtransfer.*.path 或 lfs.extension.*），没有新建工作树。请删除这项设置后再试。',
       )
     const filter = /^filter\.([\s\S]*)\.(?:clean|smudge|process|required)$/u.exec(name)
     if (!filter) continue

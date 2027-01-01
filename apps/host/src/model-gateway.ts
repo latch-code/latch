@@ -57,6 +57,28 @@ export interface GatewayService {
   modelCapabilities?: Record<string, ModelCapabilities>
   /** Changes whenever the protocol, address, key or the service being usable does; a token issued before stops working. */
   fingerprint: string
+  /** Set only for Host-managed plugin loopback services whose ephemeral `127.0.0.1:<port>` rotates across restarts. */
+  managedLoopback?: true
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost'])
+
+function sameServiceOrigin(service: GatewayService, expectedOrigin: string): boolean {
+  const actualOrigin = originOf(service.baseURL)
+  if (actualOrigin === expectedOrigin) return true
+  if (!service.managedLoopback) return false
+  try {
+    const actual = new URL(actualOrigin)
+    const expected = new URL(expectedOrigin)
+    return (
+      actual.protocol === 'http:'
+      && expected.protocol === 'http:'
+      && LOOPBACK_HOSTS.has(actual.hostname)
+      && actual.hostname === expected.hostname
+    )
+  } catch {
+    return false
+  }
 }
 
 export interface ModelGatewayDeps {
@@ -661,7 +683,7 @@ export class ModelGatewayServer implements ModelGateway {
     if (!service)
       throw new AppError(409, 'model-route-unavailable', '这个会话开始时用的模型服务现在不能用：它被删除或停用了，或地址还没确认。')
     const upstream = route.upstream ?? route.wire
-    if (PROVIDER_WIRES[service.kind] !== upstream || originOf(service.baseURL) !== route.origin)
+    if (PROVIDER_WIRES[service.kind] !== upstream || !sameServiceOrigin(service, route.origin))
       throw new AppError(409, 'model-route-changed', '这个会话开始时用的模型服务换了协议或地址，不能再经 Latch 用它。请新开一个会话。')
     if (route.wire !== upstream && !canTranslate(route.wire, upstream))
       throw new AppError(400, 'model-route-unsupported', '这两个协议之间的转换尚未实现')
@@ -676,7 +698,7 @@ export class ModelGatewayServer implements ModelGateway {
       if (!models.has(key)) continue
       const usable = listed.slice(0, MAX_MODEL_FALLBACKS).flatMap((item): Candidate[] => {
         const other = this.deps.service(item.providerId)
-        if (!other || PROVIDER_WIRES[other.kind] !== item.upstream || originOf(other.baseURL) !== item.origin) return []
+        if (!other || PROVIDER_WIRES[other.kind] !== item.upstream || !sameServiceOrigin(other, item.origin)) return []
         if (item.upstream !== route.wire && !canTranslate(route.wire, item.upstream)) return []
         const model = item.model
         if (item.providerId === route.providerId && model === key) return []

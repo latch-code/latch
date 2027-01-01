@@ -1244,6 +1244,48 @@ function createShellProxy(options) {
   let retryAt = 0
   /** Consecutive failed renewals; the wait doubles with each one. */
   let failures = 0
+  /** Active upstream header writes by presented credential, so promotion waits for concurrent requests carrying the prior one. */
+  const inFlightCredentials = new Map()
+  const credentialDrainWaiters = new Map()
+
+  function trackCredentialStart(credential) {
+    if (!credential) return () => {}
+    inFlightCredentials.set(credential, (inFlightCredentials.get(credential) ?? 0) + 1)
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      const left = (inFlightCredentials.get(credential) ?? 1) - 1
+      if (left > 0) {
+        inFlightCredentials.set(credential, left)
+        return
+      }
+      inFlightCredentials.delete(credential)
+      const waiters = credentialDrainWaiters.get(credential)
+      if (waiters) {
+        credentialDrainWaiters.delete(credential)
+        for (const resolve of waiters) resolve()
+      }
+    }
+  }
+
+  function waitCredentialDrained(credential, maxWaitMs = 2000) {
+    if (!credential || !inFlightCredentials.has(credential)) return Promise.resolve()
+    return new Promise(resolve => {
+      let settled = false
+      const finishWait = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(undefined)
+      }
+      const timer = setTimeout(finishWait, maxWaitMs)
+      timer.unref?.()
+      const list = credentialDrainWaiters.get(credential) ?? []
+      list.push(finishWait)
+      credentialDrainWaiters.set(credential, list)
+    })
+  }
   /** Errors from reaching the Host at all (no verified Host, or the socket failed), as opposed to the proxy's own. */
   const unreachable = new WeakSet()
   /** When the Host stopped answering, unless a restart this app made explains it; whether that was logged. */
@@ -1392,6 +1434,7 @@ function createShellProxy(options) {
       }
       const next = Date.parse(result.json.device?.renewAfter ?? '')
       renewAfter = Number.isFinite(next) ? next : now() + RENEW_INTERVAL_MS
+      await waitCredentialDrained(current.credential)
       await useOnce(result.json.credential)
       return store.current() !== undefined
     } catch (error) {
@@ -1625,12 +1668,18 @@ function createShellProxy(options) {
     )
     if (renewing || (renewAfter !== 0 && renewDue())) await renew()
     let used
-    const send = () => {
+    const send = async () => {
+      if (renewing) await renewing
       // Read the freshest credential right before writing so a concurrent renewal cannot leave this request stale.
       used = store.current()?.credential
       if (used === undefined && !route.public) throw new ProxyError(401, 'unauthorized', NOT_ENROLLED)
       const headers = forwardRequestHeaders(request.headers, used)
-      return upstream(request.method, target.path, headers, body, undefined, request.signal)
+      const release = trackCredentialStart(used)
+      try {
+        return await upstream(request.method, target.path, headers, body, undefined, request.signal)
+      } finally {
+        release()
+      }
     }
     let result = await send()
     const status = result.response.statusCode ?? 0

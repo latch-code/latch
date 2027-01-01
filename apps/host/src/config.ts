@@ -468,6 +468,16 @@ const agentSchema = z.object({
       command: z.string().min(1).max(4096),
       args: z.array(z.string().max(4096)).max(64),
       confirmedCommand: z.string().min(1).max(4096).optional(),
+      env: z
+        .record(
+          z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u),
+          z
+            .string()
+            .max(32_768)
+            .refine(value => !value.includes('\u0000')),
+        )
+        .refine(env => Object.keys(env).length <= 64)
+        .optional(),
     })
     .optional(),
   routeKept: z.literal(true).optional(),

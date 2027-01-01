@@ -2655,7 +2655,9 @@ describe('the Agent in the preview browser', () => {
       fieldPolicyScript(): string
       privacyScript(task: object): string
     }
-    const { window, byId } = agentPage('<input id="ordinary"><input id="masked"><input id="otp" type="text">')
+    const { window, byId } = agentPage(
+      '<input id="ordinary"><input id="masked"><input id="otp" type="text"><sl-button id="plain-custom">Save</sl-button><custom-search id="search-box" role="textbox"></custom-search><auth-password-field id="custom-pw"></auth-password-field>',
+    )
     const masked = byId('masked')
     const getComputedStyle = window.getComputedStyle.bind(window)
     window.getComputedStyle = (field: unknown) =>
@@ -2665,6 +2667,9 @@ describe('the Agent in the preview browser', () => {
     const policy = runInNewContext(fieldPolicyScript())(window)
     expect(browser.annotationScript(13, 23)).toContain(fieldPolicyScript())
     expect(policy.sensitive(byId('ordinary'))).toBe(false)
+    expect(policy.sensitive(byId('plain-custom'))).toBe(false)
+    expect(policy.sensitive(byId('search-box'))).toBe(false)
+    expect(policy.sensitive(byId('custom-pw'))).toBe(true)
     expect(policy.sensitive(masked)).toBe(true)
     expect(policy.sensitive(byId('otp'))).toBe(true)
     window.getComputedStyle = getComputedStyle

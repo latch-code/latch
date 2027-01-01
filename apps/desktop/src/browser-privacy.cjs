@@ -5,6 +5,7 @@ const { loginField } = require('./browser-input.cjs')
 // A single definition runs in all isolated-world entry points, including inspection before dom-ready.
 function sensitiveFields(scope, classify = loginField) {
   const auto = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:\s|$)/i
+  const customCue = /(?:^|[-_\s])(?:pass(?:word|code|phrase)?|pwd|pin|otp|totp|cvv|cvc|secret|token)(?:$|[-_\s])/i
   const seen = (scope.__latchAgentSensitive ??= new WeakSet())
   const attr = (field, key) => scope.Element.prototype.getAttribute.call(field, key) ?? ''
   const local = Object.getOwnPropertyDescriptor(scope.Element.prototype, 'localName')?.get
@@ -15,7 +16,10 @@ function sensitiveFields(scope, classify = loginField) {
     if (
       name.includes('-')
       && !field.shadowRoot
-      && (auto.test(attr(field, 'autocomplete')) || attr(field, 'role') === 'textbox' || field === field.getRootNode().activeElement)
+      && (['password', 'hidden'].includes(attr(field, 'type').toLowerCase())
+        || auto.test(attr(field, 'autocomplete'))
+        || classify(field, scope) === 'code'
+        || customCue.test([name, attr(field, 'name'), attr(field, 'id'), attr(field, 'aria-label'), attr(field, 'placeholder')].join(' ')))
     ) {
       seen.add(field)
       return true

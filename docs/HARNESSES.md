@@ -66,7 +66,7 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 - 新增或改命令仅限 `host.sock` 上的 `admin` 设备（改名、启停、删除、模型与权限默认项允许任意 `admin` 设备，均写 `agent.defined` 审计且不回传环境变量值）。新建会话优先采用本机钉住的「新会话默认」，其次本设备上次选择，再次首个可用预设（内置 `standard` 排最后）；未选项目时在 `catalog.sessionFolders` 新空目录启动。
 - **预设免确认快路径**：命令与参数同预设原样一致、无自定义环境变量、在登录 shell 或进程 `PATH` 中找到（仅在额外安装目录找到的不算），且真实路径与 `settings.json` `presetBindings` 上次记录及同预设其他定义一致时免弹确认（记 `stepup: 'preset'`；活跃 L3 期间仍升为系统确认）。已退役的旧 `pi-acp` 无参无变量预设定义在启动时自动移除并记 `agent.deleted`（`via: startup`），让位给原生 `pi` 预设；`RETIRED_AGENT_PRESETS` 保留只读历史会话不再启动。
 - **需 `harness.command.apply` 本机确认**：自定义命令、手填绝对路径、增改参数、任何环境变量增删改、[插件提供的 Harness](plugins/capabilities-and-services.md#提供-harness)（附登录命令行）以及从「设置 › Harness › ACP 官方注册表」（`GET /link/api/acp-registry`，离线快照或 `?refresh=1` 出站刷新，一律折算为裸命令名与供复制的全局安装提示，非预设项标「未经预设验证」）添加的条目。
-- **路径漂移保护（`confirmedCommand`）**：保存时锁定解析出的绝对路径；`PATH` 中 `fnm` 每 shell 临时软链目录（`fnm_multishells/<id>/bin`）在登录 shell 读取与命令解析时先还原为稳定的 Node 安装 `bin` 目录（保留可执行文件名），此前已存在 `fnm_multishells` 下的定义（插件 `offer` 除外）与 `presetBindings` 仅在启动时原软链仍在磁盘且与当前解析指向同一文件时先写 `agent.defined` 审计再一次性迁移并记 `migratedFrom`（已有会话按 `migratedFrom` 延续启动指纹），否则照常拦截。后续同名命令解析到另一文件时拒绝启动（409 `harness-command-moved`，状态 `statusReason: 'moved'`），须在本机桌面端按「确认新程序」重走确认并等设置与快照双双刷新后恢复。尚未绑定的定义在首次由本机启动前，远端设备调用回 409 `harness-unconfirmed` 且不读 `--version`。每个新启动指纹首次运行在 `sessions-meta.json` 记 `firstStart`。
+- **路径漂移保护（`confirmedCommand`）**：保存时锁定解析出的绝对路径；`PATH` 中 `fnm` 每 shell 临时软链目录（`fnm_multishells/<id>/bin`）在登录 shell 读取与命令解析时先还原为稳定的 Node 安装 `bin` 目录（保留可执行文件名），此前已存在 `fnm_multishells` 下的定义（仅 `offer.owned` 除外）与 `presetBindings` 仅在启动时原软链仍在磁盘且与当前解析指向同一文件时先写 `agent.defined` 审计再一次性迁移并记 `migratedFrom`（已有会话按 `migratedFrom` 延续启动指纹；经本机确认修改定义参数或变量时亦保留旧绑定 `migratedFrom`），否则照常拦截。后续同名命令解析到另一文件时拒绝启动（409 `harness-command-moved`，状态 `statusReason: 'moved'`），须在本机桌面端按「确认新程序」重走确认并等设置与快照双双刷新后恢复。尚未绑定的定义在首次由本机启动前，远端设备调用回 409 `harness-unconfirmed` 且不读 `--version`。每个新启动指纹首次运行在 `sessions-meta.json` 记 `firstStart`。
 
 **直连优先与全量预设表：**
 
@@ -120,7 +120,7 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 
 ## 启动指纹与启动诊断
 
-- **启动指纹（`launchHash` 与 `definitionHash`）**：`definitionHash` 覆盖解析后的命令绝对路径、参数、定义的变量名、profile `version`、`inheritEnv` 名称、`programEnv` 解析路径及 Qwen 自更新运行版本（`selfUpdates`）；`launchHash` 在此之上再纳入项目配置摘要、附加文件夹、模型网关路线（服务 ID/源/协议/交法/变量名，**不含任何凭据或变量值**）、进程级启动档位与执行账号。审计在 `task.l3.start-requested` 记会话开始时的 `launchHash`（反映创建时刻的项目配置与启动参数），`task.l3.started` 再记 `definitionHash` 与 `mcpSetHash`。
+- **启动指纹（`launchHash`、`definitionHash` 与 `bindingHash`）**：`bindingHash` 锁定已确认的命令绝对路径、参数、定义的环境变量、独立账号目录、`sharedSessions` 与预设 ID；`definitionHash` 在此之上覆盖 profile `version`、`inheritEnv` 名称、`programEnv` 解析路径及 Qwen 自更新运行版本（`selfUpdates`，仅宿主 profile 元数据或 CLI 自更新演进且 `bindingHash` 未变时，已有会话自动平滑延续，`strictProjectConfig` 预设仍严格核验项目配置摘要未变）；`launchHash` 再纳入项目配置摘要、附加文件夹、模型网关路线（服务 ID/源/协议/交法/变量名，**不含任何凭据或变量值**）、进程级启动档位与执行账号。审计在 `task.l3.start-requested` 记会话开始时的 `launchHash`（反映创建时刻的项目配置与启动参数），`task.l3.started` 再记 `definitionHash` 与 `mcpSetHash`。
 - **启动诊断（`POST /link/api/agents/:id/probe { requestId }`）**：需 `admin` + `run`（同设备同 `requestId` 内存去重，写 `agent.probe.requested` / `agent.probed` 审计），仅发 `initialize`（15 秒上限）及无会话登录/版本查询（全程 20 秒 `AGENT_PROBE_MAX_MS` 上限，不发 `authenticate` 或 `session/new`，结束后停进程组）。仅明确 `auth_required` 记为 `authentication-required`；返回最多 4 KiB 脱敏 stderr 诊断并在头部注明 stdout 非协议噪声行数（`codex-acp` 另读被驱动 `codex` 版本核对 `checked` 兼容矩阵）；探测通过不替代会话启动授权。
 
 ## 进程与环境

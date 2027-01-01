@@ -178,11 +178,22 @@ describe('在编辑器中打开: the launch', () => {
   })
 
   it('never gives Xcode or a JetBrains IDE a project file it evaluates or imports on open', () => {
+    const vscodium = editors.editorById('vscodium')!
+    const rustrover = editors.editorById('rustrover')!
+    const clion = editors.editorById('clion')!
+    const RR = { bundleId: 'com.jetbrains.rustrover', path: '/Applications/RustRover.app' }
+    const CL = { bundleId: 'com.jetbrains.CLion', path: '/Applications/CLion.app' }
+    expect(editors.remoteSshEditorUrl(vscodium, 'gpu-devbox', '/home/dev/repo/main.rs', 10)).toBe(
+      'vscodium://vscode-remote/ssh-remote+gpu-devbox/home/dev/repo/main.rs:10',
+    )
     expect(editors.launchPlan(xcode, XC, '/p/Package.swift')).toEqual({ code: 'file-type-refused' })
+    expect(editors.launchPlan(rustrover, RR, '/p/Cargo.toml')).toEqual({ code: 'file-type-refused' })
+    expect(editors.launchPlan(clion, CL, '/p/CMakeLists.txt')).toEqual({ code: 'file-type-refused' })
     for (const name of ['pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle.kts'])
       expect(editors.launchPlan(intellij, IJ, `/p/${name}`), name).toEqual({ code: 'file-type-refused' })
     // Other editors only show them.
     expect(editors.launchArgs(vscode, VS, '/p/pom.xml')).toBeDefined()
+    expect(editors.launchArgs(vscode, VS, '/p/Cargo.toml')).toBeDefined()
   })
 
   it('refuses paths that are not one plain absolute line', () => {

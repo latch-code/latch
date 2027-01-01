@@ -421,6 +421,7 @@ export interface Launch {
   command: string
   hash: string
   definitionHash: string
+  bindingHash: string
   launchMode?: string
   folders?: LaunchFolders
   route?: ModelRoute
@@ -432,6 +433,7 @@ export interface Launch {
 export interface Confirmed {
   launchHash?: string
   definitionHash?: string
+  bindingHash?: string
   launchMode?: string
   /** The definition the session runs as when it is not the owner (`AcpRecord.account`), which the launch covers. */
   account?: string

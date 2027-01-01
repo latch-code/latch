@@ -814,6 +814,24 @@ describe('PresenceService fairness between enrollments and the owner', () => {
     await expect(presence.request(request())).rejects.toMatchObject({ status: 429, code: 'presence-cooldown' })
     await expect(presence.request(enrollRequest())).rejects.toMatchObject({ status: 429, code: 'presence-cooldown' })
   })
+
+  it('decays isolated denials spaced further apart than the cooldown window instead of accumulating forever', async () => {
+    let clock = Date.now()
+    const backend = createTestPresence({ mode: 'deny' })
+    const { presence } = await service(backend, { now: () => clock })
+    await (
+      await presence.request(request())
+    ).settled
+    await (
+      await presence.request(request())
+    ).settled
+    clock += 5 * 60_000 + 1
+    await (
+      await presence.request(request())
+    ).settled
+    backend.mode = 'approve'
+    await expect((await presence.request(request())).settled).resolves.toMatchObject({ result: 'approved' })
+  })
 })
 
 class FakeChild extends EventEmitter implements ChildProcessLike {

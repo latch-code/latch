@@ -52,7 +52,7 @@ MCP 分为两半：Latch 托管定义的服务器（调用经 Latch 记录与核
 | --- | --- | --- |
 | `GET /mcp/servers` | `view` | 返回 `{ revision, servers }`（不含秘密值） |
 | `POST /mcp/servers` | `host.sock` `admin` | 新增本机命令或 `transport: 'http'` 远程服务器（或 `preset`） |
-| `PATCH /mcp/servers/:id` | `host.sock` `admin`（仅 `{ enabled: false }` 允许任意 `admin` 设备） | 按单服务器 `baseRevision` 更新；跨传输种类传字段回 400 `mcp-transport`；请求头设 `null` 即移除 |
+| `PATCH /mcp/servers/:id` | `host.sock` `admin`（仅 `{ enabled: false }` 或纯收紧 `disabledTools` / `scope` 允许任意 `admin` 设备） | 按单服务器 `baseRevision` 更新；跨传输种类传字段回 400 `mcp-transport`；请求头设 `null` 即移除 |
 | `DELETE /mcp/servers/:id` | `host.sock` `admin` | 连同秘密值删除；`?allowance=remove` 一并收回无其他引用的出站许可 |
 | `POST /mcp/servers/:id/test` | `host.sock` `admin` | 按已确认定义执行连通与 `tools/list` 测试 |
 | `POST /mcp/servers/:id/oauth/login`、`logout` | `host.sock` `admin` | 发起远程 OAuth 登录（回 `{ authorizationUrl, until, server }`）或退出登录 |

@@ -90,6 +90,7 @@ export class AccountMoves {
       route: AcpRecord['route']
       launchHash: AcpRecord['launchHash']
       definitionHash: AcpRecord['definitionHash']
+      bindingHash: AcpRecord['bindingHash']
       routeModelSet: AcpRecord['routeModelSet']
       routeThinking: AcpRecord['routeThinking']
       launchThinking: AcpRecord['launchThinking']
@@ -134,6 +135,7 @@ export class AccountMoves {
       'route',
       'launchHash',
       'definitionHash',
+      'bindingHash',
       'routeModelSet',
       'routeThinking',
       'launchThinking',

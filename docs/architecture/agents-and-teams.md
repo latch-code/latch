@@ -55,13 +55,13 @@ sources:
 - **头像、专属技能、导入导出与绑定其他电脑。** 头像交空环境限时限内存一次性子进程按魔数重编码剥离元数据，`GET` 仅响应在用哈希并附 `sandbox` CSP 与 `nosniff`。专属技能随定义保存并计入 `definitionHash`，更新会改变无人值守授权基准。概览不返回技能正文。可选 `workComputer`（目标 Host 指纹 + 助手 ID）仅限本机 `host.sock` + `run` + `all` 修改，绑定后原 Host 暂停本地定时并拒绝新启动与续聊（仅保留已收请求回执核对），且禁止开启本机能力（400 `agent-work-computer-local`）。
 
 - **创建默认值与第一次回复。**
-  - `POST /custom-agents` 里没写的能力开关一律是关。网页与桌面的新建页逐项写明，空白页预先打开 `newAgentPowers` 给出的派活、联系其他 Agent、联网与 GitHub 只读。只有手机与平板 App 例外：它们的新建页没有这些开关，请求经 Host 自己认定的原生入口（`native-direct` / `native-relay`，网页到不了，请求体也不能自称）到达，且不带任何开关、`githubRepos` 与 `wakeOn` 时，Host 才按 `newAgentPowers` 补上同一组默认值。对话模式不补，运行方式不支持派活时只补 GitHub 只读，Harness 不在目录里或工作在其他电脑时也不补；带了任一开关（含 `false`）就按原样保存。创建前先写 `agent.changed` 审计。
-  - `templateId` 记下来源模板，只在 `catalog.features.agentTemplateId` 可用时发送，未知 ID 返回 400。它不计入 `definitionHash`，修改职责后保留。
-  - 从没聊过的 Agent 首次由本人直接发起回合时，Host 附上 `FIRST_REPLY_GUIDANCE`：先做一小块并给出结果，最多问一个问题，不改变任何权限与确认。内置 Agent 随该回合指令送入，有一条完成的回复后不再附上，一直没完成时最多附三次。外部 Harness 只在首轮的 `latch` 段送一次。提及、代发、定时与插件回合不带。
+  - `POST /custom-agents` 未填能力开关默认为关。网页与桌面空白新建页预开 `newAgentPowers`（派活、联系其他 Agent、联网、GitHub 只读）；手机与平板 App 新建页无此开关，仅当请求经原生入口（`native-direct` / `native-relay`）到达且不带任何开关、`githubRepos` 与 `wakeOn` 时，Host 才按 `newAgentPowers` 补同一默认值（对话模式不补，不支持派活时只补 GitHub 只读，Harness 不在目录或工作在其他电脑时不补；带任一开关含 `false` 则原样保存）。创建前先写 `agent.changed` 审计。
+  - `templateId` 记来源模板（仅 `catalog.features.agentTemplateId` 可用时发送，未知 ID 回 400），不计入 `definitionHash`，改职责后保留。
+  - 从未聊过的 Agent 首次由本人直发回合时附上 `FIRST_REPLY_GUIDANCE`（先做一小块给结果，最多问一题，不改权限与确认）：内置随当轮指令送入，有一条完成回复后停附（未完成最多附三次）；外部仅在首轮 `latch` 段送一次；提及、代发、定时与插件回合不带。
 
 ### 更换 Harness 与模型
 
-- **同一位 Agent。** `catalog.features.agentHarnessSwitch` 可用时，使用 `PATCH /custom-agents/:id` 和当前 `baseRevision`、`requestId`、目标 `harnessId`、`switchHarness: true` 一次提交模型、会话模式和起始选项。Host 核对 `view`、`run`、完整数据范围、目标就绪、接收指令的能力和命令绑定。外部命令未确认时只有执行电脑桌面端可走本机确认。不能切向插件临时入口或替工作在其他电脑的 Agent 切换。模型、思考和同预设共用会话存储的就绪账号沿用原设置路径，空闲时尝试同步当前对话。未确认的跨存储修改和绕过设置在任务里更换 Harness 仍返回 `agent-harness-fixed`。
+- **同一位 Agent。** `catalog.features.agentHarnessSwitch` 可用时，以 `PATCH /custom-agents/:id` 传 `baseRevision`、`requestId`、目标 `harnessId` 与 `switchHarness: true` 一次提交模型、会话模式和起始选项。Host 核对 `view`、`run`、`all`、目标就绪、接收指令能力与命令绑定（外部未确认命令仅限执行电脑桌面端本机确认；禁切向插件临时入口或替远端工作 Agent 切换）。模型、思考与同预设同存储就绪账号沿原路径空闲同步。当前主对话永久停止接收输入（定义变更、权限漂移、缺 L3 指纹或原生会话丢失）时，传相同 `harnessId` 与 `switchHarness: true` 可将旧对话退入 `history` 并开带近期文字摘录的新槽；健康主对话同 Harness 换槽、未确认跨存储修改与绕过设置换 Harness 仍回 `agent-harness-fixed`。
 - **换槽。** 正在首发、运行、待审批、排队或执行结果待核对时拒绝切换。Host 在同一次 Agent 写入中先审计 `agent.chat.retired`（`harness-changed`）和 `agent.changed`，再发布新定义和空槽，随后回收原空闲进程。旧消息留在原驱动，每段按原会话 ID 只读查询，原请求重试仍拿原回执。`history` 按时间保留最近六段，连续切换但未发消息只更新最后的目标。在首发被明确拒绝时恢复待衔接状态。姓名、家目录、长期记忆、专属技能和采用记录随 Agent ID 保留。
 - **上下文。** Host 在首条请求持有新槽时核对 `carryContextFrom` 指向当前 Agent 最近换下的一段。从尾部定位上次清空之后本人直接发起且已结算的最近 12 轮，只读取用户和助手文本，先脱敏再限制到 24 KiB。首条消息选择自行组队时，规划只接收本次请求，不带入旧对话摘录。源已删除或已清空就跳过。工具、推理、附件与账号续接前缀不参与。摘录一律当作外部资料，只在新会话首轮送入内置指令或外部 `material` 段，另行传入当前人格和记忆。空槽时以 `clearCarryContext: true` 清除待衔接标记，不删历史或长期记忆。收到首条消息后沿用 `freshContext`。
 - **权限与定时。** 跨存储不继承旧模型和权限选项。内置默认先问你，显式放宽仍查对应 scope。外部按目标的询问档或最严已知档起步。切到不能限制纯文字的外部 Harness 时，按自身权限接单须再次明确选择。定时重算授权基准，清除不兼容的模型覆盖，原来关闭的保持关闭。超出后台等级上限的定时暂停并标明 `level-over`。

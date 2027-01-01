@@ -195,6 +195,15 @@ export function isLowering(prev: Policy, next: Policy): boolean {
       case 'unattended.maxLevel':
         if (LEVEL_RANK[next.unattended.maxLevel] > LEVEL_RANK[prev.unattended.maxLevel]) return false
         break
+      case 'unattended.allowAutoApproveRules':
+        if (next.unattended.allowAutoApproveRules) return false
+        break
+      case 'unattended.approvalTtlHours.standard':
+        if (next.unattended.approvalTtlHours.standard > prev.unattended.approvalTtlHours.standard) return false
+        break
+      case 'unattended.approvalTtlHours.acp':
+        if (next.unattended.approvalTtlHours.acp > prev.unattended.approvalTtlHours.acp) return false
+        break
       default:
         return false
     }

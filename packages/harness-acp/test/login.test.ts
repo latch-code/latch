@@ -194,6 +194,15 @@ describe('reading the login shell', () => {
         offer: { pluginId: 'demo-plugin', id: 'dsh', owned: true },
       }),
     ).toBeUndefined()
+    expect(
+      canonicalBindingFor({
+        ...explicitOnOld,
+        offer: { pluginId: 'demo-plugin', id: 'dsh' },
+      }),
+    ).toMatchObject({
+      command: join(stableBin, 'dsh'),
+      confirmedCommand: join(stableBin, 'dsh'),
+    })
 
     // Pointing PATH at a different Node installation (v22) must NOT silently migrate a v24 confirmation.
     setCommandSearch(() => [join(otherVersionShell, 'bin')])

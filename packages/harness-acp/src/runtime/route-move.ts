@@ -3,6 +3,7 @@
  * ends, a new one starts on the new route, and a move that does not complete, or that the Host stopped in, is put back.
  */
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { onModelChoice, type ModelChoice, type SessionConfigOption } from '@latch-code/protocol'
 import { AppError, type ConfigReading, type ConfigRefusal, type ModelRoute, type SetConfigOptions } from '@latch-code/sdk'
 import { clip } from '../mapping.ts'
@@ -87,7 +88,11 @@ export class RouteMoves {
           : `${name} 的会话开始时用它自己的登录，不能换到经 Latch 的模型服务。新开一个会话用这个服务。`,
       )
     this.host.assertUsable(task)
-    if (onModelChoice(choice, task.summary.modelRoute, option.currentValue)) return
+    if (
+      onModelChoice(choice, task.summary.modelRoute, option.currentValue)
+      && (choice.kind !== 'service' || isDeepStrictEqual(from, target))
+    )
+      return
     await this.host.assertLaunch(task.acp.cwd, confirmedOf(task.acp))
     await this.host.assertWorkspace(task)
     // What the next process launches, the new route in its fingerprint; refused here when the harness cannot take it.
@@ -116,6 +121,7 @@ export class RouteMoves {
       route: task.acp.route,
       launchHash: task.acp.launchHash,
       definitionHash: task.acp.definitionHash,
+      bindingHash: task.acp.bindingHash,
       routeModelSet: task.acp.routeModelSet,
       routeThinking: task.acp.routeThinking,
       launchThinking: task.acp.launchThinking,
@@ -162,6 +168,7 @@ export class RouteMoves {
       if (target) acp.route = target
       else delete acp.route
       acp.definitionHash ??= launch.definitionHash
+      acp.bindingHash ??= launch.bindingHash
       acp.launchHash = launch.hash
       if (base) acp.accountBase = base.hash
       delete acp.routeModelSet
@@ -244,6 +251,7 @@ export class RouteMoves {
       route: AcpRecord['route']
       launchHash: AcpRecord['launchHash']
       definitionHash: AcpRecord['definitionHash']
+      bindingHash: AcpRecord['bindingHash']
       routeModelSet: AcpRecord['routeModelSet']
       routeThinking: AcpRecord['routeThinking']
       launchThinking: AcpRecord['launchThinking']
@@ -273,6 +281,7 @@ export class RouteMoves {
     put('accountBase', before.accountBase)
     put('launchHash', before.launchHash)
     put('definitionHash', before.definitionHash)
+    put('bindingHash', before.bindingHash)
     put('routeModelSet', before.routeModelSet)
     put('routeThinking', before.routeThinking)
     put('launchThinking', before.launchThinking)

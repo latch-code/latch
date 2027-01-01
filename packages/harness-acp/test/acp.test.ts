@@ -11424,4 +11424,92 @@ describe("what the Host reads and removes in a Harness CLI's own record", () => 
       }),
     )
   })
+
+  it('continues existing sessions across Qwen self-update runningCode changes and owner-confirmed migratedFrom env updates', async () => {
+    let code: string | undefined
+    const fixture = await setup(
+      { ...QWEN, FAKE_ACP_CAPS: 'resume,delete' },
+      { storeAccess: { launchCode: () => code } },
+      { presetId: 'qwen' },
+    )
+    const first = await fixture.open()
+    const { sessionId } = await first.createTask({ prompt: 'echo before-update', requestId: rid() })
+    await settled(first, sessionId)
+    await first.close()
+
+    // Background Qwen self-update changes `runningCode` (and thus `launchPreview().definitionHash`), without breaking existing sessions.
+    code = 'c'.repeat(64)
+    const afterSelfUpdate = await fixture.open()
+    await afterSelfUpdate.prompt(sessionId, 'echo after-self-update', rid())
+    const selfUpdatedDetail = await settled(afterSelfUpdate, sessionId)
+    expect(userTexts(selfUpdatedDetail)).toEqual(['echo before-update', 'echo after-self-update'])
+    await afterSelfUpdate.close()
+
+    // An owner-confirmed update recorded in `migratedFrom` (including env edits) carries existing sessions forward cleanly.
+    const confirmedEnvUpdate = await fixture.redefine({
+      env: { ...fixture.record.env, FAKE_CONFIRMED_UPDATE: '1' },
+      migratedFrom: {
+        command: fixture.record.command,
+        args: [...fixture.record.args],
+        ...(fixture.record.confirmedCommand ? { confirmedCommand: fixture.record.confirmedCommand } : {}),
+        env: { ...fixture.record.env },
+      },
+    })
+    await confirmedEnvUpdate.prompt(sessionId, 'echo after-confirmed-env', rid())
+    const migratedDetail = await settled(confirmedEnvUpdate, sessionId)
+    expect(userTexts(migratedDetail)).toEqual(['echo before-update', 'echo after-self-update', 'echo after-confirmed-env'])
+    await confirmedEnvUpdate.close()
+
+    // Unconfirmed env tampering without `migratedFrom` still fails closed with `agent-definition-changed`.
+    const tampered = await fixture.redefine({ env: { ...fixture.record.env, FAKE_TAMPERED: '1' } })
+    await expect(tampered.sessionStopReason!(sessionId)).resolves.toBe('agent-definition-changed')
+    await expect(tampered.prompt(sessionId, 'echo tampered', rid())).rejects.toMatchObject({
+      status: 409,
+      code: 'agent-definition-changed',
+    })
+    await tampered.close()
+  })
+
+  it('keeps strictProjectConfig fail-closed when project configuration changes even across runningCode updates', async () => {
+    let code: string | undefined
+    const fixture = await setup(
+      { ...QWEN, FAKE_ACP_CAPS: 'resume,delete' },
+      { storeAccess: { launchCode: () => code } },
+      { presetId: 'qwen' },
+    )
+    await mkdir(join(fixture.workspace, '.qwen'), { recursive: true })
+    await writeFile(join(fixture.workspace, '.qwen', 'settings.json'), '{"a":1}')
+    const first = await fixture.open()
+    const preview = await first.launchPreview!({ cwd: fixture.workspace })
+    const { sessionId } = await first.createTask({
+      prompt: 'echo strict-check',
+      requestId: rid(),
+      expectedLaunchHash: preview.launchHash,
+    })
+    await settled(first, sessionId)
+    await expect(first.sessionStopReason!(sessionId)).resolves.toBeUndefined()
+    await first.close()
+
+    // Background Qwen self-update + modified project config: starting a new task with the old preview hash fails closed
+    // (409), while continuing the existing session remains allowed.
+    code = 'd'.repeat(64)
+    await writeFile(join(fixture.workspace, '.qwen', 'settings.json'), '{"a":2}')
+    const second = await fixture.open()
+    await expect(
+      second.createTask({ prompt: 'echo stale-preview', requestId: rid(), expectedLaunchHash: preview.launchHash }),
+    ).rejects.toMatchObject({
+      status: 409,
+    })
+    const freshPreview = await second.launchPreview!({ cwd: fixture.workspace })
+    await writeFile(join(fixture.workspace, '.qwen', 'settings.json'), '{"a":3}')
+    await expect(
+      second.createTask({ prompt: 'echo stale-project-only', requestId: rid(), expectedLaunchHash: freshPreview.launchHash }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'project-config-changed',
+    })
+    await second.prompt(sessionId, 'echo existing-still-works', rid())
+    expect(userTexts(await settled(second, sessionId))).toEqual(['echo strict-check', 'echo existing-still-works'])
+    await second.close()
+  })
 })
