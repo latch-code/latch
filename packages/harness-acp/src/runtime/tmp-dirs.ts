@@ -1,6 +1,6 @@
 /** The private directories of processes, below the runtime's temporary root. */
 import { constants } from 'node:fs'
-import { lstat, mkdir, mkdtemp, open, realpath, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
@@ -80,5 +80,20 @@ export async function assertPrivateDirectory(ctx: RuntimeContext, directory: str
 export async function removeTemporaryDirectory(ctx: RuntimeContext, directory: string): Promise<void> {
   // rm does not follow a link at its last component. A redirected parent would still lead it outside this root.
   await assertPrivateDirectory(ctx, tmpRoot(ctx), '会话临时根目录')
-  await rm(directory, { recursive: true, force: true })
+  const remove = () => rm(directory, { recursive: true, force: true })
+  await remove().catch(async error => {
+    if (!['EACCES', 'EPERM'].includes(codeOf(error) ?? '')) throw error
+    // A tool may leave folders nobody may write into, such as Go's module cache.
+    await openFolders(directory)
+    await remove()
+  })
+}
+
+/** Gives the owner all rights to the folders below and including `directory`; a link is never followed. */
+async function openFolders(directory: string): Promise<void> {
+  const info = await lstat(directory)
+  if (!info.isDirectory()) return
+  await chmod(directory, info.mode | 0o700)
+  for (const entry of await readdir(directory, { withFileTypes: true }))
+    if (entry.isDirectory()) await openFolders(join(directory, entry.name))
 }

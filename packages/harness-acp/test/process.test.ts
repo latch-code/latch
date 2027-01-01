@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { AgentProcess, setProcessLister, setWriteQueueLimit } from '../src/wires/process.ts'
 
 afterEach(() => {
@@ -203,4 +203,55 @@ it('counts the lines on stdout that were no message, and reports them when the p
   const info = await agent.exited
   expect(info.noise).toBe(2)
   expect(info.reason).toBeUndefined()
+})
+
+const child = (script: string) => ({
+  command: process.execPath,
+  args: ['-e', script],
+  cwd: process.cwd(),
+  env: {},
+  maxLineBytes: 1024,
+  redact: (value: string) => value,
+})
+
+it('ends an agent that closed its output and stays, and says it exited by itself', async () => {
+  const records: unknown[] = []
+  const agent = AgentProcess.spawn(child(`console.log('{"last":1}'); require('node:fs').closeSync(1); setInterval(() => {}, 1000)`), {
+    record: row => records.push(row),
+    closed() {},
+  })
+  onTestFinished(() => void agent.stop('kill', 0))
+  const info = await agent.exited
+  expect(info.signal).toBe('SIGTERM')
+  expect(info.reason).toBeUndefined()
+  expect(records).toEqual([{ last: 1 }])
+})
+
+it('leaves one alone that speaks elsewhere and closed its output', async () => {
+  const agent = AgentProcess.spawn(child(`require('node:fs').closeSync(1); setTimeout(() => process.exit(7), 800)`), {
+    text() {},
+    closed() {},
+  })
+  onTestFinished(() => void agent.stop('kill', 0))
+  expect(await agent.exited).toMatchObject({ code: 7, signal: null })
+})
+
+it('writes no half of a surrogate pair, and changes nothing that only looks like one', async () => {
+  const sent = { half: 'a\ud83d', other: '\udc00b', pair: '😀', typed: '\\ud83d', both: '\\\ud83d' }
+  const back = await new Promise<Record<string, unknown>>(resolve => {
+    const agent = AgentProcess.spawn(child(`process.stdin.pipe(process.stdout)`), { record: resolve, closed() {} })
+    onTestFinished(() => void agent.stop('kill', 0))
+    agent.write(sent)
+  })
+  expect(back).toEqual({ half: 'a\ufffd', other: '\ufffdb', pair: '😀', typed: '\\ud83d', both: '\\\ufffd' })
+})
+
+it('reads a batch on one line as its messages', async () => {
+  const records: unknown[] = []
+  const agent = AgentProcess.spawn(child(`console.log('[{"id":1},{"id":2},3]'); console.log('[4]')`), {
+    record: row => records.push(row),
+    closed() {},
+  })
+  expect((await agent.exited).noise).toBe(1)
+  expect(records).toEqual([{ id: 1 }, { id: 2 }])
 })

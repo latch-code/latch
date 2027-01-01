@@ -92,7 +92,7 @@ const shape: Arbitrary<Shape> = gen.freq<Shape>(
 
 const JUNK = [
   '[]',
-  '[{"id":0,"result":1}]',
+  '[{"id":0,"result":1}',
   '7',
   '"text"',
   'null',

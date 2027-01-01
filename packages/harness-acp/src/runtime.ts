@@ -330,6 +330,7 @@ import {
   routeSummary,
 } from './runtime/route-check.ts'
 import { RouteMoves } from './runtime/route-move.ts'
+import { retryStart } from './runtime/start-retry.ts'
 import { attachmentsReach, awaitPromptTurn, TurnSteering } from './runtime/steer.ts'
 import { ensureSubagentPlace, promptWaitsSubagents, stopInPromptSubagentPoll, SubagentWaits } from './runtime/subagent-waits.ts'
 import { makeTemporaryDirectory, prepareTmpDir, removeTemporaryDirectory, tmpDirFor, tmpRoot } from './runtime/tmp-dirs.ts'
@@ -367,6 +368,7 @@ import {
   type Run,
   type Scope,
 } from './runtime/types.ts'
+import { UnknownNotifications } from './runtime/unknown-notifications.ts'
 import {
   imageTool,
   preserveLegacyPlan,
@@ -428,6 +430,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   readonly telemetry: Telemetry
   /** Traces still being written, for `close` to wait on. */
   private readonly traces = new Set<ProtocolTrace>()
+  private readonly unknownNotifications: UnknownNotifications
   /** Every gateway token a process of this runtime was given, so that none is repeated in what it says. */
   private readonly tokens = new Set<string>()
   private readonly permanentTokens = new Set<string>()
@@ -587,6 +590,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       clock: this.clock,
       workspaceRoot: this.workspaceRoot,
     }
+    this.unknownNotifications = new UnknownNotifications(agent.id, this.redact, limits.log)
     this.writePump = new WritePump(this)
     this.proposals = new Proposals(this.context, this)
     this.quotaReads = new QuotaReads(this.context, this)
@@ -4689,33 +4693,47 @@ export class AgentRuntime implements Bridge, SizedBridge {
           return
         }
       }
-      run.sent = true
-      if (binding.live.gateway) {
-        run.gatewayMark = binding.live.gateway.requests()
-        // Requests between turns belong to none; this turn counts from here.
-        binding.live.gateway.takeTurn()
-      }
-      this.phase(run, 'model')
-      this.notify(run.taskId)
-      const promptTurn = this.selection.profile?.promptSteer ? ({} as PromptTurn) : undefined
-      const answer: Promise<unknown> = binding.live.wire.request(
-        'session/prompt',
-        { sessionId: binding.acpSessionId, prompt: blocks },
-        undefined,
-        undefined,
-        promptTurn || this.selection.profile?.reactiveSubagentWakeup ? result => this.onPromptResult(run, answer, result) : undefined,
-        {
-          ...(run.userText === undefined ? {} : { userText: run.userText }),
-          ...(run.userMessageId ? { messageId: run.userMessageId } : {}),
-        },
-      )
-      if (promptTurn) {
+      const send = (): Promise<unknown> => {
+        run.sent = true
+        if (binding.live.gateway) {
+          run.gatewayMark = binding.live.gateway.requests()
+          // Requests between turns belong to none; this turn counts from here.
+          binding.live.gateway.takeTurn()
+        }
+        this.phase(run, 'model')
+        this.notify(run.taskId)
+        const promptTurn = this.selection.profile?.promptSteer ? ({} as PromptTurn) : undefined
+        const answer: Promise<unknown> = binding.live.wire.request(
+          'session/prompt',
+          { sessionId: binding.acpSessionId, prompt: blocks },
+          undefined,
+          undefined,
+          promptTurn || this.selection.profile?.reactiveSubagentWakeup ? result => this.onPromptResult(run, answer, result) : undefined,
+          {
+            ...(run.userText === undefined ? {} : { userText: run.userText }),
+            ...(run.userMessageId ? { messageId: run.userMessageId } : {}),
+          },
+        )
+        if (!promptTurn) return answer
         promptTurn.current = answer
         run.promptTurn = promptTurn
+        return awaitPromptTurn(promptTurn)
       }
+      const answered = send()
       if (brief) this.briefSent(run, brief)
       if (note) this.noteSent(run, note)
-      let result = run.promptTurn ? await awaitPromptTurn(run.promptTurn) : await answer
+      let result = await answered.catch(async (error: unknown) => {
+        if (!this.forgotSession(run, binding.live, error)) throw error
+        // Nothing of the turn happened: until the prompt goes again a stop withdraws it, as before the first time.
+        binding.live.sessions.delete(binding.acpSessionId)
+        run.sent = false
+        binding = await this.attach(run.taskId)
+        if (run.cancelRequested) throw cancelledBeforeSend()
+        run.live = binding.live
+        run.acpSessionId = binding.acpSessionId
+        this.holdIdle(binding.live)
+        return send()
+      })
       const AUTO_CONTINUE_MAX = 3
       let continuations = 0
       while (
@@ -4814,6 +4832,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
       await this.toolsSettled(run, notes)
       this.finishTurn(run, status, [...run.notes, ...notes])
     }
+  }
+
+  /** The process answers a prompt by not knowing the session it opened, before anything came of it: it can open it again. */
+  private forgotSession(run: Run, live: Live, error: unknown): boolean {
+    return (
+      error instanceof RpcError
+      && error.code === RPC.notFound
+      && run.firstOutputAt === undefined
+      && !run.cancelRequested
+      && !run.recordConsultationGuard
+      && !live.wire.stopping
+      && (live.capabilities.resume || live.capabilities.load)
+    )
   }
 
   /** A handoff or the first wakeup chunk can follow end_turn in the same read, before the prompt promise resumes. */
@@ -5436,7 +5467,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
         const spawnController = new AbortController()
         this.spawningControllers.set(key, spawnController)
-        const spawn = this.spawnProcess(key, cwd, confirmed, spawnController.signal).finally(() => {
+        const starting = AbortSignal.any([spawnController.signal, this.lifetime.signal])
+        const spawn = retryStart(() => this.spawnProcess(key, cwd, confirmed, spawnController.signal), starting).finally(() => {
           if (this.spawningControllers.get(key) === spawnController) this.spawningControllers.delete(key)
           if (this.spawning.get(key) === spawn) this.spawning.delete(key)
         })
@@ -5689,7 +5721,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.health.lastError = `无法启动：${clip(detail, 300)}`
         this.limits.log(`${name} 会话 ${key} 启动失败：${clip(detail, 300)}`)
       }
-      throw new AppError(503, 'agent-start-failed', `${name} 启动失败：${detail}`)
+      throw Object.assign(new AppError(503, 'agent-start-failed', `${name} 启动失败：${detail}`), { cause: error })
     }
     if (gateway) {
       // A token outlives neither its process nor a change to the service it names.
@@ -5892,7 +5924,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       )
       this.health.lastError = clip(detail, 300)
       if (!info.stderr) this.limits.log(`${name} 会话 ${key} 启动失败：${clip(detail, 300)}`)
-      throw new AppError(503, 'agent-start-failed', `${name} 启动失败：${detail}${info.stderr ? '。错误输出已记入日志。' : ''}`)
+      throw Object.assign(
+        new AppError(503, 'agent-start-failed', `${name} 启动失败：${detail}${info.stderr ? '。错误输出已记入日志。' : ''}`),
+        { cause: error },
+      )
     }
   }
 
@@ -7360,7 +7395,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
           if (asking.rpcId === parsed.data.requestId) asking.controller.abort()
         }
       }
+      return
     }
+    this.unknownNotifications.note(method, live.agentVersion)
   }
 
   /** One of Latch's own wires speaks for the harness, and what it says of a session is Latch's reading of it. */

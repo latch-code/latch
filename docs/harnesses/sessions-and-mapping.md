@@ -64,7 +64,7 @@ sources:
 | `quota/status*` / `usage_update` / `_latch_context_step` / `PromptResponse.usage` | ACP 原生额度池 `acpQuota`；上下文窗口报告 `TaskDetail.usageReport`、逐轮 `turn.contextWindow` 与自有直连线最近 96 步 `TaskDetail.windowSteps`（网关未报窗口时取服务声明长度）；轮次用量按 `usageScope` 折算 |
 | `session_info_update` / `session/set_title` | 会话标题（在 Latch 里起的名字优先，见[名称同步](commands-and-turns.md#会话命令)）；插件 Harness 声明 `queue.meta` 时更新内存态 `live.harnessQueue` |
 
-带 `id` 的 JSON-RPC 回包若既无 `result` 也无 `error`，当即按内部错误失败并计入非协议噪声行；单行 stdout 超 64 MiB（`overflow`，计入崩溃退避）或 stdin 写队列积压满 64 MiB（`stalled`，当即清空写队列且不计崩溃暂停）时立即终止进程。时钟统一取 `HarnessHostOptions.clock()`。
+带 `id` 的 JSON-RPC 回包若既无 `result` 也无 `error`，当即按内部错误失败并计入非协议噪声行；单行 stdout 超 64 MiB（`overflow`，计入崩溃退避）或 stdin 写队列积压满 64 MiB（`stalled`，当即清空写队列且不计崩溃暂停）时立即终止进程。进程关闭 stdout 却不退出时，250 ms 后结束它，按它自己退出处理。写出的每行保证没有落单的代理项（换成 U+FFFD）；一行 JSON-RPC 批量消息逐条处理。时钟统一取 `HarnessHostOptions.clock()`。
 
 **ACP v2（`wires/acp-v2.ts`）** 在线路内译成 v1 的形状：整段重发的消息按已显示的文字只补差额，`state_update` 结束一轮并带出错误码，工具里的 Git 补丁与终端输出转为 diff 与正文，分叉、标题、附加文件夹与删除按声明的能力启用。自行开始的前台工作按[自己开始的轮次](commands-and-turns.md#harness-自己开始的轮次)处理。
 
@@ -133,13 +133,13 @@ Codex 直连的 `agentMessage.questions` 来自异步消息。它与上述表单
 
 ## 不支持的请求
 
-除 `session/request_permission` 与上述提问外的一切反向请求（含未声明的 `fs/*`、`terminal/*` 及畸形询问）立即回 `-32601` 或 `-32602` 防死锁，每轮每种方法记一次脱敏系统消息（最多 8 种，带附件轮次不写正文）并更新 `TaskSummary.live.unrecognized`（时间不早于已知输出，触发「需要你」提醒）。
+除 `session/request_permission` 与上述提问外的一切反向请求（含未声明的 `fs/*`、`terminal/*` 及畸形询问）立即回 `-32601` 或 `-32602` 防死锁，每轮每种方法记一次脱敏系统消息（最多 8 种，带附件轮次不写正文）并更新 `TaskSummary.live.unrecognized`（时间不早于已知输出，触发「需要你」提醒）。不认识的通知只在 Host 日志记名称，每个 Harness 版本每种一次（最多 50 种），不记内容。
 
 ## 持久化与恢复
 
 - **单会话存储与跨重启锁（`acp-store/`）**：位于 `<数据目录>/harnesses/<agent-id>/acp-store/`（`index.json` + `sessions/<id>.json`，由 `src/store.ts` zod 校验；旧单文件 `acp.json` 首次启动校验迁移后删除；用户消息与 `requestId` 回执在发 `session/prompt` 前同文件原子落盘）。互斥锁 `acp.lock`（0600）记录 PID、打开令牌、开机标识（Linux `boot_id` / macOS `kern.bootsessionuuid`，不受改系统时钟影响）与 Linux PID 命名空间：存活进程持锁回 409 `store-in-use`；仅在「原进程已退出」「开机标识不同」或「同 PID 非本进程令牌且开机标识与 PID 命名空间均相同」三种确证条件下自动接管（跨容器同 PID 1 等无法确认命名空间时拒接管并在 409 指明待手动核删的锁路径；损坏锁回 409 `store-lock-invalid`）。
 - **批写入、流式草稿与行级缓存**：常规状态按 150 ms 合并写盘，纯工具/子 Agent 流式输出按 2 秒合并；尚未成行的流式回复存入 `acp.liveDraft`（按上次写盘耗时 20 倍自适应间隔 2–30 秒，成行同次删草稿；Host 强退重启后沿用同一消息 ID 恢复为 `failed` 尾行，未结工具标结果未知；已 `idle` 会话残留的后台子 Agent 行静默结算为 `unknown` 不改会话状态）。内存消息行读取即冻结，修改经 `rows.ts` `editableRow`/`editableChildRow` 写时复制，配合 `row-json.ts` 全局 128 MiB 未变行 JSON 字节缓存降低长会话落盘开销。
-- **恢复、原生会话清理与附件**：进程退出后续聊先核 `launchHash`，依次试 `session/resume`、`session/load`（丢弃重放历史）并重读权限模式（均不支持回 409 `harness-session-lost`，缺指纹回 409 `l3-confirmation-missing`）。删除会话从新到旧清理 `earlierSessionIds`（Agent 声明 `session/delete`、Grok `_x.ai/session/delete`、Qwen `deleteSession`、Antigravity 1.5.19+ `agy conversations clean --yes <标准UUID>`、Cursor ACP 目录、Claude 存储进程、Codex 空目录临时进程、Kilo/MiMo 的 `session delete` 及下节 goose/DSH 存储；Agent 回答已找不到该会话时算作已删除；项目已移出列表时不为需进工作目录的 CLI 起删除进程）。仅 `HistoryImportRule.deletes`（Claude 与 Antigravity）支持删除对话框单次勾选 `DELETE /tasks/:id?original=1`（先写 `history.original.deleted` 审计）连删接入原会话。Host 队列仅在 `end_turn`（`runOutcome=completed`）后自动派发。附件按当次进程握手 `promptCapabilities`（图片 base64 / ≤ 256 KiB 文本 `embeddedContext`）或落入会话私有附件目录以末尾路径块交付（带附件会话不记 stderr 与 RPC 回显）。
+- **恢复、原生会话清理与附件**：进程退出后续聊先核 `launchHash`，依次试 `session/resume`、`session/load`（丢弃重放历史）并重读权限模式（均不支持回 409 `harness-session-lost`，缺指纹回 409 `l3-confirmation-missing`）。进程还在却答已找不到它打开过的会话、且本轮尚无输出时，在同一进程重新打开一次并重发这条提示，仍找不到才算丢失。删除会话从新到旧清理 `earlierSessionIds`（Agent 声明 `session/delete`、Grok `_x.ai/session/delete`、Qwen `deleteSession`、Antigravity 1.5.19+ `agy conversations clean --yes <标准UUID>`、Cursor ACP 目录、Claude 存储进程、Codex 空目录临时进程、Kilo/MiMo 的 `session delete` 及下节 goose/DSH 存储；Agent 回答已找不到该会话时算作已删除；项目已移出列表时不为需进工作目录的 CLI 起删除进程）。仅 `HistoryImportRule.deletes`（Claude 与 Antigravity）支持删除对话框单次勾选 `DELETE /tasks/:id?original=1`（先写 `history.original.deleted` 审计）连删接入原会话。Host 队列仅在 `end_turn`（`runOutcome=completed`）后自动派发。附件按当次进程握手 `promptCapabilities`（图片 base64 / ≤ 256 KiB 文本 `embeddedContext`）或落入会话私有附件目录以末尾路径块交付（带附件会话不记 stderr 与 RPC 回显）。
 
 ## CLI 自己的存储
 

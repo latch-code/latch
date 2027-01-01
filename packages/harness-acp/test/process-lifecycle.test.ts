@@ -1,10 +1,12 @@
-import { chmod, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import { join } from 'node:path'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { loginFinished } from '../src/index.ts'
-import { alive, fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
+import type { RuntimeContext } from '../src/runtime/context.ts'
+import { removeTemporaryDirectory } from '../src/runtime/tmp-dirs.ts'
+import { assistantText, alive, fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
 
 // When a session's process is ended, replaced or asked again, through the real driver.
 
@@ -137,3 +139,108 @@ it('releases the idle processes of a definition once its login is over, and no w
   expect((await settled(bridge, idle[0]!)).summary.status).toBe('idle')
   void bridge.cancel(busy)
 })
+
+describe('a process that forgot the session it opened', () => {
+  // Answers as many prompts as its first argument says by not knowing the session, then with what it was asked so far.
+  const AGENT = `
+    const [forgets, resumes] = process.argv.slice(1)
+    const asked = []
+    let forgotten = 0
+    const frame = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n')
+    const say = text => frame({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line)
+      if (id === undefined) return
+      if (method === 'initialize') return frame({ id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } })
+      asked.push(method.slice('session/'.length))
+      if (method === 'session/new') return frame({ id, result: { sessionId: 's' } })
+      if (method === 'session/resume') return resumes === 'hangs' ? undefined : frame({ id, result: {} })
+      if (method !== 'session/prompt') return
+      if (resumes === 'late') say('begun')
+      if (forgotten++ < Number(forgets)) return frame({ id, error: { code: -32002, message: 'Session not found' } })
+      say(asked.join(' '))
+      frame({ id, result: { stopReason: 'end_turn' } })
+    })
+  `
+  const turn = async (...args: string[]) => {
+    const fixture = await fakeAgent({}, {}, { args: ['-e', AGENT, ...args] })
+    const bridge = await fixture.open()
+    return { bridge, sessionId: await fixture.start(bridge, 'one') }
+  }
+
+  it('is asked to open it once more and given the prompt again, and only then is it lost', async () => {
+    const found = await turn('1')
+    const detail = await settled(found.bridge, found.sessionId)
+    expect(detail.messages.map(message => message.text)).toEqual(['one', 'new prompt resume prompt'])
+    expect(detail.summary.status).toBe('idle')
+
+    const lost = await turn('2')
+    const failed = await settled(lost.bridge, lost.sessionId)
+    expect([failed.summary.status, systemText(failed)]).toEqual(['failed', 'Fake 找不到这个会话，请新建会话。'])
+    expect(assistantText(failed)).toBe('')
+  })
+
+  it('is not given a prompt again that it had begun to answer', async () => {
+    const { bridge, sessionId } = await turn('1', 'late')
+    const detail = await settled(bridge, sessionId)
+    expect([detail.summary.status, assistantText(detail)]).toEqual(['failed', 'begun'])
+  })
+
+  it('can be stopped while it opens the session again', async () => {
+    const { bridge, sessionId } = await turn('1', 'hangs')
+    await vi.waitFor(async () => expect((await bridge.detail(sessionId)).activity?.phase).toBe('model'))
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(await bridge.cancel(sessionId)).toBe(true)
+    const detail = await bridge.detail(sessionId)
+    expect([detail.summary.status, systemText(detail)]).toEqual(['cancelled', ''])
+  })
+})
+
+it('says the name of a notification it does not know once, and nothing of what it holds', async () => {
+  const AGENT = `
+    const frame = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n')
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line)
+      if (method === 'initialize') return frame({ id, result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: 'fake', version: '1.2.3' } } })
+      if (method === 'session/new') return frame({ id, result: { sessionId: 's' } })
+      if (method !== 'session/prompt') return
+      for (let index = 0; index < 60; index++) {
+        frame({ method: 'vendor/news', params: { private: 'words' } })
+        frame({ method: 'vendor/' + index + '\\u001b[2J' + 'x'.repeat(500), params: {} })
+      }
+      frame({ id, result: { stopReason: 'end_turn' } })
+    })
+  `
+  const fixture = await fakeAgent({}, {}, { args: ['-e', AGENT] })
+  const bridge = await fixture.open()
+  await settled(bridge, await fixture.start(bridge, 'one'))
+  const said = fixture.diagnostics.filter(line => line.includes('不认识的通知'))
+  expect(said[0]).toBe('Harness fake 1.2.3 发来 Latch 不认识的通知 vendor/news，已忽略。')
+  expect(said).toHaveLength(50)
+  expect(Math.max(...said.map(line => line.length))).toBeLessThan(200)
+  expect(said.join('')).not.toMatch(/words|\u001b/u)
+})
+
+it.skipIf(process.platform === 'win32')(
+  'removes a temporary directory with folders nobody may write into, and touches nothing a link leads to',
+  async () => {
+    const root = await realpath(await mkdtemp(join(os.tmpdir(), 'latch-tmp-')))
+    const outside = join(root, 'outside')
+    const directory = join(root, 'tmp', 'session')
+    const locked = [join(directory, 'cache', 'module'), join(directory, 'cache'), outside]
+    onTestFinished(async () => {
+      for (const path of locked.reverse()) await chmod(path, 0o700).catch(() => {})
+      await rm(root, { recursive: true, force: true })
+    })
+    await mkdir(join(root, 'tmp'), { mode: 0o700 })
+    await mkdir(locked[0]!, { recursive: true })
+    await mkdir(outside)
+    await writeFile(join(locked[0]!, 'file.go'), '')
+    await symlink(outside, join(locked[0]!, 'link'))
+    for (const path of locked) await chmod(path, 0o555)
+    const context = { options: { tmpRoot: join(root, 'tmp') }, agent: { name: 'Fake' } } as unknown as RuntimeContext
+    await removeTemporaryDirectory(context, directory)
+    await expect(lstat(directory)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await lstat(outside)).mode & 0o777).toBe(0o555)
+  },
+)

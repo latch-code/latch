@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Socket } from 'node:net'
 import type { Readable, Writable } from 'node:stream'
 import { timedSync } from '@latch-code/core/node-kit'
@@ -114,6 +114,8 @@ export function setWriteQueueLimit(next: number | undefined): void {
 }
 /** After the leader exits, a grandchild could hold the pipes open; stop waiting for them. */
 const CLOSE_FALLBACK_MS = 2_000
+/** An agent that closed its stdout says nothing more: how long its own exit has, and then its SIGTERM. */
+const OUTPUT_END_MS = 250
 const PROCESS_LIST_MS = 2_000
 
 /** `pid ppid pgid` lines of every process, or undefined when they cannot be read. Replaced in tests. */
@@ -288,6 +290,9 @@ export class AgentProcess {
   private spawnError?: string
   private info?: ExitInfo
   private fallback?: NodeJS.Timeout
+  private outputEnd?: NodeJS.Timeout
+  /** It was ended for having closed its stdout, which reads as an exit of its own. */
+  private gaveUp = false
 
   private constructor(
     private readonly child: ChildProcessWithoutNullStreams,
@@ -303,6 +308,8 @@ export class AgentProcess {
     })
     if (events.record || events.text)
       child.stdout.on('data', (chunk: Buffer) => timedSync('agent.output', () => this.onData(chunk), chunk.length))
+    // A program that speaks elsewhere (`text`) may close it.
+    if (!events.text) child.stdout.on('end', () => this.onOutputEnd())
     child.stderr.on('data', (chunk: Buffer) => this.onStderr(chunk))
     child.stdin.on('drain', () => this.onDrain())
     // EPIPE after the agent exits is expected; the exit path reports it.
@@ -312,7 +319,10 @@ export class AgentProcess {
     child.on('close', () => this.finish())
   }
 
-  /** Throws only for invalid arguments; launch failures such as ENOENT arrive as an exit with `reason: 'spawn'`. */
+  /**
+   * Throws for invalid arguments and, with a system error's `code`, where the system has nothing left for a process;
+   * launch failures such as ENOENT arrive as an exit with `reason: 'spawn'`.
+   */
   static spawn(spec: SpawnSpec, events: ProcessEvents, options: { endsWithStdin?: boolean } = {}): AgentProcess {
     const child = spawn(spec.command, spec.args, {
       cwd: spec.cwd,
@@ -322,6 +332,11 @@ export class AgentProcess {
       detached: process.platform !== 'win32',
       windowsHide: true,
     })
+    // No descriptors left: the child has no pipes, and its 'error' event follows.
+    if (!child.stdin) {
+      ;(child as ChildProcess).on('error', () => {})
+      throw Object.assign(new Error(`spawn ${spec.command} EMFILE`), { code: 'EMFILE' })
+    }
     const lifeline = child.pid === undefined || process.platform === 'win32' ? undefined : startLifeline(child.pid, spec)
     return new AgentProcess(child, spec, events, options.endsWithStdin ?? true, lifeline)
   }
@@ -359,9 +374,12 @@ export class AgentProcess {
   write(message: unknown): void {
     if (this.info || this.stalled || this.child.stdin.destroyed || this.child.stdin.writableEnded) return
     // Agents that read with line splitters treating U+2028/U+2029 as breaks would otherwise see a torn message.
-    const line = `${JSON.stringify(message)
+    let json = JSON.stringify(message)
       .replace(/\u2028/g, '\\u2028')
-      .replace(/\u2029/g, '\\u2029')}\n`
+      .replace(/\u2029/g, '\\u2029')
+    // Half of a surrogate pair is the one thing JSON writes as `\ud…`, and parsers in other languages refuse the line.
+    if (json.includes('\\ud')) json = json.replace(/\\(?:\\|ud[0-9a-f]{3})/g, escape => (escape === '\\\\' ? escape : '\\ufffd'))
+    const line = `${json}\n`
     this.spec.trace?.line('out', line)
     if (this.blocked) {
       this.queue.push(line)
@@ -527,12 +545,21 @@ export class AgentProcess {
     } catch {
       message = undefined
     }
-    if (!isRecord(message)) {
-      if (this.events.text) this.events.text(text)
-      else this.noise++
-      return
-    }
-    this.events.record?.(message)
+    // A JSON-RPC batch is its messages, one after the other.
+    const records = (this.events.record && Array.isArray(message) ? message : [message]).filter(isRecord)
+    for (const record of records) this.events.record?.(record)
+    if (records.length) return
+    if (this.events.text) this.events.text(text)
+    else this.noise++
+  }
+
+  private onOutputEnd(): void {
+    if (this.info || this.leaderExited || this.reason) return
+    this.outputEnd = setTimeout(() => {
+      if (this.info || this.leaderExited || this.reason) return
+      this.gaveUp = true
+      void this.stop('kill', OUTPUT_END_MS)
+    }, OUTPUT_END_MS)
   }
 
   private onStderr(chunk: Buffer): void {
@@ -552,6 +579,7 @@ export class AgentProcess {
 
   private onExit(code: number | null, signal: NodeJS.Signals | null): void {
     this.leaderExited = true
+    clearTimeout(this.outputEnd)
     this.exitCode = code
     this.exitSignal = signal
     // Helpers left in the group are orphans of a dead agent.
@@ -581,7 +609,7 @@ export class AgentProcess {
       code: this.exitCode,
       signal: this.exitSignal,
       stderr: this.stderrTail(),
-      ...(this.reason ? { reason: this.reason } : {}),
+      ...(this.reason && !this.gaveUp ? { reason: this.reason } : {}),
       ...(this.cause ? { cause: this.cause } : {}),
       ...(this.spawnError ? { error: this.spawnError } : {}),
       ...(this.noise ? { noise: this.noise } : {}),
