@@ -55,6 +55,15 @@ export function configWrite(
   return { method: 'session/set_model', params: { sessionId: acpSessionId, modelId: value } }
 }
 
+/** True when a `StartChoice` represents a permission mode selection. */
+export function isStartModeChoice(
+  task: AcpTask,
+  choice: { configId: string; category?: string | undefined },
+  modeConfigId = modeOption(task)?.id,
+): boolean {
+  return choice.category === 'mode' || choice.configId === LADDER_MODE || (modeConfigId !== undefined && choice.configId === modeConfigId)
+}
+
 export function legacySelector(task: AcpTask, option: SessionConfigOption): boolean {
   return task.acp.configSource === 'legacy' || task.acp.legacySelectors?.includes(option.id) === true
 }
@@ -103,6 +112,50 @@ export class ConfigWrites {
   }
 
   /**
+   * Records (or clears, when `value` matches `currentLive`) a deferred config choice in `task.acp.startConfig` so an
+   * active or attaching turn is never interrupted or blocked with 409.
+   */
+  async deferChoice(
+    task: AcpTask,
+    entry: {
+      configId: string
+      value: string
+      category?: SessionConfigOption['category'] | undefined
+      label: string
+      currentLive?: string | undefined
+      isMode?: boolean | undefined
+    },
+    options: SetConfigOptions,
+    reach: { sent: boolean },
+  ): Promise<void> {
+    const id = task.summary.id
+    options.authorize?.()
+    reach.sent = true
+    const mode = entry.isMode === true || entry.category === 'mode'
+    const others = (task.acp.startConfig ?? []).filter(choice =>
+      mode ? !isStartModeChoice(task, choice, entry.configId) : choice.configId !== entry.configId,
+    )
+    if (entry.currentLive !== undefined && entry.value === entry.currentLive) {
+      if (others.length) task.acp.startConfig = others
+      else delete task.acp.startConfig
+    } else {
+      task.acp.startConfig = [
+        ...others,
+        {
+          configId: entry.configId,
+          value: entry.value,
+          ...(mode ? { category: 'mode' as const } : entry.category ? { category: entry.category } : {}),
+          label: entry.label,
+        },
+      ]
+    }
+    this.host.touch(task)
+    this.host.mark(id)
+    this.host.notify(id)
+    await this.host.flush(id)
+  }
+
+  /**
    * Switches a process-level permission mode. While idle, restarts the process now and confirms the mode; while a turn,
    * approval or child is active, records the choice in `startConfig` so the next turn restarts cleanly without blocking.
    */
@@ -117,26 +170,20 @@ export class ConfigWrites {
       || task.summary.status === 'waiting-approval'
       || hasUnsettledChildren(live, id)
     ) {
-      options.authorize?.()
-      reach.sent = true
       const option = modeOption(task)
-      const configId = option?.id ?? LADDER_MODE
-      const currentLive = option?.currentValue
-      const label = option?.options.find(item => item.value === value)?.name ?? value
-      const others = (task.acp.startConfig ?? []).filter(
-        choice => choice.category !== 'mode' && choice.configId !== configId && choice.configId !== LADDER_MODE,
+      return this.deferChoice(
+        task,
+        {
+          configId: option?.id ?? LADDER_MODE,
+          value,
+          category: 'mode',
+          label: option?.options.find(item => item.value === value)?.name ?? value,
+          currentLive: option?.currentValue,
+          isMode: true,
+        },
+        options,
+        reach,
       )
-      if (currentLive !== undefined && value === currentLive) {
-        if (others.length) task.acp.startConfig = others
-        else delete task.acp.startConfig
-      } else {
-        task.acp.startConfig = [...others, { configId, value, category: 'mode', label }]
-      }
-      this.host.touch(task)
-      this.host.mark(id)
-      this.host.notify(id)
-      await this.host.flush(id)
-      return
     }
     const beforeConfig = structuredClone(task.config)
     this.host.processModeChanges.set(id, { value, ...(options.authorize ? { authorize: options.authorize } : {}) })
@@ -200,7 +247,9 @@ export class ConfigWrites {
     const live = this.host.lives.get(id)
     if (live?.initialized && !live.capabilities.resume && !live.capabilities.load)
       throw new AppError(409, 'harness-session-lost', '这个 Harness 不能恢复会话，请在新会话中选择思考。')
-    const model = task.config?.find(item => item.category === 'model')?.currentValue
+    const model =
+      task.acp.startConfig?.find(item => item.category === 'model')?.value
+      ?? task.config?.find(item => item.category === 'model')?.currentValue
     if (!model || !this.context.selection.profile?.launchThinking?.(model)?.options.some(item => item.value === value))
       throw new AppError(400, 'config-value-invalid', '这个模型不支持所选思考设置。')
     if (
@@ -209,21 +258,18 @@ export class ConfigWrites {
       || task.summary.status === 'waiting-approval'
       || hasUnsettledChildren(live, id)
     ) {
-      options.authorize?.()
-      reach.sent = true
-      const label = option.options.find(item => item.value === value)?.name ?? value
-      const others = (task.acp.startConfig ?? []).filter(choice => choice.configId !== option.id)
-      if (option.currentValue === value) {
-        if (others.length) task.acp.startConfig = others
-        else delete task.acp.startConfig
-      } else {
-        task.acp.startConfig = [...others, { configId: option.id, value, category: 'thought_level', label }]
-      }
-      this.host.touch(task)
-      this.host.mark(id)
-      this.host.notify(id)
-      await this.host.flush(id)
-      return
+      return this.deferChoice(
+        task,
+        {
+          configId: option.id,
+          value,
+          category: 'thought_level',
+          label: option.options.find(item => item.value === value)?.name ?? value,
+          currentLive: option.currentValue,
+        },
+        options,
+        reach,
+      )
     }
     const selected = { model, value }
     this.host.launchThinkingChanges.set(id, { selected, ...(options.authorize ? { authorize: options.authorize } : {}) })
@@ -275,9 +321,7 @@ export class ConfigWrites {
     const chosen = task.acp.startConfig
     if (!chosen?.length) return undefined
     const modeOpt = modeOption(task)
-    const pendingMode = chosen.find(
-      choice => choice.category === 'mode' || choice.configId === LADDER_MODE || (modeOpt !== undefined && choice.configId === modeOpt.id),
-    )
+    const pendingMode = chosen.find(choice => isStartModeChoice(task, choice, modeOpt?.id))
     const needsMode = pendingMode !== undefined && this.changesProcessMode(task, pendingMode.value)
     const launchThinkingFn = this.context.selection.profile?.launchThinking
     const model =
@@ -417,10 +461,9 @@ export class ConfigReads {
     const chosen = choice && task.config?.find(option => option.id === configId && option.category === 'model')
     if (choice && chosen) return this.host.routeMoves.readRoute(task, chosen, choice)
     // A deferred next-turn choice saved in `startConfig` is already persisted on the Host.
-    const deferred = task.acp.startConfig?.find(
-      item =>
-        item.configId === configId
-        || (item.category === 'mode' && task.config?.some(option => option.id === configId && isModeOption(task, option))),
+    const isRequestedMode = task.config?.some(option => option.id === configId && isModeOption(task, option)) === true
+    const deferred = task.acp.startConfig?.find(item =>
+      isRequestedMode ? isStartModeChoice(task, item, configId) : item.configId === configId,
     )
     if (deferred) return { kind: 'read', currentValue: deferred.value, asked: deferred.value === value }
     // The private file records what Latch configured. It cannot prove the effective value of the agent's own overrides.

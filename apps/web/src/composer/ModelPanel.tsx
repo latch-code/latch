@@ -1845,7 +1845,19 @@ function useSessionBoard({
 }
 
 /** Only the chip uses the submitted choices. The open panel's rows, current value and writes stay with the live session. */
-function submittedBoardFace(board: Board, submitted: { choice: ComposerChoice; catalog: HostCatalog; hint: string }): Board {
+function submittedBoardFace(
+  board: Board,
+  submitted: { choice: ComposerChoice; catalog: HostCatalog; hint: string; keepSessionFace?: boolean },
+): Board {
+  if (submitted.keepSessionFace) {
+    return {
+      ...board,
+      model: {
+        ...board.model,
+        hint: submitted.hint,
+      },
+    }
+  }
   const { choice, catalog, hint } = submitted
   const harness = findHarness(catalog, choice.harnessId)
   const config = draftConfig(harness, choice.config)?.config
@@ -1885,7 +1897,7 @@ export function SessionModelControl({
 }: SessionBoardProps & {
   lazy?: boolean
   withLevel?: boolean
-  submitted?: { choice: ComposerChoice; catalog: HostCatalog; hint: string } | undefined
+  submitted?: { choice: ComposerChoice; catalog: HostCatalog; hint: string; keepSessionFace?: boolean } | undefined
 }) {
   const board = useSessionBoard(props)
   return (

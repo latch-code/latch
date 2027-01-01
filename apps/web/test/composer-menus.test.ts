@@ -800,6 +800,14 @@ describe('the 权限 panel', () => {
     const unknown = shown(['plan', 'default', 'yolo'])
     expect(unknown.map(([, icon]) => icon)).toEqual(['shield', 'circle', 'square'])
     for (const [, icon] of unknown) expect(MODE_ICONS[icon as keyof typeof MODE_ICONS]).toBeDefined()
+
+    // Overlaying a deferred non-launch mode onto a live `source: 'launch'` option drops stale `source: 'launch'`.
+    const overlaid = withStartChoices(
+      [{ ...option(['default', 'turbo']), currentValue: 'turbo', source: 'launch' as const }],
+      [{ configId: 'mode', value: 'default', category: 'mode', label: 'default' }],
+    )
+    expect(overlaid[0]?.currentValue).toBe('default')
+    expect(overlaid[0]?.source).toBeUndefined()
   })
 })
 

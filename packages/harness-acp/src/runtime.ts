@@ -2682,20 +2682,29 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return
     }
     const run = this.runs.get(sessionId)
-    if (run && !run.sent) {
-      // While a turn is still attaching/starting, record the choice in `startConfig` instead of blocking with 409.
-      options.authorize?.()
-      reach.sent = true
-      const label = option.options.find(item => item.value === value)?.name ?? value
-      const others = (task.acp.startConfig ?? []).filter(
-        choice => choice.configId !== configId && (!mode || (choice.category !== 'mode' && choice.configId !== LADDER_MODE)),
+    const activeLive = this.lives.get(sessionId)
+    const deferForCursorTurn =
+      this.selection.profile?.wire === 'cursor'
+      && (this.busy(sessionId, mode)
+        || task.summary.status === 'running'
+        || task.summary.status === 'waiting-approval'
+        || hasUnsettledChildren(activeLive, sessionId))
+    if ((run && !run.sent) || deferForCursorTurn) {
+      // While a turn is attaching/starting (or running on Cursor's SDK runner, which rejects mid-turn configure with `busy`),
+      // record the choice in `startConfig` instead of blocking or failing.
+      return this.configWrites.deferChoice(
+        task,
+        {
+          configId,
+          value,
+          category: option.category,
+          label: option.options.find(item => item.value === value)?.name ?? value,
+          currentLive: mode || confirmedInTask ? option.currentValue : undefined,
+          isMode: mode,
+        },
+        options,
+        reach,
       )
-      task.acp.startConfig = [...others, { configId, value, ...(option.category ? { category: option.category } : {}), label }]
-      this.touch(task)
-      this.mark(sessionId)
-      this.notify(sessionId)
-      await this.flush(sessionId)
-      return
     }
     await this.assertWorkspace(task)
     // Preparation can yield to a config check; reserve the write only while its process is still free.
@@ -4235,6 +4244,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
           if (size !== undefined && size > 0) run.parentLogStartOffset = size
         }
       }
+      if (!run.recordConsultationGuard && this.state.tasks[run.taskId]?.acp.startConfig?.length) {
+        const lateRefused = await this.applyStart(run.taskId, binding, this.lifetime.signal)
+        if (lateRefused) throw lateRefused
+        await this.verifyMode(run.taskId, binding, this.lifetime.signal)
+        if (run.cancelRequested) {
+          status = 'cancelled'
+          return
+        }
+      }
       run.sent = true
       if (binding.live.gateway) {
         run.gatewayMark = binding.live.gateway.requests()
@@ -5467,16 +5485,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
     try {
       // A session's folders are checked before every start, resume or load of its agent: they change what it receives.
       if (task.summary.folders !== undefined) await this.assertWorkspace(task)
+      const currentRun = this.runs.get(taskId)
+      const canRestartProcess = !currentRun?.sent && (!running || running.wire.stopping || this.canReloadConfig(running))
       if (
-        !this.checking.has(taskId)
+        canRestartProcess
+        && !this.checking.has(taskId)
         && !this.processModeChanges.has(taskId)
         && !this.launchThinkingChanges.has(taskId)
-        && !this.runs.get(taskId)?.recordConsultationGuard
+        && !currentRun?.recordConsultationGuard
       ) {
         rollbackDeferred = await this.configWrites.prepareDeferredProcessSettings(task)
       }
       live = await abortable(this.ensureProcess(taskId, cwd, confirmedOf(task.acp)), signal)
-      rollbackDeferred = undefined
       this.holdIdle(live)
       const current = this.task(taskId).acp.acpSessionId
       // Mode reports while a session is set up and first checked are its starting point, not drift. A bound session
@@ -5488,7 +5508,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const binding = await this.session(taskId, live, signal)
       // 核对 only reads: no start choice and no mode is set, and no turn can follow until it ends; the next turn's
       // binding sets and reads back the mode as always.
-      if (this.checking.has(taskId) || this.processModeChanges.has(taskId) || this.launchThinkingChanges.has(taskId)) return binding
+      if (this.checking.has(taskId) || this.processModeChanges.has(taskId) || this.launchThinkingChanges.has(taskId)) {
+        rollbackDeferred = undefined
+        return binding
+      }
       if (live.consultationRun) this.verifyConsultation(taskId, binding)
       const unrouted = this.routeModel(taskId)
       const refused = unrouted ?? (await this.applyStart(taskId, binding, signal))
@@ -5513,9 +5536,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
         throw refused
       }
+      rollbackDeferred = undefined
       return binding
     } catch (error) {
-      if (rollbackDeferred) await rollbackDeferred().catch(() => {})
+      if (rollbackDeferred) {
+        if (live && live !== running) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
+        await rollbackDeferred().catch(() => {})
+      }
       if (signal.aborted) throw signal.reason
       throw this.publicError(error, live)
     } finally {

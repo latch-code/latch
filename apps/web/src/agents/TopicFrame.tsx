@@ -153,12 +153,27 @@ export function TopicFrame({
       || detail.summary.id !== current
       || ((detail.activity?.phase === 'starting' || detail.activity?.phase === 'tracking')
         && !detail.config?.some(option => option.category === 'mode')))
-  const note = permissionNote(
-    current !== null && !topicStartingWithoutMode ? topicPermission : (freshPermission ?? topicPermission),
+  const unconfirmedTopicMode =
     current !== null
-      && detail?.summary.id === current
-      && helperPermissionBlocked(detail, configFeedback?.kind === 'unknown' ? configFeedback.configId : undefined),
+    && detail?.summary.id === current
+    && helperPermissionBlocked(detail, configFeedback?.kind === 'unknown' ? configFeedback.configId : undefined)
+  const liveTopicPermission =
+    current !== null && topicHarness && detail && shell.active && detail.startChoices?.length
+      ? permissionView({
+          harness: topicHarness,
+          mode: detail.summary.mode,
+          ...(detail.permission ? { permission: detail.permission } : {}),
+          config: detail.config ?? [],
+          access,
+          ...(topicLocked ? { locked: topicLocked } : {}),
+        })
+      : undefined
+  const liveNote = liveTopicPermission ? permissionNote(liveTopicPermission, unconfirmedTopicMode) : undefined
+  const chosenNote = permissionNote(
+    current !== null && !topicStartingWithoutMode ? topicPermission : (freshPermission ?? topicPermission),
+    unconfirmedTopicMode,
   )
+  const note = liveNote?.tone === 'warn' ? liveNote : chosenNote
   const boundary = (topicHarness ?? freshHarness)?.level === 'L3' ? MODE_COPY.firstStart(name).detail : undefined
   const repair = shell.owner && found && !found.available ? () => shell.openSettings('engines') : undefined
   const word = gone ? (

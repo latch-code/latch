@@ -1315,7 +1315,7 @@ function FollowUpButton({
 }) {
   const shownQueue = held ?? defaultQueue
   const Glyph = shownQueue ? ListPlus : SendGlyph
-  const DefaultGlyph = defaultQueue ? ListPlus : SendGlyph
+  const AlternateGlyph = shownQueue ? SendGlyph : ListPlus
   const button = (menu?: MenuTriggerProps) => (
     <button
       {...menu}
@@ -1350,11 +1350,11 @@ function FollowUpButton({
         <Glyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
         <span className="queue-button-label">{shownQueue ? COPY.queue : COPY.sendNow}</span>
       </span>
-      {/* The default's face keeps its room, so a held key centers the alternate face without shifting the row. */}
-      {shownQueue !== defaultQueue && (
+      {/* Reserve the alternate face's width whenever both delivery choices exist, so Mod-hold never shifts the toolbar. */}
+      {choices !== undefined && (
         <span className="queue-button-face queue-button-sizer" aria-hidden="true">
-          <DefaultGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-          <span className="queue-button-label">{defaultQueue ? COPY.queue : COPY.sendNow}</span>
+          <AlternateGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
+          <span className="queue-button-label">{shownQueue ? COPY.sendNow : COPY.queue}</span>
         </span>
       )}
     </button>

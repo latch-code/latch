@@ -4,12 +4,11 @@ import { firstMessageReferences } from '../conversation/conversationDraft.ts'
 import { SHELL_COPY } from './copy.ts'
 import { removeAgentAnswers } from '../core/sessionDrafts.ts'
 import { SIDE_QUESTION_COPY, useCodeSideQuestionEditor, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
 import {
   AUTO_CONTINUE_CONFIG_ID,
-  LADDER_MODE,
   NOT_ACCEPTED_5XX,
   type ModelRef,
   type QueuedPromptContent,
@@ -40,6 +39,7 @@ import {
   draftConfig,
   findHarness,
   harnessName,
+  isModeStartChoice,
   nothingInstalled,
   projectFor,
   sameModel,
@@ -747,6 +747,9 @@ export function SessionComposer({
   )
     ? heldChoices
     : undefined
+  const permissionOpenRef = useRef(false)
+  const modelOpenRef = useRef(false)
+  const activeRunning = runningInfo ?? harnessInfo
   const sessionConfig = withStartChoices(current?.config ?? [], startChoices)
   // The chips show them as a draft would, over what the agent reported, from what the Harness lists: what follows the
   // model is the chosen model's. The open panels stay with the live session, with the choices marked where it offers them.
@@ -755,8 +758,12 @@ export function SessionComposer({
       ? {
           choice: {
             mode: summary.mode ?? 'agent',
-            harnessId: summary.harnessId,
-            config: startPicks(findHarness(catalog, summary.harnessId), startChoices, current?.config),
+            harnessId: activeRunning?.id ?? summary.account ?? summary.harnessId,
+            config: startPicks(
+              findHarness(catalog, activeRunning?.id ?? summary.account ?? summary.harnessId),
+              startChoices,
+              current?.config,
+            ),
           },
           catalog,
         }
@@ -797,27 +804,39 @@ export function SessionComposer({
             access,
             ...(gate.kind === 'open' ? {} : { locked: gate.kind === 'read-only' ? gate.text : SHELL_COPY.noInput }),
           })
-  const pendingModeChoice =
+  const pendingModeChoice = startChoices?.some(choice => isModeStartChoice(choice, current?.config)) === true
+  const hasDeferredModel =
     startChoices?.some(
       choice =>
-        choice.category === 'mode'
-        || choice.configId === LADDER_MODE
-        || (current?.config?.some(option => option.category === 'mode' && option.id === choice.configId) ?? false),
+        choice.category === 'model'
+        || (current?.config?.some(option => option.category === 'model' && option.id === choice.configId) ?? false),
     ) === true
   const pendingModelChoice =
     startChoices?.some(
       choice =>
-        choice.category !== 'mode'
-        && choice.configId !== LADDER_MODE
-        && !(current?.config?.some(option => option.category === 'mode' && option.id === choice.configId) ?? false),
+        !isModeStartChoice(choice, current?.config)
+        && choice.category !== 'collaboration'
+        && !(current?.config?.some(option => option.category === 'collaboration' && option.id === choice.configId) ?? false),
     ) === true
+  // Keep any active full-bypass (`amber` / `data-lock`) warning visible on the trigger chip while the running turn still executes in it.
+  const livePermission =
+    selectedId !== null && summary && pendingModeChoice && shell.active
+      ? permissionView({
+          harness: harnessInfo,
+          mode: summary.mode,
+          ...(current?.permission ? { permission: current.permission } : {}),
+          config: current?.config ?? [],
+          access,
+          ...(gate.kind === 'open' ? {} : { locked: gate.kind === 'read-only' ? gate.text : SHELL_COPY.noInput }),
+        })
+      : undefined
   const shownPermissionSubmitted =
     startingChoice || delegationStart
       ? draftMode
         ? { view: draftMode, hint: shownStartHint }
         : undefined
       : pendingStart && pendingModeChoice && permission
-        ? { view: permission, hint: shownStartHint }
+        ? { view: livePermission?.amber ? livePermission : permission, hint: shownStartHint }
         : undefined
   const chooseOption = (option: SessionConfigOption, value: string) => {
     // A draft keeps the pick for its start; a session takes it now.
@@ -861,7 +880,6 @@ export function SessionComposer({
   const hostCleared = current?.contextCleared === true && current.summary.id === selectedId
   const showControls =
     (speaker === undefined && (selectedId === null || (!!summary && !summary.personal && gate.kind !== 'stopped'))) || personalAgentChat
-  const activeRunning = runningInfo ?? harnessInfo
   const rawAccounts = sessionAccounts(catalog, harnessInfo, activeRunning)
   const filteredAccounts =
     personalAgentChat && activeRunning
@@ -904,27 +922,22 @@ export function SessionComposer({
               return
             }
             if (configBusy.has(selectedId)) return
-            void setConfig(permission.option.id, value, { inPlace: true })
+            void setConfig(permission.option.id, value, { inPlace: () => permissionOpenRef.current })
           },
           ...(permissionPending ? { pending: true } : {}),
           ...(permissionChange && modeId !== undefined && permissionChange.configId === modeId
             ? { feedback: <ConfigFeedback feedback={permissionChange} onRefresh={refreshConfig} /> }
             : {}),
-          ...(selectedId !== null
-            ? {
-                onClose: () => {
-                  clearConfigFeedback(selectedId, [modeId])
-                },
-              }
-            : {}),
-          // A draft's modes come from the same read as its model list, so opening the popover first asks as well.
-          ...(selectedId === null && !newChoicesLocked
-            ? {
-                onOpen: () => {
-                  if (chosenHarness && readsOnPermission(shell.api, chosenHarness, access)) readOnSelect(shell.api, chosenHarness, refresh)
-                },
-              }
-            : {}),
+          onOpen: () => {
+            permissionOpenRef.current = true
+            if (selectedId === null && !newChoicesLocked && chosenHarness && readsOnPermission(shell.api, chosenHarness, access)) {
+              readOnSelect(shell.api, chosenHarness, refresh)
+            }
+          },
+          onClose: () => {
+            permissionOpenRef.current = false
+            if (selectedId !== null) clearConfigFeedback(selectedId, [modeId])
+          },
         }
       : undefined
   const helperBlocked =
@@ -1998,7 +2011,11 @@ export function SessionComposer({
                       startingChoice || delegationStart
                         ? { ...(startingChoice ?? delegationStart)!, hint: shownStartHint }
                         : pendingStart && pendingModelChoice && !summary.modelRoute
-                          ? { ...pendingStart, hint: shownStartHint }
+                          ? {
+                              ...pendingStart,
+                              hint: shownStartHint,
+                              ...(current?.config?.length && !hasDeferredModel ? { keepSessionFace: true } : {}),
+                            }
                           : undefined
                     }
                     catalog={catalog}
@@ -2011,22 +2028,20 @@ export function SessionComposer({
                     busy={configBusy.get(summary.id) ?? null}
                     {...(configFeedback.get(summary.id) ? { feedback: configFeedback.get(summary.id)! } : {})}
                     onRefresh={refreshConfig}
-                    onConfig={(configId, value) => setConfig(configId, value, { inPlace: true })}
+                    onConfig={(configId, value) => setConfig(configId, value, { inPlace: () => modelOpenRef.current })}
                     onOpenChange={open => {
-                      if (open) return
-                      const ids = sessionConfig
-                        .filter(
-                          option =>
-                            option.category === 'model' || option.category === 'thought_level' || option.category === 'model_config',
-                        )
-                        .map(option => option.id)
-                      clearConfigFeedback(summary.id, ids)
+                      modelOpenRef.current = open
+                      if (!open) clearConfigFeedback(summary.id, undefined, modeId)
                     }}
                     {...(runningInfo?.presetId === 'codex'
                     && runningInfo.capabilities.models.accountSwitch
                     && !summary.modelRoute
                     && sessionConfig.some(option => option.category === 'model')
-                      ? { onPickSettings: shell.pickModelSettings, preview: shell.modelPreviews.get(summary.id) }
+                      ? {
+                          onPickSettings: (pick, level, account) =>
+                            shell.pickModelSettings(pick, level, account, () => modelOpenRef.current),
+                          preview: shell.modelPreviews.get(summary.id),
+                        }
                       : {})}
                     onManageModels={manageProviders}
                     locked={gate.kind === 'read-only' ? gate.text : undefined}
@@ -2035,7 +2050,7 @@ export function SessionComposer({
                     accounts={composerAccounts}
                     accountReads={visible && shell.connection === 'connected' ? { access, onRead: refresh } : undefined}
                     catalogueReads={visible && shell.connection === 'connected' ? { access, onRead: refresh } : undefined}
-                    onAccount={(account, configId, value) => setConfig(configId, value, { account, inPlace: true })}
+                    onAccount={(account, configId, value) => setConfig(configId, value, { account, inPlace: () => modelOpenRef.current })}
                     accountBlocked={isActive(summary.status) ? COMPOSER_COPY.accountIdle : undefined}
                   />
                 ) : null}

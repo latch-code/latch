@@ -311,6 +311,15 @@ export function withCliStartMode(
   return config.map(option => (option.category === 'mode' && offers(option, configured) ? { ...option, currentValue: configured } : option))
 }
 
+/** True when a `StartChoiceView` targets the session's permission mode option. */
+export function isModeStartChoice(choice: StartChoiceView, config?: readonly SessionConfigOption[]): boolean {
+  return (
+    choice.category === 'mode'
+    || choice.configId === LADDER_MODE
+    || (config?.some(option => option.category === 'mode' && option.id === choice.configId) ?? false)
+  )
+}
+
 /**
  * A session's options with what the Host still holds of its start (`TaskDetail.startChoices`) in place of what the agent
  * reported, since the next send sets those first. A mode picked from the profile's ladder (`LADDER_MODE`) is the reported mode's.
@@ -323,8 +332,13 @@ export function withStartChoices(
   return config.map(option => {
     const choice =
       choices.find(item => item.configId === option.id)
-      ?? (option.category === 'mode' ? choices.find(item => item.configId === LADDER_MODE) : undefined)
-    return choice && offers(option, choice.value) ? { ...option, currentValue: choice.value } : option
+      ?? (option.category === 'mode' ? choices.find(item => isModeStartChoice(item)) : undefined)
+    if (!choice || !offers(option, choice.value)) return option
+    if (option.category === 'mode' && option.source === 'launch' && choice.value !== option.currentValue) {
+      const { source: _source, ...rest } = option
+      return { ...rest, currentValue: choice.value }
+    }
+    return { ...option, currentValue: choice.value }
   })
 }
 

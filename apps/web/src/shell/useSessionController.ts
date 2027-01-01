@@ -150,6 +150,9 @@ import { defineCopy, useLocale } from '../core/i18n.ts'
 
 /** Refusals of an Agent's home: shown as the chat's own short state, never as a project to pick. */
 const AGENT_HOME_CODES = new Set(['workspace-changed', 'helper-home-unavailable', 'helper-home-overlap', 'helper-home-moved'])
+const ATTACHMENTS_AFTER_TURN_CODE = 'attachments-after-turn'
+const FILE_REFS_AFTER_TURN_CODE = 'file-refs-after-turn'
+type InPlaceFeedback = boolean | (() => boolean)
 
 const COPY = defineCopy(
   {
@@ -1072,7 +1075,7 @@ export function useSessionController({
   const setSubmissionDraft = (text: string) => {
     restoringDraft.current = undefined
     if (inputId !== null) clearAction(inputId)
-    if (!text.trim() && attachmentDraft.items.length === 0) submission.setError('', currentTarget)
+    submission.setError('', currentTarget)
     // A reference whose marker left the text is kept until the draft is sent or let go: undo can bring the marker, and
     // so its chip, back. Only those still in the text count (`mentionChoice.refs`).
     submission.setDraft(text)
@@ -1163,7 +1166,11 @@ export function useSessionController({
       return
     }
     if (sendInputId !== null && sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
-      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget, 'task-running')
+      submission.setError(
+        heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn,
+        sendTarget,
+        heldFileRefs ? FILE_REFS_AFTER_TURN_CODE : ATTACHMENTS_AFTER_TURN_CODE,
+      )
       return
     }
     if (sendInputId !== null) clearAction(sendInputId)
@@ -1213,7 +1220,11 @@ export function useSessionController({
     if (preparingTargetsRef.current.has(sendTarget) || submission.sendingFor(sendTarget)) return false
     if (catalog?.features?.attachments && draftFigures(sendDraftText, sendAttachmentDraft).issue) return false
     if (sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
-      submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget, 'task-running')
+      submission.setError(
+        heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn,
+        sendTarget,
+        heldFileRefs ? FILE_REFS_AFTER_TURN_CODE : ATTACHMENTS_AFTER_TURN_CODE,
+      )
       return false
     }
     clearAction(sendInputId)
@@ -1536,10 +1547,18 @@ export function useSessionController({
     })
   }, [snapshot])
 
+  const activeRunKey = (sessionId: string): string | undefined => {
+    const task = preferDetail && current.summary.id === sessionId ? current.summary : snapshot.tasks.find(item => item.id === sessionId)
+    return task && isActive(task.status) ? (task.runId ?? 'active') : undefined
+  }
+
   // Auto-clear session action errors once their originating run or approval has settled, or the session is gone.
   useEffect(() => {
     if (!actionError) return
-    if (!snapshot.tasks.some(task => task.id === actionError.sessionId) && current?.summary.id !== actionError.sessionId) {
+    if (
+      !snapshot.tasks.some(task => task.id === actionError.sessionId)
+      && !(preferDetail && current.summary.id === actionError.sessionId)
+    ) {
       setActionError(null)
       return
     }
@@ -1547,13 +1566,10 @@ export function useSessionController({
       setActionError(null)
       return
     }
-    if (actionError.runKey !== undefined) {
-      const task =
-        current?.summary.id === actionError.sessionId ? current.summary : snapshot.tasks.find(item => item.id === actionError.sessionId)
-      const liveKey = task && isActive(task.status) ? (task.runId ?? 'active') : undefined
-      if (liveKey !== actionError.runKey) setActionError(null)
+    if (actionError.runKey !== undefined && activeRunKey(actionError.sessionId) !== actionError.runKey) {
+      setActionError(null)
     }
-  }, [actionError, snapshot.tasks, snapshot.approvals, current?.summary])
+  }, [actionError, snapshot.tasks, snapshot.approvals, preferDetail, current?.summary])
 
   // Auto-clear turn-scoped send refusals (`task-running`, held attachments/file refs) once the turn ends or the held item is removed.
   const openSessionError = sessionTarget ? submission.errorFor(sessionTarget) : ''
@@ -1561,8 +1577,8 @@ export function useSessionController({
   useEffect(() => {
     if (!sessionTarget || (!openSessionError && !openSessionErrorCode)) return
     const staleAttachmentWait =
-      openSessionError === COPY.attachmentsAfterTurn && (!active || attachmentFollowUp || sessionAttachments.items.length === 0)
-    const staleFileRefWait = openSessionError === COPY.fileRefsAfterTurn && (!active || !heldFileRefs)
+      openSessionErrorCode === ATTACHMENTS_AFTER_TURN_CODE && (!active || attachmentFollowUp || sessionAttachments.items.length === 0)
+    const staleFileRefWait = openSessionErrorCode === FILE_REFS_AFTER_TURN_CODE && (!active || !heldFileRefs)
     const staleTurnWait = openSessionErrorCode === 'task-running' && !active
     if (staleAttachmentWait || staleFileRefWait || staleTurnWait) {
       submission.setError('', sessionTarget)
@@ -1716,10 +1732,6 @@ export function useSessionController({
     if (id !== inputId) submission.setError('', currentTarget)
     setActionError(previous => (previous?.sessionId === id ? previous : null))
   })
-  const activeRunKey = (sessionId: string): string | undefined => {
-    const task = current?.summary.id === sessionId ? current.summary : snapshot.tasks.find(item => item.id === sessionId)
-    return task && isActive(task.status) ? (task.runId ?? 'active') : undefined
-  }
   const failAction = (sessionId: string, text: string, scope?: { runKey?: string | undefined; approvalId?: string | undefined }) => {
     setActionError({
       sessionId,
@@ -2413,21 +2425,21 @@ export function useSessionController({
     return request
   }
 
-  /** `move`: the change is a move to another account of the session's preset, or a new native session on its own. */
+  /** `options`: an account move, a native session reseed, or `inPlace` popover feedback routing. */
   const setConfig = async (
     configId: string,
     value: string,
-    move?: { account?: string; reseed?: true; inPlace?: true },
+    options?: { account?: string; reseed?: true; inPlace?: InPlaceFeedback },
   ): Promise<boolean> => {
     if (selectedId === null) return false
-    const { inPlace, ...configMove } = move ?? {}
+    const { inPlace, ...configMove } = options ?? {}
     const permission = current?.config?.find(option => option.id === configId)?.category === 'mode'
     const request = beginConfig(selectedId, configId, value, permission ? { ...configMove, blocksSend: 'permission' } : configMove)
-    return request ? sendConfig(selectedId, request, undefined, inPlace === true) : false
+    return request ? sendConfig(selectedId, request, undefined, inPlace ?? false) : false
   }
 
   /** Coalesce only model-panel choices. Permission changes, route changes and receipt retries never enter this queue. */
-  const pickModelSettings = (pick: ModelPick, level?: ModelPick, account?: string) => {
+  const pickModelSettings = (pick: ModelPick, level?: ModelPick, account?: string, inPlace: InPlaceFeedback = true) => {
     const id = selectedId
     if (id === null || current?.summary.id !== id || !access.scopes.has('run')) return
     const model = current.config?.find(option => option.category === 'model')
@@ -2460,7 +2472,7 @@ export function useSessionController({
         },
       )
       scope.sessions.set(id, picks)
-      void sendConfig(id, request, picks, true)
+      void sendConfig(id, request, picks, inPlace)
     }
     if (level) picks.choose(level)
     const preview = picks.preview()
@@ -2482,7 +2494,7 @@ export function useSessionController({
     })
   }
 
-  const sendConfig = async (id: string, first: ConfigRequest, picks?: ModelPicks, inPlace = false): Promise<boolean> => {
+  const sendConfig = async (id: string, first: ConfigRequest, picks?: ModelPicks, inPlace: InPlaceFeedback = false): Promise<boolean> => {
     let request = first
     setConfigBusy(previous => new Map(previous).set(id, first.configId))
     setConfigFeedback(previous => {
@@ -2537,9 +2549,14 @@ export function useSessionController({
       if (configUncertain(cause)) setConfigFeedback(previous => new Map(previous).set(id, unknownFeedback(request)))
       else {
         const text = cause instanceof ApiError && cause.code === 'permission-unverified' ? NOTICE_COPY.configUnverified : inlineError(cause)
-        setConfigFeedback(previous =>
-          new Map(previous).set(id, { kind: 'failed', message: text || COPY.settingUnchanged, configId: request.configId }),
-        )
+        const popoverOpen = typeof inPlace === 'function' ? inPlace() : inPlace
+        if (typeof inPlace === 'function' && !popoverOpen) {
+          setToast({ text: text || COPY.settingUnchanged, tone: 'error' })
+        } else {
+          setConfigFeedback(previous =>
+            new Map(previous).set(id, { kind: 'failed', message: text || COPY.settingUnchanged, configId: request.configId }),
+          )
+        }
         if (!inPlace && text && !(cause instanceof ApiError && isSessionStopCode(cause.code))) {
           const runKey = cause instanceof ApiError && cause.code === 'task-running' ? (activeRunKey(id) ?? 'active') : undefined
           failAction(id, text, { runKey })
@@ -2577,10 +2594,11 @@ export function useSessionController({
   }
 
   /** Clears a settled failure inside a closed popover while leaving unknown outcomes intact for 核对. */
-  const clearConfigFeedback = (id: string, configIds?: readonly (string | undefined)[]) => {
+  const clearConfigFeedback = (id: string, configIds?: readonly (string | undefined)[], excludeConfigId?: string) => {
     setConfigFeedback(previous => {
       const row = previous.get(id)
       if (row?.kind !== 'failed') return previous
+      if (excludeConfigId !== undefined && row.configId === excludeConfigId) return previous
       if (configIds && !feedbackFor(row, configIds)) return previous
       const next = new Map(previous)
       next.delete(id)
@@ -3230,6 +3248,16 @@ export function useSessionController({
     setStartRevision(previous => previous + 1)
     return true
   }
+  const localizeTurnWaitError = (text: string, code: string | undefined): string =>
+    code === FILE_REFS_AFTER_TURN_CODE ? COPY.fileRefsAfterTurn : code === ATTACHMENTS_AFTER_TURN_CODE ? COPY.attachmentsAfterTurn : text
+  const rawSessionError = sessionTarget ? submission.errorFor(sessionTarget) : ''
+  const rawSessionErrorCode = sessionTarget ? submission.errorCodeFor(sessionTarget) : undefined
+  const localizedSubmission = useMemo(() => {
+    void locale
+    const currentCode = submission.errorCode
+    const currentText = localizeTurnWaitError(submission.error, currentCode)
+    return currentText === submission.error ? submission : { ...submission, error: currentText }
+  }, [submission, locale])
   const sessionPending = sessionTarget ? submission.pendingFor(sessionTarget) : null
   const sessionSending = sessionTarget ? submission.sendingFor(sessionTarget) : false
   const sessionPreparing = sessionTarget ? preparingTargets.has(sessionTarget) : false
@@ -3274,8 +3302,8 @@ export function useSessionController({
       abandoning: sessionPending !== null && abandoningIds.has(sessionPending.requestId),
       pendingReason: submission.reasonFor(sessionPending?.requestId),
       sendingElsewhere: submission.isSendingElsewhere(sessionPending?.requestId),
-      error: sessionTarget ? submission.errorFor(sessionTarget) : '',
-      errorCode: sessionTarget ? submission.errorCodeFor(sessionTarget) : undefined,
+      error: localizeTurnWaitError(rawSessionError, rawSessionErrorCode),
+      errorCode: rawSessionErrorCode,
       sendingMessage: sessionOutgoing,
       sendingView: sendingMessageFor(snapshot, sessionOutgoing, selectedId, current),
     },
@@ -3410,7 +3438,7 @@ export function useSessionController({
     reading,
     prefetchSession,
     stopSession,
-    submission,
+    submission: localizedSubmission,
     choice,
     attachmentDraft,
     fileMentions,

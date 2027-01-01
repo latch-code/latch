@@ -187,3 +187,40 @@ test('a change refused while a turn is starting is a failed change, not an unkno
   expect(await f.owner.json(`${f.path}/config`, { method: 'POST', body: input() })).toEqual({ accepted: true })
   expect(await f.calls()).toBe(1)
 })
+
+test('confirms deferred startChoices receipts and uses effective deferred prior on consecutive mid-turn changes', async () => {
+  const f = await fixture()
+  let deferredValue: string | undefined = 'workspace-write'
+  const origHead = f.host.host.bridge.detailHead.bind(f.host.host.bridge)
+  vi.spyOn(f.host.host.bridge, 'detailHead').mockImplementation(async id => {
+    const head = await origHead(id)
+    if (id !== f.sessionId || !deferredValue) return head
+    return {
+      ...head,
+      startChoices: [{ configId: 'mode', value: deferredValue, category: 'mode', label: deferredValue }],
+    }
+  })
+  vi.spyOn(f.host.host.bridge, 'setConfig').mockImplementationOnce(async () => {
+    deferredValue = 'workspace-write'
+  })
+  const first = { requestId: randomUUID(), configId: 'mode', value: 'workspace-write' }
+  expect(await f.owner.json(`${f.path}/config`, { method: 'POST', body: first })).toEqual({ accepted: true })
+  expect(await f.owner.json(`${f.path}/config-requests/${first.requestId}`)).toEqual({ state: 'applied' })
+
+  // Second consecutive change (`workspace-write -> danger-full-access`) throws an uncertain timeout while `startChoices` stays `workspace-write`.
+  vi.spyOn(f.host.host.bridge, 'setConfig').mockRejectedValueOnce(new AppError(504, 'agent-timeout', 'timed out'))
+  vi.spyOn(f.host.host.bridge, 'readConfig').mockResolvedValueOnce({
+    kind: 'read',
+    currentValue: 'workspace-write',
+    asked: false,
+  })
+  const second = { requestId: randomUUID(), configId: 'mode', value: 'danger-full-access' }
+  expect((await f.owner.request(`${f.path}/config`, { method: 'POST', body: second })).status).toBe(503)
+  // Because `prior` recorded the effective deferred `'workspace-write'` (not `'read-only'`), 核对 settles `second` as `'failed'`.
+  expect(
+    await f.owner.json(`${f.path}/config-requests/${second.requestId}/check`, {
+      method: 'POST',
+      body: { configId: 'mode', value: 'danger-full-access' },
+    }),
+  ).toEqual({ state: 'failed' })
+})

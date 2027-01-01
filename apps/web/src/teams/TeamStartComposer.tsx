@@ -540,6 +540,7 @@ export function TeamStartComposer({
               value={draftText}
               onChange={(value, caret) => {
                 setCompletion({ draft: value, at: caret })
+                if (status.state === 'refused') forget()
                 setSubmissionDraft(value)
               }}
               onCaret={(at, value) => setCompletion({ draft: value, at })}

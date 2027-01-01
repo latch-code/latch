@@ -669,16 +669,16 @@ describe('queued follow-up presentation', () => {
       const editor = host.querySelector<HTMLElement>('.cm-content')!
       editor.focus()
       expect(shownLabel()).toBe('立即发送')
-      expect(sizerLabel()).toBeUndefined()
+      expect(sizerLabel()).toBe('排队')
 
       // Bare Shift never flips the follow-up button.
       act(() => {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true, bubbles: true }))
       })
       expect(shownLabel()).toBe('立即发送')
-      expect(sizerLabel()).toBeUndefined()
+      expect(sizerLabel()).toBe('排队')
 
-      // Holding Mod previews 排队 while keeping the default face as a hidden sizer.
+      // Holding Mod previews 排队 while keeping 立即发送 as a hidden sizer.
       hold()
       expect(shownLabel()).toBe('排队')
       expect(sizerLabel()).toBe('立即发送')
@@ -696,7 +696,21 @@ describe('queued follow-up presentation', () => {
       expect(shownLabel()).toBe('排队')
       act(() => window.dispatchEvent(new MouseEvent('pointermove', { ctrlKey: false, bubbles: true })))
       expect(shownLabel()).toBe('立即发送')
-      expect(sizerLabel()).toBeUndefined()
+      expect(sizerLabel()).toBe('排队')
+
+      // When followUpDefault is 'queue', the hidden sizer reserves 立即发送 at rest so holding Mod causes zero width shift.
+      act(() => root.render(composer({ queueable: true, steerable: true, followUpDefault: 'queue', onSubmit, onQueue })))
+      editor.focus()
+      expect(shownLabel()).toBe('排队')
+      expect(sizerLabel()).toBe('立即发送')
+      hold()
+      expect(shownLabel()).toBe('立即发送')
+      expect(sizerLabel()).toBe('排队')
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', code: 'ControlLeft', ctrlKey: false, bubbles: true }))
+      })
+      act(() => root.render(composer({ queueable: true, steerable: true, onSubmit, onQueue })))
+      editor.focus()
 
       // Leaving the composer clears the preview.
       hold()

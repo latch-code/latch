@@ -3563,10 +3563,20 @@ it('allows switching process-restarting turbo mode mid-turn without blocking and
 
   // Switching to turbo mid-turn succeeds without interrupting the running turn and records startChoices.
   await expect(bridge.setConfig!(started.sessionId, runningMode!.id, 'turbo')).resolves.toBeUndefined()
+  // Also switching the live model mid-turn after deferring turbo must NOT prematurely restart or trigger permission-unverified.
+  const runningModel = running.config?.find(option => option.category === 'model')
+  const altModel = runningModel?.options.find(item => item.value !== runningModel.currentValue)?.value
+  if (runningModel && altModel) {
+    await expect(bridge.setConfig!(started.sessionId, runningModel.id, altModel)).resolves.toBeUndefined()
+  }
   const afterSwitch = await bridge.detail(started.sessionId)
   expect(afterSwitch.summary.status).toBe('running')
+  expect(afterSwitch.summary.permissionDrift).toBeUndefined()
   expect(afterSwitch.startChoices).toEqual(expect.arrayContaining([expect.objectContaining({ configId: runningMode!.id, value: 'turbo' })]))
   expect(afterSwitch.config?.find(option => option.category === 'mode')?.currentValue).toBe('default')
+  if (runningModel && altModel) {
+    expect(afterSwitch.config?.find(option => option.category === 'model')?.currentValue).toBe(altModel)
+  }
   await expect(bridge.readConfig!(started.sessionId, runningMode!.id, 'turbo')).resolves.toEqual({
     kind: 'read',
     currentValue: 'turbo',
@@ -3585,11 +3595,14 @@ it('allows switching process-restarting turbo mode mid-turn without blocking and
     source: 'launch',
   })
 
-  // Reverse direction: while running in turbo, switching to auto succeeds mid-turn without false drift,
+  // Reverse direction: while running in turbo, switching to auto AND switching model mid-turn succeeds without false drift,
   // then the next turn restarts without --dangerously-skip-permissions and lands on auto.
   await bridge.prompt(started.sessionId, 'hold-turn turn three in turbo', 'req-deferred-mode-3')
   await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'running')
   await expect(bridge.setConfig!(started.sessionId, runningMode!.id, 'auto')).resolves.toBeUndefined()
+  if (runningModel && runningModel.currentValue) {
+    await expect(bridge.setConfig!(started.sessionId, runningModel.id, runningModel.currentValue)).resolves.toBeUndefined()
+  }
   const midTurbo = await bridge.detail(started.sessionId)
   expect(midTurbo.summary.status).toBe('running')
   expect(midTurbo.summary.permissionDrift).toBeUndefined()

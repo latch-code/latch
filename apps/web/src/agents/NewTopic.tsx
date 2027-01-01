@@ -555,10 +555,8 @@ export function NewTopic({
           draft={draft}
           onDraft={next => {
             setDraft(next)
-            if (!next.trim() && attachments.items.length === 0) {
-              if (refused) delegation.dismissRefused(owner)
-              if (defaultsError) setDefaultsError('')
-            }
+            if (refused) delegation.dismissRefused(owner)
+            if (defaultsError) setDefaultsError('')
           }}
           pending={pending}
           pendingInTranscript={pendingInTranscript}

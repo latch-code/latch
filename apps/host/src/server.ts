@@ -25140,7 +25140,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 )
               )
                 throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内。')
-              prior = selectedOption.currentValue
+              prior =
+                current.startChoices?.find(
+                  row => row.configId === input.configId || (changingMode && (row.configId === LADDER_MODE || row.category === 'mode')),
+                )?.value ?? selectedOption.currentValue
             }
           }
           const apply = async () => {
