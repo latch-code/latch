@@ -663,7 +663,7 @@ describe('menu rows', () => {
     expect(left(glyphs.querySelector('.ui-menu-item-title'))).toBeCloseTo(lead.getBoundingClientRect().right + 8, 0)
   })
 
-  it("starts its footer rows on the titles' column, and draws a destructive item and its glyph in one red", async () => {
+  it('starts an iconless footer link at the left edge, aligns a glyphed link or note to the leading slot, and draws a destructive item in one red', async () => {
     const screen = await render(
       <div>
         <div className="ui-popover">
@@ -681,7 +681,14 @@ describe('menu rows', () => {
                 })),
               },
             ]}
-            footer={<MenuFooterLink onClick={() => {}}>电脑与权限上限…</MenuFooterLink>}
+            footer={
+              <>
+                <MenuFooterLink onClick={() => {}}>电脑与权限上限…</MenuFooterLink>
+                <MenuFooterLink icon={PlusGlyph} chevron={false} onClick={() => {}}>
+                  添加规则…
+                </MenuFooterLink>
+              </>
+            }
           />
         </div>
         <div className="ui-popover">
@@ -702,9 +709,12 @@ describe('menu rows', () => {
       </div>,
     )
     const [levels, actions] = Array.from(screen.container.querySelectorAll('.ui-menu'))
-    const link = levels?.querySelector('.ui-menu-footer-link')
-    expect(left(link?.querySelector('.ui-menu-footer-text') ?? null)).toBe(left(levels?.querySelector('.ui-menu-item-title') ?? null))
+    const [link, glyphed] = Array.from(levels?.querySelectorAll('.ui-menu-footer-link') ?? [])
+    expect(link?.querySelector('.ui-menu-item-lead')).toBeNull()
+    expect(left(link?.querySelector('.ui-menu-footer-text') ?? null)).toBe(left(levels?.querySelector('.ui-menu-item-lead') ?? null))
     expect(getComputedStyle(link!).color).toBe(getComputedStyle(document.documentElement).color)
+    expect(centre(glyphed?.querySelector('.ui-menu-item-lead') ?? null)).toBe(centre(levels?.querySelector('.ui-menu-item-lead') ?? null))
+    expect(left(glyphed?.querySelector('.ui-menu-footer-text') ?? null)).toBe(left(levels?.querySelector('.ui-menu-item-title') ?? null))
     const note = actions?.querySelector('.ui-menu-footer-note')
     expect(left(note?.querySelector('.ui-menu-footer-text') ?? null)).toBe(left(actions?.querySelector('.ui-menu-item-title') ?? null))
     expect(centre(note?.querySelector('.latch-glyph-lock') ?? null)).toBe(centre(actions?.querySelector('.ui-menu-item-lead') ?? null))
@@ -1484,10 +1494,10 @@ describe('value picker extras', () => {
     await screen.getByRole('button', { name: '保存并使用' }).click()
     await expect.element(screen.getByRole('button', { name: '模型：下一条：epsilon' })).toHaveAttribute('aria-expanded', 'false')
     expect(changes).toEqual([true, false])
-    // Opened again, it is the menu once more; Escape closes the panel as it closes the menu.
+    // Opened again, it is the menu once more; switching to the panel moves focus into it so Escape closes right away.
     await screen.getByRole('button', { name: '模型：下一条：epsilon' }).click()
     await screen.getByRole('menuitem', { name: '添加模型…' }).click()
-    screen.getByRole('textbox', { name: '模型 ID' }).element().focus()
+    await expect.element(screen.getByRole('textbox', { name: '模型 ID' })).toHaveFocus()
     await userEvent.keyboard('{Escape}')
     await expect.element(screen.getByRole('button', { name: '模型：下一条：epsilon' })).toHaveAttribute('aria-expanded', 'false')
     await expect.element(screen.getByRole('button', { name: '模型：下一条：epsilon' })).toHaveFocus()
