@@ -26,6 +26,48 @@ function lines(message: unknown, details?: unknown): Pick<CodexNotice, 'title' |
   return { title: clip(title.trim(), 300), ...(description ? { description: clip(description, 2_000) } : {}) }
 }
 
+/** What Codex reports that says nothing to a person, or that Latch reads where it asks for it. */
+export const LEFT_OUT: ReadonlySet<string> = new Set([
+  'account/login/completed',
+  'account/updated',
+  'app/list/updated',
+  'configWarning',
+  'deprecationNotice',
+  'guardianWarning',
+  'hook/completed',
+  'hook/started',
+  'item/commandExecution/terminalInteraction',
+  'item/fileChange/outputDelta',
+  'item/fileChange/patchUpdated',
+  'item/reasoning/summaryPartAdded',
+  'mcpServer/oauthLogin/completed',
+  'model/rerouted',
+  'model/safetyBuffering/updated',
+  'model/verification',
+  'modelProvider/authRecoveryCompleted',
+  'modelProvider/authRecoveryStarted',
+  'project/changed',
+  'rawResponse/completed',
+  'rawResponseItem/completed',
+  'remoteControl/status/changed',
+  'thread/archived',
+  'thread/attachment/updated',
+  'thread/closed',
+  'thread/compacted',
+  'thread/deleted',
+  'thread/environment/connected',
+  'thread/environment/disconnected',
+  'thread/prediction/updated',
+  'thread/project/updated',
+  'thread/queue/changed',
+  'thread/readState/changed',
+  'thread/section/changed',
+  'thread/unarchived',
+  'turn/diff/updated',
+  'turn/moderationMetadata',
+  'warning',
+])
+
 const HOOK_ENDED: Readonly<Record<string, string>> = { failed: '失败', blocked: '拦下了这一步' }
 
 /** Undefined for a notification that is none of these, or that cannot be read. */

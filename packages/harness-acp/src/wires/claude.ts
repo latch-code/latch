@@ -491,14 +491,17 @@ interface StreamedMessage {
   thinking: string
 }
 
+/** As `AgentProcess.write` does for the other wires, as the SDK writes to the pipe itself: half a character is one nobody can read. */
+const wellFormed = (value: string) => value.replace(/\p{Surrogate}/gu, '\ufffd')
+
 function promptContent(blocks: z.infer<typeof promptParams>['prompt']): unknown[] {
   const content: unknown[] = []
   for (const block of blocks) {
-    if (block.type === 'text' && block.text !== undefined) content.push({ type: 'text', text: block.text })
+    if (block.type === 'text' && block.text !== undefined) content.push({ type: 'text', text: wellFormed(block.text) })
     else if (block.type === 'image' && block.data && block.mimeType)
       content.push({ type: 'image', source: { type: 'base64', media_type: block.mimeType, data: block.data } })
     else if (block.type === 'resource' && block.resource?.text !== undefined)
-      content.push({ type: 'text', text: `<context ref="${block.resource.uri ?? ''}">\n${block.resource.text}\n</context>` })
+      content.push({ type: 'text', text: wellFormed(`<context ref="${block.resource.uri ?? ''}">\n${block.resource.text}\n</context>`) })
     else if (block.type === 'resource_link' && block.uri) content.push({ type: 'text', text: block.uri })
     else throw new RpcError(RPC.invalidParams, `Claude takes no ${clip(block.type, 64)} content here`)
   }

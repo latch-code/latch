@@ -20,7 +20,7 @@ import {
   type SessionSkill,
 } from '@latch-code/protocol'
 import { isAbsolute } from 'node:path'
-import { redactKnownSecrets, redactKnownSecretsAppended, type AppendedRedaction } from '@latch-code/core/node-kit'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import {
   CODEX_COLLABORATION_ID,
   CODEX_EFFORT_ID,
@@ -36,7 +36,7 @@ import {
   tierValue,
   type CodexModels,
 } from '../codex-models.ts'
-import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
+import { clip, clipOutput, truncateUnits } from '../mapping.ts'
 import { privateQuestion, suggestedQuestions } from '../questions.ts'
 import { generatedImage, generatedImageNote, savedImagePath } from './codex-images.ts'
 import { codexHooks, hooksReport, type CodexHooks } from './codex-hooks.ts'
@@ -92,7 +92,8 @@ import {
 } from './codex-commands.ts'
 import { commandKey, LeftCommands, type RunningCommand } from './codex-background.ts'
 import { CodexGoal, OBJECTIVE_LIMIT, unsupported } from './codex-goal.ts'
-import { codexNotice, CodexNotices, type CodexNotice } from './codex-notices.ts'
+import { codexNotice, CodexNotices, LEFT_OUT, type CodexNotice } from './codex-notices.ts'
+import { commandOutput, type CommandOutput } from './codex-output.ts'
 import {
   CodexTeam,
   codexTeamFeatures,
@@ -522,7 +523,7 @@ function changesText(changes: unknown): { text: string; paths: string[] } {
   const body = list
     .map(change => `${typeof change.path === 'string' ? change.path : ''}\n${typeof change.diff === 'string' ? change.diff : ''}`)
     .join('\n')
-  return { text: clip(body, TOOL_TEXT_LIMIT), paths }
+  return { text: clipOutput(body), paths }
 }
 
 interface Pending {
@@ -536,19 +537,7 @@ interface ChildEvent {
   method: string
   params: Record<string, unknown>
   /** Output received after this command started, while its thread's parentage is still being checked. */
-  output?: string
-}
-
-/**
- * Keep the uncut prefix private so credentials crossing two deltas can be matched as a whole; `redacted` is its
- * redaction so far, of which only the lines still open are redacted again (`redactKnownSecretsAppended`).
- */
-function bufferCommandOutput(text: string, redacted?: AppendedRedaction): { text: string; redacted?: AppendedRedaction; shown: string } {
-  const masked = redactKnownSecretsAppended(text, redacted)
-  if (text.length <= TOOL_TEXT_LIMIT)
-    return { text, ...(masked.state ? { redacted: masked.state } : {}), shown: clip(masked.text, TOOL_TEXT_LIMIT) }
-  const head = clip(masked.text, TOOL_TEXT_LIMIT)
-  return { text: head, shown: head }
+  output?: CommandOutput
 }
 
 /**
@@ -799,7 +788,7 @@ export class CodexWire implements AgentWire {
   /** Command output so far, per item. */
   private readonly output = new Map<
     string,
-    { text: string; redacted?: AppendedRedaction; turnId?: string; phase: 'delta' | 'started' | 'settled'; hasOutput?: true }
+    { printed?: CommandOutput; turnId?: string; phase: 'delta' | 'started' | 'settled'; hasOutput?: true }
   >()
   /** Calls a person answered: what Codex then reports declined was their choice, not Codex's refusal. */
   private readonly answered = new Set<string>()
@@ -2733,7 +2722,8 @@ export class CodexWire implements AgentWire {
     if (this.threadId) this.emit(this.threadId, update, earlier)
   }
 
-  private commandOutput(params: Record<string, unknown>, child?: string): void {
+  /** `held`: what was printed while the thread's parentage was being checked, in place of a delta. */
+  private commandOutput(params: Record<string, unknown>, child?: string, held?: CommandOutput): void {
     if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
     const toolCallId = clip(params.itemId, 512)
     const call = commandKey(child ?? this.threadId, toolCallId)
@@ -2744,22 +2734,10 @@ export class CodexWire implements AgentWire {
     if ((!this.turn && !activeChild && !left) || previous?.phase === 'settled' || (child && !previous)) return
     const current = child ? previous?.turnId : this.turn?.id
     if (!left && turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
-    // Past the limit the kept text is its redacted head, which more output no longer changes and which was sent with
-    // the delta that passed it: the turn still hears that the command runs, without 64 KB more to mask, parse and
-    // compare per delta. (Under the limit the lines still open are redacted again each time, with the ones before as
-    // they were redacted: a secret's shape can run on without bound within a line, so no part of a line is redacted alone.)
     const hasOutput = previous?.hasOutput || params.delta.length > 0 ? (true as const) : undefined
-    const full = previous !== undefined && previous.text.length > TOOL_TEXT_LIMIT
-    if (full) {
-      if (previous.turnId === undefined && turnId !== undefined)
-        this.output.set(call, { ...previous, turnId, ...(hasOutput ? { hasOutput } : {}) })
-      else if (hasOutput && !previous.hasOutput) this.output.set(call, { ...previous, hasOutput })
-      this.update(this.marked({ sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' }, child), left)
-      return
-    }
-    const { shown: text, ...output } = bufferCommandOutput((previous?.text ?? '') + params.delta, previous?.redacted)
+    const printed = held ?? commandOutput(params.delta, previous?.printed)
     this.output.set(call, {
-      ...output,
+      printed,
       turnId: previous?.turnId ?? turnId,
       phase: previous?.phase ?? 'delta',
       ...(hasOutput ? { hasOutput } : {}),
@@ -2770,7 +2748,7 @@ export class CodexWire implements AgentWire {
           sessionUpdate: 'tool_call_update',
           toolCallId,
           status: 'in_progress',
-          content: [{ type: 'content', content: { type: 'text', text } }],
+          content: [{ type: 'content', content: { type: 'text', text: printed.shown } }],
         },
         child,
       ),
@@ -2924,19 +2902,18 @@ export class CodexWire implements AgentWire {
           })
         if (!done) {
           this.output.set(call, {
-            text: prior?.text ?? '',
-            ...(prior?.redacted ? { redacted: prior.redacted } : {}),
+            ...(prior?.printed ? { printed: prior.printed } : {}),
             ...(prior?.hasOutput ? { hasOutput: true } : {}),
             turnId: turnId ?? prior?.turnId,
             phase: 'started',
           })
           return
         }
-        const reported = typeof item.aggregatedOutput === 'string' && item.aggregatedOutput ? item.aggregatedOutput : (prior?.text ?? '')
-        const output = clip(redactKnownSecrets(reported), TOOL_TEXT_LIMIT)
+        const reported =
+          typeof item.aggregatedOutput === 'string' && item.aggregatedOutput ? item.aggregatedOutput : (prior?.printed?.shown ?? '')
+        const output = clipOutput(redactKnownSecrets(reported))
         if (this.turn)
           this.output.set(call, {
-            text: output,
             ...(prior?.hasOutput ? { hasOutput: true } : {}),
             turnId: turnId ?? prior?.turnId,
             phase: 'settled',
@@ -3030,7 +3007,7 @@ export class CodexWire implements AgentWire {
           status: item.error || uiRefused || referenceFailure ? 'failed' : (itemStatus(item.status) ?? 'completed'),
           ...(renderUi && !uiRefused && item.status === 'completed' ? { title, rawInput: mcp.arguments } : {}),
           ...(mcpText
-            ? { content: [{ type: 'content', content: { type: 'text', text: clip(mcpText, TOOL_TEXT_LIMIT) } }] }
+            ? { content: [{ type: 'content', content: { type: 'text', text: clipOutput(mcpText) } }] }
             : // What it said of its progress is not its result.
               this.progressed.has(call)
               ? { content: [] }
@@ -3062,7 +3039,7 @@ export class CodexWire implements AgentWire {
           title: clip(view.title, 500),
           status: item.error ? 'failed' : (itemStatus(item.status) ?? 'completed'),
           ...(view.rawInput ? { rawInput: view.rawInput } : {}),
-          ...(view.output ? { content: [{ type: 'content', content: { type: 'text', text: clip(view.output, TOOL_TEXT_LIMIT) } }] } : {}),
+          ...(view.output ? { content: [{ type: 'content', content: { type: 'text', text: clipOutput(view.output) } }] } : {}),
           ...this.refusal(call, item.status),
         })
       }
@@ -3348,9 +3325,7 @@ export class CodexWire implements AgentWire {
           && event.item.type === 'commandExecution'
           && event.item.id === params.itemId,
       )
-      // Past the limit the kept text is its redacted head, which more output no longer changes.
-      if (command?.method === 'item/started' && !(command.output && command.output.length > TOOL_TEXT_LIMIT))
-        command.output = bufferCommandOutput((command.output ?? '') + params.delta).text
+      if (command?.method === 'item/started') command.output = commandOutput(params.delta, command.output)
       return
     }
     if (
@@ -3377,7 +3352,11 @@ export class CodexWire implements AgentWire {
             try {
               this.onNotification(event.method, event.params)
               if (event.output && isRecord(event.params.item))
-                this.commandOutput({ itemId: event.params.item.id, turnId: event.params.turnId, delta: event.output }, source)
+                this.commandOutput(
+                  { itemId: event.params.item.id, turnId: event.params.turnId, delta: event.output.shown },
+                  source,
+                  event.output,
+                )
             } catch {
               this.process.noise++
             }
@@ -3675,6 +3654,8 @@ export class CodexWire implements AgentWire {
       default: {
         const notice = codexNotice(method, params)
         if (notice) this.notices.add(notice)
+        // The runtime logs the name of one nobody knows, once.
+        else if (!LEFT_OUT.has(method)) this.handlers.notification(method, params)
       }
     }
   }

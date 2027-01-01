@@ -566,7 +566,7 @@ it('forwards a long Codex plan through its active step', async () => {
   expect(plans.at(-1)).toContainEqual({ content: '249', status: 'in_progress', priority: 'medium' })
 })
 
-it("sends a command's output up to the limit with secrets redacted, then only that it still runs", async () => {
+it("sends a command's output with secrets redacted, and both ends of it past the limit", async () => {
   const { updates, output } = await codexCommand()
   const secret = `lmg1.${'A'.repeat(43)}`
   const deltas = [
@@ -584,9 +584,9 @@ it("sends a command's output up to the limit with secrets redacted, then only th
   const texts = updates.map(update => update.content?.[0]?.content?.text)
   for (const text of texts) expect(text ?? '').not.toContain(secret)
   expect(texts[1]).toContain('[redacted]')
-  // The delta that passes the limit sends the kept head; past it the text no longer moves, so none is sent again.
-  expect(texts[2]!.length).toBeGreaterThan(TOOL_TEXT_LIMIT)
-  for (const update of updates.slice(3)) expect(update.content).toBeUndefined()
+  expect(Math.max(...texts.map(text => text!.length))).toBeLessThanOrEqual(TOOL_TEXT_LIMIT + 100)
+  for (const text of texts) expect(text).toMatch(/^start /u)
+  expect(texts.at(-1)).toMatch(/xafter \[redacted\]\nmore\nlast\n$/u)
 })
 
 it('masks a secret a command prints across deltas, inside it or at a line break, after lines already masked', async () => {

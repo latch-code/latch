@@ -284,6 +284,16 @@ describe('Claude through the Agent SDK', () => {
     })
   })
 
+  it('sends whole characters only: half of one that a cut left becomes the replacement character', async () => {
+    const h = harness()
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const turn = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'cut \ud83d' }] })
+    await tick()
+    expect(h.queries[0]!.prompts[0]).toMatchObject({ message: { content: [{ type: 'text', text: 'cut \ufffd' }] } })
+    h.queries[0]!.out.push({ type: 'result', subtype: 'success', is_error: false })
+    await turn
+  })
+
   it('adds nothing twice when claude sends the streamed message one content block at a time', async () => {
     const h = harness()
     const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }

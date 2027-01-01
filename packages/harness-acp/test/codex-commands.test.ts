@@ -171,6 +171,14 @@ describe('what Codex says beside its answer', () => {
     expect(codex.lines()).toEqual(['钩子 preToolUse 拦下了这一步\nNot on this branch', '钩子 失败\nexit 1'])
   })
 
+  it('hands on what nobody knows, for its name to be logged, and nothing it leaves out on purpose', async () => {
+    const other: string[] = []
+    const codex = await (await codexHome()).start({}, { notification: method => void (method !== 'session/update' && other.push(method)) })
+    await codex.open()
+    for (const method of ['hook/started', 'thread/readState/changed', 'warning', 'somethingNew/happened']) codex.report(method, {})
+    expect(other).toEqual(['somethingNew/happened'])
+  })
+
   it('keeps what it says at the start for the first turn, and says it once however it repeats', async () => {
     const config = { summary: 'Unknown key', details: 'colour', path: '/private/config.toml' }
     const start = [
