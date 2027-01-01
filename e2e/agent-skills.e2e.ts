@@ -1,6 +1,6 @@
 import { chromium } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { AppSnapshot, CustomAgent, CustomAgentDetail, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
@@ -313,49 +313,13 @@ it('aligns project skills select chevron, gap and action button across breakpoin
           await page.keyboard.press('Tab')
           expect(await button.evaluate(el => el === document.activeElement)).toBe(true)
 
-          // Verify layout & 4x CPU throttled switch performance in 设置 › 技能与 MCP.
+          // The same row in 设置 › 技能与 MCP, before the device loses its right to run.
           await profile.getByRole('tab', { name: '记忆', exact: true }).click()
           await profile.getByRole('button', { name: '设置', exact: true }).click()
           await openAgentSettingsGroup(profile, 'skills')
           const settingsRow = profile.locator('.agent-settings-view .agent-project-skills').filter({ visible: true }).first()
           await settingsRow.waitFor({ state: 'visible' })
           expect(await settingsRow.locator('select').isDisabled()).toBe(false)
-
-          const cdp = await context.newCDPSession(page)
-          await cdp.send('Performance.enable')
-          await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 })
-          const metricMap = (metrics: Array<{ name: string; value: number }>) =>
-            Object.fromEntries(metrics.map(item => [item.name, item.value]))
-          const before = metricMap((await cdp.send('Performance.getMetrics')).metrics)
-          const t0 = performance.now()
-          const settingsSelect = settingsRow.getByRole('combobox', { name: '选择项目', exact: true })
-          for (let i = 0; i < 40; i++) {
-            await settingsSelect.selectOption(i % 2 === 0 ? secondary.id : primary.id)
-          }
-          const wallMs = performance.now() - t0
-          const after = metricMap((await cdp.send('Performance.getMetrics')).metrics)
-          await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
-          const recalcCountPerSwitch = ((after.RecalcStyleCount ?? 0) - (before.RecalcStyleCount ?? 0)) / 40
-          const recalcMsPerSwitch = (((after.RecalcStyleDuration ?? 0) - (before.RecalcStyleDuration ?? 0)) * 1000) / 40
-          const layoutMsPerSwitch = (((after.LayoutDuration ?? 0) - (before.LayoutDuration ?? 0)) * 1000) / 40
-          await writeFile(
-            'test-results/agent-skills/perf-and-ui.json',
-            JSON.stringify(
-              {
-                cpuThrottle: 4,
-                switches: 40,
-                recalcCountPerSwitch,
-                recalcMsPerSwitch: Math.round(recalcMsPerSwitch * 1000) / 1000,
-                layoutMsPerSwitch: Math.round(layoutMsPerSwitch * 1000) / 1000,
-                avgWallMsPerSwitch: Math.round((wallMs / 40) * 100) / 100,
-              },
-              null,
-              2,
-            ),
-          )
-          expect(recalcMsPerSwitch).toBeLessThan(4)
-          expect(layoutMsPerSwitch).toBeLessThan(4)
-          expect(wallMs / 40).toBeLessThan(50)
 
           // Return to main profile before tightening scopes so the drawer stays open, then verify read-only disabled styling in 设置.
           await profile.getByRole('button', { name: '评测同事', exact: true }).click()

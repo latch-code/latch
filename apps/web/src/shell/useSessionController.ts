@@ -519,7 +519,7 @@ export function useSessionController({
     modelWrites.current = { authority, sessions }
     return () => {
       modelWrites.current = null
-      if (sessions.size) setModelPreviews(new Map())
+      setModelPreviews(previous => (previous.size ? new Map() : previous))
     }
   }, [authority])
   const draftsWaitingForFiles = useRef(new Set<{ sessionId: string | null; settingsFailed: boolean }>())
@@ -2622,12 +2622,14 @@ export function useSessionController({
       if (configFlights.current.get(id) === flight) configFlights.current.delete(id)
       if (picks && modelWrites.current?.sessions.get(id) === picks) {
         modelWrites.current.sessions.delete(id)
-        setModelPreviews(previous => {
-          const next = new Map(previous)
-          next.delete(id)
-          return next
-        })
-        if (!applied) void refresh()
+        const cleared = (previous: ReadonlyMap<string, ModelPreview>) => new Map([...previous].filter(([key]) => key !== id))
+        // The session on this page still has the values from before these writes. What the Host confirmed stays shown until it is read again.
+        const settled = applied ? undefined : picks.settled()
+        setModelPreviews(previous => (settled ? new Map(previous).set(id, settled) : cleared(previous)))
+        if (!applied) {
+          const read = refresh()
+          if (settled) void read.then(() => setModelPreviews(previous => (previous.get(id) === settled ? cleared(previous) : previous)))
+        }
       }
       const maySend = applied || !request.blocksSend
       if (!maySend) {

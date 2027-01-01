@@ -15,6 +15,7 @@ import {
   openHomeMore,
   openSession,
   reachable,
+  resize,
   settleShell,
   showSidebarSpace,
   sidebarPlace,
@@ -1324,7 +1325,7 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     expect(await requestTitle.innerText()).toMatch(/写入文件 notes\/[a-f0-9]{6}\.md/u)
     const captureNotice = async (place: 'overview' | 'chat') => {
       for (const width of [390, 820, 1440]) {
-        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+        await resize(page, { width, height: width === 390 ? 844 : 900 })
         for (const colorScheme of ['light', 'dark'] as const) {
           await page.emulateMedia({ colorScheme })
           await notice.waitFor()
@@ -1857,7 +1858,7 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
       [390, 844, 'light'],
       [390, 844, 'dark'],
     ] as const) {
-      await page.setViewportSize({ width, height })
+      await resize(page, { width, height })
       await page.emulateMedia({ colorScheme })
       await noHorizontalOverflow(page)
       // Verify workbench cards stay strictly inside the viewport (no inner scroll clipping).

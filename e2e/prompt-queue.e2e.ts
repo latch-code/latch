@@ -1023,7 +1023,10 @@ describe('queued follow-ups', () => {
       releases.get(runningTurn)!()
       await expect.poll(() => calls.includes('检查改动是否优雅')).toBe(true)
       await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: '额外待清空项', queue: true, requestId: randomUUID() } })
-      await expect.poll(() => tray.getByRole('listitem').count()).toBe(2)
+      // The list of before also had two: the first of them has to be gone. What is being confirmed is the list as it was read.
+      await expect
+        .poll(() => tray.getByRole('listitem').allTextContents())
+        .toEqual([expect.stringContaining('补充多条回归验证'), expect.stringContaining('额外待清空项')])
       await tray.getByRole('button', { name: '清空队列', exact: true }).click()
       await tray.getByRole('button', { name: '确认清空', exact: true }).click()
       await tray.waitFor({ state: 'hidden' })

@@ -1104,10 +1104,11 @@ button.prompt-chip {
         container: model-entry / inline-size;
         flex: 1 1 0;
         justify-content: flex-end;
-        min-width: 24px;
+        /* The icon and its padding. A wide UI font gives the permission warning the rest of a 320px row. */
+        min-width: 20px;
       }
       .entry-picker {
-        min-width: 24px;
+        min-width: min(24px, 100%);
         justify-content: center;
       }
       /* Shrink the model before a long level with an unknown outcome. */

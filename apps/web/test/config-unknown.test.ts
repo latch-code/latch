@@ -47,6 +47,17 @@ describe('model settings picked while the Host is writing', () => {
     expect(picks.next()).toEqual(thinking('high'))
   })
 
+  it('remembers what the Host confirmed, without the choice that is open or unsent', () => {
+    const picks = new ModelPicks(model('large'), 'model', 'work')
+    picks.choose(thinking('high'))
+    picks.choose(fast)
+    expect(picks.settled()).toBeUndefined()
+    expect(picks.next()).toEqual(thinking('high'))
+    expect(picks.settled()).toEqual({ account: 'work', values: new Map([['model', 'large']]) })
+    expect(picks.next()).toEqual(fast)
+    expect(Object.fromEntries(picks.settled()!.values)).toEqual({ model: 'large', effort: 'high' })
+  })
+
   it('clears an unsupported effort only when the intervening model is submitted', () => {
     const picks = new ModelPicks(thinking('high'), 'model', undefined, {
       id: 'effort',

@@ -112,7 +112,9 @@ it.each([{ name: 'chromium', engine: chromium }, ...(MAC_BROWSER ? [{ name: 'web
       const bottom = await transcript.evaluate(element => element.scrollTop)
       await page.mouse.wheel(0, -1500)
       await expect.poll(() => transcript.evaluate(element => element.scrollTop)).toBeLessThan(bottom)
-      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+      // For 700 ms after a wheel the reader is still scrolling: a new layout is then taken as the place they went to, and
+      // nothing is put back. The place to return to is the one they stop at.
+      await page.waitForTimeout(700)
       const reading = await transcript.evaluate(element => {
         const top = element.getBoundingClientRect().top
         const paragraphs = [...element.querySelectorAll('p')].map(paragraph => paragraph.getBoundingClientRect().top)
@@ -356,6 +358,8 @@ it.each([{ name: 'chromium', engine: chromium }, ...(MAC_BROWSER ? [{ name: 'web
           finalTextBoxWidth: number
         }>(resolve => {
           const started = performance.now()
+          const startHeight = scroller.getBoundingClientRect().height
+          let grownAt: number | undefined
           let maxScrollTop = 0
           let maxTrackWidth = 0
           let sawScrollable = false
@@ -374,7 +378,9 @@ it.each([{ name: 'chromium', engine: chromium }, ...(MAC_BROWSER ? [{ name: 'web
               content.clientWidth - Number.parseFloat(contentStyle.paddingLeft) - Number.parseFloat(contentStyle.paddingRight),
             )
             lineWidths.add(textBoxWidth)
-            if (performance.now() - started < 240) {
+            if (scroller.getBoundingClientRect().height > startHeight) grownAt ??= performance.now()
+            // The growth starts once the pasted text is laid out, a frame or more later. Watch until well past its end.
+            if (performance.now() < (grownAt === undefined ? started + 5_000 : grownAt + 240)) {
               requestAnimationFrame(sample)
               return
             }

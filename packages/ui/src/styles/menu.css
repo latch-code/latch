@@ -6,6 +6,9 @@
  * from a scale of .98 toward the trigger over --m-enter; closing plays it backwards in 70% of the time, in place. A dot
  * or count inside is cut out in the pop colour. On the pop face the faintest grey falls short of 4.5:1 in the dark
  * theme, so a layer reads faint words in muted ink.
+ * Only closing has `display` and `overlay` among its transitions, here and for every dialog, sheet and suggestion list. If
+ * opening had them, a layer opened again just as its exit ends would start from hidden: for a frame there is nothing to
+ * measure, and nothing that can take the focus.
  */
 .ui-popover {
   --surface: var(--pop);
@@ -22,6 +25,8 @@
   border-radius: var(--layer-radius);
   background: var(--pop);
   color: var(--ink);
+  /* The trigger may stand on a line that does not wrap. */
+  white-space: normal;
   box-shadow: var(--sh-pop);
   opacity: 0;
   transform: scale(0.98);
@@ -109,9 +114,7 @@
   transform: none;
   transition:
     opacity var(--m-enter) var(--e-enter),
-    transform var(--m-enter) var(--e-enter),
-    display var(--m-enter) allow-discrete,
-    overlay var(--m-enter) allow-discrete;
+    transform var(--m-enter) var(--e-enter);
 }
 @starting-style {
   .ui-popover:popover-open {

@@ -3,7 +3,8 @@ import { flushSync } from 'react-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
-import { Button, Dialog, LayerHistory, Modal, Sheet, SheetSurface, TextField } from '../src/index.ts'
+import { html } from './helpers.ts'
+import { Button, Dialog, LayerHistory, Modal, Popover, Sheet, SheetSurface, TextField, useLayerClose } from '../src/index.ts'
 
 function Project({ onClose }: { onClose?: () => void }) {
   const [open, setOpen] = useState(false)
@@ -416,6 +417,77 @@ describe('bottom sheet', () => {
     top.dispatchEvent(new PointerEvent('pointermove', at(box.top + 300)))
     top.dispatchEvent(new PointerEvent('pointerup', at(box.top + 300)))
     await expect.element(screen.getByRole('dialog', { name: '运行设置' })).not.toBeInTheDocument()
+  })
+})
+
+describe('a layer opened again just as its exit ends', () => {
+  /** Closes the layer it is in. */
+  function Choice({ onPress }: { onPress?: () => void }) {
+    const close = useLayerClose()
+    return (
+      <button type="button" onClick={onPress ?? close}>
+        每次确认
+      </button>
+    )
+  }
+  function Owner({ layer: Layer }: { layer: typeof Dialog | typeof Sheet }) {
+    const [open, setOpen] = useState(false)
+    const close = () => {
+      setOpen(false)
+    }
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(true)
+          }}>
+          设置
+        </button>
+        <Layer open={open} title="确认设置" onClose={close}>
+          <Choice onPress={close} />
+        </Layer>
+      </>
+    )
+  }
+  const popover = (
+    <Popover
+      label="确认设置"
+      trigger={props => (
+        <button {...props} type="button">
+          设置
+        </button>
+      )}>
+      <Choice />
+    </Popover>
+  )
+
+  it.each([
+    ['popover', popover],
+    ['dialog', <Owner key="dialog" layer={Dialog} />],
+    ['sheet', <Owner key="sheet" layer={Sheet} />],
+  ])('is drawn at once, so a %s takes the focus', async (_, element) => {
+    const screen = await render(element)
+    const trigger = html(screen.getByRole('button', { name: '设置' }))
+    trigger.focus()
+    flushSync(() => {
+      trigger.click()
+    })
+    const choice = html(screen.getByRole('button', { name: '每次确认' }))
+    expect(document.activeElement).toBe(choice)
+    flushSync(() => {
+      choice.click()
+    })
+    expect(document.activeElement).toBe(trigger)
+    // The exit runs out between two frames, and a slow machine is in no hurry to draw the next one. Nothing may read a style
+    // before the layer opens again (a locator does): that would settle the exit first.
+    const exits = choice.closest('[popover], dialog')!.getAnimations()
+    expect(exits).not.toHaveLength(0)
+    for (const exit of exits) exit.currentTime = Number(exit.effect?.getComputedTiming().endTime)
+    flushSync(() => {
+      trigger.click()
+    })
+    expect(document.activeElement).toBe(choice)
   })
 })
 
