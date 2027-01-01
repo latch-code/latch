@@ -900,11 +900,10 @@ function MenuRow({
 }
 
 /**
- * A menu footer row that goes to where the setting lives, ending in chevron-right (「管理项目…」). It keeps the
- * items' empty leading slot, so its text starts on their titles' column. An action that stays here (「撤销切换」, 「添加
- * 模型服务…」 that turns the layer into a small form) leaves the chevron out and may put a 14px glyph in the slot.
- * `closes` closes the layer before running the action, as choosing an item does. Outside a menu's list (under a list
- * of buttons in a popover, in a sheet) it is an ordinary button in the Tab order, and without a glyph it has no slot.
+ * A menu footer row that goes to where the setting lives, ending in chevron-right (「管理项目…」), or runs an action in
+ * place (`chevron={false}`). Without `icon` its text starts at the row's left edge; with `icon` a 14px glyph sits in the
+ * 16px leading slot. `closes` closes the layer before running the action, as choosing an item does. Outside a menu's
+ * list (under a list of buttons in a popover, in a sheet) it is an ordinary button in the Tab order.
  */
 export function MenuFooterLink({
   children,
@@ -929,12 +928,17 @@ export function MenuFooterLink({
       tabIndex={inMenu ? -1 : undefined}
       className="ui-menu-footer-link"
       data-label={inMenu ? '' : undefined}
-      data-no-lead={inMenu || icon ? undefined : ''}
+      data-no-lead={icon ? undefined : ''}
+      data-no-trail={chevron ? undefined : ''}
       onClick={() => {
         if (closes) close()
         onClick()
       }}>
-      {(inMenu || icon) && <span className="ui-menu-item-lead">{icon && <Icon icon={icon} size={14} />}</span>}
+      {icon && (
+        <span className="ui-menu-item-lead">
+          <Icon icon={icon} size={14} />
+        </span>
+      )}
       <span className="ui-menu-footer-text">{children}</span>
       {chevron && <Icon icon={ChevronRightGlyph} size={12} />}
     </button>
@@ -1419,18 +1423,16 @@ export function ValuePicker<T extends string>({
     setOpen(true)
   }, [searchRequest, setOpen])
   useEffect(() => {
-    if (open && !sheet && !showingForm) focusInto(panel.current)
-  }, [open, sheet, showingForm])
-  // A panel takes the focus itself as its layer opens. Drawn anew because the window widened, it finds the layer open
-  // already, so its first control gets the focus, as in a popover.
-  const seenSheet = useRef(sheet)
-  useEffect(() => {
-    if (seenSheet.current === sheet) return
-    seenSheet.current = sheet
+    if (!open || sheet) return
+    if (!showingForm) {
+      focusInto(panel.current)
+      return
+    }
     const element = layer.current
-    if (!open || !showingForm || !element || element.contains(document.activeElement)) return
-    firstMeaningful(element)?.focus({ preventScroll: true })
-  }, [sheet, open, showingForm, layer])
+    if (element && !element.contains(document.activeElement)) {
+      ;(firstMeaningful(element) ?? element).focus({ preventScroll: true })
+    }
+  }, [open, sheet, showingForm, layer])
   const closeFromContent = () => {
     close(true)
   }
@@ -1600,6 +1602,7 @@ export function ValuePicker<T extends string>({
       <div
         ref={layer}
         popover="manual"
+        tabIndex={-1}
         className="ui-popover"
         data-panel={form === undefined ? undefined : ''}
         data-size={width ?? 'sm'}

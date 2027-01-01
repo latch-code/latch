@@ -23,6 +23,7 @@ import {
   LiveDot,
   ModelGlyph,
   PlusGlyph,
+  UndoGlyph,
   Badge,
   type BoardItem,
   type BoardLevels,
@@ -1739,6 +1740,7 @@ function useSessionBoard({
           <UnusableServices services={unusableServices(catalog, harness, computer)} />
           {model && !sameModel(model, current) && (
             <MenuFooterLink
+              icon={UndoGlyph}
               chevron={false}
               closes
               onClick={() => {

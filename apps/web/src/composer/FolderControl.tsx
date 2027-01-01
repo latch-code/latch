@@ -201,7 +201,7 @@ export function FolderControl({
         },
       ]}
       footer={
-        <>
+        <div className="worktree-footer">
           {base?.state === 'ready' && base.base.folders && base.base.folders.length > 1 && (
             <div className="worktree-bundle-preview" aria-label={COPY.folderLabel}>
               {base.base.folders.map(folder => (
@@ -229,7 +229,7 @@ export function FolderControl({
             </MenuFooterLink>
           )}
           <BriefHint brief={WORKTREE_COPY.shared} className="model-note" />
-        </>
+        </div>
       }
       panel={
         choosing ? (

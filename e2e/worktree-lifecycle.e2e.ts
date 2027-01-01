@@ -9,7 +9,15 @@ import { AGENT_PRESETS, type AppSnapshot, type TaskDetail } from '@latch-code/pr
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { backToPhoneSessions, closeSettings, noHorizontalOverflow, openPanelTab, openSection, openSettings } from './helpers/layout.ts'
+import {
+  backToPhoneSessions,
+  closeSettings,
+  noHorizontalOverflow,
+  openPanelTab,
+  openSection,
+  openSettings,
+  settleShell,
+} from './helpers/layout.ts'
 
 const OUT = 'test-results/worktree-lifecycle'
 
@@ -348,6 +356,61 @@ it('renders multi-repo worktree bundles, selective release, session delete dispo
     expect((await owner.confirmed(`devices/${id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
     await page.reload()
     await connected(page)
+
+    // 0. Open multi-repo FolderControl menu on the start screen and verify flush-left footer alignment across breakpoints & themes.
+    const folderTrigger = page.getByRole('button', { name: /^文件夹：/u }).first()
+    await folderTrigger.click()
+    const folderMenu = page.getByRole('menu', { name: '文件夹', exact: true })
+    await folderMenu.locator('.worktree-bundle-preview-name').first().waitFor({ timeout: 15_000 })
+    const aligned = await folderMenu.evaluate(menu => {
+      const checkSlot = Math.round(menu.querySelector('.ui-menu-item-lead')!.getBoundingClientRect().left)
+      const repoLeft = Math.round(menu.querySelector('.worktree-bundle-preview-name')!.getBoundingClientRect().left)
+      const otherStartLeft = Math.round(menu.querySelector('.ui-menu-footer-text')!.getBoundingClientRect().left)
+      const noteLeft = Math.round(menu.querySelector('.model-note .ui-hint-label')!.getBoundingClientRect().left)
+      return { checkSlot, repoLeft, otherStartLeft, noteLeft }
+    })
+    expect(aligned.otherStartLeft).toBe(aligned.repoLeft)
+    expect(aligned.noteLeft).toBe(aligned.repoLeft)
+    expect(aligned.repoLeft).toBe(aligned.checkSlot)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await page.screenshot({ path: `${OUT}/folder-menu-multi--1440--${colorScheme}.png` })
+    }
+    await page.setViewportSize({ width: 768, height: 1024 })
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await page.screenshot({ path: `${OUT}/folder-menu-multi--768--${colorScheme}.png` })
+    }
+    await page.keyboard.press('Escape')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await settleShell(page)
+    if ((await page.locator('.workbench-home').filter({ visible: true }).count()) === 0) {
+      await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
+    }
+    await page
+      .getByRole('button', { name: /^文件夹：/u })
+      .first()
+      .click()
+    const folderSheet = page.getByRole('dialog', { name: '文件夹', exact: true })
+    await folderSheet.locator('.worktree-bundle-preview-name').first().waitFor({ timeout: 15_000 })
+    const sheetAligned = await folderSheet.evaluate(sheet => {
+      const repoLeft = Math.round(sheet.querySelector('.worktree-bundle-preview-name')!.getBoundingClientRect().left)
+      const otherStartLeft = Math.round(sheet.querySelector('.ui-menu-footer-text')!.getBoundingClientRect().left)
+      const noteLeft = Math.round(sheet.querySelector('.model-note .ui-hint-label')!.getBoundingClientRect().left)
+      return { repoLeft, otherStartLeft, noteLeft }
+    })
+    expect(sheetAligned.otherStartLeft).toBe(sheetAligned.repoLeft)
+    expect(sheetAligned.noteLeft).toBe(sheetAligned.repoLeft)
+    await noHorizontalOverflow(page)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await page.screenshot({ path: `${OUT}/folder-menu-multi--390--${colorScheme}.png` })
+    }
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.keyboard.press('Escape')
+    await folderSheet.waitFor({ state: 'hidden' })
+    await backToPhoneSessions(page)
+    await page.setViewportSize({ width: 1440, height: 900 })
 
     // 1. Open multi-repo session, verify `2 仓` header pill, and check `.delivery-repo-bar` with both active Git repos!
     await page

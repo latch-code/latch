@@ -80,6 +80,7 @@ import {
   CopyGlyph,
   DownloadGlyph,
   MoreGlyph,
+  ModelGlyph,
   FolderGlyph,
   InfoGlyph,
   LockGlyph,
@@ -1022,7 +1023,9 @@ function Pickers() {
                   <MenuFooterLink icon={PlusGlyph} chevron={false} onClick={() => {}}>
                     添加模型服务…
                   </MenuFooterLink>
-                  <MenuFooterLink onClick={() => {}}>管理模型服务…</MenuFooterLink>
+                  <MenuFooterLink icon={ModelGlyph} onClick={() => {}}>
+                    管理模型服务…
+                  </MenuFooterLink>
                 </>
               }
             />
