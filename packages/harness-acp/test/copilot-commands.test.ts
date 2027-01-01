@@ -33,6 +33,14 @@ let requests = 0
 const rid = () => `copilot-${++requests}`
 
 describe('Copilot’s modes', () => {
+  it('withholds the prompt when the session does not report its permission mode', async () => {
+    const fixture = await copilot({ FAKE_ACP_MODES: '' })
+    const bridge = await fixture.open()
+    const id = await fixture.start(bridge, 'echo do not send')
+    expect((await settled(bridge, id)).summary.status).toBe('failed')
+    expect((await fixture.log()).some(entry => entry.method === 'session/prompt')).toBe(false)
+  })
+
   it('offers working and planning, read back before every prompt, and never the one that approves everything', async () => {
     const fixture = await copilot()
     const bridge = await fixture.open()
