@@ -166,6 +166,15 @@ export async function descendants(root: number, timeoutMs = PROCESS_LIST_MS): Pr
   return listed && below(listed, root)
 }
 
+/** The processes below `root` outside its own group that began at `since` or later; `ps` tells it to the second. */
+export async function groupsSince(root: number, since: number): Promise<number[] | undefined> {
+  const listed = await listProcesses()
+  if (!listed) return undefined
+  return [...below(listed, root)].flatMap(([pid, pgid]) =>
+    pgid === listed.get(root)?.pgid || Date.parse(listed.get(pid)!.start) + 1_000 <= since ? [] : [pid],
+  )
+}
+
 function below(listed: ReadonlyMap<number, ListedProcess>, root: number): Map<number, number> {
   const found = new Map<number, number>()
   const children = new Map<number, Array<{ pid: number; pgid: number }>>()

@@ -57,6 +57,7 @@ import {
   BACKGROUND_UPDATE,
   GOAL_UPDATE,
   MCP_STATUS_UPDATE,
+  MESSAGE_REPLACED_UPDATE,
   RPC,
   RpcError,
   SET_TITLE_METHOD,
@@ -73,6 +74,7 @@ import {
   ConnectionClosed,
   ConnectionStopping,
   descendants,
+  groupsSince,
   groupAlive,
   isRecord,
   killProcess,
@@ -304,9 +306,10 @@ const mcpStatusPage = z.object({ data: z.array(z.unknown()).max(1000), nextCurso
  * (`commandMs`); and how long a turn Codex interrupted with no stop of Latch's waits on its commands (`unaskedMs`, the
  * runtime's own cancel limit), after which its process is ended and those commands' results are unknown. A turn whose
  * thread Codex marked `systemError` and that then neither completes nor goes on is failed after `systemErrorMs`. A run
- * whose goal is still active waits `goalMs` for the turn Codex begins next, which follows within milliseconds.
+ * whose goal is still active waits `goalMs` for the turn Codex begins next, which follows within milliseconds. A turn
+ * still open `idleMs` after its thread said it is idle is looked up in Codex's record.
  */
-const STOP_LIMITS = { commandMs: 2_000, unaskedMs: 30_000, systemErrorMs: 3_000, goalMs: 2_000 }
+const STOP_LIMITS = { commandMs: 2_000, unaskedMs: 30_000, systemErrorMs: 3_000, goalMs: 2_000, idleMs: 5_000 }
 let stopLimits = { ...STOP_LIMITS }
 
 /** Tests only. */
@@ -545,6 +548,8 @@ interface ChildEvent {
   output?: CommandOutput
 }
 
+type Writing = 'text' | 'plan' | 'thought'
+
 /**
  * The prompt being run: answered once Codex reports the turn completed, and, when it was stopped, once every command it
  * started has ended too (`ending` holds the answer meanwhile). While Codex works towards a goal it is several turns of
@@ -552,6 +557,9 @@ interface ChildEvent {
  */
 interface Turn {
   id?: string
+  began: number
+  /** Codex said the thread is idle, with no word of this turn's end. */
+  idle?: NodeJS.Timeout
   /** A review: Codex reports it under the ID it answered with (`id`) and interrupts it by the one it started under. */
   review?: { started?: string }
   /**
@@ -785,6 +793,8 @@ export class CodexWire implements AgentWire {
   private readonly progressItems = new Map<string, 'commentary' | 'partial_answer'>()
   /** The summary part a reasoning item last streamed: a new part is a new section of the thought. */
   private readonly summaryPart = new Map<string, number>()
+  /** What Codex writes now, by item. `broken`: its connection was lost, and Codex writes it anew as another item. */
+  private readonly writing = new Map<string, { kind: Writing; broken?: true }>()
   /** A repeated completion or a trailing delta must never open another reply for the same item. */
   private readonly completedMessages = new Set<string>()
   /** Commands of earlier turns that Codex goes on with. */
@@ -2199,7 +2209,17 @@ export class CodexWire implements AgentWire {
   private beginTurn(fields: Partial<Turn>): { turn: Turn; done: Promise<unknown> } {
     let turn!: Turn
     const done = new Promise<unknown>((resolve, reject) => {
-      turn = { resolve, reject, cancelled: false, checkingMembers: 0, acting: 0, commands: new Set(), threads: new Set(), ...fields }
+      turn = {
+        resolve,
+        reject,
+        began: Date.now(),
+        cancelled: false,
+        checkingMembers: 0,
+        acting: 0,
+        commands: new Set(),
+        threads: new Set(),
+        ...fields,
+      }
     })
     done.catch(() => {})
     this.teamItems.clear()
@@ -2530,6 +2550,10 @@ export class CodexWire implements AgentWire {
               : 'failed',
         ...(isRecord(error) && typeof error.message === 'string' ? { error: error.message } : {}),
       })
+    // Of a turn that failed or was stopped, the reply it broke off in says so itself.
+    if (status === 'completed' && [...this.writing.values()].some(entry => entry.broken && entry.kind !== 'thought'))
+      this.update({ sessionUpdate: 'notice', severity: 'warning', title: '有一段回复没有写完' })
+    this.writing.clear()
     for (const id of turn.sleeps ?? []) this.update({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'cancelled' })
     if (this.team?.hasActiveMember()) turn.delegated = true
     if (status === 'completed' && (turn.delegated || turn.checkingMembers))
@@ -2598,6 +2622,7 @@ export class CodexWire implements AgentWire {
   private resetTurnState(turn: Turn): void {
     clearTimeout(turn.systemError)
     turn.systemError = undefined
+    clearTimeout(turn.idle)
     clearTimeout(turn.nextTurn)
     turn.nextTurn = undefined
     if (this.turn === turn) this.turn = undefined
@@ -2669,7 +2694,8 @@ export class CodexWire implements AgentWire {
     const pids = new Map<string, number>()
     const threads = this.threadId ? [this.threadId, ...turn.threads] : []
     // An older Codex without the request: the command is found below or left to the limit.
-    for (const { thread, itemId, processId, osPid } of [...(await this.left.list(threads, stopLimits.commandMs)).values()].flat()) {
+    const listed = await this.left.list(threads, stopLimits.commandMs)
+    for (const { thread, itemId, processId, osPid } of [...listed.values()].flat()) {
       const key = commandKey(thread, itemId)
       if (!turn.commands.has(key)) continue
       if (osPid) pids.set(key, osPid)
@@ -2677,6 +2703,7 @@ export class CodexWire implements AgentWire {
     }
     if (await this.ended(turn, stopLimits.commandMs)) return
     const leader = this.process.pid
+    if (await this.neverRan(turn, threads, listed)) return
     const below = leader === undefined ? undefined : await descendants(leader)
     if (this.turn !== turn || this.process.stopping) return
     if (below) {
@@ -2706,6 +2733,21 @@ export class CodexWire implements AgentWire {
     // An interrupted notification alone cannot end a command. Without a runtime cancel timer, stop the process here
     // so the runtime records an interrupted turn and unknown tool results instead of claiming a completed stop.
     if (this.turn === turn) await this.process.stop('kill', stopLimits.commandMs)
+  }
+
+  /**
+   * Codex can report a command begun that it then never ran. One absent from two lists in a row, while nothing that
+   * began since the turn runs in a group of its own below Codex, holds up no stop. Whether the turn was answered by it.
+   */
+  private async neverRan(turn: Turn, threads: string[], before: Map<string, RunningCommand[]>): Promise<boolean> {
+    const lists = [before, await this.left.list(threads, stopLimits.commandMs)]
+    const groups = this.process.pid === undefined ? undefined : await groupsSince(this.process.pid, turn.began)
+    if (this.turn === turn && groups?.length === 0 && lists.every(list => list.size === threads.length)) {
+      const running = new Set(lists.flatMap(list => [...list.values()].flat()).map(command => commandKey(command.thread, command.itemId)))
+      for (const id of turn.commands) if (!running.has(id)) turn.commands.delete(id)
+      this.finishWhenSettled(turn)
+    }
+    return this.turn !== turn
   }
 
   /** Whether the stopped turn was answered within `ms`. */
@@ -2740,6 +2782,17 @@ export class CodexWire implements AgentWire {
 
   private update(update: Record<string, unknown> & { sessionUpdate: string }, earlier = false): void {
     if (this.threadId) this.emit(this.threadId, update, earlier)
+  }
+
+  /** An item is being written: what a lost connection left unfinished of its kind gives way to it. */
+  private writes(id: string, kind: Writing): void {
+    if (this.writing.has(id)) return
+    for (const [other, entry] of this.writing) {
+      if (!entry.broken || entry.kind !== kind) continue
+      this.writing.delete(other)
+      this.update({ sessionUpdate: MESSAGE_REPLACED_UPDATE, messageId: other, [kind === 'thought' ? 'thought' : 'text']: '' })
+    }
+    this.writing.set(id, { kind })
   }
 
   /** `held`: what was printed while the thread's parentage was being checked, in place of a delta. */
@@ -2844,6 +2897,8 @@ export class CodexWire implements AgentWire {
         if (!done || child || typeof item.text !== 'string' || !item.text.trim() || id.length > 200) return
         if (!this.turn?.id || nativeTurn !== this.turn.id || this.completedMessages.has(id)) return
         this.completedMessages.add(id)
+        this.writes(id, 'plan')
+        this.writing.delete(id)
         if (!this.streamed.has(id))
           emit({ sessionUpdate: 'agent_message_chunk', messageId: id, content: { type: 'text', text: item.text } })
         // Codex explicitly permits the final Markdown to differ from concatenated deltas.
@@ -2880,6 +2935,8 @@ export class CodexWire implements AgentWire {
               : (questions?.map(question => question.title).join('\n') ?? '')
             : // Each part of a summary is a section of its own: a title line and what was thought under it.
               (Array.isArray(item.summary) ? item.summary : []).filter(part => typeof part === 'string').join('\n\n')
+        if (text) this.writes(id, item.type === 'agentMessage' ? 'text' : 'thought')
+        this.writing.delete(id)
         if (text && !this.streamed.has(id))
           emit({
             sessionUpdate: item.type === 'agentMessage' ? 'agent_message_chunk' : 'agent_thought_chunk',
@@ -3541,6 +3598,7 @@ export class CodexWire implements AgentWire {
         // Codex marks a thread `systemError` on any error event; one that ends turns also reaches this turn as an
         // `error`, after which Codex may never complete it (`systemErrorFailure`).
         const status = isRecord(params.status) ? params.status.type : undefined
+        if (turn && params.threadId === this.threadId) this.idle(turn, status === 'idle')
         if (status !== 'systemError' || params.threadId !== this.threadId || !turn || turn.rootResult) return
         turn.systemErrorSeen = true
         this.systemErrorFailure(turn)
@@ -3589,6 +3647,7 @@ export class CodexWire implements AgentWire {
         if (planDelta && (!turn?.id || params.turnId !== turn.id || !params.itemId || params.itemId.length > 200)) return
         if ((planDelta || method === 'item/agentMessage/delta') && this.completedMessages.has(params.itemId)) return
         this.streamed.add(params.itemId)
+        this.writes(params.itemId, planDelta ? 'plan' : method === 'item/agentMessage/delta' ? 'text' : 'thought')
         let text = params.delta
         if (method === 'item/reasoning/summaryTextDelta' && typeof params.summaryIndex === 'number') {
           // Codex streams a summary part by part without a break between them; a blank line keeps the sections apart.
@@ -3653,6 +3712,7 @@ export class CodexWire implements AgentWire {
       case 'error': {
         const message = isRecord(params.error) && typeof params.error.message === 'string' ? params.error.message : ''
         if (params.willRetry === true) {
+          for (const entry of this.writing.values()) entry.broken = true
           if (turn) turn.retried = retryReason(params.error) ?? turn.retried
           if (message)
             this.update({
@@ -3694,6 +3754,26 @@ export class CodexWire implements AgentWire {
         else if (!LEFT_OUT.has(method)) this.handlers.notification(method, params)
       }
     }
+  }
+
+  /** Codex says a thread is idle just before its turn's end. Where that never comes, its record says how the turn ended. */
+  private idle(turn: Turn, idle: boolean): void {
+    clearTimeout(turn.idle)
+    const { id } = turn
+    if (!idle || !id || turn.rootResult) return
+    turn.idle = setTimeout(() => {
+      void this.send('thread/read', { threadId: this.threadId, includeTurns: true }, stopLimits.unaskedMs).then(
+        answer => {
+          if (this.turn !== turn || turn.id !== id || turn.rootResult) return
+          const turns = z.object({ thread }).safeParse(answer).data?.thread.turns ?? []
+          const ended = turns.find(item => isRecord(item) && (item.id === id || item.id === turn.review?.started))
+          if (isRecord(ended) && ended.status !== 'inProgress')
+            this.onNotification('turn/completed', { threadId: this.threadId, turn: ended })
+        },
+        () => {},
+      )
+    }, stopLimits.idleMs)
+    turn.idle.unref()
   }
 
   /**

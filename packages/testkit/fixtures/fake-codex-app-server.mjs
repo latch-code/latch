@@ -1464,6 +1464,8 @@ async function runTurn(input, clientId = null) {
   const pushed = env.FAKE_CODEX_RATE_LIMITS_UPDATE
   const limits = pushed?.startsWith('/') ? (existsSync(pushed) ? readFileSync(pushed, 'utf8') : undefined) : pushed
   if (limits) notify('account/rateLimits/updated', { rateLimits: JSON.parse(limits) })
+  // The turn's end is in the thread's record and was never reported.
+  if (text === 'lost-end') return notify('thread/status/changed', { threadId: thread.id, status: { type: 'idle' } })
   notify('turn/completed', {
     threadId: thread.id,
     turn: { id: done.id, status, error: typeof outcome === 'object' ? outcome.error : null, items: [] },
