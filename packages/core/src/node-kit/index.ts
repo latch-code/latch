@@ -3,6 +3,7 @@ export * from './digest.ts'
 export * from './frozen.ts'
 export * from './redact.ts'
 export * from './timing.ts'
+export * from './write-retries.ts'
 export * from './notifications.ts'
 export * from './recall.ts'
 export {

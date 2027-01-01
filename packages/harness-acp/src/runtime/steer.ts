@@ -193,7 +193,11 @@ export class TurnSteering {
       ? codexQuestionReply(this.context, this.host.task(run.taskId), options.questionReply, run.id, prompt, userText)
       : prompt
     this.host.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' })
-    await this.host.flush(run.taskId)
+    await this.host.flush(run.taskId).catch((error: unknown) => {
+      // Not recorded, so not sent: the same request may send it again.
+      this.host.writePump.changeReceipt(key)
+      throw error
+    })
     let blocks: unknown[] | undefined
     try {
       blocks = await this.inputBlocks(run, live, wireText, attachments).catch((error: unknown) => {

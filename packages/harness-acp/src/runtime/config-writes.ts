@@ -216,7 +216,7 @@ export class ConfigWrites {
         this.host.touch(task)
         this.host.mark(task.summary.id)
         this.host.notify(id)
-        await this.host.flush(id)
+        await this.host.flush(id).catch(() => {})
       }
       throw error
     } finally {

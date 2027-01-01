@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RowSnapshots } from '@latch-code/core/node-kit'
 import { WritePump } from '../src/runtime/write-pump.ts'
-import { emptyAcpState, type AcpStore, type AcpTask } from '../src/store.ts'
+import { emptyAcpState, type AcpReceipt, type AcpStore, type AcpTask } from '../src/store.ts'
 
 const task = (id: string): AcpTask => ({
   summary: { id, title: id, status: 'idle', updatedAt: '2026-12-01T00:00:00.000Z' },
@@ -16,10 +16,14 @@ class Writes {
   readonly signals = new Map<string, AbortSignal | undefined>()
   /** Entries that wait for `finish`. */
   held = new Set<string>()
+  /** Entries whose write fails, and with what. */
+  readonly failing = new Map<string, Error>()
   private readonly waiting = new Map<string, (error?: Error) => void>()
 
   async add(entry: string): Promise<void> {
     this.begun.push(entry)
+    const error = this.failing.get(entry)
+    if (error) throw error
     if (!this.held.has(entry)) return
     await new Promise<void>((resolve, reject) => this.waiting.set(entry, error => (error ? reject(error) : resolve())))
   }
@@ -45,8 +49,11 @@ function fixture(ids: string[], options: { old?: string[]; listed?: string[] } =
   const bytes = new Map<string, number>()
   const cleaning = new Map<string, 'idle' | 'now'>()
   const runs = new Map()
+  /** The receipts each commit was told of. */
+  const receiptsOf: string[][] = []
   const store = {
-    async commit(_state, id) {
+    async commit(_state, id, receipts) {
+      receiptsOf.push([...(receipts ?? [])])
       await writes.add(id)
       files.add(id)
       old.delete(id)
@@ -67,20 +74,24 @@ function fixture(ids: string[], options: { old?: string[]; listed?: string[] } =
     },
   } satisfies Partial<AcpStore>
   const requestCancel = vi.fn()
-  const pump = new WritePump({
-    state,
-    loaded: true,
-    store: store as unknown as AcpStore,
-    runs,
-    rowSnapshots: new RowSnapshots(),
-    detailStaticCache: new Map(),
-    messagesRevisions: new Map(),
-    staticRevisions: new Map(),
-    dirtyMessages: () => {},
-    dirtyStatic: () => {},
-    requestCancel,
-  })
-  return { pump, state, writes, bytes, cleaning, runs, requestCancel, listed: () => [...listed] }
+  const log = vi.fn()
+  const pump = new WritePump(
+    { limits: { log } },
+    {
+      state,
+      loaded: true,
+      store: store as unknown as AcpStore,
+      runs,
+      rowSnapshots: new RowSnapshots(),
+      detailStaticCache: new Map(),
+      messagesRevisions: new Map(),
+      staticRevisions: new Map(),
+      dirtyMessages: () => {},
+      dirtyStatic: () => {},
+      requestCancel,
+    },
+  )
+  return { pump, state, writes, bytes, cleaning, runs, requestCancel, log, receiptsOf, listed: () => [...listed] }
 }
 
 /** Lets everything that waits for no timer go on. */
@@ -229,5 +240,104 @@ describe('the lanes of the write pump', () => {
     writes.finish('clean long')
     await flushed
     expect(writes.take()).toEqual(['long'])
+  })
+  const full = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
+  const receipt = (taskId: string): AcpReceipt => ({ taskId, payloadHash: 'p', kind: 'prompt' })
+
+  it('tries a failed write twice more before it tells anyone', async () => {
+    const { pump, writes, requestCancel, receiptsOf } = fixture(['one'])
+    writes.failing.set('one', full)
+    pump.changeReceipt('prompt', receipt('one'))
+    const saved = pump.flush('one')
+    await vi.advanceTimersByTimeAsync(249)
+    // Who comes meanwhile waits with the others.
+    const later = pump.flush('one')
+    expect(writes.take()).toEqual(['one'])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(writes.take()).toEqual(['one'])
+    writes.failing.clear()
+    await vi.advanceTimersByTimeAsync(999)
+    expect(writes.take()).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    await Promise.all([saved, later])
+    expect(writes.take()).toEqual(['one'])
+    expect(receiptsOf).toEqual([['prompt'], ['prompt'], ['prompt']])
+    expect(requestCancel).not.toHaveBeenCalled()
+    expect(pump.failing('one')).toBe(false)
+  })
+
+  it('refuses a session that cannot be saved and stops its run, and only its own, until a write succeeds', async () => {
+    const { pump, writes, runs, requestCancel, log } = fixture(['one', 'other'])
+    const run = {}
+    runs.set('one', run).set('other', {})
+    writes.failing.set('one', full)
+    pump.mark('one')
+    const refused = expect(pump.flush('one')).rejects.toMatchObject({
+      status: 503,
+      code: 'storage-unavailable',
+      message: expect.stringContaining('磁盘已满'),
+    })
+    await vi.advanceTimersByTimeAsync(1_250)
+    await refused
+    expect(requestCancel.mock.calls).toEqual([[run, true]])
+    expect([pump.failing('one'), pump.failing('other')]).toEqual([true, false])
+    pump.mark('other')
+    await pump.flush('other')
+    expect(writes.take()).toEqual(['one', 'one', 'one', 'other'])
+    // It goes on by itself, ever more rarely, whatever else is marked meanwhile.
+    for (const seconds of [1, 2, 4, 8, 15, 15]) {
+      pump.mark('one')
+      pump.markProgress('one')
+      await vi.advanceTimersByTimeAsync(seconds * 1_000 - 1)
+      expect(writes.take()).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(writes.take()).toEqual(['one'])
+    }
+    // Who asks gets an attempt at once, and the truth of it.
+    writes.failing.set('one', new Error('EIO'))
+    await expect(pump.flush('one')).rejects.toMatchObject({ message: expect.not.stringContaining('磁盘已满') })
+    writes.failing.clear()
+    await pump.flush('one')
+    expect(pump.failing('one')).toBe(false)
+    expect(writes.take()).toEqual(['one', 'one'])
+    expect(log).toHaveBeenCalledOnce()
+    // The next failure is a first one again.
+    writes.failing.set('one', full)
+    pump.mark('one')
+    void pump.flush('one').catch(() => {})
+    await vi.advanceTimersByTimeAsync(250)
+    expect(writes.take()).toEqual(['one', 'one'])
+    expect(pump.failing('one')).toBe(false)
+  })
+
+  it('refuses what needs the index while that cannot be written, and nothing else', async () => {
+    const { pump, writes, runs, requestCancel, listed } = fixture(['new', 'known'], { listed: ['known'] })
+    runs.set('known', {})
+    writes.failing.set('index', full)
+    pump.mark('new')
+    const refused = expect(pump.flush('new')).rejects.toMatchObject({ code: 'storage-unavailable' })
+    await vi.advanceTimersByTimeAsync(1_250)
+    await refused
+    await expect(pump.flushMeta()).rejects.toMatchObject({ code: 'storage-unavailable' })
+    expect([pump.failing('new'), pump.failing('known')]).toEqual([true, false])
+    pump.mark('known')
+    await pump.flush('known')
+    expect(requestCancel).not.toHaveBeenCalled()
+    writes.failing.clear()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(pump.failing('new')).toBe(false)
+    expect(listed().sort()).toEqual(['known', 'new'])
+  })
+
+  it('closes after three attempts at what cannot be written, and tries nothing more', async () => {
+    const { pump, writes } = fixture(['one', 'other'])
+    writes.failing.set('one', full)
+    pump.mark('one')
+    pump.mark('other')
+    const closed = pump.close()
+    await vi.advanceTimersByTimeAsync(1_250)
+    await closed
+    expect(writes.take().sort()).toEqual(['one', 'one', 'one', 'other'])
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

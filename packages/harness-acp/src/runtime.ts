@@ -590,7 +590,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       workspaceRoot: this.workspaceRoot,
     }
     this.unknownNotifications = new UnknownNotifications(agent.id, this.redact, limits.log)
-    this.writePump = new WritePump(this)
+    this.writePump = new WritePump(this.context, this)
     this.proposals = new Proposals(this.context, this)
     this.quotaReads = new QuotaReads(this.context, this)
     this.ownMcpReads = new OwnMcpReads(this.context, this)
@@ -849,7 +849,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.telemetry.recovery(recovered)
       // Only the sessions recovery changed are written again.
       for (const id of changed) this.mark(id)
-      await this.flush()
+      // One that cannot be written now can be read, and is written when it can be.
+      await this.flush().catch(() => {})
       this.writePump.convertLater()
     })())
   }
@@ -1940,10 +1941,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       try {
         await this.flush(sessionId)
       } catch (error) {
-        delete this.state.tasks[sessionId]
-        this.writePump.changeReceipt(create.key)
-        this.tools.delete(sessionId)
-        this.mark(sessionId)
+        this.undoCreate(sessionId, create.key)
         throw error
       }
       this.scheduleIdle(sessionId)
@@ -2028,11 +2026,21 @@ export class AgentRuntime implements Bridge, SizedBridge {
     try {
       await this.flush(sessionId)
     } catch (error) {
+      this.undoCreate(sessionId, create.key)
       this.release(run)
       throw error
     }
     this.begin(run)
     return { sessionId }
+  }
+
+  /** A session that could not be recorded was never there: the same request creates it again. */
+  private undoCreate(sessionId: string, key?: string): void {
+    delete this.state.tasks[sessionId]
+    if (key !== undefined) this.writePump.changeReceipt(key)
+    this.tools.delete(sessionId)
+    this.mark(sessionId)
+    this.notify(sessionId)
   }
 
   /** A session recorded with no turn: its seed waits for the first message, so nothing is sent until the person sends. */
@@ -2118,9 +2126,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     try {
       await this.flush(id)
     } catch (error) {
-      delete this.state.tasks[id]
-      if (create) this.writePump.changeReceipt(create.key)
-      this.mark(id)
+      this.undoCreate(id, create?.key)
       throw error
     } finally {
       this.unpublishedImports.delete(id)
@@ -2192,6 +2198,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (!answered) {
       const task = this.task(sessionId)
       this.assertUsable(task)
+      await this.assertSaved(sessionId)
       await this.assertWorkspace(task)
       await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp))
       this.assertOpen()
@@ -2241,6 +2248,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     run.attachments = leadAttachments?.length ? [...leadAttachments, ...attachments] : attachments
     // Shown as starting from now on (`preparing`), while the process starts.
     this.notify(sessionId)
+    /** Once the message is in the session: what becomes of it when it cannot be recorded. */
+    let unrecorded: ((error: unknown) => void) | undefined
     const promise = (async () => {
       try {
         const supplied = options.agentContext
@@ -2322,6 +2331,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
           run.attachments = attachments
         }
         current.acp.turnSeq = run.seq
+        const before = { ...current.acp }
+        unrecorded = error => this.unrecorded(run, key, prompt, before, error)
         run.userMessageId = randomUUID()
         const freshContext = current.acp.contextCleared === true
         delete current.acp.contextCleared
@@ -2372,14 +2383,40 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.notify(sessionId)
         await this.flush(sessionId)
       } catch (error) {
+        if (unrecorded) {
+          unrecorded(error)
+          throw error
+        }
         this.release(run)
         this.notify(sessionId)
-        throw run.userMessageId === undefined ? notAccepted(error) : error
+        throw notAccepted(error)
       }
       this.begin(run)
     })().finally(() => this.inflight.delete(key))
     this.inflight.set(key, { payloadHash, promise })
     return promise
+  }
+
+  /**
+   * A message that could not be recorded was not sent: its turn ends there and says so, what was to go with it waits for
+   * the next one again, and the same request sends it anew.
+   */
+  private unrecorded(run: Run, key: string, prompt: string, before: AcpRecord, error: unknown): void {
+    this.writePump.changeReceipt(key)
+    const task = this.state.tasks[run.taskId]
+    if (task) {
+      for (const name of ['seed', 'seedFrom', 'leadContext', 'leadAttachments', 'contextCleared'] as const)
+        if (before[name] !== undefined) Object.assign(task.acp, { [name]: before[name] })
+      const row = editableRow(
+        task.messages,
+        task.messages.findLastIndex(item => item.id === run.userMessageId),
+      )
+      row.text = prompt
+      delete row.requestId
+      delete row.accountSeed
+      delete row.freshContext
+    }
+    this.finishTurn(run, 'failed', [`这条消息没有发出。${message(error)}`])
   }
 
   /**
@@ -2450,7 +2487,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (!asked.length || (options.runId !== undefined && task.summary.runId !== options.runId)) return false
       for (const permission of asked) this.requests.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
       await this.flush(sessionId).catch(() => {})
-      if (this.writePump.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
+      if (this.writePump.failing(sessionId)) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
       return true
     }
     // Checked before anything awaits, so a turn that starts after this point is never the one cancelled.
@@ -2462,7 +2499,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     else this.requestCancel(run, !hostStopping)
     // Acknowledged only once the agent settled the turn, or its process was stopped.
     await run.done
-    if (this.writePump.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
+    if (this.writePump.failing(sessionId)) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
     return true
   }
 
@@ -2613,18 +2650,30 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     const { acpSessionId, earlierSessionIds = [], cwd, deletable } = task.acp
     const recorded = structuredClone(task)
+    delete this.state.tasks[sessionId]
+    const receipts = Object.entries(this.state.receipts).filter(([, receipt]) => receipt.taskId === sessionId)
+    for (const [key, receipt] of receipts)
+      if (receipt.kind === 'create') this.writePump.changeReceipt(key, { ...receipt, deleted: true })
+      else this.writePump.changeReceipt(key)
+    this.mark(sessionId)
+    try {
+      await this.flush(sessionId)
+    } catch (error) {
+      // Its removal is not on record, so the session is still there, whole, and can be removed again.
+      this.state.tasks[sessionId] = task
+      for (const [key, receipt] of receipts) this.writePump.changeReceipt(key, receipt)
+      this.mark(sessionId)
+      this.notify(sessionId)
+      throw error
+    }
     this.fileTracking.dispose(sessionId)
     if (task.acp.skills || task.acp.proposals || task.acp.workProposals || task.acp.generativeUi)
-      await removeSessionSkills(skillsDirectory(this.options.dataDir, sessionId))
-    delete this.state.tasks[sessionId]
+      await removeSessionSkills(skillsDirectory(this.options.dataDir, sessionId)).catch((error: unknown) =>
+        this.limits.log(`会话 ${sessionId} 的技能目录没能删除：${clip(this.redact(message(error)), 200)}`),
+      )
     this.terminalHandoffs.delete(sessionId)
     this.commandCache.forget(sessionId)
     this.extensionReports.forget(sessionId)
-    for (const [key, receipt] of Object.entries(this.state.receipts)) {
-      if (receipt.taskId !== sessionId) continue
-      if (receipt.kind === 'create') this.writePump.changeReceipt(key, { ...receipt, deleted: true })
-      else this.writePump.changeReceipt(key)
-    }
     this.tools.delete(sessionId)
     this.updateAppliers.stray.delete(sessionId)
     this.plansById.delete(sessionId)
@@ -2638,8 +2687,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.detailStaticCache.delete(sessionId)
     this.messagesRevisions.delete(sessionId)
     this.staticRevisions.delete(sessionId)
-    this.mark(sessionId)
-    await this.flush(sessionId)
     this.notify(sessionId)
     // A session brought in from the agent's own record stays the agent's unless the person chose otherwise: only those
     // Latch opened after it go. Newest first: a fork's history can refer to the session it came from, and the agent may
@@ -2713,6 +2760,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     let mode = false
     try {
       await this.ready()
+      await this.assertSaved(sessionId)
       this.assertNotChecking(sessionId)
       const task = this.task(sessionId)
       if (configId === AUTO_CONTINUE_CONFIG_ID && !options.account) {
@@ -3247,17 +3295,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         else delete task.summary.account
         this.configWrites.applyModel(task)
         const seeded = !sameStore && acp.seed !== undefined ? ' · 带文字记录' : ''
-        task.messages.push({
-          id: randomUUID(),
-          role: 'system',
-          text: `账号改为 ${clip(this.redact(toName), 80)}${seeded}`,
-          createdAt: this.now(),
-        })
         reach.sent = true
-        this.touch(task)
-        this.mark(task.summary.id)
-        await this.flush(task.summary.id)
-        this.notify(id)
+        await this.recordMove(task, `账号改为 ${clip(this.redact(toName), 80)}${seeded}`)
         return
       } catch (error) {
         if (!moved) throw error
@@ -3401,18 +3440,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       else delete current.summary.account
       this.configWrites.applyModel(current)
       const seeded = !sameStore && move.seed ? ' · 带文字记录' : ''
-      current.messages.push({
-        id: randomUUID(),
-        role: 'system',
-        text: `账号改为 ${clip(this.redact(toName), 80)}${seeded}`,
-        createdAt: this.now(),
-      })
       delete current.acp.accountMove
       delete current.acp.routeMove
-      this.touch(current)
-      this.mark(current.summary.id)
-      await this.flush(current.summary.id)
-      this.notify(id)
+      await this.recordMove(current, `账号改为 ${clip(this.redact(toName), 80)}${seeded}`)
     } catch (error) {
       if (!moved) throw error
       const restored = await this.accountMoves.restoreAccount(id, before, option.id).then(
@@ -3432,6 +3462,24 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
+  /** Records a move with the row that says so. One that cannot be recorded is taken back, and the row with it. */
+  async recordMove(task: AcpTask, text: string): Promise<void> {
+    const id = randomUUID()
+    task.messages.push({ id, role: 'system', text, createdAt: this.now() })
+    this.touch(task)
+    this.mark(task.summary.id)
+    try {
+      await this.flush(task.summary.id)
+    } catch (error) {
+      task.messages.splice(
+        task.messages.findLastIndex(item => item.id === id),
+        1,
+      )
+      throw error
+    }
+    this.notify(task.summary.id)
+  }
+
   // ---- task state -------------------------------------------------------------------------------------------
 
   async ready(): Promise<void> {
@@ -3441,8 +3489,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   assertOpen(): void {
     if (this.closed) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
-    if (this.writePump.storageFailure)
-      throw new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。')
+  }
+
+  /** Before anything is done in a session that could not be saved: refused, unless it can be saved now. */
+  private async assertSaved(sessionId: string): Promise<void> {
+    if (this.writePump.failing(sessionId)) await this.flush(sessionId)
   }
 
   task(id: string): AcpTask {

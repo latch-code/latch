@@ -186,7 +186,8 @@ export class AccountMoves {
     if (!acp.startConfig.length) delete acp.startConfig
     this.host.touch(task)
     this.host.mark(task.summary.id)
-    await this.host.flush(id)
+    // As in `restoreRoute`.
+    await this.host.flush(id).catch(() => {})
     this.host.notify(id)
   }
 

@@ -92,6 +92,7 @@ import * as commandCache from '../src/command-cache.ts'
 import { withHarnessPromptSource } from '../src/prompt-source.ts'
 import { narrowReads } from './helpers/narrow-reads.ts'
 import { cliTree, fakeCli, seedCliFiles } from './helpers/cli-config.ts'
+import { FULL, fullDisk } from './helpers/full-disk.ts'
 import { storedState, storedText, writeStoredState } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000 }
@@ -9819,6 +9820,28 @@ describe('sessions on a model service through the gateway', () => {
       expect(after.config!.find(option => option.category === 'model')?.currentValue).toBe(before.currentValue)
       expect(models.requests).toHaveLength(0)
       expect(stub.leases.every(lease => lease.closed)).toBe(true)
+    })
+
+    it('stays on the previous route when the move cannot be recorded, and moves once it can', async () => {
+      const disk = fullDisk()
+      const { stub, fixture, routeTo } = await moving()
+      const bridge = await fixture.open()
+      const { sessionId } = await bridge.createTask({ prompt: 'own first', requestId: rid() })
+      const before = await settled(bridge, sessionId)
+      const modelId = before.config!.find(option => option.category === 'model')!.id
+      const move = () =>
+        bridge.setConfig!(sessionId, modelId, serviceChoice({ providerId: 'svc', model: 'fake-model' }), {
+          route: routeTo('svc', 'fake-model'),
+        })
+      disk.full = () => true
+      await expect(move()).rejects.toMatchObject(FULL)
+      const after = await bridge.detail(sessionId)
+      expect(after.summary.modelRoute).toBeUndefined()
+      expect(after.messages).toEqual(before.messages)
+      expect(stub.leases.every(lease => lease.closed)).toBe(true)
+      disk.clear()
+      await move()
+      expect((await bridge.detail(sessionId)).summary.modelRoute).toMatchObject({ providerId: 'svc', model: 'fake-model' })
     })
 
     it('refuses while a turn runs, and stays on the previous route when the new one cannot start', async () => {

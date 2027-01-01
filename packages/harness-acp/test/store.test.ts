@@ -398,7 +398,7 @@ describe('the ACP store, one log per session', () => {
     try {
       const read = await store.load()
       expect(read).toEqual(state)
-      expect(store.old()).toEqual(['session-one', 'session-two'])
+      expect([...store.old()].sort()).toEqual(['session-one', 'session-two'])
       // Opening changes nothing.
       expect((await readdir(sessions)).sort()).toEqual(['session-one', 'session-two'].map(sessionFileName).sort())
       await store.commit(read, 'session-one')

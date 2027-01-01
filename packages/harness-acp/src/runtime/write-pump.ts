@@ -3,9 +3,10 @@
  * only appends to, and one for the index that lists the sessions and holds what belongs to none. This holds what each
  * lane has to write, when that is due and who waits for it.
  */
-import { isoTime, type RowSnapshots } from '@latch-code/core/node-kit'
+import { isoTime, unsavedMessage, WRITE_ATTEMPTS, writeRetryDelay, type RowSnapshots } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import type { AcpReceipt, AcpStore } from '../store.ts'
+import type { RuntimeContext } from './context.ts'
 import type { AcpState, RowSnapshot, Run } from './types.ts'
 
 /** Delay of a write after any change other than a running call's output. */
@@ -47,6 +48,9 @@ interface Lane {
   /** Keys of receipts that changed since the last acknowledged commit. */
   receipts: Set<string>
   timer?: NodeJS.Timeout
+  /** Attempts that failed since the last commit, and from the third on what is said of it: the lane cannot be saved. */
+  failures: number
+  error?: AppError
   /** Output alone or an open reply waits for a write of its own; `output`: a flush takes it along. */
   later?: { timer: NodeJS.Timeout; output: boolean }
   /** Nothing but output and an open reply changed since the last commit began, and the bytes of the last such commit. */
@@ -64,16 +68,14 @@ function newLane(id?: string): Lane {
     durable: 0,
     waiters: [],
     receipts: new Set(),
+    failures: 0,
     onlyOutput: true,
     outputBytes: 0,
     busy: false,
   }
 }
 
-const unavailable = (): AppError => new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。')
-
 export class WritePump {
-  storageFailure?: unknown
   private readonly lanes = new Map<string, Lane>()
   private readonly index = newLane()
   /** Sessions the index has to say something new about, and the version of its lane that says it. */
@@ -85,7 +87,10 @@ export class WritePump {
   private convertTimer?: NodeJS.Timeout
   private closed = false
 
-  constructor(private readonly host: WritePumpHost) {}
+  constructor(
+    private readonly context: { readonly limits: Pick<RuntimeContext['limits'], 'log'> },
+    private readonly host: WritePumpHost,
+  ) {}
 
   private lane(taskId: string): Lane {
     let lane = this.lanes.get(taskId)
@@ -133,7 +138,7 @@ export class WritePump {
   }
 
   private schedule(lane: Lane): void {
-    if (lane.timer !== undefined || this.storageFailure || this.closed || !this.host.loaded) return
+    if (lane.timer !== undefined || this.closed || !this.host.loaded) return
     lane.timer = setTimeout(() => this.request(lane), WRITE_DELAY_MS)
     lane.timer.unref()
   }
@@ -151,7 +156,7 @@ export class WritePump {
   }
 
   private markLater(taskId: string, output: boolean): void {
-    if (this.storageFailure || this.closed) return
+    if (this.closed) return
     const lane = this.lane(taskId)
     if (lane.later) {
       lane.later.output ||= output
@@ -160,7 +165,8 @@ export class WritePump {
     const delay = Math.min(OUTPUT_WRITE_DELAY_MOST_MS, Math.max(OUTPUT_WRITE_DELAY_MS, lane.outputBytes / OUTPUT_BYTES_PER_MS))
     const timer = setTimeout(() => {
       this.takeLater(lane)
-      this.request(lane)
+      // After a failure the next attempt is already set, and takes this along.
+      if (!lane.failures) this.request(lane)
     }, delay)
     timer.unref()
     lane.later = { timer, output }
@@ -178,10 +184,16 @@ export class WritePump {
   async flush(taskId?: string): Promise<void> {
     const lanes = taskId === undefined ? [...this.lanes.values()] : [this.lane(taskId)]
     for (const lane of lanes) if (lane.later?.output) this.takeLater(lane)
-    await Promise.all(lanes.map(lane => this.landed(lane, lane.version)))
+    const landed = await Promise.allSettled(lanes.map(lane => this.landed(lane, lane.version)))
     // Read after the sessions' commits: the first of a new one is what the index waits for.
     const version = taskId === undefined ? this.index.version : this.indexed.get(taskId)
     if (version !== undefined) await this.landed(this.index, version)
+    for (const lane of landed) if (lane.status === 'rejected') throw lane.reason
+  }
+
+  /** Whether what changed of this session, or of the index for it, cannot be saved now. */
+  failing(taskId: string): boolean {
+    return this.lanes.get(taskId)?.error !== undefined || (this.indexed.has(taskId) && this.index.error !== undefined)
   }
 
   /** Waits until what belongs to no session is on disk. */
@@ -191,10 +203,10 @@ export class WritePump {
 
   private landed(lane: Lane, version: number): Promise<void> {
     if (lane.durable >= version) return Promise.resolve()
-    if (this.storageFailure) return Promise.reject(unavailable())
     return new Promise((resolve, reject) => {
       lane.waiters.push({ version, resolve, reject })
-      this.request(lane)
+      // Between the first attempts it waits with the others; later each who asks gets an attempt at once.
+      if (!lane.failures || lane.error) this.request(lane)
     })
   }
 
@@ -208,7 +220,7 @@ export class WritePump {
 
   /** Starts what is due while there is room: what somebody waits for first, cleaning and converting last. */
   private pump(): void {
-    while (this.working < WRITES_AT_ONCE && !this.storageFailure && this.host.loaded) {
+    while (this.working < WRITES_AT_ONCE && this.host.loaded) {
       const ready = [...this.due].filter(lane => !lane.busy)
       const lane = ready.find(({ waiters }) => waiters.length > 0) ?? ready[0]
       if (lane) {
@@ -262,10 +274,13 @@ export class WritePump {
         if (onlyOutput) lane.outputBytes = bytes
       }
     } catch (error) {
-      this.failed(error)
+      lane.onlyOutput &&= onlyOutput
+      this.failed(lane, error)
       return
     }
     lane.durable = version
+    lane.failures = 0
+    delete lane.error
     if (lane === this.index) for (const [id, needed] of this.indexed) if (needed <= version) this.indexed.delete(id)
     const ready = lane.waiters.filter(waiter => waiter.version <= version)
     lane.waiters = lane.waiters.filter(waiter => waiter.version > version)
@@ -321,13 +336,22 @@ export class WritePump {
     else if (acp.liveDraft) delete acp.liveDraft
   }
 
-  private failed(error: unknown): void {
-    this.storageFailure = error
-    for (const lane of [this.index, ...this.lanes.values()]) {
-      this.stopTimers(lane)
-      for (const waiter of lane.waiters.splice(0)) waiter.reject(unavailable())
-    }
-    for (const run of this.host.runs.values()) this.host.requestCancel(run, true)
+  /** Nothing is done that is not on record: a run that cannot be recorded any more is stopped. Other sessions go on. */
+  private failed(lane: Lane, error: unknown): void {
+    lane.failures++
+    clearTimeout(lane.timer)
+    lane.timer = setTimeout(() => this.request(lane), writeRetryDelay(lane.failures))
+    if (lane.failures < WRITE_ATTEMPTS) return
+    if (this.closed) this.stopTimers(lane)
+    else lane.timer.unref()
+    if (!lane.error)
+      this.context.limits.log(
+        `${lane.id === undefined ? 'Harness 会话索引' : `Harness 会话 ${lane.id}`} 没能保存，会继续重试：${String(error)}`,
+      )
+    lane.error = new AppError(503, 'storage-unavailable', unsavedMessage(error))
+    for (const waiter of lane.waiters.splice(0)) waiter.reject(lane.error)
+    const run = lane.id === undefined ? undefined : this.host.runs.get(lane.id)
+    if (run) this.host.requestCancel(run, true)
   }
 
   private stopTimers(lane: Lane): void {

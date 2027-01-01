@@ -2,7 +2,6 @@
  * Moving an idle session to a model of another service, or between a service and the harness's own login: the process
  * ends, a new one starts on the new route, and a move that does not complete, or that the Host stopped in, is put back.
  */
-import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { onModelChoice, type ModelChoice, type SessionConfigOption } from '@latch-code/protocol'
 import { AppError, type ConfigReading, type ConfigRefusal, type ModelRoute, type SetConfigOptions } from '@latch-code/sdk'
@@ -28,7 +27,7 @@ interface RouteMovesHost {
   readonly routeChanges: Map<string, { authorize?: () => void; carry?: true; done: Promise<void> }>
   readonly configWrites: Pick<ConfigWrites, 'serviceModelOf' | 'applyModel'>
   readonly accountMoves: Pick<AccountMoves, 'isCustomModel'>
-  now(): string
+  recordMove(task: AcpTask, text: string): Promise<void>
   task(id: string): AcpTask
   assertUsable(task: AcpTask): void
   /** These two are synchronous: `writeRoute` reserves the session in the same step as they are asked. */
@@ -210,17 +209,11 @@ export class RouteMoves {
         ? (current.acp.route?.model ?? target.model)
         : (now?.options.find(item => item.value === now.currentValue)?.name ?? now?.currentValue)
       const service = target && options.routeName ? ` · ${clip(this.context.redact(options.routeName), 64)}` : ''
-      current.messages.push({
-        id: randomUUID(),
-        role: 'system',
-        text: `模型改为 ${clip(this.context.redact(shown ?? '默认模型'), 200)}${target ? ` · 经 Latch${service}` : ''}`,
-        createdAt: this.host.now(),
-      })
       delete current.acp.routeMove
-      this.host.touch(current)
-      this.host.mark(current.summary.id)
-      await this.host.flush(id)
-      this.host.notify(id)
+      await this.host.recordMove(
+        current,
+        `模型改为 ${clip(this.context.redact(shown ?? '默认模型'), 200)}${target ? ` · 经 Latch${service}` : ''}`,
+      )
     } catch (error) {
       if (!moved) throw error
       const restored = await this.restoreRoute(id, before, option.id).then(
@@ -314,7 +307,8 @@ export class RouteMoves {
     if (!acp.startConfig.length) delete acp.startConfig
     this.host.touch(task)
     this.host.mark(task.summary.id)
-    await this.host.flush(id)
+    // Back in memory is back: what is on disk until this is saved names the move, which a start puts back as well.
+    await this.host.flush(id).catch(() => {})
     this.host.notify(id)
   }
 

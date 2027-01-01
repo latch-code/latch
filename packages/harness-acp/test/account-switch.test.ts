@@ -23,6 +23,7 @@ import { launchHash } from '../src/permission.ts'
 import { HARNESS_PROFILES } from '../src/profiles/index.ts'
 import { setClaudeQuery, type ClaudeQuery } from '../src/wires/claude.ts'
 import { claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
+import { FULL, fullDisk } from './helpers/full-disk.ts'
 import { storedState, writeStoredState } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 2_000, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
@@ -416,6 +417,24 @@ describe('a session moving to another account of its preset', () => {
     expect((await settled(bridge, id)).summary.status).toBe('idle')
     const { entries, homeOf } = await t.homes()
     expect(homeOf(entries.filter(entry => entry.event === 'recv' && entry.method === 'turn/start').at(-1)!)?.codexHome).toBe(t.homeA)
+  })
+
+  it('goes back to the account, route and rows it had when the move cannot be recorded, and moves once it can', async () => {
+    const disk = fullDisk()
+    const t = await codexComputer(true)
+    const bridge = await t.open()
+    const id = await t.start(bridge, 'echo one')
+    const before = await bridge.detail(id)
+    const move = async () => bridge.setConfig!(id, 'model', await t.model(bridge, id), { account: { id: 'codex-b', sameStore: true } })
+    disk.full = () => true
+    await expect(move()).rejects.toMatchObject(FULL)
+    const after = await bridge.detail(id)
+    expect(after.summary.account).toBeUndefined()
+    expect(after.messages).toEqual(before.messages)
+    disk.clear()
+    await move()
+    expect((await bridge.detail(id)).summary.account).toBe('codex-b')
+    expect((await t.acp())[id]!.acp.account).toBe('codex-b')
   })
 
   it('keeps another account’s pushed limits off the owner and asks that account to read its own', async () => {
