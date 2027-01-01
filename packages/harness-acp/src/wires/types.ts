@@ -127,6 +127,10 @@ export interface AgentWire {
   readonly codexTeam?: 'available' | 'disabled' | undefined
   /** Whether a background child subagent on this live wire is still actively running. */
   hasActiveSubagent?(sessionId?: string): boolean
+  /** Whether a call of a turn that is over goes on: its output and its end still come. `sessionId` may be a subagent's. */
+  callGoesOn?(sessionId: string, toolCallId: string): boolean
+  /** Asks the agent which calls still go on, where it may not say that one is gone. */
+  recheckCalls?(): Promise<void>
   /** Stops one piece of the work it reported as stoppable (`BACKGROUND_UPDATE`). Resolves once the agent took the stop; rejects if it refused. */
   stopBackground?(sessionId: string, workId: string): Promise<void>
   hasActiveCodexMember?(threadId?: string): boolean

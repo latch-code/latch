@@ -1,7 +1,7 @@
 /** Small pure helpers over rows, calls and answers. */
 import { createHash } from 'node:crypto'
 import { opensTurn, type DriverTaskSummary, type PlanEntry } from '@latch-code/protocol'
-import type { ToolState } from '../mapping.ts'
+import { settleToolMessage, toolRowMayHaveRun, type ToolState } from '../mapping.ts'
 import type { ToolFields } from '../protocol.ts'
 import { editableRow, type RowDraft, type StoredRow } from '../rows.ts'
 import { editableSteps, MAX_DEPTH, settleSubagent, unsettled, type Child } from '../subagents.ts'
@@ -88,13 +88,15 @@ export function hasUnsettledChildren(live: Live | undefined, taskId: string): bo
 }
 
 /**
- * Settles every subagent row that still says it is working, with its unfinished calls, once the process that ran it is
- * gone: nobody can say what it did. Returns how many rows it settled.
+ * Settles every subagent row that still says it is working, with its unfinished calls, and every call that still runs,
+ * once the process that ran them is gone: nobody can say what they did. Returns how many rows it settled.
  */
 export function settleLostSubagents(task: AcpTask, at: string): number {
   let changed = 0
   for (const [index, message] of task.messages.entries())
-    if (message.subagent && unsettled(message, true) && settleSubagent(editableRow(task.messages, index), at, true)) changed++
+    if (message.subagent) {
+      if (unsettled(message, true) && settleSubagent(editableRow(task.messages, index), at, true)) changed++
+    } else if (toolRowMayHaveRun(message) && settleToolMessage(editableRow(task.messages, index), at)) changed++
   return changed
 }
 

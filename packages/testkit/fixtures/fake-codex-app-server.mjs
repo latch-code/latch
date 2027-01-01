@@ -23,10 +23,12 @@
 // process group of its own that keeps running after the turn is interrupted, as Codex leaves an allowed command running,
 // until thread/backgroundTerminals/terminate or a signal ends it; its pid is logged (`command-started`). With
 // FAKE_CODEX_TERMINALS=ignore terminate ends nothing, and with `none` Codex has no such requests. FAKE_CODEX_OS_PID is
-// the osPid it lists instead of the command's own. `hold` takes words after it: `sub` runs the command on a subagent's
+// the osPid it lists instead of the command's own, FAKE_CODEX_TERMINALS_LIMIT how many it lists in a page and
+// FAKE_CODEX_TERMINALS_MS how long that takes. `hold` takes words after it: `sub` runs the command on a subagent's
 // thread, `early` reports it started before asking (as for an MCP call), `orphan` runs `sleep` behind a shell that
 // exits at once, so the group outlives its leader (the item ends only once the group is gone), `self` interrupts the
-// turn by itself with no turn/interrupt; FAKE_CODEX_INTERRUPT_STATUS=failed ends an interrupted turn failed.
+// turn by itself with no turn/interrupt, `leave` ends the turn and goes on. A later `left` turn has those commands say
+// something (`print`), end (`end`) or go without a word (`lose`), `later` a moment after the turn. FAKE_CODEX_INTERRUPT_STATUS=failed ends an interrupted turn failed.
 // FAKE_CODEX_TERM_MS keeps it running that long after SIGTERM, as a program that shuts down cleanly does, still
 // reporting a command that ends meanwhile. Anything else is echoed as `echo: <text>`, as the fake ACP agent does. Text
 // added with turn/steer is replied to in the same turn.
@@ -1213,13 +1215,15 @@ async function play(text) {
       : spawn('sleep', ['600'], { detached: true, stdio: 'ignore' })
     const group = child.pid
     const processId = `proc-${terminals.size + 1}`
-    terminals.set(processId, { itemId: id, child, command, threadId })
+    const entry = { itemId: id, child, command, threadId, turnId }
+    terminals.set(processId, entry)
     log('command-started', { itemId: id, osPid: group })
     const shown = { ...shape, processId }
     if (!has('quiet')) notify('item/started', { threadId, turnId, startedAtMs: Date.now(), item: { ...shown, status: 'inProgress' } })
     const ended = code => {
       terminals.delete(processId)
       log('command-ended', { itemId: id })
+      if (entry.lost) return
       notify('item/completed', {
         threadId,
         turnId,
@@ -1242,6 +1246,7 @@ async function play(text) {
       await sleep(100)
       return 'interrupted'
     }
+    if (has('leave')) return reply('left running')
     // Quiet: no output until it ends. The turn waits on the interrupt, not on the command.
     await new Promise(resolve => {
       turn.interrupt = resolve
@@ -1249,6 +1254,21 @@ async function play(text) {
     return env.FAKE_CODEX_INTERRUPT_STATUS === 'failed'
       ? { status: 'failed', error: { message: 'Interrupted with an error' } }
       : 'interrupted'
+  }
+  if (word === 'left') {
+    const act = () => {
+      for (const entry of terminals.values()) {
+        const { threadId, turnId, itemId } = entry
+        if (text.includes('print')) notify('item/commandExecution/outputDelta', { threadId, turnId, itemId, delta: 'said later\n' })
+        else {
+          entry.lost = text.includes('lose')
+          process.kill(-entry.child.pid, 'SIGKILL')
+        }
+      }
+    }
+    if (text.includes('later')) setTimeout(act, 100)
+    else act()
+    return reply('seen')
   }
   if (word === 'sleep') {
     await new Promise(resolve => {
@@ -1512,22 +1532,25 @@ async function handle(method, params) {
       const next = start + limit < listed.length ? String(start + limit) : null
       return { data: listed.slice(start, start + limit), nextCursor: next }
     }
-    case 'thread/backgroundTerminals/list':
+    case 'thread/backgroundTerminals/list': {
       if (env.FAKE_CODEX_TERMINALS === 'none') throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 })
+      if (env.FAKE_CODEX_TERMINALS_MS) await sleep(Number(env.FAKE_CODEX_TERMINALS_MS))
+      const running = [...terminals].filter(([, entry]) => entry.threadId === params.threadId)
+      const from = Number(params.cursor ?? 0)
+      const limit = Number(env.FAKE_CODEX_TERMINALS_LIMIT ?? params.limit ?? 100)
       return {
-        data: [...terminals]
-          .filter(([, entry]) => entry.threadId === params.threadId)
-          .map(([processId, entry]) => ({
-            itemId: entry.itemId,
-            processId,
-            command: entry.command,
-            cwd: thread?.cwd ?? '',
-            osPid: env.FAKE_CODEX_OS_PID ? Number(env.FAKE_CODEX_OS_PID) : (entry.child.pid ?? null),
-            cpuPercent: null,
-            rssKb: null,
-          })),
-        nextCursor: null,
+        data: running.slice(from, from + limit).map(([processId, entry]) => ({
+          itemId: entry.itemId,
+          processId,
+          command: entry.command,
+          cwd: thread?.cwd ?? '',
+          osPid: env.FAKE_CODEX_OS_PID ? Number(env.FAKE_CODEX_OS_PID) : (entry.child.pid ?? null),
+          cpuPercent: null,
+          rssKb: null,
+        })),
+        nextCursor: from + limit < running.length ? String(from + limit) : null,
       }
+    }
     case 'thread/backgroundTerminals/clean':
       for (const entry of terminals.values()) if (entry.threadId === params.threadId) process.kill(-entry.child.pid, 'SIGKILL')
       return {}

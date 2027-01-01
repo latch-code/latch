@@ -64,6 +64,8 @@ Codex `turn/interrupt` 中断轮次后不会自动杀掉该轮已派出的后台
 4. 若 2 秒内仍有未结命令，在无环境变量下调 `/bin/ps` 读取进程表（首读失败且 `app-server` 仍存活并在 2 秒预算内时重读一次），按命令上报的 `osPid` 核实其确为当前 `app-server` 的子孙进程且自成独立进程组后终止整组并确认进程组消失；无法确认终态的命令记为结果未知。
 5. 满 30 秒取消时限仍未确认时，先清理已核实归属的子孙进程组，再强杀 `app-server`（强杀启动后忽略后续通知，整轮标 `interrupted`、未结命令标结果未知；Codex 自行中断的轮次同受 30 秒兜底约束）。
 
+轮次自行结束时不杀命令：线在结算前读一次 `thread/backgroundTerminals/list`（2 秒内读完所有分页），仍在列的命令继续占用原来的工具行，之后的输出与结束写回同一行，以后的轮次停止时也不动它们。不支持该请求、超时未答或已不在列的命令照旧记为结果未知；空闲计时到点时重读一次列表，进程退出或 Host 重启后剩下的也记为结果未知。
+
 ### Codex 自己的 MCP 与钩子
 
 仅经 `app-server` 协议只读采集，绝不写 `~/.codex/config.toml` 或调 `mcpServer/oauth/login`：thread 打开/恢复后调 `mcpServerStatus/list`（带 `threadId`、`detail: toolsAndAuthOnly`，≤ 4 页 / 200 项）并订阅 `mcpServer/startupStatus/updated`，排除 Latch 注入桥后写入内存态 `HarnessInfo.ownMcp`（仅留名称、状态、工具数与远程 `httpOrigin`）；同时经 `hooks/list` 汇总最多 100 条钩子的触发事件、来源、受管强制标记、启用与信任状态（不取命令与路径）展示于「设置 › 扩展」（[MCP.md](../MCP.md#harness-自己的-mcp)）。手动点「读取」（`POST /link/api/agents/:id/mcp`）在临时空目录起无 thread 的 `codex app-server`（60 秒上限，写 `agent.mcp.requested`/`read` 审计；无 thread 仅得名字时标 `namesOnly` 不覆盖已有会话状态）。

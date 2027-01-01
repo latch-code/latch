@@ -309,6 +309,7 @@ import {
 } from './runtime/launch.ts'
 import { OwnMcpReads } from './runtime/own-mcp.ts'
 import { TEAM_STARTING } from './runtime/own-tools.ts'
+import { Background } from './runtime/background.ts'
 import { OwnTurns } from './runtime/own-turns.ts'
 import { originChanged, processOrigin } from './runtime/process-origin.ts'
 import { Proposals } from './runtime/proposals.ts'
@@ -514,6 +515,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   readonly subagentRows: SubagentRows
   readonly subagentWaits: SubagentWaits
   readonly requests: Requests
+  private readonly background: Background
   private readonly ownTurns: OwnTurns
   private readonly turnSteering: TurnSteering
   readonly configWrites: ConfigWrites
@@ -603,6 +605,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.subagentRows = new SubagentRows(this.context, this)
     this.subagentWaits = new SubagentWaits(this.context, this)
     this.requests = new Requests(this.context, this)
+    this.background = new Background(this)
     this.ownTurns = new OwnTurns(this.context, this)
     this.turnSteering = new TurnSteering(this.context, this)
     this.configWrites = new ConfigWrites(this.context, this)
@@ -5205,8 +5208,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // A call the Host's stop cut off says so, on its own row and in every client.
       const stopped = status === 'interrupted' && run.end === 'host-stopped'
       if (tools?.seq === run.seq) {
-        for (const state of tools.calls.values()) {
+        for (const [toolCallId, state] of tools.calls) {
           if (state.coalescedSubagent) continue
+          if (this.background.keeps(task, run.live, task.acp.acpSessionId, toolCallId, state)) {
+            upsert(task, toolMessage(state))
+            continue
+          }
           if (mayHaveRun(state) && !state.final && state.status !== 'completed' && state.status !== 'failed')
             unknown.push({ messageId: state.id, name: clip(this.redact(commandName(state)), COMMAND_NAME_LIMIT) })
           if (settleTool(state, at)) upsert(task, stopped ? { ...toolMessage(state), interrupted: true } : toolMessage(state))
@@ -5246,8 +5253,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
           stillWorking.add(row.id)
           continue
         }
-        for (const state of child.tools.values())
-          if (!kept.some(permission => permission.tool === state) && settleTool(state, at) && !child.recorded)
+        for (const [toolCallId, state] of child.tools)
+          if (
+            !kept.some(permission => permission.tool === state)
+            && (this.background.keeps(task, run.live, child.acpSessionId, toolCallId, state) || settleTool(state, at))
+            && !child.recorded
+          )
             upsertStep(editableChildRow(task, child)!, toolMessage(state))
         // Its record is read no further, and nothing else tells how the calls it left went.
         if (child.recorded && unsettled(row, true)) settleSubagent(editableChildRow(task, child)!, at, true)
@@ -7196,7 +7207,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (this.lives.get(key) !== live || this.busy(key) || live.standingBackgroundTasks?.size) return
         // OpenCode can keep executing a child after the prompt has returned.
         if (live.wire.hasRunningExecution) {
-          this.scheduleIdle(key)
+          void Promise.resolve(live.wire.recheckCalls?.()).then(() => {
+            if (this.lives.get(key) !== live) return
+            this.background.settleGone(key, live)
+            if (!live.idleTimer) this.scheduleIdle(key)
+          })
           return
         }
         // A stop sent after the turn that the subagent never answered is over with its process.
@@ -7255,7 +7270,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       throw new AppError(409, 'task-running', '这一轮结束后才能在终端中续开')
     const live = this.lives.get(sessionId)
     if (live && (live.wire.hasRunningExecution || hasUnsettledChildren(live, sessionId)))
-      throw new AppError(409, 'task-running', '这一轮结束后才能在终端中续开')
+      throw new AppError(409, 'task-running', '后台的工作结束后才能在终端中续开')
     const command = terminalResumeCommand(this.agent, task.acp.acpSessionId)
     if (!command) throw new AppError(409, 'terminal-resume-unstarted', '发送第一轮后再在终端中续开')
     this.terminalHandoffs.add(sessionId)
@@ -7728,7 +7743,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const reported = parsed.success
           ? sessionReferences(live, task, undefined, reportedToolFields(parsed.data, this.selection.profile?.wire))
           : undefined
-        if (reported && this.updateAppliers.lateToolReport(task, reported, update.sessionUpdate === 'tool_call')) return
+        if (reported && this.updateAppliers.lateToolReport(task, reported, update.sessionUpdate === 'tool_call', update)) return
         const meta = isObject(update._meta) ? (update._meta as Record<string, unknown>) : undefined
         const claudeMeta = meta && isObject(meta.claudeCode) ? (meta.claudeCode as Record<string, unknown>) : undefined
         const wire = this.selection.profile?.wire

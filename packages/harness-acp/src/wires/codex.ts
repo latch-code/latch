@@ -89,6 +89,7 @@ import {
   TURN_COMMANDS,
   type CodexCommand,
 } from './codex-commands.ts'
+import { commandKey, LeftCommands, type RunningCommand } from './codex-background.ts'
 import { CodexGoal, OBJECTIVE_LIMIT, unsupported } from './codex-goal.ts'
 import { codexNotice, CodexNotices, type CodexNotice } from './codex-notices.ts'
 import {
@@ -293,18 +294,6 @@ const mcpStatusEntry = z.object({
   tools: z.unknown().optional(),
 })
 const mcpStatusPage = z.object({ data: z.array(z.unknown()).max(1000), nextCursor: text.max(1024).nullish().catch(undefined) })
-/** `thread/backgroundTerminals/list`: the commands Codex still runs, each with its item and, when it has one, its OS process. */
-const terminalPage = z.object({
-  data: z
-    .array(
-      z.object({
-        itemId: text.max(512),
-        processId: text.max(512),
-        osPid: z.number().int().positive().nullish().catch(undefined),
-      }),
-    )
-    .max(1000),
-})
 /**
  * How long a stop waits on Codex to end a command it left running, and then on the command Latch ended itself
  * (`commandMs`); and how long a turn Codex interrupted with no stop of Latch's waits on its commands (`unaskedMs`, the
@@ -549,10 +538,6 @@ interface ChildEvent {
   output?: string
 }
 
-function commandKey(threadId: string | undefined, itemId: string): string {
-  return JSON.stringify([threadId ?? null, itemId])
-}
-
 /**
  * Keep the uncut prefix private so credentials crossing two deltas can be matched as a whole; `redacted` is its
  * redaction so far, of which only the lines still open are redacted again (`redactKnownSecretsAppended`).
@@ -610,6 +595,8 @@ interface Turn {
   commands: Set<string>
   /** The subagents' threads that reported calls in this turn: their commands are listed with the session's. */
   threads: Set<string>
+  /** Once it is over with commands still running: what Codex says it goes on with, or `'asked'` until it did. */
+  listed?: 'asked' | RunningCommand[]
   /** The parent's final event, held until owned member turns and their commands have settled. */
   rootResult?: { status: unknown; error: unknown }
   checkingMembers: number
@@ -783,6 +770,8 @@ export class CodexWire implements AgentWire {
   private readonly summaryPart = new Map<string, number>()
   /** A repeated completion or a trailing delta must never open another reply for the same item. */
   private readonly completedMessages = new Set<string>()
+  /** Commands of earlier turns that Codex goes on with. */
+  private readonly left = new LeftCommands((method, params, timeoutMs) => this.send(method, params, timeoutMs))
   /** Command output so far, per item. */
   private readonly output = new Map<
     string,
@@ -1305,7 +1294,15 @@ export class CodexWire implements AgentWire {
 
   /** A turn of its own that Latch did not take has to end before the process may rest. */
   get hasRunningExecution(): boolean {
-    return this.turn?.own === 'asked' || this.turn?.own === 'refused'
+    return this.turn?.own === 'asked' || this.turn?.own === 'refused' || this.left.working
+  }
+
+  callGoesOn(threadId: string, toolCallId: string): boolean {
+    return this.left.has(commandKey(threadId, toolCallId))
+  }
+
+  recheckCalls(): Promise<void> {
+    return this.left.recheck(stopLimits.commandMs)
   }
 
   get codexTeam(): AgentWire['codexTeam'] {
@@ -2216,6 +2213,7 @@ export class CodexWire implements AgentWire {
       'call',
       'delegated',
       'endingCommands',
+      'listed',
       'systemError',
       'systemErrorSeen',
       'systemFailure',
@@ -2534,6 +2532,18 @@ export class CodexWire implements AgentWire {
       }, stopLimits.goalMs)
       return
     }
+    if (turn.commands.size && !Array.isArray(turn.listed)) {
+      if (!turn.listed) {
+        turn.listed = 'asked'
+        void this.left.list([...(this.threadId ? [this.threadId] : []), ...turn.threads], stopLimits.commandMs).then(listed => {
+          // Codex may have gone on with the turn meanwhile; its next end asks again.
+          if (!turn.listed) return
+          turn.listed = [...listed.values()].flat()
+          this.finishWhenSettled(turn)
+        })
+      }
+      return
+    }
     const usage = turn.usage ? { usage: turn.usage } : {}
     this.finish(turn, () => {
       if (turn.systemFailure && !turn.cancelled) this.answer(turn, 'failed', { message: turn.systemFailure })
@@ -2557,7 +2567,7 @@ export class CodexWire implements AgentWire {
     this.progressItems.clear()
     this.summaryPart.clear()
     this.completedMessages.clear()
-    this.output.clear()
+    for (const key of [...this.output.keys()]) if (!this.left.has(key)) this.output.delete(key)
     this.answered.clear()
     this.allowed.clear()
     this.notRun.clear()
@@ -2567,7 +2577,7 @@ export class CodexWire implements AgentWire {
 
   private clearThreadState(threadId: string): void {
     const prefix = `[${JSON.stringify(threadId)},`
-    for (const key of [...this.output.keys()]) if (key.startsWith(prefix)) this.output.delete(key)
+    for (const key of [...this.output.keys()]) if (key.startsWith(prefix) && !this.left.has(key)) this.output.delete(key)
     for (const key of [...this.startedItems]) if (key.startsWith(prefix)) this.startedItems.delete(key)
     for (const key of [...this.answered]) if (key.startsWith(prefix)) this.answered.delete(key)
     for (const key of [...this.allowed]) if (key.startsWith(prefix)) this.allowed.delete(key)
@@ -2582,6 +2592,10 @@ export class CodexWire implements AgentWire {
     if (!turn.commands.size && turn.memberInterruptions)
       for (const [child, childTurnId] of turn.memberInterruptions) this.team?.finish(child, childTurnId, 'interrupted')
     if (turn.id !== undefined) this.previousNativeTurnId = turn.id
+    for (const command of Array.isArray(turn.listed) ? turn.listed : []) {
+      const key = commandKey(command.thread, command.itemId)
+      if (turn.commands.has(key)) this.left.keep(key, command)
+    }
     this.resetTurnState(turn)
     answer()
     this.releaseWaits()
@@ -2594,6 +2608,7 @@ export class CodexWire implements AgentWire {
 
   /** A command of the turn ended; a stopped turn that waited only on it is answered now. */
   private commandEnded(id: string): void {
+    this.left.ended(id)
     const turn = this.turn
     if (!turn?.commands.delete(id)) return
     this.finishWhenSettled(turn)
@@ -2609,26 +2624,15 @@ export class CodexWire implements AgentWire {
    * Latch's has no such limit, so it gets one of its own (`unaskedMs`).
    */
   private async endCommands(turn: Turn): Promise<void> {
-    const threadId = this.threadId
     const pids = new Map<string, number>()
-    for (const thread of threadId ? [threadId, ...turn.threads] : [])
-      try {
-        const listed = terminalPage.safeParse(
-          await this.send('thread/backgroundTerminals/list', { threadId: thread, limit: 100 }, stopLimits.commandMs),
-        )
-        for (const entry of listed.success ? listed.data.data : []) {
-          const key = commandKey(thread, entry.itemId)
-          if (!turn.commands.has(key)) continue
-          if (entry.osPid) pids.set(key, entry.osPid)
-          await this.send(
-            'thread/backgroundTerminals/terminate',
-            { threadId: thread, processId: entry.processId },
-            stopLimits.commandMs,
-          ).catch(() => {})
-        }
-      } catch {
-        /* An older Codex without the request: the command is found below or left to the limit. */
-      }
+    const threads = this.threadId ? [this.threadId, ...turn.threads] : []
+    // An older Codex without the request: the command is found below or left to the limit.
+    for (const { thread, itemId, processId, osPid } of [...(await this.left.list(threads, stopLimits.commandMs)).values()].flat()) {
+      const key = commandKey(thread, itemId)
+      if (!turn.commands.has(key)) continue
+      if (osPid) pids.set(key, osPid)
+      await this.send('thread/backgroundTerminals/terminate', { threadId: thread, processId }, stopLimits.commandMs).catch(() => {})
+    }
     if (await this.ended(turn, stopLimits.commandMs)) return
     const leader = this.process.pid
     const below = leader === undefined ? undefined : await descendants(leader)
@@ -2683,8 +2687,9 @@ export class CodexWire implements AgentWire {
     turn.resolve({ stopReason: 'end_turn', ...usage })
   }
 
-  private emit(sessionId: string, update: Record<string, unknown> & { sessionUpdate: string }): void {
-    if (this.turn?.own === 'refused' && saysOfTurn(sessionId, 'session/update', { sessionId, update })) return
+  /** `earlier`: of a command that an earlier turn left, whatever turn runs now. */
+  private emit(sessionId: string, update: Record<string, unknown> & { sessionUpdate: string }, earlier = false): void {
+    if (this.turn?.own === 'refused' && !earlier && saysOfTurn(sessionId, 'session/update', { sessionId, update })) return
     try {
       this.handlers.notification('session/update', { sessionId, update })
     } catch {
@@ -2692,8 +2697,8 @@ export class CodexWire implements AgentWire {
     }
   }
 
-  private update(update: Record<string, unknown> & { sessionUpdate: string }): void {
-    if (this.threadId) this.emit(this.threadId, update)
+  private update(update: Record<string, unknown> & { sessionUpdate: string }, earlier = false): void {
+    if (this.threadId) this.emit(this.threadId, update, earlier)
   }
 
   private commandOutput(params: Record<string, unknown>, child?: string): void {
@@ -2703,9 +2708,10 @@ export class CodexWire implements AgentWire {
     const previous = this.output.get(call)
     const turnId = typeof params.turnId === 'string' ? params.turnId : undefined
     const activeChild = child !== undefined && this.team?.hasActiveMember(child) === true
-    if ((!this.turn && !activeChild) || previous?.phase === 'settled' || (child && !previous)) return
+    const left = this.left.has(call)
+    if ((!this.turn && !activeChild && !left) || previous?.phase === 'settled' || (child && !previous)) return
     const current = child ? previous?.turnId : this.turn?.id
-    if (turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
+    if (!left && turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
     // Past the limit the kept text is its redacted head, which more output no longer changes and which was sent with
     // the delta that passed it: the turn still hears that the command runs, without 64 KB more to mask, parse and
     // compare per delta. (Under the limit the lines still open are redacted again each time, with the ones before as
@@ -2716,7 +2722,7 @@ export class CodexWire implements AgentWire {
       if (previous.turnId === undefined && turnId !== undefined)
         this.output.set(call, { ...previous, turnId, ...(hasOutput ? { hasOutput } : {}) })
       else if (hasOutput && !previous.hasOutput) this.output.set(call, { ...previous, hasOutput })
-      this.update(this.marked({ sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' }, child))
+      this.update(this.marked({ sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' }, child), left)
       return
     }
     const { shown: text, ...output } = bufferCommandOutput((previous?.text ?? '') + params.delta, previous?.redacted)
@@ -2736,6 +2742,7 @@ export class CodexWire implements AgentWire {
         },
         child,
       ),
+      left,
     )
   }
 
@@ -2780,7 +2787,8 @@ export class CodexWire implements AgentWire {
     if (!id) return
     const done = phase === 'completed'
     const call = commandKey(child ?? sessionId, id)
-    const emit = (update: Record<string, unknown> & { sessionUpdate: string }) => this.emit(sessionId, this.marked(update, child))
+    const left = this.left.has(call)
+    const emit = (update: Record<string, unknown> & { sessionUpdate: string }) => this.emit(sessionId, this.marked(update, child), left)
     if (!child && this.turn && !done && !TEXT_ITEMS.has(String(item.type))) {
       const isToolItem = item.type !== 'contextCompaction'
       this.turn.call = {
@@ -2872,7 +2880,7 @@ export class CodexWire implements AgentWire {
         const actions = commandActions(item.commandActions)
         if (!done && item.status === 'inProgress' && !this.notRun.has(call)) this.turn?.commands.add(call)
         if (child) this.turn?.threads.add(child)
-        if (!done || !prior || prior.phase === 'delta')
+        if (!done || ((!prior || prior.phase === 'delta') && !left))
           emit({
             sessionUpdate: 'tool_call',
             toolCallId: id,
@@ -2901,7 +2909,7 @@ export class CodexWire implements AgentWire {
             turnId: turnId ?? prior?.turnId,
             phase: 'settled',
           })
-        else if (child) this.output.delete(call)
+        else this.output.delete(call)
         const exitCode = typeof item.exitCode === 'number' && Number.isSafeInteger(item.exitCode) ? item.exitCode : undefined
         const status = itemStatus(item.status, exitCode) ?? 'completed'
         if (item.status === 'completed' || (item.status === 'failed' && (output || exitCode !== undefined)))
@@ -4027,6 +4035,7 @@ export class CodexWire implements AgentWire {
     this.skillCatalogue = undefined
     this.openingTurn = undefined
     this.openApprovals.clear()
+    this.left.clear()
     const closed = new ConnectionClosed(info)
     for (const entry of this.pending.values()) {
       entry.cleanup()

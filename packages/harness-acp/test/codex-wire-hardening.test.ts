@@ -376,7 +376,7 @@ describe('CodexWire hardening', () => {
     internals.onNotification('turn/completed', { threadId: sessionId, turn: { id: 'root-turn-1', status: 'completed' } })
     internals.onNotification('turn/completed', { threadId: 'child-done', turn: { id: 'ct-1', status: 'completed' } })
     await expect(first).resolves.toMatchObject({ stopReason: 'end_turn' })
-    expect(listedTerminals).toEqual([])
+    expect(listedTerminals).toEqual([sessionId, 'child-done'])
 
     // Case 2: self-interrupted member with lingering command invokes endCommands instead of deadlocking.
     const second = wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'delegate interrupted' }] }, 5_000)

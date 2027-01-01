@@ -210,6 +210,8 @@ export interface ToolState {
   actions?: ToolAction[]
   /** Open permission requests for this call. */
   awaiting: number
+  /** It goes on after its turn (`AgentWire.callGoesOn`), and is not settled with it. */
+  goesOn?: true
   /** Latch's verdict for a call the agent left unfinished when its turn ended. */
   final?: { state: 'cancelled' | 'failed'; note?: string }
   /** How the latest permission request for this call ended. */
@@ -270,8 +272,10 @@ export function mergeTool(state: ToolState, fields: ToolFields, at: string): voi
     if (fields.status === 'completed' || fields.status === 'failed') {
       if (state.kind === 'execute' && fields.exitCode !== undefined) state.exitCode = fields.exitCode
       delete state.final
+      delete state.goesOn
       state.completedAt ??= at
     } else if (fields.status === 'cancelled') {
+      delete state.goesOn
       state.final = { state: 'cancelled' }
       if (state.startedAt) state.completedAt ??= at
     }
@@ -339,6 +343,7 @@ export function mayHaveRun(state: Pick<ToolState, 'status' | 'decision' | 'judge
 export function settleTool(state: ToolState, at: string): boolean {
   if (state.final || state.status === 'completed' || state.status === 'failed') return false
   state.awaiting = 0
+  delete state.goesOn
   // A picture that never came changed nothing: the row ends quietly, with no result to check.
   if (state.imageGeneration) {
     state.final = { state: 'cancelled', note: IMAGE_NOT_MADE }

@@ -1945,6 +1945,136 @@ describe('Codex over its app-server', () => {
     expect(late?.answer).toEqual({ decision: 'cancel' })
   })
 
+  describe('a command that goes on after its turn', () => {
+    const OPEN: AcpAgentOptions = { cancelGraceMs: 10_000 }
+    /** A session whose turn is over and whose command Codex goes on with. */
+    async function left(prompt: string, env: Record<string, string> = {}, options: AcpAgentOptions = OPEN) {
+      const t = await computer(env, [], options)
+      const bridge = await t.open()
+      const id = await start(bridge, t.main, prompt)
+      await until(bridge, id, detail => detail.summary.status === 'waiting-approval')
+      await bridge.decide((await bridge.detail(id)).approvals[0]!.id, 'allow')
+      const again = async (text: string) => {
+        await bridge.prompt(id, text, rid())
+        return settled(bridge, id)
+      }
+      cleanups.push(async () => {
+        for (const entry of (await t.log()) as Array<LogEntry & { osPid?: number }>)
+          if (entry.osPid)
+            try {
+              process.kill(-entry.osPid, 'SIGKILL')
+            } catch {
+              /* ended */
+            }
+      })
+      return { t, bridge, id, again, detail: await settled(bridge, id) }
+    }
+    const rows = (detail: DriverTaskDetail) =>
+      detail.messages
+        .flatMap(message => [message, ...(message.subagent?.steps ?? [])])
+        .filter(message => message.role === 'tool' && !message.subagent)
+    const UNKNOWN = { state: 'failed', text: expect.stringContaining('TOOL_OUTCOME_UNKNOWN') }
+
+    it.each(['hold leave', 'hold leave quiet', 'hold leave sub'])(
+      'stays open and takes its output and its end turns later: %s',
+      async prompt => {
+        const { bridge, id, again, detail } = await left(prompt)
+        expect(detail.summary.status).toBe('idle')
+        expect(detail.summary.runEnd).toBeUndefined()
+        const [row] = rows(detail)
+        expect(row).toMatchObject({ state: 'running' })
+        expect(rows(await again('echo between'))).toMatchObject([{ id: row!.id, state: 'running' }])
+        await again('left print')
+        const printed = await until(bridge, id, now => rows(now)[0]!.tool?.output?.includes('said later') === true)
+        expect(rows(printed)).toMatchObject([{ id: row!.id, state: 'running' }])
+        await again('left end')
+        const ended = await until(bridge, id, now => rows(now)[0]!.state !== 'running')
+        expect(rows(ended)).toHaveLength(1)
+        expect(rows(ended)[0]).toMatchObject({ id: row!.id, state: 'failed' })
+        expect(rows(ended)[0]!.text).not.toContain('TOOL_OUTCOME_UNKNOWN')
+      },
+    )
+
+    it('takes its end between two turns, and never begins a turn for it', async () => {
+      const { t, bridge, id, again } = await left('hold leave')
+      await again('left end later')
+      const ended = await until(bridge, id, now => rows(now)[0]!.state !== 'running')
+      expect(ended.summary.status).toBe('idle')
+      expect(rows(ended)).toHaveLength(1)
+      expect(sent(await t.log(), 'turn/start')).toHaveLength(2)
+    })
+
+    it('reads every page of the list, once for a turn', async () => {
+      const { t, again, detail } = await left('hold leave', { FAKE_CODEX_TERMINALS_LIMIT: '1' })
+      expect(rows(detail)).toMatchObject([{ state: 'running' }])
+      await again('echo nothing left by this one')
+      expect(sent(await t.log(), 'thread/backgroundTerminals/list')).toHaveLength(1)
+    })
+
+    it.each([
+      ['does not know the request', { FAKE_CODEX_TERMINALS: 'none' }],
+      ['does not answer in time', { FAKE_CODEX_TERMINALS_MS: '1000' }],
+    ])('has an unknown result with a Codex that %s', async (_, env) => {
+      setCodexStopLimits({ commandMs: 200 })
+      cleanups.push(() => setCodexStopLimits(undefined))
+      const { detail } = await left('hold leave', env)
+      expect(rows(detail)).toMatchObject([UNKNOWN])
+      expect(detail.summary.runEnd).toMatchObject({ reason: 'turn-ended', unknownResults: [{ messageId: rows(detail)[0]!.id }] })
+    })
+
+    it('is ended by a stop that comes while Codex is asked, as the turn’s own', async () => {
+      const t = await computer({ FAKE_CODEX_TERMINALS_MS: '300' }, [], OPEN)
+      const bridge = await t.open()
+      const id = await start(bridge, t.main, 'hold leave')
+      const asked = await until(bridge, id, detail => detail.summary.status === 'waiting-approval')
+      await bridge.decide(asked.approvals[0]!.id, 'allow')
+      await vi.waitFor(async () => expect(sent(await t.log(), 'thread/backgroundTerminals/list')).toHaveLength(1), { timeout: 5_000 })
+      await bridge.cancel(id)
+      const detail = await settled(bridge, id)
+      expect(detail.summary.status).toBe('cancelled')
+      expect(rows(detail)[0]!.state).not.toBe('running')
+      expect(sent(await t.log(), 'thread/backgroundTerminals/terminate')).toHaveLength(1)
+    })
+
+    it('outlives the stop of a later turn, which ends that turn’s commands only', async () => {
+      const { t, bridge, id } = await left('hold leave')
+      await bridge.prompt(id, 'hold on', rid())
+      const asked = await until(bridge, id, detail => detail.summary.status === 'waiting-approval')
+      await bridge.decide(asked.approvals[0]!.id, 'allow')
+      await until(bridge, id, detail => rows(detail).filter(row => row.state === 'running').length === 2)
+      await bridge.cancel(id)
+      const stopped = await settled(bridge, id)
+      expect(stopped.summary.status).toBe('cancelled')
+      expect(rows(stopped).map(row => row.state)).toEqual(['running', 'failed'])
+      expect(sent(await t.log(), 'thread/backgroundTerminals/terminate')).toHaveLength(1)
+    })
+
+    it('keeps the process past its idle time, until Codex lists it no more: then its result is unknown', async () => {
+      const { t, bridge, id, again } = await left('hold leave', {}, { ...OPEN, idleMs: 300 })
+      await new Promise(resolve => setTimeout(resolve, 1_500))
+      const started = async () => new Set((await t.log()).map(entry => entry.pid)).size
+      expect(rows(await bridge.detail(id))).toMatchObject([{ state: 'running' }])
+      const before = await started()
+      await again('left lose')
+      expect(await started()).toBe(before)
+      await until(bridge, id, now => rows(now)[0]!.state !== 'running')
+      expect(rows(await bridge.detail(id))).toMatchObject([UNKNOWN])
+    })
+
+    it.each(['its process', 'the Host'])('has an unknown result once %s is gone', async what => {
+      const { t, bridge, id } = await left('hold leave')
+      if (what === 'the Host') {
+        await bridge.close()
+        expect(rows(await (await t.open()).detail(id))).toMatchObject([UNKNOWN])
+        return
+      }
+      process.kill((await t.log()).find(entry => entry.event === 'command-started')!.pid, 'SIGKILL')
+      const gone = await until(bridge, id, now => rows(now)[0]!.state !== 'running')
+      expect(rows(gone)).toMatchObject([UNKNOWN])
+      expect(gone.summary.status).toBe('idle')
+    })
+  })
+
   describe('a stop while an allowed command runs', () => {
     const alive = (pid: number) => {
       try {

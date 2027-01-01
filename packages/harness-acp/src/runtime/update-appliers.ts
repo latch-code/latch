@@ -499,17 +499,18 @@ export class UpdateAppliers {
 
   /**
    * The calls of the turn that is ending its hold on `taskId`'s calls, for the turn `seq` that begins: those the agent
-   * never finished, which Latch closed with that turn. Only the turn just before, so an ID an agent uses again later is
-   * a new call's.
+   * never finished, which Latch closed with that turn, and those of any turn that still go on. Of the others only the
+   * turn just before, so an ID an agent uses again later is a new call's.
    */
   leftTools(taskId: string, seq: number): { left?: Map<string, ToolState> } {
     const before = this.host.tools.get(taskId)
-    if (!before || before.seq !== seq - 1) return {}
-    const left = new Map(
-      [...before.calls]
-        .filter(([, state]) => state.final !== undefined && state.status !== 'cancelled' && !state.coalescedSubagent)
-        .slice(0, 256),
-    )
+    if (!before) return {}
+    const calls = [...before.calls]
+    const closed = calls.filter(([, state]) => state.final !== undefined && state.status !== 'cancelled' && !state.coalescedSubagent)
+    const left = new Map([
+      ...(before.seq === seq - 1 ? closed.slice(0, 256) : []),
+      ...[...(before.left ?? []), ...calls].filter(([, state]) => state.goesOn),
+    ])
     return left.size ? { left } : {}
   }
 
@@ -520,7 +521,7 @@ export class UpdateAppliers {
    * Returns whether the report was one. A `tool_call` with such an ID begins a call of this turn, and the earlier one is
    * no longer waited for.
    */
-  lateToolReport(task: AcpTask, fields: ToolFields, created: boolean): boolean {
+  lateToolReport(task: AcpTask, fields: ToolFields, created: boolean, raw?: Record<string, unknown>): boolean {
     const tools = this.host.tools.get(task.summary.id)
     const state = tools?.left?.get(fields.toolCallId)
     if (!tools || !state || tools.calls.has(fields.toolCallId)) return false
@@ -528,8 +529,17 @@ export class UpdateAppliers {
       tools.left!.delete(fields.toolCallId)
       return false
     }
+    const printed = state.goesOn && streaming(state) && outputOnly(fields, raw)
     mergeTool(state, fields, this.host.now())
     this.keepPictures(task, this.host.runs.get(task.summary.id), state)
+    if (printed) {
+      const index = task.messages.findLastIndex(existing => existing.id === state.id)
+      if (index >= 0) {
+        task.messages[index] = toolMessage(state)
+        this.host.lag(task, true)
+      }
+      return true
+    }
     // Settled by the agent itself: an ID used again from here on is another call.
     if (['completed', 'failed', 'cancelled'].includes(state.status ?? '')) tools.left!.delete(fields.toolCallId)
     this.refreshToolRow(task, state)
@@ -537,7 +547,7 @@ export class UpdateAppliers {
   }
 
   /** Brings a call's row up to date and nothing else. A row that is gone (the session was cut back) stays gone. */
-  private refreshToolRow(task: AcpTask, state: ToolState): void {
+  refreshToolRow(task: AcpTask, state: ToolState): void {
     const index = task.messages.findLastIndex(existing => existing.id === state.id)
     if (index < 0) return
     task.messages[index] = toolMessage(state)
@@ -690,7 +700,7 @@ export class UpdateAppliers {
     const state = this.toolState(task, sent.toolCallId)
     const fields = created ? sent : afterEnd(state, sent)
     // More output of a call already running, and nothing else, as a command prints: see `lag`.
-    const progress = !created && this.host.batchable(run) && streaming(state) && outputOnly(fields, rawUpdate)
+    const progress = !created && (state.goesOn || this.host.batchable(run)) && streaming(state) && outputOnly(fields, rawUpdate)
     const activity = run?.activity
     let replaced: StoredRow | undefined
     let row: Message | undefined
