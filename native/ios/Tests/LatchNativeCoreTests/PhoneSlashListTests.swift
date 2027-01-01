@@ -42,6 +42,11 @@ final class PhoneSlashListTests: XCTestCase {
         XCTAssertEqual(refusal.message, "/logout 会退出登录，没有发送。")
     }
 
+    func testAHarnessThatIsTooOldIsNamed() throws {
+        let body = Data(#"{"error":"harness-version-unsupported","message":"这个 Harness 需要 2.0 或更高版本（当前 1.9）。"}"#.utf8)
+        XCTAssertTrue(try XCTUnwrap(NativeHostRefusal.parse(status: 409, body: body)).explainsQueueFailure(.unsupported))
+    }
+
     func testTheHintFollowsAnotherNameToo() {
         XCTAssertEqual(PhoneSlash.inputHint("TOOL-7", commands: commands), "参数 7")
         XCTAssertEqual(PhoneSlash.inputHint("shortcut7", commands: commands), "参数 7")
