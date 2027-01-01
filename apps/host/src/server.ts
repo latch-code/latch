@@ -986,6 +986,8 @@ const queuedPromptSchema = promptSchema.extend({
     .max(TEAM_LIMITS.acceptanceChars * 2)
     .optional(),
   queue: z.boolean().optional(),
+  /** With `queue`, in a session at rest: sent by itself once this time has come. */
+  sendAt: z.string().datetime().optional(),
   steer: z.boolean().optional(),
   /** This turn starts a new context: the agent sees none of the earlier messages, which stay in the history. */
   freshContext: z.literal(true).optional(),
@@ -5733,6 +5735,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return outcome
       },
       changed: id => refresh(id),
+      startsHeld: () => updateWindow.isOpen(),
     })
     lifecycleListeners.on('sessionArchived', ({ sessionId }) =>
       promptQueues
@@ -5740,6 +5743,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列')),
     )
     startupCleanup.push(() => promptQueues.close())
+    /**
+     * A person went on with the session another way, so nothing there waits for its time any more. Not waited for: another
+     * session's queue may be sending meanwhile, and what they did is done.
+     */
+    const overtakeTimed = (sessionId: string) =>
+      void promptQueues.overtaken(sessionId).catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
     if (attachmentStore.hasDrafts()) {
       // Only sessions a mounted Harness listed and whose messages are known here: one whose Harness is off or failed to
       // list, or that does not read now, is absent, so its reserved drafts are kept.
@@ -5812,6 +5821,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(input.autoTeamAgents ? { autoTeamAgents: input.autoTeamAgents } : {}),
           ...(input.acceptance ? { acceptance: input.acceptance } : {}),
           ...(input.queue ? { queue: true } : {}),
+          ...(input.sendAt ? { sendAt: input.sendAt } : {}),
           ...(input.steer ? { steer: true } : {}),
         }),
       )
@@ -7331,8 +7341,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         notes: () => reviewNotes,
         async send(caller, id, input, writers) {
           const answer = await sendPrompt(caller, id, input, false, false, { coauthors: writers })
+          if (typeof answer === 'object' && 'queued' in answer.queued) return { queueId: answer.queued.queued.id }
           // A queue that was empty with the run already over sends at once: the message is then in the session.
-          return typeof answer === 'object' && 'queued' in answer.queued ? { queueId: answer.queued.queued.id } : {}
+          overtakeTimed(id)
+          return {}
         },
         queueItem: (id, by) => promptQueues.lookup(id, by),
         // `${session}:${device}:${requestId}`: any device's prompt with this request ID on its way or accepted.
@@ -19173,6 +19185,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         forceStop: true,
         sessionWarm: true,
         queueInterrupt: true,
+        sendLater: true,
         pinnedDefaults: true,
         worktreeLifecycle: true,
         worktreeCleanupReceipts: true,
@@ -23041,6 +23054,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         const respondCreated = async (created: { sessionId: string }) => {
+          // The conversation goes on here: nothing may set the session it left to work once more.
+          if (input.forkOf?.moved) overtakeTimed(input.forkOf.taskId)
           if (attachments.length)
             await attachmentStore
               .bind(
@@ -24074,6 +24089,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // The driver resolved only once the turn was durable: from now on a retry is answered from this receipt.
       liveSync.commit?.()
       turnReceipts.set(turnKey, turnBodyHash(input))
+      if (writers.person || input.questionReply) overtakeTimed(id)
       await recordAgentPrompt(caller, id, input, 'accepted')
       if (attachments.length) await bindPromptAttachments(caller.device.id, input.attachmentIds!, id)
       return 'accepted'
@@ -25221,6 +25237,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(400, 'queue-attachments-unsupported', '项目文件引用不能排队或追加。')
         if (input.freshContext && (input.queue || input.steer))
           throw new AppError(400, 'fresh-context-queued', '清空上下文的消息不能排队或追加，请等本轮结束后发送。')
+        if (input.sendAt && (!input.queue || input.steer || input.teamRequest || input.teamSplit || input.autoTeam))
+          throw new AppError(400, 'invalid-input', '只有排队的普通消息可以到点发送。')
         const moved = await movedChatInput(caller, id, input)
         if (moved) {
           // The Agent's chat starts anew in its current home: the answer names the chat that took the message.
@@ -29643,6 +29661,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ...(tlsKeyPath ? { tlsKeyPath } : {}),
     })
     starting = false
+    promptQueues.start()
     for (const id of pluginReplies.sessionIds()) onReplySettled(id)
     // Once after start: recent idle sessions' local Git for 可交付, in the background (board.ts).
     const boardWarm = setTimeout(() => {

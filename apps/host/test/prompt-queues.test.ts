@@ -1584,6 +1584,249 @@ describe('persistent Host prompt queues', () => {
     expect(queue.view('task')[1]).toMatchObject({ state: 'dropped' })
     expect(stop).not.toHaveBeenCalled()
   })
+  describe('when an item waits for a time', () => {
+    const MINUTE = 60_000
+    const from = Date.parse('2027-01-01T13:00:00.000Z')
+    /** A turn that ended at 13:00 on a limit, and an item that is to go on at 14:31. */
+    async function limited() {
+      const made = await fixture()
+      const { detail, options } = made
+      detail.summary.status = 'failed'
+      detail.summary.runOutcome = 'failed'
+      const clock = { now: from }
+      options.now = () => clock.now
+      const sendAt = new Date(from + 91 * MINUTE).toISOString()
+      const body = { ...input('继续'), sendAt }
+      const sent = () => vi.mocked(options.send).mock.calls.map(call => call[2].text)
+      const at = async (queue: PromptQueues, minutes: number) => {
+        clock.now = from + minutes * MINUTE
+        await queue.sendDue()
+      }
+      return { ...made, body, sendAt, sent, at }
+    }
+
+    it('sends it once its time has come, and holds nothing back until then', async () => {
+      const { queue, options, body, sendAt, sent, at } = await limited()
+      const answer = await queue.submit(actor, 'task', body)
+      expect(answer).toMatchObject({ queued: { id: expect.any(String) } })
+      expect(queue.view('task')).toMatchObject([{ text: '继续', state: 'waiting', sendAt }])
+      expect([queue.count('task'), queue.pending(), queue.pendingIn('task')]).toEqual([1, 0, false])
+      await queue.changed('task')
+      await at(queue, 91)
+      expect(sent()).toEqual([])
+      await at(queue, 91.5)
+      await at(queue, 92)
+      expect(sent()).toEqual(['继续'])
+      expect(vi.mocked(options.send).mock.calls[0]![2].requestId).toBe(body.requestId)
+      expect(queue.view('task')).toEqual([])
+      expect(await queue.submit(actor, 'task', body, true)).toEqual({ accepted: true })
+    })
+
+    it('looks at the clock by itself, and waits while no turn may start', async () => {
+      const { queue, options, sent, body } = await limited()
+      delete options.now
+      let held = true
+      options.startsHeld = () => held
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: from })
+      try {
+        queue.start()
+        await queue.submit(actor, 'task', body)
+        await vi.advanceTimersByTimeAsync(92 * MINUTE)
+        await queue.sendDue()
+        expect(sent()).toEqual([])
+        held = false
+        await vi.advanceTimersByTimeAsync(1000)
+        await vi.waitFor(() => expect(sent()).toEqual(['继续']))
+        await vi.waitFor(() => expect(queue.view('task')).toEqual([]))
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('goes on over a restart, and asks when its time passed long ago', async () => {
+      const { queue, options, body, sendAt, sent, at } = await limited()
+      await queue.submit(actor, 'task', body)
+      await queue.submit(actor, 'other', body)
+      await queue.close()
+      const next = await PromptQueues.open(options)
+      expect(next.view('task')).toMatchObject([{ state: 'waiting', sendAt }])
+      await at(next, 90)
+      expect(sent()).toEqual([])
+      // The Host was off at the time: sent once it is back.
+      await next.remove('other', next.view('other')[0]!.id)
+      await at(next, 300)
+      expect(sent()).toEqual(['继续'])
+
+      const late = await limited()
+      await late.queue.submit(actor, 'task', late.body)
+      await late.at(late.queue, 91 + 13 * 60)
+      expect(late.sent()).toEqual([])
+      const [item] = late.queue.view('task')
+      expect(item).toMatchObject({ state: 'parked', reason: '错过了发送时间，请确认是否还要发送' })
+      expect(item).not.toHaveProperty('sendAt')
+      // It is an item like the others now.
+      await late.queue.send('task', item!.id)
+      expect(late.sent()).toEqual(['继续'])
+    })
+
+    it('goes once the person goes on another way, except for what they wrote themself', async () => {
+      const { queue, detail, body, sent, at } = await limited()
+      await queue.submit(actor, 'task', body)
+      // Typed in the session at rest, and sent at once.
+      await queue.submit(actor, 'task', input('Another way'))
+      expect(queue.view('task')).toEqual([])
+      detail.summary.status = 'failed'
+      detail.summary.runOutcome = 'failed'
+
+      const again = { ...body, requestId: randomUUID() }
+      await queue.submit(actor, 'task', again)
+      await queue.overtaken('task')
+      await queue.overtaken('elsewhere')
+      expect(queue.view('task')).toEqual([])
+
+      await queue.submit(actor, 'task', { ...body, requestId: randomUUID() })
+      await queue.edit('task', queue.view('task')[0]!.id, '继续，先改测试', actor)
+      expect(queue.view('task')).toMatchObject([{ text: '继续，先改测试', state: 'waiting', sendAt: body.sendAt }])
+      await queue.overtaken('task')
+      expect(queue.view('task')).toMatchObject([{ text: '继续，先改测试', state: 'parked', reason: expect.stringContaining('确认') }])
+      await at(queue, 100)
+      expect(sent()).toEqual(['Another way'])
+    })
+
+    it('follows a turn that runs at its time, unless something before it is paused', async () => {
+      const { queue, detail, body, sent, at } = await limited()
+      await queue.submit(actor, 'task', body)
+      detail.summary.status = 'running'
+      detail.summary.runId = 'run-2'
+      delete detail.summary.runOutcome
+      await at(queue, 92)
+      const [item] = queue.view('task')
+      expect(item).toMatchObject({ state: 'waiting' })
+      expect(item).not.toHaveProperty('sendAt')
+      expect(queue.pendingIn('task')).toBe(true)
+      completed(detail)
+      await queue.changed('task')
+      expect(sent()).toEqual(['继续'])
+
+      const paused = await limited()
+      paused.detail.summary.status = 'running'
+      delete paused.detail.summary.runOutcome
+      await paused.queue.submit(actor, 'task', input('First'))
+      await paused.queue.stopped('task')
+      paused.detail.summary.status = 'failed'
+      await paused.queue.submit(actor, 'task', paused.body)
+      paused.detail.summary.status = 'running'
+      await paused.at(paused.queue, 92)
+      expect(paused.queue.view('task').map(row => [row.text, row.state])).toEqual([
+        ['First', 'parked'],
+        ['继续', 'parked'],
+      ])
+    })
+
+    it('goes past what is paused, and leaves it paused', async () => {
+      const { queue, detail, body, sent, at } = await limited()
+      detail.summary.status = 'running'
+      delete detail.summary.runOutcome
+      await queue.submit(actor, 'task', input('First'))
+      detail.summary.status = 'failed'
+      detail.summary.runOutcome = 'failed'
+      await queue.changed('task')
+      await queue.submit(actor, 'task', body)
+      const held = queue.view('task')
+      expect(held.map(row => [row.text, row.state])).toEqual([
+        ['First', 'parked'],
+        ['继续', 'waiting'],
+      ])
+      await at(queue, 92)
+      expect(sent()).toEqual(['继续'])
+      expect(queue.view('task')).toEqual([held[0]])
+    })
+
+    it('can be sent at once, and goes back to its time when a turn just began', async () => {
+      const { queue, detail, options, body, sent } = await limited()
+      detail.summary.status = 'running'
+      await queue.submit(actor, 'task', input('First'))
+      await queue.stopped('task')
+      detail.summary.status = 'failed'
+      await queue.submit(actor, 'task', body)
+      const before = queue.view('task')
+      const id = before[1]!.id
+      const running = new AppError(409, 'task-running', '任务仍在运行')
+      vi.mocked(options.send).mockImplementationOnce(async () => {
+        detail.summary.status = 'running'
+        throw running
+      })
+      await expect(queue.send('task', id, undefined, actor)).rejects.toBe(running)
+      expect(queue.view('task')).toEqual(before)
+      detail.summary.status = 'failed'
+      await queue.send('task', id, undefined, actor)
+      expect(sent()).toEqual(['继续', '继续'])
+      expect(queue.view('task')).toEqual([before[0]])
+    })
+
+    it.each([
+      ['a stop', undefined, '已停止'],
+      ['the archive', '会话已归档', '会话已归档'],
+    ])('pauses on %s', async (_why, given, reason) => {
+      const { queue, body, sent, at } = await limited()
+      await queue.submit(actor, 'task', body)
+      await queue.stopped('task', given)
+      const [item] = queue.view('task')
+      expect(item).toMatchObject({ state: 'parked', reason })
+      expect(item).not.toHaveProperty('sendAt')
+      await at(queue, 92)
+      expect(sent()).toEqual([])
+    })
+
+    it('has no place in the order, also for a client that gives it one', async () => {
+      const { queue, detail, body, sendAt } = await limited()
+      detail.summary.status = 'running'
+      delete detail.summary.runOutcome
+      await queue.submit(actor, 'task', input('First'))
+      await queue.submit(actor, 'task', input('Second'))
+      await queue.stopped('task')
+      detail.summary.status = 'failed'
+      await queue.submit(actor, 'task', body)
+      const [first, second, timed] = queue.view('task').map(row => row.id) as [string, string, string]
+      const order = { baseOrder: [first, second, timed], order: [timed, second, first], baseRevision: 0 }
+      await queue.reorder('task', order, async () => {})
+      const rows = queue.view('task')
+      expect(rows.map(row => row.id)).toEqual([second, first, timed])
+      expect(rows[2]).toMatchObject({ state: 'waiting', sendAt, orderRevision: 1 })
+      await queue.clear('task', { scope: 'all', orderRevision: 1, ids: rows.map(row => row.id) })
+      expect(queue.view('task')).toEqual([])
+    })
+
+    it('is not sent for a device that may no longer send', async () => {
+      const { queue, options, body, sent, at } = await limited()
+      await queue.submit(actor, 'task', body)
+      vi.mocked(options.check).mockRejectedValue(new AppError(401, 'device-revoked', 'revoked'))
+      await at(queue, 92)
+      expect(sent()).toEqual([])
+      expect(queue.view('task')).toMatchObject([{ state: 'dropped' }])
+    })
+
+    it('is taken only once, in a session at rest and for a time that lies ahead', async () => {
+      const { queue, detail, body, at } = await limited()
+      const later = (minutes: number) => ({ ...input(), sendAt: new Date(from + minutes * MINUTE).toISOString() })
+      for (const minutes of [-10, 8 * 24 * 60 + 1])
+        await expect(queue.submit(actor, 'task', later(minutes))).rejects.toMatchObject({ status: 400, code: 'invalid-input' })
+      for (const status of ['running', 'waiting-approval'] as const) {
+        detail.summary.status = status
+        await expect(queue.submit(actor, 'task', body)).rejects.toMatchObject({ status: 409, code: 'task-running' })
+      }
+      detail.summary.status = 'failed'
+      await queue.submit(actor, 'task', body)
+      await expect(queue.submit(actor, 'task', later(30))).rejects.toMatchObject({ status: 409, code: 'queue-timed' })
+      // A retry is answered from the receipt, whatever the time is by then, and never for another time.
+      const { id } = queue.view('task')[0]!
+      await at(queue, 50)
+      expect(await queue.submit(actor, 'task', body)).toEqual({ queued: { id } })
+      const moved = { ...body, sendAt: later(95).sendAt }
+      await expect(queue.submit(actor, 'task', moved)).rejects.toMatchObject({ code: 'request-conflict' })
+    })
+  })
   it('marks all revoked writers dropped in one resume pass and keeps idle confirmation stable while approvals linger', async () => {
     const { queue, detail, options } = await fixture()
     const revokedA: QueueActor = { ...actor, deviceId: 'revoked-a' }

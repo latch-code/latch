@@ -7,7 +7,7 @@ import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { createRuntime } from '@latch-code/core'
 import { AppError, type Bridge, type HarnessPlugin, type ModelProvider } from '@latch-code/sdk'
 import { AttachmentStore } from '../src/attachments.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
@@ -35,7 +35,12 @@ afterEach(async () => {
   vi.restoreAllMocks()
   for (const host of hosts.splice(0)) await host.close()
 })
-async function fixture(steerQueued?: Bridge['steerQueued'], beforeDetail?: () => Promise<unknown> | undefined, steer?: Bridge['steer']) {
+async function fixture(
+  steerQueued?: Bridge['steerQueued'],
+  beforeDetail?: () => Promise<unknown> | undefined,
+  steer?: Bridge['steer'],
+  options: TestHostOptions = {},
+) {
   const calls: string[] = [],
     release: Array<() => void> = []
   const provider: ModelProvider = {
@@ -88,7 +93,7 @@ async function fixture(steerQueued?: Bridge['steerQueued'], beforeDetail?: () =>
         })
     },
   }
-  const host = await startTestHost({ plugins: [plugin], providerId: provider.id })
+  const host = await startTestHost({ plugins: [plugin], providerId: provider.id, ...options })
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' }),
     phone = await host.enroll({ scopes: ['view', 'run'] })
@@ -445,6 +450,44 @@ describe('queue HTTP boundaries', () => {
       ['task.cancelled', { sessionId: path.slice('tasks/'.length), runId }],
       ['task.prompt.sent', { sessionId: path.slice('tasks/'.length), itemId: id }],
     ])
+  })
+  it('sends a message once the time it was given has come, unless the person goes on before', async () => {
+    const HOUR = 60 * 60 * 1000
+    let passed = 0
+    const now = () => Date.now() + passed
+    const { owner, phone, calls, release, path, detail } = await fixture(undefined, undefined, undefined, { now })
+    const sendAt = new Date(Date.now() + HOUR).toISOString()
+    const later = (body: object = {}) =>
+      phone.request(`${path}/prompt`, { body: { prompt: 'Go on', requestId: randomUUID(), queue: true, sendAt, ...body } })
+    const idle = async () => {
+      release.at(-1)!()
+      await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+    }
+    expect((await later()).status).toBe(409)
+    await idle()
+    for (const wrong of [{ queue: false }, { steer: true }, { sendAt: 'tomorrow' }]) expect((await later(wrong)).status).toBe(400)
+    const taken = await later()
+    expect(taken.status).toBe(202)
+    expect((await detail()).queue).toMatchObject([{ text: 'Go on', state: 'waiting', sendAt }])
+
+    await owner.json(`${path}/prompt`, { body: { prompt: 'Another way', requestId: randomUUID() } })
+    await expect.poll(async () => (await detail()).queue).toEqual([])
+    await expect.poll(() => calls).toEqual(['First', 'Another way'])
+    await idle()
+
+    // The conversation goes on in another session: this one is not set to work once more.
+    expect((await later()).status).toBe(202)
+    const left = (await detail()).messages.at(-1)!.id
+    const forkOf = { taskId: path.slice('tasks/'.length), upToMessageId: left, moved: true }
+    await owner.json('tasks', { body: { prompt: 'Over there', requestId: randomUUID(), forkOf } })
+    await expect.poll(async () => (await detail()).queue).toEqual([])
+    await expect.poll(() => calls.length).toBe(3)
+
+    const { queued } = (await (await later()).json()) as { queued: { id: string } }
+    passed = 2 * HOUR
+    await owner.json(`${path}/queue/${queued.id}`, { method: 'PATCH', body: { text: 'Go on, tests first', contentRevision: 0 } })
+    await expect.poll(() => calls.at(-1)).toBe('Go on, tests first')
+    expect((await detail()).queue).toEqual([])
   })
   it('sends nothing in an archived session until a person takes it back and sends by hand', async () => {
     const { owner, calls, release, path, detail } = await fixture()

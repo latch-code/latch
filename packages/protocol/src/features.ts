@@ -214,6 +214,8 @@ export interface HostFeatures {
   sessionWarm?: true
   /** `POST /tasks/:id/queue/:itemId/interrupt`: stop the named run and send this item next, alone. */
   queueInterrupt?: true
+  /** `POST /tasks/:id/prompt` with `queue` takes `sendAt` in a session at rest (`PromptQueueItem.sendAt`). */
+  sendLater?: true
   /** `PUT /preferences` takes `pinned`, and `SessionDefaults.pinned` reports it. */
   pinnedDefaults?: true
   /** Plugin pages: `AppSnapshot.apps`, `via` on task starts and input, `/apps/:pluginId/...`; the value is the version. */
@@ -294,4 +296,9 @@ export interface PromptQueueItem {
   orderRevision?: number
   /** Changes only when the item is edited. Its original text has revision zero. */
   contentRevision?: number
+  /**
+   * Waits for this time (ISO 8601) and not for a turn: the Host sends it by itself once the time has come. One in a
+   * session at most, listed last; gone as soon as a person starts a turn there another way.
+   */
+  sendAt?: string
 }

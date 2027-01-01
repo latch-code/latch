@@ -8,6 +8,7 @@ import type { TaskHead } from './hub.ts'
 import {
   DATA_SCOPES,
   LISTENER_CLASSES,
+  SEND_LATER_MAX_MS,
   SESSION_PROMPT_CHARS,
   codeContextStart,
   isNativeListener,
@@ -25,7 +26,13 @@ import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 
 const ACTIVE = new Set(['running', 'waiting-approval'])
-const VISIBLE = new Set(['waiting', 'parked', 'dropped', 'sending', 'uncertain'])
+const VISIBLE = new Set(['waiting', 'timed', 'parked', 'dropped', 'sending', 'uncertain'])
+/** The limits a timed item waits for name whole minutes: it is sent this long after its time. */
+const TIMED_MARGIN_MS = 30_000
+/** Later than this (this Mac slept, or the Host was off) a person decides whether it is still to be sent. */
+const TIMED_LATE_MS = 12 * 60 * 60 * 1000
+/** A timer stands still while this Mac sleeps, so the clock is read again at least this often. */
+const CLOCK_MS = 30_000
 const MAX_RECEIPTS = 100_000
 const RECEIPTS_PER_DEVICE = 10_000
 const CONTINUE_QUEUE = '发送第一条后，后续消息将依次发送'
@@ -133,7 +140,13 @@ const recordSchema = z.strictObject({
   attachmentIds: attachmentIds.optional(),
   editedUploads: z.array(uploadSchema).max(8).optional(),
   queuedAt: z.string().datetime(),
-  state: z.enum(['waiting', 'parked', 'dropped', 'sending', 'uncertain', 'sent', 'removed']),
+  /**
+   * `timed` waits for `sendAt` and for no turn. It stands beside the session's order, so it holds nothing back and no
+   * restart pauses it, until it is sent or goes on as one of the others.
+   */
+  state: z.enum(['waiting', 'timed', 'parked', 'dropped', 'sending', 'uncertain', 'sent', 'removed']),
+  /** Only a `timed` item goes by it. */
+  sendAt: z.string().datetime().optional(),
   waitRunId: z.string().max(200),
   orderRevision: z.number().int().nonnegative().optional(),
   contentRevision: z.number().int().nonnegative().optional(),
@@ -144,6 +157,8 @@ const recordSchema = z.strictObject({
 })
 const fileSchema = z.strictObject({ version: z.literal(1), items: z.array(recordSchema).max(MAX_RECEIPTS) })
 type Record = z.infer<typeof recordSchema>
+
+const dueAt = (item: Record): number => Date.parse(item.sendAt!) + TIMED_MARGIN_MS
 
 function completedRun(detail: TaskHead, waitRunId: string): boolean {
   return !!waitRunId && detail.summary.runId === waitRunId && detail.summary.runOutcome === 'completed' && !detail.approvals.length
@@ -298,6 +313,8 @@ export interface QueueOptions {
     },
   ): Promise<void>
   changed(sessionId: string): void
+  /** No turn starts now (the Host is about to be replaced): an item whose time has come waits a little longer. */
+  startsHeld?(): boolean
 }
 
 /** The Host owns FIFO scheduling and receipts; drivers still own prompt acceptance and request deduplication. */
@@ -311,6 +328,10 @@ export class PromptQueues {
   private closed = false
   /** Each session's visible items in queue order, rebuilt with `entries`: the event flush asks after a session often. */
   private bySession = new Map<string, readonly Record[]>()
+  /** The session's item that waits for its time, if it has one. */
+  private timed = new Map<string, Record>()
+  private clock: ReturnType<typeof setTimeout> | undefined
+  private started = false
   private readonly receiptsByDevice = new Map<string, number>()
   private visible = 0
   private pendingCount = 0
@@ -341,6 +362,7 @@ export class PromptQueues {
       if (entries.has(item.id) || identities.has(identity)) throw new AppError(500, 'queue-corrupt', '排队记录有重复标识，原文件已保留')
       if (item.steerRunId && (item.state === 'parked' || item.state === 'waiting' || item.state === 'dropped'))
         throw new AppError(500, 'queue-corrupt', '追加记录状态无效，原文件已保留')
+      if (item.state === 'timed' && !item.sendAt) throw new AppError(500, 'queue-corrupt', '排队记录缺少发送时间，原文件已保留')
       identities.add(identity)
       if (item.state === 'sending') item.state = 'uncertain'
       if (item.state === 'uncertain' && item.steerRunId) {
@@ -393,14 +415,14 @@ export class PromptQueues {
   }
 
   heldAttachmentIds(sessionId: string): string[] {
-    return this.items(sessionId).flatMap(item => item.attachmentIds ?? [])
+    return this.shown(sessionId).flatMap(item => item.attachmentIds ?? [])
   }
 
   /** A reservation can outlive its item. Only an editable item still naming this exact upload can share it. */
   hasEditableUpload(sessionId: string, attachmentId: string, owner: string, requestId: string): boolean {
-    return this.items(sessionId).some(
+    return this.shown(sessionId).some(
       item =>
-        (item.state === 'waiting' || item.state === 'parked')
+        (item.state === 'waiting' || item.state === 'timed' || item.state === 'parked')
         && !this.unconfirmedWrites.has(item.id)
         && item.attachmentIds?.includes(attachmentId)
         && queueUploads(item, [attachmentId], item.requestId).some(
@@ -446,17 +468,24 @@ export class PromptQueues {
     return this.pendingCount
   }
 
+  /** Everything a person still has in the queue, the item that waits for its time too. */
   count(sessionId: string): number {
-    return this.items(sessionId).length
+    return this.shown(sessionId).length
   }
 
   view(sessionId: string, steerAttachments = false): PromptQueueItem[] {
-    return this.items(sessionId).map(item => ({
+    return this.shown(sessionId).map(item => ({
       id: item.id,
       text: item.text!,
       ...(item.attachmentIds?.length ? { attachmentCount: item.attachmentIds.length } : {}),
       queuedAt: item.queuedAt,
-      state: item.state === 'sending' ? 'waiting' : item.state === 'uncertain' ? 'parked' : (item.state as PromptQueueItem['state']),
+      state:
+        item.state === 'sending' || item.state === 'timed'
+          ? 'waiting'
+          : item.state === 'uncertain'
+            ? 'parked'
+            : (item.state as PromptQueueItem['state']),
+      ...(item.state === 'timed' ? { sendAt: item.sendAt! } : {}),
       ...(item.orderRevision !== undefined ? { orderRevision: item.orderRevision } : {}),
       ...(item.contentRevision !== undefined ? { contentRevision: item.contentRevision } : {}),
       ...(this.canSteer(item, steerAttachments) ? { canSteer: true as const } : {}),
@@ -474,7 +503,8 @@ export class PromptQueues {
 
   private editable(sessionId: string, itemId: string): Record {
     const item = this.find(sessionId, itemId)
-    if (item.state !== 'waiting' && item.state !== 'parked') throw new AppError(409, 'queue-settled', '这条排队内容现在无法编辑。')
+    if (item.state !== 'waiting' && item.state !== 'timed' && item.state !== 'parked')
+      throw new AppError(409, 'queue-settled', '这条排队内容现在无法编辑。')
     return item
   }
 
@@ -498,6 +528,8 @@ export class PromptQueues {
       coauthors?: readonly string[]
       attachmentIds?: string[]
       teamRequest?: true | undefined
+      /** Sent once this time has come, in a session at rest: see `PromptQueueItem.sendAt`. */
+      sendAt?: string | undefined
     },
     existingOnly = false,
   ): Promise<{ accepted: true } | { queued: { id: string } }> {
@@ -507,7 +539,10 @@ export class PromptQueues {
       const files = input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}
       if (!input.prompt && !files.attachmentIds) throw new AppError(400, 'invalid-prompt', '请输入任务内容或添加附件。')
       const team = input.teamRequest ? { teamRequest: true as const } : {}
-      const hash = sha256Hex(canonicalJson({ text: input.prompt, ...(input.model ? { model: input.model } : {}), ...files, ...team }))
+      const timed = input.sendAt === undefined ? {} : { sendAt: input.sendAt }
+      const hash = sha256Hex(
+        canonicalJson({ text: input.prompt, ...(input.model ? { model: input.model } : {}), ...files, ...team, ...timed }),
+      )
       const prior = [...this.entries.values()].find(
         item => item.sessionId === sessionId && item.deviceId === actor.deviceId && item.requestId === input.requestId,
       )
@@ -517,6 +552,11 @@ export class PromptQueues {
         return VISIBLE.has(prior.state) ? { queued: { id: prior.id } } : { accepted: true }
       }
       if (existingOnly) throw new AppError(409, 'queue-settled', '没有可重试的排队回执。')
+      if (timed.sendAt) {
+        const left = Date.parse(timed.sendAt) - this.now()
+        if (!(left > -TIMED_MARGIN_MS && left <= SEND_LATER_MAX_MS)) throw new AppError(400, 'invalid-input', '发送时间须在八天以内。')
+        if (this.timed.has(sessionId)) throw new AppError(409, 'queue-timed', '这个会话已有一条到点发送的消息。')
+      }
       const prepared = await this.options.prepare?.(actor, sessionId, input.model),
         model = prepared?.model ?? input.model,
         binding = prepared?.binding
@@ -526,7 +566,8 @@ export class PromptQueues {
       if (this.entries.size >= MAX_RECEIPTS || (this.receiptsByDevice.get(actor.deviceId) ?? 0) >= RECEIPTS_PER_DEVICE)
         throw new AppError(409, 'queue-full', '排队回执存储已满，请等本轮结束后直接发送。')
       const active = ACTIVE.has(detail.summary.status)
-      if (!active && !items.length) {
+      if (timed.sendAt && (active || detail.approvals.length)) throw new AppError(409, 'task-running', '请等当前轮次结束')
+      if (!active && !items.length && !timed.sendAt) {
         const next = new Map(this.entries)
         const immediate: Record = {
           ...actor,
@@ -586,13 +627,15 @@ export class PromptQueues {
           await this.patch(immediate, { state: 'uncertain', reason: '发送结果未确认，请重试这一项' })
           throw error
         }
+        await this.overtake(sessionId)
         return { accepted: true }
       }
       if (this.visible >= 1000) throw new AppError(409, 'queue-capacity', '这台电脑的待发队列已满，请等队列发出一些消息后再试。')
       // An upload can finish after the turn completes but before its waiting queue gets the lock to advance.
       // An idle-confirmed queue stays healthy (`>priorRunId`) and admits new items onto the same wait slot.
       const waiting =
-        (active ? !!detail.summary.runId : items.length > 0)
+        !timed.sendAt
+        && (active ? !!detail.summary.runId : items.length > 0)
         && items.every(row => row.state === 'waiting')
         && (await this.waitTogether(sessionId, detail, items, active))
       const next = new Map(this.entries)
@@ -613,10 +656,11 @@ export class PromptQueues {
         hash,
         ...files,
         ...team,
+        ...timed,
         text: input.prompt,
         queuedAt: new Date(this.now()).toISOString(),
         waitRunId,
-        state: waiting ? 'waiting' : 'parked',
+        state: timed.sendAt ? 'timed' : waiting ? 'waiting' : 'parked',
         ...(model ? { model } : {}),
         ...(binding ? { binding } : {}),
         ...(coauthors ? { coauthors } : {}),
@@ -780,7 +824,7 @@ export class PromptQueues {
         throw new AppError(400, 'invalid-input', '请提供要移除的排队项列表。')
       const records = input.ids.map(itemId => this.find(sessionId, itemId))
       if (records.every(item => item.state === 'removed')) return { removed: true, count: 0 }
-      const queue = this.items(sessionId)
+      const queue = this.shown(sessionId)
       const candidates = input.scope === 'dropped' ? queue.filter(item => item.state === 'dropped') : queue
       const candidateIds = new Set(candidates.map(item => item.id))
       if (
@@ -996,11 +1040,12 @@ export class PromptQueues {
       if (item.state === 'sent') return
       if (!VISIBLE.has(item.state) || item.state === 'dropped') throw new AppError(409, 'queue-settled', '这一项已移除或已失去发送权限')
       if (item.steerRunId) throw new AppError(409, 'steer-unknown', '追加结果未确认，请核对会话记录')
-      if (this.items(sessionId)[0]?.id !== itemId) throw new AppError(409, 'queue-order', '请先发送或移除前面的内容')
+      const timed = item.state === 'timed'
+      if (!timed && this.items(sessionId)[0]?.id !== itemId) throw new AppError(409, 'queue-order', '请先发送或移除前面的内容')
       const detail = await this.options.head(sessionId)
       if (ACTIVE.has(detail.summary.status) || detail.approvals.length) throw new AppError(409, 'task-running', '请等当前轮次结束')
       await authorize?.()
-      await this.dispatch(item, { authorize, sender, ...(item.state === 'waiting' ? { resumeIds: new Set<string>() } : {}) })
+      await this.dispatch(item, { authorize, sender, ...(timed || item.state === 'waiting' ? { resumeIds: new Set<string>() } : {}) })
     })
   }
 
@@ -1014,7 +1059,12 @@ export class PromptQueues {
       this.assertOpen()
       await authorize()
       const items = this.items(sessionId)
-      const { baseOrder, order, baseRevision } = input
+      const timed = this.timed.get(sessionId)
+      const { baseRevision } = input
+      // It has no place in the order. A client that does not know this moves it along with the others.
+      const placed = (ids: string[]) => ids.filter(id => id !== timed?.id)
+      const baseOrder = placed(input.baseOrder)
+      const order = placed(input.order)
       const base = new Set(baseOrder)
       if (
         order.length !== baseOrder.length
@@ -1039,6 +1089,7 @@ export class PromptQueues {
       const next = new Map(this.entries)
       for (const id of order) next.delete(id)
       for (const id of order) next.set(id, { ...this.find(sessionId, id), orderRevision: baseRevision + 1 })
+      if (timed) next.set(timed.id, { ...timed, orderRevision: baseRevision + 1 })
       await this.commit(next)
       this.options.changed(sessionId)
     })
@@ -1302,8 +1353,78 @@ export class PromptQueues {
   /** A stop pauses the session's queue whatever it ends: a stop that only answers requests left after a turn ends no run. */
   stopped(sessionId: string, reason = '已停止'): Promise<void> {
     return this.lock(async () => {
-      if (this.items(sessionId).some(item => item.state === 'waiting')) await this.park(sessionId, reason)
+      if (this.timed.has(sessionId) || this.items(sessionId).some(item => item.state === 'waiting'))
+        await this.park(sessionId, reason, true)
     })
+  }
+
+  /** From here on items are sent once their time has come. */
+  start(): void {
+    this.started = true
+    this.watchClock()
+  }
+
+  /** Looks at the time again when the next item is due, no sooner than `soonest` ms from now. */
+  private watchClock(soonest = 0): void {
+    clearTimeout(this.clock)
+    this.clock = undefined
+    if (!this.started || this.closed || !this.timed.size) return
+    const next = Math.min(...[...this.timed.values()].map(dueAt)) - this.now()
+    this.clock = setTimeout(
+      () =>
+        void this.sendDue().then(
+          () => this.watchClock(1000),
+          () => this.watchClock(CLOCK_MS),
+        ),
+      Math.min(Math.max(next, soonest), CLOCK_MS),
+    )
+    this.clock.unref()
+  }
+
+  /** Sends every item whose time has come. */
+  async sendDue(): Promise<void> {
+    for (const { id, sessionId } of [...this.timed.values()].filter(item => dueAt(item) <= this.now()))
+      await this.lock(async () => {
+        const item = this.timed.get(sessionId)
+        if (item?.id === id && dueAt(item) <= this.now() && !this.closed && !this.options.startsHeld?.()) await this.reached(item)
+      })
+  }
+
+  /** Its time has come: it is sent, whatever else is paused, or goes on as an item that waits for the running turn. */
+  private async reached(item: Record): Promise<void> {
+    const pause = (reason: string) => this.patch(item, { state: 'parked', reason })
+    if (this.now() - dueAt(item) > TIMED_LATE_MS) return pause('错过了发送时间，请确认是否还要发送')
+    const head = await this.options.head(item.sessionId).catch(() => undefined)
+    if (!head) return pause('会话已不可用，请重新检查')
+    const { status, runId } = head.summary
+    if (!ACTIVE.has(status)) return head.approvals.length ? pause('上一轮没有完成，请确认队列') : this.dispatch(item)
+    if (!runId || this.items(item.sessionId).some(row => row.state !== 'waiting')) return pause(CONTINUE_QUEUE)
+    await this.patch(item, { state: 'waiting', waitRunId: runId })
+  }
+
+  /** A person started a turn in the session another way than through its queue. */
+  async overtaken(sessionId: string): Promise<void> {
+    if (this.timed.has(sessionId)) await this.lock(() => this.overtake(sessionId))
+  }
+
+  /** The person went on by themself, so nothing has to wait for its time any more. What they wrote in it stays, paused. */
+  private async overtake(sessionId: string): Promise<void> {
+    const item = this.timed.get(sessionId)
+    if (!item) return
+    const next = new Map(this.entries)
+    if (item.contentRevision) next.set(item.id, { ...item, state: 'parked', reason: '你已接着发了消息，请确认是否还要发送' })
+    else {
+      next.set(item.id, { ...item, state: 'removed', text: undefined, attachmentIds: undefined, editedUploads: undefined })
+      for (const group of queueUploads(item, item.attachmentIds ?? [], item.requestId)) this.releaseAfterCommit.add({ ...group, sessionId })
+    }
+    try {
+      await this.commit(next)
+    } catch {
+      // The message that went on is on its way all the same. The next write of the file takes this along.
+      this.entries = next
+      this.index()
+    }
+    this.options.changed(sessionId)
   }
 
   forgetSession(sessionId: string): Promise<void> {
@@ -1322,6 +1443,7 @@ export class PromptQueues {
 
   close(): Promise<void> {
     this.closed = true
+    this.watchClock()
     return this.lock(async () => {
       const next = new Map(this.entries)
       for (const [key, item] of next)
@@ -1449,6 +1571,7 @@ export class PromptQueues {
     }
     await this.commit(next)
     this.options.changed(item.sessionId)
+    await this.overtake(item.sessionId)
   }
 
   /**
@@ -1463,12 +1586,19 @@ export class PromptQueues {
     return true
   }
 
+  /** The items in their order, without the one that waits for its time. */
   private items(sessionId: string): readonly Record[] {
     return this.bySession.get(sessionId) ?? []
+  }
+  /** What a person sees of the queue: the item that waits for its time stands last. */
+  private shown(sessionId: string): readonly Record[] {
+    const timed = this.timed.get(sessionId)
+    return timed ? [...this.items(sessionId), timed] : this.items(sessionId)
   }
   /** After every change to `entries`, so `items` reads them as they now are. */
   private index(): void {
     const bySession = new Map<string, Record[]>()
+    this.timed = new Map()
     this.receiptsByDevice.clear()
     this.visible = 0
     this.pendingCount = 0
@@ -1476,12 +1606,17 @@ export class PromptQueues {
       this.receiptsByDevice.set(item.deviceId, (this.receiptsByDevice.get(item.deviceId) ?? 0) + 1)
       if (!VISIBLE.has(item.state)) continue
       this.visible++
+      if (item.state === 'timed') {
+        this.timed.set(item.sessionId, item)
+        continue
+      }
       if (willDispatchByItself(item)) this.pendingCount++
       const items = bySession.get(item.sessionId)
       if (items) items.push(item)
       else bySession.set(item.sessionId, [item])
     }
     this.bySession = bySession
+    this.watchClock()
   }
   private find(sessionId: string, id: string): Record {
     const item = this.entries.get(id)
@@ -1494,10 +1629,11 @@ export class PromptQueues {
   private now(): number {
     return this.options.now?.() ?? Date.now()
   }
-  private async park(sessionId: string, reason: string): Promise<void> {
+  private async park(sessionId: string, reason: string, timed = false): Promise<void> {
     const next = new Map(this.entries)
     for (const [key, item] of next)
-      if (item.sessionId === sessionId && item.state === 'waiting') next.set(key, { ...item, state: 'parked', reason })
+      if (item.sessionId === sessionId && (item.state === 'waiting' || (timed && item.state === 'timed')))
+        next.set(key, { ...item, state: 'parked', reason })
     await this.commit(next)
     this.options.changed(sessionId)
   }

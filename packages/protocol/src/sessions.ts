@@ -1104,6 +1104,8 @@ export interface RequestContextBytes {
 
 export const AUTO_CONTINUE_CONFIG_ID = '~auto_continue'
 export const RESEED_CONFIG_ID = '~reseed'
+/** How far ahead a queued message may wait for its time (`PromptQueueItem.sendAt`): a weekly limit, and a day. */
+export const SEND_LATER_MAX_MS = 8 * 24 * 60 * 60 * 1000
 export const CONTINUATION_PROMPT = '请紧接上一条输出截断处继续完成，不要重复已经输出的内容。'
 
 export const CONTEXT_STEP_LIMIT = 32

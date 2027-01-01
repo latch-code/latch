@@ -137,7 +137,7 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | --- | --- | --- |
 | `GET /snapshot(?part=attention)`、`GET /events`、`GET /tasks/:id`、`GET /tasks/:id/history` | `view`（按 `dataScope` 与正文窗口实时裁剪投影） | 全局快照、40ms 合并 SSE 事件流、会话详情与游标分段历史 |
 | `POST /tasks`、`GET /tasks/by-request/:requestId`、`GET /handoff-target` | `run`（`pluginCreation` 限本机 `admin` + `all`；私有来源分叉/编辑另需 `all`） | 创建会话（L3 写启动审计）、跨机创建回执核对、跨电脑交接目标探测 |
-| `POST /tasks/:id/prompt`、`/tasks/:id/queue…`、`/tasks/:id/questions/:qid/answer` | `run`（读排队编辑正文另需 `view`；私有会话另需 `all`） | 发送或入队消息、队列增删改调序、`steer` 追加、`interrupt` 打断并发送、`resume` 一键恢复与 `clear` 批量清理、回答表单或提交异步回答（携带所见的 `asyncReply`） |
+| `POST /tasks/:id/prompt`、`/tasks/:id/queue…`、`/tasks/:id/questions/:qid/answer` | `run`（读排队编辑正文另需 `view`；私有会话另需 `all`） | 发送或入队消息（`queue` 可带 `sendAt`，[到点发送](routing-and-sessions.md#排队输入)）、队列增删改调序、`steer` 追加、`interrupt` 打断并发送、`resume` 一键恢复与 `clear` 批量清理、回答表单或提交异步回答（携带所见的 `asyncReply`） |
 | `PATCH` / `DELETE /tasks/:id`、`POST /tasks/batch`、`POST /tasks/:id/attend` | `run`（`attend` 的 `opened` 仅需 `view`；私有会话另需 `all`） | 元数据修改、带可选临时产物/工作树释放的删除、批处理与看板已读核对 |
 | `POST /tasks/:id/cancel`、`…/stop-subagent`、`…/stop-background`、`…/keep-waiting`、`…/computer-stop` | `view` | 停止运行（`force` 须带 `runId`）、停子 Agent、停一项后台工作、推迟静默提示、停止本机操控工具 |
 | `POST /tasks/:id/background-command` | `run`（私有会话另需 `all`） | 先审计，再把 `messageId` 那条追加所等的前台命令转到后台；已经结束或转不了答 `409 command-not-movable` |
