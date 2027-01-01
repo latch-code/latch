@@ -18,9 +18,11 @@ describe('what an extension writes', () => {
     expect(rows(await pi.turn(bridge, id, '/x-say The **plan** is ready'), 'assistant').at(-1)).toBe('The **plan** is ready')
     const both = await pi.turn(bridge, id, '/x-blocks')
     expect(rows(both, 'assistant').at(-1)).toBe('one\n\ntwo')
+    const long = rows(await pi.turn(bridge, id, `/x-say ${'x'.repeat(100 * 1024)} the end`), 'assistant').at(-1)
+    expect(long).toMatch(/^x+\n…（中间省略 \d+ 个字符）…\nx+ the end$/u)
     const hidden = await pi.turn(bridge, id, '/x-hidden')
     expect(JSON.stringify(hidden.messages)).not.toContain('hidden words')
-    expect(rows(hidden, 'assistant')).toHaveLength(rows(both, 'assistant').length)
+    expect(rows(hidden, 'assistant')).toHaveLength(rows(both, 'assistant').length + 1)
   })
 
   it('is shown between turns too, without a turn', async () => {

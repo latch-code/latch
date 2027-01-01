@@ -209,7 +209,7 @@ describe('Cursor through its official SDK', () => {
       toolCallId: 'verbose',
       status: 'failed',
       exitCode: 3,
-      content: [{ content: { text: expect.stringMatching(/^o+…\nlast error \[redacted\]\n$/u) } }],
+      content: [{ content: { text: expect.stringMatching(/^o{16384}\n…（中间省略 \d+ 个字符）…\no+\nlast error \[redacted\]\n$/u) } }],
     })
     expect(opened.updates[2]).toMatchObject({
       toolCallId: 'spawn-error',

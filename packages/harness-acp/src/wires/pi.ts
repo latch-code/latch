@@ -17,7 +17,7 @@ import {
   type SessionCommandScope,
   type SessionSkill,
 } from '@latch-code/protocol'
-import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
+import { clip, clipOutput, truncateUnits } from '../mapping.ts'
 import {
   LatchError,
   availableCommand,
@@ -1664,14 +1664,14 @@ export class PiWire implements AgentWire {
         const end = event.type === 'tool_execution_end'
         if (end) this.startedTools.delete(event.toolCallId)
         const result = end ? event.result : event.partialResult
-        const output = clip(resultText(result), TOOL_TEXT_LIMIT)
+        const output = clipOutput(resultText(result), !end)
         const outputWithoutFiles = resultWithoutFiles(result)
         this.update({
           sessionUpdate: 'tool_call_update',
           toolCallId: event.toolCallId,
           ...(end ? { status: event.isError === true ? 'failed' : 'completed' } : {}),
           ...(output ? { content: [{ type: 'content', content: { type: 'text', text: output } }] } : {}),
-          ...(output && outputWithoutFiles !== undefined ? { outputWithoutFiles: clip(outputWithoutFiles, TOOL_TEXT_LIMIT) } : {}),
+          ...(output && outputWithoutFiles !== undefined ? { outputWithoutFiles } : {}),
         })
         return
       }

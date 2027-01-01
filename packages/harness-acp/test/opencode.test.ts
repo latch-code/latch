@@ -290,6 +290,29 @@ describe('OpenCode server wire', () => {
     await answer
   })
 
+  it('shows the end of a long running output, and sends no half of a character', async () => {
+    const { fake, wire, created, updates } = await started()
+    const sessionID = created.sessionId
+    const answer = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: 'Build 😀 it \ud83d' }] })
+    await vi.waitFor(() => expect(promptOf(fake)).toBeDefined())
+    const sent = promptOf(fake).body as { id: string; text: string }
+    expect(sent.text).toBe('Build 😀 it \ufffd')
+    fake.emit('session.execution.started', { sessionID })
+    fake.emit('session.inbox.delivered', { sessionID, inboxID: sent.id })
+    fake.emit('session.step.started', { sessionID, assistantMessageID: 'msg_a' })
+    fake.emit('session.tool.input.started', { sessionID, id: 'call_1', name: 'shell' })
+    fake.emit('session.tool.called', { sessionID, id: 'call_1', input: { command: 'make' } })
+    const output = `begin\n${'0123456\n'.repeat(12 * 1024)}end\nunfinished`
+    fake.emit('session.tool.progress', { sessionID, id: 'call_1', metadata: { output } })
+    await vi.waitFor(() =>
+      expect(
+        updates.map(item => (item.update.content as Array<{ content?: { text?: string } }> | undefined)?.[0]?.content?.text),
+      ).toContainEqual(expect.stringMatching(/^begin\n[^]+…（中间省略 \d+ 个字符）…[^]+0123456\nend\n$/u)),
+    )
+    fake.emit('session.execution.succeeded', { sessionID })
+    await answer
+  })
+
   it.each(['abc', ''])('coalesces complete lines and honors final shell output %j without losing the exit status', async final => {
     const { fake, wire, created, updates, cwd } = await started()
     const sessionID = created.sessionId

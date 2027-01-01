@@ -1,5 +1,5 @@
 /** What a pi extension writes into the session: its notices and its own messages, whole as far as a session keeps them. */
-import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
+import { clip, clipOutput, truncateUnits } from '../mapping.ts'
 import { isRecord } from './process.ts'
 
 /** What one notice of a session holds (`runtime.ts`), and how many one message of an extension becomes. */
@@ -57,5 +57,5 @@ export function customContent(message: Readonly<Record<string, unknown>>): Array
         : [],
     )
     .slice(0, IMAGES_MAX)
-  return [...(text.trim() ? [{ type: 'text', text: clip(text, TOOL_TEXT_LIMIT) }] : []), ...images]
+  return [...(text.trim() ? [{ type: 'text', text: clipOutput(text) }] : []), ...images]
 }

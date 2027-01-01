@@ -1200,6 +1200,37 @@ process.stdin.on('data', chunk => {
 });
 `
 
+  it('keeps the beginning and the end of a long output', async () => {
+    const shown: string[] = []
+    const { wire } = await mockPiWire(
+      mockHarness(`
+function handle({ type, id, message }) {
+  if (type !== 'prompt' || message.startsWith('/latch-permission')) return false;
+  ok(type, id, { disposition: 'started' });
+  send({ type: 'agent_start' });
+  send({ type: 'tool_execution_start', toolCallId: 'long', toolName: 'bash', args: { command: 'make' } });
+  const result = { content: [{ type: 'text', text: 'begin' + 'x'.repeat(100 * 1024) + 'end' }] };
+  send({ type: 'tool_execution_update', toolCallId: 'long', toolName: 'bash', partialResult: result });
+  send({ type: 'tool_execution_end', toolCallId: 'long', toolName: 'bash', isError: false, result });
+  send({ type: 'agent_end', messages: [], willRetry: false });
+  send({ type: 'agent_settled', aborted: false });
+  return true;
+}
+`),
+      {
+        onNotification: (_method, params) => {
+          const { content } = (params as { update: { content?: Array<{ content?: { text?: string } }> } }).update
+          if (Array.isArray(content) && content[0]?.content?.text) shown.push(content[0].content.text)
+        },
+      },
+    )
+    await wire.request('initialize', { protocolVersion: 1 }, 5000)
+    const { sessionId } = (await wire.request('session/new', { cwd: '.', mcpServers: [] }, 5000)) as { sessionId: string }
+    await wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'go' }] })
+    expect(shown).toHaveLength(2)
+    for (const text of shown) expect(text).toMatch(/^beginx+\n…（中间省略 \d+ 个字符）…\nx+end$/u)
+  })
+
   it('requires a fresh gate report even if it comes after the handled command, and never reuses an old level', async () => {
     const { wire } = await mockPiWire(
       mockHarness(`

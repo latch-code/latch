@@ -2023,6 +2023,18 @@ it('parses Antigravity subagent transcripts read-only, recovers parent child IDs
   expect(JSON.stringify(parsed)).not.toContain('nested secret thought')
   expect(JSON.stringify(parsed)).not.toContain(leakedKey)
 
+  // What is long keeps its beginning and its end: an output, and a reply.
+  const long = `begin${'x'.repeat(100 * 1024)}end`
+  const longId = '55555555-5555-4555-8555-555555555555'
+  await writeTranscript(longId, [
+    { type: 'PLANNER_RESPONSE', step_index: 1, status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: '"make"' } }] },
+    { type: 'GENERIC', step_index: 2, status: 'DONE', content: long },
+    { type: 'PLANNER_RESPONSE', step_index: 3, status: 'DONE', content: long },
+  ])
+  const cut = (await readAntigravitySubagent(place, longId))!.steps.map(step => step.tool?.output ?? step.text)
+  expect(cut).toHaveLength(2)
+  for (const text of cut) expect(text).toMatch(/^beginx+\n…（中间省略 \d+ 个字符）…\nx+end$/u)
+
   // Unchanged leaf files reuse their parsed steps. A parent's own timestamp cannot stand in for its children.
   const poll = { ...place, leaves: new Map() }
   const initial = await readAntigravitySubagent(poll, nestedId)

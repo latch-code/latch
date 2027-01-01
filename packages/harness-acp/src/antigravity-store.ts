@@ -12,7 +12,7 @@ import { lstat, open, type FileHandle } from 'node:fs/promises'
 import { basename, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import { redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import type { Message, Subagent, SubagentStats, SubagentWorkspaceMode, TokenUsage } from '@latch-code/protocol'
-import { append, clip, mergeTool, TOOL_TEXT_LIMIT, toolMessage, type ToolState } from './mapping.ts'
+import { clip, clipOutput, mergeTool, toolMessage, type ToolState } from './mapping.ts'
 import { MAX_DEPTH, upsertSubagentStep } from './subagents.ts'
 
 const AGY_CONVERSATION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
@@ -957,7 +957,7 @@ export async function readAntigravitySubagent(
         pushStep({
           id: `agy:${sha256Hex(JSON.stringify([normalizedId, 'text', entry.step_index ?? i]))}`,
           role: 'assistant',
-          text: append('', contentText, TOOL_TEXT_LIMIT),
+          text: clipOutput(contentText),
           state: 'completed',
           ...(at ? { createdAt: at } : {}),
         })
@@ -1174,7 +1174,7 @@ export async function readAntigravitySubagent(
           })
         }
         if (outputBody) {
-          contentItems.push({ type: 'content', content: { type: 'text', text: clip(outputBody, TOOL_TEXT_LIMIT) } })
+          contentItems.push({ type: 'content', content: { type: 'text', text: clipOutput(outputBody) } })
         }
         mergeTool(
           state,
@@ -1214,7 +1214,7 @@ export async function readAntigravitySubagent(
       pushStep({
         id: `agy:${sha256Hex(JSON.stringify([normalizedId, 'reply', entry.step_index ?? i]))}`,
         role: 'assistant',
-        text: append('', contentText, TOOL_TEXT_LIMIT),
+        text: clipOutput(contentText),
         state: 'completed',
         ...(at ? { createdAt: at } : {}),
       })

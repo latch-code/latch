@@ -14,7 +14,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { boundSessionSkills, type OwnTurnCause, type SessionSkill } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { clip } from '../mapping.ts'
+import { clip, clipOutput } from '../mapping.ts'
 import {
   LatchError,
   CONTEXT_STEP_UPDATE,
@@ -1056,7 +1056,9 @@ export class OpencodeWire implements AgentWire {
     if (signal?.aborted) return Promise.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
     const port = this.port
     if (port === undefined) return Promise.reject(new RpcError(RPC.internal, 'OpenCode server is not listening yet'))
-    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
+    // Half a character, as a cut between two halves leaves it, makes a request that a model service may refuse.
+    const whole = (_key: string, value: unknown) => (typeof value === 'string' ? value.replace(/\p{Surrogate}/gu, '\ufffd') : value)
+    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body, whole))
     return new Promise((resolvePromise, rejectPromise) => {
       const onError = () => rejectPromise(signal?.aborted ? new RpcError(RPC.cancelled, 'Request cancelled') : this.unavailable())
       const request = http.request(
@@ -2869,10 +2871,10 @@ export class OpencodeWire implements AgentWire {
           delete current.progressTimer
           if (turn.tools.get(key) !== current) return
           // These are snapshots, not deltas. Keep incomplete lines private until they can be redacted in full.
-          const raw = str(rec(current.metadata).output)?.slice(0, 65536) ?? ''
+          const raw = str(rec(current.metadata).output) ?? ''
           const lines = raw.slice(0, raw.lastIndexOf('\n') + 1)
           if (!lines) return
-          const text = this.redact(redactKnownSecrets(lines))
+          const text = clipOutput(this.redact(redactKnownSecrets(lines)), true)
           if (text === current.output) return
           current.output = text
           send({
