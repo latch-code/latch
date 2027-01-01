@@ -347,6 +347,7 @@ import {
   QUEUE_ENDS,
   SESSION_OPENINGS,
   TOOL_SETTLE_MS,
+  FORCE_STOP_AFTER_MS,
   UNREPORTED_MODE,
   type AcpState,
   type AcpTask,
@@ -2455,7 +2456,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (options.runId !== undefined && run.id !== options.runId) return false
     const hostStopping = options.reason === 'host-stopping'
     if (hostStopping && !run.cancelRequested) run.hostStopped = true
-    this.requestCancel(run, !hostStopping)
+    // Only what the person asks for a second time in so many words: two plain cancels never end the process.
+    if (options.force && run.cancelledAt !== undefined && this.clock() - run.cancelledAt >= FORCE_STOP_AFTER_MS) this.forceStop(run)
+    else this.requestCancel(run, !hostStopping)
     // Acknowledged only once the agent settled the turn, or its process was stopped.
     await run.done
     if (this.writePump.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
@@ -5312,6 +5315,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   requestCancel(run: Run, withGrace: boolean): void {
     if (!run.cancelRequested) {
       run.cancelRequested = true
+      run.cancelledAt = this.clock()
       // A stop is for what the agent would go on with by itself too, until the person's next message.
       delete run.live?.ownTurns
       run.attachmentController?.abort(cancelledBeforeSend())
@@ -5335,15 +5339,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     // Only a sent turn can keep the process busy; a turn cancelled earlier never sends its prompt.
     if (withGrace && run.sent && !run.graceTimer) {
-      run.graceTimer = setTimeout(() => this.forceStop(run), this.limits.cancelGraceMs)
+      run.graceTimer = setTimeout(() => this.forceStop(run, run.taskId), this.limits.cancelGraceMs)
       run.graceTimer.unref()
     }
   }
 
-  /** The only way to settle a turn the agent will not end. The process serves only this session. */
-  private forceStop(run: Run): void {
+  /** The only way to settle a turn the agent will not end. `cause`: it ran out its time. The process serves only this session. */
+  private forceStop(run: Run, cause?: string): void {
     if (this.runs.get(run.taskId) !== run || !run.live) return
-    void run.live.wire.stop('kill', this.limits.stopGraceMs, run.taskId)
+    void run.live.wire.stop('kill', this.limits.stopGraceMs, cause)
   }
 
   // ---- process and session lifecycle ----------------------------------------------------------------------------

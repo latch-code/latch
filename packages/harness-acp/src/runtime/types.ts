@@ -309,6 +309,8 @@ export interface Run {
   /** session/prompt was written; updates from now on belong to this turn. */
   sent: boolean
   cancelRequested: boolean
+  /** When the stop was first asked for, in clock milliseconds. */
+  cancelledAt?: number
   activity: NonNullable<DriverTaskDetail['activity']>
   /** From the prompt to the turn's end, with the approval wait. */
   clock: RunClock
@@ -530,6 +532,8 @@ export const UNREPORTED_MODE = '未报告'
 export const LOOKING_KINDS = new Set(['read', 'search', 'think', 'fetch'])
 /** How long a turn waits for its browser calls to settle: the broker's 5 s for the desktop app, and a margin. */
 export const TOOL_SETTLE_MS = 7_000
+/** How long after the person asked for a stop they may end the process instead (`CancelOptions.force`). */
+export const FORCE_STOP_AFTER_MS = 2_000
 
 /** Recently previewed launch fingerprints kept to tell, at start, which part of a refused one changed. */
 export const PREVIEWS = 64

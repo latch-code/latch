@@ -85,7 +85,7 @@ sources:
 
 ## 取消
 
-任意 `view` 设备可发起取消（携带 `runId` 时仅在同步核对仍为当前轮次时执行，否则Host回 `ended`）：① 发 `session/cancel` 并将全部未决审批答复为 `cancelled`；② 持续消费更新直至 `session/prompt` 真实返回，状态统一记 `cancelled`；③ 满 30 秒仍未结算则强杀进程组，会话转 `interrupted`、在途工具标结果未知并在 `TaskSummary.runEnd`（`forced-stop`）列出（[运行的真实状态](../streaming/turns-and-approvals.md#运行的真实状态)）。
+任意 `view` 设备可发起取消（携带 `runId` 时仅在同步核对仍为当前轮次时执行，否则Host回 `ended`）：① 发 `session/cancel` 并将全部未决审批答复为 `cancelled`；② 持续消费更新直至 `session/prompt` 真实返回，状态统一记 `cancelled`；③ 满 30 秒仍未结算则强杀进程组，会话转 `interrupted`、在途工具标结果未知并在 `TaskSummary.runEnd`（`forced-stop`）列出；要求停止满 2 秒后，带 `force` 的取消立即走这一步，更早或本轮没人要求过停止时只是普通取消（[运行的真实状态](../streaming/turns-and-approvals.md#运行的真实状态)）。
 
 ## 步骤清单
 
