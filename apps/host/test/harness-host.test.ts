@@ -139,7 +139,7 @@ it('allows a complete external harness to accept tasks without any model provide
   expect(response.status).toBe(201)
   expect(await response.json()).toEqual({ sessionId: 'external-task' })
   const launchHash = sha256Hex(canonicalJson({ harnessId: 'independent', pluginId: 'independent', version: '1' }))
-  expect(createTask).toHaveBeenCalledExactlyOnceWith({ ...input, expectedLaunchHash: launchHash })
+  expect(createTask).toHaveBeenCalledExactlyOnceWith({ ...input, expectedLaunchHash: launchHash, ownTurns: true })
 })
 
 it('selects a full Harness driver through its Cordis plugin', async () => {
@@ -305,7 +305,11 @@ it('lists every mounted harness in the catalog and routes a session to the one t
   const input = { prompt: 'Run outside', mode: 'agent', requestId: crypto.randomUUID() }
   const response = await desktop.confirmed('tasks', { method: 'POST', body: { ...input, harnessId: 'outside' } })
   expect(response.status).toBe(201)
-  expect(outside.createTask).toHaveBeenCalledExactlyOnceWith({ ...input, expectedLaunchHash: expect.stringMatching(/^[0-9a-f]{64}$/) })
+  expect(outside.createTask).toHaveBeenCalledExactlyOnceWith({
+    ...input,
+    expectedLaunchHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    ownTurns: true,
+  })
   const missing = await admin.request('tasks', { method: 'POST', body: { ...input, requestId: crypto.randomUUID(), harnessId: 'nowhere' } })
   expect(await missing.json()).toMatchObject({ error: 'harness-unavailable' })
 })
