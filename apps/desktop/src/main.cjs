@@ -2166,7 +2166,12 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     const sender = senderCheck(event)
     const hostId = sender?.kind === 'full' ? requestedId : sender?.hostId
     if (!sender || !hostId || !computers.sshToolsBinding(hostId, projectId) || !isDisplayedPage(event.sender)) return refused
-    if (!gestureOf(event) && !(sender.kind === 'remote' && gestures.get(event.sender)?.takePanelShortcut())) return noGesture
+    // In the trusted local main window, check the 1s press without burning the one-shot allowance so the newly opened
+    // SSH terminal tab can consume that exact press to connect immediately; remote windows still require a second local gesture.
+    const localPress =
+      sender.kind === 'full'
+      && (gestures.get(event.sender)?.recent(1000) === true || gestures.get(event.sender)?.takePanelShortcut() === true)
+    if (!localPress && !gestureOf(event) && !(sender.kind === 'remote' && gestures.get(event.sender)?.takePanelShortcut())) return noGesture
     const window = mainWindow
     if (!window || window.isDestroyed()) return refused
     focusWindow(window)

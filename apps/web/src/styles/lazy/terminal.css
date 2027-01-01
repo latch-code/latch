@@ -1,4 +1,8 @@
 @layer app.feature {
+  /*
+   * Unified SSH terminal surface: shares the exact flat canvas, 40px PanelTabs strip, edge-to-edge xterm screen,
+   * and 28px footer as `.terminal-panel` in dock mode, and wraps cleanly in a modal dialog on narrow viewports.
+   */
   .ssh-tools-dock {
     position: fixed;
     right: 0;
@@ -38,284 +42,101 @@
   }
   .ssh-tools-overlay > .ssh-tools-surface {
     width: min(var(--layer-xl), 100%);
-    height: auto;
+    height: min(72dvh, 520px);
     max-height: 86dvh;
     border-radius: var(--modal-radius);
     background: var(--pop);
     box-shadow: var(--sh-dialog);
     overflow: hidden;
   }
-  .ssh-tools-overlay .ssh-dock-main {
-    padding: var(--sp-12);
-    gap: var(--sp-10);
-    overflow-y: auto;
-  }
-  .ssh-dock-resize {
-    position: absolute;
-    inset: -3px 0 auto;
-    height: 6px;
-    cursor: row-resize;
-    z-index: 2;
-  }
-  .ssh-dock-resize::after {
-    content: '';
-    position: absolute;
-    inset: 2px 0 auto;
-    height: 2px;
-    background: transparent;
-    transition: background var(--m-micro) var(--e-micro);
-  }
-  .ssh-dock-resize:hover::after {
-    background: var(--line-strong);
-  }
   .ssh-tools-body {
-    display: flex;
-    flex-direction: column;
+    flex: 1;
     min-width: 0;
     min-height: 0;
-    gap: var(--sp-10);
   }
-  .ssh-tools-body-dock {
-    flex: 1;
-    gap: 0;
-    overflow: hidden;
+  @container (max-width: 560px) {
+    .ssh-tools .terminal-service {
+      display: none;
+    }
   }
-  .ssh-dock-head {
-    display: flex;
+  @container (max-width: 460px) {
+    .ssh-tab-action-words {
+      display: none;
+    }
+  }
+  .ssh-launch-row {
+    display: inline-flex;
     align-items: center;
-    justify-content: space-between;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: var(--sp-8);
-    min-height: 34px;
+  }
+  .ssh-launch-folder {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+    height: 28px;
     padding: 0 var(--sp-10);
-    border-bottom: 1px solid var(--line);
-    background: var(--band);
-  }
-  .ssh-dock-tabs {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-4);
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .ssh-dock-host {
-    font-size: var(--fs-caption);
-    font-weight: 600;
-    color: var(--ink-2);
-    margin-inline-end: var(--sp-6);
-    white-space: nowrap;
-  }
-  .ssh-dock-tab-wrap {
-    display: inline-flex;
-    align-items: center;
-    border-radius: var(--r-6);
-    background: transparent;
-  }
-  .ssh-dock-tab-wrap[data-active='true'] {
-    background: var(--canvas);
-    box-shadow: inset 0 0 0 1px var(--line);
-  }
-  .ssh-dock-tab {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-6);
-    height: 24px;
-    padding: 0 var(--sp-8);
-    border: 0;
-    border-radius: var(--r-6);
-    background: transparent;
-    color: var(--ink-2);
-    font: inherit;
-    font-size: var(--fs-caption);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .ssh-dock-tab[aria-selected='true'],
-  .ssh-dock-tab[data-active='true'] {
-    color: var(--ink);
-    font-weight: 500;
-  }
-  .ssh-dock-ports-tab[data-active='true'] {
-    background: var(--canvas);
-    box-shadow: inset 0 0 0 1px var(--line);
-  }
-  .ssh-dock-tab-close {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    margin-inline-end: 2px;
-    border: 0;
-    border-radius: var(--r-4);
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .ssh-dock-tab-close:hover {
-    color: var(--ink);
-  }
-  .ssh-dock-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--faint);
-  }
-  .ssh-dock-dot[data-state='running'] {
-    background: var(--green);
-  }
-  .ssh-dock-dot[data-state='starting'] {
-    background: var(--amber);
-  }
-  .ssh-dock-dot[data-state='ended'] {
-    background: var(--faint);
-  }
-  .ssh-dock-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 16px;
-    height: 16px;
-    padding: 0 4px;
-    border-radius: var(--r-full);
-    background: var(--line);
-    color: var(--ink);
-    font-size: var(--fs-meta);
-    line-height: var(--lh-meta);
-    font-variant-numeric: tabular-nums;
-  }
-  .ssh-dock-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-4);
-    flex-shrink: 0;
-  }
-  .ssh-dock-main {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-  }
-  .ssh-dock-pane {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    gap: var(--sp-8);
-    padding: var(--sp-8) var(--sp-10);
-  }
-  .ssh-dock-pane[hidden],
-  .ssh-ports-pane[hidden] {
-    display: none;
-  }
-  .ssh-dock-controls {
-    flex-shrink: 0;
-  }
-  .ssh-dock-status {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-4);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-caption);
-    color: var(--muted);
-    margin-inline-start: auto;
-    white-space: nowrap;
-  }
-  .ssh-end-btn:hover:not(:disabled) {
-    color: var(--red);
-  }
-  .ssh-ports-pane {
-    display: grid;
-    align-content: start;
-    gap: var(--sp-10);
-    padding: var(--sp-10);
-    overflow-y: auto;
-    min-height: 0;
-  }
-  .ssh-ports-list {
-    display: grid;
-    gap: var(--sp-6);
-  }
-  .ssh-port-row {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-6);
-    padding: var(--sp-6) var(--sp-10);
-    border: 1px solid var(--line);
     border-radius: var(--r-8);
-    background: var(--band);
-  }
-  .ssh-port-row > code {
-    margin-inline-end: auto;
-    font-family: var(--mono);
-    font-size: var(--fs-caption);
-    color: var(--ink);
-    overflow-wrap: anywhere;
-  }
-  .ssh-tools-body:not(.ssh-tools-body-dock) .ssh-ports-pane {
-    padding: 0;
-  }
-  .ssh-tools-body:not(.ssh-tools-body-dock) .ssh-dock-pane {
-    padding: 0;
-  }
-  .ssh-tools-body p {
-    margin: 0;
-    font-size: var(--fs-caption);
     color: var(--ink-2);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
   }
-  .ssh-tools-bar {
+  .ssh-ports-bar {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--sp-8);
-    min-width: 0;
+    flex: none;
+    gap: var(--sp-6);
+    min-height: 36px;
+    padding: var(--sp-4) var(--sp-8) var(--sp-4) var(--sp-12);
+    border-bottom: 1px solid var(--line);
   }
-  .ssh-tools-bar :is(strong, code) {
-    margin-inline-end: auto;
-    overflow-wrap: anywhere;
+  .ssh-ports-bar[hidden] {
+    display: none;
   }
-  .ssh-tools-bar code {
-    font-size: var(--fs-caption);
+  .ssh-ports-form {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+    flex: none;
+  }
+  .ssh-ports-form > input.ssh-port-input {
+    width: 148px;
+    min-height: 26px;
+    height: 26px;
+    padding: var(--sp-2) var(--sp-8);
     font-family: var(--mono);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
   }
-  .ssh-tools-bar .ui-input {
-    width: min(210px, 42vw);
-  }
-  .ssh-tools-bar input.ui-input {
-    width: 116px;
-  }
-  .ssh-tools-body .ssh-terminal {
-    position: relative;
-    flex: 1;
-    min-height: 120px;
-    height: min(42dvh, 360px);
-  }
-  .ssh-tools-body-dock .ssh-terminal {
-    height: auto;
-    min-height: 0;
-  }
-  .ssh-tools-body .ssh-terminal[data-idle='true'] {
-    opacity: 0.45;
-  }
-  .ssh-tools.ui-sheet > .ui-sheet-surface {
-    max-height: 92dvh;
-  }
-  .ssh-tools.ui-sheet .ssh-terminal {
-    height: min(36dvh, 300px);
-  }
-  .ssh-tools.ui-sheet .ssh-tools-bar select {
-    flex: 1;
+  .ssh-ports-chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-6);
     min-width: 0;
   }
-  .ssh-tools.ui-sheet .ssh-tools-bar code {
-    flex: 1;
-    min-width: 0;
+  .ssh-port-row {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-4);
+    height: 26px;
+    padding: 0 var(--sp-4) 0 var(--sp-8);
+    border: 1px solid var(--line);
+    border-radius: var(--r-6);
   }
+  .ssh-port-row > code {
+    font-family: var(--mono);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
   /*
- * Terminals have their own row below the conversation, beside the sidebar and inspector.
- */
+   * Terminals have their own row below the conversation, beside the sidebar and inspector.
+   */
   .terminal-dock {
     position: relative;
     grid-area: 3 / 2 / 4 / 3;
@@ -332,10 +153,10 @@
   }
 
   /*
- * The terminal strip: 终端 1, 2… with the local services, 「加入对话」 and +, the screen on the canvas, and a 28 foot
- * with the shell and folder (its tooltip says it is your account, not a sandbox), or how it ended and 「重新打开」. Blue only
- * for 重新打开.
- */
+   * The terminal strip: 终端 1, 2… with the local services, 「加入对话」 and +, the screen on the canvas, and a 28 foot
+   * with the shell and folder (its tooltip says it is your account, not a sandbox), or how it ended and 「重新打开」. Blue only
+   * for 重新打开.
+   */
   .terminal-panel {
     container-type: inline-size;
     display: flex;
@@ -412,11 +233,11 @@
     background: var(--canvas);
   }
   /*
- * A pane: one terminal's box in its tab, placed in shares of the area (inline style). Panes after the first are parted
- * from the one before by the region hairline, a border of the pane's own box. In a split each pane has a 24 head with
- * its name, how its shell ended with 「重新打开」, and its ×; the focused pane's name is ink under a 2px line-strong edge,
- * never the accent. The head is reserved space (a secure surface hides nothing), so nothing moves.
- */
+   * A pane: one terminal's box in its tab, placed in shares of the area (inline style). Panes after the first are parted
+   * from the one before by the region hairline, a border of the pane's own box. In a split each pane has a 24 head with
+   * its name, how its shell ended with 「重新打开」, and its ×; the focused pane's name is ink under a 2px line-strong edge,
+   * never the accent. The head is reserved space (a secure surface hides nothing), so nothing moves.
+   */
   .terminal-pane {
     position: absolute;
     inset: 0;
@@ -462,15 +283,18 @@
     top: calc(var(--sp-4) + 24px + var(--sp-4));
   }
   /*
- * The inset is the box's position, not padding: the fit addon reads this element's height to count rows, and padding
- * would be counted as room for one more row, which then sits under the foot.
- */
+   * The inset is the box's position, not padding: the fit addon reads this element's height to count rows, and padding
+   * would be counted as room for one more row, which then sits under the foot.
+   */
   .terminal-screen {
     position: absolute;
     inset: var(--sp-8) var(--sp-12);
   }
   .terminal-screen[hidden] {
     display: none;
+  }
+  .terminal-screen:is([data-status='idle'], [data-status='starting']) {
+    pointer-events: none;
   }
   .terminal-screen .xterm {
     height: 100%;
@@ -500,9 +324,11 @@
     outline: none;
   }
   .terminal-empty {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
     display: grid;
     place-items: center;
-    height: 100%;
     padding: var(--sp-16);
   }
   .terminal-foot {
@@ -555,9 +381,9 @@
   }
 
   /*
- * A Harness's login outside any session: the same screen in a 720 dialog, 360 tall, on the canvas inside a hairline.
- * The foot carries the 「你的账户，不是沙箱」 hint and how the command stands.
- */
+   * A Harness's login outside any session: the same screen in a 720 dialog, 360 tall, on the canvas inside a hairline.
+   * The foot carries the 「你的账户，不是沙箱」 hint and how the command stands.
+   */
   .login-terminal-screen {
     flex: none;
     height: min(360px, 50vh);
@@ -577,9 +403,9 @@
   }
 
   /*
- * 「在终端里打开」 beside a command's copy button, and 已填入 after it, which fades. A refused one stays in place, dimmed,
- * with its reason on hover.
- */
+   * 「在终端里打开」 beside a command's copy button, and 已填入 after it, which fades. A refused one stays in place, dimmed,
+   * with its reason on hover.
+   */
   .terminal-fill {
     display: inline-flex;
     align-items: center;

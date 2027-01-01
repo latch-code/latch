@@ -10,6 +10,7 @@ import { GitWritesProvider } from '../src/panel/gitWrites.tsx'
 import { useDelivery } from '../src/panel/delivery/useDelivery.ts'
 import { usePullRequest } from '../src/panel/delivery/usePullRequest.ts'
 import { useStagingWrites } from '../src/panel/changes/useStaging.ts'
+import { Composer } from '../src/composer/Composer.tsx'
 import { useSubmission } from '../src/hooks/useSubmission.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -17,6 +18,7 @@ import { useSubmission } from '../src/hooks/useSubmission.ts'
 afterEach(() => {
   localStorage.clear()
   vi.unstubAllGlobals()
+  document.body.innerHTML = ''
 })
 
 function fixtureSnapshot(): AppSnapshot {
@@ -257,6 +259,20 @@ it('keeps a definitive refusal scoped to its originating session and honors orig
     render('session-a')
     expect(submission.error).toBeTruthy()
     expect(submission.errorCode).toBe('agent-start-failed')
+
+    // Changing session A's model override clears the stale send refusal on session A.
+    act(() => submission.setOverride('session-a', { providerId: 'demo', model: 'demo-fast' }))
+    expect(submission.error).toBe('')
+    expect(submission.errorCode).toBeUndefined()
+
+    // A new-session refusal also clears when the person changes the draft's launch choice.
+    render(null)
+    act(() => submission.setError('请等这一轮结束。', 'new', 'task-running'))
+    expect(submission.error).toBe('请等这一轮结束。')
+    expect(submission.errorCode).toBe('task-running')
+    act(() => submission.updateChoice({ harnessId: 'alternate' }))
+    expect(submission.error).toBe('')
+    expect(submission.errorCode).toBeUndefined()
   } finally {
     act(() => root.unmount())
   }
@@ -590,3 +606,93 @@ it.each(['stage', 'unstage'] as const)(
     }
   },
 )
+
+it('holds the send slot steady for <500ms while a turn-starting prompt attaches, then exposes Stop and honors window Esc Esc', () => {
+  vi.useFakeTimers()
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const onCancel = vi.fn()
+  const renderComposer = (overrides: Record<string, unknown> = {}) => {
+    act(() => {
+      root.render(
+        createElement(Composer, {
+          textareaRef: { current: null },
+          variant: 'session',
+          label: '继续对话',
+          placeholder: '输入消息…',
+          draft: '',
+          onDraft: () => {},
+          pending: { requestId: 'req-prep-1', prompt: '弱网消息', sessionId: 'ses-1' },
+          pendingInTranscript: false,
+          outgoingInTranscript: true,
+          sending: true,
+          error: '',
+          onRetry: () => {},
+          canSend: true,
+          onSubmit: () => {},
+          onQueue: () => {},
+          queueable: true,
+          steerable: true,
+          sendKey: 'enter',
+          followUpDefault: 'steer',
+          coarse: false,
+          run: { id: 'ses-1:run-1', cancel: 'idle', onCancel },
+          ...overrides,
+        } as never),
+      )
+    })
+  }
+  try {
+    renderComposer()
+    // Under 500ms: send slot stays steady so fast acknowledgements or instant refusals never flash Stop -> Send.
+    expect(container.querySelector('.stop-button')).toBeNull()
+    expect(container.querySelector('.send-button')?.getAttribute('aria-label')).toBe('发送')
+
+    // A single Escape dispatched on `.cm-content` itself bubbles to `window` and must NOT double-count as `Esc Esc`.
+    const cmContent = container.querySelector<HTMLElement>('.cm-content')
+    expect(cmContent).not.toBeNull()
+    act(() => {
+      cmContent!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onCancel).toHaveBeenCalledTimes(0)
+
+    // Intervening non-Escape key resets the double-Escape window; two consecutive Escapes then cancel once.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+      cmContent!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onCancel).toHaveBeenCalledTimes(0)
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onCancel).toHaveBeenCalledTimes(1)
+
+    // At 500ms (matching `SendingMessage`'s `发送中…` reveal): Stop button replaces the spinning Send button.
+    act(() => {
+      vi.advanceTimersByTime(520)
+    })
+    const stopBtn = container.querySelector<HTMLButtonElement>('.stop-button')
+    expect(stopBtn).not.toBeNull()
+    expect(stopBtn?.getAttribute('aria-label')).toBe('停止')
+    act(() => {
+      stopBtn?.click()
+    })
+    expect(onCancel).toHaveBeenCalledTimes(2)
+
+    // A follow-up steer/queue send during an already-running turn keeps the Send button spinner instead of Stop.
+    renderComposer({
+      pending: { requestId: 'req-steer-1', prompt: '补充', sessionId: 'ses-1', steer: true },
+      outgoingInTranscript: false,
+    })
+    act(() => {
+      vi.advanceTimersByTime(600)
+    })
+    expect(container.querySelector('.stop-button')).toBeNull()
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    vi.useRealTimers()
+  }
+})

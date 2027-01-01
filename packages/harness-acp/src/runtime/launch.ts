@@ -46,6 +46,7 @@ export function confirmedLaunch(launch: Launch): Confirmed {
   return {
     launchHash: launch.hash,
     definitionHash: launch.definitionHash,
+    bindingHash: launch.bindingHash,
     ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
     ...(launch.folders ? { folders: launch.folders } : {}),
     ...(launch.route ? { route: launch.route } : {}),
@@ -59,6 +60,7 @@ export function confirmedOf(acp: AcpRecord): Confirmed {
   return {
     launchHash: acp.launchHash,
     definitionHash: acp.definitionHash,
+    ...(acp.bindingHash ? { bindingHash: acp.bindingHash } : {}),
     ...(acp.launchMode ? { launchMode: acp.launchMode } : {}),
     ...(folders ? { folders } : {}),
     ...(acp.route ? { route: acp.route } : {}),
@@ -255,6 +257,7 @@ export function launchOf(
   mode?: string,
   account?: AccountBindingRecord,
   migratedMultishell?: { fromDir: string; toDir: string; liveCommand?: string },
+  definitionEnvOverride?: Readonly<Record<string, string>>,
 ): Launch {
   const profile = selection.profile?.permission
   const currentPrograms = programPaths(profile)
@@ -266,13 +269,18 @@ export function launchOf(
         ]),
       )
     : currentPrograms
-  const definition = {
+  const definitionEnv = definitionEnvOverride ?? ctx.agent.env
+  const coreDefinition = {
     resolvedCommand: command,
     args: [...args],
-    definitionEnv: ctx.agent.env,
+    definitionEnv,
     accountDirectory: ctx.agent.accountDirectory,
     ...(ctx.agent.sharedSessions ? { sharedSessions: ctx.agent.sharedSessions } : {}),
     ...(selection.profile ? { presetId: selection.profile.presetId } : {}),
+  }
+  const bindingHash = launchHash({ ...coreDefinition, profileVersion: 1 })
+  const definition = {
+    ...coreDefinition,
     profileVersion: selection.profile?.version ?? 1,
     ...(profile?.inheritEnv ? { inheritEnv: profile.inheritEnv } : {}),
     programs,
@@ -307,11 +315,86 @@ export function launchOf(
     command,
     hash,
     definitionHash,
+    bindingHash,
     ...(launchMode ? { launchMode } : {}),
     ...(passed ? { folders: passed } : {}),
     ...(route ? { route } : {}),
     ...(account ? { account: account.id } : {}),
   }
+}
+
+/**
+ * Checks whether a legacy session stored before `bindingHash` existed was confirmed on the exact same core execution
+ * identity (`resolvedCommand`, `args`, `definitionEnv`, `accountDirectory`, `sharedSessions`, `presetId`), differing
+ * only in Host `profileVersion` or CLI self-update `runningCode`.
+ */
+export function matchesLegacyCompatibleLaunch(
+  ctx: RuntimeContext,
+  command: string,
+  args: readonly string[],
+  selection: ReturnType<typeof selectProfile>,
+  confirmed: Confirmed,
+  project?: ProjectConfig,
+  account?: AccountBindingRecord,
+  options?: { strictFullHash?: boolean },
+): boolean {
+  const recorded = confirmed.definitionHash ?? confirmed.launchHash
+  if (!recorded) return false
+  const profile = selection.profile?.permission
+  const programs = programPaths(profile)
+  const currentVersion = selection.profile?.version ?? 1
+  const code = runningCode(ctx, command, selection.profile)
+  const codeVariants = code.runningCode ? [code, {}] : [{}]
+  const coreDefinition = {
+    resolvedCommand: command,
+    args: [...args],
+    definitionEnv: ctx.agent.env,
+    accountDirectory: ctx.agent.accountDirectory,
+    ...(ctx.agent.sharedSessions ? { sharedSessions: ctx.agent.sharedSessions } : {}),
+    ...(selection.profile ? { presetId: selection.profile.presetId } : {}),
+  }
+  const routed = launchRoute(ctx, confirmed.route, selection)
+  const processMode = selection.profile?.processMode
+  const chosen = confirmed.launchMode ?? profile?.expectedMode
+  const launchMode = processMode && (!processMode.only || chosen === processMode.only) ? chosen : undefined
+  const hasSessionParts = Boolean(project?.digest || confirmed.folders || routed || launchMode || account)
+  for (let version = currentVersion; version >= 1; version--) {
+    for (const codePart of codeVariants) {
+      const candidate = {
+        ...coreDefinition,
+        profileVersion: version,
+        ...(profile?.inheritEnv ? { inheritEnv: profile.inheritEnv } : {}),
+        programs,
+        ...codePart,
+      }
+      const defHash = launchHash(candidate)
+      const fullHash = hasSessionParts
+        ? launchHash({
+            ...candidate,
+            ...(project?.digest ? { projectConfig: project.digest } : {}),
+            ...(confirmed.folders ? { folders: confirmed.folders } : {}),
+            ...(routed ? { route: routed } : {}),
+            ...(launchMode ? { launchMode } : {}),
+            ...(account
+              ? {
+                  account: {
+                    id: account.id,
+                    ...(account.accountDirectory !== undefined ? { accountDirectory: account.accountDirectory } : {}),
+                    ...(account.sharedSessions ? { sharedSessions: account.sharedSessions } : {}),
+                  },
+                }
+              : {}),
+          })
+        : defHash
+      if (options?.strictFullHash) {
+        if (fullHash === confirmed.launchHash) return true
+        continue
+      }
+      if (defHash === recorded) return true
+      if (confirmed.definitionHash === undefined && hasSessionParts && fullHash === confirmed.launchHash) return true
+    }
+  }
+  return false
 }
 
 /** A Host-side record must come from the same account as the process which wrote it. */
@@ -402,13 +485,14 @@ export function earlierLaunch(
       ctx,
       command,
       from.args,
-      selectProfile({ ...rest, command: from.command, args: [...from.args] }),
+      selectProfile({ ...rest, command: from.command, args: [...from.args], ...(from.env ? { env: { ...from.env } } : {}) }),
       project,
       passed,
       route,
       mode,
       account,
       multishell,
+      from.env,
     )
   } catch {
     return undefined
@@ -515,12 +599,18 @@ export async function deliverGateway(
  * Points an agent that takes ACP `providers/*` at the gateway, the token in a header that goes nowhere else. One that
  * does not advertise it, or lists no such provider, is refused rather than left on its own login.
  */
-export async function setProvider(ctx: RuntimeContext, wire: AgentWire, advertised: boolean, lease: ModelGatewayLease): Promise<void> {
+export async function setProvider(
+  ctx: RuntimeContext,
+  wire: AgentWire,
+  advertised: boolean,
+  lease: ModelGatewayLease,
+  signal?: AbortSignal,
+): Promise<void> {
   const gateway = ctx.selection.profile?.gateway
   if (gateway?.via !== 'providers') return
   const refuse = (why: string) => new AppError(409, 'model-route-refused', `${ctx.agent.name} ${why}，不能经 Latch 使用这个模型服务。`)
   if (!advertised) throw refuse('这个版本不接受 Latch 设置模型服务')
-  const listed = providersList.safeParse(await wire.request('providers/list', {}, ctx.limits.requestTimeoutMs))
+  const listed = providersList.safeParse(await wire.request('providers/list', {}, ctx.limits.configTimeoutMs, signal))
   const slot = listed.success ? listed.data.providers.find(item => item.providerId === gateway.providerId) : undefined
   if (!slot?.supported.includes(gateway.apiType)) throw refuse('没有可以设置的模型服务')
   await wire.request(
@@ -531,7 +621,8 @@ export async function setProvider(ctx: RuntimeContext, wire: AgentWire, advertis
       baseUrl: lease.baseURL,
       headers: { authorization: `Bearer ${lease.token}` },
     },
-    ctx.limits.requestTimeoutMs,
+    ctx.limits.configTimeoutMs,
+    signal,
   )
 }
 

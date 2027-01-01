@@ -185,7 +185,10 @@ export class CommandReads {
 
   readCommands(live: Live, reported: unknown): SessionCommand[] | undefined {
     if (this.host.closed || this.host.lives.get(live.key) !== live || live.wire.stopping || !Array.isArray(reported)) return undefined
-    const modeCommands = this.context.selection.profile?.modeCommands ?? []
+    const profile = this.context.selection.profile
+    const modeCommands = profile?.modeCommands ?? []
+    const idleCommands = profile?.idleCommands
+    const fallbackHints = profile?.commandInputHints
     const commands: SessionCommand[] = []
     const seen = new Set<string>()
     // Allow room for hidden commands while bounding the work an oversized ACP report can cause.
@@ -196,12 +199,15 @@ export class CommandReads {
       seen.add(command.name)
       if (modeCommands.includes(command.name) || this.context.redact(command.name) !== command.name) continue
       const description = command.description ? truncateUnits(this.context.redact(command.description), 1000) : ''
-      const inputHint = command.input?.hint ? truncateUnits(this.context.redact(command.input.hint), 500) : ''
+      const rawHint =
+        command.input?.hint || (fallbackHints && Object.hasOwn(fallbackHints, command.name) ? fallbackHints[command.name] : '')
+      const inputHint = rawHint ? truncateUnits(this.context.redact(rawHint), 500) : ''
+      const idleOnly = live.wire.idleCommands?.has(command.name) === true || idleCommands?.includes(command.name) === true
       commands.push({
         name: command.name,
         ...(description ? { description } : {}),
         ...(inputHint ? { inputHint } : {}),
-        ...(live.wire.idleCommands?.has(command.name) ? { idleOnly: true as const } : {}),
+        ...(idleOnly ? { idleOnly: true as const } : {}),
       })
       if (commands.length === SESSION_COMMAND_LIMIT) break
     }

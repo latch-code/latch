@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium } from '@playwright/test'
@@ -330,6 +330,18 @@ test('a Harness that cannot start is a refusal, not an unconfirmed message: the 
       expect(tries).toBe(2)
       await notice.waitFor()
       await expect.poll(() => page.locator('.pending-submission').filter({ visible: true }).count()).toBe(0)
+      // Clicking 关闭 dismisses the error banner while keeping the unsent draft intact.
+      await notice.getByRole('button', { name: '关闭', exact: true }).click()
+      await notice.waitFor({ state: 'hidden' })
+      expect(await promptValue(input)).toBe(text)
+      // Clearing the draft after a refusal also auto-clears the banner without requiring a separate click.
+      const retried = page.waitForResponse(response => response.url().endsWith(`/tasks/${sessionId}/prompt`))
+      await input.press('Enter')
+      await retried
+      expect(tries).toBe(3)
+      await notice.waitFor()
+      await input.fill('')
+      await notice.waitFor({ state: 'hidden' })
       // Nothing is held for later: a reload has no unconfirmed message, here or for the next session.
       await page.reload()
       await page.locator('.app-shell').waitFor()
@@ -982,5 +994,168 @@ test('draws image attachment tiles immediately during sending without a count pl
   } finally {
     await browser.close()
     await host.close()
+  }
+}, 60_000)
+
+test('auto-clears turn-scoped composer action errors on typing or when the active turn ends', async () => {
+  const host = await startTestHost({ uiDir: resolve('dist/web') }),
+    browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: '生成需要审批的报告', requestId: randomUUID() },
+    })
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).approvals[0]?.id).toBeTruthy()
+    const approvalId = (await owner.json<TaskDetail>(`tasks/${sessionId}`)).approvals[0]!.id
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce' })
+    try {
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { name: '回合异常自动清理', scopes: ['admin'] })
+      await page.route(`**/link/api/tasks/${sessionId}/cancel`, route =>
+        route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'task-running', message: '请等这一轮结束。' }),
+        }),
+      )
+      await openSession(page, sessionId)
+      const stopButton = page.locator('.composer-slot').getByRole('button', { name: '停止', exact: true })
+      await stopButton.waitFor()
+      await stopButton.click()
+
+      const notice = page.locator('.composer-stack .ui-notice').filter({ hasText: '请等这一轮结束。' })
+      await notice.waitFor()
+      await notice.getByRole('button', { name: '关闭', exact: true }).waitFor()
+
+      // Typing in the composer immediately clears the stale action error.
+      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+      await input.fill('继续')
+      await notice.waitFor({ state: 'hidden' })
+
+      // When a turn-scoped error is shown and the turn finishes, it disappears automatically without a click.
+      await input.fill('')
+      await stopButton.waitFor()
+      await stopButton.click()
+      await notice.waitFor()
+
+      await owner.json(`approvals/${encodeURIComponent(approvalId)}`, {
+        method: 'POST',
+        body: { decision: 'allow', requestId: randomUUID() },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+      await notice.waitFor({ state: 'hidden' })
+    } finally {
+      await context.close()
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+}, 60_000)
+
+test('exposes Stop and Esc Esc during a slow cold reattach on an existing session, keeps placeholder coherent, and lets an immediate retry succeed', async () => {
+  const root = await mkdtemp(join('/tmp', 'latch-e2e-slow-attach-'))
+  const gate = join(root, 'hang-resume')
+  const pidLog = join(root, 'pids.log')
+  const wrapper = join(root, 'fake-acp.sh')
+  await writeFile(
+    wrapper,
+    [
+      '#!/bin/sh',
+      `echo "$$" >> '${pidLog}'`,
+      `if [ -f '${gate}' ]; then export FAKE_ACP_RESUME_DELAY=30000; fi`,
+      'export FAKE_ACP_CAPS=resume',
+      `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  )
+  await chmod(wrapper, 0o755)
+  const isAlive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const host = await startTestHost({ uiDir: resolve('dist/web') }),
+    browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, reducedMotion: 'reduce' }),
+      page = await context.newPage()
+    await enrollBrowser(page, host, {
+      name: '弱网重连停止',
+      scopes: ['view', 'run', 'approve:standard', 'approve:elevated', 'admin'],
+    })
+    const owner = await host.enroll({ listener: 'unix' })
+    await owner.confirmedJson('agents', {
+      method: 'POST',
+      body: { id: 'slow-acp', name: 'Slow ACP', command: wrapper, args: [], env: { FAKE_ACP_STATE: join(root, 'state.json') } },
+    })
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: 'echo first-turn', requestId: randomUUID(), harnessId: 'slow-acp' },
+    })
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+    const initialPids = (await readFile(pidLog, 'utf8')).trim().split('\n').map(Number).filter(Boolean)
+    expect(initialPids.length).toBeGreaterThan(0)
+    // Reclaim the idle warm process so subsequent prompts exercise cold `session/resume` (and verify idle exit stays ready).
+    for (const pid of initialPids) {
+      if (isAlive(pid)) process.kill(pid, 'SIGTERM')
+    }
+    await expect.poll(() => initialPids.every(pid => !isAlive(pid))).toBe(true)
+    expect((await owner.json<AppSnapshot>('snapshot')).catalog?.harnesses.find(h => h.id === 'slow-acp')?.status).toBe('ready')
+
+    await openSession(page, sessionId)
+    await writeFile(gate, '1')
+
+    const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+    await input.fill('弱网下卡在恢复阶段的提问')
+    await input.press('Enter')
+
+    const pending = page.locator('.sending-message').filter({ visible: true })
+    await expect.poll(() => pending.getByText('发送中…', { exact: true }).isVisible()).toBe(true)
+    // While the turn-starting message is still connecting/sending, placeholder must not claim "补充或排队一条消息".
+    expect(await page.locator('.composer .cm-placeholder').textContent()).toBe('输入消息…')
+    // And the Stop button must appear in the composer action slot so the user is never trapped waiting 150s.
+    const stopButton = page.locator('.composer-slot .stop-button')
+    await expect.poll(() => stopButton.isVisible()).toBe(true)
+
+    await stopButton.click()
+    await expect.poll(() => pending.count()).toBe(0)
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('cancelled')
+
+    // Window-level `Esc Esc` also cancels while the editor is disabled during cold reattach.
+    await expect.poll(async () => (await input.getAttribute('aria-disabled')) !== 'true').toBe(true)
+    await input.fill('弱网下双按退出键停止')
+    await input.press('Enter')
+    await expect.poll(() => pending.getByText('发送中…', { exact: true }).isVisible()).toBe(true)
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await expect.poll(() => pending.count()).toBe(0)
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('cancelled')
+
+    // Network recovers: immediate retry succeeds on a fresh process without hitting any wedged pipe.
+    await rm(gate, { force: true })
+    await expect.poll(async () => (await input.getAttribute('aria-disabled')) !== 'true').toBe(true)
+    await input.fill('echo recovered-turn')
+    await input.press('Enter')
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+    await expect
+      .poll(async () =>
+        (await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.some(
+          m => m.role === 'assistant' && m.text.includes('recovered-turn'),
+        ),
+      )
+      .toBe(true)
+    await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(root, { recursive: true, force: true }).catch(() => {})
   }
 }, 60_000)

@@ -192,7 +192,7 @@ export function DeviceLogs({ udid, apps, onClose }: { udid: string; apps: readon
         />
         <IconButton size="xs" icon={X} label={COPY.close} onClick={onClose} />
       </div>
-      <pre ref={list} className="sim-log" tabIndex={0} aria-label={COPY.deviceLogs} aria-live="off">
+      <pre ref={list} className="sim-log" aria-label={COPY.deviceLogs} aria-live="off">
         {lines.join('\n')}
       </pre>
     </section>

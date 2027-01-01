@@ -69,7 +69,10 @@ export class AccountMoves {
       else delete task.acp.startConfig
       return true
     }
-    option.currentValue = value
+    const stored = task.config?.find(item => item.id === option.id)
+    if (stored) stored.currentValue = value
+    else if (task.config) task.config = [...task.config, { ...option, currentValue: value }]
+    else return false
     const others = (task.acp.startConfig ?? []).filter(choice => choice.configId !== option.id)
     const label = option.options.find(item => item.value === value)?.name ?? value
     task.acp.startConfig = [...others, { configId: option.id, value, ...(option.category ? { category: option.category } : {}), label }]
@@ -87,6 +90,7 @@ export class AccountMoves {
       route: AcpRecord['route']
       launchHash: AcpRecord['launchHash']
       definitionHash: AcpRecord['definitionHash']
+      bindingHash: AcpRecord['bindingHash']
       routeModelSet: AcpRecord['routeModelSet']
       routeThinking: AcpRecord['routeThinking']
       launchThinking: AcpRecord['launchThinking']
@@ -131,6 +135,7 @@ export class AccountMoves {
       'route',
       'launchHash',
       'definitionHash',
+      'bindingHash',
       'routeModelSet',
       'routeThinking',
       'launchThinking',

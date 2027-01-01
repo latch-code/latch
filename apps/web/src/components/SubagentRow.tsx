@@ -7,14 +7,16 @@ import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { formatDuration } from '../format.ts'
 import {
   alwaysShown,
+  cleanDelegationPreview,
   cleanSubagentResult,
+  isSubagentWaitPlaceholder,
   joinSubagentSteps,
   runGlyph,
   runWords,
   runClock,
   STEP_CAP,
+  subagentChildCount,
   subagentDuration,
-  subagentStepCount,
   subagentTicker,
   toolLabel,
   toolRowId,
@@ -51,7 +53,6 @@ const COPY = defineCopy(
     errorHeading: '执行失败',
     leadAgent: '主 Agent',
     activity: '执行步骤',
-    stepCount: (count: number) => `${formatNumber(count)} 步`,
     workspaceBranch: '独立分支',
     workspaceShare: '共享工作树',
     workspaceWorktree: '工作树',
@@ -73,7 +74,7 @@ const COPY = defineCopy(
     truncated: 'Later steps weren’t kept',
     earlier: (count: number) => `Show earlier entries (${formatNumber(count)} left)`,
     collapseEarlier: 'Hide earlier entries',
-    team: (count: number) => `${count} subagents`,
+    team: (count: number) => plural(count, { one: '{n} subagent', other: '{n} subagents' }),
     quiet: 'Not started',
     brief: 'Task brief',
     followUp: 'Follow-up',
@@ -81,7 +82,6 @@ const COPY = defineCopy(
     errorHeading: 'Error',
     leadAgent: 'Main agent',
     activity: 'Activity',
-    stepCount: (count: number) => plural(count, { one: '{n} step', other: '{n} steps' }),
     workspaceBranch: 'Branch',
     workspaceShare: 'Shared tree',
     workspaceWorktree: 'Worktree',
@@ -93,14 +93,12 @@ const COPY = defineCopy(
 export const SubagentFacts = memo(function SubagentFacts({
   agent,
   message,
-  stepsCount,
   live,
   className,
   tokensFact,
 }: {
   agent: Subagent
   message: Pick<Message, 'startedAt' | 'completedAt' | 'createdAt'>
-  stepsCount: number
   live: boolean
   className: string
   tokensFact?: string | undefined
@@ -110,7 +108,7 @@ export const SubagentFacts = memo(function SubagentFacts({
   const now = useHostNow()
   const duration = subagentDuration(agent, message, now)
   const durationText = duration ? (duration.live ? runClock(duration.ms) : formatDuration(duration.ms) || undefined) : undefined
-  const facts = [stepsCount > 0 ? COPY.stepCount(stepsCount) : undefined, durationText, tokensFact].filter(Boolean).join(' · ')
+  const facts = [durationText, tokensFact].filter(Boolean).join(' · ')
   if (!facts) return null
   return <span className={className}>{facts}</span>
 })
@@ -175,14 +173,25 @@ export const SUBAGENT_STATUS: Record<NonNullable<Subagent['status']>, { tone: St
 /** Stops one subagent by its row's ID; absent where this device cannot stop the session. Rejects with what went wrong. */
 export const SubagentStop = createContext<((subagentId: string) => Promise<void>) | undefined>(undefined)
 
-/** Opens the child conversation and remembers the control to return focus to. */
-export const SubagentInspect = createContext<((subagentId: string, opener?: HTMLElement) => void) | undefined>(undefined)
+/** Opens or closes the child conversation and remembers the control to return focus to. */
+export const SubagentInspect = createContext<((subagentId: string | null, opener?: HTMLElement) => void) | undefined>(undefined)
+
+/** ID of the subagent currently open in the inspector column, so its transcript row highlights and toggles cleanly. */
+export const SubagentInspectedId = createContext<string | null>(null)
 
 /** Pending approvals of the enclosing turn or session so subagent rows can surface live approval waits. */
 export const SubagentApprovals = createContext<readonly Approval[]>([])
 
 /** The fallback title saved by the Host is translated on display. */
 const UNNAMED = '子 Agent'
+
+function subagentTreeContainsId(childSteps: readonly Message[], targetId: string, depth = 1): boolean {
+  for (const step of childSteps) {
+    if (step.id === targetId) return true
+    if (depth < 4 && step.subagent && subagentTreeContainsId(step.subagent.steps, targetId, depth + 1)) return true
+  }
+  return false
+}
 
 function useFullHistory(messages: readonly Message[]) {
   const { forceMount, revealMessageId } = useContext(TranscriptHydrationContext)
@@ -279,19 +288,15 @@ const SubagentTools = memo(function SubagentTools({
 
 function Delegation({ parent, text, followUp }: { parent?: string | undefined; text: string; followUp?: boolean }) {
   const [whole, setWhole] = useState(false)
-  const preview = text
-    .match(/^.{0,240}/su)![0]
-    .split('\n', 4)
-    .join('\n')
-  const clipped = preview.length < text.length
+  const { preview, clipped } = useMemo(() => cleanDelegationPreview(text), [text])
   return (
-    <div className="subagent-delegation">
+    <div className="subagent-delegation" data-compact={clipped && !whole ? '' : undefined}>
       <span className="subagent-byline">
         <VisibleText text={parent ?? COPY.leadAgent} /> · {followUp ? COPY.followUp : COPY.brief}
       </span>
       <div className="user-bubble">
         <div className="user-bubble-text">
-          <VisibleText text={clipped && !whole ? `${preview.trimEnd()}…` : text} />
+          <VisibleText text={clipped && !whole ? `${preview}…` : text} />
         </div>
         {clipped && (
           <button type="button" className="user-bubble-more" aria-expanded={whole} onClick={() => setWhole(!whole)}>
@@ -323,6 +328,7 @@ export const SubagentConversation = memo(function SubagentConversation({
   const prompt = agent.prompt?.trim()
   const live = agent.status === 'running' || agent.status === 'waiting'
   const settled = agent.status === 'done' || agent.status === 'failed' || agent.status === 'cancelled'
+  const hasNested = useMemo(() => subagentChildCount(agent) > 0, [agent.steps])
   const { approvalByToolId, approvalSubagentIds } = useMemo(() => {
     if (!approvals.length) return { approvalByToolId: undefined, approvalSubagentIds: undefined }
     const byTool = new Map<string, Approval>()
@@ -335,14 +341,17 @@ export const SubagentConversation = memo(function SubagentConversation({
     return { approvalByToolId: byTool, approvalSubagentIds: bySubagent }
   }, [approvals])
   const joined = useMemo(() => {
+    const baseSteps = hasNested
+      ? agent.steps.filter(step => !(step.role === 'assistant' && isSubagentWaitPlaceholder(step.text)))
+      : agent.steps
     // A final reply can arrive both as a step and as the report.
-    const lastSpoken = result && agent.steps.findLast(step => step.role === 'assistant' || step.role === 'user')
+    const lastSpoken = result && baseSteps.findLast(step => step.role === 'assistant' || step.role === 'user')
     const steps =
       lastSpoken && lastSpoken.role === 'assistant' && lastSpoken.text.trim() === result
-        ? agent.steps.filter(step => step !== lastSpoken)
-        : agent.steps
+        ? baseSteps.filter(step => step !== lastSpoken)
+        : baseSteps
     return joinSubagentSteps(steps)
-  }, [agent.steps, result])
+  }, [agent.steps, hasNested, result])
   const whole = useFullHistory(agent.steps)
   const { visible, earlier, hold } = useRecentRows(joined, whole, item =>
     item.kind === 'run'
@@ -378,21 +387,40 @@ export const SubagentConversation = memo(function SubagentConversation({
         const step = item.message
         if (step.subagent) {
           if (!onInspect) return <SubagentRow key={step.id} message={step} frozen={frozen} />
+          const nested = step.subagent
+          const nestedApproval = approvals.find(a => a.subagentId === step.id)
           const pending = approvalSubagentIds?.has(step.id) === true
-          const state = pending ? 'waiting' : step.subagent.status
+          const state = pending ? 'waiting' : nested.status
           const status = state && SUBAGENT_STATUS[state]
+          const nestedLiveClock =
+            !frozen
+            && (nested.status === 'running' || nested.status === 'waiting')
+            && Boolean(nested.stats?.startedAt || step.startedAt || step.createdAt)
+          const nestedTicker = subagentTicker(nested, nestedApproval, approvals)
+          const nestedChildren = subagentChildCount(nested)
           return (
             <button key={step.id} type="button" className="process-row subagent-nested-link" onClick={() => onInspect(step.id)}>
               <KindGlyph kind="agent" />
-              <span className="process-object subagent-name">
-                <VisibleText text={step.subagent.title} />
+              <span className="subagent-nested-title">
+                <span className="process-object subagent-name">
+                  <VisibleText text={nested.title} />
+                </span>
+                {nestedChildren > 0 && <Badge className="subagent-badge">{COPY.team(nestedChildren)}</Badge>}
               </span>
-              {status && (
-                <StatusWord tone={frozen && (state === 'running' || state === 'waiting') ? 'neutral' : status.tone}>
-                  {status.words}
-                </StatusWord>
-              )}
+              <span className="subagent-trailing">
+                <SubagentFacts agent={nested} message={step} live={nestedLiveClock} className="subagent-facts" />
+                {status && (
+                  <StatusWord tone={frozen && (state === 'running' || state === 'waiting') ? 'neutral' : status.tone}>
+                    {status.words}
+                  </StatusWord>
+                )}
+              </span>
               <ChevronRightGlyph className="process-chevron" size={12} aria-hidden="true" />
+              {nestedTicker && (
+                <span className="subagent-nested-detail">
+                  <VisibleText text={nestedTicker} />
+                </span>
+              )}
             </button>
           )
         }
@@ -439,6 +467,7 @@ export const SubagentRow = memo(function SubagentRow({ message, frozen }: { mess
   const [requested, setRequested] = useState(false)
   const stop = useContext(SubagentStop)
   const inspect = useContext(SubagentInspect)
+  const inspectedId = useContext(SubagentInspectedId)
   const approvals = useContext(SubagentApprovals)
   const agent = message.subagent!
   // Asked from here and not yet shown by the Host; once the Host says it is stopping, or no longer stoppable, that is what shows.
@@ -459,8 +488,14 @@ export const SubagentRow = memo(function SubagentRow({ message, frozen }: { mess
     !frozen
     && (agent.status === 'running' || agent.status === 'waiting')
     && Boolean(agent.stats?.startedAt || message.startedAt || message.createdAt)
-  const ticker = useMemo(() => subagentTicker(agent, ownApproval), [agent, ownApproval, locale])
-  const stepsCount = useMemo(() => subagentStepCount(agent), [agent])
+  const ticker = useMemo(() => subagentTicker(agent, ownApproval, approvals), [agent, ownApproval, approvals, locale])
+  const childMessages = useMemo(() => agent.steps.filter(step => Boolean(step.subagent)), [agent.steps])
+  const isActiveInInspector = useMemo(
+    () =>
+      inspectedId !== null
+      && (message.id === inspectedId || (childMessages.length > 0 && subagentTreeContainsId(childMessages, inspectedId))),
+    [message.id, childMessages, inspectedId],
+  )
   const roleBadge = agent.role && agent.role !== agent.title ? agent.role : undefined
   const workspaceBadge = workspaceModeWords(agent.workspaceMode)
   const backgroundBadge = asyncBackgroundBadge(agent)
@@ -471,8 +506,9 @@ export const SubagentRow = memo(function SubagentRow({ message, frozen }: { mess
           type="button"
           className="process-row subagent-toggle"
           data-unnamed={agent.title === UNNAMED ? '' : undefined}
+          data-active={isActiveInInspector ? '' : undefined}
           aria-expanded={inspect ? undefined : open}
-          onClick={event => (inspect ? inspect(message.id, event.currentTarget) : setOpen(!open))}>
+          onClick={event => (inspect ? inspect(inspectedId === message.id ? null : message.id, event.currentTarget) : setOpen(!open))}>
           <KindGlyph kind="agent" />
           <span className="process-verb">{COPY.subagent}</span>
           <span className="subagent-identity">
@@ -490,7 +526,7 @@ export const SubagentRow = memo(function SubagentRow({ message, frozen }: { mess
           {/* What it is doing or last reported, in one line, while its steps are closed. */}
           <span className="subagent-last">{(inspect || !open) && ticker && <VisibleText text={ticker} />}</span>
           <span className="subagent-trailing">
-            <SubagentFacts agent={agent} message={message} stepsCount={stepsCount} live={hasLiveClock} className="subagent-facts" />
+            <SubagentFacts agent={agent} message={message} live={hasLiveClock} className="subagent-facts" />
             {status && (
               <StatusWord
                 tone={frozen && (status.tone === 'running' || status.tone === 'waiting') ? 'neutral' : status.tone}

@@ -102,6 +102,37 @@ describe('the notices over the composer', () => {
     expect(card.indexOf('没有发出去')).toBeLessThan(card.indexOf('对方没有收到'))
     expect(card.match(/role="alert"/g)).toHaveLength(2)
   })
+
+  it('offers an explicit close button on settled composer and peer errors', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const onDismissError = vi.fn()
+    const abandonPeer = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      act(() =>
+        root.render(
+          createElement(Composer, {
+            ...base,
+            error: '请等这一轮结束。',
+            onDismissError,
+            agentMentions: { ...refused, abandon: abandonPeer } as unknown as AgentMentions,
+          }),
+        ),
+      )
+      const closes = host.querySelectorAll<HTMLButtonElement>('.composer-notices button[aria-label="关闭"]')
+      expect(closes).toHaveLength(2)
+      act(() => closes[0]!.click())
+      expect(onDismissError).toHaveBeenCalledTimes(1)
+      act(() => closes[1]!.click())
+      expect(abandonPeer).toHaveBeenCalledTimes(1)
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('a draft while a run is active', () => {

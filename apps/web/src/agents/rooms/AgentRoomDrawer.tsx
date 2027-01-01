@@ -887,7 +887,7 @@ export function AgentRoomDrawer({
       )}
     </aside>
   )
-  const lastInlineOpen = useRef(inline && open)
+  const lastInlineOpen = useRef(false)
   const drawerTransitionEnd = useRef<(() => void) | undefined>(undefined)
   useLayoutEffect(() => {
     const active = inline && open
@@ -903,7 +903,7 @@ export function AgentRoomDrawer({
     primedInlineRef.current = true
     primePanelEnter(slot, panel)
   }, [inline, open])
-  useEffect(
+  useLayoutEffect(
     () => () => {
       drawerTransitionEnd.current?.()
     },

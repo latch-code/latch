@@ -6,17 +6,18 @@ import { mayHaveDispatch, type DispatchBlock } from '../composer/dispatchDraft.t
 import { readReferenceExcerpts } from '../composer/referenceExcerpts.ts'
 import { isFileReference, type FileMention } from '@latch-code/protocol'
 import { Icon, TerminalGlyph, Tooltip } from '@latch-code/ui'
-import { terminalExcerpts, type TerminalExcerpt } from '../composer/terminalExcerpt.ts'
+import { classifyTerminalLine, terminalExcerpts, terminalLineSpans, type TerminalExcerpt } from '../composer/terminalExcerpt.ts'
 import { fencedParts } from '../conversation/fencedParts.ts'
 import { QUOTE_COPY, ReplyQuoteSource } from '../conversation/ReplyQuoteControl.tsx'
 import { replyQuotes, type ReplyQuote } from '../conversation/replyQuote.ts'
 import { useLocale } from '../core/i18n.ts'
 import { mentionRange } from '../fileMentions.ts'
-import { parseInlineColor, splitInlineColorHead } from '../markdown/inlineColor.ts'
+import { parseInlineColor } from '../markdown/inlineColor.ts'
 import { webLinks } from '../webLinks.ts'
 import { promptChips, type PromptCatalogue } from '../composer/prompt-tokens.ts'
 import { PromptChipView } from '../composer/PromptChip.tsx'
 import { FileChip } from './FileChip.tsx'
+import { InlineColorCode } from './InlineColorCode.tsx'
 import { MessageLink } from './MessageLink.tsx'
 import { escapeHiddenCharacters, VisibleText } from './VisibleText.tsx'
 
@@ -98,6 +99,47 @@ export function QuoteBlock({
   )
 }
 
+function SentTerminalLine({ line }: { line: string }) {
+  const tone = classifyTerminalLine(line)
+  if (tone === 'stack') {
+    return (
+      <span className="sent-terminal-stack">
+        <VisibleText text={line} />
+      </span>
+    )
+  }
+  if (tone === 'error') {
+    return (
+      <span className="sent-terminal-error">
+        <VisibleText text={line} />
+      </span>
+    )
+  }
+  const spans = terminalLineSpans(line)
+  if (spans.length === 0) return <VisibleText text={line} />
+  const parts: Array<{ key: string; text: string; kind?: string }> = []
+  let cursor = 0
+  for (const span of spans) {
+    if (span.from > cursor) parts.push({ key: `t-${cursor}`, text: line.slice(cursor, span.from) })
+    parts.push({ key: `s-${span.from}`, text: line.slice(span.from, span.to), kind: span.kind })
+    cursor = span.to
+  }
+  if (cursor < line.length) parts.push({ key: `t-${cursor}`, text: line.slice(cursor) })
+  return (
+    <>
+      {parts.map(part =>
+        part.kind ? (
+          <span key={part.key} className={`sent-terminal-${part.kind}`}>
+            <VisibleText text={part.text} />
+          </span>
+        ) : (
+          <VisibleText key={part.key} text={part.text} />
+        ),
+      )}
+    </>
+  )
+}
+
 function TerminalExcerptView({ excerpt }: { excerpt: TerminalExcerpt }) {
   return (
     <figure className="sent-terminal-excerpt">
@@ -115,13 +157,7 @@ function TerminalExcerptView({ excerpt }: { excerpt: TerminalExcerpt }) {
           {excerpt.body.split('\n').map((line, index) => (
             <Fragment key={index}>
               {index > 0 && '\n'}
-              {/^[ \t]+(?:at\s|File ")/u.test(line) ? (
-                <span className="sent-terminal-stack">
-                  <VisibleText text={line} />
-                </span>
-              ) : (
-                <VisibleText text={line} />
-              )}
+              <SentTerminalLine line={line} />
             </Fragment>
           ))}
         </code>
@@ -287,21 +323,14 @@ function linkedText(text: string): ReactNode {
     const inner = match[1]!
     if (start > at) fragments.push(plainLinkedChunk(text.slice(at, start), `a:${at}`))
     const swatch = parseInlineColor(inner)
-    const [head, rest] = swatch ? splitInlineColorHead(inner) : [inner, '']
     fragments.push(
-      <code key={`c:${start}`} className={swatch ? 'user-inline-code message-color-code' : 'user-inline-code'}>
-        {swatch ? (
-          <>
-            <span className="message-color-head">
-              <span className="message-color-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />
-              <VisibleText text={head} />
-            </span>
-            {rest && <VisibleText text={rest} />}
-          </>
-        ) : (
+      swatch ? (
+        <InlineColorCode key={`c:${start}`} className="user-inline-code" text={inner} swatch={swatch} />
+      ) : (
+        <code key={`c:${start}`} className="user-inline-code">
           <VisibleText text={inner} />
-        )}
-      </code>,
+        </code>
+      ),
     )
     at = start + match[0].length
   }

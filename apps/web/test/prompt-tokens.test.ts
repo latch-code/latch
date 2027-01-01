@@ -25,12 +25,16 @@ it('presents a versioned inspection as one removable, literal-aware source', () 
 })
 
 const codex: PromptCatalogue = {
-  commands: [{ name: 'compact', description: '压缩上下文' }, { name: 'usr' }],
+  commands: [
+    { name: 'compact', description: '压缩上下文' },
+    { name: 'plan', description: 'Switch to plan mode', inputHint: '[open|<description>]' },
+    { name: 'usr' },
+  ],
   skills: [
     { name: 'lark-apps', invocation: '$lark-apps', description: '飞书应用', scope: 'user' },
     { name: 'check', invocation: '$check' },
   ] satisfies SessionSkill[],
-  actions: [{ name: 'model', description: '换模型' }],
+  actions: [{ name: 'model', description: '换模型', inputHint: '筛选（可选）' }],
 }
 const pi: PromptCatalogue = {
   commands: [{ name: 'skill:review' }, { name: 'reload' }],
@@ -145,6 +149,12 @@ describe('prompt marks', () => {
   it('marks a Latch action after leading space or a full-width slash', () => {
     expect(spans('/model')).toEqual([['command', '/model']])
     expect(spans('  ／model 换一个')).toEqual([['command', '／model']])
+    expect(promptMarks('/model', codex)[0]).toMatchObject({ name: 'model', description: '换模型', inputHint: '筛选（可选）' })
+    expect(promptMarks('/plan 方案', codex)[0]).toMatchObject({
+      name: 'plan',
+      description: 'Switch to plan mode',
+      inputHint: '[open|<description>]',
+    })
     expect(spans('/models')).toEqual([])
   })
 })

@@ -48,7 +48,7 @@ import {
   useMediaQuery,
   useTypeahead,
 } from './internal.ts'
-import { onPointerMoved } from './pointer.ts'
+import { isKeyboardFocusVisible, onPointerMoved } from './pointer.ts'
 import { Tooltip } from './tooltip.tsx'
 
 // ---- The layer ----------------------------------------------------------------------------------------------------
@@ -89,10 +89,12 @@ function useLayerNotifications(open: boolean, onOpenChange?: (open: boolean) => 
  * placed 6px from the trigger, and closed by a press outside, a scroll that moves the trigger (not one that only
  * settled it as the layer opened), Escape or Tab.
  * Closing with Escape or by choosing gives focus back to the trigger; a press elsewhere or Tab leaves it where it went.
- * A layer drawn as a bottom sheet (phones) has no popover element; the sheet handles its own dismissal.
+ * A layer drawn as a bottom sheet (`sheet`, phones) has no popover element; the sheet handles its own dismissal. A window
+ * that crosses the phone width under an open layer swaps the one for the other, and the layer stays open.
  */
 function useLayer(
   { align = 'start', side = 'bottom', maxHeight, anchor: placeAt }: LayerPlacement,
+  sheet: boolean,
   onOpenChange?: (open: boolean) => void,
 ) {
   const trigger = useRef<HTMLButtonElement>(null)
@@ -108,15 +110,22 @@ function useLayer(
     const element = layer.current
     setPopover(element, open)
     const anchor = from?.row ?? (trigger.current && placeAt ? placeAt(trigger.current) : trigger.current)
-    if (!open || !element || !anchor) return undefined
-    if (from?.point)
-      return pinLayer(pointAnchor(from.point.x, from.point.y), element, { align: 'start', side: 'bottom', gap: 2, maxHeight })
-    return pinLayer(anchor, element, { align: from ? 'start' : align, side, gap: 6, maxHeight, growAway: true })
-  }, [open, align, side, maxHeight, from, placeAt])
+    if (!open || sheet || !element || !anchor) return undefined
+    const unpin = from?.point
+      ? pinLayer(pointAnchor(from.point.x, from.point.y), element, { align: 'start', side: 'bottom', gap: 2, maxHeight })
+      : pinLayer(anchor, element, { align: from ? 'start' : align, side, gap: 6, maxHeight, growAway: true })
+    const home = from ? from.focus : trigger.current
+    return () => {
+      unpin()
+      // A sheet takes the place of a layer whose window narrowed, and the focus went with the layer. From the trigger the
+      // sheet takes it as on any opening, and gives it back there.
+      if (!element.isConnected && document.activeElement === document.body) home?.focus({ preventScroll: true })
+    }
+  }, [open, sheet, align, side, maxHeight, from, placeAt])
   useEffect(() => {
     const element = layer.current
     const anchor = from?.row ?? trigger.current
-    if (!open || !element || !anchor) return undefined
+    if (!open || sheet || !element || !anchor) return undefined
     const outside = (event: Event) => {
       const target = event.target instanceof Node ? event.target : null
       // A press anywhere in the row closes a menu opened from the row; one on its own trigger is the trigger's to toggle.
@@ -124,13 +133,18 @@ function useLayer(
       setOpen(false)
     }
     document.addEventListener('pointerdown', outside, true)
-    const stopWatching = onAnchorScrolled(anchor, () => {
-      setOpen(false)
-    })
     return () => {
       document.removeEventListener('pointerdown', outside, true)
-      stopWatching()
     }
+  }, [open, sheet, from])
+  // Watched under a sheet too, which no scroll closes: once the window has widened, what the page then scrolls to hold
+  // its place is told from the person's own scroll by the sizes its lists had before.
+  useEffect(() => {
+    const anchor = from?.row ?? trigger.current
+    if (!open || !anchor) return undefined
+    return onAnchorScrolled(anchor, () => {
+      if (layer.current) setOpen(false)
+    })
   }, [open, from])
   const close = (restoreFocus: boolean) => {
     setOpen(false)
@@ -886,11 +900,10 @@ function MenuRow({
 }
 
 /**
- * A menu footer row that goes to where the setting lives, ending in chevron-right (「管理项目…」). It keeps the
- * items' empty leading slot, so its text starts on their titles' column. An action that stays here (「撤销切换」, 「添加
- * 模型服务…」 that turns the layer into a small form) leaves the chevron out and may put a 14px glyph in the slot.
- * `closes` closes the layer before running the action, as choosing an item does. Outside a menu's list (under a list
- * of buttons in a popover, in a sheet) it is an ordinary button in the Tab order, and without a glyph it has no slot.
+ * A menu footer row that goes to where the setting lives, ending in chevron-right (「管理项目…」), or runs an action in
+ * place (`chevron={false}`). Without `icon` its text starts at the row's left edge; with `icon` a 14px glyph sits in the
+ * 16px leading slot. `closes` closes the layer before running the action, as choosing an item does. Outside a menu's
+ * list (under a list of buttons in a popover, in a sheet) it is an ordinary button in the Tab order.
  */
 export function MenuFooterLink({
   children,
@@ -915,12 +928,17 @@ export function MenuFooterLink({
       tabIndex={inMenu ? -1 : undefined}
       className="ui-menu-footer-link"
       data-label={inMenu ? '' : undefined}
-      data-no-lead={inMenu || icon ? undefined : ''}
+      data-no-lead={icon ? undefined : ''}
+      data-no-trail={chevron ? undefined : ''}
       onClick={() => {
         if (closes) close()
         onClick()
       }}>
-      {(inMenu || icon) && <span className="ui-menu-item-lead">{icon && <Icon icon={icon} size={14} />}</span>}
+      {icon && (
+        <span className="ui-menu-item-lead">
+          <Icon icon={icon} size={14} />
+        </span>
+      )}
       <span className="ui-menu-footer-text">{children}</span>
       {chevron && <Icon icon={ChevronRightGlyph} size={12} />}
     </button>
@@ -1026,7 +1044,7 @@ export function Menu({
   }) {
   const phone = useMediaQuery(previewOnHover ? TOUCH_PHONE_QUERY : PHONE_QUERY)
   const panel = useRef<HTMLDivElement>(null)
-  const { trigger: triggerRef, layer, open, setOpen, close, openFrom } = useLayer(placement)
+  const { trigger: triggerRef, layer, open, setOpen, close, openFrom } = useLayer(placement, phone)
   useLayoutEffect(() => {
     if (!open || phone) return
     syncAndRevealMenu(panel.current)
@@ -1057,13 +1075,13 @@ export function Menu({
       if (event.target instanceof Node && button.contains(event.target)) show()
     }
     const focus = () => {
-      if (button.matches(':focus-visible')) show()
+      if (isKeyboardFocusVisible(button)) show()
     }
     const leave = () => {
       stay()
       // Allow the pointer to cross the gap between the trigger and its menu.
       timer = setTimeout(() => {
-        if (preview.current && !button.matches(':focus-visible') && !menu.contains(document.activeElement)) setOpen(false)
+        if (preview.current && !isKeyboardFocusVisible(button) && !menu.contains(document.activeElement)) setOpen(false)
       }, 160)
     }
     const escape = (event: globalThis.KeyboardEvent) => {
@@ -1099,11 +1117,12 @@ export function Menu({
     openFrom,
     context !== undefined && (resolvedSections === undefined || resolvedSections.some(section => section.items.length > 0)),
   )
-  // In a sheet too: its items are out of the Tab order, so the sheet itself does not move focus onto them.
+  // In a sheet too: its items are out of the Tab order, so the sheet itself does not move focus onto them. Crossing the
+  // phone width draws the items anew, so focus moves onto them again.
   useEffect(() => {
     if (!open) preview.current = false
     else if (!preview.current) focusInto(panel.current)
-  }, [open])
+  }, [open, phone])
   const choose = (item: MenuItem) => {
     close(!phone)
     item.onSelect()
@@ -1346,7 +1365,7 @@ export function ValuePicker<T extends string>({
     open,
     setOpen,
     close: closeLayer,
-  } = useLayer({ align: align ?? pickerAlign(size, bleed), side, maxHeight, anchor }, onOpenChange)
+  } = useLayer({ align: align ?? pickerAlign(size, bleed), side, maxHeight, anchor }, sheet, onOpenChange)
   const { present } = usePresence(!lazy || open, sheet ? MOTION.sheetExit : MOTION.enterExit)
   const [waiting, setWaiting] = useState(false)
   const [query, setQuery] = useState('')
@@ -1404,8 +1423,16 @@ export function ValuePicker<T extends string>({
     setOpen(true)
   }, [searchRequest, setOpen])
   useEffect(() => {
-    if (open && !sheet && !showingForm) focusInto(panel.current)
-  }, [open, sheet, showingForm])
+    if (!open || sheet) return
+    if (!showingForm) {
+      focusInto(panel.current)
+      return
+    }
+    const element = layer.current
+    if (element && !element.contains(document.activeElement)) {
+      ;(firstMeaningful(element) ?? element).focus({ preventScroll: true })
+    }
+  }, [open, sheet, showingForm, layer])
   const closeFromContent = () => {
     close(true)
   }
@@ -1575,6 +1602,7 @@ export function ValuePicker<T extends string>({
       <div
         ref={layer}
         popover="manual"
+        tabIndex={-1}
         className="ui-popover"
         data-panel={form === undefined ? undefined : ''}
         data-size={width ?? 'sm'}
@@ -1752,7 +1780,7 @@ export function Popover({
   onOpenChange?: (open: boolean) => void
 }) {
   const phone = useMediaQuery(PHONE_QUERY)
-  const { trigger: triggerRef, layer, open, setOpen, close } = useLayer(placement, onOpenChange)
+  const { trigger: triggerRef, layer, open, setOpen, close } = useLayer(placement, phone, onOpenChange)
   const { present } = usePresence(!lazy || open, phone ? MOTION.sheetExit : MOTION.enterExit)
   const content = present && (
     <LayerClose.Provider

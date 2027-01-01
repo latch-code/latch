@@ -32,7 +32,7 @@ import {
   type ToolState,
 } from '../mapping.ts'
 import type { RetryReport, SubagentCallAction, ToolDenial } from '../profiles/index.ts'
-import { isAntigravityBackgroundToolCall } from '../profiles/subagent-calls.ts'
+import { antigravityStandingTaskChange, isAntigravityBackgroundToolCall } from '../profiles/subagent-calls.ts'
 import {
   contentBlock,
   harnessQueueStatus,
@@ -246,8 +246,11 @@ export class UpdateAppliers {
   recordCompaction(task: AcpTask, run: Run | undefined, sessionId: string, report: z.infer<typeof compactionUpdate>): void {
     const id = digest([task.summary.id, sessionId, report.compactionId])
     const status = compactionStatus.safeParse(report.status).data ?? 'unknown'
-    const native = this.context.selection.profile?.wire === 'claude' ? report.latchClaudeCompaction : undefined
-    const { turnId: nativeTurn, ...metrics } = native ?? {}
+    const wire = this.context.selection.profile?.wire
+    const nativeClaude = wire === 'claude' ? report.latchClaudeCompaction : undefined
+    const nativeAcp = wire === 'pi' || wire === 'opencode' ? report.latchCompaction : undefined
+    const { turnId: nativeTurn, ...claudeMetrics } = nativeClaude ?? {}
+    const metrics = nativeClaude ? claudeMetrics : (nativeAcp ?? {})
     const events = (task.contextEvents ??= [])
     const current = events.find(event => event.id === id)
     if (current && current.status !== status && current.status !== 'in_progress' && current.status !== 'unknown') return
@@ -260,9 +263,9 @@ export class UpdateAppliers {
     const event: ContextCompactionEvent = {
       id,
       at: this.host.now(),
-      source: native ? 'claude-sdk' : 'acp',
+      source: nativeClaude ? 'claude-sdk' : 'acp',
       status,
-      ...(turnId && (!native || nativeTurn === turnId) ? { turnId } : {}),
+      ...(turnId && (!nativeClaude || nativeTurn === turnId) ? { turnId } : {}),
       ...metrics,
     }
     events.push(event)
@@ -617,6 +620,21 @@ export class UpdateAppliers {
       if (run && !run.reactivePhase) this.host.subagentWaits.noteParentPromptOutput(run, 'tool')
       row = toolMessage(state)
       replaced = this.placeToolRow(task, run, row)
+    }
+    if (this.context.selection.profile?.reactiveSubagentWakeup && live && !state.blocked && !subCall && state.status === 'completed') {
+      const standing = antigravityStandingTaskChange(mergedFields)
+      if (standing?.kind === 'start') {
+        const set = (live.standingBackgroundTasks ??= new Set())
+        set.delete(standing.taskId)
+        set.add(standing.taskId)
+        while (set.size > 64) set.delete(set.values().next().value!)
+      } else if (standing?.kind === 'stop' && live.standingBackgroundTasks) {
+        if (!live.standingBackgroundTasks.delete(standing.taskId)) {
+          // If the initial `schedule` output omitted the native task ID, clear the oldest synthetic `call:` placeholder.
+          const placeholder = [...live.standingBackgroundTasks].find(id => id.startsWith('call:'))
+          if (placeholder) live.standingBackgroundTasks.delete(placeholder)
+        }
+      }
     }
     if (
       this.context.selection.profile?.reactiveSubagentWakeup

@@ -55,13 +55,13 @@ sources:
 - **头像、专属技能、导入导出与绑定其他电脑。** 头像交空环境限时限内存一次性子进程按魔数重编码剥离元数据，`GET` 仅响应在用哈希并附 `sandbox` CSP 与 `nosniff`。专属技能随定义保存并计入 `definitionHash`，更新会改变无人值守授权基准。概览不返回技能正文。可选 `workComputer`（目标 Host 指纹 + 助手 ID）仅限本机 `host.sock` + `run` + `all` 修改，绑定后原 Host 暂停本地定时并拒绝新启动与续聊（仅保留已收请求回执核对），且禁止开启本机能力（400 `agent-work-computer-local`）。
 
 - **创建默认值与第一次回复。**
-  - `POST /custom-agents` 未传的能力开关默认为关。网页与桌面的新建页逐项明示，空白页预开 `newAgentPowers`（派活、联系其他 Agent、联网与 GitHub 只读）。仅手机与平板 App 因新建页无这些开关，当请求经 Host 认定的原生入口（`native-direct` / `native-relay`，网页不可达、请求体不可自称）到达且未带任何开关、`githubRepos` 与 `wakeOn` 时，Host 按 `newAgentPowers` 补默认值（对话模式不补；运行方式不支持派活时只补 GitHub 只读；Harness 不在目录或工作在其他电脑时不补；带了任一开关含 `false` 则原样保存）。创建前先写 `agent.changed` 审计。
-  - `templateId` 记录来源模板，仅在 `catalog.features.agentTemplateId` 可用时发送，未知 ID 返 400；不计入 `definitionHash`，改职责后保留。
-  - 从未聊过的 Agent 首次由本人直发回合时，Host 附 `FIRST_REPLY_GUIDANCE`（先做一小块并给结果，最多问一问，不改权限与确认）：内置 Agent 在完成一条回复前最多附三次，外部 Harness 仅首轮 `latch` 段送一次；提及、代发、定时与插件回合不带。
+  - `POST /custom-agents` 未填能力开关默认为关。网页与桌面空白新建页预开 `newAgentPowers`（派活、联系其他 Agent、联网、GitHub 只读）；手机与平板 App 新建页无此开关，仅当请求经原生入口（`native-direct` / `native-relay`，网页不可达、请求体不可自称）到达且不带任何开关、`githubRepos` 与 `wakeOn` 时，Host 才补同一默认值（对话模式、Harness 不在目录或工作在其他电脑时不补，不支持派活时只补 GitHub 只读；带任一开关含 `false` 则原样保存）。创建前先写 `agent.changed` 审计。
+  - `templateId` 记来源模板（仅 `catalog.features.agentTemplateId` 可用时发送，未知 ID 回 400），不计入 `definitionHash`，改职责后保留。
+  - 从未聊过的 Agent 首次由本人直发回合时附上 `FIRST_REPLY_GUIDANCE`（先做一小块给结果，最多问一题，不改权限与确认）：内置在完成一条回复前最多附三次，外部仅首轮 `latch` 段送一次；提及、代发、定时与插件回合不带。
 
 ### 更换 Harness 与模型
 
-- **同一位 Agent。** `catalog.features.agentHarnessSwitch` 可用时，使用 `PATCH /custom-agents/:id` 和当前 `baseRevision`、`requestId`、目标 `harnessId`、`switchHarness: true` 一次提交模型、会话模式和起始选项。Host 核对 `view`、`run`、完整数据范围、目标就绪、接收指令的能力和命令绑定。外部命令未确认时只有执行电脑桌面端可走本机确认。不能切向插件临时入口或替工作在其他电脑的 Agent 切换。模型、思考和同预设共用会话存储的就绪账号沿用原设置路径，空闲时尝试同步当前对话。未确认的跨存储修改和绕过设置在任务里更换 Harness 仍返回 `agent-harness-fixed`。
+- **同一位 Agent。** `catalog.features.agentHarnessSwitch` 可用时，以 `PATCH /custom-agents/:id` 传 `baseRevision`、`requestId`、目标 `harnessId` 与 `switchHarness: true` 一次提交模型、会话模式和起始选项。Host 核对 `view`、`run`、`all`、目标就绪、接收指令能力与命令绑定（外部未确认命令仅限执行电脑桌面端本机确认；禁切向插件临时入口或替远端工作 Agent 切换）。模型、思考与同预设同存储就绪账号沿原路径空闲同步。当前主对话永久停止接收输入（定义变更、权限漂移、缺 L3 指纹或原生会话丢失）时，传相同 `harnessId` 与 `switchHarness: true` 可将旧对话退入 `history` 并开带近期文字摘录的新槽；健康主对话同 Harness 换槽、未确认跨存储修改与绕过设置换 Harness 仍回 `agent-harness-fixed`。
 - **换槽。** 正在首发、运行、待审批、排队或执行结果待核对时拒绝切换。Host 在同一次 Agent 写入中先审计 `agent.chat.retired`（`harness-changed`）和 `agent.changed`，再发布新定义和空槽，随后回收原空闲进程。旧消息留在原驱动，每段按原会话 ID 只读查询，原请求重试仍拿原回执。`history` 按时间保留最近六段，连续切换但未发消息只更新最后的目标。在首发被明确拒绝时恢复待衔接状态。姓名、家目录、长期记忆、专属技能和采用记录随 Agent ID 保留。
 - **上下文。** Host 在首条请求持有新槽时核对 `carryContextFrom` 指向当前 Agent 最近换下的一段。从尾部定位上次清空之后本人直接发起且已结算的最近 12 轮，只读取用户和助手文本，先脱敏再限制到 24 KiB。首条消息选择自行组队时，规划只接收本次请求，不带入旧对话摘录。源已删除或已清空就跳过。工具、推理、附件与账号续接前缀不参与。摘录一律当作外部资料，只在新会话首轮送入内置指令或外部 `material` 段，另行传入当前人格和记忆。空槽时以 `clearCarryContext: true` 清除待衔接标记，不删历史或长期记忆。收到首条消息后沿用 `freshContext`。
 - **权限与定时。** 跨存储不继承旧模型和权限选项。内置默认先问你，显式放宽仍查对应 scope。外部按目标的询问档或最严已知档起步。切到不能限制纯文字的外部 Harness 时，按自身权限接单须再次明确选择。定时重算授权基准，清除不兼容的模型覆盖，原来关闭的保持关闭。超出后台等级上限的定时暂停并标明 `level-over`。
@@ -150,7 +150,7 @@ GitHub 发生指定事件时，Host 无需开放入站端口或 webhook，仅凭
 
 ### 越界检查、试合并、`team_note` 与结果交回
 
-- **越界改动记录与无副作用试合并。** 成员结算并完成文件观察（至多等 15s）后，Host 对照 `sessionFiles` 标出落在他人 `owns` 而不在自身 `owns` 的 `outOfBounds`（当成员通过 `after` 等待 ≥2 位前置成员做集成验证时，其前置依赖链声明的 `owns` 视为合法合并范围；越界仅作事实呈现，不阻断运行），并在项目仓库用受限 Git（置空全部 filter、新对象写入以原对象库为 alternates 的临时对象库后即删；配了 `merge.*.driver` 则跳过记未检查）对各成员新提交两两执行 `git merge-tree --write-tree` 找出冲突文件，绝不触碰任何工作区、分支或引用。失败原因不落盘，交回时读自成员会话（脱敏、≤ 400 字，私有的不读）。所有事实随成员结果、失败原因、分支增删行数与验收要求（`TEAM_RETURN_CHECK` / `TEAM_RETURN_ASK`）拼入交回带队会话的外部内容汇总消息；拆分出 2 位及以上写代码成员时，起草引导默认要求在末尾增加一位集成验证成员合并前置分支并跑检查；运行中同一工具同参连败 3 次（`failing`）或超阈值无动静（`quiet`）在快照标 `stuck`。
+- **越界改动记录与无副作用试合并。** 成员结算并完成文件观察（至多等 15s）后，Host 对照 `sessionFiles` 标出落在他人 `owns` 而不在自身 `owns` 的 `outOfBounds`（以 `after` 等 ≥2 位前置成员做集成验证的，其依赖链声明的 `owns` 视为合法范围；越界仅作事实呈现，不阻断运行），并在项目仓库用受限 Git（置空全部 filter、新对象写入以原对象库为 alternates 的临时对象库后即删；配了 `merge.*.driver` 则跳过记未检查）对各成员新提交两两执行 `git merge-tree --write-tree` 找出冲突文件，绝不触碰任何工作区、分支或引用。失败原因不落盘，交回时读自成员会话（脱敏、≤ 400 字，私有的不读）。所有事实随成员结果、失败原因、分支增删行数与验收要求（`TEAM_RETURN_CHECK` / `TEAM_RETURN_ASK`）拼入交回带队会话的外部内容汇总消息；拆分出 2 位及以上写代码成员时，起草引导默认要求在末尾增加一位集成验证成员合并前置分支并跑检查；运行中同一工具同参连败 3 次（`failing`）或超阈值无动静（`quiet`）在快照标 `stuck`。
 - **成员说明（`team_note`）与「让它自己派活」。** 成员可通过 `team_contract` 读取团队契约（标外部内容）并用 `team_note` 写下 `interface` / `decision` / `blocker` 说明（拒控制字符与密钥，每成员每轮 ≤ 5 条、全队 ≤ 64 条，先写 `team.member.noted`；写下 `blocker` 时卡片标「需要你确认」）。默认仅随交回汇总给带队；人显式打开 `notesShared`（先写 `team.notes.allowed`）后，说明定向送达 `owns` 涉及该文件或依赖该成员的同伴（私有成员说明不送非私有同伴；运行中同伴在当轮结束后自动续一轮接收，空闲同伴随下次输入附带）。「让它自己派活」同样默认关，开启先写 `team.dispatch.allowed`，以开启设备身份向已有成员派发外部内容轮次（不带模拟器输入与 `allowedTools`，失权或团队停止即自动关闭）。
 - **人工交接（`Handoffs`）。** 来源只读不改，目标走标准 `POST /tasks` 或 `prompt`；私有来源要求 `dataScope: 'all'` 且目标同步私有（向非私有已有会话交接报 403 `handoff-private-target`）；文件材料在目标侧 `O_NOFOLLOW` 复核真实路径与哈希一致（否则 409 `handoff-file-elsewhere`）；跨设备按各自可读侧投影（单侧不可读标 `withheld`，双侧不可读 404）。
 

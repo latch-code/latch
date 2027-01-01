@@ -44,7 +44,8 @@ body {
 .workspace > .workspace-view > .topbar,
 .workspace-body,
 .workbench-home,
-.agents-page,
+.agents-nav-body > *,
+.agents-page :is(.settings-panel, .settings-levels),
 .agent-chat-body,
 .board-surface,
 .marketplace-workspace,
@@ -83,7 +84,7 @@ body {
   --window-controls: initial;
 }
 /* A column folding away takes 70% of its opening, on the exit curve. */
-.app-shell[data-folding],
+.app-shell:is([data-folding], [data-quick-chat-folding]),
 .app-shell[data-folding] :is(.titlebar-lead, .sidebar-resize, .inspector-resize) {
   transition-duration: calc(var(--m-panel) * 0.7);
   transition-timing-function: var(--e-exit);
@@ -546,6 +547,8 @@ body {
   height: var(--topbar-height);
   padding: 0 var(--sp-12) 0 var(--sp-16);
   background: var(--canvas);
+  user-select: none;
+  -webkit-user-select: none;
 }
 /* A page's title in the title row: 52 tall, on the row's own surface. */
 .titlebar .topbar {
@@ -645,7 +648,7 @@ body {
   pointer-events: none;
   transition: opacity var(--m-micro) var(--e-micro);
 }
-.topbar-title-controls:is(:hover, :focus-within) .topbar-rename {
+.topbar-title-controls:is(:hover, :has(:focus-visible:not([data-pointer-focus]))) .topbar-rename {
   opacity: 1;
   pointer-events: auto;
 }
@@ -760,7 +763,7 @@ body {
   opacity: 0;
   transition: opacity var(--m-micro) var(--e-micro);
 }
-.topbar-title-button:is(:hover, :focus-visible, [aria-expanded='true']) .topbar-title-chevron {
+.topbar-title-button:is(:hover, :focus-visible:not([data-pointer-focus]), [aria-expanded='true']) .topbar-title-chevron {
   opacity: 1;
 }
 /* Where the session runs: plain meta text after the harness tile, not a pill. */
@@ -845,10 +848,6 @@ body {
       overflow-y: scroll;
     }
   }
-}
-.transcript:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 /* The column: its first line 16 under the top bar, clear of the 16px fade; turns space themselves (messages.css). */
 .transcript-content,
@@ -1214,9 +1213,9 @@ body {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 88px), transparent calc(100% - 52px));
   mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 88px), transparent calc(100% - 52px));
 }
-/* Drop full-scroller mask while width is held during drag or column slide so the entire transcript bitmap is not repainted per frame. */
-.transcript[data-holding-width],
-.app-shell .workspace .transcript-shell > .transcript[data-holding-width] {
+/* Drop full-scroller mask while width is held during drag or while a pane slides so the entire transcript bitmap is not repainted per frame. */
+.transcript:is([data-holding-width], [data-pane-moving]),
+.app-shell .workspace .transcript-shell > .transcript:is([data-holding-width], [data-pane-moving]) {
   -webkit-mask-image: none;
   mask-image: none;
 }

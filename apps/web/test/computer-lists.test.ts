@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, ComputerSession, ComputerSummary } from '@latch-code/protocol'
 import { computerState, lastSeenTime, otherComputerLists, shareComputersView, startComputers } from '../src/core/computers.ts'
 import { needsYouOf } from '../src/needsYouList.ts'
@@ -16,6 +16,10 @@ const session = (taskId: string, at: number, project?: string): ComputerSession 
   ...(project ? { project: { id: project, name: `项目 ${project}` } } : {}),
 })
 const here: ComputerSummary = { hostId: A, name: 'studio', local: true, state: 'online' }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('the unified list across computers', () => {
   it('groups each other computer’s sessions by project, newest first, 无项目 last, and never lists this page’s own Host', () => {
@@ -89,6 +93,8 @@ describe('the unified list across computers', () => {
   })
 
   it('marks a computer that does not answer as not live, with its state, and keeps its last rows', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(Date.UTC(2026, 10, 20, 12, 0)))
     const lists = otherComputerLists(
       {
         computers: [

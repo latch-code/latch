@@ -11,6 +11,8 @@
   inset: auto 0 0;
   block-size: var(--workbench-connection-height);
   border-block-start: 1px solid var(--line);
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .workbench-connection .ui-status-strip {
@@ -115,17 +117,35 @@
     --panel-top: calc(var(--title-row) - 1px);
   }
   /* Where the head starts at the window's top, the title's first line sits on the window controls' centre line. */
-  .app-shell:not([data-sidebar='collapsed']) .workspace .topbar:not(.topbar-frame) {
+  .app-shell:is(:not([data-sidebar='collapsed']), [data-sidebar-toggled]) .workspace .topbar:not(.topbar-frame) {
     align-items: flex-start;
+  }
+  .app-shell:is(:not([data-sidebar='collapsed']), [data-sidebar-toggled]) .workspace .topbar:not(.topbar-frame) .topbar-title {
+    align-content: flex-start;
+  }
+  .app-shell:not([data-sidebar='collapsed']) .workspace .topbar:not(.topbar-frame) {
     min-height: 0;
     padding-block-start: calc((var(--title-row) - var(--lh-work-title)) / 2);
   }
-  .app-shell:not([data-sidebar='collapsed']) .workspace .topbar:not(.topbar-frame) .topbar-title {
-    align-content: flex-start;
+  .app-shell > .workspace > .workspace-view > .topbar {
+    transition: padding-right var(--m-panel) var(--e-panel);
+  }
+  .app-shell:where([data-folding]) > .workspace > .workspace-view > .topbar {
+    transition-duration: calc(var(--m-panel) * 0.7);
+    transition-timing-function: var(--e-exit);
+  }
+  .app-shell:is([data-resizing], [data-placed], [data-layout-changing]) > .workspace > .workspace-view > .topbar,
+  :where(:root:is([data-motion='reduce'], [data-capture='still'])) .app-shell > .workspace > .workspace-view > .topbar {
+    transition: none;
   }
   /* A floating panel has its own edge. */
   .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .inspector-column-inner {
     border-block-start: 1px solid var(--line);
+  }
+}
+@media (min-width: 768px) and (prefers-reduced-motion: reduce) {
+  .app-shell > .workspace > .workspace-view > .topbar {
+    transition: none;
   }
 }
 /* The collapsed sidebar puts the conversation head below the title row at this breakpoint. */
@@ -158,9 +178,10 @@
   .app-shell[data-sidebar-toggled] > .workspace > .workspace-view > .topbar:not(.topbar-frame) {
     transition:
       min-height var(--m-panel) var(--e-panel),
-      padding-block-start var(--m-panel) var(--e-panel);
+      padding-block-start var(--m-panel) var(--e-panel),
+      padding-right var(--m-panel) var(--e-panel);
   }
-  .app-shell[data-sidebar-toggled][data-folding] > .workspace > .workspace-view > .topbar:not(.topbar-frame) {
+  .app-shell[data-sidebar-toggled]:where([data-folding]) > .workspace > .workspace-view > .topbar:not(.topbar-frame) {
     transition-duration: calc(var(--m-panel) * 0.7);
     transition-timing-function: var(--e-exit);
   }
@@ -170,8 +191,14 @@
   .app-shell[data-sidebar='collapsed']:not([data-start]) {
     --panel-top: calc(var(--title-row) + max(var(--title-row), var(--session-head)) - 1px);
   }
-  :root[data-motion='reduce'] .app-shell[data-sidebar]:not([data-board-window]) > .titlebar:not([data-embedded])::before,
-  :root[data-motion='reduce'] .app-shell[data-sidebar-toggled] > .workspace > .workspace-view > .topbar:not(.topbar-frame) {
+  :where(:root:is([data-motion='reduce'], [data-capture='still']))
+    .app-shell[data-sidebar]:not([data-board-window])
+    > .titlebar:not([data-embedded])::before,
+  :where(:root:is([data-motion='reduce'], [data-capture='still']))
+    .app-shell[data-sidebar-toggled]
+    > .workspace
+    > .workspace-view
+    > .topbar:not(.topbar-frame) {
     transition: none;
   }
 }
@@ -232,7 +259,7 @@
   .app-shell:not([data-inspector='sheet'])
     > .titlebar:has(> .titlebar-views:not(:empty))
     ~ .inspector-column:not([data-leaving])
-    .session-panel-strip::after {
+    :is(.session-panel-strip, .subagent-inspector-nav)::after {
     content: '';
     position: absolute;
     top: calc(var(--title-row) / 2);
@@ -241,6 +268,59 @@
     height: 16px;
     transform: translateY(-50%);
     background: var(--line);
+    pointer-events: none;
+  }
+  /* Align the subagent nav bar with the shared title row and clear the window controls at its end. */
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav {
+    position: relative;
+    min-height: var(--title-row);
+    padding-inline: var(--sp-8) calc(var(--window-controls, 0px) + var(--sp-12));
+  }
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav[data-stacked] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--title-row) minmax(var(--sp-32), auto);
+    gap: 0;
+    padding-inline: 0;
+  }
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav[data-stacked]::before {
+    content: '';
+    position: absolute;
+    top: calc(var(--title-row) - 1px);
+    inset-inline: 0;
+    height: 1px;
+    background: var(--line);
+    pointer-events: none;
+  }
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav[data-stacked] > .ui-button {
+    justify-self: start;
+    align-self: center;
+    margin-inline-start: var(--sp-8);
+  }
+  .app-shell:is([data-inspector='open'], [data-inspector-leaving]) .subagent-inspector-nav[data-stacked] > .subagent-inspector-pager {
+    justify-self: end;
+    align-self: center;
+    margin-inline: var(--sp-12);
+  }
+  .inspector-column .subagent-inspector-nav button {
+    -webkit-app-region: no-drag;
+  }
+  .app-shell:not([data-inspector='sheet'], [data-remote-stage])
+    > .titlebar:not([data-board], [data-frame-only]):has(> .titlebar-views:not(:empty))
+    ~ .inspector-column:not([data-leaving]) {
+    position: relative;
+  }
+  .app-shell:not([data-inspector='sheet'], [data-remote-stage])
+    > .titlebar:not([data-board], [data-frame-only]):has(> .titlebar-views:not(:empty))
+    ~ .inspector-column:not([data-leaving])::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    inset-inline-end: 0;
+    z-index: 2;
+    width: min(100%, calc(var(--window-controls) + var(--sp-8)));
+    height: calc(var(--title-row) - 1px);
+    background: var(--canvas);
     pointer-events: none;
   }
   .session-panel-strip :is(button, [tabindex]),

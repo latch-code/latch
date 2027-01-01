@@ -1,9 +1,11 @@
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
-import type { AttachmentRef, DriverTaskDetail } from '@latch-code/protocol'
-import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
+import { promisify } from 'node:util'
+import { afterAll, afterEach, expect, it, vi } from 'vitest'
+import { simulatorInputDetail, simulatorInputTool, type AttachmentRef, type DriverTaskDetail } from '@latch-code/protocol'
+import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin } from '@latch-code/sdk'
 import {
   createAcpAgentPlugin,
   forgetCommandLookups,
@@ -20,7 +22,14 @@ import {
   readAntigravityParentTurnState,
   readAntigravitySubagent,
 } from '../src/antigravity-store.ts'
-import { antigravitySavedRules } from '../src/profiles/antigravity.ts'
+import { agentEnvironment } from '../src/environment.ts'
+import {
+  antigravityAdcProfile,
+  antigravityFixedPermissions,
+  antigravityProfile,
+  antigravitySavedRules,
+  antigravitySshProfile,
+} from '../src/profiles/antigravity.ts'
 import { readAntigravityMcpList, readAntigravityPluginList } from '../src/profiles/antigravity-extensions.ts'
 import {
   isAntigravityBackgroundToolCall,
@@ -101,32 +110,89 @@ if (process.argv[2] === '-p' || process.argv[2] === 'conversations') {
 
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n')
 let mode = 'default'
+let model = 'gemini-4-argon'
+let thought = 'medium'
+let seq = 0
+const knownSessions = new Set()
 let active = null
 let pendingCancelRace = null
 let openPermId = null
 let nextServerId = 100
 const pendingServer = new Map()
 const logPath = process.env.FAKE_AGY_LOG
+const modelsFile = process.env.FAKE_AGY_MODELS_FILE
+const sessionsFile = process.env.FAKE_AGY_SESSIONS_FILE
+
+const hasKnownSession = sid => {
+  if (!sessionsFile) return true
+  if (!fs.existsSync(sessionsFile)) return false
+  return fs.readFileSync(sessionsFile, 'utf8').split('\\n').filter(Boolean).includes(sid)
+}
+const addKnownSession = sid => {
+  knownSessions.add(sid)
+  if (sessionsFile) fs.appendFileSync(sessionsFile, sid + '\\n')
+}
 
 const record = entry => {
   if (logPath) fs.appendFileSync(logPath, JSON.stringify(entry) + '\\n')
 }
 
-const configOptions = () => [
-  {
-    id: 'mode',
-    name: 'Mode',
-    category: 'mode',
-    type: 'select',
-    currentValue: mode,
-    options: [
-      { value: 'default', name: 'Default' },
-      { value: 'accept-edits', name: 'Accept edits' },
-      { value: 'auto', name: 'Auto' },
-      { value: 'plan', name: 'Plan' },
-    ],
-  },
-]
+const modelDefs = {
+  argon: { value: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+  carbon: { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+  neon: { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+}
+
+const readOfferedModels = () => {
+  if (!modelsFile || !fs.existsSync(modelsFile)) return null
+  const raw = fs.readFileSync(modelsFile, 'utf8').trim()
+  if (!raw || raw === 'none') return []
+  return raw.split(',').map(k => modelDefs[k.trim()] || { value: k.trim(), name: k.trim() })
+}
+
+const configOptions = () => {
+  const offered = readOfferedModels()
+  const base = [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: mode,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'accept-edits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'plan', name: 'Plan' },
+      ],
+    },
+  ]
+  if (!offered || offered.length === 0) return base
+  if (!offered.some(item => item.value === model)) model = offered[0].value
+  return [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: model,
+      options: offered,
+    },
+    {
+      id: 'thought_level',
+      name: 'Thinking Level',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: thought,
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+    ...base,
+  ]
+}
 
 const finishActive = (stopReason, usage) => {
   if (!active) return
@@ -164,29 +230,65 @@ rl.on('line', line => {
     return
   }
   if (msg.method === 'session/resume') {
+    if (!hasKnownSession(msg.params.sessionId)) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32002, message: 'Session not found' } })
+      return
+    }
+    model = 'gemini-4-argon'
+    thought = 'medium'
     send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: configOptions() } })
     return
   }
   if (msg.method === 'session/new') {
-    const newSid = process.env.FAKE_AGY_SESSION_ID || 'agy-ses-1'
-    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: newSid, configOptions: configOptions() } })
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId: newSid,
-        update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact context' }] },
-      },
-    })
+    const newSid = process.env.FAKE_AGY_SESSION_ID || (sessionsFile ? 'agy-ses-' + process.pid + '-' + ++seq : 'agy-ses-1')
+    addKnownSession(newSid)
+    model = 'gemini-4-argon'
+    thought = 'medium'
+    const delayMs = Number(process.env.FAKE_AGY_SESSION_NEW_MS || '0')
+    const respond = () => {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: newSid, configOptions: configOptions() } })
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: newSid,
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [
+              { name: 'goal', description: 'Run until the specified goal is completely finished.' },
+              { name: 'compact', description: 'Compact context' },
+              { name: 'schedule', description: 'Run an instruction on a recurring schedule or as a one-time timer.' },
+              { name: 'browser', description: 'Invoke a browser agent for web tasks.' },
+              { name: 'plan', description: 'Plan carefully before executing a task.' },
+              { name: 'grill-me', description: 'Interview me to align on a plan.' },
+              { name: 'teamwork', description: 'Invoke a team of agents to autonomously tackle large projects.' },
+              { name: 'learn', description: 'Reflect on recent successes or corrections to capture reusable skills or rules.' },
+              { name: 'boost', description: 'Deep multi-agent orchestration' },
+              { name: 'swarm', description: 'Run a parallel swarm on a shared message board.' },
+              { name: 'usage', description: 'Show session token usage and account quota' },
+            ],
+          },
+        },
+      })
+    }
+    if (delayMs > 0) setTimeout(respond, delayMs)
+    else respond()
     return
   }
   if (msg.method === 'session/set_config_option') {
-    mode = msg.params.value
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: mode } },
-    })
+    if (msg.params.configId === 'model') {
+      const offered = readOfferedModels()
+      if (offered && offered.some(item => item.value === msg.params.value)) model = msg.params.value
+    } else if (msg.params.configId === 'thought_level') {
+      thought = msg.params.value
+    } else {
+      mode = msg.params.value
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: mode } },
+      })
+    }
     send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: configOptions() } })
     return
   }
@@ -258,6 +360,262 @@ rl.on('line', line => {
       return
     }
     active = { id: msg.id, step: 1 }
+    if (text.trim() === '/compact' || text.includes('silent-compact')) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: msg.params.sessionId,
+          update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Summarizing context...' } },
+        },
+      })
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'usage_update', used: 12000, size: 1048576 } },
+      })
+      finishActive('end_turn', { inputTokens: 2000, cachedReadTokens: 10000, cachedWriteTokens: 0, outputTokens: 450, thoughtTokens: 20 })
+      return
+    }
+    if (text.trim() === '/usage') {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'usage_update', used: 500, size: 1048576 } },
+      })
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: msg.params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '### Session\\n- Context: 500 / 1048576 tokens' } },
+        },
+      })
+      finishActive('end_turn')
+      return
+    }
+    if (text.includes('standing-schedule-flow')) {
+      const sid = msg.params.sessionId
+      const cronGate = process.env.FAKE_AGY_CRON_FIRE_GATE
+      const sendUpdate = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+      sendUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'sched-cron-1',
+        name: 'schedule',
+        title: 'Run schedule',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: { CronExpression: '*/15 * * * *', IsDaemon: true, Prompt: 'Check build status' },
+      })
+      sendUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'sched-cron-1',
+        name: 'schedule',
+        title: 'Run schedule',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { CronExpression: '*/15 * * * *', IsDaemon: true, Prompt: 'Check build status' },
+        content: [{ type: 'content', content: { type: 'text', text: 'Scheduled recurring task id: ' + sid + '/cron-1' } }],
+      })
+      sendUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recurring schedule active.' } })
+      finishActive('end_turn', { inputTokens: 120, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 20, thoughtTokens: 0 })
+      if (cronGate) {
+        const timer = setInterval(() => {
+          if (!fs.existsSync(cronGate)) return
+          clearInterval(timer)
+          sendUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'CRON_TRIGGER_OK' } })
+          sendUpdate({ sessionUpdate: 'usage_update', used: 900, size: 1048576 })
+        }, 15)
+        timer.unref()
+      }
+      return
+    }
+    if (text.includes('kill-standing-schedule')) {
+      const sid = msg.params.sessionId
+      const sendUpdate = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+      sendUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'kill-cron-1',
+        name: 'manage_task',
+        title: 'Run manage_task',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { Action: 'kill', TaskId: sid + '/cron-1' },
+      })
+      sendUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Schedule cancelled.' } })
+      finishActive('end_turn', { inputTokens: 80, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 10, thoughtTokens: 0 })
+      return
+    }
+    if (text.includes('teamwork-nested-reply-flow')) {
+      const sid = msg.params.sessionId
+      const sendUpdate = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+      const homeDir = process.env.FAKE_AGY_CLI_HOME
+      const askGate = process.env.FAKE_AGY_TEAMWORK_ASK_GATE
+      const finishGate = process.env.FAKE_AGY_TEAMWORK_FINISH_GATE
+      const teamId = 'cccccccc-1111-4111-8111-cccccccccccc'
+      const interviewerId = 'dddddddd-2222-4222-8222-dddddddddddd'
+      const teamDir = homeDir + '/.gemini/antigravity-cli/brain/' + teamId + '/.system_generated/logs'
+      const interviewerDir = homeDir + '/.gemini/antigravity-cli/brain/' + interviewerId + '/.system_generated/logs'
+      fs.mkdirSync(teamDir, { recursive: true })
+      fs.mkdirSync(interviewerDir, { recursive: true })
+      fs.writeFileSync(
+        interviewerDir + '/transcript.jsonl',
+        [
+          JSON.stringify({ type: 'SYSTEM_MESSAGE', step_index: 0, created_at: '2026-12-31T01:53:56Z', content: 'Prepare interview' }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 1,
+            created_at: '2026-12-31T01:55:04Z',
+            status: 'DONE',
+            content: 'Sent initial interview questions to the relay agent; awaiting reply.',
+          }),
+        ].join('\\n') + '\\n',
+      )
+      fs.writeFileSync(
+        teamDir + '/transcript.jsonl',
+        [
+          JSON.stringify({ type: 'SYSTEM_MESSAGE', step_index: 0, created_at: '2026-12-31T01:53:09Z', content: 'Coordinate teamwork' }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 1,
+            created_at: '2026-12-31T01:53:40Z',
+            status: 'DONE',
+            tool_calls: [
+              {
+                name: 'invoke_subagent',
+                args: { Role: '"Task Interviewer"', TypeName: '"teamwork_interviewer"', Prompt: '"Interview user"' },
+              },
+            ],
+          }),
+          JSON.stringify({ type: 'GENERIC', step_index: 2, status: 'DONE', content: '{"conversationId":"' + interviewerId + '"}' }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 3,
+            created_at: '2026-12-31T01:55:19Z',
+            status: 'DONE',
+            content: 'Waiting for caller response.',
+          }),
+        ].join('\\n') + '\\n',
+      )
+      sendUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tw-spawn-1',
+        name: 'invoke_subagent',
+        title: 'Run invoke_subagent',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { TypeName: 'teamwork', Role: 'Teamwork Coordinator', Prompt: 'Read note.txt with team' },
+        content: [{ type: 'content', content: { type: 'text', text: '{"conversationId":"' + teamId + '"}' } }],
+      })
+      let asked = false
+      let answered = false
+      const timer = setInterval(() => {
+        if (askGate && !asked && fs.existsSync(askGate)) {
+          asked = true
+          const reqId = ++nextServerId
+          pendingServer.set(reqId, res => {
+            answered = true
+            const summary = JSON.stringify(res?.result?.content ?? {})
+            // Parent sends answers directly to depth=2 Task Interviewer UUID BEFORE interviewer flushes disk!
+            sendUpdate({
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tw-relay-1',
+              name: 'send_message',
+              title: 'Run send_message',
+              kind: 'other',
+              status: 'completed',
+              rawInput: { Recipient: interviewerId, Message: 'Interview answers: ' + summary },
+            })
+          })
+          send({
+            jsonrpc: '2.0',
+            id: reqId,
+            method: 'elicitation/create',
+            params: {
+              sessionId: sid,
+              toolCallId: 'tw-ask-1',
+              mode: 'form',
+              message: 'The agent has a question.',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  q1: {
+                    type: 'string',
+                    title: 'How would you like to proceed?',
+                    oneOf: [
+                      { const: '1', title: 'Skip interview' },
+                      { const: '2', title: '(Recommended) Answer questions' },
+                    ],
+                  },
+                  q1_other: { type: 'string', title: 'Other' },
+                  q2: {
+                    type: 'array',
+                    title: 'Restrictions?',
+                    items: {
+                      type: 'string',
+                      anyOf: [
+                        { const: 'a', title: 'No extra workers' },
+                        { const: 'b', title: 'Read-only workspace' },
+                      ],
+                    },
+                  },
+                  q2_other: { type: 'string', title: 'Other' },
+                },
+              },
+            },
+          })
+        }
+        if (answered && finishGate && fs.existsSync(finishGate)) {
+          clearInterval(timer)
+          fs.appendFileSync(
+            interviewerDir + '/transcript.jsonl',
+            [
+              JSON.stringify({
+                type: 'SYSTEM_MESSAGE',
+                step_index: 2,
+                created_at: '2026-12-31T01:55:26Z',
+                content:
+                  '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-31T01:55:25Z sender='
+                  + sid
+                  + ' priority=MESSAGE_PRIORITY_HIGH content=Interview answers received</SYSTEM_MESSAGE>',
+              }),
+              JSON.stringify({
+                type: 'PLANNER_RESPONSE',
+                step_index: 3,
+                created_at: '2026-12-31T01:55:30Z',
+                status: 'DONE',
+                content: 'Approved prompt dispatched to Teamwork Coordinator.',
+              }),
+            ].join('\\n') + '\\n',
+          )
+          fs.appendFileSync(
+            teamDir + '/transcript.jsonl',
+            [
+              JSON.stringify({
+                type: 'SYSTEM_MESSAGE',
+                step_index: 4,
+                created_at: '2026-12-31T01:55:31Z',
+                content:
+                  '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-31T01:55:30Z sender='
+                  + interviewerId
+                  + ' priority=MESSAGE_PRIORITY_HIGH content=Approved task prompt</SYSTEM_MESSAGE>',
+              }),
+              JSON.stringify({
+                type: 'PLANNER_RESPONSE',
+                step_index: 5,
+                created_at: '2026-12-31T01:55:35Z',
+                status: 'DONE',
+                content: 'Teamwork execution complete: emerald.',
+              }),
+            ].join('\\n') + '\\n',
+          )
+          sendUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'TEAMWORK_OK emerald' } })
+          finishActive('end_turn', { inputTokens: 600, cachedReadTokens: 200, cachedWriteTokens: 0, outputTokens: 80, thoughtTokens: 10 })
+        }
+      }, 15)
+      timer.unref()
+      return
+    }
     send({
       jsonrpc: '2.0',
       method: 'session/update',
@@ -745,6 +1103,370 @@ rl.on('line', line => {
       }, Number(process.env.FAKE_AGY_WAKEUP_MS || '120'))
       return
     }
+    if (text.includes('boost-pipeline-flow')) {
+      const sid = msg.params.sessionId
+      const homeDir = process.env.FAKE_AGY_CLI_HOME
+      const deepCoderId = process.env.FAKE_AGY_DEEPCODER || '154ebc63-73a8-4aaf-9de9-c3237f15a635'
+      const workerL0Id = process.env.FAKE_AGY_WORKER_L0 || 'e51a55ca-e4b3-4ddd-8963-7a1c8460baa0'
+      const killedHelperId = '77777777-7777-4777-8777-777777777777'
+      const permGate = process.env.FAKE_AGY_PERM_GATE
+      const followupGate = process.env.FAKE_AGY_FOLLOWUP_GATE
+      const finishGate = process.env.FAKE_AGY_WAKE_GATE
+      const sendUpdate = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+
+      sendUpdate({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '我将采用 Delegation 流程处理此任务，委派 DeepCoder 深入分析并治理。' },
+      })
+      sendUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'boost-sub-1',
+        title: 'Run invoke_subagent',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: {
+          TypeName: 'DeepCoder',
+          Role: 'UI Layout & Transition Engineer',
+          Prompt: 'Analyze flickering and stabilize transitions',
+          Workspace: 'inherit',
+        },
+      })
+      sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'boost-sub-1', status: 'completed' })
+      sendUpdate({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '已启动 DeepCoder 进行根因分析及整体优化治理，完成后我会进行独立复核与验证。' },
+      })
+
+      const appDir = homeDir + '/.gemini/antigravity-cli'
+      const parentFile = appDir + '/brain/' + sid + '/.system_generated/logs/transcript.jsonl'
+      const deepCoderDir = appDir + '/brain/' + deepCoderId + '/.system_generated/logs'
+      const workerDir = appDir + '/brain/' + workerL0Id + '/.system_generated/logs'
+      const helperDir = appDir + '/brain/' + killedHelperId + '/.system_generated/logs'
+      for (const d of [deepCoderDir, workerDir, helperDir]) fs.mkdirSync(d, { recursive: true })
+
+      fs.appendFileSync(
+        parentFile,
+        [
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 1,
+            status: 'DONE',
+            tool_calls: [
+              {
+                name: 'invoke_subagent',
+                args: {
+                  Role: '"UI Layout & Transition Engineer"',
+                  TypeName: '"DeepCoder"',
+                  Prompt: '"Analyze flickering and stabilize transitions"',
+                  Workspace: '"inherit"',
+                },
+              },
+            ],
+          }),
+          JSON.stringify({ type: 'GENERIC', step_index: 2, status: 'DONE', content: '{"conversationId":"' + deepCoderId + '"}' }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 3,
+            status: 'DONE',
+            content: '已启动 DeepCoder 进行根因分析及整体优化治理，完成后我会进行独立复核与验证。',
+          }),
+        ].join('\\n') + '\\n',
+      )
+
+      // Helper subagent stops mid-turn and gets killed by DeepCoder.
+      fs.writeFileSync(
+        helperDir + '/transcript.jsonl',
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 1,
+          created_at: '2026-12-30T16:05:30Z',
+          status: 'DONE',
+          tool_calls: [{ name: 'read_file', args: { Path: '"/repo/unused.ts"' } }],
+        }) + '\\n',
+      )
+
+      // Worker L0 is actively running (video reads + API retry + background test command awaiting wakeup).
+      fs.writeFileSync(
+        workerDir + '/transcript.jsonl',
+        [
+          JSON.stringify({
+            type: 'SYSTEM_MESSAGE',
+            step_index: 0,
+            created_at: '2026-12-30T16:05:56Z',
+            content:
+              '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-30T16:05:54Z sender='
+              + deepCoderId
+              + ' priority=MESSAGE_PRIORITY_HIGH content=Analyze flickering</SYSTEM_MESSAGE>',
+          }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 1,
+            created_at: '2026-12-30T16:05:58Z',
+            status: 'DONE',
+            tool_calls: [
+              { name: 'run_command', args: { CommandLine: '"pnpm test:layout"', WaitMsBeforeAsync: 500, toolSummary: '"Layout tests"' } },
+              {
+                name: 'call_mcp_tool',
+                args: { ServerName: '"latch-skills"', ToolName: '"list_skills"', Arguments: '{}' },
+              },
+            ],
+          }),
+          JSON.stringify({
+            type: 'GENERIC',
+            step_index: 2,
+            created_at: '2026-12-30T16:06:00Z',
+            status: 'DONE',
+            content: 'Tool is running as a background task with task id: ' + workerL0Id + '/task-1',
+          }),
+          JSON.stringify({
+            type: 'GENERIC',
+            step_index: 3,
+            created_at: '2026-12-30T16:06:01Z',
+            status: 'DONE',
+            content: '[]',
+          }),
+          JSON.stringify({
+            type: 'ERROR_MESSAGE',
+            step_index: 4,
+            created_at: '2026-12-30T16:06:02Z',
+            status: 'DONE',
+            error: 'API error (attempt 1): request failed: stream idle timeout (5m0s): context deadline exceeded',
+          }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 5,
+            created_at: '2026-12-30T16:06:03Z',
+            status: 'DONE',
+            content: 'Waiting for background layout test suite to finish.',
+          }),
+        ].join('\\n') + '\\n',
+      )
+
+      // Exact reproduction of real DeepCoder (154ebc63): spawns Worker L0 + kills helper, hits empty thinking-only DONE + retry,
+      // then finishes its own coordinator turn with status: "DONE", content: "Waiting for DeepCoderWorkerL0 to finish and report back."!
+      fs.writeFileSync(
+        deepCoderDir + '/transcript.jsonl',
+        [
+          JSON.stringify({
+            type: 'SYSTEM_MESSAGE',
+            step_index: 0,
+            created_at: '2026-12-30T16:05:24Z',
+            content:
+              '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-30T16:05:23Z sender='
+              + sid
+              + ' priority=MESSAGE_PRIORITY_HIGH content=Analyze flickering</SYSTEM_MESSAGE>',
+          }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 1,
+            created_at: '2026-12-30T16:05:25Z',
+            status: 'DONE',
+            tool_calls: [
+              {
+                name: 'invoke_subagent',
+                args: {
+                  Role: '"Layer 0 Coding Worker"',
+                  TypeName: '"DeepCoderWorkerL0"',
+                  Prompt: '"Analyze flickering"',
+                  Workspace: '"inherit"',
+                },
+              },
+              {
+                name: 'invoke_subagent',
+                args: {
+                  Role: '"Temporary Explorer"',
+                  TypeName: '"research"',
+                  Prompt: '"Quick scan"',
+                },
+              },
+            ],
+          }),
+          JSON.stringify({ type: 'GENERIC', step_index: 2, status: 'DONE', content: '{"conversationId":"' + workerL0Id + '"}' }),
+          JSON.stringify({ type: 'GENERIC', step_index: 3, status: 'DONE', content: '{"conversationId":"' + killedHelperId + '"}' }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 4,
+            created_at: '2026-12-30T16:05:40Z',
+            status: 'DONE',
+            tool_calls: [
+              {
+                name: 'manage_subagents',
+                args: { Action: '"kill"', ConversationIds: JSON.stringify([killedHelperId]) },
+              },
+            ],
+          }),
+          JSON.stringify({ type: 'GENERIC', step_index: 5, status: 'DONE', content: 'Killed 1 subagent.' }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 6,
+            created_at: '2026-12-30T16:05:54Z',
+            status: 'DONE',
+            thinking: 'Halting current execution thread until worker returns.',
+          }),
+          JSON.stringify({
+            type: 'ERROR_MESSAGE',
+            step_index: 7,
+            created_at: '2026-12-30T16:06:04Z',
+            status: 'DONE',
+            error: 'model output error: model output must contain either output text or tool calls, these cannot both be empty, please try again',
+          }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 8,
+            created_at: '2026-12-30T16:06:05Z',
+            status: 'DONE',
+            content: 'Waiting for DeepCoderWorkerL0 to finish and report back.',
+          }),
+        ].join('\\n') + '\\n',
+      )
+
+      let askedGrandchildPerm = false
+      let permAnswered = false
+      let sentFollowup = false
+      const timer = setInterval(() => {
+        if (permGate && !askedGrandchildPerm && fs.existsSync(permGate)) {
+          askedGrandchildPerm = true
+          const reqId = ++nextServerId
+          openPermId = reqId
+          pendingServer.set(reqId, () => {
+            openPermId = null
+            permAnswered = true
+            // Background task wakes Worker L0 and Worker L0 finishes wave 1; DeepCoder then sends an un-flushed follow-up!
+            fs.appendFileSync(
+              workerDir + '/transcript.jsonl',
+              [
+                JSON.stringify({
+                  type: 'SYSTEM_MESSAGE',
+                  step_index: 6,
+                  created_at: '2026-12-30T16:07:00Z',
+                  content:
+                    '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-30T16:07:00Z sender='
+                    + workerL0Id
+                    + '/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task finished</SYSTEM_MESSAGE>',
+                }),
+                JSON.stringify({
+                  type: 'PLANNER_RESPONSE',
+                  step_index: 7,
+                  created_at: '2026-12-30T16:07:05Z',
+                  status: 'DONE',
+                  content: 'Layer 0 light-mode fix verified.',
+                }),
+              ].join('\\n') + '\\n',
+            )
+            fs.appendFileSync(
+              deepCoderDir + '/transcript.jsonl',
+              [
+                JSON.stringify({
+                  type: 'SYSTEM_MESSAGE',
+                  step_index: 9,
+                  created_at: '2026-12-30T16:07:06Z',
+                  content:
+                    '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-30T16:07:06Z sender='
+                    + workerL0Id
+                    + ' priority=MESSAGE_PRIORITY_HIGH content=Layer 0 light-mode fix verified.</SYSTEM_MESSAGE>',
+                }),
+                JSON.stringify({
+                  type: 'PLANNER_RESPONSE',
+                  step_index: 10,
+                  created_at: '2026-12-30T16:07:08Z',
+                  status: 'DONE',
+                  tool_calls: [
+                    {
+                      name: 'send_message',
+                      args: { Recipient: JSON.stringify(workerL0Id), Message: '"Verify dark-mode transitions too"' },
+                    },
+                  ],
+                }),
+                JSON.stringify({ type: 'GENERIC', step_index: 11, status: 'DONE', content: 'Message queued.' }),
+                JSON.stringify({
+                  type: 'PLANNER_RESPONSE',
+                  step_index: 12,
+                  created_at: '2026-12-30T16:07:09Z',
+                  status: 'DONE',
+                  content: 'Waiting for dark-mode check from DeepCoderWorkerL0.',
+                }),
+              ].join('\\n') + '\\n',
+            )
+          })
+          // Grandchild permission request carries workerL0Id as sessionId!
+          send({
+            jsonrpc: '2.0',
+            id: reqId,
+            method: 'session/request_permission',
+            params: {
+              sessionId: workerL0Id,
+              toolCall: {
+                toolCallId: 'grandchild-cmd-1',
+                title: 'Run pnpm ui:check',
+                kind: 'execute',
+                status: 'pending',
+                rawInput: { command: 'pnpm ui:check' },
+              },
+              options: [
+                { optionId: 'allow', kind: 'allow_once', name: 'Allow' },
+                { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+              ],
+            },
+          })
+        }
+        if (permAnswered && followupGate && !sentFollowup && fs.existsSync(followupGate)) {
+          sentFollowup = true
+          // Worker L0 receives follow-up and finishes; DeepCoder synthesizes final result!
+          fs.appendFileSync(
+            workerDir + '/transcript.jsonl',
+            [
+              JSON.stringify({
+                type: 'SYSTEM_MESSAGE',
+                step_index: 8,
+                created_at: '2026-12-30T16:07:20Z',
+                content:
+                  '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-30T16:07:08Z sender='
+                  + deepCoderId
+                  + ' priority=MESSAGE_PRIORITY_HIGH content=Verify dark-mode transitions too</SYSTEM_MESSAGE>',
+              }),
+              JSON.stringify({
+                type: 'PLANNER_RESPONSE',
+                step_index: 9,
+                created_at: '2026-12-30T16:07:30Z',
+                status: 'DONE',
+                content: 'Light and dark mode transitions verified cleanly.',
+              }),
+            ].join('\\n') + '\\n',
+          )
+          fs.appendFileSync(
+            deepCoderDir + '/transcript.jsonl',
+            [
+              JSON.stringify({
+                type: 'SYSTEM_MESSAGE',
+                step_index: 13,
+                created_at: '2026-12-30T16:07:31Z',
+                content:
+                  '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-30T16:07:30Z sender='
+                  + workerL0Id
+                  + ' priority=MESSAGE_PRIORITY_HIGH content=Light and dark mode transitions verified cleanly.</SYSTEM_MESSAGE>',
+              }),
+              JSON.stringify({
+                type: 'PLANNER_RESPONSE',
+                step_index: 14,
+                created_at: '2026-12-30T16:07:35Z',
+                status: 'DONE',
+                content: 'All sidebar and central layout transition issues have been fixed and verified.',
+              }),
+            ].join('\\n') + '\\n',
+          )
+        }
+        if (sentFollowup && finishGate && fs.existsSync(finishGate)) {
+          clearInterval(timer)
+          sendUpdate({
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '独立复核通过，侧边栏与中间区域的闪动跳变治理已全部完成。' },
+          })
+          finishActive('end_turn', { inputTokens: 800, cachedReadTokens: 200, cachedWriteTokens: 0, outputTokens: 120, thoughtTokens: 20 })
+        }
+      }, 15)
+      timer.unref()
+      return
+    }
     if (text.includes('ask-perm')) {
       const reqId = ++nextServerId
       openPermId = reqId
@@ -805,8 +1527,36 @@ async function activateDriver(plugin: HarnessPlugin): Promise<HarnessDriver> {
   return driver
 }
 
+const execFileAsync = promisify(execFile)
+let sharedFakeAgyBinPromise: Promise<{ dir: string; bin: string }> | undefined
+function ensureSharedFakeAgyBin(): Promise<{ dir: string; bin: string }> {
+  sharedFakeAgyBinPromise ??= (async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-agy-shared-'))
+    const bin = join(dir, 'agy')
+    await writeFile(bin, FAKE_AGY)
+    await chmod(bin, 0o755)
+    // Pre-execute once so macOS `syspolicyd` caches the executable inode before per-test timeouts begin.
+    await execFileAsync(bin, ['--version'])
+    return { dir, bin }
+  })()
+  return sharedFakeAgyBinPromise
+}
+
+afterAll(async () => {
+  if (!sharedFakeAgyBinPromise) return
+  const { dir } = await sharedFakeAgyBinPromise
+  sharedFakeAgyBinPromise = undefined
+  await rm(dir, { recursive: true, force: true })
+})
+
 async function openFakeAntigravity(
-  options: { requestTimeoutMs?: number; env?: Record<string, string>; pluginOptions?: Partial<AcpAgentOptions>; root?: string } = {},
+  options: {
+    requestTimeoutMs?: number
+    env?: Record<string, string>
+    pluginOptions?: Partial<AcpAgentOptions>
+    hostOptions?: Partial<HarnessHostOptions>
+    root?: string
+  } = {},
 ): Promise<{ bridge: Bridge; root: string; workspace: string }> {
   const root = options.root ?? (await mkdtemp(join(tmpdir(), 'latch-agy-')))
   if (!options.root) cleanups.push(() => rm(root, { recursive: true, force: true }))
@@ -817,9 +1567,10 @@ async function openFakeAntigravity(
   await mkdir(binDir, { recursive: true })
   await mkdir(workspace, { recursive: true })
   await mkdir(tmpRoot, { recursive: true, mode: 0o700 })
+  const shared = await ensureSharedFakeAgyBin()
   const bin = join(binDir, 'agy')
-  await writeFile(bin, FAKE_AGY)
-  await chmod(bin, 0o755)
+  await rm(bin, { force: true })
+  await symlink(shared.bin, bin)
   setCommandSearch(() => [binDir])
   forgetCommandLookups()
   const driver = await activateDriver(
@@ -854,6 +1605,7 @@ async function openFakeAntigravity(
     },
     readAttachment: async () => ({ type: 'image', data: 'cG5n', mimeType: 'image/png' }),
     extensionReportProject: () => 'default',
+    ...options.hostOptions,
   })
   cleanups.push(() => bridge.close())
   await bridge.start()
@@ -2199,4 +2951,737 @@ it('recognizes lowercase task subagent calls with structured subagentType (Curso
     prompt: 'Read src/index.ts',
     status: 'running',
   })
+})
+
+it('keeps multi-tier /boost subagents (DeepCoder -> Layer 0 Worker + bg task) running across coordinator waits, follow-ups, killed helpers and grandchild approvals', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-boost-pipeline-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const appDir = join(cliHome, '.gemini', 'antigravity-cli')
+  const parentUuid = '9ac91600-4457-4870-bf29-92b82fa569fa'
+  const deepCoderId = '154ebc63-73a8-4aaf-9de9-c3237f15a635'
+  const workerL0Id = 'e51a55ca-e4b3-4ddd-8963-7a1c8460baa0'
+  await mkdir(join(appDir, 'brain', parentUuid, '.system_generated', 'logs'), { recursive: true })
+  await writeFile(join(appDir, 'brain', parentUuid, '.system_generated', 'logs', 'transcript.jsonl'), '')
+
+  const permGate = join(cliHome, 'ask-grandchild-perm')
+  const followupGate = join(cliHome, 'flush-followup')
+  const finishGate = join(cliHome, 'finish-boost')
+  const logFile = join(cliHome, 'rpc.ndjson')
+
+  const { bridge } = await openFakeAntigravity({
+    env: {
+      FAKE_AGY_VERSION: '1.6.6',
+      FAKE_AGY_CLI_HOME: cliHome,
+      FAKE_AGY_SESSION_ID: parentUuid,
+      FAKE_AGY_DEEPCODER: deepCoderId,
+      FAKE_AGY_WORKER_L0: workerL0Id,
+      FAKE_AGY_PERM_GATE: permGate,
+      FAKE_AGY_FOLLOWUP_GATE: followupGate,
+      FAKE_AGY_WAKE_GATE: finishGate,
+      FAKE_AGY_LOG: logFile,
+    },
+    pluginOptions: {
+      subagentPollMs: 25,
+      subagentWakeupIdleMs: 5_000,
+      cliStore: { home: cliHome },
+    },
+  })
+
+  const brief = { segments: [{ source: 'user' as const, text: 'PERSONAL AGENT BRIEF' }] }
+  const agentContext = { agent: { customAgentId: 'agt_boost' }, instructions: '', brief, revision: 'b'.repeat(64) }
+
+  // 1. `/compact` does not consume pending agentBrief on Antigravity; `generativeUi: true` mounts `latch-skills` eagerly.
+  const { sessionId } = await bridge.createTask({
+    prompt: '/compact finish-now',
+    requestId: 'boost-compact-1',
+    agentContext,
+    generativeUi: true,
+  })
+  const afterCompact = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(afterCompact.messages.find(m => m.role === 'user')?.agentBrief).toBeUndefined()
+
+  // 2. `/boost` keeps `/boost ...` at prompt[0] ahead of agentBrief so `agy acp` expands `<ORCHESTRATOR>`, while delivering agentBrief!
+  await bridge.prompt(sessionId, '/boost boost-pipeline-flow', 'boost-run-1', { agentContext })
+
+  // Wait for in-prompt subagent polling to read DeepCoder (step 8: status DONE, "Waiting for DeepCoderWorkerL0...") AND Worker L0!
+  // Previously DeepCoder falsely flipped to `status: 'done'` at 41s (`1 步 · 41 秒 ✓ 已完成`) and halted polling forever!
+  const midBoost = await waitForDetail(bridge, sessionId, detail => {
+    const dc = detail.messages.find(m => m.subagent)?.subagent
+    const nested = dc?.steps.filter(s => s.subagent) ?? []
+    return Boolean(
+      detail.summary.status === 'running'
+      && detail.summary.live?.awaitingSubagents === 1
+      && dc?.observability === 'streamed'
+      && nested.length === 2,
+    )
+  })
+
+  const deepCoderMid = midBoost.messages.find(m => m.subagent)!.subagent!
+  expect(deepCoderMid.title).toBe('UI Layout & Transition Engineer')
+  expect(deepCoderMid.role).toBe('DeepCoder')
+  // CRITICAL: DeepCoder MUST remain `running` with no premature `result` or `completedAt` while Worker L0 is running!
+  expect(deepCoderMid.status).toBe('running')
+  expect(deepCoderMid.result).toBeUndefined()
+  expect(deepCoderMid.stats?.completedAt).toBeUndefined()
+  const nestedMid = deepCoderMid.steps.filter(s => s.subagent).map(s => s.subagent!)
+  expect(nestedMid[0]).toMatchObject({
+    title: 'Layer 0 Coding Worker',
+    role: 'DeepCoderWorkerL0',
+    status: 'running',
+  })
+  // `call_mcp_tool` inside Worker L0 renders cleanly as `latch-skills.list_skills`.
+  expect(nestedMid[0]!.steps.map(s => s.tool?.title)).toContain('latch-skills.list_skills')
+  // Killed helper subagent transitions cleanly to `cancelled` instead of staying `running` forever.
+  expect(nestedMid[1]).toMatchObject({
+    title: 'Temporary Explorer',
+    status: 'cancelled',
+  })
+
+  // Stay quiet for several poll intervals: polling MUST NOT stop or mark DeepCoder `done`!
+  await new Promise(resolve => setTimeout(resolve, 150))
+  const stillWorking = await bridge.detail(sessionId)
+  expect(stillWorking.summary.status).toBe('running')
+  expect(stillWorking.summary.live?.awaitingSubagents).toBe(1)
+  expect(stillWorking.messages.find(m => m.subagent)?.subagent?.status).toBe('running')
+
+  // 3. Trigger a grandchild permission request (`sessionId: workerL0Id`): routes to the parent Latch task under "Layer 0 Coding Worker"!
+  await writeFile(permGate, '1')
+  const waitingPerm = await waitForDetail(bridge, sessionId, detail => detail.approvals.length === 1)
+  expect(waitingPerm.summary.status).toBe('waiting-approval')
+  expect(waitingPerm.approvals[0]?.subagent).toBe('Layer 0 Coding Worker')
+  expect(await bridge.decide(waitingPerm.approvals[0]!.id, 'allow')).toBe(true)
+
+  // 4. After approval, Worker L0 finishes wave 1 and DeepCoder sends `send_message` ("Verify dark-mode transitions too")
+  // BEFORE Worker L0 flushes SYSTEM_MESSAGE to disk -> Worker L0 and DeepCoder MUST both stay `running` with the follow-up shown!
+  const midFollowup = await waitForDetail(bridge, sessionId, detail => {
+    const dc = detail.messages.find(m => m.subagent)?.subagent
+    const w0 = dc?.steps.find(s => s.subagent?.title === 'Layer 0 Coding Worker')?.subagent
+    return Boolean(w0?.steps.some(s => s.role === 'user' && s.text.includes('Verify dark-mode transitions too')))
+  })
+  const dcDuringFollowup = midFollowup.messages.find(m => m.subagent)!.subagent!
+  const w0DuringFollowup = dcDuringFollowup.steps.find(s => s.subagent?.title === 'Layer 0 Coding Worker')!.subagent!
+  expect(dcDuringFollowup.status).toBe('running')
+  expect(w0DuringFollowup.status).toBe('running')
+  expect(w0DuringFollowup.result).toBeUndefined()
+
+  // 5. Flush Worker L0's final verification & DeepCoder's synthesis, then finish the parent turn.
+  await writeFile(followupGate, '1')
+  await waitForDetail(bridge, sessionId, detail => {
+    const dc = detail.messages.find(m => m.subagent)?.subagent
+    return dc?.status === 'done' && dc.result === 'All sidebar and central layout transition issues have been fixed and verified.'
+  })
+  await writeFile(finishGate, '1')
+  const settled = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(settled.summary.runOutcome).toBe('completed')
+  const finalDc = settled.messages.find(m => m.subagent)!.subagent!
+  expect(finalDc.status).toBe('done')
+  expect(finalDc.result).toBe('All sidebar and central layout transition issues have been fixed and verified.')
+  expect(finalDc.stats?.completedAt).toBeTruthy()
+  const finalW0 = finalDc.steps.find(s => s.subagent?.title === 'Layer 0 Coding Worker')!.subagent!
+  expect(finalW0.status).toBe('done')
+  expect(finalW0.result).toBe('Light and dark mode transitions verified cleanly.')
+
+  // Verify wire logs: `session/new` carried `_meta.antigravity.eagerMcpServers = ['latch-skills']` when skills server was attached,
+  // `/compact` omitted brief, and `/boost` kept `/boost` in prompt[0] ahead of brief!
+  const rpcs = (await readFile(logFile, 'utf8'))
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line) as { method: string; params?: Record<string, unknown> })
+  const sessionNew = rpcs.find(entry => entry.method === 'session/new')
+  expect(sessionNew?.params?._meta).toEqual({ antigravity: { eagerMcpServers: ['latch-skills'] } })
+  const prompts = rpcs.filter(entry => entry.method === 'session/prompt')
+  expect(prompts).toHaveLength(2)
+  expect((prompts[0]!.params?.prompt as Array<{ text: string }>)[0]?.text).toBe('/compact finish-now')
+  expect(prompts[0]!.params?.prompt as Array<{ text: string }>).toHaveLength(1)
+  const boostBlocks = prompts[1]!.params?.prompt as Array<{ text: string }>
+  expect(boostBlocks[0]?.text).toBe('/boost boost-pipeline-flow')
+  expect(boostBlocks[1]?.text).toContain('PERSONAL AGENT BRIEF')
+})
+
+it('handles CANCELED subagents, parent retry ERROR_MESSAGE progress, slow >20s catalogue session/new, and lazy call_mcp_tool simulator redaction', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-edges-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const appDir = join(cliHome, '.gemini', 'antigravity-cli')
+  const parentId = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa'
+  const canceledChildId = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb'
+  const place = { home: cliHome, uid: process.getuid!(), args: ['acp'], redact: (s: string) => s, leaves: new Map() }
+
+  const writeTranscript = async (id: string, rows: unknown[]) => {
+    const dir = join(appDir, 'brain', id, '.system_generated', 'logs')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'transcript.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  }
+
+  // 1. Parent thinking-only DONE + retry ERROR_MESSAGE stays midTurn: true; CANCELED settles midTurn: false.
+  await writeTranscript(parentId, [
+    { type: 'PLANNER_RESPONSE', step_index: 1, status: 'DONE', thinking: 'Silent step before empty output retry' },
+  ])
+  expect((await readAntigravityParentTurnProgress(place, parentId))?.midTurn).toBe(true)
+  await writeTranscript(parentId, [
+    { type: 'PLANNER_RESPONSE', step_index: 1, status: 'DONE', content: 'Done' },
+    { type: 'ERROR_MESSAGE', step_index: 2, status: 'DONE', error: 'API error (attempt 2): stream idle timeout' },
+  ])
+  expect((await readAntigravityParentTurnProgress(place, parentId))?.midTurn).toBe(true)
+  await writeTranscript(parentId, [{ type: 'PLANNER_RESPONSE', step_index: 3, status: 'CANCELED' }])
+  expect((await readAntigravityParentTurnProgress(place, parentId))?.midTurn).toBe(false)
+
+  // 2. Subagent with CANCELED PLANNER_RESPONSE settles as `cancelled` and caches as a leaf at any depth.
+  await writeTranscript(canceledChildId, [
+    { type: 'USER_INPUT', step_index: 0, content: 'Do task' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, status: 'CANCELED' },
+  ])
+  const canceledSnap = await readAntigravitySubagent(place, canceledChildId, 2)
+  expect(canceledSnap?.status).toBe('cancelled')
+  expect(await readAntigravitySubagent(place, canceledChildId, 2)).toBe(canceledSnap)
+
+  // 3. Antigravity catalogue read succeeds even when `session/new` exceeds the default 20s READ_TIMEOUT_MS (up to sessionSetupTimeoutMs).
+  const { bridge } = await openFakeAntigravity({
+    requestTimeoutMs: 5_000,
+    env: { FAKE_AGY_SESSION_NEW_MS: '120' },
+    pluginOptions: { sessionSetupTimeoutMs: 2_000 },
+  })
+  expect(await bridge.readCatalogue!({ auto: false })).toEqual({ ran: true })
+  expect(bridge.catalogue!()?.options.some(o => o.id === 'mode')).toBe(true)
+
+  // 4. Simulator input redaction recognizes Antigravity's lazy `call_mcp_tool` wrapper for `latch-browser`.
+  const simRawInput = {
+    ServerName: 'latch-browser',
+    ToolName: 'device_type_text',
+    Arguments: { udid: '12345678-1234-1234-1234-1234567890AB', text: 'sensitive-input' },
+  }
+  const simTool = simulatorInputTool('call_mcp_tool', 'other', simRawInput, 'Run call_mcp_tool')
+  expect(simTool).toBe('device_type_text')
+  const simDetail = simulatorInputDetail(simTool!, simRawInput)
+  expect(simDetail).toEqual({ kind: 'other', title: '模拟器输入文字', input: '15 个字符' })
+  expect(JSON.stringify(simDetail)).not.toContain('sensitive-input')
+})
+
+it('supports all Antigravity slash commands: inputHints, idleOnly, /usage without consuming brief, silent /compact compaction rows, standing /schedule cron wakeups, and /teamwork nested send_message + ask_question', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-slash-all-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const logFile = join(cliHome, 'rpc.ndjson')
+  const cronGate = join(cliHome, 'cron.fire')
+  const twAskGate = join(cliHome, 'tw.ask')
+  const twFinishGate = join(cliHome, 'tw.finish')
+  let pendingQuestionAnswer: ((answer: string) => void) | undefined
+
+  const { bridge, workspace } = await openFakeAntigravity({
+    env: {
+      FAKE_AGY_VERSION: '1.6.6',
+      FAKE_AGY_SESSION_ID: '92b0d03e-0f4e-40e3-9276-6784baf78e29',
+      FAKE_AGY_CLI_HOME: cliHome,
+      FAKE_AGY_LOG: logFile,
+      FAKE_AGY_CRON_FIRE_GATE: cronGate,
+      FAKE_AGY_TEAMWORK_ASK_GATE: twAskGate,
+      FAKE_AGY_TEAMWORK_FINISH_GATE: twFinishGate,
+    },
+    pluginOptions: {
+      cliStore: { home: cliHome },
+      subagentPollMs: 20,
+      subagentWakeupIdleMs: 50,
+      idleMs: 120,
+    },
+    hostOptions: {
+      askUser: async input => {
+        expect(input.questions).toHaveLength(2)
+        expect(input.questions[0]).toMatchObject({ label: 'How would you like to proceed?', multiple: false })
+        expect(input.questions[1]).toMatchObject({ label: 'Restrictions?', multiple: true })
+        const text = await new Promise<string>(resolve => {
+          pendingQuestionAnswer = resolve
+        })
+        return { text }
+      },
+    },
+  })
+
+  // 1. Turn 1: `/usage` must NOT consume pending `agentBrief`, and all 11 commands expose accurate `inputHint` & `idleOnly`.
+  const preview = await bridge.launchPreview!({ cwd: workspace, config: [] })
+  const { sessionId } = await bridge.createTask({
+    prompt: '/usage',
+    requestId: 'req-slash-usage',
+    cwd: workspace,
+    expectedLaunchHash: preview.launchHash,
+    agentContext: {
+      agent: { customAgentId: 'agent-1' },
+      instructions: 'PERSONAL AGENT BRIEF: stay concise.',
+      revision: 'rev-1',
+      brief: { segments: [{ source: 'latch', text: 'PERSONAL AGENT BRIEF: stay concise.' }] },
+    },
+  })
+  const afterUsage = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(afterUsage.messages.some(m => m.role === 'assistant' && m.text.includes('Context: 500 / 1048576 tokens'))).toBe(true)
+  expect(afterUsage.messages.find(m => m.role === 'user')?.agentBrief).toBeUndefined()
+  expect(afterUsage.commands).toEqual([
+    { name: 'goal', description: 'Run until the specified goal is completely finished.', inputHint: '目标' },
+    { name: 'compact', description: 'Compact context', idleOnly: true },
+    { name: 'schedule', description: 'Run an instruction on a recurring schedule or as a one-time timer.', inputHint: '时间与任务' },
+    { name: 'browser', description: 'Invoke a browser agent for web tasks.', inputHint: '网页任务' },
+    { name: 'plan', description: 'Plan carefully before executing a task.', inputHint: '要规划的任务' },
+    { name: 'grill-me', description: 'Interview me to align on a plan.', inputHint: '[主题或方案]' },
+    { name: 'teamwork', description: 'Invoke a team of agents to autonomously tackle large projects.', inputHint: '项目任务' },
+    {
+      name: 'learn',
+      description: 'Reflect on recent successes or corrections to capture reusable skills or rules.',
+      inputHint: '[经验或纠正]',
+    },
+    { name: 'boost', description: 'Deep multi-agent orchestration', inputHint: '任务' },
+    { name: 'swarm', description: 'Run a parallel swarm on a shared message board.', inputHint: '并行任务' },
+    { name: 'usage', description: 'Show session token usage and account quota', idleOnly: true },
+  ])
+
+  // 2. Turn 2: Silent `/compact` (including thinking-only `agent_thought_chunk`) synthesizes `Antigravity 已压缩上下文`,
+  // records `contextEvents`, and STILL preserves `agentBrief`!
+  await bridge.prompt(sessionId, '/compact', 'req-slash-compact')
+  const afterCompact = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(afterCompact.messages.some(m => m.id.startsWith('compaction:') && m.text.includes('已压缩上下文'))).toBe(true)
+  expect(afterCompact.contextEvents).toMatchObject([{ status: 'completed', source: 'acp' }])
+  expect(afterCompact.messages.filter(m => m.role === 'user').every(m => m.agentBrief === undefined)).toBe(true)
+
+  // 3. Turn 3: Standing `/schedule` cron job keeps `/schedule` at `prompt[0]`, delivers queued `agentBrief`,
+  // survives past `idleMs` (120ms) without killing the process, and wakes the session on cron fire!
+  await bridge.prompt(sessionId, '/schedule standing-schedule-flow', 'req-slash-schedule')
+  const afterSchedule = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(afterSchedule.messages.findLast(m => m.role === 'user')?.agentBrief).toBeDefined()
+  await new Promise(resolve => setTimeout(resolve, 220))
+  await writeFile(cronGate, '1')
+  const afterCronWake = await waitForDetail(
+    bridge,
+    sessionId,
+    detail => detail.summary.status === 'idle' && detail.messages.some(m => m.role === 'assistant' && m.text.includes('CRON_TRIGGER_OK')),
+  )
+  expect(afterCronWake.summary.runOutcome).toBe('completed')
+
+  // 4. Turn 4: `/teamwork` with nested `Task Interviewer` (`depth = 2`) `ask_question` + parent `send_message` targeting `depth = 2`!
+  await bridge.prompt(sessionId, '/teamwork teamwork-nested-reply-flow', 'req-slash-teamwork')
+  await waitForDetail(bridge, sessionId, detail => {
+    const tw = detail.messages.findLast(m => m.subagent)?.subagent
+    return Boolean(tw?.steps.some(s => s.subagent?.title === 'Task Interviewer'))
+  })
+  await writeFile(twAskGate, '1')
+  await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'waiting-approval' && pendingQuestionAnswer !== undefined)
+  pendingQuestionAnswer!(
+    JSON.stringify({
+      kind: 'latch.question-result',
+      answers: [
+        { questionId: 'q0', optionIds: ['o1'], choices: ['(Recommended) Answer questions'] },
+        { questionId: 'q1', optionIds: ['o0', 'o1'], choices: ['No extra workers', 'Read-only workspace'] },
+      ],
+    }),
+  )
+  // Before `twFinishGate` is written, parent sent `send_message` to grandchild `Task Interviewer`:
+  // - No raw `Run send_message` tool card leaked into `detail.messages`!
+  // - `Teamwork Coordinator` immediately reopened to `'running'` with stale `result` cleared!
+  const midRelay = await waitForDetail(bridge, sessionId, detail => {
+    const tw = detail.messages.findLast(m => m.subagent)?.subagent
+    return detail.summary.status === 'running' && tw?.status === 'running' && tw.result === undefined
+  })
+  expect(midRelay.messages.some(m => m.role === 'tool' && !m.subagent && m.tool?.title?.includes('send_message'))).toBe(false)
+
+  await writeFile(twFinishGate, '1')
+  const afterTeamwork = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  const finalTw = afterTeamwork.messages.findLast(m => m.subagent)!.subagent!
+  expect(finalTw.status).toBe('done')
+  expect(finalTw.result).toBe('Teamwork execution complete: emerald.')
+  expect(afterTeamwork.messages.some(m => m.role === 'assistant' && m.text.includes('TEAMWORK_OK emerald'))).toBe(true)
+
+  // 5. Turn 5: Cancel the standing schedule via `manage_task` `kill` and verify wire order on Turn 3 (`/schedule` ahead of brief).
+  await bridge.prompt(sessionId, 'kill-standing-schedule', 'req-kill-schedule')
+  await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  const rpcs = (await readFile(logFile, 'utf8'))
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line) as { method: string; params?: Record<string, unknown> })
+  const prompts = rpcs.filter(entry => entry.method === 'session/prompt')
+  expect(prompts[0]!.params?.prompt as Array<{ text: string }>).toEqual([{ type: 'text', text: '/usage' }])
+  expect(prompts[1]!.params?.prompt as Array<{ text: string }>).toEqual([{ type: 'text', text: '/compact' }])
+  const scheduleBlocks = prompts[2]!.params?.prompt as Array<{ text: string }>
+  expect(scheduleBlocks[0]?.text).toBe('/schedule standing-schedule-flow')
+  expect(scheduleBlocks[1]?.text).toContain('PERSONAL AGENT BRIEF')
+
+  // 6. Verify 3-tier `readAntigravitySubagent` tree stat-revision memoization (`snap2 === snap1` when unchanged, invalidates on leaf write).
+  const place = { home: cliHome, uid: process.getuid!(), args: ['acp'], redact: (s: string) => s, leaves: new Map() }
+  const d1 = 'eeeeeeee-1111-4111-8111-eeeeeeeeeeee'
+  const d2 = 'ffffffff-2222-4222-8222-ffffffffffff'
+  const d3 = '12121212-3333-4333-8333-121212121212'
+  const writeLog = async (id: string, rows: unknown[]) => {
+    const dir = join(cliHome, '.gemini', 'antigravity-cli', 'brain', id, '.system_generated', 'logs')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'transcript.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  }
+  await writeLog(d3, [
+    { type: 'USER_INPUT', step_index: 0, content: 'Leaf work' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, status: 'IN_PROGRESS', content: 'Working...' },
+  ])
+  await writeLog(d2, [
+    { type: 'USER_INPUT', step_index: 0, content: 'Mid tier' },
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 1,
+      status: 'DONE',
+      tool_calls: [{ name: 'invoke_subagent', args: { Role: '"L1 Worker"', TypeName: '"worker"', Prompt: '"Leaf work"' } }],
+    },
+    { type: 'GENERIC', step_index: 2, status: 'DONE', content: `{"conversationId":"${d3}"}` },
+    { type: 'PLANNER_RESPONSE', step_index: 3, status: 'DONE', content: 'Waiting on L1.' },
+  ])
+  await writeLog(d1, [
+    { type: 'USER_INPUT', step_index: 0, content: 'Top coordinator' },
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 1,
+      status: 'DONE',
+      tool_calls: [{ name: 'invoke_subagent', args: { Role: '"L0 Coordinator"', TypeName: '"coord"', Prompt: '"Mid tier"' } }],
+    },
+    { type: 'GENERIC', step_index: 2, status: 'DONE', content: `{"conversationId":"${d2}"}` },
+    { type: 'PLANNER_RESPONSE', step_index: 3, status: 'DONE', content: 'Waiting on L0.' },
+  ])
+  const snap1 = await readAntigravitySubagent(place, d1)
+  expect(snap1?.status).toBe('running')
+  const snap2 = await readAntigravitySubagent(place, d1)
+  expect(snap2).toBe(snap1)
+  expect(snap2?.steps).toBe(snap1?.steps)
+
+  // Advance only the depth=3 leaf -> depth=2 and depth=1 both invalidate and transition to `done`!
+  await writeLog(d3, [
+    { type: 'USER_INPUT', step_index: 0, content: 'Leaf work' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, status: 'DONE', content: 'Leaf done!' },
+  ])
+  const snap3 = await readAntigravitySubagent(place, d1)
+  expect(snap3).not.toBe(snap1)
+  expect(snap3?.status).toBe('done')
+  expect(snap3?.result).toBe('Waiting on L0.')
+}, 20_000)
+
+it('recovers model switching and protects the draft catalogue when Antigravity omits models on session/new or session/resume', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-models-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const modelsFile = join(root, 'models.txt')
+  const sessionsFile = join(root, 'sessions.txt')
+  await writeFile(modelsFile, 'argon,carbon,neon')
+
+  const { bridge, workspace } = await openFakeAntigravity({
+    root,
+    env: { FAKE_AGY_MODELS_FILE: modelsFile, FAKE_AGY_SESSIONS_FILE: sessionsFile },
+  })
+  expect((await bridge.readCatalogue!({ auto: true })).ran).toBe(true)
+  expect(
+    bridge.catalogue!()
+      ?.options.find(option => option.category === 'model')
+      ?.options.map(item => item.value),
+  ).toEqual(['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-neon'])
+
+  // Simulate a transient model-fetch failure during session/new in `turbo` (不再询问) mode.
+  await writeFile(modelsFile, 'none')
+  const { launchHash } = await bridge.launchPreview!({
+    cwd: workspace,
+    config: [
+      { configId: 'model', value: 'gemini-4-carbon' },
+      { configId: 'thought_level', value: 'high' },
+      { configId: '~ladder_mode', value: 'turbo' },
+    ],
+  })
+  const first = await bridge.createTask({
+    prompt: 'finish-now turn one',
+    requestId: 'req-degraded-1',
+    cwd: workspace,
+    expectedLaunchHash: launchHash,
+    config: [
+      { configId: 'model', value: 'gemini-4-carbon' },
+      { configId: 'thought_level', value: 'high' },
+      { configId: '~ladder_mode', value: 'turbo' },
+    ],
+  })
+  const failed = await waitForDetail(bridge, first.sessionId, detail => detail.summary.status === 'failed')
+  expect(failed.messages.at(-1)?.text).toBe('Antigravity 现在没有模型「Gemini 4 Carbon」，这条消息没有发出。在模型里换一个后重试。')
+  // The cached draft catalogue is not clobbered by the degraded session/new response.
+  expect(
+    bridge.catalogue!()
+      ?.options.find(option => option.category === 'model')
+      ?.options.map(item => item.value),
+  ).toEqual(['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-neon'])
+  // The failed session still projects the full model list and retained choice so the user can switch or retry.
+  expect(failed.config?.find(option => option.category === 'model')).toMatchObject({
+    currentValue: 'gemini-4-carbon',
+    options: [
+      { value: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+      { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+    ],
+  })
+  expect(failed.config?.find(option => option.category === 'thought_level')?.currentValue).toBe('high')
+
+  // Once Antigravity reports models again, switching models in-place succeeds and continues the session.
+  await writeFile(modelsFile, 'argon,carbon,neon')
+  await bridge.setConfig!(first.sessionId, 'model', 'gemini-4-neon')
+  const afterSwitch = await bridge.detail(first.sessionId)
+  expect(afterSwitch.config?.find(option => option.category === 'model')?.currentValue).toBe('gemini-4-neon')
+  expect(afterSwitch.summary.model).toBe('Gemini 4 Neon')
+  await bridge.prompt(first.sessionId, 'finish-now after switch', 'req-degraded-2')
+  const completed = await waitForDetail(bridge, first.sessionId, detail => detail.summary.status === 'idle')
+  expect(completed.summary.model).toBe('Gemini 4 Neon')
+
+  // Now simulate a degraded session/resume on an established multi-turn session after its process restarts.
+  await bridge.close()
+  await writeFile(modelsFile, 'none')
+  const reopened = (
+    await openFakeAntigravity({
+      root,
+      env: { FAKE_AGY_MODELS_FILE: modelsFile, FAKE_AGY_SESSIONS_FILE: sessionsFile },
+    })
+  ).bridge
+  await expect(reopened.prompt(first.sessionId, 'finish-now on degraded resume', 'req-resume-degraded')).rejects.toMatchObject({
+    status: 409,
+    code: 'model-unavailable',
+    message: 'Antigravity 现在没有模型「Gemini 4 Neon」，这条消息没有发出。在模型里换一个后重试。',
+  })
+  const resumeFailed = await reopened.detail(first.sessionId)
+  expect(resumeFailed.config?.find(option => option.category === 'model')?.options.map(item => item.value)).toEqual([
+    'gemini-4-argon',
+    'gemini-4-carbon',
+    'gemini-4-neon',
+  ])
+
+  // Recovering models lets the user switch models on the resumed session without losing prior turns.
+  await writeFile(modelsFile, 'argon,carbon,neon')
+  await reopened.setConfig!(first.sessionId, 'model', 'gemini-4-carbon')
+  await reopened.prompt(first.sessionId, 'finish-now after resume switch', 'req-resume-ok')
+  const resumeDone = await waitForDetail(reopened, first.sessionId, detail => detail.summary.status === 'idle')
+  expect(resumeDone.config?.find(option => option.category === 'model')?.currentValue).toBe('gemini-4-carbon')
+  expect(resumeDone.messages.filter(item => item.role === 'assistant').length).toBeGreaterThanOrEqual(2)
+})
+
+it('recovers an already-persisted model-less unprompted session even when its stale native sessionId returns -32002', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-legacy-stuck-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const modelsFile = join(root, 'models.txt')
+  const sessionsFile = join(root, 'sessions.txt')
+  await writeFile(modelsFile, 'argon,carbon,neon')
+
+  // Seed store on disk matching a session saved before the fix: `config` has only `mode`, `startConfig` was already dropped,
+  // `acpSessionId` points to an unprompted native session the CLI never persisted, and 0 assistant/tool turns exist.
+  const firstBoot = await openFakeAntigravity({
+    root,
+    env: { FAKE_AGY_MODELS_FILE: modelsFile, FAKE_AGY_SESSIONS_FILE: sessionsFile },
+  })
+  expect((await firstBoot.bridge.readCatalogue!({ auto: true })).ran).toBe(true)
+  const { launchHash } = await firstBoot.bridge.launchPreview!({ cwd: firstBoot.workspace })
+  await firstBoot.bridge.close()
+
+  const store = createAcpStore(join(root, 'data'))
+  const state = await store.load()
+  const stuckId = 'stuck-session-1'
+  state.tasks[stuckId] = {
+    summary: {
+      id: stuckId,
+      title: 'Stuck session',
+      status: 'failed',
+      updatedAt: '2026-12-30T15:02:00.000Z',
+      createdAt: '2026-12-30T15:01:00.000Z',
+      cwd: firstBoot.workspace,
+      mode: 'agent',
+    },
+    messages: [
+      { id: 'u1', role: 'user', text: 'First prompt', createdAt: '2026-12-30T15:01:00.000Z' },
+      {
+        id: 's1',
+        role: 'system',
+        state: 'failed',
+        errorCode: 'model-unavailable',
+        text: 'Antigravity 现在没有模型「Gemini Carbon」，这条消息没有发出。在模型里换一个后重试。',
+        createdAt: '2026-12-30T15:02:00.000Z',
+      },
+    ],
+    config: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+    ],
+    revision: 2,
+    acp: {
+      cwd: firstBoot.workspace,
+      acpSessionId: 'unpersisted-unprompted-uuid',
+      turnSeq: 1,
+      launchHash,
+      definitionHash: launchHash,
+      profilePresetId: 'antigravity',
+      configSource: 'options',
+    },
+  }
+  await store.write(state, { sessions: 'all', header: true })
+  await store.close()
+
+  const { bridge } = await openFakeAntigravity({
+    root,
+    env: { FAKE_AGY_MODELS_FILE: modelsFile, FAKE_AGY_SESSIONS_FILE: sessionsFile },
+  })
+  const detailBefore = await bridge.detail(stuckId)
+  const projectedModel = detailBefore.config?.find(option => option.category === 'model')
+  // Unconfirmed session model projects `currentValue: ''` so every model (including default `gemini-4-argon`) is selectable.
+  expect(projectedModel?.currentValue).toBe('')
+  expect(projectedModel?.options.map(item => item.value)).toEqual(['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-neon'])
+
+  // Verify `detailStaticCache` hits stay O(1) with referential identity and sub-millisecond latency on projected sessions.
+  const t0 = performance.now()
+  for (let i = 0; i < 1_000; i++) {
+    const cached = await bridge.detail(stuckId)
+    if (i === 0 || i === 999) expect(cached.config).toBe(detailBefore.config)
+  }
+  expect(performance.now() - t0).toBeLessThan(200)
+
+  // Picking even the default model attaches, hits -32002 on the unprompted sessionId, reopens via session/new, and sets it.
+  await bridge.setConfig!(stuckId, 'model', 'gemini-4-argon')
+  const afterPick = await bridge.detail(stuckId)
+  expect(afterPick.config?.find(option => option.category === 'model')?.currentValue).toBe('gemini-4-argon')
+  expect(afterPick.summary.model).toBe('Gemini 4 Argon')
+
+  await bridge.prompt(stuckId, 'finish-now recovered prompt', 'req-recovered-prompt')
+  const settled = await waitForDetail(bridge, stuckId, detail => detail.summary.status === 'idle')
+  expect(settled.summary.status).toBe('idle')
+  expect(settled.messages.some(item => item.role === 'assistant' && item.text.includes('Working.'))).toBe(true)
+})
+
+it('allows switching process-restarting turbo mode mid-turn without blocking and applies it cleanly before the next turn', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-agy-deferred-mode-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const { bridge, workspace } = await openFakeAntigravity({ root })
+  const { launchHash } = await bridge.launchPreview!({ cwd: workspace })
+  const started = await bridge.createTask({
+    prompt: 'hold-turn active mode check',
+    requestId: 'req-deferred-mode-1',
+    cwd: workspace,
+    expectedLaunchHash: launchHash,
+  })
+  const running = await waitForDetail(
+    bridge,
+    started.sessionId,
+    detail => detail.summary.status === 'running' && detail.config?.some(option => option.category === 'mode') === true,
+  )
+  const runningMode = running.config?.find(option => option.category === 'mode')
+  expect(runningMode?.currentValue).toBe('default')
+  // Every mode remains selectable while a turn runs (never greyed out or blocked).
+  expect(runningMode?.options.find(item => item.value === 'turbo')?.unavailable).toBeUndefined()
+
+  // Switching to turbo mid-turn succeeds without interrupting the running turn and records startChoices.
+  await expect(bridge.setConfig!(started.sessionId, runningMode!.id, 'turbo')).resolves.toBeUndefined()
+  // Also switching the live model mid-turn after deferring turbo must NOT prematurely restart or trigger permission-unverified.
+  const runningModel = running.config?.find(option => option.category === 'model')
+  const altModel = runningModel?.options.find(item => item.value !== runningModel.currentValue)?.value
+  if (runningModel && altModel) {
+    await expect(bridge.setConfig!(started.sessionId, runningModel.id, altModel)).resolves.toBeUndefined()
+  }
+  const afterSwitch = await bridge.detail(started.sessionId)
+  expect(afterSwitch.summary.status).toBe('running')
+  expect(afterSwitch.summary.permissionDrift).toBeUndefined()
+  expect(afterSwitch.startChoices).toEqual(expect.arrayContaining([expect.objectContaining({ configId: runningMode!.id, value: 'turbo' })]))
+  expect(afterSwitch.config?.find(option => option.category === 'mode')?.currentValue).toBe('default')
+  if (runningModel && altModel) {
+    expect(afterSwitch.config?.find(option => option.category === 'model')?.currentValue).toBe(altModel)
+  }
+  await expect(bridge.readConfig!(started.sessionId, runningMode!.id, 'turbo')).resolves.toEqual({
+    kind: 'read',
+    currentValue: 'turbo',
+    asked: true,
+  })
+
+  // Cancelling turn 1 and sending turn 2 restarts the idle process into turbo and clears startChoices.
+  await bridge.cancel(started.sessionId)
+  await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'cancelled')
+  await bridge.prompt(started.sessionId, 'finish-now turn two in turbo', 'req-deferred-mode-2')
+  const turn2 = await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'idle')
+  expect(turn2.summary.permissionDrift).toBeUndefined()
+  expect(turn2.startChoices).toBeUndefined()
+  expect(turn2.config?.find(option => option.category === 'mode')).toMatchObject({
+    currentValue: 'turbo',
+    source: 'launch',
+  })
+
+  // Reverse direction: while running in turbo, switching to auto AND switching model mid-turn succeeds without false drift,
+  // then the next turn restarts without --dangerously-skip-permissions and lands on auto.
+  await bridge.prompt(started.sessionId, 'hold-turn turn three in turbo', 'req-deferred-mode-3')
+  await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'running')
+  await expect(bridge.setConfig!(started.sessionId, runningMode!.id, 'auto')).resolves.toBeUndefined()
+  if (runningModel && runningModel.currentValue) {
+    await expect(bridge.setConfig!(started.sessionId, runningModel.id, runningModel.currentValue)).resolves.toBeUndefined()
+  }
+  const midTurbo = await bridge.detail(started.sessionId)
+  expect(midTurbo.summary.status).toBe('running')
+  expect(midTurbo.summary.permissionDrift).toBeUndefined()
+  expect(midTurbo.startChoices).toEqual(expect.arrayContaining([expect.objectContaining({ configId: runningMode!.id, value: 'auto' })]))
+  await bridge.cancel(started.sessionId)
+  await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'cancelled')
+  await bridge.prompt(started.sessionId, 'finish-now turn four in auto', 'req-deferred-mode-4')
+  const turn4 = await waitForDetail(bridge, started.sessionId, detail => detail.summary.status === 'idle')
+  expect(turn4.summary.permissionDrift).toBeUndefined()
+  expect(turn4.startChoices).toBeUndefined()
+  expect(turn4.config?.find(option => option.category === 'mode')?.currentValue).toBe('auto')
+  expect(turn4.config?.find(option => option.category === 'mode')?.source).toBeUndefined()
+})
+
+it('unescapes truncated JSON string arguments in compact subagent transcripts without exposing raw quotes or \\n', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-trunc-args-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const appDir = join(cliHome, '.gemini', 'antigravity-cli')
+  const coordinatorId = 'cccccccc-1111-4111-8111-cccccccccccc'
+  const workerId = 'dddddddd-2222-4222-8222-dddddddddddd'
+  const place = { home: cliHome, uid: process.getuid!(), args: ['acp'], redact: (s: string) => s, leaves: new Map() }
+  const writeTranscript = async (id: string, rows: unknown[]) => {
+    const dir = join(appDir, 'brain', id, '.system_generated', 'logs')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'transcript.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  }
+
+  await writeTranscript(workerId, [
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 1,
+      status: 'DONE',
+      tool_calls: [{ name: 'read_file', args: { Path: '"/repo/apps/host/src/server.ts"', StartLine: '11545' } }],
+    },
+  ])
+  // Simulate Antigravity compact transcript truncating an oversized JSON-serialized Prompt string mid-literal.
+  await writeTranscript(coordinatorId, [
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 1,
+      status: 'DONE',
+      tool_calls: [
+        {
+          name: 'invoke_subagent',
+          args: {
+            Role: '"Improvement Investigation Worker"',
+            TypeName: '"DeepInvestigatorImprovementWorker"',
+            Prompt:
+              '"<original_task>\\n**Task**:\\n/boost 盘点安全与体验冲突\\n\\n**Additional Context**:\\n前序对话背景:\\n\\u4e2d\\u6587\\',
+          },
+        },
+      ],
+    },
+    { type: 'GENERIC', step_index: 2, status: 'DONE', content: `{"conversationId":"${workerId}"}` },
+  ])
+
+  const snap = await readAntigravitySubagent(place, coordinatorId)
+  const nested = snap?.steps.find(step => step.subagent)?.subagent
+  expect(nested?.title).toBe('Improvement Investigation Worker')
+  expect(nested?.prompt).toBe('<original_task>\n**Task**:\n/boost 盘点安全与体验冲突\n\n**Additional Context**:\n前序对话背景:\n中文')
+  expect(nested?.prompt).not.toContain('\\n')
+  expect(nested?.prompt?.startsWith('"')).toBe(false)
+})
+
+it('disables CLI auto-update on main Antigravity ACP launches across personal, SSH, ADC, and fixed-permission profiles', () => {
+  for (const profile of [antigravityProfile, antigravityAdcProfile, antigravitySshProfile({}), antigravityFixedPermissions]) {
+    const env = agentEnvironment({
+      resolvedCommand: '/usr/local/bin/agy',
+      profile: profile.permission,
+      definitionEnv: {},
+      sessionTmpDir: '/tmp',
+    })
+    expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true')
+  }
 })

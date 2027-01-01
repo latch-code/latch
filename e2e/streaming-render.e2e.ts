@@ -71,10 +71,14 @@ function detail(
 // that stopped reporting this would fail rather than pass with zero.
 const COUNT_RENDERS = () => {
   const renders: Record<string, number> = {}
+  const redraws: Record<string, number> = {}
   const walk = (fiber: FiberNode | null) => {
     for (let node = fiber; node; node = node.sibling) {
       const label = node.type?.name
-      if (label && node.flags & 1) renders[label] = (renders[label] ?? 0) + 1
+      if (label && node.flags & 1) {
+        renders[label] = (renders[label] ?? 0) + 1
+        if (node.alternate) redraws[label] = (redraws[label] ?? 0) + 1
+      }
       if (!node.alternate || node.child !== node.alternate.child) walk(node.child)
     }
   }
@@ -87,6 +91,7 @@ const COUNT_RENDERS = () => {
   }
   Object.assign(window, {
     renders,
+    redraws,
     __REACT_DEVTOOLS_GLOBAL_HOOK__: {
       supportsFiber: true,
       isDisabled: false,
@@ -102,6 +107,8 @@ const COUNT_RENDERS = () => {
 declare global {
   interface Window {
     renders: Record<string, number>
+    /** The renders of what was drawn before. A turn that the transcript mounts later, as it makes room, is not one. */
+    redraws: Record<string, number>
     transcriptActions: string[]
     transcriptEdits: Array<{ messageId: string; before: string | undefined }>
     placedTurnKeys: string[]
@@ -549,8 +556,9 @@ describe('streaming render', () => {
     const oldPrompt = page.locator('[data-message-id="user-298"]')
     const edit = oldPrompt.getByRole('button', { name: '从这里编辑', exact: true })
     await edit.waitFor()
+    await settleTranscript(page.locator('.transcript'))
     expect(await edit.isEnabled()).toBe(true)
-    const countTurns = () => page.evaluate(() => window.renders.TurnView ?? 0)
+    const countTurns = () => page.evaluate(() => window.redraws.TurnView ?? 0)
     const user: Message = { id: 'user-live', role: 'user', text: '继续' }
     const before = await countTurns()
     await show(detail([...past, user], { running: true, liveId: 'reply-live', liveText: '开始', cursor: 2 }))
@@ -1020,13 +1028,18 @@ describe('streaming render', () => {
     expect(await text.evaluate(el => el.clientHeight)).toBe(176)
   })
 
-  it('wraps a highlighted URL in a sent message and renders quoted bold in the reply', async () => {
+  it('wraps a highlighted URL in a sent message and preserves bold quotes and PR links in the reply', async () => {
     const url = 'https://review.example.org/regression/sets/00000000-1111-4222-8333-444444444444'
+    const pull = 'https://github.com/latch-code/latch/pull/176'
     const prompt = `请用 ${url} 重新评估界面。`
     const quote = '“界面规整，但交互仍需调整”'
     const turn = detail([
       { id: 'user-url', role: 'user', text: prompt },
-      { id: 'reply-quote', role: 'assistant', text: `这次评估呈现出明显的**${quote}**的特征。` },
+      {
+        id: 'reply-quote',
+        role: 'assistant',
+        text: `这次评估呈现出明显的**${quote}**的特征。\n\n链接：**${pull}**（分支 \`latch/test\`）`,
+      },
     ])
     await mkdir('test-results/message-links', { recursive: true })
     for (const [width, height] of [
@@ -1048,16 +1061,87 @@ describe('streaming render', () => {
         expect(await bubble.evaluate(element => getComputedStyle(element).overflow)).toBe('visible')
         await link.blur()
       }
-      expect(await reply.locator('strong').innerText()).toBe(quote)
+      expect(await reply.locator('strong').first().innerText()).toBe(quote)
+      const pr = reply.getByRole('link')
+      expect(await pr.getAttribute('href')).toBe(pull)
+      expect(await reply.locator('strong').getByRole('link', { name: pull, exact: true }).count()).toBe(1)
+      expect(await pr.locator('.message-link-icon').getAttribute('data-kind')).toBe('pull')
+      expect(await pr.locator('.message-link-compact').innerText()).toBe('latch-code/latch#176')
       expect(await reply.innerText()).not.toContain('**')
       for (const colorScheme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme })
         await page.evaluate(() => document.fonts.ready)
         expect(await link.evaluate(element => getComputedStyle(element).textDecorationLine)).toBe('underline')
         await noHorizontalOverflow(page, bubble)
+        await noHorizontalOverflow(page, reply)
         if (width === 390) expect(await link.evaluate(element => element.getClientRects().length)).toBeGreaterThan(1)
         await page.screenshot({ path: `test-results/message-links/${width}-${colorScheme}.png`, animations: 'disabled' })
       }
+      if (width === 1440) {
+        const copied = await recordClipboardWrites(page)
+        await pr.hover()
+        await page.getByRole('button', { name: '复制链接', exact: true }).click()
+        await expect.poll(copied).toEqual([pull])
+      }
+    }
+  })
+
+  const longPressLink = async (link: Locator, card: Locator) => {
+    const box = (await link.boundingBox())!
+    const client = await page.context().newCDPSession(page)
+    try {
+      await client.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      })
+      await card.waitFor()
+      await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    } finally {
+      await client.detach()
+    }
+  }
+
+  it.each([390, 1440])('keeps a bold PR link and its preview as punctuation streams in and the reply settles at %dpx', async width => {
+    const touch = width === 390
+    await open(width, 844, { isMobile: touch, hasTouch: touch })
+    const external: string[] = []
+    await page.context().route(/^https?:\/\/(?!127\.0\.0\.1:)/u, route => {
+      external.push(route.request().url())
+      return route.fulfill({ contentType: 'text/plain', body: 'PR fixture' })
+    })
+    const user: Message = { id: 'question', role: 'user', text: 'PR 准备好了吗？' }
+    const pull = 'https://github.com/latch-code/latch/pull/176'
+    const start = `链接：**${pull}**`
+    const tail = '（分支 `latch/test`）'
+    await show(detail([user], { running: true, liveText: start, liveId: 'pr' }))
+    const reply = page.locator('[data-message-id="pr"] .message-content')
+    const link = reply.getByRole('link')
+    const card = page.locator('.message-link-preview')
+    await settleTranscript(reply)
+    expect(await reply.getAttribute('aria-busy')).toBe('true')
+    if (touch) await longPressLink(link, card)
+    else await link.focus()
+    const checkLink = async () => {
+      expect(await link.getAttribute('href')).toBe(pull)
+      expect(await reply.locator('strong a').count()).toBe(1)
+      if (!touch) expect(await link.evaluate(el => el.matches(':focus-visible'))).toBe(true)
+      expect(await card.innerText()).toContain('latch-code/latch · PR #176')
+    }
+    await checkLink()
+    await page.evaluate(text => window.appendLive(text), tail)
+    await reply.getByText('latch/test', { exact: true }).waitFor()
+    await checkLink()
+    await show(detail([user, { id: 'pr', role: 'assistant', text: start + tail }], { cursor: 2 }))
+    await expect.poll(() => reply.getAttribute('aria-busy')).toBeNull()
+    await checkLink()
+    expect(external).toEqual([])
+    expect(page.context().pages()).toHaveLength(1)
+    if (!touch) {
+      await page.keyboard.press('Escape')
+      const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()])
+      await popup.waitForLoadState('domcontentloaded')
+      expect(popup.url()).toBe(pull)
+      await popup.close()
     }
   })
 
@@ -1102,20 +1186,8 @@ describe('streaming render', () => {
         }),
       ).toBeLessThan(3)
       const before = await body.boundingBox()
-      if (touch) {
-        const box = (await link.boundingBox())!
-        const client = await page.context().newCDPSession(page)
-        try {
-          await client.send('Input.dispatchTouchEvent', {
-            type: 'touchStart',
-            touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
-          })
-          await card.waitFor()
-          await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-        } finally {
-          await client.detach()
-        }
-      } else await link.hover()
+      if (touch) await longPressLink(link, card)
+      else await link.hover()
       await card.getByText('让 Linux CI 更稳定').waitFor()
       expect(await card.innerText()).toContain('latch-code/latch · PR #80')
       expect(await card.locator('.message-link-state').count()).toBe(0)
@@ -1393,7 +1465,6 @@ describe('streaming render', () => {
         ...before,
         left: element.scrollLeft,
         endInView: text.right <= box.right + 1 && text.right > box.left,
-        tabIndex: element.tabIndex,
       }
     })
     expect(measured.overflow).toBe('auto')
@@ -1401,7 +1472,6 @@ describe('streaming render', () => {
     expect(measured.scroll).toBeGreaterThan(measured.client)
     expect(measured.left).toBeGreaterThan(0)
     expect(measured.endInView).toBe(true)
-    expect(measured.tabIndex).toBe(0)
     const page_ = await page.evaluate(() => {
       const transcript = document.querySelector('.transcript')!
       return { doc: document.documentElement.scrollWidth - window.innerWidth, transcript: transcript.scrollWidth - transcript.clientWidth }
@@ -1692,13 +1762,14 @@ describe('streaming render', () => {
     })
     await show(detail([...settled.slice(2, 4), ...settled.slice(0, 2), ...settled.slice(4)], { cursor: 3 }))
     await expect.poll(() => track.getByRole('button').first().getAttribute('value')).toBe('user-1')
-    expect((await measures.jsonValue()).count).toBeGreaterThan(1)
+    // The rail measures its marks after the next layout.
+    await expect.poll(async () => (await measures.jsonValue()).count).toBeGreaterThan(1)
     expect(await current.getAttribute('value')).toBe('user-live')
     await expect.poll(() => markerInView(current)).toBe(true)
     await measures.dispose()
   })
 
-  it('reaches the oldest turn by keyboard, previews independently, and restores each session’s marker', async () => {
+  it('browses to the oldest turn, previews it without moving the transcript, and restores each session’s marker', async () => {
     await open()
     const rail = page.getByRole('navigation', { name: '会话定位' })
     await show(detail(prose(5, 2)))
@@ -1717,7 +1788,6 @@ describe('streaming render', () => {
     await expect.poll(() => markers.count()).toBe(300)
     await expect.poll(() => markerInView(newest)).toBe(true)
     expect(await newest.getAttribute('aria-current')).toBe('true')
-    expect(await rail.locator('button[tabindex="0"]').count()).toBe(1)
 
     const track = rail.locator('.conversation-rail-track')
     const transcript = page.locator('.transcript')
@@ -1741,19 +1811,15 @@ describe('streaming render', () => {
     await transcript.hover()
     await expect.poll(() => markerInView(newest)).toBe(true)
 
-    await page.keyboard.press('Tab')
-    await expect.poll(() => newest.evaluate(element => element === document.activeElement)).toBe(true)
-    await page.keyboard.press('Home')
+    await newest.hover()
+    await page.mouse.wheel(0, -(await track.evaluate(element => element.scrollHeight)))
     await expect.poll(() => markerInView(oldest)).toBe(true)
-    expect(await oldest.evaluate(element => element === document.activeElement)).toBe(true)
+    await oldest.hover()
+    await expect.poll(() => preview.textContent()).toContain('核对改动的来龙去脉。\n再看每一步的结果。\n<示例内容>\\u{202E}')
     expect(await current.getAttribute('value')).toBe('user-299')
-    expect(await preview.textContent()).toContain('核对改动的来龙去脉。\n再看每一步的结果。\n<示例内容>\\u{202E}')
     await page.keyboard.press('Escape')
     await preview.waitFor({ state: 'detached' })
-    await page.keyboard.press('ArrowDown')
-    expect(await markers.nth(1).evaluate(element => element === document.activeElement)).toBe(true)
-    await page.keyboard.press('Home')
-    await page.keyboard.press('Enter')
+    await oldest.click()
     await expect.poll(() => turnOffset('user-0')).toBeGreaterThanOrEqual(0)
     const oldestOffset = await turnOffset('user-0')
     expect(oldestOffset).toBeLessThanOrEqual(24)
@@ -1802,9 +1868,7 @@ describe('streaming render', () => {
     await page.evaluate(() => window.revealMessage('import-note'))
     await expect.poll(() => current.count()).toBe(0)
     expect(await rail.getByRole('button').count()).toBe(8)
-    await expect.poll(() => rail.locator('button[tabindex="0"]').getAttribute('value')).toBe('user-0')
-    await page.keyboard.press('Tab')
-    await page.keyboard.press('Enter')
+    await rail.getByRole('button').first().click()
     await expect.poll(() => current.getAttribute('value')).toBe('user-0')
     await page.evaluate(id => window.revealMessage(id), liveId)
     await expect.poll(() => turnOffset(liveId)).toBeCloseTo(24, 0)

@@ -248,6 +248,7 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
   const preference = shell.preferences.projectPanel
   const place = placeRightPanel({ windowWidth, left: panelInset, width: preference.width ?? PROJECT_PANEL_DEFAULT })
   const column = place.kind === 'column'
+  const columnWidth = place.kind === 'column' ? place.width : 0
   const [lastPlace, setLastPlace] = useState(place.kind)
   if (lastPlace !== place.kind) {
     setLastPlace(place.kind)
@@ -335,17 +336,42 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
     [],
   )
   useLayoutEffect(() => {
-    if (!width || !shell.onStage) return undefined
+    if (!shell.onStage || !column || !dualPresence.present) return undefined
     const frame = appShell.current
-    setInlinePanel({ width, min: 0, mainMin: CONVERSATION_MIN })
-    paintWidth(width)
-    if (wide) frame?.setAttribute('data-project-wide', '')
+    if (width > 0) {
+      setInlinePanel({ width, min: 0, mainMin: CONVERSATION_MIN })
+      paintWidth(width)
+    } else {
+      body.current?.style.setProperty('--project-panel-width', `${columnWidth}px`)
+      if (wide && title) title.style.setProperty('--project-panel-width', '0px')
+      setInlinePanel(undefined)
+    }
+    if (wide) {
+      frame?.setAttribute('data-project-wide', '')
+      frame?.toggleAttribute('data-project-folding', dualPresence.leaving)
+      frame?.toggleAttribute('data-project-placed', dualPlaced)
+    }
     return () => {
       title?.style.removeProperty('--project-panel-width')
       frame?.removeAttribute('data-project-wide')
+      frame?.removeAttribute('data-project-folding')
+      frame?.removeAttribute('data-project-placed')
       setInlinePanel(undefined)
     }
-  }, [appShell, title, shell.onStage, setInlinePanel, width, wide, paintWidth])
+  }, [
+    appShell,
+    title,
+    shell.onStage,
+    setInlinePanel,
+    column,
+    dualPresence.present,
+    dualPresence.leaving,
+    dualPlaced,
+    columnWidth,
+    width,
+    wide,
+    paintWidth,
+  ])
   const panel = useRef<HTMLElement>(null)
   const [taskList] = useState<TaskListView>(() => kept?.list ?? { groups: new Map() })
   const shownList = () => panel.current?.querySelector<HTMLElement>(focus ? '.pj-detail > .pj-list' : ':scope > .pj-list')
@@ -717,8 +743,13 @@ export default function ProjectWorkspace({ shell, workspace, buffers, children, 
             onClick={() => (canPark ? shell.openProjectDraft(id) : blockedDraft ? shell.showHome() : shell.startIn?.(id))}
           />
         )}
-        {!phone && shell.canTerminal && !shell.openSshTools && (
-          <IconButton label={COPY.terminal} icon={Terminal} aria-pressed={shell.terminalOpen} onClick={shell.toggleTerminal} />
+        {!phone && (shell.canTerminal || shell.toggleSshTools) && (
+          <IconButton
+            label={COPY.terminal}
+            icon={Terminal}
+            aria-pressed={shell.canTerminal ? shell.terminalOpen || shell.anySshDockOpen : shell.sshDockOpen}
+            onClick={shell.canTerminal ? shell.toggleTerminal : shell.toggleSshTools}
+          />
         )}
         {!phone && (
           <IconButton

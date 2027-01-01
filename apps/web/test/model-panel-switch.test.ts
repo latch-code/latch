@@ -2,11 +2,11 @@
 import { act, createElement, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CustomAgentDetail, HarnessInfo, HostCatalog, SessionConfigOption } from '@latch-code/protocol'
+import { serviceChoice, type CustomAgentDetail, type HarnessInfo, type HostCatalog, type SessionConfigOption } from '@latch-code/protocol'
 import { AgentDefaults } from '../src/agents/AgentDefaults.tsx'
 import { draftOf, patchOf, type AgentDraft } from '../src/agents/model.ts'
 import { DraftModelControl, SessionModelControl } from '../src/composer/ModelPanel.tsx'
-import type { ComposerChoice } from '../src/composerChoice.ts'
+import { resolveRouteServiceModel, type ComposerChoice } from '../src/composerChoice.ts'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -622,6 +622,215 @@ describe('session model panel transitions', () => {
       const draftTrigger = container.querySelector<HTMLButtonElement>('#draft-box button.model-picker')!
       act(() => draftTrigger.click())
       expect(onDraftRead).toHaveBeenCalledTimes(1)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('shows 默认模型 while letting every projected model be selected, and reads once without looping on a model-less session catalogue', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.startsWith('(max-width:'),
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    let catalogueReads = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        catalogueReads++
+        return new Response(JSON.stringify({ ran: false }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }),
+    )
+    const unconfirmedProjected: SessionConfigOption[] = [{ ...models, currentValue: '' }, levels(['low', 'medium', 'high'], 'medium')]
+    const modeOnly: SessionConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        currentValue: 'turbo',
+        source: 'launch',
+        options: [{ value: 'turbo', name: '不再询问' }],
+      },
+    ]
+    const makeDegradedHarness = (reportedAt: string): HarnessInfo =>
+      ({
+        ...harness,
+        catalogue: { options: modeOnly, perModel: [], reportedAt, source: 'session' },
+        catalogueRead: { when: 'select', modes: true },
+      }) as unknown as HarnessInfo
+    const picks: Array<[string, string]> = []
+    const access = { device: null, local: true, legacy: false, admin: true, scopes: new Set(['view', 'run', 'admin'] as const) }
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    const renderControls = (currentHarness: HarnessInfo) =>
+      root.render(
+        createElement(
+          'div',
+          null,
+          createElement(
+            'div',
+            { id: 'projected-box' },
+            createElement(SessionModelControl, {
+              withLevel: true,
+              catalog,
+              harness,
+              model: undefined,
+              current: undefined,
+              onModel() {},
+              config: unconfirmedProjected,
+              busy: null,
+              onConfig: async (configId, value) => {
+                picks.push([configId, value])
+                return true
+              },
+            }),
+          ),
+          createElement(
+            'div',
+            { id: 'missing-box' },
+            createElement(SessionModelControl, {
+              withLevel: true,
+              catalog: { ...catalog, harnesses: [currentHarness] },
+              harness: currentHarness,
+              model: undefined,
+              current: undefined,
+              onModel() {},
+              config: modeOnly,
+              busy: null,
+              catalogueReads: { access },
+              onConfig() {},
+            }),
+          ),
+        ),
+      )
+    try {
+      act(() => {
+        renderControls(makeDegradedHarness('2026-12-30T00:00:00.000Z'))
+      })
+      const projectedTrigger = container.querySelector<HTMLButtonElement>('#projected-box button.model-picker')!
+      expect(projectedTrigger.textContent).toContain('默认模型')
+      act(() => projectedTrigger.click())
+      // Even the first option in the catalogue is selectable when the session itself has not confirmed a model yet.
+      const firstRow = document.body.querySelector<HTMLButtonElement>('.ui-board-item[data-label="Gemini 4 Neon"]')!
+      act(() => firstRow.click())
+      expect(picks).toEqual([['model', 'neon']])
+
+      const missingTrigger = container.querySelector<HTMLButtonElement>('#missing-box button.model-picker')!
+      await act(async () => {
+        missingTrigger.click()
+      })
+      expect(catalogueReads).toBe(1)
+      expect(document.body.textContent).toContain('读取 Antigravity 的模型列表')
+      // A subsequent snapshot where `ran: false` left `read.last` empty must not re-fire the read in a loop.
+      await act(async () => {
+        renderControls(makeDegradedHarness('2026-12-30T00:00:01.000Z'))
+      })
+      expect(catalogueReads).toBe(1)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('dispatches unprefixed service model IDs when refreshing a gateway route after model-route-changed', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.startsWith('(max-width:'),
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    const routedCatalog: HostCatalog = {
+      ...catalog,
+      providers: [
+        {
+          id: 'my-gw',
+          name: 'Local Gateway',
+          kind: 'openai-responses',
+          enabled: true,
+          defaultModel: 'gpt-5',
+          models: ['gpt-5', 'anthropic/claude-sonnet-4-5'],
+        } as unknown as HostCatalog['providers'][number],
+      ],
+    }
+    const prefixedModels: SessionConfigOption = {
+      id: 'model',
+      name: '模型',
+      category: 'model',
+      currentValue: 'latch-gateway/gpt-5',
+      options: [
+        { value: 'latch-gateway/gpt-5', name: 'gpt-5' },
+        { value: 'latch-gateway/anthropic/claude-sonnet-4-5', name: 'anthropic/claude-sonnet-4-5' },
+      ],
+    }
+    const routedHarness = {
+      ...harness,
+      capabilities: {
+        ...harness.capabilities,
+        models: {
+          ...harness.capabilities.models,
+          wires: ['responses'],
+          routeSwitch: 'any',
+        },
+      },
+    } as unknown as HarnessInfo
+    expect(
+      resolveRouteServiceModel(
+        routedCatalog,
+        { providerId: 'my-gw', model: 'gpt-5' },
+        {
+          id: 'model',
+          name: '模型',
+          category: 'model',
+          currentValue: 'openai/gpt-5-2025-08-07',
+          options: [{ value: 'openai/gpt-5-2025-08-07', name: 'GPT-5' }],
+        },
+        'openai/gpt-5-2025-08-07',
+      ),
+    ).toBe('gpt-5')
+    const picks: Array<[string, string]> = []
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          createElement(SessionModelControl, {
+            withLevel: true,
+            catalog: { ...routedCatalog, harnesses: [routedHarness] },
+            harness: routedHarness,
+            model: undefined,
+            current: undefined,
+            route: { providerId: 'my-gw', model: 'gpt-5' },
+            routeRefreshNeeded: true,
+            onModel() {},
+            config: [prefixedModels],
+            busy: null,
+            onConfig: async (configId, value) => {
+              picks.push([configId, value])
+              return true
+            },
+          }),
+        )
+      })
+      act(() => {
+        container.querySelector<HTMLButtonElement>('button.model-picker')!.click()
+      })
+      act(() => {
+        document.body.querySelector<HTMLButtonElement>('.ui-board-item[data-label="gpt-5"]')!.click()
+      })
+      expect(picks).toEqual([['model', serviceChoice({ providerId: 'my-gw', model: 'gpt-5' })]])
+
+      act(() => {
+        container.querySelector<HTMLButtonElement>('button.model-picker')!.click()
+      })
+      act(() => {
+        document.body.querySelector<HTMLButtonElement>('.ui-board-item[data-label="anthropic/claude-sonnet-4-5"]')!.click()
+      })
+      expect(picks).toEqual([
+        ['model', serviceChoice({ providerId: 'my-gw', model: 'gpt-5' })],
+        ['model', serviceChoice({ providerId: 'my-gw', model: 'anthropic/claude-sonnet-4-5' })],
+      ])
     } finally {
       act(() => root.unmount())
       container.remove()

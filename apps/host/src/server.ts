@@ -5155,7 +5155,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       audited,
       auditFailed,
     })
-    const removingSessions = new Set<string>()
+    const removingSessions = new Map<string, { deviceId: string | undefined; dataScope: DataScope | undefined }>()
     /**
      * Everything Latch keeps for a session, removed the same way by every delete (one, or a batch of archived ones): the
      * harness's record (an ACP agent is asked to delete its own copy only where it offers that; an imported session's
@@ -5166,11 +5166,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      */
     async function removeSessionRecords(
       id: string,
-      options: { original?: boolean; beforeDelete?: () => Promise<void>; authorize?: () => void } = {},
+      options: {
+        original?: boolean
+        deviceId?: string
+        dataScope?: DataScope
+        beforeDelete?: () => Promise<void>
+        afterDelete?: () => Promise<void>
+        authorize?: () => void
+        suppressRefresh?: boolean
+      } = {},
     ): Promise<void> {
       // A second deletion must not drop the records while the first is checking or cleaning their files.
       if (removingSessions.has(id)) throw new AppError(409, 'request-in-progress', '这个会话正在删除，请稍后重试。')
-      removingSessions.add(id)
+      removingSessions.set(id, { deviceId: options.deviceId, dataScope: options.dataScope })
       try {
         memoryRefusals.delete(id)
         await keepWorktreePrivacy(id)
@@ -5178,6 +5186,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (owner && harnessHub.mayHaveStartedAgentChat(id)) await agentMentions.recordFirstMention(owner, id)
         await harnessHub.remove(id, {
           ...(options.original ? { original: true } : {}),
+          quiet: true,
           beforeDelete: async () => {
             await historyImports.beforeDelete(id)
             await options.beforeDelete?.()
@@ -5190,26 +5199,35 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             options.authorize?.()
           },
         })
-        await sideQuestions.forget('session', id).catch(() => log('已删除会话的旁支问题将在下次核对时清理。'))
-        await agentBatches?.forget('session', id)
-        await agentMentions.forget('session', id)
-        await conversationRefs.forget(id)
-        await promptQueues.forgetSession(id)
-        await questions.forgetSession(id)
+        const reviewChildren = sessionReviews.childSessionsOf(id)
         browserBroker.forgetSession(id)
         fileRoutes.forgetSession(id)
-        await attachmentStore.removeTask(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的附件'))
-        await fileReferences.remove(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的文件引用记录'))
-        const reviewChildren = sessionReviews.childSessionsOf(id)
-        await sessionReviews.deleteSession(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的审查记录'))
         sessionObservations.forget(id)
         forgetObservedHistory(id)
-        for (const childId of reviewChildren) {
-          if (!removingSessions.has(childId)) {
-            await removeSessionRecords(childId).catch(() => {})
+        pendingTasks.delete(id)
+        // `harnessHub.remove(..., { quiet: true })` already removed the session and suppressed driver SSE; keep SSE
+        // silent through store cleanup, review children, and optional worktree cleanup, then always emit one `refresh()`.
+        try {
+          await Promise.all([
+            sideQuestions.forget('session', id).catch(() => log('已删除会话的旁支问题将在下次核对时清理。')),
+            agentBatches?.forget('session', id),
+            agentMentions.forget('session', id),
+            conversationRefs.forget(id),
+            promptQueues.forgetSession(id),
+            questions.forgetSession(id),
+            attachmentStore.removeTask(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的附件')),
+            fileReferences.remove(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的文件引用记录')),
+            sessionReviews.deleteSession(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的审查记录')),
+          ])
+          for (const childId of reviewChildren) {
+            if (!removingSessions.has(childId)) {
+              await removeSessionRecords(childId, { suppressRefresh: true }).catch(() => {})
+            }
           }
+          await options.afterDelete?.()
+        } finally {
+          if (!options.suppressRefresh) refresh()
         }
-        refresh()
       } finally {
         removingSessions.delete(id)
       }
@@ -6249,8 +6267,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         agents: customAgents,
         migrateChats: migrateAgentChats,
         bindHarness: bindUnconfirmedHarness,
-        prepareSwitch: caller => async (agent, sessionId) => {
+        prepareSwitch: caller => async (agent, sessionId, options) => {
           const actor = agentAccess(caller, true)
+          if (options?.sameHarnessRecovery) {
+            if (!sessionId || !(await hub!.sessionStopReason(sessionId)))
+              throw new AppError(409, 'agent-harness-fixed', '当前对话仍可继续；只有在更换运行方式或原对话已停止接收输入时才能开启新对话。')
+          }
           if (sessionId) await assertChatMovable(sessionId)
           actor.authorize()
           agentAccess(caller)
@@ -8726,8 +8748,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
       refresh()
     }
-    function autoTeamDenied(): AppError {
-      return new AppError(409, 'auto-team-not-authorized', '当前回合没有自动组队权限。')
+    function autoTeamDenied(reason = '当前回合没有自动组队权限。'): AppError {
+      return new AppError(409, 'auto-team-not-authorized', reason)
     }
 
     async function projectWorktreeSupported(projectId: string): Promise<boolean> {
@@ -8769,7 +8791,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         throw new AppError(409, 'auto-team-project', '请为自动组队选择能创建独立工作树的项目。')
       if (choice.owner) {
         agentAccess(caller, true)
-        if (!codeDispatchGrant(choice.owner)) throw autoTeamDenied()
+        if (!codeDispatchGrant(choice.owner)) throw autoTeamDenied('请先在这个个人 Agent 的设置里开启「允许派活」后再使用自动组队。')
       }
       if (input.autoTeamEdits) recheck(caller, 'approve:standard')
       const acceptance = checkedAcceptance(input.acceptance)
@@ -8809,10 +8831,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** The lease belongs to a live run, the originating human input, the project, and the same current device. */
     function authorizeAutomaticTeam(turn: AutoTeamTurn, sessionId: string): void {
+      if (autoTeamTurns.get(sessionId) !== turn) throw autoTeamDenied('当前回合没有激活自动组队，请重新开启自动组队后发送。')
+      if (turn.expires <= now()) throw autoTeamDenied('本轮自动组队授权已超过 10 分钟有效期，请在新一轮消息中重新发起。')
       if (
-        autoTeamTurns.get(sessionId) !== turn
-        || turn.expires <= now()
-        || sessionLifecycle.stopping
+        sessionLifecycle.stopping
         || hub!.sessionRecord(sessionId)?.archived
         || hub!.pageOriginOf(sessionId)
         || hub!.automationOf(sessionId)
@@ -8820,27 +8842,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         || hub!.outsideStartOf(sessionId)
         || teams.memberOf(sessionId)
       )
-        throw autoTeamDenied()
+        throw autoTeamDenied('当前会话处于归档、无人值守、外部来源或团队成员状态，不能自动组队。')
       const { caller } = turn
       recheck(caller, 'run')
       if (turn.edits) recheck(caller, 'approve:standard')
       checkPrivateSession(caller, sessionId, true)
-      if (turn.specialists.length && !hub!.agentPrivate(sessionId)) throw autoTeamDenied()
+      if (turn.specialists.length && !hub!.agentPrivate(sessionId))
+        throw autoTeamDenied('包含个人 Agent 专员的自动组队只能在私有会话中运行。')
       if (turn.owner) {
         const granted = consultationTurns.forCodeRun(sessionId, turn.runId)
         const chat = customAgents.chat(turn.owner)
+        if (!codeDispatchGrant(turn.owner)) throw autoTeamDenied('这个个人 Agent 的「允许派活」已关闭，无法执行自动组队。')
         if (
           granted.owner !== turn.owner
           || granted.caller.device.id !== caller.device.id
           || granted.requestId !== turn.requestId
           || sessionOwner(sessionId) !== turn.owner
-          || !codeDispatchGrant(turn.owner)
           || !chat
           || ((chat.state !== 'ready' || chat.sessionId !== sessionId)
             && !(chat.state === 'starting' && customAgents.knowsChatStart(turn.owner, caller.device.id, turn.requestId)))
         )
-          throw autoTeamDenied()
-      } else if (sessionOwner(sessionId)) throw autoTeamDenied()
+          throw autoTeamDenied('自动组队仅限本人在个人 Agent 主对话中直接发送消息触发。')
+      } else if (sessionOwner(sessionId)) throw autoTeamDenied('个人 Agent 会话中的自动组队缺少本人当轮授权。')
     }
 
     async function maybeStartAutomaticTeam(
@@ -8883,7 +8906,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const alias = turn.specialistsByEntry.get(item.key)
         if (!alias) return undefined
         const selected = turn.specialists.find(option => option.alias === alias)
-        if (!selected) throw autoTeamDenied()
+        if (!selected) throw autoTeamDenied(`未授权的专员别名「${alias}」，请仅使用本轮已选的个人 Agent。`)
         return selected
       })
       turn.used = true
@@ -11092,21 +11115,31 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => handoffs.sessionDeleted(sessionId))
     // What a deleted session proposed and nobody decided goes with it, as does a change waiting for its card.
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
-      void workProposalRoutes.sessionDeleted(sessionId).catch(error => log(`会话 ${sessionId} 删除后提议没有更新：${errorText(error)}`))
+      void workProposalRoutes
+        .sessionDeleted(sessionId, { notify: () => !removingSessions.has(sessionId) })
+        .catch(error => log(`会话 ${sessionId} 删除后提议没有更新：${errorText(error)}`))
     })
     // A deleted session leaves its 待办; an archived one stays in it.
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
       if (!workItems.itemOf(sessionId)) return
       void workItems
         .dropSessions(new Set([sessionId]))
-        .then(left => left.forEach(item => itemChanged(item, [])))
+        .then(left => {
+          for (const item of left) {
+            // While `removeSessionRecords` is finishing post-delete worktree cleanup, keep SSE quiet until its single `refresh()`.
+            if (removingSessions.has(sessionId)) sessionFollows.itemChanged(item)
+            else itemChanged(item, [])
+          }
+        })
         .catch(error => log(`会话 ${sessionId} 删除后待办没有更新：${errorText(error)}`))
     })
     // A session that ended keeps no way to the browser tools, whatever process of it is still running.
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => toolGateway?.revokeSession(sessionId, 'deleted'))
     lifecycleListeners.on('sessionArchived', ({ sessionId }) => toolGateway?.revokeSession(sessionId, 'archived'))
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
-      void automations.sessionDeleted(sessionId).catch(error => log(`会话 ${sessionId} 删除后定时结果没有更新：${errorText(error)}`))
+      void automations
+        .sessionDeleted(sessionId, { notify: () => !removingSessions.has(sessionId) })
+        .catch(error => log(`会话 ${sessionId} 删除后定时结果没有更新：${errorText(error)}`))
     })
     /**
      * One fair reader-writer lock per project ID (`'default'` for the start directory): concurrent normal session
@@ -12581,6 +12614,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!isProviderKind(record.kind)) return undefined
       const apiKey = keyFor(record)
       const models = record.models.length ? [...record.models] : [record.defaultModel]
+      const wired = wiredModel(record)
+      const managedLoopback = Boolean(wired?.service && !wired.address)
       return {
         kind: record.kind,
         baseURL: record.baseURL,
@@ -12588,6 +12623,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         models,
         ...(record.modelCapabilities ? { modelCapabilities: structuredClone(record.modelCapabilities) } : {}),
         fingerprint: providerFingerprint(record),
+        ...(managedLoopback ? { managedLoopback: true as const } : {}),
       }
     }
 
@@ -17737,6 +17773,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         sessionId?: string
         folderId?: string
         bundleId?: string
+        common?: string
         reason: 'orphan' | 'leftover-ttl' | 'archived-ttl' | 'session-delete' | 'room-delete' | 'room-retire' | 'batch-cleanup'
         allowMergedClean: boolean
         markSessionRemoved?: boolean
@@ -17744,17 +17781,25 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
     ): Promise<{ removed: true; discarded: number; branch: 'deleted' | 'kept' | 'none'; branchName?: string } | { removed: false }> {
       if (worktrees.busy(path)) return { removed: false }
-      const common = await worktrees.common(path).catch(() => undefined)
+      const common = meta.common ?? (await worktrees.common(path).catch(() => undefined))
       if (!common) return { removed: false }
       const leave = repositoryHolds.enter()
       try {
         const release = repositoryHolds.take(common, 'worktree-remove')
         if (!release) return { removed: false }
         try {
-          if (await turnIn(path)) return { removed: false }
-          const owners = await worktreeSessions(path)
-          const worktreeDirectory = await canonicalPath(path).catch(() => undefined)
-          if (!worktreeDirectory) return { removed: false }
+          const requireLeftover = !meta.markSessionRemoved && !meta.checkBatch
+          const isLeftoverOwner = async (): Promise<boolean> => {
+            const owner = await worktrees.sessionOf(path)
+            return !owner || (await worktreeOwner(owner)).state === 'leftover'
+          }
+          const [hasTurn, owners, worktreeDirectory, leftoverOk] = await Promise.all([
+            turnIn(path),
+            worktreeSessions(path),
+            canonicalPath(path).catch(() => undefined),
+            requireLeftover ? isLeftoverOwner() : Promise.resolve(true),
+          ])
+          if (hasTurn || !worktreeDirectory || !leftoverOk) return { removed: false }
           if (terminals.openIn(owners) || terminals.openInside(worktreeDirectory)) return { removed: false }
           const outcome = await worktrees.removeAutoClean(path, {
             directory: worktreeDirectory,
@@ -17763,6 +17808,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               if (await turnIn(path)) throw new AppError(409, 'worktree-turn-running', '这个工作树里有一轮正在运行。')
               if (terminals.openIn(owners) || terminals.openInside(worktreeDirectory))
                 throw new AppError(409, 'worktree-terminal-open', '这个工作树还有打开的终端。')
+              if (requireLeftover && !(await isLeftoverOwner()))
+                throw new AppError(409, 'worktree-owned', '这个工作树仍被活跃会话使用，已保留。')
               if (meta.checkBatch) await meta.checkBatch()
               const tier = facts.tier === 'merged-clean' ? ('merged-clean' as const) : ('pristine' as const)
               await audited({
@@ -17874,6 +17921,33 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /**
+     * Runs per-slot worktree tasks in parallel across distinct Git repositories while keeping slots sharing the same
+     * `commonDir` serial (avoiding repository lock contention) and preserving the original input order.
+     */
+    async function runByCommonDir<T, R>(
+      items: readonly T[],
+      pathOf: (item: T) => string,
+      run: (item: T, common: string | undefined) => Promise<R>,
+    ): Promise<R[]> {
+      if (items.length <= 1) return items.length ? [await run(items[0]!, undefined)] : []
+      const commons = await Promise.all(items.map(item => worktrees.common(pathOf(item)).catch(() => undefined)))
+      const groups = new Map<string, number[]>()
+      for (let index = 0; index < items.length; index++) {
+        const key = commons[index] ?? pathOf(items[index]!)
+        const bucket = groups.get(key)
+        if (bucket) bucket.push(index)
+        else groups.set(key, [index])
+      }
+      const results = new Array<R>(items.length)
+      await Promise.all(
+        [...groups.values()].map(async indices => {
+          for (const index of indices) results[index] = await run(items[index]!, commons[index])
+        }),
+      )
+      return results
+    }
+
+    /**
      * Removes a Latch worktree of `record` (the session's, or a leftover with no session): in the project's queue, with
      * the repository held against delivery, refused while a turn runs there. The audit record comes before Git runs;
      * the same request gets the same answer.
@@ -17885,7 +17959,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       path: string,
       sessionId: string | undefined,
       body: z.infer<typeof removeWorktreeSchema>,
-      meta?: { folderId?: string; bundleId?: string },
+      meta?: {
+        folderId?: string
+        bundleId?: string
+        common?: string
+        skipProjectLock?: boolean
+        suppressRefresh?: boolean
+        affectedSessions?: Set<string>
+      },
     ): Promise<WorktreeRemoval> {
       requireScope(caller, 'run')
       if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
@@ -17904,134 +17985,142 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ...(meta?.bundleId ? { bundleId: meta.bundleId } : {}),
         ...(folderId ? { folderId } : {}),
       }
-      const removal = (): Promise<WorktreeRemoval> =>
-        projectExclusive(record.id, caller, 'run', async () => {
-          if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
-          if (sessionId) {
-            checkPrivateSession(caller, sessionId)
-            // Git removed it before and only the session's record was left: finish that.
-            const done = !existsSync(path) && earlierRemoval({ worktreeHash: sha256Hex(path) })
-            if (done) {
-              await hub!.worktreeRemoved(sessionId, folderId)
-              refresh(sessionId)
-              return done
-            }
-            // Git removed it but the Host stopped before the result was recorded (the marker went with the folder):
-            // finish from the record written before Git ran, and say whether its branch is still there.
-            const begun = !existsSync(path) && audit.worktreeRemovalBegun(sha256Hex(path))
-            if (begun && begun.detail.sessionId === sessionId) {
-              const sourceFolder =
-                (folderId ? record.folders.find(f => f.id === folderId)?.path : undefined) ?? record.folders[0]?.path ?? record.path
-              const wtName = meta?.bundleId ?? basename(path)
-              const left = begun.detail.ownBranch === true ? await worktrees.branchLeft(sourceFolder, wtName) : undefined
-              const branch = begun.detail.ownBranch !== true ? ('none' as const) : left === false ? ('deleted' as const) : ('kept' as const)
-              await audited(
-                {
-                  action: 'worktree.result',
-                  actor: actorOf(caller),
-                  target: sessionId,
-                  stepup: 'none',
-                  detail: { ...target, outcome: 'removed', branch },
-                },
-                res,
-              )
-              await hub!.worktreeRemoved(sessionId, folderId)
-              refresh(sessionId)
-              return { removed: true as const, discarded: 0, branch, ...(folderId ? { folderId } : {}) }
-            }
-            if ((await worktrees.sessionOf(path)) !== sessionId)
-              throw new AppError(409, 'worktree-owned', '这个工作树已不属于这个会话，没有改动。')
-          } else {
-            const owner = await worktrees.sessionOf(path)
-            if (owner && (await worktreeOwner(owner)).state !== 'leftover')
-              throw new AppError(409, 'worktree-owned', '这个工作树属于一个会话，请在那个会话的菜单里移除它。')
+      const markWorktreeRemoved = async (id: string) => {
+        const affected = await hub!.worktreeRemoved(id, folderId, meta?.suppressRefresh ? { quiet: true } : undefined)
+        if (meta?.affectedSessions) for (const sid of affected) meta.affectedSessions.add(sid)
+      }
+      const notify = () => {
+        if (!meta?.suppressRefresh) refresh(sessionId)
+      }
+      const execute = async (): Promise<WorktreeRemoval> => {
+        if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
+        if (sessionId) {
+          checkPrivateSession(caller, sessionId)
+          // Git removed it before and only the session's record was left: finish that.
+          const done = !existsSync(path) && earlierRemoval({ worktreeHash: sha256Hex(path) })
+          if (done) {
+            await markWorktreeRemoved(sessionId)
+            notify()
+            return done
           }
-          const release = repositoryHolds.take(await worktrees.common(path), 'worktree-remove')
-          if (!release) throw new AppError(409, 'worktree-busy', '这个仓库正在进行交付操作，等它结束后再试。')
-          try {
-            const refuseTurn = async () => {
-              if (await turnIn(path)) throw new AppError(409, 'worktree-turn-running', '这个工作树里有一轮正在运行，结束后再试。')
-            }
-            const owners = await worktreeSessions(path)
-            const worktreeDirectory = await canonicalPath(path)
-            const refuseTerminal = () => {
-              if (terminals.openIn(owners) || terminals.openInside(worktreeDirectory))
-                throw new AppError(409, 'worktree-terminal-open', '这个工作树还有打开的终端，关闭后再移除。')
-            }
-            await refuseTurn()
-            let recorded = false
-            // No await between this check and remove(), which marks the worktree as removing: no terminal opens after it.
-            refuseTerminal()
-            const removing = worktrees.remove(path, {
-              directory: worktreeDirectory,
-              ...(body.discard !== undefined ? { discard: body.discard } : {}),
-              ...(body.digest !== undefined ? { digest: body.digest } : {}),
-              ...(body.deleteBranch ? { deleteBranch: true } : {}),
-              audit: async facts => {
-                await refuseTurn()
-                refuseTerminal()
-                recheck(caller, 'run')
-                recorded = true
-                await audited({
-                  action: 'worktree.remove',
-                  actor: actorOf(caller),
-                  target: sessionId ?? record.id,
-                  stepup: 'none',
-                  detail: {
-                    ...target,
-                    staged: facts.staged,
-                    unstaged: facts.unstaged,
-                    untracked: facts.untracked,
-                    ignored: facts.ignored,
-                    forced: facts.files > 0,
-                    ownBranch: facts.ownBranch,
-                    deleteBranch: body.deleteBranch === true,
-                    merged: facts.merged?.into ?? 'none',
-                    ...(facts.ahead !== undefined ? { ahead: facts.ahead } : {}),
-                    ...(facts.unpushed !== undefined ? { unpushed: facts.unpushed } : {}),
-                  },
-                })
-              },
-            })
-            const removed = await removing.catch(async (error: unknown) => {
-              if (recorded)
-                await audited(
-                  {
-                    action: 'worktree.result',
-                    actor: actorOf(caller),
-                    target: sessionId ?? record.id,
-                    stepup: 'none',
-                    detail: { ...target, outcome: 'failed' },
-                  },
-                  res,
-                )
-              throw error
-            })
-            const discarded = removed.facts.files + removed.facts.ignored
-            // Recorded before the session is marked, so a retry can finish marking it if that fails.
+          // Git removed it but the Host stopped before the result was recorded (the marker went with the folder):
+          // finish from the record written before Git ran, and say whether its branch is still there.
+          const begun = !existsSync(path) && audit.worktreeRemovalBegun(sha256Hex(path))
+          if (begun && begun.detail.sessionId === sessionId) {
+            const sourceFolder =
+              (folderId ? record.folders.find(f => f.id === folderId)?.path : undefined) ?? record.folders[0]?.path ?? record.path
+            const wtName = meta?.bundleId ?? basename(path)
+            const left = begun.detail.ownBranch === true ? await worktrees.branchLeft(sourceFolder, wtName) : undefined
+            const branch = begun.detail.ownBranch !== true ? ('none' as const) : left === false ? ('deleted' as const) : ('kept' as const)
             await audited(
               {
                 action: 'worktree.result',
                 actor: actorOf(caller),
-                target: sessionId ?? record.id,
+                target: sessionId,
                 stepup: 'none',
-                detail: { ...target, outcome: 'removed', branch: removed.branch, discarded },
+                detail: { ...target, outcome: 'removed', branch },
               },
               res,
             )
-            if (sessionId) await hub!.worktreeRemoved(sessionId, folderId)
-            refresh(sessionId)
-            return {
-              removed: true as const,
-              discarded,
-              branch: removed.branch,
-              ...(removed.branchName ? { branchName: removed.branchName } : {}),
-              ...(folderId ? { folderId } : {}),
-            }
-          } finally {
-            release()
+            await markWorktreeRemoved(sessionId)
+            notify()
+            return { removed: true as const, discarded: 0, branch, ...(folderId ? { folderId } : {}) }
           }
-        })
+          if ((await worktrees.sessionOf(path)) !== sessionId)
+            throw new AppError(409, 'worktree-owned', '这个工作树已不属于这个会话，没有改动。')
+        } else {
+          const owner = await worktrees.sessionOf(path)
+          if (owner && (await worktreeOwner(owner)).state !== 'leftover')
+            throw new AppError(409, 'worktree-owned', '这个工作树属于一个会话，请在那个会话的菜单里移除它。')
+        }
+        const release = repositoryHolds.take(meta?.common ?? (await worktrees.common(path)), 'worktree-remove')
+        if (!release) throw new AppError(409, 'worktree-busy', '这个仓库正在进行交付操作，等它结束后再试。')
+        try {
+          const refuseTurn = async () => {
+            if (await turnIn(path)) throw new AppError(409, 'worktree-turn-running', '这个工作树里有一轮正在运行，结束后再试。')
+          }
+          const owners = await worktreeSessions(path)
+          const worktreeDirectory = await canonicalPath(path)
+          const refuseTerminal = () => {
+            if (terminals.openIn(owners) || terminals.openInside(worktreeDirectory))
+              throw new AppError(409, 'worktree-terminal-open', '这个工作树还有打开的终端，关闭后再移除。')
+          }
+          await refuseTurn()
+          let recorded = false
+          // No await between this check and remove(), which marks the worktree as removing: no terminal opens after it.
+          refuseTerminal()
+          const removing = worktrees.remove(path, {
+            directory: worktreeDirectory,
+            ...(body.discard !== undefined ? { discard: body.discard } : {}),
+            ...(body.digest !== undefined ? { digest: body.digest } : {}),
+            ...(body.deleteBranch ? { deleteBranch: true } : {}),
+            audit: async facts => {
+              await refuseTurn()
+              refuseTerminal()
+              recheck(caller, 'run')
+              recorded = true
+              await audited({
+                action: 'worktree.remove',
+                actor: actorOf(caller),
+                target: sessionId ?? record.id,
+                stepup: 'none',
+                detail: {
+                  ...target,
+                  staged: facts.staged,
+                  unstaged: facts.unstaged,
+                  untracked: facts.untracked,
+                  ignored: facts.ignored,
+                  forced: facts.files > 0,
+                  ownBranch: facts.ownBranch,
+                  deleteBranch: body.deleteBranch === true,
+                  merged: facts.merged?.into ?? 'none',
+                  ...(facts.ahead !== undefined ? { ahead: facts.ahead } : {}),
+                  ...(facts.unpushed !== undefined ? { unpushed: facts.unpushed } : {}),
+                },
+              })
+            },
+          })
+          const removed = await removing.catch(async (error: unknown) => {
+            if (recorded)
+              await audited(
+                {
+                  action: 'worktree.result',
+                  actor: actorOf(caller),
+                  target: sessionId ?? record.id,
+                  stepup: 'none',
+                  detail: { ...target, outcome: 'failed' },
+                },
+                res,
+              )
+            throw error
+          })
+          const discarded = removed.facts.files + removed.facts.ignored
+          // Recorded before the session is marked, so a retry can finish marking it if that fails.
+          await audited(
+            {
+              action: 'worktree.result',
+              actor: actorOf(caller),
+              target: sessionId ?? record.id,
+              stepup: 'none',
+              detail: { ...target, outcome: 'removed', branch: removed.branch, discarded },
+            },
+            res,
+          )
+          if (sessionId) await markWorktreeRemoved(sessionId)
+          notify()
+          return {
+            removed: true as const,
+            discarded,
+            branch: removed.branch,
+            ...(removed.branchName ? { branchName: removed.branchName } : {}),
+            ...(folderId ? { folderId } : {}),
+          }
+        } finally {
+          release()
+        }
+      }
+      const removal = (): Promise<WorktreeRemoval> =>
+        meta?.skipProjectLock ? execute() : projectExclusive(record.id, caller, 'run', execute)
       const answer = (async () => {
         try {
           return await removal()
@@ -18056,54 +18145,86 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       storedSlots: ReadonlyArray<{ folderId: string; folderName: string; path: string; bundleId?: string; removed?: true }>,
       requestId: string,
       picks: ReadonlyArray<z.infer<typeof removeWorktreeSlotSchema>>,
+      options?: { suppressRefresh?: boolean },
     ): Promise<WorktreeBatchRemovalResult> {
-      const results: WorktreeSlotRemovalResult[] = []
+      const seenFolders = new Set<string>()
+      const targets = picks.flatMap(pick => {
+        if (seenFolders.has(pick.folderId)) return []
+        seenFolders.add(pick.folderId)
+        const slot = storedSlots.find(s => s.folderId === pick.folderId)
+        return slot && !slot.removed ? [{ pick, slot }] : []
+      })
+      if (!targets.length) return { results: [], removedCount: 0, keptCount: 0, branchesDeleted: 0 }
+      const affectedSessions = new Set<string>()
+      const results = await projectExclusive(record.id, caller, 'run', () =>
+        runByCommonDir(
+          targets,
+          item => item.slot.path,
+          async ({ pick, slot }, common): Promise<WorktreeSlotRemovalResult> => {
+            const name = slot.bundleId ?? basename(slot.path)
+            try {
+              const outcome = await removeWorktree(
+                caller,
+                res,
+                record,
+                slot.path,
+                sessionId,
+                {
+                  requestId: derivedUuid(['wt-slot-remove', requestId, pick.folderId]),
+                  ...(pick.discard !== undefined ? { discard: pick.discard } : {}),
+                  ...(pick.digest !== undefined ? { digest: pick.digest } : {}),
+                  ...(pick.deleteBranch ? { deleteBranch: true } : {}),
+                  folderId: slot.folderId,
+                },
+                {
+                  folderId: slot.folderId,
+                  bundleId: slot.bundleId,
+                  ...(common ? { common } : {}),
+                  skipProjectLock: true,
+                  suppressRefresh: true,
+                  affectedSessions,
+                },
+              )
+              return {
+                folderId: slot.folderId,
+                folderName: slot.folderName,
+                name,
+                removed: true,
+                discarded: outcome.discarded,
+                branch: outcome.branch,
+                ...(outcome.branchName ? { branchName: outcome.branchName } : {}),
+              }
+            } catch (error) {
+              return {
+                folderId: slot.folderId,
+                folderName: slot.folderName,
+                name,
+                removed: false,
+                discarded: 0,
+                branch: 'none',
+                error: error instanceof Error ? error.message : String(error),
+                ...(error instanceof AppError ? { code: error.code } : {}),
+              }
+            }
+          },
+        ),
+      )
       let removedCount = 0
       let keptCount = 0
       let branchesDeleted = 0
-      for (const pick of picks) {
-        const slot = storedSlots.find(s => s.folderId === pick.folderId)
-        if (!slot || slot.removed) continue
-        const name = slot.bundleId ?? basename(slot.path)
-        try {
-          const outcome = await removeWorktree(
-            caller,
-            res,
-            record,
-            slot.path,
-            sessionId,
-            {
-              requestId: derivedUuid(['wt-slot-remove', requestId, pick.folderId]),
-              ...(pick.discard !== undefined ? { discard: pick.discard } : {}),
-              ...(pick.digest !== undefined ? { digest: pick.digest } : {}),
-              ...(pick.deleteBranch ? { deleteBranch: true } : {}),
-              folderId: slot.folderId,
-            },
-            { folderId: slot.folderId, bundleId: slot.bundleId },
-          )
+      for (const item of results) {
+        if (item.removed) {
           removedCount += 1
-          if (outcome.branch === 'deleted') branchesDeleted += 1
-          results.push({
-            folderId: slot.folderId,
-            folderName: slot.folderName,
-            name,
-            removed: true,
-            discarded: outcome.discarded,
-            branch: outcome.branch,
-            ...(outcome.branchName ? { branchName: outcome.branchName } : {}),
-          })
-        } catch (error) {
+          if (item.branch === 'deleted') branchesDeleted += 1
+        } else {
           keptCount += 1
-          results.push({
-            folderId: slot.folderId,
-            folderName: slot.folderName,
-            name,
-            removed: false,
-            discarded: 0,
-            branch: 'none',
-            error: error instanceof Error ? error.message : String(error),
-            ...(error instanceof AppError ? { code: error.code } : {}),
-          })
+        }
+      }
+      if (!options?.suppressRefresh && removedCount > 0) {
+        if (affectedSessions.size > 0) {
+          for (const sid of affectedSessions) refresh(sid)
+        } else {
+          refresh(sessionId)
         }
       }
       return { results, removedCount, keptCount, branchesDeleted }
@@ -20388,7 +20509,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         approvals,
         {
           isPrivate,
-          queuedNext: !ACTIVE_STATUSES.has(summary.status) && hasQueuedNext(id),
+          queuedNext: !ACTIVE_STATUSES.has(summary.status) && promptQueues.pendingIn(id, approvals.length > 0 ? undefined : summary),
           prNotice: prNoticeOf(id),
           settledApprovalIds: approvals.length
             ? approvals.filter(approval => harnessHub.receipts.approval(approval.id) !== undefined).map(approval => approval.id)
@@ -20559,6 +20680,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         for (const item of results) {
           const { sessionId } = item
           if (item.kind === 'error') {
+            // If this session is actively inside `removeSessionRecords` (waiting on post-delete worktree cleanup),
+            // suppress the premature fallback refresh; `removeSessionRecords` emits the single atomic `refresh()` once done.
+            if (removingSessions.has(sessionId)) continue
             // Deleted or unreadable: one refresh per batch lets clients resync from the snapshot.
             for (const stream of streams.values()) if (stream.sessionId === sessionId) stream.delta?.clear()
             sessionObservations.forget(sessionId)
@@ -20735,9 +20859,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ),
         )
         const observed = new Map(results.flatMap(item => (item.kind === 'detail' ? [[item.sessionId, item.detail] as const] : [])))
+        const observedHeads = new Map(
+          results.flatMap(item =>
+            item.kind === 'summary' ? [[item.sessionId, { summary: item.summary, approvals: item.approvals }] as const] : [],
+          ),
+        )
         for (const { sessionId } of results)
           void promptQueues
-            .changed(sessionId, running.has(sessionId), observed.get(sessionId))
+            .changed(sessionId, running.has(sessionId), observed.get(sessionId), observedHeads.get(sessionId))
             .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
         // An unreadable session may have gone with its decisions. Ordinary display updates do not need another full scan.
         if (anyAttentionChanged || fallback) schedulePush()
@@ -20785,6 +20914,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function queueChange(sessionId?: string): void {
+      if (sessionId && removingSessions.has(sessionId)) return
       followTouched?.(sessionId)
       if (sessionId) itemReviewChanges.touch(sessionId)
       const nextRevision = ++revision
@@ -20945,10 +21075,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         const approvals = await decorateAll(rawApprovals, [...listedTasks])
+        const taskById = new Map(listedTasks.map(task => [task.id, task]))
+        const approvalSessionIds = new Set(approvals.map(approval => approval.sessionId))
+        const taskHasQueuedNext = (sessionId: string): boolean => {
+          const summary = approvalSessionIds.has(sessionId) ? undefined : taskById.get(sessionId)
+          return summary ? promptQueues.pendingIn(sessionId, summary) : hasQueuedNext(sessionId)
+        }
         const proposalRows = new Map(workItems.proposals().map(row => [row.id, row]))
         const teamSummaries = teamRoutes.summaries('all')
         const prNotices = harnessHub.followedPrs().flatMap(sessionId => prNoticeOf(sessionId) ?? [])
-        const excerptIds = notifications.pendingExcerptSessions(listedTasks, hasQueuedNext, teamSummaries)
+        const excerptIds = notifications.pendingExcerptSessions(listedTasks, taskHasQueuedNext, teamSummaries)
         const replyExcerpts = new Map<string, string>()
         if (excerptIds.length > 0) {
           await Promise.all(
@@ -20988,7 +21124,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           tasks: listedTasks,
           approvals,
           questions: looked(id => questions.waiting(id)),
-          hasQueuedNext: looked(hasQueuedNext),
+          hasQueuedNext: looked(taskHasQueuedNext),
           workProposals: inputs.workProposals,
           isProposalPrivate: looked(id => {
             const row = proposalRows.get(id)
@@ -22336,6 +22472,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       // New topics of 通用 use its configured Harness in its fixed home; ordinary Code sessions choose their own context.
       if (!input.autoTeam && (input.autoTeamAgents || input.autoTeamEdits)) throw autoTeamDenied()
+      if (input.autoTeam && (input.fileRefs?.length || input.attachmentIds?.length))
+        throw autoTeamDenied('自行组队只接收文字，请先移除附件和文件引用。')
       if (
         input.autoTeam
         && (input.editOf
@@ -22349,8 +22487,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || teamMember
           || seed
           || privateFrom
-          || input.fileRefs?.length
-          || input.attachmentIds?.length
           || mentionsConversationReference(input.prompt)
           || (input.worktree && input.worktree !== true && input.worktree.from === 'pr'))
       )
@@ -23526,14 +23662,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       let auto: AutoTeamInput | undefined
       if (!input.autoTeam && (input.autoTeamAgents || input.autoTeamEdits)) throw autoTeamDenied()
       if (input.autoTeam) {
+        if (input.fileRefs?.length || input.attachmentIds?.length) throw autoTeamDenied('自行组队只接收文字，请先移除附件和文件引用。')
         if (
           input.queue
           || input.steer
           || input.teamRequest
           || input.teamSplit
           || input.freshContext
-          || input.fileRefs?.length
-          || input.attachmentIds?.length
           || withoutPrivateContext
           || carriesOutsideContent
           || unattended
@@ -24738,7 +24873,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (method === 'DELETE' && !action) {
         requireScope(caller, 'run')
-        await assertSessionAccess(caller, id)
+        try {
+          await assertSessionAccess(caller, id)
+        } catch (cause) {
+          // A same-device retry under the same dataScope arriving while post-delete worktree cleanup is still finishing gets 409 instead of 404.
+          const active = removingSessions.get(id)
+          if (
+            cause instanceof AppError
+            && cause.status === 404
+            && active?.deviceId !== undefined
+            && active.deviceId === caller.device.id
+            && active.dataScope === caller.device.dataScope
+          )
+            throw new AppError(409, 'request-in-progress', '这个会话正在删除，请稍后重试。')
+          throw cause
+        }
         // Some older HTTP/1 clients set a JSON content type even on a DELETE with no body.
         const empty =
           req.headers['content-length'] === '0'
@@ -24791,8 +24940,114 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             recheckDeletion()
           }
         }
+        let worktreeResult: WorktreeBatchRemovalResult | undefined
+        const afterDelete =
+          worktreeDelete && worktreeDelete.mode !== 'keep' && worktreeMeta.length
+            ? async () => {
+                const record = worktreeWorkspaceId ? savedProject(worktreeWorkspaceId) : undefined
+                if (worktreeDelete.mode === 'selected' && worktreeDelete.slots?.length) {
+                  const buildFailedSlots = (message: string, code?: string): WorktreeBatchRemovalResult => {
+                    const seen = new Set<string>()
+                    const failedSlots = worktreeDelete.slots!.flatMap(pick => {
+                      if (seen.has(pick.folderId)) return []
+                      seen.add(pick.folderId)
+                      const slot = worktreeMeta.find(s => s.folderId === pick.folderId)
+                      if (!slot) return []
+                      return [
+                        {
+                          folderId: slot.folderId,
+                          folderName: slot.folderName,
+                          name: slot.bundleId ?? basename(slot.path),
+                          removed: false,
+                          discarded: 0,
+                          branch: 'none' as const,
+                          error: message,
+                          ...(code ? { code } : {}),
+                        },
+                      ]
+                    })
+                    return { results: failedSlots, removedCount: 0, keptCount: failedSlots.length, branchesDeleted: 0 }
+                  }
+                  if (!record) {
+                    worktreeResult = buildFailedSlots('找不到所属项目，工作树已保留。', 'workspace-not-found')
+                    return
+                  }
+                  try {
+                    worktreeResult = await releaseSessionWorktreeSlots(
+                      caller,
+                      res,
+                      record,
+                      undefined,
+                      worktreeMeta,
+                      worktreeDelete.requestId,
+                      worktreeDelete.slots,
+                      { suppressRefresh: true },
+                    )
+                  } catch (cause) {
+                    const message = cause instanceof Error ? cause.message : String(cause)
+                    const code = cause instanceof AppError ? cause.code : undefined
+                    worktreeResult = buildFailedSlots(message, code)
+                  }
+                } else if (worktreeDelete.mode === 'clean') {
+                  const results = await runByCommonDir(
+                    worktreeMeta,
+                    slot => slot.path,
+                    async (slot, common): Promise<WorktreeSlotRemovalResult> => {
+                      const name = slot.bundleId ?? basename(slot.path)
+                      const reclaimed = await autoReclaimCleanSlot(slot.path, {
+                        workspaceId: worktreeWorkspaceId,
+                        sessionId: id,
+                        folderId: slot.folderId,
+                        bundleId: slot.bundleId,
+                        ...(common ? { common } : {}),
+                        reason: 'session-delete',
+                        allowMergedClean: true,
+                      })
+                      if (reclaimed.removed) {
+                        return {
+                          folderId: slot.folderId,
+                          folderName: slot.folderName,
+                          name,
+                          removed: true,
+                          discarded: reclaimed.discarded,
+                          branch: reclaimed.branch,
+                          ...(reclaimed.branchName ? { branchName: reclaimed.branchName } : {}),
+                        }
+                      }
+                      return {
+                        folderId: slot.folderId,
+                        folderName: slot.folderName,
+                        name,
+                        removed: false,
+                        discarded: 0,
+                        branch: 'kept',
+                      }
+                    },
+                  )
+                  let removedCount = 0
+                  let keptCount = 0
+                  let branchesDeleted = 0
+                  for (const item of results) {
+                    if (item.removed) {
+                      removedCount += 1
+                      if (item.branch === 'deleted') branchesDeleted += 1
+                    } else {
+                      keptCount += 1
+                    }
+                  }
+                  worktreeResult = { results, removedCount, keptCount, branchesDeleted }
+                }
+              }
+            : undefined
         try {
-          await removeSessionRecords(id, { ...(original ? { original: true } : {}), beforeDelete, authorize: recheckDeletion })
+          await removeSessionRecords(id, {
+            ...(original ? { original: true } : {}),
+            deviceId: caller.device.id,
+            dataScope: caller.device.dataScope,
+            beforeDelete,
+            ...(afterDelete ? { afterDelete } : {}),
+            authorize: recheckDeletion,
+          })
         } catch (cause) {
           if (removed === undefined) throw cause
           recheck(caller, 'run')
@@ -24800,54 +25055,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!projectFiles(caller)) throw cause
           const failure = cause instanceof AppError ? cause : new AppError(500, 'internal-error', '操作未完成，请刷新确认状态后重试')
           throw new AppError(failure.status, failure.code, failure.message, { ...failure.details, temporaryOutputsRemoved: removed })
-        }
-        let worktreeResult: WorktreeBatchRemovalResult | undefined
-        if (worktreeDelete && worktreeDelete.mode !== 'keep' && worktreeMeta.length) {
-          const record = worktreeWorkspaceId ? savedProject(worktreeWorkspaceId) : undefined
-          if (worktreeDelete.mode === 'selected' && record && worktreeDelete.slots?.length) {
-            worktreeResult = await releaseSessionWorktreeSlots(
-              caller,
-              res,
-              record,
-              undefined,
-              worktreeMeta,
-              worktreeDelete.requestId,
-              worktreeDelete.slots,
-            )
-          } else if (worktreeDelete.mode === 'clean') {
-            const results: WorktreeSlotRemovalResult[] = []
-            let removedCount = 0
-            let keptCount = 0
-            let branchesDeleted = 0
-            for (const slot of worktreeMeta) {
-              const name = slot.bundleId ?? basename(slot.path)
-              const reclaimed = await autoReclaimCleanSlot(slot.path, {
-                workspaceId: worktreeWorkspaceId,
-                sessionId: id,
-                folderId: slot.folderId,
-                bundleId: slot.bundleId,
-                reason: 'session-delete',
-                allowMergedClean: true,
-              })
-              if (reclaimed.removed) {
-                removedCount += 1
-                if (reclaimed.branch === 'deleted') branchesDeleted += 1
-                results.push({
-                  folderId: slot.folderId,
-                  folderName: slot.folderName,
-                  name,
-                  removed: true,
-                  discarded: reclaimed.discarded,
-                  branch: reclaimed.branch,
-                  ...(reclaimed.branchName ? { branchName: reclaimed.branchName } : {}),
-                })
-              } else {
-                keptCount += 1
-                results.push({ folderId: slot.folderId, folderName: slot.folderName, name, removed: false, discarded: 0, branch: 'kept' })
-              }
-            }
-            worktreeResult = { results, removedCount, keptCount, branchesDeleted }
-          }
         }
         json(res, { deleted: true, ...(worktreeResult ? { worktrees: worktreeResult } : {}) })
         return true
@@ -25195,7 +25402,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 )
               )
                 throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内。')
-              prior = selectedOption.currentValue
+              prior =
+                current.startChoices?.find(
+                  row => row.configId === input.configId || (changingMode && (row.configId === LADDER_MODE || row.category === 'mode')),
+                )?.value ?? selectedOption.currentValue
             }
           }
           const apply = async () => {
@@ -25209,6 +25419,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               const landed = isAutoContinue
                 ? (actual.autoContinue === true ? 'true' : 'false') === input.value
                 : actual.config?.some(row => row.id === input.configId && row.currentValue === input.value) === true
+                  || actual.startChoices?.some(choice => choice.configId === input.configId && choice.value === input.value) === true
               if (!landed) throw new AppError(503, 'config-outcome-unknown', 'Agent 尚未确认采用所选配置，请查询原请求。')
             }
           }
@@ -26955,8 +27166,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (confirmed) {
           if (confirmed.found) next.confirmedCommand = confirmed.found
           else delete next.confirmedCommand
-          // What runs is the person's choice from here: no earlier definition's sessions continue on it, and no start moves it.
-          delete next.migratedFrom
+          // An owner-confirmed update carries sessions confirmed on the prior confirmed definition forward, while marking
+          // `routeKept` so automatic preset migrations do not overwrite the owner's choice.
+          if (current.confirmedCommand !== undefined && !legacy) {
+            next.migratedFrom = {
+              command: current.command,
+              args: [...current.args],
+              confirmedCommand: current.confirmedCommand,
+              env: { ...current.env },
+            }
+          } else {
+            delete next.migratedFrom
+          }
           next.routeKept = true
         }
         const hash = changed || stepup !== 'none' ? checkAgent(next) : undefined

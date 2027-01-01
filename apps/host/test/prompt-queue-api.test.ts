@@ -824,7 +824,7 @@ describe('queue one-click resume and batch clear HTTP routes', () => {
     )
   })
   it('clears dropped items or the full queue via POST /queue/clear and records task.prompt.cleared audit', async () => {
-    const { host, owner, phone, release, path, detail } = await fixture()
+    const { host, owner, phone, calls, release, path, detail } = await fixture()
     await phone.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'From phone', queue: true, requestId: randomUUID() } })
     await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'From owner', queue: true, requestId: randomUUID() } })
     await owner.json(`devices/${phone.id}`, { method: 'PATCH', body: { scopes: ['view'] } })
@@ -838,16 +838,23 @@ describe('queue one-click resume and batch clear HTTP routes', () => {
     expect(droppedClear).toEqual({ removed: true, count: 1 })
     const left = (await detail()).queue!
     expect(left.map(item => [item.text, item.state])).toEqual([['From owner', 'parked']])
-    // Idle one-click confirm sends the remaining parked item.
-    const sent = await owner.json<{ resumed: true; count: number; mode: string }>(`${path}/queue/resume`, {
+    // Idle confirmation restores the remaining parked item to normal `waiting` without sending it immediately.
+    const armedIdle = await owner.json<{ resumed: true; count: number; mode: string }>(`${path}/queue/resume`, {
       method: 'POST',
       body: {
         orderRevision: left[0]!.orderRevision ?? 0,
         items: [{ id: left[0]!.id, contentRevision: left[0]!.contentRevision ?? 0 }],
-        mode: 'send',
+        mode: 'arm',
       },
     })
-    expect(sent).toEqual({ resumed: true, count: 1, mode: 'sent' })
+    expect(armedIdle).toEqual({ resumed: true, count: 1, mode: 'armed' })
+    expect((await detail()).queue?.map(item => [item.text, item.state])).toEqual([['From owner', 'waiting']])
+    // Once the person sends their next manual turn and it completes, `From owner` dispatches automatically.
+    await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'Fix previous step', requestId: randomUUID() } })
+    await expect.poll(() => release.length).toBe(1)
+    release.shift()!()
+    await expect.poll(() => calls).toContain('From owner')
+    await expect.poll(() => release.length).toBe(1)
     await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'Discard 1', queue: true, requestId: randomUUID() } })
     await owner.json(`${path}/prompt`, { method: 'POST', body: { prompt: 'Discard 2', queue: true, requestId: randomUUID() } })
     const all = (await detail()).queue!
@@ -857,6 +864,7 @@ describe('queue one-click resume and batch clear HTTP routes', () => {
     })
     expect(clearedAll).toEqual({ removed: true, count: 2 })
     expect((await detail()).queue ?? []).toEqual([])
+    release.shift()!()
     const auditLines = (await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8'))
       .trim()
       .split('\n')

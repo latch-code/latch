@@ -251,6 +251,8 @@ export interface ContextPanelProps<Context = SessionContext> {
   revealTurn(ref: string): void
   /** Scrolls to the tool row referenced in the current projection. Invalid or stale references are ignored. */
   revealTool?(ref: string): void
+  /** Opens the file or diff referenced in the current projection. Invalid or stale references are ignored. */
+  revealFile?(ref: string): void
 }
 
 /** The default export of a session panel module. */

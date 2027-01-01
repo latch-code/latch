@@ -4,7 +4,7 @@ import { firstMessageReferences } from '../conversation/conversationDraft.ts'
 import { SHELL_COPY } from './copy.ts'
 import { removeAgentAnswers } from '../core/sessionDrafts.ts'
 import { SIDE_QUESTION_COPY, useCodeSideQuestionEditor, useCodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
 import {
@@ -39,6 +39,7 @@ import {
   draftConfig,
   findHarness,
   harnessName,
+  isModeStartChoice,
   nothingInstalled,
   projectFor,
   sameModel,
@@ -65,6 +66,7 @@ import { seedWaiting } from '../history/model.ts'
 import { basename, isActive } from '../format.ts'
 import { scopedTemplates } from '../hooks/usePromptTemplates.ts'
 import { useDraftSelect } from '../hooks/draftStore.ts'
+import { snapshotAuthority } from '../core/useHarness.ts'
 import { useHarnessCommandsState } from '../hooks/useHarnessCommands.ts'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { Composer } from '../composer/Composer.tsx'
@@ -444,6 +446,7 @@ function useDraftHarnessCommands(shell: ShellState, enabled: boolean) {
         : '',
     [queryEnabled, shell.snapshot, chosenHarness, submission.worktree, project, provider, model?.model, choice.workspaceId],
   )
+  const authority = snapshotAuthority(shell.snapshot)
   return useHarnessCommandsState(
     queryEnabled
       ? {
@@ -456,6 +459,7 @@ function useDraftHarnessCommands(shell: ShellState, enabled: boolean) {
         }
       : undefined,
     scope,
+    authority,
   )
 }
 
@@ -507,6 +511,7 @@ export function SessionComposer({
     actionError,
     configBusy,
     configFeedback,
+    clearConfigFeedback,
     catalog,
     access,
     owner,
@@ -742,6 +747,9 @@ export function SessionComposer({
   )
     ? heldChoices
     : undefined
+  const permissionOpenRef = useRef(false)
+  const modelOpenRef = useRef(false)
+  const activeRunning = runningInfo ?? harnessInfo
   const sessionConfig = withStartChoices(current?.config ?? [], startChoices)
   // The chips show them as a draft would, over what the agent reported, from what the Harness lists: what follows the
   // model is the chosen model's. The open panels stay with the live session, with the choices marked where it offers them.
@@ -750,8 +758,12 @@ export function SessionComposer({
       ? {
           choice: {
             mode: summary.mode ?? 'agent',
-            harnessId: summary.harnessId,
-            config: startPicks(findHarness(catalog, summary.harnessId), startChoices, current?.config),
+            harnessId: activeRunning?.id ?? summary.account ?? summary.harnessId,
+            config: startPicks(
+              findHarness(catalog, activeRunning?.id ?? summary.account ?? summary.harnessId),
+              startChoices,
+              current?.config,
+            ),
           },
           catalog,
         }
@@ -792,6 +804,40 @@ export function SessionComposer({
             access,
             ...(gate.kind === 'open' ? {} : { locked: gate.kind === 'read-only' ? gate.text : SHELL_COPY.noInput }),
           })
+  const pendingModeChoice = startChoices?.some(choice => isModeStartChoice(choice, current?.config)) === true
+  const hasDeferredModel =
+    startChoices?.some(
+      choice =>
+        choice.category === 'model'
+        || (current?.config?.some(option => option.category === 'model' && option.id === choice.configId) ?? false),
+    ) === true
+  const pendingModelChoice =
+    startChoices?.some(
+      choice =>
+        !isModeStartChoice(choice, current?.config)
+        && choice.category !== 'collaboration'
+        && !(current?.config?.some(option => option.category === 'collaboration' && option.id === choice.configId) ?? false),
+    ) === true
+  // Keep any active full-bypass (`amber` / `data-lock`) warning visible on the trigger chip while the running turn still executes in it.
+  const livePermission =
+    selectedId !== null && summary && pendingModeChoice && shell.active
+      ? permissionView({
+          harness: harnessInfo,
+          mode: summary.mode,
+          ...(current?.permission ? { permission: current.permission } : {}),
+          config: current?.config ?? [],
+          access,
+          ...(gate.kind === 'open' ? {} : { locked: gate.kind === 'read-only' ? gate.text : SHELL_COPY.noInput }),
+        })
+      : undefined
+  const shownPermissionSubmitted =
+    startingChoice || delegationStart
+      ? draftMode
+        ? { view: draftMode, hint: shownStartHint }
+        : undefined
+      : pendingStart && pendingModeChoice && permission
+        ? { view: livePermission?.amber ? livePermission : permission, hint: shownStartHint }
+        : undefined
   const chooseOption = (option: SessionConfigOption, value: string) => {
     // A draft keeps the pick for its start; a session takes it now.
     if (selectedId === null) {
@@ -803,6 +849,7 @@ export function SessionComposer({
   }
   const switchSessionModel = (model: ModelRef | undefined) => {
     if (!summary) return
+    shell.clearAction(summary.id)
     submission.setOverride(summary.id, model && sameModel(model, currentModel) ? undefined : model)
   }
   const baseOtherOptions =
@@ -833,7 +880,6 @@ export function SessionComposer({
   const hostCleared = current?.contextCleared === true && current.summary.id === selectedId
   const showControls =
     (speaker === undefined && (selectedId === null || (!!summary && !summary.personal && gate.kind !== 'stopped'))) || personalAgentChat
-  const activeRunning = runningInfo ?? harnessInfo
   const rawAccounts = sessionAccounts(catalog, harnessInfo, activeRunning)
   const filteredAccounts =
     personalAgentChat && activeRunning
@@ -870,20 +916,28 @@ export function SessionComposer({
                 }
               : permission,
           onChoose: value => {
-            if (permission.option) chooseOption(permission.option, value)
+            if (!permission.option) return
+            if (selectedId === null) {
+              chooseOption(permission.option, value)
+              return
+            }
+            if (configBusy.has(selectedId)) return
+            void setConfig(permission.option.id, value, { inPlace: () => permissionOpenRef.current })
           },
           ...(permissionPending ? { pending: true } : {}),
           ...(permissionChange && modeId !== undefined && permissionChange.configId === modeId
             ? { feedback: <ConfigFeedback feedback={permissionChange} onRefresh={refreshConfig} /> }
             : {}),
-          // A draft's modes come from the same read as its model list, so opening the popover first asks as well.
-          ...(selectedId === null && !newChoicesLocked
-            ? {
-                onOpen: () => {
-                  if (chosenHarness && readsOnPermission(shell.api, chosenHarness, access)) readOnSelect(shell.api, chosenHarness, refresh)
-                },
-              }
-            : {}),
+          onOpen: () => {
+            permissionOpenRef.current = true
+            if (selectedId === null && !newChoicesLocked && chosenHarness && readsOnPermission(shell.api, chosenHarness, access)) {
+              readOnSelect(shell.api, chosenHarness, refresh)
+            }
+          },
+          onClose: () => {
+            permissionOpenRef.current = false
+            if (selectedId !== null) clearConfigFeedback(selectedId, [modeId])
+          },
         }
       : undefined
   const helperBlocked =
@@ -1447,6 +1501,9 @@ export function SessionComposer({
       : undefined
   const directEntry = dispatchOwner === undefined ? undefined : directDispatch(shell, dispatchOwner)
   const readOnlyChat = current?.permission?.modeTiers?.[current.permission.expectedMode ?? '']?.tier === 'plan'
+  const errorTarget = selectedId === null ? (base.creator ? 'creator' : 'new') : (`session:${selectedId}` as const)
+  const shownActionError = selectedId !== null && actionError?.sessionId === selectedId ? actionError.text : ''
+  const dismissibleError = refusal || roundFailure || shownActionError
   const composer = (
     <>
       {references.picker}
@@ -1499,6 +1556,8 @@ export function SessionComposer({
                 position={editedIndex + 1}
                 stale={!!editedItem && (editedItem.contentRevision ?? 0) !== editing.content.contentRevision}
                 original={editing.content}
+                commands={commands}
+                skills={skills}
                 selection={{ harnessId: summary?.harnessId ?? '', ...(editing.content.model ? { model: editing.content.model } : {}) }}
                 allowAttachments={catalog?.features?.queueAttachments === true}
                 writable={sessionBlock === undefined && !!editedItem && editedItem.state !== 'dropped' && !editedItem.delivery}
@@ -1625,7 +1684,16 @@ export function SessionComposer({
         pendingInTranscript={pendingInTranscript}
         outgoingInTranscript={shell.sendingView !== null}
         sending={submission.sending || shell.preparingSend}
-        error={refusal || roundFailure || (actionError?.sessionId === selectedId ? actionError.text : '') || (sideBlocked ?? '')}
+        error={dismissibleError || (sideBlocked ?? '')}
+        {...(dismissibleError
+          ? {
+              onDismissError: () => {
+                if (refusal) base.submission.setError('', errorTarget)
+                if (roundFailure) teamRound.clear()
+                if (shownActionError && selectedId !== null) shell.clearAction(selectedId)
+              },
+            }
+          : {})}
         {...(refusal
           ? composerFailure(submission.errorCode, owner, openSettings, () => {
               void sendDraft()
@@ -1673,6 +1741,13 @@ export function SessionComposer({
               awaited={awaitingDetail}
               harness={activeRunning}
               phone={phone}
+              onOpenContext={
+                shell.access.scopes.has('view')
+                  ? () => {
+                      shell.showSurface({ kind: 'context' })
+                    }
+                  : undefined
+              }
             />
           ) : undefined
         }
@@ -1905,7 +1980,7 @@ export function SessionComposer({
                   permission={composerPermission}
                   externalAgent={personalAgentChat && (shownStart ? draftHarness : harnessInfo)?.level === 'L3' ? speaker.name : undefined}
                   awaited={awaitingDetail}
-                  submitted={shownStart && draftMode ? { view: draftMode, hint: shownStartHint } : undefined}
+                  submitted={shownPermissionSubmitted}
                 />
               </ComposerControl>
               <ComposerControl name="model">
@@ -1933,9 +2008,15 @@ export function SessionComposer({
                     withLevel
                     // A service's model is the route's, which the start's picks do not name.
                     submitted={
-                      shownStart && (startingChoice || delegationStart || !summary.modelRoute)
-                        ? { ...shownStart, hint: shownStartHint }
-                        : undefined
+                      startingChoice || delegationStart
+                        ? { ...(startingChoice ?? delegationStart)!, hint: shownStartHint }
+                        : pendingStart && pendingModelChoice && !summary.modelRoute
+                          ? {
+                              ...pendingStart,
+                              hint: shownStartHint,
+                              ...(current?.config?.length && !hasDeferredModel ? { keepSessionFace: true } : {}),
+                            }
+                          : undefined
                     }
                     catalog={catalog}
                     harness={runningInfo}
@@ -1947,20 +2028,33 @@ export function SessionComposer({
                     busy={configBusy.get(summary.id) ?? null}
                     {...(configFeedback.get(summary.id) ? { feedback: configFeedback.get(summary.id)! } : {})}
                     onRefresh={refreshConfig}
-                    onConfig={setConfig}
+                    onConfig={(configId, value) => setConfig(configId, value, { inPlace: () => modelOpenRef.current })}
+                    onOpenChange={open => {
+                      modelOpenRef.current = open
+                      if (!open) clearConfigFeedback(summary.id, undefined, modeId)
+                    }}
                     {...(runningInfo?.presetId === 'codex'
                     && runningInfo.capabilities.models.accountSwitch
                     && !summary.modelRoute
                     && sessionConfig.some(option => option.category === 'model')
-                      ? { onPickSettings: shell.pickModelSettings, preview: shell.modelPreviews.get(summary.id) }
+                      ? {
+                          onPickSettings: (pick, level, account) =>
+                            shell.pickModelSettings(pick, level, account, () => modelOpenRef.current),
+                          preview: shell.modelPreviews.get(summary.id),
+                        }
                       : {})}
                     onManageModels={manageProviders}
                     locked={gate.kind === 'read-only' ? gate.text : undefined}
                     route={summary.modelRoute}
+                    routeRefreshNeeded={
+                      (submission.errorCode === 'model-route-changed' || current?.messages.at(-1)?.errorCode === 'model-route-changed')
+                      && Boolean(runningInfo?.capabilities.models.routeSwitch)
+                    }
                     computer={computer}
                     accounts={composerAccounts}
                     accountReads={visible && shell.connection === 'connected' ? { access, onRead: refresh } : undefined}
-                    onAccount={(account, configId, value) => setConfig(configId, value, { account })}
+                    catalogueReads={visible && shell.connection === 'connected' ? { access, onRead: refresh } : undefined}
+                    onAccount={(account, configId, value) => setConfig(configId, value, { account, inPlace: () => modelOpenRef.current })}
                     accountBlocked={isActive(summary.status) ? COMPOSER_COPY.accountIdle : undefined}
                   />
                 ) : null}

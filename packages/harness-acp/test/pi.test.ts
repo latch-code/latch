@@ -2094,6 +2094,15 @@ function handle(cmd) {
     expect(before.usageReport?.contextUsed).toBe(120)
     expect(before.usageReport).toMatchObject({ contextSize: 64_000, configuredContextSize: true })
     expect(before.usageReport?.cost).toBeUndefined()
+    expect(before.windowSteps).toMatchObject([
+      {
+        sequence: 1,
+        used: 120,
+        size: 64_000,
+        configuredSize: true,
+        source: 'acp',
+      },
+    ])
 
     await bridge.prompt(sessionId, '/compact Keep summary', 'r2')
     await expect.poll(async () => (await bridge.detail(sessionId)).summary.status, { timeout: 8_000 }).not.toBe('running')
@@ -2102,5 +2111,10 @@ function handle(cmd) {
     expect(after.usageReport?.contextUsed).toBeUndefined()
     expect(after.usageReport).toMatchObject({ contextSize: 64_000, configuredContextSize: true })
     expect(after.usageReport?.cost).toBeUndefined()
+    expect(after.contextEvents?.at(-1)).toMatchObject({
+      source: 'acp',
+      status: 'completed',
+      trigger: 'manual',
+    })
   })
 })

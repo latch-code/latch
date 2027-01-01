@@ -792,4 +792,32 @@ describe('the rules of a definition', () => {
     expect(isConfirmed({ ...spec, args: ['--other'], confirmed })).toBe(false)
     expect(isConfirmed({ ...spec, secretNames: ['TOKEN', 'NEW'], confirmed })).toBe(false)
   })
+
+  it('allows a remote admin device to add disabledTools or narrow project scope while refusing remote widening', async () => {
+    const { desktop, browser } = await host()
+    const added = await desktop.confirmedJson<{ server: McpServerView }>('mcp/servers', {
+      body: definition('files', { scope: { all: true, agents: [], projects: [] } }),
+    })
+    const id = added.server.id
+    let revision = added.server.revision
+    const patch = async (change: Record<string, unknown>) =>
+      browser.request(`mcp/servers/${id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: revision, ...change },
+      })
+
+    const disabledOne = await patch({ disabledTools: ['slow'] })
+    expect(disabledOne.status).toBe(200)
+    revision = ((await disabledOne.json()) as { server: McpServerView }).server.revision
+
+    // Removing a previously disabled tool from remote widens access and must stay local-only.
+    expect(await body(await patch({ disabledTools: [] }))).toMatchObject({ error: 'local-only' })
+
+    const narrowedScope = await patch({ scope: { all: false, agents: [], projects: [] } })
+    expect(narrowedScope.status).toBe(200)
+    revision = ((await narrowedScope.json()) as { server: McpServerView }).server.revision
+
+    // Widening scope back to `all` from remote must stay local-only.
+    expect(await body(await patch({ scope: { all: true, agents: [], projects: [] } }))).toMatchObject({ error: 'local-only' })
+  })
 })

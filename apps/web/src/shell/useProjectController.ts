@@ -3,6 +3,7 @@ import {
   readsProjectFiles,
   type ProjectCoordinatorDetail,
   type ProjectCoordinatorProgress,
+  type ProjectCoordinatorSummary,
   type ProjectCoordinatorUpdate,
   type ProjectWrite,
   type CustomAgentCreate,
@@ -142,6 +143,26 @@ export function resolveProjectRead(
   return { ...previous, readTag: incoming.readTag, coordinator: lead, messages: [...settled, ...incoming.messages] }
 }
 
+/**
+ * Whether an answer still belongs on the page. A newer revision in the list only makes it out of date: it stays, and cannot
+ * be written on, until the project has been read again. Another lead, conversation or milestone makes it a different page.
+ */
+export function projectAnswerState(
+  answer: ProjectCoordinatorDetail,
+  summary: ProjectCoordinatorSummary | undefined,
+): 'current' | 'outdated' | 'gone' {
+  if (!summary) return answer.revision === 0 ? 'current' : 'gone'
+  if (answer.revision > summary.revision) return 'current'
+  const lead = summary.coordinator
+  if (
+    answer.milestone !== summary.milestone
+    || answer.coordinator?.agentId !== lead?.agentId
+    || (lead?.sessionId && lead.sessionId !== answer.coordinator?.sessionId)
+  )
+    return 'gone'
+  return answer.revision === summary.revision ? 'current' : 'outdated'
+}
+
 export function useProjectController(shell: ShellState, id: string, buffers: ProjectBuffers) {
   const { api, snapshot } = shell
   const resource = 'workspaces/' + encodeURIComponent(id) + '/'
@@ -193,20 +214,15 @@ export function useProjectController(shell: ShellState, id: string, buffers: Pro
     pulse,
   ])
   const isCurrent = useStableCallback((version: string) => version === readVersion && enabled && available && !document.hidden)
-  const detail =
+  const state =
     available
     && shell.access.scopes.has('view')
     && answer
     && (snapshot.device.dataScope === 'all' || !answer.coordinator?.sharePersonalMemory)
-    && answer.revision >= revision
-    && (!summary
-      ? answer.revision === 0
-      : answer.revision > revision
-        || (answer.milestone === summary.milestone
-          && answer.coordinator?.agentId === slot?.agentId
-          && (!authority || authority === answer.coordinator?.sessionId)))
-      ? answer
-      : undefined
+      ? projectAnswerState(answer, summary)
+      : 'gone'
+  const detail = state === 'gone' ? undefined : answer
+  const current = state === 'current' ? answer : undefined
   const read = useStableCallback(async (version: string): Promise<number> => {
     if (!isCurrent(version)) return 0
     request.current?.abort()
@@ -214,7 +230,7 @@ export function useProjectController(shell: ShellState, id: string, buffers: Pro
     request.current = controller
     const signal = controller.signal
     try {
-      const held = detail?.readTag ? detail : undefined
+      const held = current?.readTag ? current : undefined
       const incoming = await api<ProjectCoordinatorDetail | ProjectCoordinatorProgress | undefined>(
         resource + (held ? 'coordinator?live=1' : 'coordinator'),
         { signal, ...(held?.readTag ? { ifNoneMatch: held.readTag, allowNotModified: true } : {}) },
@@ -332,7 +348,9 @@ export function useProjectController(shell: ShellState, id: string, buffers: Pro
   const setDraft = (text: string) => {
     if (!buffer.read().pending) buffer.update({ draft: text, milestone })
   }
-  const canWrite = enabled && available && !locked && !!detail && shell.access.scopes.has('run')
+  /** This device may change the project. Its fields stay open while the project is read again or the connection is down. */
+  const allowed = available && !locked && shell.access.scopes.has('run')
+  const canWrite = allowed && enabled && !!current
   const write = (
     action: Action,
     fields: Partial<Omit<ProjectCoordinatorUpdate, keyof ProjectWrite>> & {
@@ -345,17 +363,17 @@ export function useProjectController(shell: ShellState, id: string, buffers: Pro
     } = {},
     creation?: CustomAgentCreate,
   ) => {
-    if (!canWrite || !detail || buffer.read().pending) return Promise.resolve(false)
-    if (!!detail.coordinator?.startPending !== !!fields.abandonStart) return Promise.resolve(false)
+    if (!canWrite || !current || buffer.read().pending) return Promise.resolve(false)
+    if (!!current.coordinator?.startPending !== !!fields.abandonStart) return Promise.resolve(false)
     if (fields.abandonStart && (action !== 'retire' || snapshot.device.dataScope !== 'all')) return Promise.resolve(false)
     return perform({
       action,
-      payload: { requestId: newRequestId(), baseRevision: detail.revision, ...fields },
+      payload: { requestId: newRequestId(), baseRevision: current.revision, ...fields },
       ...(creation ? { creation } : {}),
     })
   }
   const create = (harnessId: string) => write('chief', {}, chiefCreation(harnessId, newRequestId()))
-  const coordinator = detail?.coordinator ?? summary?.coordinator
+  const coordinator = current?.coordinator ?? summary?.coordinator
   return {
     id,
     detail,
@@ -363,10 +381,13 @@ export function useProjectController(shell: ShellState, id: string, buffers: Pro
     coordinator,
     locked,
     available,
-    canWrite,
-    canManage: canWrite && snapshot.device.dataScope === 'all',
+    allowed,
+    canManage: allowed && !!detail && snapshot.device.dataScope === 'all',
+    /** An answer goes to the conversation, whichever revision of the project is on the page. */
+    canAnswer: allowed && enabled,
     busy: !!local.busy,
     disabled: !!local.pending || !canWrite,
+    readOnly: !!local.pending || !allowed,
     refresh,
     readFailure: failure,
     draft,

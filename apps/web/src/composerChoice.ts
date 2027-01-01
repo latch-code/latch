@@ -2,6 +2,7 @@ import {
   AGENT_PRESETS,
   LADDER_MODE,
   MODEL_EFFORT,
+  modelIdKey,
   pairRoute,
   type AgentPreset,
   type AppSnapshot,
@@ -311,6 +312,15 @@ export function withCliStartMode(
   return config.map(option => (option.category === 'mode' && offers(option, configured) ? { ...option, currentValue: configured } : option))
 }
 
+/** True when a `StartChoiceView` targets the session's permission mode option. */
+export function isModeStartChoice(choice: StartChoiceView, config?: readonly SessionConfigOption[]): boolean {
+  return (
+    choice.category === 'mode'
+    || choice.configId === LADDER_MODE
+    || (config?.some(option => option.category === 'mode' && option.id === choice.configId) ?? false)
+  )
+}
+
 /**
  * A session's options with what the Host still holds of its start (`TaskDetail.startChoices`) in place of what the agent
  * reported, since the next send sets those first. A mode picked from the profile's ladder (`LADDER_MODE`) is the reported mode's.
@@ -323,8 +333,13 @@ export function withStartChoices(
   return config.map(option => {
     const choice =
       choices.find(item => item.configId === option.id)
-      ?? (option.category === 'mode' ? choices.find(item => item.configId === LADDER_MODE) : undefined)
-    return choice && offers(option, choice.value) ? { ...option, currentValue: choice.value } : option
+      ?? (option.category === 'mode' ? choices.find(item => isModeStartChoice(item)) : undefined)
+    if (!choice || !offers(option, choice.value)) return option
+    if (option.category === 'mode' && option.source === 'launch' && choice.value !== option.currentValue) {
+      const { source: _source, ...rest } = option
+      return { ...rest, currentValue: choice.value }
+    }
+    return { ...option, currentValue: choice.value }
   })
 }
 
@@ -430,6 +445,39 @@ export function withOwnDefault(picks: Record<string, string> | undefined, modelO
 /** The models a service offers a session: its list, else its default. */
 export const serviceModels = (provider: Pick<ProviderSummary, 'models' | 'defaultModel'>): string[] =>
   provider.models.length ? provider.models : [provider.defaultModel]
+
+/**
+ * Maps a session's Harness-reported model option `value` (which may carry a Harness gateway prefix such as `latch/` or
+ * `latch-gateway/`, or a vendor/date variant) back to the active service's declared model ID for route refreshes.
+ */
+export function resolveRouteServiceModel(
+  catalog: HostCatalog | undefined,
+  route: NonNullable<TaskSummary['modelRoute']>,
+  option: SessionConfigOption | undefined,
+  value: string,
+): string {
+  const provider = findProvider(catalog, route.providerId)
+  const models = provider ? serviceModels(provider) : []
+  if (value === option?.currentValue && (!models.length || models.includes(route.model))) return route.model
+  if (!models.length) return value === option?.currentValue ? route.model : value
+  const exact = models.find(model => model === value)
+  if (exact !== undefined) return exact
+  const item = option?.options.find(candidate => candidate.value === value)
+  if (item) {
+    const byName = models.find(model => model === item.name)
+    if (byName !== undefined) return byName
+  }
+  const byPrefix = models.find(model => value.endsWith(`/${model}`))
+  if (byPrefix !== undefined) return byPrefix
+  const valueKey = modelIdKey(value)
+  const nameKey = item ? modelIdKey(item.name) : undefined
+  const byKey = models.find(model => {
+    const key = modelIdKey(model)
+    return key === valueKey || (nameKey !== undefined && key === nameKey)
+  })
+  if (byKey !== undefined) return byKey
+  return value === option?.currentValue ? route.model : value
+}
 
 /** The service model a draft picked for a Harness with its own models, while Latch can still forward that pair. */
 export function servicePick(

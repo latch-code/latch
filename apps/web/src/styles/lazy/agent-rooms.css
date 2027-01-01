@@ -154,11 +154,16 @@
     transition: opacity var(--m-micro) var(--e-micro);
   }
   @media (hover: hover) and (pointer: fine) {
-    .agent-room-nav-item:not(:hover):not(:has(:focus-visible)):not(:has(.agent-room-nav-more[aria-expanded='true'])) .agent-room-nav-more {
+    .agent-room-nav-item:not(:hover):not(:has(:focus-visible:not([data-pointer-focus]))):not(
+        :has(.agent-room-nav-more[aria-expanded='true'])
+      )
+      .agent-room-nav-more {
       opacity: 0;
       pointer-events: none;
     }
-    .agent-room-nav-item:is(:hover, :has(:focus-visible), :has(.agent-room-nav-more[aria-expanded='true'])):has(.agent-room-nav-more)
+    .agent-room-nav-item:is(:hover, :has(:focus-visible:not([data-pointer-focus])), :has(.agent-room-nav-more[aria-expanded='true'])):has(
+        .agent-room-nav-more
+      )
       .agent-room-nav-tail {
       opacity: 0;
     }
@@ -357,6 +362,10 @@
   .agent-room-timeline-shell[data-has-backdrop] > .agent-room-timeline {
     -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
     mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
+  }
+  .agent-room-timeline-shell[data-has-backdrop] > .agent-room-timeline:is([data-hold-width], [data-pane-moving]) {
+    -webkit-mask-image: none;
+    mask-image: none;
   }
 
   /* ---- Single quiet 52px top bar (unified with Single Personal Agent .topbar-frame) ---- */

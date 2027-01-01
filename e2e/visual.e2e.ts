@@ -1386,9 +1386,13 @@ describe('visual capture of the real product', () => {
             .evaluateAll(items => items.map(item => getComputedStyle(item).backgroundColor))
           expect(headers.length).toBeGreaterThan(0)
           for (const color of headers) expect(color).toBe(shelfHeld ? ground : 'rgba(0, 0, 0, 0)')
-          expect(await sidebar.locator('.work-rail [aria-label="搜索"]').evaluate(node => getComputedStyle(node).backgroundColor)).toBe(
-            'rgba(0, 0, 0, 0)',
-          )
+          for (const label of ['新建会话', '搜索']) {
+            expect(
+              await sidebar
+                .locator(`.work-rail [aria-label="${label}"]`)
+                .evaluate(node => [getComputedStyle(node).backgroundColor, getComputedStyle(node, '::before').backgroundColor]),
+            ).toEqual(['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'])
+          }
         }
         await checkFills()
         if (top > 0) {
@@ -1427,17 +1431,25 @@ describe('visual capture of the real product', () => {
         await settleMotion(target)
         await recorder.capture(target, viewport, 'session-footer', 'the turn footer under the pointer')
         await release()
-        // The time's tooltip, opened from the keyboard so it stays while the pointer rests in the corner for the capture.
-        await target.keyboard.press('Shift')
-        await facts.locator('time').focus()
+        // The time's tooltip opens on pointer hover over the settled timestamp (static timestamps are not Tab stops).
+        await facts.locator('time').hover()
         await target
           .getByRole('tooltip')
           .filter({ visible: true })
           .getByText(/开始 · .* 完成 · 用时 /)
           .waitFor()
         await settleMotion(target)
-        await recorder.capture(target, viewport, 'session-footer-time', "the reply's time with its start, end and working time")
-        await facts.locator('time').blur()
+        await recorder.capture(
+          target,
+          viewport,
+          'session-footer-time',
+          "the reply's time with its start, end and working time",
+          undefined,
+          {
+            keepPointer: true,
+          },
+        )
+        await target.mouse.move(0, 0)
       }
 
       // The model for the next message: a switch shows the new model, and its undo leads the menu's footer.
@@ -1629,12 +1641,9 @@ describe('visual capture of the real product', () => {
         await target.getByText('这台设备没有联网', { exact: true }).waitFor({ state: 'hidden' })
         const edge = target.getByRole('separator', { name: '调整侧边面板宽度', exact: true })
         await reachable(edge)
-        let release = await forceState(target, '.inspector-resize', ['hover'])
+        const release = await forceState(target, '.inspector-resize', ['hover'])
         await target.evaluate(() => new Promise(done => setTimeout(done, 500)))
         await recorder.capture(target, viewport, 'inspector-resize-hover', 'the edge of the right panel under the pointer')
-        await release()
-        release = await forceState(target, '.inspector-resize', ['focus', 'focus-visible'])
-        await recorder.capture(target, viewport, 'inspector-resize-focus', 'the edge of the right panel with keyboard focus')
         await release()
       }
       await closeDetails(target, viewport)
@@ -1915,15 +1924,12 @@ describe('visual capture of the real product', () => {
         await target.locator('.app-shell[data-sidebar="open"]').waitFor()
         await shellSettled(target)
 
-        // The resize handle on the sidebar's edge: its line under a held hover, and with keyboard focus.
+        // The resize handle on the sidebar's edge: its line under a held hover.
         const handle = target.getByRole('separator', { name: '调整侧栏宽度', exact: true })
         await reachable(handle)
         release = await forceState(target, '.sidebar-resize', ['hover'])
         await target.evaluate(() => new Promise(done => setTimeout(done, 500)))
         await recorder.capture(target, viewport, 'sidebar-resize-hover', 'the resize handle under the pointer')
-        await release()
-        release = await forceState(target, '.sidebar-resize', ['focus', 'focus-visible'])
-        await recorder.capture(target, viewport, 'sidebar-resize-focus', 'the resize handle with keyboard focus')
         await release()
 
         // Archived sessions: a quiet row at the end of the list opens them under their own filter.

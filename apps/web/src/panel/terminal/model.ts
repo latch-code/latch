@@ -7,12 +7,14 @@ const COPY = defineCopy(
     unexpected: '终端意外结束',
     signal: (value1: string | number) => `已结束 · ${value1}`,
     exited: (code: number) => `已退出 · 代码 ${formatNumber(code)}`,
+    omitted: '（较早的输出未包含）',
   },
   {
     tab: (number: number) => `Terminal ${formatNumber(number)}`,
     unexpected: 'Terminal ended unexpectedly',
     signal: (value1: string | number) => `Ended · ${value1}`,
     exited: (code: number) => `Exited · Code ${formatNumber(code)}`,
+    omitted: ' (earlier output omitted)',
   },
 )
 
@@ -149,7 +151,7 @@ export const keyLeavesTerminal = (event: KeyStroke) => event.metaKey
 export function draftText(label: string, extract: TerminalText): string {
   const longest = Math.max(2, ...[...extract.text.matchAll(/`+/gu)].map(match => match[0].length))
   const fence = '`'.repeat(longest + 1)
-  return [`${label}${extract.truncated ? '（较早的输出未包含）' : ''}`, `${fence}text`, extract.text.replace(/\n+$/u, ''), fence].join('\n')
+  return [`${label}${extract.truncated ? COPY.omitted : ''}`, `${fence}text`, extract.text.replace(/\n+$/u, ''), fence].join('\n')
 }
 
 export function terminalPath(target: TerminalTarget | string): string {

@@ -1,4 +1,10 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createElement } from 'react'
 import { expect, test, vi } from 'vitest'
+import { SentCatalogue } from '../src/components/MentionedText.tsx'
+import { SendingMessage as SendingMessageBubble } from '../src/components/SendingMessage.tsx'
+import { chipHoverContent } from '../src/composer/PromptChip.tsx'
+import { promptChips } from '../src/composer/prompt-tokens.ts'
 import { emptyHistoryFacts, type AppSnapshot, type TaskDetail } from '@latch-code/protocol'
 import {
   ApiError,
@@ -365,4 +371,44 @@ test('stores unconfirmed submissions, reasons and in-flight marks independently 
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+test('renders command, skill and file highlight chips immediately while a submission is still sending', () => {
+  const catalogue = {
+    commands: [{ name: 'plan', description: 'Switch to plan mode or view this session’s plan', inputHint: '[open|<description>]' }],
+    skills: [{ name: 'lark-apps', invocation: '$lark-apps', description: '飞书应用' }],
+  }
+  const outgoing: SendingMessage = {
+    submission: {
+      prompt: '/plan 结合 @docs:design.md 和 $lark-apps 完成整体方案设计',
+      requestId: 'req-plan',
+      sessionId: 'session',
+      fileRefs: [{ root: 'docs', path: 'design.md' }],
+    },
+    sessionId: 'session',
+    startedAt: Date.now(),
+    state: 'sending',
+  }
+  const html = renderToStaticMarkup(
+    createElement(SentCatalogue.Provider, { value: catalogue }, createElement(SendingMessageBubble, { view: outgoing })),
+  )
+  expect(html).toContain('data-kind="command"')
+  expect(html).toContain('<span class="prompt-chip-label" aria-hidden="true">plan</span>')
+  expect(html).toContain('<span class="prompt-chip-token">/plan</span>')
+  expect(html).toContain('data-kind="skill"')
+  expect(html).toContain('<span class="prompt-chip-label" aria-hidden="true">lark-apps</span>')
+  expect(html).toContain('class="file-chip prompt-chip" data-kind="file"')
+  expect(html).not.toContain('title=')
+
+  const [commandChip] = promptChips(outgoing.submission.prompt, catalogue, outgoing.submission.fileRefs)
+  expect(commandChip).toMatchObject({
+    kind: 'command',
+    name: 'plan',
+    description: 'Switch to plan mode or view this session’s plan',
+    inputHint: '[open|<description>]',
+  })
+  const cardHtml = renderToStaticMarkup(createElement('div', null, chipHoverContent(commandChip!, '/plan').content))
+  expect(cardHtml).toContain('<code class="prompt-chip-card-code">/plan</code>')
+  expect(cardHtml).toContain('<span class="prompt-chip-card-hint">[open|&lt;description&gt;]</span>')
+  expect(cardHtml).toContain('Switch to plan mode or view this session’s plan')
 })

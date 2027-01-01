@@ -407,10 +407,22 @@ let current: Preferences | null = null
 const listeners = new Set<() => void>()
 let notifyTimer: ReturnType<typeof setTimeout> | undefined
 
+function flushDeferredNotify(): void {
+  if (notifyTimer === undefined) return
+  flushSync(notifyListeners)
+}
+
+function clearDeferredInputGuard(): void {
+  if (typeof window === 'undefined') return
+  window.removeEventListener('pointerdown', flushDeferredNotify, true)
+  window.removeEventListener('keydown', flushDeferredNotify, true)
+}
+
 function notifyListeners(): void {
   if (notifyTimer !== undefined) {
     clearTimeout(notifyTimer)
     notifyTimer = undefined
+    clearDeferredInputGuard()
   }
   for (const listener of listeners) listener()
 }
@@ -435,7 +447,13 @@ export function setPreference<K extends keyof Preferences>(
   current = { ...snapshot(), [key]: value }
   storageSet(KEY, JSON.stringify(current))
   if (options?.deferNotify) {
-    if (notifyTimer === undefined) notifyTimer = setTimeout(notifyListeners, 0)
+    if (notifyTimer === undefined) {
+      notifyTimer = setTimeout(notifyListeners, 0)
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pointerdown', flushDeferredNotify, true)
+        window.addEventListener('keydown', flushDeferredNotify, true)
+      }
+    }
     return
   }
   notifyListeners()

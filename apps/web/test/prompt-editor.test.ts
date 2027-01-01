@@ -8,9 +8,10 @@ import { PromptEditor, promptInputOf, type PromptEditorProps, type PromptInput }
 import type { PromptCatalogue } from '../src/composer/prompt-tokens.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+if (!('showPopover' in HTMLElement.prototype)) Object.assign(HTMLElement.prototype, { showPopover: vi.fn(), hidePopover: vi.fn() })
 
 const catalogue: PromptCatalogue = {
-  commands: [{ name: 'compact', description: '压缩上下文' }],
+  commands: [{ name: 'compact', description: '压缩上下文', inputHint: '[重点]' }],
   skills: [{ name: 'lark-apps', invocation: '$lark-apps', description: '飞书应用' }] satisfies SessionSkill[],
   members: [
     { token: '@输出-1', name: '输出一', title: '列出改动' },
@@ -187,6 +188,30 @@ describe('the prompt editor', () => {
     expect(input().value).toBe(before)
   })
 
+  it('renders SSH and named-computer terminal excerpts as terminal cards with prompt/URL tokens and literal @/$ text', () => {
+    const draft = [
+      'SSH · devbox-gpu · 终端 2',
+      '```text',
+      'zengwenjie.paq@n37-028-098:~/Workspaces/ml-trainer$ npm run dev $lark-apps',
+      '  VITE v6.2.0  ready in 148 ms',
+      '  ➜  Local:   http://localhost:5173/',
+      '  Authorization: Bearer [已隐藏]',
+      '```',
+    ].join('\n')
+    const { view, input, chips } = mount(draft)
+    expect(view.contentDOM.querySelector('.terminal-excerpt-heading')?.textContent).toBe('SSH · devbox-gpu · 终端 2')
+    expect(view.contentDOM.querySelector('.terminal-excerpt-user')?.textContent).toBe('zengwenjie.paq@n37-028-098')
+    expect(view.contentDOM.querySelector('.terminal-excerpt-cwd')?.textContent).toBe('~/Workspaces/ml-trainer')
+    expect(view.contentDOM.querySelector('.terminal-excerpt-addr')?.textContent).toBe('http://localhost:5173/')
+    expect(view.contentDOM.querySelector('.terminal-excerpt-redacted')?.textContent).toBe('[已隐藏]')
+    // Indented non-stack CLI output must stay normal ink rather than dimming as a stack detail line.
+    expect(view.contentDOM.querySelector('.terminal-excerpt-detail')).toBeNull()
+    // Neither `zengwenjie.paq@n37-028-098` nor `$lark-apps` inside the SSH terminal output turns into a prompt chip.
+    expect(chips()).toEqual([])
+    expect(view.contentDOM.textContent).not.toContain('```')
+    expect(input().value).toBe(draft)
+  })
+
   it('holds the draft as its document and draws every kind of token as a chip, in Chinese and over lines', () => {
     const text = '/compact 看看 @src 和 @default:src/vitest.browser.config.ts\n请 @输出-1 @输出-4 用 $lark-apps 检查\n\n结尾 $lark-apps。'
     const { view, input, chips } = mount(text)
@@ -199,11 +224,33 @@ describe('the prompt editor', () => {
       ['member', '输出四'],
       ['skill', 'lark-apps'],
     ])
+    const commandChip = host!.querySelector<HTMLElement>('.prompt-chip[data-kind="command"]')!
+    expect(commandChip.hasAttribute('title')).toBe(false)
+    expect(commandChip.querySelector('svg.prompt-chip-slash')).not.toBeNull()
     const file = host!.querySelector<HTMLElement>('.prompt-chip[data-kind="file"]')!
-    expect(file.title).toBe('default:src/vitest.browser.config.ts')
+    expect(file.hasAttribute('title')).toBe(false)
     // Assistive technology reads the token as written; the name it shows is decoration.
     expect(file.querySelector('.prompt-chip-token')!.textContent).toBe('@default:src/vitest.browser.config.ts')
     expect(file.querySelector('.prompt-chip-label')!.getAttribute('aria-hidden')).toBe('true')
+    vi.useFakeTimers()
+    try {
+      act(() => {
+        commandChip.dispatchEvent(new PointerEvent('pointerenter', { clientX: 24, clientY: 24, pointerType: 'mouse' }))
+        vi.advanceTimersByTime(450)
+      })
+      const tip = document.body.querySelector<HTMLElement>('.ui-tooltip[data-variant="preview"]')
+      expect(tip?.querySelector('.prompt-chip-card-code')?.textContent).toBe('/compact')
+      expect(tip?.querySelector('.prompt-chip-card-hint')?.textContent).toBe('[重点]')
+      expect(tip?.querySelector('.prompt-chip-card-body')?.textContent).toBe('压缩上下文')
+      // The portaled card never enters the editor's own document text.
+      expect(view.contentDOM.textContent).not.toContain('压缩上下文')
+      act(() => {
+        commandChip.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
+        vi.advanceTimersByTime(250)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
     expect(view.contentDOM.getAttribute('role')).toBe('textbox')
     expect(view.contentDOM.getAttribute('aria-label')).toBe('继续对话')
     expect(view.contentDOM.getAttribute('aria-multiline')).toBe('true')
@@ -315,7 +362,7 @@ describe('the prompt editor', () => {
     const label = '原句 $lark-apps 第二行 @输出-1'
     expect(chips()).toEqual([['quote', label]])
     expect(view.contentDOM.textContent).not.toMatch(/引用回复|> 原句/u)
-    expect(view.contentDOM.querySelector('.prompt-chip')?.getAttribute('title')).toContain('原句 $lark-apps\n第二行 @输出-1')
+    expect(view.contentDOM.querySelector('.prompt-chip')?.hasAttribute('title')).toBe(false)
     expect(view.contentDOM.querySelector('.prompt-chip-token')?.textContent).toBe('引用原句\n原句 $lark-apps\n第二行 @输出-1')
     act(() => input().setSelectionRange(prefix.length + wire.length, prefix.length + wire.length))
     key('Backspace')
@@ -631,5 +678,58 @@ describe('the prompt editor', () => {
     render({ openReference: undefined })
     expect(view.contentDOM.querySelector('button.prompt-chip[data-kind="conversation"]')).toBeNull()
     expect(view.contentDOM.querySelector('span.prompt-chip[data-kind="conversation"]')).not.toBeNull()
+  })
+
+  it('updates chip selection state and async catalogue descriptions in place without recreating chip DOM, and handles large multi-chip drafts quickly', () => {
+    const { view, input, render } = mount('/compact 请用 $lark-apps 检查 @输出-1 ')
+    const commandNode = view.contentDOM.querySelector<HTMLElement>('.prompt-chip[data-kind="command"]')!
+    const skillNode = view.contentDOM.querySelector<HTMLElement>('.prompt-chip[data-kind="skill"]')!
+    expect(commandNode.hasAttribute('data-selected')).toBe(false)
+
+    act(() => input().setSelectionRange(0, input().value.length))
+    expect(view.contentDOM.querySelector('.prompt-chip[data-kind="command"]')).toBe(commandNode)
+    expect(view.contentDOM.querySelector('.prompt-chip[data-kind="skill"]')).toBe(skillNode)
+    expect(commandNode.hasAttribute('data-selected')).toBe(true)
+    expect(skillNode.hasAttribute('data-selected')).toBe(true)
+
+    act(() => input().setSelectionRange(0, 0))
+    expect(view.contentDOM.querySelector('.prompt-chip[data-kind="command"]')).toBe(commandNode)
+    expect(commandNode.hasAttribute('data-selected')).toBe(false)
+
+    // When a Harness refreshes command description/inputHint asynchronously, the chip DOM stays in place while its hover card updates.
+    render({
+      catalogue: {
+        ...catalogue,
+        commands: [{ name: 'compact', description: '最新更新的摘要说明', inputHint: '[摘要焦点]' }],
+      },
+    })
+    expect(view.contentDOM.querySelector('.prompt-chip[data-kind="command"]')).toBe(commandNode)
+    expect(commandNode.dataset.hint).toBe('[摘要焦点]')
+    vi.useFakeTimers()
+    try {
+      act(() => {
+        commandNode.dispatchEvent(new PointerEvent('pointerenter', { clientX: 48, clientY: 48, pointerType: 'mouse' }))
+        vi.advanceTimersByTime(450)
+      })
+      const tip = document.body.querySelector('.ui-tooltip[data-variant="preview"]')
+      expect(tip?.querySelector('.prompt-chip-card-hint')?.textContent).toBe('[摘要焦点]')
+      expect(tip?.querySelector('.prompt-chip-card-body')?.textContent).toBe('最新更新的摘要说明')
+      act(() => {
+        commandNode.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // Stress-test a 120-chip draft + 40 caret/typing transactions to verify sub-frame update throughput.
+    const largeDraft = '/compact ' + Array.from({ length: 120 }, (_, i) => (i % 2 === 0 ? '$lark-apps' : '@输出-1')).join(' ') + ' 结尾'
+    const t0 = performance.now()
+    act(() => input().edit(largeDraft))
+    expect(view.contentDOM.querySelectorAll('.prompt-chip')).toHaveLength(121)
+    for (let i = 0; i < 40; i++) {
+      act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: 'a' }, userEvent: 'input.type' }))
+    }
+    const elapsedMs = performance.now() - t0
+    expect(elapsedMs).toBeLessThan(1500)
   })
 })

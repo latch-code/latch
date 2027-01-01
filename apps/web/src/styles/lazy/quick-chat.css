@@ -18,6 +18,7 @@
   }
   .qc-docked {
     position: absolute;
+    z-index: 4;
     top: var(--sp-8);
     right: var(--sp-8);
     bottom: calc(var(--workbench-connection-height, 0px) + var(--sp-8));
@@ -201,6 +202,8 @@
     padding-bottom: max(env(safe-area-inset-bottom), var(--sp-12));
   }
   .qc-form {
+    --qc-field-pad: var(--sp-8);
+    --qc-action-height: 28px;
     align-items: flex-end;
     gap: var(--sp-6);
   }
@@ -211,29 +214,38 @@
     max-height: 124px;
     field-sizing: content;
     resize: none;
-    padding: var(--sp-8) var(--sp-10);
+    padding: var(--qc-field-pad) var(--sp-10);
     font: inherit;
     background: var(--canvas);
     color: var(--ink);
     border: 1px solid var(--line-strong);
     border-radius: var(--r-8);
   }
+  /* Keep the controls centred on a single-line field, and on its last line as it grows. */
+  .qc-form > .composer-dispatch.ui-button,
+  .qc-form > .ui-icon-button {
+    margin-block-end: calc((max(var(--touch), var(--lh-ui-para) + 2 * var(--qc-field-pad) + 2px) - var(--qc-action-height)) / 2);
+  }
   /* The chat is narrow at any width: 派活 is its glyph alone, as in a narrow composer. */
-  .qc-form .composer-dispatch.ui-button {
+  .qc-form > .composer-dispatch.ui-button {
     flex: none;
     min-width: var(--touch);
     padding-inline: var(--sp-6);
   }
-  /* A finger gets a whole square, level with send beside it. */
+  /* A finger gets a whole square, level with send and the 44px field beside it. */
   @media (pointer: coarse) {
-    .qc-form .composer-dispatch.ui-button {
+    .qc-form {
+      --qc-field-pad: var(--sp-10);
+      --qc-action-height: var(--touch);
+    }
+    .qc-form > .composer-dispatch.ui-button {
       min-height: var(--touch);
     }
   }
   .qc-form .composer-dispatch-words {
     display: none;
   }
-  @media (max-width: 767px) {
+  @media (max-width: 767.98px) {
     .qc-form textarea {
       font-size: var(--fs-input);
     }

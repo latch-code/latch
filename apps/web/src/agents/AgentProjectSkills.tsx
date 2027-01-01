@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import type { AppSnapshot, WorkspaceInfo } from '@latch-code/protocol'
-import { Button } from '@latch-code/ui'
+import { Button, ChevronDownGlyph, Icon } from '@latch-code/ui'
+import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { basename } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { topicOwner } from './chat.ts'
 import '../styles/lazy/agent-project-skills.css'
@@ -56,17 +58,25 @@ export function AgentProjectSkills({ shell, owner, disabled }: { shell: ShellSta
       <h3>{COPY.title}</h3>
       <p className="agent-profile-quiet">{COPY.detail}</p>
       <div className="agent-project-skills">
-        <select aria-label={COPY.choose} value={target.id} disabled={disabled} onChange={event => select(event.currentTarget.value)}>
-          {projects.map(project => (
-            <option key={project.id} value={project.id}>
-              {project.name}
-            </option>
-          ))}
-        </select>
+        <span className="agent-select-wrap">
+          <select
+            className="ui-input"
+            aria-label={COPY.choose}
+            value={target.id}
+            disabled={disabled}
+            onChange={event => select(event.currentTarget.value)}>
+            {projects.map(project => (
+              <option key={project.id} value={project.id}>
+                {escapeHiddenCharacters(project.name || basename(project.path))}
+              </option>
+            ))}
+          </select>
+          <Icon icon={ChevronDownGlyph} size={12} className="agent-select-chevron" />
+        </span>
         <Button
           type="button"
           variant="outline"
-          size="sm"
+          size="md"
           disabled={disabled}
           onClick={() => shell.showProject(target.id, undefined, 'governance', owner)}>
           {COPY.open}

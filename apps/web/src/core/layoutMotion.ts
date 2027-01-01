@@ -17,23 +17,37 @@ const listeners = new Set<() => void>()
 let observer: MutationObserver | undefined
 let lastMoving = false
 let lastWidthMoving = false
+let lastWidthDragging = false
 
-function readMotion(): { moving: boolean; widthMoving: boolean } {
-  if (typeof document === 'undefined') return { moving: false, widthMoving: false }
+function readMotion(): { moving: boolean; widthMoving: boolean; widthDragging: boolean } {
+  if (typeof document === 'undefined') return { moving: false, widthMoving: false, widthDragging: false }
   const value = document.documentElement.dataset.resizing
   const state = document[LAYOUT_MOTION_KEY]
+  const widthDragging = state?.dragging === 'width' || value === ''
   return {
     moving: Boolean(state?.dragging) || value !== undefined || (state?.transitions ?? 0) > 0,
-    widthMoving: state?.dragging === 'width' || value === '' || (state?.widthTransitions ?? 0) > 0,
+    widthMoving: widthDragging || (state?.widthTransitions ?? 0) > 0,
+    widthDragging,
   }
 }
 
 function notify(): void {
   const next = readMotion()
-  if (next.moving === lastMoving && next.widthMoving === lastWidthMoving) return
+  if (next.moving === lastMoving && next.widthMoving === lastWidthMoving && next.widthDragging === lastWidthDragging) return
   lastMoving = next.moving
   lastWidthMoving = next.widthMoving
+  lastWidthDragging = next.widthDragging
   for (const listener of [...listeners]) listener()
+}
+
+/** True while any pane resize handle is being dragged or a shell column/drawer transition is in flight. */
+export function isLayoutMoving(): boolean {
+  return readMotion().moving
+}
+
+/** True while a horizontal width resize handle is actively dragged by the pointer. */
+export function isWidthDragging(): boolean {
+  return readMotion().widthDragging
 }
 
 /** True while a horizontal width drag or width-changing pane transition is active. */
@@ -47,6 +61,7 @@ export function watchLayoutMoving(listener: () => void): () => void {
     const initial = readMotion()
     lastMoving = initial.moving
     lastWidthMoving = initial.widthMoving
+    lastWidthDragging = initial.widthDragging
     document.addEventListener(LAYOUT_MOTION_EVENT, notify)
     if (typeof MutationObserver === 'function') {
       observer = new MutationObserver(notify)

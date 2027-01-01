@@ -406,8 +406,10 @@ export function ProjectSettings({
   close: () => void
   history: (milestone: number) => void
 }) {
-  const { coordinator, detail, canManage, canWrite } = control
+  const { coordinator, detail, canManage, allowed } = control
   const disabled = control.disabled || !!coordinator?.startPending
+  /** A change made elsewhere is read before this page can write again. What is being typed goes on meanwhile. */
+  const readOnly = control.readOnly || !!coordinator?.startPending
   const [tab, setTab] = useState(initial)
   const [selected, select] = useState(coordinator?.agentId)
   const [release, setRelease] = useState<number | null>()
@@ -679,7 +681,7 @@ export function ProjectSettings({
                 {COPY.replace} {control.draft && COPY.draft}
               </p>
             )}
-            {coordinator && canWrite && !coordinator.startPending && (
+            {coordinator && allowed && !coordinator.startPending && (
               <div className="pj-actions">
                 <Button variant="outline" size="sm" icon={History} disabled={disabled} onClick={() => setConfirm('retire')}>
                   {COPY.retire}
@@ -698,7 +700,7 @@ export function ProjectSettings({
             <label className="pj-field">
               {COPY.goal}
               <input
-                disabled={disabled}
+                disabled={readOnly || !detail}
                 maxLength={PROJECT_CONTEXT_LIMITS.goal}
                 value={goal}
                 onChange={e =>
@@ -724,7 +726,7 @@ export function ProjectSettings({
               </div>
             )}
             <div className="pj-actions">
-              {canWrite && (
+              {allowed && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -748,7 +750,7 @@ export function ProjectSettings({
                   {note.outsideMemory && <small>{COPY.outside}</small>}
                   <VisibleText text={note.text} />
                 </div>
-                {canWrite && (
+                {allowed && (
                   <IconButton
                     label={COPY.forget}
                     size="sm"
@@ -759,12 +761,12 @@ export function ProjectSettings({
                 )}
               </div>
             ))}
-            {canWrite ? (
+            {allowed ? (
               <>
                 <textarea
                   aria-label={COPY.notes}
                   rows={3}
-                  disabled={disabled}
+                  disabled={readOnly}
                   maxLength={PROJECT_CONTEXT_LIMITS.memoryChars}
                   placeholder={COPY.noteHint}
                   value={text}

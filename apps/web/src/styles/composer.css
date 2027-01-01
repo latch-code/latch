@@ -353,11 +353,14 @@
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   border-radius: var(--r-8) var(--r-8) 0 0;
-  background: var(--raised);
+  background: var(--sidebar);
   color: var(--ink-2);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   font-weight: 500;
+}
+.prompt-editor .cm-line:not(.terminal-excerpt) + .terminal-excerpt-heading {
+  margin-top: var(--sp-4);
 }
 .terminal-excerpt-remove {
   position: absolute;
@@ -410,21 +413,38 @@
 .terminal-excerpt-heading + .terminal-excerpt-body {
   padding-top: var(--sp-6);
 }
-.prompt-editor .terminal-excerpt-detail {
+.prompt-editor .terminal-excerpt-detail,
+.prompt-editor .terminal-excerpt-sigil,
+.prompt-editor .terminal-excerpt-redacted {
   color: var(--muted);
+}
+.prompt-editor .terminal-excerpt-user {
+  color: var(--ansi-green);
+  font-weight: 500;
+}
+.prompt-editor .terminal-excerpt-cwd {
+  color: var(--ansi-blue);
+  font-weight: 500;
+}
+.prompt-editor .terminal-excerpt-addr {
+  color: var(--ansi-cyan);
+}
+.prompt-editor .terminal-excerpt-error {
+  color: var(--ansi-red);
 }
 .prompt-editor .terminal-excerpt-end {
   --prompt-line-padding: 0 var(--sp-12) var(--sp-6);
+  margin-bottom: var(--sp-6);
   border-bottom: 1px solid var(--line);
   border-radius: 0 0 var(--r-8) var(--r-8);
 }
 /*
  * A token the Harness will read as one (a file chosen with @, a skill, a command, a member) is a chip, in the input and
  * in a sent message alike: the glyph, then the name, with room of its own on both sides so it never touches
- * the text or the next chip. Each kind has its own ink: a file is link blue (it opens), a skill violet, a member
- * and a command the text's own ink on a neutral wash, a member's colour
- * coming from its Harness's mark. Never the primary fill; a long name ends in an ellipsis and the whole of it is in the
- * hover.
+ * the text or the next chip. Each kind has its own ink: a file is link blue (it opens), a command is a crisp command-blue
+ * capsule with its leading optical slash, a skill violet, and a member the text's own ink on a neutral wash, a member's
+ * colour coming from its Harness's mark. Never the primary fill; a long name ends in an ellipsis and the whole of it is
+ * in the hover card.
  */
 .prompt-chip {
   display: inline-flex;
@@ -441,6 +461,13 @@
   height: calc(1lh - 4px);
   vertical-align: baseline;
   cursor: default;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro);
+}
+.prompt-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 button.prompt-chip {
   appearance: none;
@@ -468,19 +495,38 @@ button.prompt-chip {
 .prompt-chip[data-kind='skill'] {
   background: var(--content-skill-wash);
   color: var(--content-skill-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--content-merged-line) 55%, transparent);
 }
-.prompt-chip[data-kind='skill']:hover,
+.prompt-chip[data-kind='skill']:is(:hover, :focus-visible),
 .prompt-chip[data-kind='skill'][data-selected] {
   background: var(--content-skill-wash-strong);
 }
 .prompt-chip[data-kind='skill'][data-selected] {
   box-shadow: 0 0 0 1px var(--content-skill-ring);
 }
-.prompt-chip:is([data-kind='member'], [data-kind='command']) {
+.prompt-chip[data-kind='skill'] > .prompt-chip-label {
+  font-weight: 500;
+}
+.prompt-chip[data-kind='command'] {
+  gap: 1px;
+  padding: 0 var(--sp-6);
+  background: color-mix(in srgb, var(--content-chip-wash-strong) 88%, transparent);
+  color: var(--content-path-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--content-note-line) 72%, transparent);
+}
+.prompt-chip[data-kind='command']:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--content-chip-wash-strong), var(--content-path-ink) 8%);
+  box-shadow: inset 0 0 0 1px var(--content-note-line);
+}
+.prompt-chip[data-kind='command'][data-selected] {
+  background: color-mix(in srgb, var(--content-chip-wash-strong), var(--content-path-ink) 10%);
+  box-shadow: 0 0 0 1px var(--content-chip-ring);
+}
+.prompt-chip[data-kind='member'] {
   background: var(--content-member-wash);
   color: var(--ink);
 }
-.prompt-chip:is([data-kind='member'], [data-kind='command']):is(:hover, [data-selected]) {
+.prompt-chip[data-kind='member']:is(:hover, :focus-visible, [data-selected]) {
   background: var(--content-member-wash-strong);
 }
 /*
@@ -518,6 +564,14 @@ button.prompt-chip {
   width: 14px;
   height: 14px;
 }
+.prompt-chip[data-kind='command'] > .prompt-chip-icon {
+  width: 7px;
+  color: color-mix(in srgb, currentColor 68%, transparent);
+}
+.prompt-chip[data-kind='command'] > .prompt-chip-icon > .prompt-chip-slash {
+  width: 7px;
+  height: 14px;
+}
 /* Keep labels on the surrounding text baseline and center their visible letters within the chips. */
 .prompt-chip-label {
   align-self: baseline;
@@ -527,6 +581,55 @@ button.prompt-chip {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.prompt-chip[data-kind='command'] > .prompt-chip-label {
+  font-weight: 500;
+}
+/* Floating detail card shown when hovering, focusing or long-pressing a chip in the input or transcript. */
+.prompt-chip-card {
+  display: grid;
+  gap: var(--sp-4);
+  overflow-wrap: anywhere;
+}
+.prompt-chip-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-6);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.prompt-chip-card-code {
+  color: var(--muted);
+  font-family: var(--font);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: var(--lh-caption);
+}
+.prompt-chip-card-hint,
+.prompt-chip-card-meta {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.prompt-chip-card-hint {
+  font-family: var(--mono);
+}
+.prompt-chip-card-body {
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  white-space: pre-line;
+}
+.prompt-chip-card-quote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
 /* The @ list's files on their way: a small grey ring and a word, in the empty row under 文件. */
 .mention-finding {
   display: inline-flex;
@@ -535,6 +638,8 @@ button.prompt-chip {
 }
 .composer-command-hint {
   color: var(--muted);
+  user-select: none;
+  pointer-events: none;
 }
 .composer-slash-button {
   display: none;
@@ -553,6 +658,8 @@ button.prompt-chip {
   gap: var(--sp-8);
   min-height: 44px;
   padding: 0 var(--sp-8) var(--sp-8) var(--sp-8);
+  user-select: none;
+  -webkit-user-select: none;
 }
 .composer-leading {
   display: grid;
@@ -997,10 +1104,11 @@ button.prompt-chip {
         container: model-entry / inline-size;
         flex: 1 1 0;
         justify-content: flex-end;
-        min-width: 24px;
+        /* The icon and its padding. A wide UI font gives the permission warning the rest of a 320px row. */
+        min-width: 20px;
       }
       .entry-picker {
-        min-width: 24px;
+        min-width: min(24px, 100%);
         justify-content: center;
       }
       /* Shrink the model before a long level with an unknown outcome. */
@@ -1439,7 +1547,7 @@ button.prompt-chip {
   gap: var(--sp-2);
 }
 .model-note {
-  padding: var(--sp-4) var(--sp-8);
+  padding: var(--sp-4) var(--sp-10);
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
@@ -2374,7 +2482,7 @@ button.prompt-chip {
 }
 .worktree-start-check {
   display: inline-flex;
-  color: var(--accent);
+  color: var(--ink);
 }
 .worktree-start-label {
   overflow: hidden;
@@ -2438,20 +2546,28 @@ button.prompt-chip {
   gap: var(--sp-8);
 }
 
-/* Multi-repo preflight preview inside the FolderControl dropdown */
+/* Footer & multi-repo preflight preview inside the FolderControl dropdown */
+.worktree-footer {
+  display: grid;
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line);
+}
+:is(.ui-sheet-footer, .ui-menu[data-scrollable] > .ui-menu-footer) > .worktree-footer {
+  padding-top: 0;
+  border-top: 0;
+}
 .worktree-bundle-preview {
   display: grid;
-  gap: 5px;
-  padding: 8px 10px;
-  margin: 4px 0;
-  border-top: 1px solid var(--line);
+  gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-10) var(--sp-8);
+  margin-bottom: var(--sp-4);
   border-bottom: 1px solid var(--line);
 }
 .worktree-bundle-preview-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-8);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
@@ -2641,6 +2757,52 @@ button.prompt-chip {
   font-weight: 600;
   color: var(--ink-2);
 }
+.worktree-delete-skeleton-cards {
+  display: grid;
+  gap: var(--sp-8);
+}
+.worktree-delete-summary {
+  display: grid;
+  gap: var(--sp-6);
+  padding: var(--sp-8) var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--sunken);
+}
+.worktree-delete-summary-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.worktree-delete-summary-main {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--ink-2);
+}
+.worktree-delete-summary-name {
+  font-weight: 500;
+  color: var(--ink);
+}
+.worktree-delete-summary-stat {
+  color: var(--muted);
+}
+.worktree-delete-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  margin: var(--sp-4) 0 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
 .worktree-choice-group {
   display: grid;
   gap: var(--sp-8);
@@ -2664,6 +2826,14 @@ button.prompt-chip {
 .worktree-choice-card:hover:not(:disabled) {
   border-color: var(--line-strong);
   background: var(--card);
+}
+.worktree-choice-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.worktree-choice-card:disabled {
+  cursor: default;
+  opacity: 0.45;
 }
 .worktree-choice-card[aria-checked='true'] {
   border-color: var(--accent);
@@ -2791,6 +2961,8 @@ button.prompt-chip {
   line-height: var(--lh-caption);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .vitals-item {
   display: inline-flex;

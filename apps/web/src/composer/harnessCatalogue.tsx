@@ -325,6 +325,10 @@ export function slashCatalogueTarget(
   return read.last?.ok !== false && !failedRead(api, harness)
 }
 
+function hasSavedModelCatalogue(catalogue: HarnessInfo['catalogue']): boolean {
+  return Boolean(catalogue && (catalogue.source !== 'session' || catalogue.options.some(option => option.category === 'model')))
+}
+
 /** A deliberate visit to a draft's model panel asks for missing choices for this definition, never a timed refresh. */
 export function panelCatalogueTarget(
   api: HostApi,
@@ -336,7 +340,7 @@ export function panelCatalogueTarget(
   if (!access.scopes.has('run') || harness.status !== 'ready' || read?.running) return undefined
   if (harness.offer) return access.local && access.admin && !failedRead(api, harness) ? {} : undefined
   if (!read) return undefined
-  if (!harness.catalogue && !read.last && !failedRead(api, harness)) return {}
+  if (!hasSavedModelCatalogue(harness.catalogue) && !read.last && !failedRead(api, harness)) return {}
   if (
     unknownModel
     && readsModel(harness, access)
@@ -401,14 +405,15 @@ export function CatalogueRows({
   const listKey = keyFor()
   useEffect(() => {
     // A saved list (or a recorded refusal) rearms a future definition whose old evidence the Host discards.
-    if (catalogue || read?.last) attempted.current.delete(listKey)
+    if (hasSavedModelCatalogue(catalogue) || read?.last) attempted.current.delete(listKey)
     if (!open || targetKey === undefined || attempted.current.has(targetKey)) return
     attempted.current.add(targetKey)
     void run(targetModel)
   }, [open, targetKey, targetModel, read?.last, catalogue, listKey, run])
   const failed = error || (read?.last && !read.last.ok ? (read.last.message ?? COPY.readFailed) : '')
   const refused = !error && read?.last?.loginRequired
-  const label = (failure || failed) && !modelFailed ? COPY.readAgain : catalogue ? COPY.refresh : COPY.readList(name)
+  const label =
+    (failure || failed) && !modelFailed ? COPY.readAgain : hasSavedModelCatalogue(catalogue) ? COPY.refresh : COPY.readList(name)
   return (
     <>
       {running && (

@@ -23,6 +23,7 @@
   }
 }
 .session-panel-body {
+  container-type: inline-size;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -97,9 +98,6 @@
 @media (pointer: coarse) {
   .panel-empty-choice {
     height: 44px;
-  }
-  .panel-empty-choice > .ui-kbd {
-    display: none;
   }
 }
 .session-panel-terminal {
@@ -267,19 +265,21 @@
 }
 
 .session-context {
+  box-sizing: border-box;
+  width: 100%;
   display: grid;
   align-content: start;
-  gap: var(--sp-20);
+  gap: var(--sp-16);
   padding: var(--sp-16);
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
 .session-context > section {
   min-width: 0;
-}
-.session-context > section:where(:not(:first-child)) {
-  padding-top: var(--sp-16);
-  border-top: 1px solid var(--line);
+  padding: var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--canvas);
 }
 .session-context h3 {
   margin: 0 0 var(--sp-8);
@@ -352,7 +352,8 @@
 }
 /* A tap pins the step's figures below. A persistent hover tip would cover the neighbouring columns on touch. */
 @media (hover: none) {
-  .context-history .ui-chart-tip {
+  .context-history .ui-chart-tip,
+  .context-step-timeline .ui-chart-tip {
     display: none;
   }
 }
@@ -375,7 +376,7 @@
 }
 .context-composition .context-metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 88px), 1fr));
   gap: var(--sp-8);
   margin-top: var(--sp-16);
 }
@@ -398,7 +399,9 @@
 .context-request-details,
 .context-window-history details,
 .context-window-breakdown details,
-.context-tool-activity details {
+.context-tool-activity details,
+.context-commands details,
+.context-files details {
   margin-top: var(--sp-8);
 }
 .context-request-actions {
@@ -414,7 +417,9 @@
 .context-request-details summary,
 .context-window-history summary,
 .context-window-breakdown summary,
-.context-tool-activity summary {
+.context-tool-activity summary,
+.context-commands summary,
+.context-files summary {
   display: list-item;
   width: fit-content;
   padding-block: var(--sp-6);
@@ -455,28 +460,15 @@
   min-height: 0;
 }
 .subagent-reader {
-  overflow: auto;
-  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
-
-/* Keep the shared title row clear while reading or focusing steps deep in the history. */
-@media (min-width: 1280px) {
-  .app-shell[data-inspector='open'] .subagent-reader {
-    scroll-padding-block-start: var(--title-row);
-  }
-  .app-shell[data-inspector='open'] .subagent-inspector-nav {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    height: var(--title-row);
-    margin-block-start: calc(-1 * var(--sp-16));
-    padding-inline-end: var(--window-controls);
-    background: var(--canvas);
-    border-bottom: 1px solid var(--line);
-  }
-  .inspector-column .subagent-inspector-nav button {
-    -webkit-app-region: no-drag;
-  }
+.subagent-reader > .session-overview {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 @media (max-width: 767.98px) {

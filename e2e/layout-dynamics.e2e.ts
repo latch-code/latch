@@ -438,3 +438,179 @@ test('resize handles keep their line inside the straight border of rounded frame
     await host.close()
   }
 }, 120_000)
+
+interface PanelSlideFrame {
+  inspectorWidth: number
+  workspaceRight: number
+  titleLineWidth: number
+  transcriptCenterDelta: number
+  maxMessageOverflow: number
+  holdingWidth: boolean
+  paneMoving: boolean
+  bottomGap: number
+}
+
+async function recordPanelSlide(page: Page): Promise<() => Promise<PanelSlideFrame[]>> {
+  await page.evaluate(() => {
+    const frames: PanelSlideFrame[] = []
+    const visible = (selector: string) =>
+      [...document.querySelectorAll<HTMLElement>(selector)].find(item => item.getClientRects().length > 0)
+    const workspace = visible('main.workspace')!
+    const inspector = document.querySelector<HTMLElement>('.inspector-column')!
+    const scroller = visible('main.workspace .transcript')!
+    const content = scroller.querySelector<HTMLElement>('.transcript-content')!
+    // Registered after the app's own ResizeObservers, so it samples the exact post-ResizeObserver geometry that paints.
+    const sample = () => {
+      const titleLine = visible('main.workspace .topbar-title-line')!
+      const composer = visible('main.workspace .composer')!
+      const wsRect = workspace.getBoundingClientRect()
+      const contentRect = content.getBoundingClientRect()
+      const composerRect = composer.getBoundingClientRect()
+      const messages = [...content.querySelectorAll<HTMLElement>('.message-user, .turn-reply')].filter(el => el.getClientRects().length > 0)
+      const maxMessageRight = messages.reduce((max, el) => Math.max(max, el.getBoundingClientRect().right), wsRect.left)
+      frames.push({
+        inspectorWidth: Math.round(inspector.getBoundingClientRect().width),
+        workspaceRight: Math.round(wsRect.right),
+        titleLineWidth: Math.round(titleLine.getBoundingClientRect().width),
+        transcriptCenterDelta: Math.abs(contentRect.left + contentRect.width / 2 - (composerRect.left + composerRect.width / 2)),
+        maxMessageOverflow: Math.max(0, maxMessageRight - wsRect.right),
+        holdingWidth: scroller.hasAttribute('data-holding-width') || content.hasAttribute('data-hold-width'),
+        paneMoving: scroller.hasAttribute('data-pane-moving'),
+        bottomGap: Math.max(0, scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight),
+      })
+    }
+    const observer = new ResizeObserver(sample)
+    observer.observe(inspector)
+    observer.observe(workspace)
+    observer.observe(scroller)
+    observer.observe(content, { box: 'border-box' })
+    Object.assign(window, {
+      stopPanelSlide: () => {
+        observer.disconnect()
+        sample()
+        return frames
+      },
+    })
+  })
+  return () => page.evaluate(() => (window as unknown as { stopPanelSlide: () => PanelSlideFrame[] }).stopPanelSlide())
+}
+
+test('animated right-panel open and close keep the conversation centered, unclipped, pinned to bottom, and free of title-width snaps', async () => {
+  const host = await startTestHost({ uiDir: resolve('dist/web') }),
+    browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const { sessionId } = await studio(host)
+    for (let turn = 0; turn < 4; turn++) {
+      await owner.json(`tasks/${sessionId}/prompt`, {
+        method: 'POST',
+        body: {
+          prompt: `补充第 ${turn + 1} 轮宽段落说明：${'多列过渡与右侧抽屉收展稳定性验证 '.repeat(10)}`,
+          requestId: randomUUID(),
+        },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status, { timeout: 20_000 }).toBe('idle')
+    }
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference' }),
+      page = await context.newPage()
+    await enrollBrowser(page, host, { name: '右侧栏动画' })
+    await page.locator(`[data-task-id="${sessionId}"]`).first().click()
+    await page.locator('.transcript').filter({ visible: true }).waitFor()
+    await settleShell(page)
+
+    const toggle = page.getByRole('button', { name: '侧边面板', exact: true })
+    if ((await toggle.getAttribute('aria-pressed')) === 'true') {
+      await toggle.click()
+      await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
+      await settleShell(page)
+    }
+
+    // Animated open: column narrows below 840px smoothly without freezing old DOM width, clipping messages, or losing bottom follow.
+    let stop = await recordPanelSlide(page)
+    await toggle.click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBe('open')
+    await page.waitForTimeout(340)
+    const opened = await stop()
+    expect(opened.some(frame => frame.inspectorWidth > 0 && frame.inspectorWidth < 380)).toBe(true)
+    expect(opened.some(frame => frame.paneMoving)).toBe(true)
+    expect(opened.every(frame => !frame.holdingWidth)).toBe(true)
+    expect(opened.every(frame => frame.transcriptCenterDelta <= 2)).toBe(true)
+    expect(opened.every(frame => frame.maxMessageOverflow <= 1.5)).toBe(true)
+    expect(opened.every(frame => frame.bottomGap <= 2.5)).toBe(true)
+    expect(opened.at(-1)!.paneMoving).toBe(false)
+
+    // Animated close: title available width widens monotonically (no Frame-0 truncation dip), zero right-void offset, zero scroll jump.
+    const openTitleWidth = opened.at(-1)!.titleLineWidth
+    stop = await recordPanelSlide(page)
+    await toggle.click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
+    await page.waitForTimeout(300)
+    const closed = await stop()
+    expect(closed.some(frame => frame.inspectorWidth > 0 && frame.inspectorWidth < 380)).toBe(true)
+    expect(closed.every(frame => !frame.holdingWidth)).toBe(true)
+    expect(closed.every(frame => frame.transcriptCenterDelta <= 2)).toBe(true)
+    expect(closed.every(frame => frame.maxMessageOverflow <= 1.5)).toBe(true)
+    expect(closed.every(frame => frame.bottomGap <= 2.5)).toBe(true)
+    expect(closed.every(frame => frame.titleLineWidth >= openTitleWidth - 2)).toBe(true)
+    expect(closed.every((frame, index) => index === 0 || frame.titleLineWidth >= closed[index - 1]!.titleLineWidth - 2)).toBe(true)
+    expect(closed.at(-1)!.paneMoving).toBe(false)
+
+    // Mid-flight reversal (rapid double-toggle): reversing 75ms into opening stays centered, unclipped, and pinned to bottom.
+    stop = await recordPanelSlide(page)
+    await toggle.click()
+    await page.waitForTimeout(75)
+    await toggle.click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
+    await page.waitForTimeout(300)
+    const reversed = await stop()
+    expect(reversed.some(frame => frame.inspectorWidth > 20 && frame.inspectorWidth < 380)).toBe(true)
+    expect(reversed.every(frame => !frame.holdingWidth)).toBe(true)
+    expect(reversed.every(frame => frame.transcriptCenterDelta <= 2)).toBe(true)
+    expect(reversed.every(frame => frame.maxMessageOverflow <= 1.5)).toBe(true)
+    expect(reversed.every(frame => frame.bottomGap <= 2.5)).toBe(true)
+    expect(reversed.at(-1)!.inspectorWidth).toBe(0)
+    expect(reversed.at(-1)!.paneMoving).toBe(false)
+
+    // Scrolled-up `read` mode: opening and closing the right panel keeps the top visible turn anchored without snapping to bottom.
+    const scrollerBox = (await page.locator('main.workspace .transcript').boundingBox())!
+    await page.mouse.move(scrollerBox.x + scrollerBox.width / 2, scrollerBox.y + scrollerBox.height / 2)
+    await page.mouse.wheel(0, -420)
+    await page.waitForTimeout(120)
+    const anchorBefore = await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>('main.workspace .transcript')!
+      const sTop = scroller.getBoundingClientRect().top
+      const rows = [...scroller.querySelectorAll<HTMLElement>('[data-message-id]')].filter(el => el.getClientRects().length > 0)
+      const hit = rows.find(el => el.getBoundingClientRect().bottom > sTop + 24)!
+      return {
+        id: hit.dataset.messageId!,
+        relTop: hit.getBoundingClientRect().top - sTop,
+        scrollTop: scroller.scrollTop,
+        bottomGap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      }
+    })
+    expect(anchorBefore.bottomGap).toBeGreaterThan(120)
+    await toggle.click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBe('open')
+    await page.waitForTimeout(320)
+    await toggle.click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
+    await page.waitForTimeout(300)
+    const anchorAfter = await page.evaluate(id => {
+      const scroller = document.querySelector<HTMLElement>('main.workspace .transcript')!
+      const sTop = scroller.getBoundingClientRect().top
+      const hit = scroller.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)!
+      return {
+        relTop: hit.getBoundingClientRect().top - sTop,
+        bottomGap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      }
+    }, anchorBefore.id)
+    expect(anchorAfter.bottomGap).toBeGreaterThan(120)
+    expect(Math.abs(anchorAfter.relTop - anchorBefore.relTop)).toBeLessThanOrEqual(8)
+
+    await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+}, 120_000)

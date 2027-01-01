@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { render } from 'vitest-browser-react'
-import { onTouchScreen, press } from './helpers.ts'
+import { html, onTouchScreen, press } from './helpers.ts'
 
 import {
   ActionMenu,
@@ -105,6 +105,8 @@ const centre = (element: Element | null) => {
   const box = element?.getBoundingClientRect()
   return box ? box.left + box.width / 2 : undefined
 }
+const floating = () => document.querySelector<HTMLElement>('.ui-popover:popover-open')
+const openSheet = () => document.querySelector<HTMLElement>('dialog[open]')
 const frames = (count: number) =>
   new Promise<void>(done => {
     const step = (remaining: number) => {
@@ -663,7 +665,7 @@ describe('menu rows', () => {
     expect(left(glyphs.querySelector('.ui-menu-item-title'))).toBeCloseTo(lead.getBoundingClientRect().right + 8, 0)
   })
 
-  it("starts its footer rows on the titles' column, and draws a destructive item and its glyph in one red", async () => {
+  it('starts an iconless footer link at the left edge, aligns a glyphed link or note to the leading slot, and draws a destructive item in one red', async () => {
     const screen = await render(
       <div>
         <div className="ui-popover">
@@ -681,7 +683,14 @@ describe('menu rows', () => {
                 })),
               },
             ]}
-            footer={<MenuFooterLink onClick={() => {}}>电脑与权限上限…</MenuFooterLink>}
+            footer={
+              <>
+                <MenuFooterLink onClick={() => {}}>电脑与权限上限…</MenuFooterLink>
+                <MenuFooterLink icon={PlusGlyph} chevron={false} onClick={() => {}}>
+                  添加规则…
+                </MenuFooterLink>
+              </>
+            }
           />
         </div>
         <div className="ui-popover">
@@ -702,15 +711,35 @@ describe('menu rows', () => {
       </div>,
     )
     const [levels, actions] = Array.from(screen.container.querySelectorAll('.ui-menu'))
-    const link = levels?.querySelector('.ui-menu-footer-link')
-    expect(left(link?.querySelector('.ui-menu-footer-text') ?? null)).toBe(left(levels?.querySelector('.ui-menu-item-title') ?? null))
+    const [link, glyphed] = Array.from(levels?.querySelectorAll('.ui-menu-footer-link') ?? [])
+    expect(link?.querySelector('.ui-menu-item-lead')).toBeNull()
+    expect(left(link?.querySelector('.ui-menu-footer-text') ?? null)).toBe(left(levels?.querySelector('.ui-menu-item-lead') ?? null))
     expect(getComputedStyle(link!).color).toBe(getComputedStyle(document.documentElement).color)
+    expect(centre(glyphed?.querySelector('.ui-menu-item-lead') ?? null)).toBe(centre(levels?.querySelector('.ui-menu-item-lead') ?? null))
+    expect(left(glyphed?.querySelector('.ui-menu-footer-text') ?? null)).toBe(left(levels?.querySelector('.ui-menu-item-title') ?? null))
     const note = actions?.querySelector('.ui-menu-footer-note')
     expect(left(note?.querySelector('.ui-menu-footer-text') ?? null)).toBe(left(actions?.querySelector('.ui-menu-item-title') ?? null))
     expect(centre(note?.querySelector('.latch-glyph-lock') ?? null)).toBe(centre(actions?.querySelector('.ui-menu-item-lead') ?? null))
     const danger = screen.getByRole('menuitem', { name: '删除…' }).element()
     expect(getComputedStyle(danger.querySelector('.latch-glyph-trash')!).color).toBe(getComputedStyle(danger).color)
     expect(getComputedStyle(danger).color).toBe('rgb(180, 35, 31)')
+  })
+
+  it('wraps a long footer note although its trigger stands on a line that does not wrap', async () => {
+    const screen = await render(
+      <h2 style={{ whiteSpace: 'nowrap' }}>
+        <ValuePicker
+          label="项目"
+          value="L0"
+          options={SHORT_LEVELS}
+          onValueChange={() => {}}
+          footer={<MenuFooterNote>在开发机上运行 pnpm latch project add 加上文件夹的路径，就能在这里选到它</MenuFooterNote>}
+        />
+      </h2>,
+    )
+    await screen.getByRole('button', { name: /项目/u }).click()
+    const layer = screen.container.querySelector<HTMLElement>('.ui-popover:popover-open')!
+    expect(layer.scrollWidth).toBe(layer.clientWidth)
   })
 
   it('draws a footer note with the lock unless it is no restriction, which keeps its own glyph in the same slot', async () => {
@@ -758,11 +787,13 @@ describe('menu rows', () => {
       </div>,
     )
     const rename = screen.getByRole('menuitem', { name: '重命名' })
+    const danger = screen.getByRole('menuitem', { name: '删除…' })
     const glyph = () => getComputedStyle(rename.element().querySelector('.latch-glyph-edit')!).color
-    expect(glyph()).toBe('rgb(86, 86, 95)')
+    // The case before may have left the pointer where this menu is drawn.
+    await userEvent.hover(danger)
+    await expect.poll(glyph).toBe('rgb(86, 86, 95)')
     await userEvent.hover(rename)
     await expect.poll(glyph).toBe(getComputedStyle(document.documentElement).color)
-    const danger = screen.getByRole('menuitem', { name: '删除…' })
     await userEvent.hover(danger)
     expect(getComputedStyle(danger.element().querySelector('.latch-glyph-trash')!).color).toBe('rgb(180, 35, 31)')
   })
@@ -1418,6 +1449,135 @@ function Adding({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
   )
 }
 
+describe('an open layer whose window crosses the phone width', () => {
+  interface Heard {
+    chosen: (what: string) => void
+    changed: (open: boolean) => void
+  }
+  const options = ['第一项', '第二项'].map(name => ({ value: name, label: name }))
+  const buttons = ({ chosen }: Heard) =>
+    options.map(({ value }) => (
+      <button key={value} type="button" onClick={() => chosen(value)}>
+        {value}
+      </button>
+    ))
+  const items = ({ chosen }: Heard) => [
+    { id: 'all', items: options.map(({ value, label }) => ({ id: value, label, onSelect: () => chosen(value) })) },
+  ]
+  const layers = {
+    menu: heard => (
+      <Menu
+        label="打开"
+        sections={items(heard)}
+        trigger={props => (
+          <button {...props} type="button">
+            打开
+          </button>
+        )}
+      />
+    ),
+    'context menu': heard => (
+      <div className="row" style={{ width: 200 }}>
+        <button type="button">会话一</button>
+        <Menu label="打开" sections={items(heard)} context={mark => mark?.closest('.row') ?? null} />
+      </div>
+    ),
+    picker: heard => (
+      <ValuePicker label="打开" value="第一项" options={options} onValueChange={heard.chosen} onOpenChange={heard.changed} />
+    ),
+    "picker's panel": heard => (
+      <ValuePicker
+        label="打开"
+        value="第一项"
+        options={options}
+        onValueChange={() => {}}
+        onOpenChange={heard.changed}
+        panel={<section>{buttons(heard)}</section>}
+      />
+    ),
+    popover: heard => (
+      <Popover
+        label="打开"
+        onOpenChange={heard.changed}
+        trigger={props => (
+          <button {...props} type="button">
+            打开
+          </button>
+        )}>
+        {buttons(heard)}
+      </Popover>
+    ),
+  } satisfies Record<string, (heard: Heard) => ReactNode>
+
+  /** Draws the layer away from the window's corner; `cross` opens it from the keyboard at one width and goes to the other. */
+  async function draw(kind: string, layer: (heard: Heard) => ReactNode) {
+    const heard = { chosen: vi.fn(), changed: vi.fn() }
+    const screen = await render(
+      <div style={{ padding: '120px 0 0 60px' }}>
+        {layer(heard)}
+        <p style={{ marginTop: 400 }}>别处</p>
+      </div>,
+    )
+    const home = html(screen.getByRole('button'))
+    const cross = async (from: number, to: number) => {
+      await page.viewport(from, 800)
+      home.focus()
+      await userEvent.keyboard(kind === 'context menu' ? '{Shift>}{F10}{/Shift}' : '{ArrowDown}')
+      await expect.poll(from < 768 ? openSheet : floating).not.toBeNull()
+      await page.viewport(to, 800)
+      await expect.poll(to < 768 ? openSheet : floating).not.toBeNull()
+    }
+    return { ...heard, screen, home, cross }
+  }
+
+  it.each(Object.entries(layers))(
+    'shows a %s beside its trigger in the wider window, holding focus, until Escape or a press outside',
+    async (kind, layer) => {
+      const { screen, home, cross, changed } = await draw(kind, layer)
+      try {
+        await cross(390, 1280)
+        expect(openSheet()).toBeNull()
+        const anchor = rect(home.closest('.row') ?? home)
+        const gap = () => [rect(floating()).left - anchor.left, rect(floating()).top - anchor.bottom].map(Math.round)
+        await expect.poll(gap).toEqual([0, 6])
+        await expect.poll(() => focused()?.textContent).toBe('第一项')
+        expect(floating()?.contains(focused())).toBe(true)
+        // The layer stayed open all along: its owner hears of one opening.
+        if (!kind.includes('menu')) expect(changed.mock.calls).toEqual([[true]])
+        await userEvent.keyboard('{Escape}')
+        await expect.poll(floating).toBeNull()
+        expect(focused()).toBe(home)
+        await cross(390, 1280)
+        await userEvent.click(screen.getByText('别处'))
+        await expect.poll(floating).toBeNull()
+      } finally {
+        await page.viewport(1280, 800)
+      }
+    },
+  )
+
+  it.each(Object.entries(layers))(
+    'turns a %s into a sheet in the narrower window, which takes a choice and gives focus back',
+    async (kind, layer) => {
+      const { home, cross, chosen, changed } = await draw(kind, layer)
+      try {
+        await cross(1280, 390)
+        expect(floating()).toBeNull()
+        await expect.poll(() => openSheet()?.contains(focused())).toBe(true)
+        if (!kind.includes('menu')) expect(changed.mock.calls).toEqual([[true]])
+        await userEvent.keyboard('{Escape}')
+        await expect.poll(openSheet).toBeNull()
+        expect(focused()).toBe(home)
+        await cross(1280, 390)
+        await userEvent.click(page.elementLocator(openSheet()!).getByText('第二项'))
+        await expect.poll(() => chosen.mock.calls).toEqual([['第二项']])
+      } finally {
+        await page.viewport(1280, 800)
+      }
+    },
+  )
+})
+
 describe('value picker extras', () => {
   it("draws each value's tile after the check slot and the group's tile before its heading", async () => {
     const screen = await render(<Adding />)
@@ -1465,10 +1625,10 @@ describe('value picker extras', () => {
     await screen.getByRole('button', { name: '保存并使用' }).click()
     await expect.element(screen.getByRole('button', { name: '模型：下一条：epsilon' })).toHaveAttribute('aria-expanded', 'false')
     expect(changes).toEqual([true, false])
-    // Opened again, it is the menu once more; Escape closes the panel as it closes the menu.
+    // Opened again, it is the menu once more; switching to the panel moves focus into it so Escape closes right away.
     await screen.getByRole('button', { name: '模型：下一条：epsilon' }).click()
     await screen.getByRole('menuitem', { name: '添加模型…' }).click()
-    screen.getByRole('textbox', { name: '模型 ID' }).element().focus()
+    await expect.element(screen.getByRole('textbox', { name: '模型 ID' })).toHaveFocus()
     await userEvent.keyboard('{Escape}')
     await expect.element(screen.getByRole('button', { name: '模型：下一条：epsilon' })).toHaveAttribute('aria-expanded', 'false')
     await expect.element(screen.getByRole('button', { name: '模型：下一条：epsilon' })).toHaveFocus()
@@ -1513,6 +1673,102 @@ function Reshaping({ tall }: { tall: number }) {
 }
 
 const layerBox = () => document.querySelector<HTMLElement>('.ui-popover:popover-open')?.getBoundingClientRect() ?? new DOMRect()
+
+describe('a layer whose trigger is moved by what stands around it', () => {
+  const sections = [{ id: 'all', items: [{ id: 'priority', label: '优先级', choices: [{ id: 'low', label: '低', onSelect: () => {} }] }] }]
+  const menu = (
+    <Menu
+      label="会话"
+      sections={sections}
+      trigger={props => (
+        <button {...props} type="button">
+          会话
+        </button>
+      )}
+    />
+  )
+
+  it('follows it in the same frame as a panel opens beside it, with its submenu still at its side', async () => {
+    const screen = await render(
+      <div style={{ display: 'flex' }}>
+        <div data-testid="side" />
+        <div style={{ flex: 1, padding: 60 }}>{menu}</div>
+      </div>,
+    )
+    const trigger = html(screen.getByRole('button', { name: '会话' }))
+    trigger.focus()
+    await userEvent.keyboard('{ArrowDown}')
+    // The submenu is placed against the menu's edges, so once the menu has grown to its size.
+    await expect.poll(() => floating()?.getAnimations()).toEqual([])
+    await userEvent.keyboard('{Enter}')
+    await expect.element(screen.getByRole('menuitemradio', { name: '低' })).toHaveFocus()
+    const lefts = () => [trigger, ...document.querySelectorAll('.ui-popover:popover-open')].map(element => Math.round(rect(element).left))
+    const [, , submenu = Number.NaN] = lefts()
+    expect(lefts()).toEqual([60, 60, submenu])
+    for (const width of [40, 120, 200]) {
+      html(screen.getByTestId('side')).style.width = `${width}px`
+      await frames(1)
+      // A task of its own: that frame is laid out and drawn.
+      await new Promise(done => setTimeout(done))
+      expect(lefts()).toEqual([60 + width, 60 + width, submenu + width])
+    }
+  })
+
+  /** Opens the menu near the end of a list that scrolls itself there whenever its size changes, as a conversation does. */
+  async function openInList() {
+    const screen = await render(
+      <div data-testid="list" style={{ height: '50vh', overflow: 'auto' }}>
+        <div style={{ height: 1000 }} />
+        {menu}
+        <div style={{ height: 40 }} />
+      </div>,
+    )
+    const list = html(screen.getByTestId('list'))
+    new ResizeObserver(() => {
+      list.scrollTop = list.scrollHeight
+    }).observe(list)
+    await expect.poll(() => list.scrollTop).toBeGreaterThan(0)
+    await frames(2)
+    const trigger = html(screen.getByRole('button', { name: '会话' }))
+    trigger.focus()
+    await userEvent.keyboard('{ArrowDown}')
+    await expect.poll(innerWidth < 768 ? openSheet : floating).not.toBeNull()
+    return { list, trigger }
+  }
+
+  it.each([
+    ['as it narrows', 1280, 1000],
+    ['as it widens from a phone', 390, 1280],
+  ])('stays open in a list that scrolls itself to its end when the window turns, %s, until the person scrolls', async (_, from, to) => {
+    await page.viewport(from, 800)
+    try {
+      const { list, trigger } = await openInList()
+      const before = list.scrollTop
+      await page.viewport(to, 500)
+      await expect.poll(() => list.scrollTop).toBeGreaterThan(before)
+      await frames(3)
+      expect(trigger.getAttribute('aria-expanded')).toBe('true')
+      const [at, layer] = [rect(trigger), rect(floating())]
+      expect(Math.round(Math.max(layer.top - at.bottom, at.top - layer.bottom))).toBe(6)
+      list.scrollTop -= 10
+      await expect.poll(floating).toBeNull()
+    } finally {
+      await page.viewport(1280, 800)
+    }
+  })
+
+  it('stays open as a sheet while the list under it scrolls', async () => {
+    await page.viewport(390, 800)
+    try {
+      const { list, trigger } = await openInList()
+      list.scrollTop -= 10
+      await frames(3)
+      expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    } finally {
+      await page.viewport(1280, 800)
+    }
+  })
+})
 
 describe('a layer whose content changes', () => {
   it('is placed again when its menu turns into a taller panel: it flips to the side where the panel fits whole', async () => {

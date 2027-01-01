@@ -16,6 +16,7 @@ import {
 import { useLasting, useMounted } from './hooks/useMounted.ts'
 import Markdown, { type Components, type Options, type UrlTransform } from 'react-markdown'
 import { gfm } from './markdown/gfm.ts'
+import { withEmphasizedAutolinks } from './markdown/emphasizedAutolinks.ts'
 import remarkMath from 'remark-math'
 import { HighlightedCode, hasHighlightedTokens } from './preview/HighlightedCode.tsx'
 import { MathFormula } from './preview/MathFormula.tsx'
@@ -67,8 +68,9 @@ import {
   writeClipboard,
   type IconComponent,
 } from '@latch-code/ui'
-import { parseInlineColor, splitInlineColorHead } from './markdown/inlineColor.ts'
-import { webLinks } from './webLinks.ts'
+import { InlineColorCode } from './components/InlineColorCode.tsx'
+import { parseInlineColor } from './markdown/inlineColor.ts'
+import { WEB_LINK_BOUNDARY, webLinks } from './webLinks.ts'
 import { GenerativeUiFence } from './generative-ui/GenerativeUiCard.tsx'
 import { defineCopy, plural, useLocale } from './core/i18n.ts'
 import { useApi } from './core/hostScope.tsx'
@@ -210,7 +212,8 @@ function cjkAutolinks() {
         const start = node.position?.start.offset
         const end = node.position?.end.offset
         const isBareLiteral = /^https?:\/\//iu.test(raw) && start !== undefined && end !== undefined && end - start === raw.length
-        if (isBareLiteral) {
+        // Only rescan a GFM link if webLinks could split it or trim its end.
+        if (isBareLiteral && (WEB_LINK_BOUNDARY.test(raw) || /[)\]]|[.,;:!?]$/u.test(raw))) {
           const split = splitProseAutolinks(raw)
           if (split && (split.length > 1 || (split[0]?.type === 'link' && split[0].url !== raw))) {
             replacement = split
@@ -532,7 +535,7 @@ const CodeBlock = memo(function CodeBlock({
         </button>
       </div>
       {tail && <p className="message-code-tail-note">{COPY.foldedLines(lines - TAIL_LINES)}</p>}
-      <pre ref={pre} id={codeId} tabIndex={0} aria-label={language ? COPY.namedCode(language) : COPY.codeContent}>
+      <pre ref={pre} id={codeId} aria-label={language ? COPY.namedCode(language) : COPY.codeContent}>
         <code>
           <HighlightedCode
             code={code}
@@ -650,29 +653,23 @@ function ClosedMath({ code, start, end }: { code: string; start?: number; end?: 
   return closed ? <MathFormula tex={code.trimEnd()} block /> : <CodeBlock code={code} language="math" closed={false} />
 }
 
+/** Suppresses nested chips and colour swatches inside explicit Markdown links and file-link buttons. */
+const InsideLink = createContext(false)
+const NO_CODE_PATHS: readonly string[] = []
+
 /**
  * Inline code. In the desktop app, code that looks like a path (`deck.pptx`, `src/app.ts:12`) becomes a path chip
  * once the reply settled and the Host said it names a file; everything else stays code.
  */
 function InlineCode({ children, ...props }: ComponentProps<'code'>) {
   const settled = useContext(ReplySettled)
+  const insideLink = useContext(InsideLink)
   const text = typeof children === 'string' ? children : undefined
-  const candidate = text === undefined ? undefined : codePathCandidate(text)
-  const files = useKnownFiles(candidate === undefined ? [] : [candidate], settled)
+  const candidate = insideLink || text === undefined ? undefined : codePathCandidate(text)
+  const files = useKnownFiles(candidate === undefined ? NO_CODE_PATHS : [candidate], settled)
   if (candidate !== undefined && files.length > 0) return <FileChip path={candidate} label={text} />
-  const swatch = text !== undefined ? parseInlineColor(text) : undefined
-  if (swatch && text !== undefined) {
-    const [head, rest] = splitInlineColorHead(text)
-    return (
-      <code {...props} className={props.className ? `${props.className} message-color-code` : 'message-color-code'}>
-        <span className="message-color-head">
-          <span className="message-color-swatch" style={{ backgroundColor: swatch }} aria-hidden="true" />
-          {head}
-        </span>
-        {rest}
-      </code>
-    )
-  }
+  const swatch = !insideLink && text !== undefined ? parseInlineColor(text) : undefined
+  if (swatch && text !== undefined) return <InlineColorCode {...props} text={text} swatch={swatch} />
   return <code {...props}>{children}</code>
 }
 
@@ -1070,7 +1067,7 @@ function Paragraph({ node, children, ...props }: ComponentProps<'p'> & { node?: 
 
 function ReplyTable({ node: _node, ...props }: ComponentProps<'table'> & { node?: unknown }) {
   return (
-    <div className="message-table-scroll" tabIndex={0} role="region" aria-label={COPY.table}>
+    <div className="message-table-scroll" role="region" aria-label={COPY.table}>
       <table {...props} />
     </div>
   )
@@ -1361,8 +1358,15 @@ export function replyComponents(id: string, onOpenFile: ((reference: string) => 
       if (!href) return <span>{children}</span>
       const target = linkTarget(href, `${id}-`)
       if (target.kind === 'text') return <span>{children}</span>
-      // An explicit link owns the click, including when its label contains a known filename in backticks.
-      const label = children == null ? children : <KnownFilesContext.Provider value={null}>{children}</KnownFilesContext.Provider>
+      // An explicit link owns the click, including when its label contains a known filename or colour literal in backticks.
+      const label =
+        children == null ? (
+          children
+        ) : (
+          <InsideLink.Provider value>
+            <KnownFilesContext.Provider value={null}>{children}</KnownFilesContext.Provider>
+          </InsideLink.Provider>
+        )
       if (target.kind === 'path') {
         if (onOpenFile) return <MarkdownFile reference={target.path}>{label}</MarkdownFile>
         const linkText = textOf(node).trim()
@@ -1469,7 +1473,7 @@ export function renderReplyMarkdown(
   return renderMarkdown({
     children: source,
     // A file's preview renders the document and has its source a press away; a reply has no other copy of its words.
-    remarkPlugins: plugins,
+    remarkPlugins: withEmphasizedAutolinks(plugins, source),
     remarkRehypeOptions: options.remarkRehypeOptions,
     components: options.components,
     urlTransform: safeUrl,
@@ -1671,7 +1675,7 @@ export const DeliveredMarkdown = memo(function DeliveredMarkdown({ text }: { tex
         ? null
         : renderMarkdown({
             children: text,
-            remarkPlugins: [gfm, limitDepth, cjkAutolinks],
+            remarkPlugins: withEmphasizedAutolinks([gfm, limitDepth, cjkAutolinks], text),
             urlTransform: deliveredUrl,
             components: deliveredComponents,
             allowElement: node => {

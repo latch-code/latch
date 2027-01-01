@@ -21,6 +21,7 @@ const FILE = 'vitest.browser.config.ts'
 async function chipGeometry(input: Locator): Promise<string[]> {
   return input.evaluate(element =>
     [...element.querySelectorAll<HTMLElement>('.prompt-chip')].flatMap((chip, index) => {
+      const isCommand = chip.dataset.kind === 'command'
       const style = getComputedStyle(chip)
       const icon = chip.querySelector<HTMLElement>('.prompt-chip-icon')!.getBoundingClientRect()
       const label = chip.querySelector<HTMLElement>('.prompt-chip-label')!.getBoundingClientRect()
@@ -28,12 +29,12 @@ async function chipGeometry(input: Locator): Promise<string[]> {
       const line = parseFloat(getComputedStyle(element).lineHeight)
       const problems: string[] = []
       const near = (value: number, want: number) => Math.abs(value - want) <= 0.5
-      if (!near(parseFloat(style.paddingLeft), 4) || !near(parseFloat(style.paddingRight), 6))
+      if (!near(parseFloat(style.paddingLeft), isCommand ? 6 : 4) || !near(parseFloat(style.paddingRight), 6))
         problems.push(`${index}: padding ${style.padding}`)
       if (!near(parseFloat(style.marginLeft), 2) || !near(parseFloat(style.marginRight), 2))
         problems.push(`${index}: margin ${style.margin}`)
-      if (!near(icon.width, 14) || !near(icon.height, 14)) problems.push(`${index}: icon ${icon.width}x${icon.height}`)
-      if (!near(label.left - icon.right, 4)) problems.push(`${index}: gap ${label.left - icon.right}`)
+      if (!near(icon.width, isCommand ? 7 : 14) || !near(icon.height, 14)) problems.push(`${index}: icon ${icon.width}x${icon.height}`)
+      if (!near(label.left - icon.right, isCommand ? 1 : 4)) problems.push(`${index}: gap ${label.left - icon.right}`)
       if (!near(parseFloat(style.borderTopLeftRadius), 6)) problems.push(`${index}: radius ${style.borderTopLeftRadius}`)
       if (!(box.height < line && box.height >= line - 6)) problems.push(`${index}: height ${box.height} on a ${line} line`)
       if (/rgb\(36, 97, 224\)|rgb\(47, 107, 230\)/u.test(style.backgroundColor)) problems.push(`${index}: primary fill`)
@@ -168,7 +169,17 @@ it.each(['chromium', 'webkit'] as const)(
           expect(await promptValue(input)).toBe(SKILLED)
           expect(await input.locator('.prompt-chip svg').count()).toBe(1)
           expect(await input.locator('.prompt-chip .prompt-chip-token').textContent()).toBe('$lark-apps')
-          expect(await input.locator('.prompt-chip').getAttribute('title')).toBe('技能 · lark-apps\n飞书应用')
+          expect(await input.locator('.prompt-chip').getAttribute('title')).toBeNull()
+          if (width === 1440) {
+            await page.mouse.move(1, 1)
+            await input.locator('.prompt-chip').hover()
+            const tip = page.getByRole('tooltip')
+            await tip.waitFor()
+            expect(await tip.locator('.prompt-chip-card-code').textContent()).toBe('$lark-apps')
+            expect(await tip.locator('.prompt-chip-card-body').textContent()).toBe('飞书应用')
+            await page.mouse.move(1, 1)
+            await tip.waitFor({ state: 'hidden' })
+          }
           expect(await chipGeometry(input)).toEqual([])
           expect((await chipRoom(input)).every(room => room >= 2)).toBe(true)
           const start = SKILLED.indexOf('$lark-apps'),
@@ -233,6 +244,17 @@ it.each(['chromium', 'webkit'] as const)(
           expect(fonts[0]).toBe(fonts[1])
           await shot('mixed', frame)
           await shot('command', input.locator('.prompt-chip[data-kind="command"]'))
+          if (width === 1440) {
+            await page.mouse.move(1, 1)
+            await input.locator('.prompt-chip[data-kind="command"]').hover()
+            const tip = page.getByRole('tooltip')
+            await tip.waitFor()
+            expect(await tip.locator('.prompt-chip-card-code').textContent()).toBe('/compact')
+            expect((await tip.locator('.prompt-chip-card-body').textContent())?.length).toBeGreaterThan(0)
+            await shot('command-hover', page)
+            await page.mouse.move(1, 1)
+            await tip.waitFor({ state: 'hidden' })
+          }
 
           // A file chosen with @: the chip shows its name; the draft holds its marker.
           await input.fill('看看 ')
@@ -245,7 +267,16 @@ it.each(['chromium', 'webkit'] as const)(
           marker = (await promptValue(input)).trim().split(' ').at(-1)!
           expect(marker).toMatch(new RegExp(`^@[^:]+:${FILE.replaceAll('.', '\\.')}$`, 'u'))
           expect(await promptValue(input)).toBe(`看看 ${marker} `)
-          expect(await input.locator('.prompt-chip').getAttribute('title')).toBe(marker.slice(1))
+          expect(await input.locator('.prompt-chip').getAttribute('title')).toBeNull()
+          if (width === 1440) {
+            await page.mouse.move(1, 1)
+            await input.locator('.prompt-chip').hover()
+            const tip = page.getByRole('tooltip')
+            await tip.waitFor()
+            expect(await tip.textContent()).toBe(marker.slice(1))
+            await page.mouse.move(1, 1)
+            await tip.waitFor({ state: 'hidden' })
+          }
           // One undo takes back what the menu put in.
           await input.press(`${mod}+z`)
           expect(await promptValue(input)).toBe('看看 @vitest')
@@ -391,6 +422,53 @@ it.each(['chromium', 'webkit'] as const)(
           return getSelection()!.toString().replace(/\s+/gu, ' ').trim()
         }),
       ).toBe(sent)
+      // While a message is still in flight (发送中…), its command chip is already drawn, and hovering in the sent
+      // bubble reveals the same command card as the composer.
+      let releaseSend: (() => void) | undefined
+      const sendHeld = new Promise<void>(resolve => {
+        releaseSend = resolve
+      })
+      let markRouteDone: (() => void) | undefined
+      const routeDone = new Promise<void>(resolve => {
+        markRouteDone = resolve
+      })
+      await page.route(`**/link/api/tasks/${sessionId}/prompt*`, async route => {
+        await sendHeld
+        await route.continue()
+        markRouteDone?.()
+      })
+      await input.focus()
+      await input.fill('/compact ')
+      await expect.poll(() => chips(input)).toEqual([['command', 'compact', '']])
+      await input.press('Control+Enter')
+      const pendingBubble = page.locator('.sending-message .user-bubble-text')
+      await pendingBubble.locator('.prompt-chip[data-kind="command"]').waitFor()
+      expect(
+        await pendingBubble.evaluate(element =>
+          [...element.querySelectorAll<HTMLElement>('.prompt-chip')].map(chip => [
+            chip.dataset.kind,
+            chip.querySelector('.prompt-chip-label')!.textContent,
+          ]),
+        ),
+      ).toEqual([['command', 'compact']])
+      await page.locator('.sending-message-status').waitFor()
+      await page.locator('.sending-message').screenshot({ path: `${output}/sending-bubble.png`, animations: 'disabled' })
+      releaseSend?.()
+      await routeDone
+      await page.unroute(`**/link/api/tasks/${sessionId}/prompt*`)
+      await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+      const sentCommand = page.locator('.user-bubble-text .prompt-chip[data-kind="command"]').last()
+      await sentCommand.waitFor()
+      await page.mouse.move(1, 1)
+      await sentCommand.hover()
+      const sentTip = page.getByRole('tooltip')
+      await sentTip.waitFor()
+      expect(await sentTip.locator('.prompt-chip-card-code').textContent()).toBe('/compact')
+      expect((await sentTip.locator('.prompt-chip-card-body').textContent())?.length).toBeGreaterThan(0)
+      await page.screenshot({ path: `${output}/sent-command-hover.png`, animations: 'disabled' })
+      await page.mouse.move(1, 1)
+      await sentTip.waitFor({ state: 'hidden' })
+
       // A file chip taken out before sending takes its reference with it, though undo could have brought it back.
       await input.fill('不带文件 ')
       await page.keyboard.type('@vitest')

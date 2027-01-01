@@ -1,4 +1,4 @@
-import { useCallback, useContext, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { PanelRightOpen } from 'lucide-react'
 import type { FileOpenTarget } from '@latch-code/protocol'
 import { Button, CloseGlyph, IconButton, Modal } from '@latch-code/ui'
@@ -15,16 +15,31 @@ const COPY = defineCopy(
 /** This layer never owns a tab, a draft, or a cached file handle. Opening the panel resolves the reference afresh. */
 export function FilePeek({ scope, sessionId, children }: { scope?: string; sessionId: string; children: ReactNode }) {
   const open = useContext(FileOpenContext)
-  const [peek, setPeek] = useState<{ scope: string; target: FileOpenTarget }>()
+  const [peek, setPeek] = useState<{ scope: string; target: FileOpenTarget; returnTo?: HTMLElement | null }>()
+  const restoreTo = useRef<HTMLElement | null>(null)
   const show = useCallback(
-    (target: FileOpenTarget) => {
-      if (scope && target.sessionId === sessionId) setPeek({ scope, target })
+    (target: FileOpenTarget, returnTo?: HTMLElement | null) => {
+      if (scope && target.sessionId === sessionId)
+        setPeek(prev => ({ scope, target, returnTo: returnTo !== undefined ? returnTo : prev?.returnTo }))
     },
     [scope, sessionId],
   )
   const target = peek && peek.scope === scope && peek.target.sessionId === sessionId ? peek.target : undefined
   if (peek && !target) setPeek(undefined)
-  const close = () => setPeek(undefined)
+  useEffect(() => {
+    if (target || !restoreTo.current) return
+    const origin = restoreTo.current
+    restoreTo.current = null
+    if (origin.isConnected) origin.focus({ preventScroll: true })
+  }, [target])
+  const close = () => {
+    restoreTo.current = peek?.returnTo ?? null
+    setPeek(undefined)
+  }
+  const dismissForPanel = () => {
+    restoreTo.current = null
+    setPeek(undefined)
+  }
   return (
     <FilePeekContext.Provider value={open && scope ? show : undefined}>
       {children}
@@ -57,7 +72,7 @@ export function FilePeek({ scope, sessionId, children }: { scope?: string; sessi
                         aria-label={COPY.open}
                         tooltip={COPY.open}
                         onClick={() => {
-                          close()
+                          dismissForPanel()
                           open(target)
                         }}>
                         <span className="file-peek-open-label">{COPY.open}</span>

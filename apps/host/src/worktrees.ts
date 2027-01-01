@@ -280,6 +280,7 @@ interface FolderScan {
  */
 async function scanFolders(root: string, untracked: readonly string[], ignored: readonly string[], limit: number): Promise<FolderScan> {
   const scan: FolderScan = { files: new Map() }
+  const ignoredSet = new Set(ignored)
   let seen = 0
   for (const entry of [...untracked, ...ignored]) {
     const folder = entry.replace(/\/+$/u, '')
@@ -307,7 +308,7 @@ async function scanFolders(root: string, untracked: readonly string[], ignored: 
         else files++
       }
     }
-    if (ignored.includes(entry)) scan.files.set(entry, files)
+    if (ignoredSet.has(entry)) scan.files.set(entry, files)
   }
   return scan
 }
@@ -392,10 +393,10 @@ function readConfig(listing: Buffer, creating = true): string[] {
         'worktree-include-if',
         '仓库配置（.git/config）里有 includeIf，Latch 无法确定建工作树时 Git 会读到哪些设置，没有新建工作树。请把 includeIf 移到全局配置（~/.gitconfig）或删除后再试。',
       )
-    if (creating && (/^lfs\.customtransfer\..+\.path$/u.test(name) || /^lfs\.extension\..+\.(?:clean|smudge)$/u.test(name)))
+    if (creating && repository && (/^lfs\.customtransfer\..+\.path$/u.test(name) || /^lfs\.extension\..+\.(?:clean|smudge)$/u.test(name)))
       throw refuse(
         'worktree-lfs-program',
-        'Git 配置里有指向程序的 LFS 设置（lfs.customtransfer.*.path 或 lfs.extension.*），没有新建工作树。请删除这项设置后再试。',
+        '仓库配置（.git/config）里有指向程序的 LFS 设置（lfs.customtransfer.*.path 或 lfs.extension.*），没有新建工作树。请删除这项设置后再试。',
       )
     const filter = /^filter\.([\s\S]*)\.(?:clean|smudge|process|required)$/u.exec(name)
     if (!filter) continue
@@ -1360,18 +1361,20 @@ export class Worktrees {
         source,
         [
           'for-each-ref',
-          '--format=%(refname)%00%(symref)',
+          '--format=%(refname)%00%(objecttype)%00%(objectname)%00%(symref)',
           ...[...names].map(name => `refs/heads/${name}`),
           ...[...names, 'HEAD'].map(name => `refs/remotes/*/${name}`),
         ],
         { maxBytes: 1024 * 1024, env: WRITE_ENV },
       )
       .catch(() => Buffer.from(''))
+    const refOids = new Map<string, string>()
     const refs = listed
       .toString('utf8')
       .split('\n')
       .flatMap(line => {
-        const [ref = '', symref = ''] = line.split('\0')
+        const [ref = '', objectType = '', oid = '', symref = ''] = line.split('\0')
+        if (ref && !symref && objectType === 'commit' && OID.test(oid)) refOids.set(ref, oid)
         const local = /^refs\/heads\/(.+)$/u.exec(ref)?.[1]
         if (local !== undefined) return names.has(local) && !symref ? [ref] : []
         const remote = /^refs\/remotes\/[^/]+\/(.+)$/u.exec(ref)?.[1]
@@ -1381,8 +1384,9 @@ export class Worktrees {
       .filter(eligible)
     for (const ref of new Set(refs)) {
       try {
-        const oid = await git.commit(source, ref as `refs/${string}`)
+        const oid = refOids.get(ref) ?? (await git.commit(source, ref as `refs/${string}`))
         if (!oid) continue
+        if (oid === tip) return { into: 'default', ref, oid }
         const outside = await git.run(source, ['rev-list', '--count', tip, '--not', oid], { maxBytes: 256, env: WRITE_ENV })
         if (outside.toString('utf8').trim() === '0') return { into: 'default', ref, oid }
       } catch {
@@ -1390,10 +1394,12 @@ export class Worktrees {
       }
     }
     if (!own.base || !OID.test(own.base)) return undefined
-    const outside = await git
-      .run(source, ['rev-list', '--count', tip, '--not', own.base], { maxBytes: 256, env: WRITE_ENV })
-      .catch(() => undefined)
-    if (outside?.toString('utf8').trim() !== '0') return undefined
+    if (tip !== own.base) {
+      const outside = await git
+        .run(source, ['rev-list', '--count', tip, '--not', own.base], { maxBytes: 256, env: WRITE_ENV })
+        .catch(() => undefined)
+      if (outside?.toString('utf8').trim() !== '0') return undefined
+    }
     // The marker is only a claim (anything with a shell can rewrite it), and where it started may since be gone: the tip
     // must also be held by another ref, which the delete then verifies, so no commit is left reachable from the reflog alone.
     const holders = await git
@@ -1424,16 +1430,28 @@ export class Worktrees {
    * nowhere and still merged (`mergedInto`). One `update-ref --no-deref` transaction verifies the default branch is where
    * the check saw it and deletes the branch only at the commit the inspection saw, so neither can move in between.
    */
-  private async dropBranch(git: GitReader, source: GitLayout, own: { name: string; tip: string; base?: string }): Promise<boolean> {
+  private async dropBranch(
+    git: GitReader,
+    source: GitLayout,
+    own: { name: string; tip: string; base?: string },
+    knownMerged?: BranchMerged,
+  ): Promise<boolean> {
     try {
       const ref = `refs/heads/${own.name}`
-      const symbolic = await git.run(source, ['for-each-ref', '--format=%(symref)', ref], { maxBytes: 64 * 1024, env: WRITE_ENV })
+      const [symbolic, checkedOut, checkedMerged] = await Promise.all([
+        git.run(source, ['for-each-ref', '--format=%(symref)', ref], { maxBytes: 64 * 1024, env: WRITE_ENV }),
+        this.checkedOut(git, source),
+        knownMerged ? Promise.resolve(knownMerged) : this.mergedInto(git, source, own.tip, own),
+      ])
       if (symbolic.toString('utf8').trim() !== '') return false
-      if ((await this.checkedOut(git, source)).has(own.name)) return false
-      const merged = await this.mergedInto(git, source, own.tip, own)
-      if (!merged) return false
-      const input = `verify ${merged.ref} ${merged.oid}\ndelete ${ref} ${own.tip}\n`
-      await git.run(source, [...WRITE_CONFIG, 'update-ref', '--no-deref', '--stdin'], { input, maxBytes: 64 * 1024, env: WRITE_ENV })
+      if (checkedOut.has(own.name)) return false
+      if (!checkedMerged) return false
+      const input = `verify ${checkedMerged.ref} ${checkedMerged.oid}\ndelete ${ref} ${own.tip}\n`
+      await git.run(source, [...WRITE_CONFIG, 'update-ref', '--no-deref', '--stdin'], {
+        input,
+        maxBytes: 64 * 1024,
+        env: WRITE_ENV,
+      })
       return true
     } catch {
       return false
@@ -1565,98 +1583,122 @@ export class Worktrees {
     const git = this.git
     if (!git) throw new AppError(409, 'worktree-no-git', '这台电脑上找不到 Git。安装 Git（或 Xcode 命令行工具）后再试。')
     const common = commonDirOf(found.layout)
-    const source = common && (await readGitLayout(dirname(common)))
+    const [source, configOutcome] = await Promise.all([
+      common ? readGitLayout(dirname(common)) : Promise.resolve(undefined),
+      this.config(git, found.layout).then(
+        listing => ({ listing }),
+        (error: unknown) => ({ error }),
+      ),
+    ])
     if (!common || !source || commonDirOf(source) !== common)
       throw refuse('worktree-source-missing', '找不到这个工作树所属的项目仓库，没有改动。')
+    if ('error' in configOutcome) throw configOutcome.error
     const unreadable = () => new AppError(500, 'worktree-read-failed', '没有读出这个工作树的状态，请稍后再试。')
-    const drivers = readConfig(await this.config(git, found.layout), false)
+    const drivers = readConfig(configOutcome.listing, false)
     const env = { ...WRITE_ENV, ...filterOverrides(drivers) }
-    const status = await git
-      .run(
-        found.layout,
-        [
-          ...WRITE_CONFIG,
-          'status',
-          '--porcelain=v2',
-          '-z',
-          '--branch',
-          '--untracked-files=all',
-          // Removing the folder deletes ignored files too, so they are counted and confirmed like the rest.
-          '--ignored=matching',
-          '--no-renames',
-          '--ignore-submodules=all',
-        ],
-        { maxBytes: 64 * 1024 * 1024, env },
-      )
-      .catch(() => {
+    const name = this.worktreeNameOf(path, found.marker)
+    const head = 'branch' in found.layout.head ? found.layout.head.branch : undefined
+    const own = found.marker.existingBranch ? undefined : `latch/${name}`
+    const base = found.marker.base
+
+    // Run independent status, submodule, module-data, and own-branch merge checks in parallel.
+    const [statusBranch, submodules, rawModules, ownBranchState] = await Promise.all([
+      (async () => {
+        const status = await git
+          .run(
+            found.layout,
+            [
+              ...WRITE_CONFIG,
+              'status',
+              '--porcelain=v2',
+              '-z',
+              '--branch',
+              '--untracked-files=all',
+              // Removing the folder deletes ignored files too, so they are counted and confirmed like the rest.
+              '--ignored=matching',
+              '--no-renames',
+              '--ignore-submodules=all',
+            ],
+            { maxBytes: 64 * 1024 * 1024, env },
+          )
+          .catch(() => {
+            throw unreadable()
+          })
+        const counted = countStatus(status)
+        const [scan, includeIgnored, stat, unpushed] = await Promise.all([
+          scanFolders(path, counted.untrackedDirs, counted.ignoredDirs, this.options.scanLimit ?? SCAN_LIMIT),
+          countUnmodifiedIncludeCopies(path, counted.ignoredFilePaths, counted.ignoredDirs, found.marker.copiedFiles),
+          !counted.head
+            ? Promise.resolve(undefined)
+            : counted.staged === 0 && counted.unstaged === 0
+              ? Promise.resolve({ insertions: 0, deletions: 0 })
+              : git
+                  .run(
+                    found.layout,
+                    [
+                      ...WRITE_CONFIG,
+                      'diff',
+                      '--numstat',
+                      '-z',
+                      '--no-ext-diff',
+                      '--no-textconv',
+                      '--no-renames',
+                      '--ignore-submodules=all',
+                      'HEAD',
+                      '--',
+                    ],
+                    { maxBytes: 16 * 1024 * 1024, env },
+                  )
+                  .then(numstat, () => undefined),
+          !counted.upstream && counted.head
+            ? git
+                .run(
+                  found.layout,
+                  [
+                    'rev-list',
+                    '--count',
+                    'HEAD',
+                    '--not',
+                    ...(head && BRANCH_NAME.test(head) ? [`--exclude=${head}`] : []),
+                    '--branches',
+                    '--remotes',
+                    '--tags',
+                  ],
+                  { maxBytes: 256 },
+                )
+                .then(
+                  bytes => {
+                    const parsed = Number(bytes.toString('utf8').trim())
+                    return Number.isSafeInteger(parsed) ? parsed : undefined
+                  },
+                  () => undefined,
+                )
+            : Promise.resolve(undefined),
+        ])
+        return { counted, scan, includeIgnored, stat, unpushed }
+      })(),
+      populatedSubmodules(git, found.layout, path).catch(() => {
         throw unreadable()
-      })
-    const counted = countStatus(status)
-    const scan = await scanFolders(path, counted.untrackedDirs, counted.ignoredDirs, this.options.scanLimit ?? SCAN_LIMIT)
-    const submodules = await populatedSubmodules(git, found.layout, path).catch(() => {
-      throw unreadable()
-    })
-    const modules = submodules
-      ? undefined
-      : await moduleData(found.layout.gitdir).catch(() => ({ path: join(found.layout.gitdir, 'modules') }))
+      }),
+      moduleData(found.layout.gitdir).catch(() => ({ path: join(found.layout.gitdir, 'modules') })),
+      (async () => {
+        const ownTip = own === undefined ? undefined : await git.commit(source, `refs/heads/${own}`).catch(() => undefined)
+        const ownBranch = ownTip !== undefined
+        const merged = ownBranch
+          ? await this.mergedInto(git, source, ownTip!, { name: own!, ...(base ? { base } : {}) }).catch(() => undefined)
+          : undefined
+        return { ownTip, ownBranch, merged }
+      })(),
+    ])
+    const { counted, scan, includeIgnored, stat, unpushed } = statusBranch
+    const { ownTip, ownBranch, merged } = ownBranchState
+    const modules = submodules ? undefined : rawModules
     const ignoredFolders = [...scan.files].toSorted((a, b) => b[1] - a[1])
     const ignored = counted.ignoredFiles + ignoredFolders.reduce((sum, [, files]) => sum + files, 0)
     // What the confirmation is bound to: every path with its status, ignored entries, and what is under ignored folders.
     const digest = sha256Hex(
       JSON.stringify([counted.listing.toSorted(), ignoredFolders.toSorted((a, b) => (a[0] < b[0] ? -1 : 1)), submodules, modules ?? null]),
     )
-    const stat = await git
-      .run(
-        found.layout,
-        [
-          ...WRITE_CONFIG,
-          'diff',
-          '--numstat',
-          '-z',
-          '--no-ext-diff',
-          '--no-textconv',
-          '--no-renames',
-          '--ignore-submodules=all',
-          'HEAD',
-          '--',
-        ],
-        { maxBytes: 16 * 1024 * 1024, env },
-      )
-      .then(numstat, () => undefined)
-    const name = this.worktreeNameOf(path, found.marker)
-    const includeIgnored = await countUnmodifiedIncludeCopies(path, counted.ignoredFilePaths, counted.ignoredDirs, found.marker.copiedFiles)
-    const head = 'branch' in found.layout.head ? found.layout.head.branch : undefined
-    let unpushed: number | undefined
-    if (!counted.upstream && counted.head) {
-      // Commits only this branch has: not on another local branch or any remote ref.
-      const out = await git
-        .run(
-          found.layout,
-          [
-            'rev-list',
-            '--count',
-            'HEAD',
-            '--not',
-            ...(head && BRANCH_NAME.test(head) ? [`--exclude=${head}`] : []),
-            '--branches',
-            '--remotes',
-            '--tags',
-          ],
-          { maxBytes: 256 },
-        )
-        .then(
-          bytes => Number(bytes.toString('utf8').trim()),
-          () => undefined,
-        )
-      if (out !== undefined && Number.isSafeInteger(out)) unpushed = out
-    }
-    const own = found.marker.existingBranch ? undefined : `latch/${name}`
-    const ownTip = own === undefined ? undefined : await git.commit(source, `refs/heads/${own}`).catch(() => undefined)
-    const ownBranch = ownTip !== undefined
-    const base = found.marker.base
-    const merged = ownBranch
-      ? await this.mergedInto(git, source, ownTip!, { name: own!, ...(base ? { base } : {}) }).catch(() => undefined)
-      : undefined
     const shown = head ? shownName(head) : undefined
     const mergedView = merged
       ? merged.into === 'default'
@@ -1709,7 +1751,92 @@ export class Worktrees {
       ...(mergedView ? { merged: mergedView } : {}),
       tier,
     }
-    return { found, git, source, drivers, facts, own: ownBranch ? { name: own!, tip: ownTip!, ...(base ? { base } : {}) } : undefined }
+    return {
+      found,
+      git,
+      source,
+      drivers,
+      facts,
+      merged,
+      own: ownBranch ? { name: own!, tip: ownTip!, ...(base ? { base } : {}) } : undefined,
+    }
+  }
+
+  /**
+   * Executes the validated removal of an already-inspected worktree under `this.removing`.
+   * Shared by `remove()` and `removeAutoClean()` so auto-clean never pays a second full inspection pass.
+   */
+  private async removeInspected(
+    path: string,
+    inspected: Awaited<ReturnType<Worktrees['inspect']>>,
+    input: {
+      discard?: number
+      digest?: string
+      deleteBranch?: boolean
+      audit: (facts: WorktreeInventory) => Promise<void>
+    },
+  ): Promise<{ facts: WorktreeInventory; branch: 'deleted' | 'kept' | 'none'; branchName?: string }> {
+    const { git, source, drivers, facts, own, merged } = inspected
+    if (facts.tooLarge !== undefined)
+      throw refuse(
+        'worktree-too-large',
+        `工作树的 ${facts.tooLarge} 里文件太多，Latch 无法确认其中没有另一个 Git 仓库，没有移除。请先在终端里删除或移走这个文件夹。`,
+        { folder: facts.tooLarge },
+      )
+    if (facts.nested !== undefined)
+      throw refuse(
+        'worktree-nested-repository',
+        `工作树里的 ${facts.nested} 是另一个 Git 仓库，移除会删除它和它的提交，没有移除。请先在终端里移走或处理它。`,
+        { folder: facts.nested },
+      )
+    if (facts.submodules)
+      throw refuse(
+        'worktree-submodules',
+        `工作树里有 ${facts.submodules} 个已检出的子模块，移除会删除其中的改动，没有移除。请先在终端里，在工作树中运行 git submodule deinit --all。`,
+      )
+    if (facts.submoduleData)
+      throw refuse(
+        'worktree-submodule-data',
+        `工作树的 Git 数据里还留着子模块的仓库（${facts.submoduleData.path}），移除工作树会删除它们和只在其中的提交，Latch 不替你删除，没有移除。请在终端里进入每个子模块仓库（git --git-dir=<仓库> log --all --reflog）确认需要的提交已推送，再运行 rm -rf '${facts.submoduleData.path}'，然后再移除。`,
+        { folder: facts.submoduleData.path },
+      )
+    const discarded = facts.files + facts.ignored
+    if (discarded > 0 && input.discard !== discarded)
+      throw refuse('worktree-dirty', `工作树里有 ${discarded} 个未提交或被忽略的文件，确认丢弃后才能移除。`, {
+        files: discarded,
+      })
+    // The confirmation names what was shown: anything changed since, and it is asked again.
+    if (discarded > 0 && input.digest !== facts.digest)
+      throw refuse('worktree-changed', '工作树里的文件在确认之后变了，请重新查看后再移除。', { files: discarded })
+    await input.audit(facts)
+    try {
+      await git.run(source, [...WRITE_CONFIG, 'worktree', 'remove', ...(facts.files > 0 ? ['--force'] : []), path], {
+        maxBytes: 64 * 1024,
+        env: { ...WRITE_ENV, ...filterOverrides(drivers) },
+        timeoutMs: CHECKOUT_TIMEOUT_MS,
+      })
+    } catch {
+      throw new AppError(
+        409,
+        'worktree-remove-failed',
+        'Git 没有移除这个工作树：它可能被锁定（git worktree lock）或有子模块，或在检查之后又有了改动。文件保持原样。',
+      )
+    }
+    this.unbound.delete(path)
+    const request = this.requestOf.get(path)
+    if (request !== undefined) {
+      this.requests.delete(request)
+      this.bundleRequests.delete(request)
+    }
+    this.requestOf.delete(path)
+    let branch: 'deleted' | 'kept' | 'none' = 'none'
+    if (own) branch = input.deleteBranch === true && (await this.dropBranch(git, source, own, merged)) ? 'deleted' : 'kept'
+    const parent = dirname(path)
+    await rmdir(parent).catch(() => {})
+    if (basename(dirname(dirname(parent))) === BUNDLES_DIR) {
+      await rmdir(dirname(parent)).catch(() => {})
+    }
+    return { facts, branch, ...(own ? { branchName: own.name } : {}) }
   }
 
   /**
@@ -1732,67 +1859,8 @@ export class Worktrees {
     if (this.busy(path)) throw refuse('worktree-busy', '这个工作树正在开始会话或正在移除，等它结束后再试。')
     this.removing.set(path, input.directory ?? path)
     try {
-      const { git, source, drivers, facts, own } = await this.inspect(path)
-      if (facts.tooLarge !== undefined)
-        throw refuse(
-          'worktree-too-large',
-          `工作树的 ${facts.tooLarge} 里文件太多，Latch 无法确认其中没有另一个 Git 仓库，没有移除。请先在终端里删除或移走这个文件夹。`,
-          { folder: facts.tooLarge },
-        )
-      if (facts.nested !== undefined)
-        throw refuse(
-          'worktree-nested-repository',
-          `工作树里的 ${facts.nested} 是另一个 Git 仓库，移除会删除它和它的提交，没有移除。请先在终端里移走或处理它。`,
-          { folder: facts.nested },
-        )
-      if (facts.submodules)
-        throw refuse(
-          'worktree-submodules',
-          `工作树里有 ${facts.submodules} 个已检出的子模块，移除会删除其中的改动，没有移除。请先在终端里，在工作树中运行 git submodule deinit --all。`,
-        )
-      if (facts.submoduleData)
-        throw refuse(
-          'worktree-submodule-data',
-          `工作树的 Git 数据里还留着子模块的仓库（${facts.submoduleData.path}），移除工作树会删除它们和只在其中的提交，Latch 不替你删除，没有移除。请在终端里进入每个子模块仓库（git --git-dir=<仓库> log --all --reflog）确认需要的提交已推送，再运行 rm -rf '${facts.submoduleData.path}'，然后再移除。`,
-          { folder: facts.submoduleData.path },
-        )
-      const discarded = facts.files + facts.ignored
-      if (discarded > 0 && input.discard !== discarded)
-        throw refuse('worktree-dirty', `工作树里有 ${discarded} 个未提交或被忽略的文件，确认丢弃后才能移除。`, {
-          files: discarded,
-        })
-      // The confirmation names what was shown: anything changed since, and it is asked again.
-      if (discarded > 0 && input.digest !== facts.digest)
-        throw refuse('worktree-changed', '工作树里的文件在确认之后变了，请重新查看后再移除。', { files: discarded })
-      await input.audit(facts)
-      try {
-        await git.run(source, [...WRITE_CONFIG, 'worktree', 'remove', ...(facts.files > 0 ? ['--force'] : []), path], {
-          maxBytes: 64 * 1024,
-          env: { ...WRITE_ENV, ...filterOverrides(drivers) },
-          timeoutMs: CHECKOUT_TIMEOUT_MS,
-        })
-      } catch {
-        throw new AppError(
-          409,
-          'worktree-remove-failed',
-          'Git 没有移除这个工作树：它可能被锁定（git worktree lock）或有子模块，或在检查之后又有了改动。文件保持原样。',
-        )
-      }
-      this.unbound.delete(path)
-      const request = this.requestOf.get(path)
-      if (request !== undefined) {
-        this.requests.delete(request)
-        this.bundleRequests.delete(request)
-      }
-      this.requestOf.delete(path)
-      let branch: 'deleted' | 'kept' | 'none' = 'none'
-      if (own) branch = input.deleteBranch === true && (await this.dropBranch(git, source, own)) ? 'deleted' : 'kept'
-      const parent = dirname(path)
-      await rmdir(parent).catch(() => {})
-      if (basename(dirname(dirname(parent))) === BUNDLES_DIR) {
-        await rmdir(dirname(parent)).catch(() => {})
-      }
-      return { facts, branch, ...(own ? { branchName: own.name } : {}) }
+      const inspected = await this.inspect(path)
+      return await this.removeInspected(path, inspected, input)
     } finally {
       this.removing.delete(path)
     }
@@ -1800,8 +1868,8 @@ export class Worktrees {
 
   /**
    * Safe automated removal for zero-risk (`pristine`, or `merged-clean` when `allowMergedClean` is set) worktrees.
-   * Re-inspects live state and refuses unless every ignored file is an unmodified `.worktreeinclude` copy, zero files
-   * are uncommitted, and no blocker exists. Never touches dirty or unmerged worktrees.
+   * Re-inspects live state once under the removal lock and refuses unless every ignored file is an unmodified
+   * `.worktreeinclude` copy, zero files are uncommitted, and no blocker exists. Never touches dirty or unmerged worktrees.
    */
   async removeAutoClean(
     path: string,
@@ -1816,19 +1884,23 @@ export class Worktrees {
     | { removed: false; tier?: WorktreeCleanupTier }
   > {
     if (this.busy(path)) return { removed: false }
-    const inspected = await this.inspect(path).catch(() => undefined)
-    if (!inspected) return { removed: false }
-    const { facts } = inspected
-    const allowed = facts.tier === 'pristine' || (input.allowMergedClean === true && facts.tier === 'merged-clean')
-    if (!allowed) return { removed: false, tier: facts.tier }
-    const totalDiscard = facts.files + facts.ignored
-    const outcome = await this.remove(path, {
-      ...(input.directory ? { directory: input.directory } : {}),
-      ...(totalDiscard > 0 ? { discard: totalDiscard, digest: facts.digest } : {}),
-      deleteBranch: input.deleteBranch ?? (facts.ownBranch && facts.merged !== undefined),
-      audit: input.audit,
-    })
-    return { removed: true, ...outcome }
+    this.removing.set(path, input.directory ?? path)
+    try {
+      const inspected = await this.inspect(path).catch(() => undefined)
+      if (!inspected) return { removed: false }
+      const { facts } = inspected
+      const allowed = facts.tier === 'pristine' || (input.allowMergedClean === true && facts.tier === 'merged-clean')
+      if (!allowed) return { removed: false, tier: facts.tier }
+      const totalDiscard = facts.files + facts.ignored
+      const outcome = await this.removeInspected(path, inspected, {
+        ...(totalDiscard > 0 ? { discard: totalDiscard, digest: facts.digest } : {}),
+        deleteBranch: input.deleteBranch ?? (facts.ownBranch && facts.merged !== undefined),
+        audit: input.audit,
+      })
+      return { removed: true, ...outcome }
+    } finally {
+      this.removing.delete(path)
+    }
   }
 
   private config(git: GitReader, layout: GitLayout): Promise<Buffer> {

@@ -18,7 +18,7 @@ import { escapeSecurityText } from '@latch-code/protocol'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { fencedParts } from '../conversation/fencedParts.ts'
 import { webLinks } from '../webLinks.ts'
-import { chipIcon, chipLabel, chipSpokenText, chipTip } from './PromptChip.tsx'
+import { chipIcon, chipLabel, chipSpokenText, chipTip, PromptChipTooltip } from './PromptChip.tsx'
 import { promptChips, type PromptCatalogue, type PromptChip } from './prompt-tokens.ts'
 import { pendingReferences } from './referenceCompletion.ts'
 import { terminalExcerptField } from './terminalExcerptDecorations.tsx'
@@ -42,8 +42,8 @@ export interface PromptInput {
 }
 
 const inputs = new WeakMap<EditorView, PromptInput>()
-/** Each chip's React root for its glyph; a widget equal to an earlier one keeps that one's DOM, so this is by element. */
-const glyphs = new WeakMap<HTMLElement, Root>()
+/** Each chip's React root and last rendered tooltip metadata; reused in place across caret and catalogue updates. */
+const glyphs = new WeakMap<HTMLElement, { root: Root; tip: string; hint: string }>()
 
 /** The prompt input drawn at or inside `element`, for code that finds the input in the page rather than by its ref. */
 export function promptInputOf(element: Element | null | undefined): PromptInput | undefined {
@@ -67,7 +67,11 @@ function chipSource(
   { catalogue, refs, hint, openReference }: Pick<PromptEditorProps, 'catalogue' | 'refs' | 'hint' | 'openReference'>,
   invokeOpenReference: (token: string) => void,
 ): ChipSource {
-  const actions = catalogue.actions?.map(({ name, description }) => (description ? { name, description } : { name }))
+  const actions = catalogue.actions?.map(({ name, description, inputHint }) => ({
+    name,
+    ...(description ? { description } : {}),
+    ...(inputHint ? { inputHint } : {}),
+  }))
   return {
     catalogue: { ...catalogue, actions },
     refs: refs ?? [],
@@ -101,17 +105,54 @@ class ChipWidget extends WidgetType {
   ) {
     super()
   }
-  override eq(other: ChipWidget): boolean {
+  private sameContent(other: ChipWidget): boolean {
     return (
-      other.openReference === this.openReference
+      Boolean(other.openReference) === Boolean(this.openReference)
       && other.token === this.token
-      && other.selected === this.selected
       && other.chip.kind === this.chip.kind
       && (other.chip.kind === 'image' ? other.chip.figureIssue : undefined)
         === (this.chip.kind === 'image' ? this.chip.figureIssue : undefined)
+      && (other.chip.kind === 'command' ? other.chip.inputHint : undefined)
+        === (this.chip.kind === 'command' ? this.chip.inputHint : undefined)
       && chipLabel(other.chip) === chipLabel(this.chip)
       && chipTip(other.chip) === chipTip(this.chip)
     )
+  }
+  private renderGlyph(root: Root, chip: HTMLElement): void {
+    root.render(
+      <>
+        {chipIcon(this.chip)}
+        <PromptChipTooltip anchor={chip} chip={this.chip} token={this.token} />
+      </>,
+    )
+  }
+  override eq(other: ChipWidget): boolean {
+    return other.openReference === this.openReference && other.selected === this.selected && this.sameContent(other)
+  }
+  override updateDOM(dom: HTMLElement): boolean {
+    if (dom instanceof HTMLButtonElement !== Boolean(this.openReference)) return false
+    if (dom.dataset.kind !== this.chip.kind) return false
+    const entry = glyphs.get(dom)
+    if (!entry) return false
+    const label = dom.querySelector('.prompt-chip-label')
+    const spoken = dom.querySelector('.prompt-chip-token')
+    if (label?.textContent !== chipLabel(this.chip) || spoken?.textContent !== chipSpokenText(this.chip, this.token)) return false
+    const issue = this.chip.kind === 'image' ? this.chip.figureIssue : undefined
+    if ((dom.dataset.figureIssue ?? undefined) !== issue) return false
+    if (dom instanceof HTMLButtonElement) dom.onclick = () => this.openReference?.(this.token)
+    if (this.selected) dom.dataset.selected = ''
+    else delete dom.dataset.selected
+    const nextTip = chipTip(this.chip)
+    const nextHint = this.chip.kind === 'command' ? (this.chip.inputHint ?? '') : ''
+    if (entry.tip !== nextTip || entry.hint !== nextHint) {
+      entry.tip = nextTip
+      entry.hint = nextHint
+      if (nextHint) dom.dataset.hint = nextHint
+      else delete dom.dataset.hint
+      if (issue) dom.setAttribute('aria-label', nextTip)
+      this.renderGlyph(entry.root, dom)
+    }
+    return true
   }
   toDOM(): HTMLElement {
     const chip = document.createElement(this.openReference ? 'button' : 'span')
@@ -121,12 +162,14 @@ class ChipWidget extends WidgetType {
     }
     chip.className = 'prompt-chip'
     chip.dataset.kind = this.chip.kind
+    const hint = this.chip.kind === 'command' ? (this.chip.inputHint ?? '') : ''
+    if (hint) chip.dataset.hint = hint
     if (this.selected) chip.dataset.selected = ''
-    chip.title = chipTip(this.chip)
+    const tip = chipTip(this.chip)
     if (this.chip.kind === 'image' && this.chip.figureIssue) {
       chip.dataset.figureIssue = this.chip.figureIssue
       chip.setAttribute('role', 'img')
-      chip.setAttribute('aria-label', chip.title)
+      chip.setAttribute('aria-label', tip)
     }
     const icon = document.createElement('span')
     icon.className = 'prompt-chip-icon'
@@ -139,16 +182,17 @@ class ChipWidget extends WidgetType {
     spoken.className = 'prompt-chip-token'
     spoken.textContent = chipSpokenText(this.chip, this.token)
     chip.append(icon, label, spoken)
-    // The glyph box keeps its 14px from the start, so the line does not move when React draws into it.
+    // The glyph box keeps its size from the start, so the line does not move when React draws into it;
+    // the hover tooltip portals to document.body only while open, adding no DOM inside the editor.
     const root = createRoot(icon)
-    root.render(chipIcon(this.chip))
-    glyphs.set(chip, root)
+    this.renderGlyph(root, chip)
+    glyphs.set(chip, { root, tip, hint })
     return chip
   }
   override destroy(dom: HTMLElement): void {
-    const root = glyphs.get(dom)
+    const entry = glyphs.get(dom)
     glyphs.delete(dom)
-    if (root) queueMicrotask(() => root.unmount())
+    if (entry) queueMicrotask(() => entry.root.unmount())
   }
   /** A press on a chip puts the caret beside it, as on text. */
   override ignoreEvent(): boolean {
@@ -848,9 +892,9 @@ function sameSource(a: SourceSnapshot, b: SourceSnapshot): boolean {
   return (
     a.hint === b.hint
     && a.hasOpenReference === b.hasOpenReference
-    && sameList(a.commands, b.commands, (x, y) => x.name === y.name && x.description === y.description)
+    && sameList(a.commands, b.commands, (x, y) => x.name === y.name && x.description === y.description && x.inputHint === y.inputHint)
     && sameList(a.skills, b.skills, (x, y) => x.invocation === y.invocation && x.name === y.name && x.description === y.description)
-    && sameList(a.actions, b.actions, (x, y) => x.name === y.name && x.description === y.description)
+    && sameList(a.actions, b.actions, (x, y) => x.name === y.name && x.description === y.description && x.inputHint === y.inputHint)
     && sameList(a.members, b.members, (x, y) => x.token === y.token && x.name === y.name && x.title === y.title)
     && sameFigureIssues(a.figureIssues, b.figureIssues)
     && sameList(a.browserAnchors, b.browserAnchors, (x, y) => x.text === y.text && x.label === y.label && x.hasNote === y.hasNote)

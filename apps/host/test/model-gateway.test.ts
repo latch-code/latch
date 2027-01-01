@@ -611,6 +611,22 @@ describe('model gateway', () => {
     expect(() => server.open({ sessionId: 'task-1', route: { ...route(fake), origin: 'https://elsewhere.example:443' } })).toThrow(
       expect.objectContaining({ code: 'model-route-changed' }),
     )
+    expect(() => server.open({ sessionId: 'task-1', route: { ...route(fake), origin: 'http://127.0.0.1:1' } })).toThrow(
+      expect.objectContaining({ code: 'model-route-changed' }),
+    )
+    // A Host-managed plugin service whose loopback port rotated across restart continues cleanly on the same loopback host,
+    // while still refusing any non-loopback or cross-host origin mismatch.
+    services.svc = { ...services.svc!, managedLoopback: true }
+    const rotated = server.open({ sessionId: 'task-1', route: { ...route(fake), origin: 'http://127.0.0.1:1' } })
+    expect(rotated.active()).toBe(true)
+    rotated.close()
+    expect(() => server.open({ sessionId: 'task-1', route: { ...route(fake), origin: 'http://localhost:1' } })).toThrow(
+      expect.objectContaining({ code: 'model-route-changed' }),
+    )
+    expect(() => server.open({ sessionId: 'task-1', route: { ...route(fake), origin: 'https://127.0.0.1:1' } })).toThrow(
+      expect.objectContaining({ code: 'model-route-changed' }),
+    )
+    delete services.svc.managedLoopback
     expect(() =>
       server.open({ sessionId: 'task-1', route: { ...route(fake), wire: 'anthropic-messages', upstream: 'anthropic-messages' } }),
     ).toThrow(expect.objectContaining({ code: 'model-route-changed' }))

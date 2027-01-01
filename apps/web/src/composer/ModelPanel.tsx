@@ -23,6 +23,7 @@ import {
   LiveDot,
   ModelGlyph,
   PlusGlyph,
+  UndoGlyph,
   Badge,
   type BoardItem,
   type BoardLevels,
@@ -42,6 +43,7 @@ import {
   findProvider,
   harnessName,
   harnessPicks,
+  resolveRouteServiceModel,
   sameModel,
   servicePick,
   sharedStoreAccounts,
@@ -724,7 +726,7 @@ function harnessBoard({
   onOpenChange?: ((open: boolean) => void) | undefined
   service?:
     | { picked?: ModelRef | undefined; onPick?: (model: ModelRef | undefined) => void }
-    | { session: true; route?: TaskSummary['modelRoute'] }
+    | { session: true; route?: TaskSummary['modelRoute']; routeRefreshNeeded?: boolean | undefined }
   computer?: string | undefined
   defaultModel?: string | undefined
   /** Raw stored picks before unoffered values fall back to `option.currentValue`, so re-picking the default replaces stale values. */
@@ -745,9 +747,9 @@ function harnessBoard({
   const modelOption = config.find(option => option.category === 'model')
   const others = config.filter(isModelSetting)
   const name = harness ? harnessName(harness) : 'Harness'
-  const reportedOr = modelOption ? agentConfigLabel(modelOption) : reported
+  const reportedOr = modelOption ? agentConfigLabel(modelOption) || reported : reported
   const picked = service && 'picked' in service ? service.picked : undefined
-  const session = service && 'session' in service ? { route: service.route } : undefined
+  const session = service && 'session' in service ? { route: service.route, routeRefreshNeeded: service.routeRefreshNeeded } : undefined
   const pickedProvider = findProvider(catalog, picked?.providerId ?? session?.route?.providerId)
   const text = picked ? picked.model : (reportedOr ?? REASONING_COPY.defaultModel)
   const note = noteOverride === null ? undefined : (noteOverride ?? unreportedModelNote(name, true, config))
@@ -810,11 +812,15 @@ function harnessBoard({
     const lock = current ? rowsReason : disabledReason
     return {
       value: option.currentValue,
-      options: agentConfigValues(option).map(item => ({
-        value: item.value,
-        label: escapeHiddenCharacters(item.name),
-        ...(lock ? { disabledReason: lock } : {}),
-      })),
+      options: agentConfigValues(option).map(item => {
+        const reason =
+          lock ?? (item.value !== option.currentValue && item.unavailable ? escapeHiddenCharacters(item.unavailable) : undefined)
+        return {
+          value: item.value,
+          label: escapeHiddenCharacters(item.name),
+          ...(reason ? { disabledReason: reason } : {}),
+        }
+      }),
     }
   }
   const levels = (other: string | undefined): BoardLevels<string> => {
@@ -848,6 +854,13 @@ function harnessBoard({
     // In a session, another service's model or the Harness's own while on a service moves the session there.
     if (session && parseModelChoice(next)) {
       if (modelOption && !blocked) void onConfig(modelOption.id, next)
+      return
+    }
+    // Re-selecting or changing models on the active gateway service after `model-route-changed` dispatches a route refresh
+    // using the service's own model ID rather than a Harness-prefixed option value.
+    if (session?.route && session.routeRefreshNeeded && modelOption && !blocked) {
+      const model = resolveRouteServiceModel(catalog, session.route, modelOption, next)
+      void onConfig(modelOption.id, serviceValue({ providerId: session.route.providerId, model }))
       return
     }
     const ref = serviceRef(next)
@@ -1505,6 +1518,8 @@ export type SessionBoardProps = AgentConfigState & {
   locked?: string | undefined
   /** The service the session's requests go to through Latch, fixed when it started. */
   route?: TaskSummary['modelRoute']
+  /** True when the session hit `model-route-changed` and the running Harness supports refreshing the route in place. */
+  routeRefreshNeeded?: boolean | undefined
   catalog: HostCatalog
   harness: HarnessInfo | undefined
   model: ModelRef | undefined
@@ -1525,10 +1540,16 @@ export type SessionBoardProps = AgentConfigState & {
   accounts?: readonly HarnessInfo[] | undefined
   /** A session may browse another account's list without changing the executing account. */
   accountReads?: AccountReads | undefined
+  /** Read or refresh the running Harness's model catalogue when an open session lacks a model selector. */
+  catalogueReads?:
+    | { access: Pick<DeviceAccess, 'scopes' | 'local' | 'admin'>; onRead?: (() => void | Promise<void>) | undefined }
+    | undefined
   /** Moves the session to another account of its preset with that account's model `value`. */
   onAccount?: ((account: string, configId: string, value: string) => void | Promise<unknown>) | undefined
   /** Why the session cannot change accounts now (a turn runs, an approval waits). */
   accountBlocked?: string | undefined
+  /** Called when the panel opens or closes. */
+  onOpenChange?: ((open: boolean) => void) | undefined
 }
 
 const followsModelOption = (option: SessionConfigOption) => option.category === 'thought_level' || isModelSetting(option)
@@ -1580,17 +1601,21 @@ function useSessionBoard({
   onManageModels,
   locked,
   route,
+  routeRefreshNeeded,
   computer,
   accounts,
   accountReads,
+  catalogueReads,
   onAccount,
   accountBlocked,
+  onOpenChange,
 }: SessionBoardProps): Board {
   // Only the panel previews a move. The Harness chip and all actual sends stay on the Host's confirmed account.
   const moving = preview?.account && preview.account !== running?.id ? accounts?.find(item => item.id === preview.account) : undefined
   const harness = moving ?? running
   const given = moving ? (draftConfig(moving, modelSettings(config))?.config ?? []) : config
   const reading = useAccountReading(accounts)
+  const catalogueReading = useReading(harness)
   const preferences = useModelPreferences()
   const slow = useSlowWrite(
     busy !== null && (!!preview || given.some(option => (option.category === 'model' || followsModelOption(option)) && option.id === busy)),
@@ -1715,6 +1740,7 @@ function useSessionBoard({
           <UnusableServices services={unusableServices(catalog, harness, computer)} />
           {model && !sameModel(model, current) && (
             <MenuFooterLink
+              icon={UndoGlyph}
               chevron={false}
               closes
               onClick={() => {
@@ -1736,6 +1762,8 @@ function useSessionBoard({
   const name = harness ? harnessName(harness) : 'Harness'
   const state: AgentConfigState = { busy, ...(feedback ? { feedback } : {}) }
   const calm = calmWrite(state, ownPick, slow)
+  const missingOwnModel = route === undefined && modelId === undefined
+  const showCatalogueRows = Boolean(missingOwnModel && harness && catalogueReads && (harness.catalogueRead || harness.offer))
   const board = harnessBoard({
     catalog,
     harness,
@@ -1748,9 +1776,27 @@ function useSessionBoard({
     ...(targetAccount ? { waitingName: harnessName(targetAccount) } : {}),
     onRefresh,
     onConfig: (configId, value) => write(configId, value),
+    ...(onOpenChange ? { onOpenChange } : {}),
     manage,
     locked,
-    service: { session: true, route },
+    ...(showCatalogueRows
+      ? {
+          reading: catalogueReading,
+          rows: (
+            <CatalogueRows
+              key={harness!.id}
+              harness={harness!}
+              access={catalogueReads!.access}
+              disabled={locked !== undefined}
+              hasModels={false}
+              ownModels
+              onRead={catalogueReads!.onRead}
+              onTypeModel={() => {}}
+            />
+          ),
+        }
+      : {}),
+    service: { session: true, route, routeRefreshNeeded },
     computer,
     thinking: {
       option,
@@ -1812,7 +1858,19 @@ function useSessionBoard({
 }
 
 /** Only the chip uses the submitted choices. The open panel's rows, current value and writes stay with the live session. */
-function submittedBoardFace(board: Board, submitted: { choice: ComposerChoice; catalog: HostCatalog; hint: string }): Board {
+function submittedBoardFace(
+  board: Board,
+  submitted: { choice: ComposerChoice; catalog: HostCatalog; hint: string; keepSessionFace?: boolean },
+): Board {
+  if (submitted.keepSessionFace) {
+    return {
+      ...board,
+      model: {
+        ...board.model,
+        hint: submitted.hint,
+      },
+    }
+  }
   const { choice, catalog, hint } = submitted
   const harness = findHarness(catalog, choice.harnessId)
   const config = draftConfig(harness, choice.config)?.config
@@ -1852,7 +1910,7 @@ export function SessionModelControl({
 }: SessionBoardProps & {
   lazy?: boolean
   withLevel?: boolean
-  submitted?: { choice: ComposerChoice; catalog: HostCatalog; hint: string } | undefined
+  submitted?: { choice: ComposerChoice; catalog: HostCatalog; hint: string; keepSessionFace?: boolean } | undefined
 }) {
   const board = useSessionBoard(props)
   return (

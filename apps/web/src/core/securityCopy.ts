@@ -1476,7 +1476,7 @@ export const RUNS_AS_YOU_COPY = defineCopy(
 /** Why a session no longer accepts input, as an error elsewhere (`describeFailure`). */
 export const SESSION_STOP_TEXT = defineCopy(
   {
-    'permission-drift': '这个 Harness 的设置变了，为了安全换个新会话继续',
+    'permission-drift': '这个会话报告的权限模式超出了预期，为了安全换个新会话继续',
     'agent-definition-changed': '这个 Harness 的设置变了，为了安全换个新会话继续',
     'project-config-changed': '项目里的 Harness 配置变了，为了安全换个新会话继续',
     'l3-confirmation-missing': '这个会话缺少启动记录，不能继续。换个新会话继续',
@@ -1484,7 +1484,7 @@ export const SESSION_STOP_TEXT = defineCopy(
     'harness-session-lost': '这个 Harness 已找不到原来的会话，换个新会话继续',
   },
   {
-    'permission-drift': 'This Harness’s settings changed; to be safe, continue in a new session',
+    'permission-drift': 'This session reported a wider permission mode than expected; to be safe, continue in a new session',
     'agent-definition-changed': 'This Harness’s settings changed; to be safe, continue in a new session',
     'project-config-changed': 'The project’s Harness configuration changed; to be safe, continue in a new session',
     'l3-confirmation-missing': 'This session has no start record and cannot continue. Continue in a new session',
@@ -1508,7 +1508,7 @@ export type SessionStopCode = keyof typeof SESSION_STOP_TEXT
 /** The same as the line above the input: a few words beside the shield, with 「在新会话中继续」 after them. */
 export const SESSION_STOP_LABEL = defineCopy<Record<SessionStopCode, string>>(
   {
-    'permission-drift': 'Harness 的设置变了',
+    'permission-drift': '权限模式超出了预期',
     'agent-definition-changed': 'Harness 的设置变了',
     'project-config-changed': '项目的 Harness 配置变了',
     'l3-confirmation-missing': '会话缺少启动记录',
@@ -1516,7 +1516,7 @@ export const SESSION_STOP_LABEL = defineCopy<Record<SessionStopCode, string>>(
     'harness-session-lost': 'Harness 找不到原来的会话了',
   },
   {
-    'permission-drift': 'Harness settings changed',
+    'permission-drift': 'Permission mode diverged',
     'agent-definition-changed': 'Harness settings changed',
     'project-config-changed': 'Project’s Harness config changed',
     'l3-confirmation-missing': 'Session has no start record',
@@ -2786,8 +2786,18 @@ export function describeFailure(status: number, code: string, words: FailureWord
     return FAILURE_COPY.codexSessionInUse
   const reason = isSecurityErrorCode(code) || currentLocale() !== 'zh-CN' ? undefined : hostReason(words.host)
   if (reason !== undefined) return reason
+  if (currentLocale() !== 'zh-CN' && Object.hasOwn(ENGLISH_HARNESS_FALLBACKS, code)) return ENGLISH_HARNESS_FALLBACKS[code]!
   if (status <= 0 || refusedBeforeAccepting(status, code)) return FAILURE_COPY.refused
   return FAILURE_COPY.unknown
+}
+
+const ENGLISH_HARNESS_FALLBACKS: Readonly<Record<string, string>> = {
+  'harness-unavailable': 'This Harness is currently unavailable.',
+  'agent-paused': 'This Harness crashed repeatedly and paused automatic restarts. Try again in a moment.',
+  'agent-handshake-timeout':
+    'The Harness timed out while starting or opening the session. Check your network and MCP setup, then try again.',
+  'agent-busy': 'Too many sessions of this Harness are running. Close one and try again.',
+  'agent-exited': 'The Harness process exited unexpectedly. Try again.',
 }
 
 /** An add's failure as a row shows it: a short label in place, and what to do behind hover. */

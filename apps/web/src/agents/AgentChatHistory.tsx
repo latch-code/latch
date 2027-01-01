@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Approval, RetiredAgentChat, TaskDetail, TaskHistoryPage } from '@latch-code/protocol'
 import { Button } from '@latch-code/ui'
+import { SentCatalogue } from '../components/MentionedText.tsx'
 import { Transcript } from '../components/Transcript.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { harnessName, usesDemoModel } from '../composerChoice.ts'
@@ -65,26 +66,29 @@ function SegmentRows({
   const codeReturns = useMemo(() => codeReturnRequests(snapshot.handoffs, chat.sessionId, slot), [snapshot.handoffs, chat.sessionId, slot])
   const { customAgents, generalAgent } = snapshot
   const speaker = useMemo(() => speakerOf({ customAgents, generalAgent }, detail.summary), [customAgents, generalAgent, detail.summary])
+  const sentCatalogue = useMemo(() => ({ commands: detail.commands, skills: detail.skills }), [detail.commands, detail.skills])
   const from = name(chat.fromHarnessId)
   const to = [name(chat.toHarnessId), chat.toModelLabel].filter(Boolean).join(' · ')
   const label =
     chat.reason === 'home-moved' ? COPY.moved : chat.fromHarnessId === chat.toHarnessId ? COPY.same(to) : COPY.switched(from, to)
   return (
     <>
-      <GenerativeUiActionContext.Provider value={inertActions}>
-        <Transcript
-          detail={detail}
-          codeReturns={codeReturns}
-          approvals={noApprovals}
-          harnessName={from}
-          retained
-          observeStream={false}
-          replyViewport={reading.containerRef}
-          demo={usesDemoModel(snapshot, detail.summary.harnessId, detail.summary.providerId)}
-          {...(speaker ? { speaker } : {})}
-          placed={placed}
-        />
-      </GenerativeUiActionContext.Provider>
+      <SentCatalogue.Provider value={sentCatalogue}>
+        <GenerativeUiActionContext.Provider value={inertActions}>
+          <Transcript
+            detail={detail}
+            codeReturns={codeReturns}
+            approvals={noApprovals}
+            harnessName={from}
+            retained
+            observeStream={false}
+            replyViewport={reading.containerRef}
+            demo={usesDemoModel(snapshot, detail.summary.harnessId, detail.summary.providerId)}
+            {...(speaker ? { speaker } : {})}
+            placed={placed}
+          />
+        </GenerativeUiActionContext.Provider>
+      </SentCatalogue.Provider>
       <div className="timeline-divider agent-runtime-divider" role="separator" aria-label={label}>
         <span>
           <VisibleText text={label} />

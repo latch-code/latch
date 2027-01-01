@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { beginPaneTransition, MOTION, ResizeHandle } from '@latch-code/ui'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -54,7 +54,7 @@ export function AgentProfileAside({ shell, owner, leaving }: { shell: ShellState
     primedRef.current = true
     primePanelEnter(slotRef.current, panelRef.current)
   }, [column, leaving])
-  useEffect(
+  useLayoutEffect(
     () => () => {
       transitionEnd.current?.()
     },

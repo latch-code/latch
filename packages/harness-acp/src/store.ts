@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import {
   CONTEXT_EVENT_LIMIT,
+  CONTEXT_WINDOW_STEP_LIMIT,
   COST_CURRENCIES,
   FILE_OBSERVATION_REASONS,
   GATEWAY_LOSSES,
@@ -28,6 +29,7 @@ import type {
   AgentBrief,
   AgentNote,
   ContextCompactionEvent,
+  ContextWindowStep,
   Message,
   SessionCommand,
   PlanEntry,
@@ -106,6 +108,11 @@ export interface AcpRecord {
    * Absent on sessions confirmed before project configuration counted, whose `launchHash` is only that part.
    */
   definitionHash?: string
+  /**
+   * The owner-confirmed execution identity (`resolvedCommand`, `args`, `definitionEnv`, `accountDirectory`,
+   * `sharedSessions`, `presetId`), decoupled from Host profile version / `inheritEnv` / dynamic `programs` / `runningCode`.
+   */
+  bindingHash?: string
   /** Mode the owner chose through Latch; overrides the profile's expected mode. */
   expectedMode?: string
   /** For each opaque Codex member, the Host's hash of its last observed work turn. */
@@ -249,6 +256,7 @@ export interface AcpTask<Row = Message> {
   config?: SessionConfigOption[]
   /** The agent's latest report of its context window and cost. */
   usageReport?: UsageReport
+  windowSteps?: ContextWindowStep[]
   contextEvents?: ContextCompactionEvent[]
   revision: number
   acp: AcpRecord
@@ -661,6 +669,25 @@ const taskSchema = z.object({
       at: z.string(),
     })
     .optional(),
+  windowSteps: z
+    .array(
+      z.object({
+        sequence: z.number().int().positive(),
+        at: z.string(),
+        turnId: z.string().max(128).optional(),
+        used: z.number().nonnegative().optional(),
+        size: z.number().positive().optional(),
+        configuredSize: z.literal(true).optional(),
+        source: contextSource.optional(),
+        epoch: contextEpoch.optional(),
+        usage: usage.optional(),
+        durationMs: z.number().nonnegative().optional(),
+        toolCalls: z.number().int().nonnegative().optional(),
+        freshContext: z.literal(true).optional(),
+      }),
+    )
+    .max(CONTEXT_WINDOW_STEP_LIMIT)
+    .optional(),
   contextEvents: z.array(contextCompaction).max(CONTEXT_EVENT_LIMIT).optional(),
   revision: z.number().int().nonnegative(),
   acp: z.object({
@@ -700,6 +727,10 @@ const taskSchema = z.object({
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
     definitionHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    bindingHash: z
       .string()
       .regex(/^[0-9a-f]{64}$/)
       .optional(),

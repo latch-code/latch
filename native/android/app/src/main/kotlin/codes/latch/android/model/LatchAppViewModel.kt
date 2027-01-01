@@ -593,6 +593,7 @@ data class LatchUiState(
   val confirmedInlineFiles: Set<String> = emptySet(),
   val sideQuestionAnswer: String? = null,
   val drafts: Map<String, String> = emptyMap(),
+  internal val retainedPrivateDraftIds: Set<String> = emptySet(),
   val followUpSteerPreferred: Boolean = true,
   val workItems: List<WorkBoardItem> = emptyList(),
   val workProposals: List<WorkProposalItem> = emptyList(),
@@ -819,17 +820,19 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     projectionGate.clear()
     _liveStreamState.value = LiveStreamSnapshot()
     _uiState.update {
+      val privateDraftIds = it.retainedPrivateDraftIds + it.personalAgents.mapNotNull { row -> row.chatSessionId }
       it.copy(
         privacyCurtainVisible = background || it.privacyCurtainVisible,
         contentWindowOpen = false,
         contentWindowExpiresAtMs = 0L,
-        projectAccess = null, projectPins = null, projectPinBusy = false, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectRoomQuestions = emptyList(), projectReviewId = null, workProposals = emptyList(), roomDrafts = emptyMap(), projectId = null, projectDetail = null,
-        projectBusy = false, projectDrafts = emptyMap(), projectStartDrafts = emptyMap(), unavailableProjects = emptySet(), projectAgents = emptyList(),
+        projectAccess = null, projectPins = null, projectPinBusy = false, projectLeads = emptyMap(), projectRooms = emptyList(), sessionFollows = emptyList(), projectRoomId = null, projectRoomQuestions = emptyList(), projectReviewId = null, workProposals = emptyList(), roomDrafts = if (background) it.roomDrafts else emptyMap(), projectId = null, projectDetail = null,
+        projectBusy = false, projectDrafts = if (background) it.projectDrafts else emptyMap(), projectStartDrafts = if (background) it.projectStartDrafts else emptyMap(), unavailableProjects = emptySet(), projectAgents = emptyList(),
         notifications = it.notifications.filter { row -> row.projectId == null && row.agentId == null },
         agentMemories = emptyList(), agentMemoryProposals = emptyList(), agentBatches = emptyList(),
         personalAgents = emptyList(), automations = emptyList(), agentInstructions = null, agentRequest = null,
         agentProfileLoading = false, agentProfileError = false,
-        drafts = it.drafts.filterKeys { id -> !id.startsWith("agent_") && it.personalAgents.none { row -> row.chatSessionId == id } },
+        drafts = if (background) it.drafts else it.drafts.filterKeys { id -> !id.startsWith("agent_") && id !in privateDraftIds },
+        retainedPrivateDraftIds = if (background) privateDraftIds else emptySet(),
         activeQuestions = emptyList(),
         activeApprovals = emptyList(),
         loadingEarlier = false,
@@ -1459,8 +1462,47 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }
     queueExpiryJob?.cancel()
     queueExpiryJob = viewModelScope.launch {
-      delay((lease.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L))
-      if (_uiState.value.activeHostId == lease.hostId && _uiState.value.contentWindowExpiresAtMs == lease.expiresAtMs)
+      var activeLease = lease
+      while (true) {
+        val nowMs = System.currentTimeMillis()
+        val remainingMs = activeLease.expiresAtMs - nowMs
+        if (remainingMs <= 0L) break
+        val leadMs = 150_000L
+        if (!_uiState.value.biometricLockEnabled && remainingMs > 10_000L) {
+          if (remainingMs > leadMs) {
+            delay((remainingMs - leadMs).coerceAtLeast(5_000L))
+            continue
+          }
+          val canSign = {
+            workspaceClient === client &&
+              !client.transport.isClosed &&
+              !_uiState.value.privacyCurtainVisible &&
+              !_uiState.value.biometricLockEnabled &&
+              _uiState.value.activeHostId == activeLease.hostId
+          }
+          if (canSign()) {
+            val renewed = try {
+              withContext(Dispatchers.IO) { client.renewVerificationWindow(activeLease, canSign) }
+            } catch (cancelled: CancellationException) {
+              throw cancelled
+            } catch (_: Exception) {
+              null
+            }
+            if (renewed != null && renewed.expiresAtMs > activeLease.expiresAtMs) {
+              activeLease = renewed
+              _uiState.update { state ->
+                if (state.activeHostId == renewed.hostId && state.contentWindowOpen) {
+                  state.copy(contentWindowExpiresAtMs = renewed.expiresAtMs)
+                } else state
+              }
+              continue
+            }
+          }
+        }
+        delay((activeLease.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L))
+        break
+      }
+      if (_uiState.value.activeHostId == activeLease.hostId && _uiState.value.contentWindowExpiresAtMs == activeLease.expiresAtMs)
         withdrawContent()
     }
     restorePendingOutbox(client.profile.hostId, lease)
@@ -2403,21 +2445,24 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   fun steerQueuedPrompt(sessionId: String, item: QueuedPromptItem) {
     if (_uiState.value.conversationId != sessionId) return
+    val state = _uiState.value
+    val session = state.selectedSession
+    val isRunning = session?.status in setOf("running", "waiting-approval") || state.activeApprovals.isNotEmpty()
     val client = workspaceClient
     if (client == null) {
       // Stage preview support
       _uiState.update { st -> st.copy(queuedPrompts = st.queuedPrompts.filterNot { it.id == item.id }) }
-      postToast("已转为立即引导本轮")
+      postToast(if (isRunning) "已转为立即引导本轮" else "已发送排队首条消息")
       return
     }
-    val session = _uiState.value.selectedSession
-    val isRunning = session?.status in setOf("running", "waiting-approval") || _uiState.value.activeApprovals.isNotEmpty()
+    if (state.projectAccess?.writable == false || !state.contentWindowOpen || state.privacyCurtainVisible || session?.archived == true) return
     val runId = session?.runId
+    if (isRunning && runId == null) return
     viewModelScope.launch {
       try {
         withContext(Dispatchers.IO) {
-          if (isRunning && runId != null) {
-            client.steerQueueItem(sessionId, item.id, runId = runId, contentRevision = item.contentRevision)
+          if (isRunning) {
+            client.steerQueueItem(sessionId, item.id, runId = runId!!, contentRevision = item.contentRevision)
           } else {
             client.sendQueueItem(sessionId, item.id, contentRevision = item.contentRevision)
           }
@@ -2432,55 +2477,44 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   fun resumeQueuedPrompts(sessionId: String) {
     if (_uiState.value.conversationId != sessionId) return
     val state = _uiState.value
+    if (state.projectAccess?.writable == false || !state.contentWindowOpen || state.privacyCurtainVisible || state.selectedSession?.archived == true) return
     val rows = state.queuedPrompts
-    if (rows.any { it.delivery == "steer-unknown" }) return
+    if (rows.any { it.delivery != null || it.status == QueueStatus.DROPPED }) return
     val isRunning = state.selectedSession?.status in setOf("running", "waiting-approval") || state.activeApprovals.isNotEmpty()
     val resumable = ArrayList<QueuedPromptItem>()
     for (row in rows) {
       if (row.delivery != null || row.status == QueueStatus.DROPPED || row.status == QueueStatus.SENDING) break
-      if (row.status == QueueStatus.WAITING) {
-        if (isRunning) continue
-        break
-      }
+      if (row.status == QueueStatus.WAITING) continue
       if (row.status == QueueStatus.PAUSED) resumable.add(row)
     }
     if (resumable.isEmpty()) return
     val runId = state.selectedSession?.runId
     val client = workspaceClient
     if (client == null) {
-      // Stage preview support
+      // Stage preview support: confirming always restores the paused items to normal waiting state without sending early.
       val ids = resumable.map { it.id }.toSet()
       _uiState.update { st ->
         st.copy(
-          queuedPrompts = if (isRunning) {
-            st.queuedPrompts.map { if (it.id in ids) it.copy(status = QueueStatus.WAITING, reason = null) else it }
-          } else {
-            st.queuedPrompts.drop(1).map { if (it.id in ids) it.copy(status = QueueStatus.WAITING, reason = null) else it }
-          },
+          queuedPrompts = st.queuedPrompts.map { if (it.id in ids) it.copy(status = QueueStatus.WAITING, reason = null) else it },
         )
       }
-      postToast(if (isRunning) "已确认继续排队" else "已确认并开始发送")
+      postToast("已恢复正常排队")
       return
     }
-    val rev = state.queueRevision
     val supportsResume = state.queueResumeSupported
+    if (!supportsResume) return
+    if (isRunning && runId == null) return
+    val rev = state.queueRevision
     viewModelScope.launch {
       try {
         withContext(Dispatchers.IO) {
-          if (supportsResume) {
-            val mode = if (isRunning) "arm" else "send"
-            if (mode == "arm" && runId == null) return@withContext
-            client.resumeQueue(
-              sessionId = sessionId,
-              orderRevision = rev,
-              items = resumable.map { it.id to it.contentRevision },
-              mode = mode,
-              runId = if (mode == "arm") runId else null,
-            )
-          } else if (!isRunning) {
-            val first = resumable.first()
-            client.sendQueueItem(sessionId, first.id, contentRevision = first.contentRevision)
-          }
+          client.resumeQueue(
+            sessionId = sessionId,
+            orderRevision = rev,
+            items = resumable.map { it.id to it.contentRevision },
+            mode = "arm",
+            runId = if (isRunning) runId else null,
+          )
         }
         loadSessionDetail(sessionId)
       } catch (e: NativeException) {
@@ -3553,6 +3587,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         selectedAgentId = prev.selectedAgentId?.takeIf { key -> roster.agents.any { it.id == key } },
         returnToAgentId = prev.returnToAgentId?.takeIf { key -> roster.agents.any { it.id == key } },
         drafts = agentDrafts(prev, roster.agents, same && access.full),
+        retainedPrivateDraftIds = emptySet(),
       )
     }
   }

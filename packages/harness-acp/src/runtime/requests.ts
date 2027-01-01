@@ -486,8 +486,25 @@ export class Requests {
     // A subagent asks on its own session, or on the session that started it marked as its; that session is where a
     // person answers.
     let child = live.sessions.has(parsed.data.sessionId) ? undefined : live.children.get(parsed.data.sessionId)
-    const taskId = child?.taskId ?? live.sessions.get(parsed.data.sessionId)
-    const task = taskId ? this.host.state.tasks[taskId] : undefined
+    let taskId = child?.taskId ?? live.sessions.get(parsed.data.sessionId)
+    let task = taskId ? this.host.state.tasks[taskId] : undefined
+    // On single-session Antigravity processes (`--process-per-session`), a direct or nested subagent can ask with its
+    // own conversation UUID before transcript polling binds it (or from depth >= 2): attach it as a child under the
+    // owning session's permission ceiling rather than silently dropping the prompt.
+    if (!child && !task && this.context.selection.profile?.presetId === 'antigravity' && live.sessions.size === 1) {
+      const [ownerSessionId, ownerTaskId] = [...live.sessions.entries()][0]!
+      const ownerTask = this.host.state.tasks[ownerTaskId]
+      if (ownerTask && parsed.data.sessionId !== ownerSessionId) {
+        const knownNested = live.nestedAntigravityChildren?.get(parsed.data.sessionId.toLowerCase())
+        child = this.host.subagentRows.projectedChild(live, ownerTask, ownerSessionId, {
+          sessionId: parsed.data.sessionId,
+          parentSessionId: knownNested ? knownNested.parent.acpSessionId : ownerSessionId,
+          ...(knownNested ? { title: knownNested.title } : {}),
+        })
+        taskId = child?.taskId
+        task = taskId ? this.host.state.tasks[taskId] : undefined
+      }
+    }
     // The call asked about is stored and shown as its updates are (`onUpdate`): masked. The request's session and its
     // options are not, and neither is whose call it is: they say whom to answer and what to answer with.
     let toolCall = maskKnownSecretsIn(parsed.data.toolCall)

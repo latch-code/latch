@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { lstat, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { canonicalJson, containsSecret, sha256Hex } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import type { Worktree, Worktrees } from './worktrees.ts'
@@ -72,6 +72,10 @@ export function setupMatches(approval: SetupGrant, inspected: SetupInspection, o
 }
 const stopped = () => new AppError(409, 'project-setup-failed', '工作树初始化未完成。请核对项目脚本和本机授权，检查已产生的文件后再试。')
 
+const SAFE_SETUP_PATH = [
+  ...new Set([dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']),
+].join(':')
+
 /** Noninteractive, no inherited shell, loader, proxy, package manager or credential environment. Never return output. */
 function runApprovedScript(path: string, source: Uint8Array, authorize: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -81,7 +85,7 @@ function runApprovedScript(path: string, source: Uint8Array, authorize: () => vo
       shell: false,
       detached: true,
       stdio: ['pipe', 'ignore', 'ignore'],
-      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C', GIT_TERMINAL_PROMPT: '0' },
+      env: { PATH: SAFE_SETUP_PATH, LANG: 'C', GIT_TERMINAL_PROMPT: '0' },
     })
     let failed = false
     const stop = () => {

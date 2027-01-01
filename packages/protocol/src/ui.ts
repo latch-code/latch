@@ -5,6 +5,8 @@ import type {
   RequestContextBytes,
   RequestContextStep,
   RequestContextToolContribution,
+  TokenUsage,
+  ToolKind,
   UsageReport,
 } from './sessions.ts'
 
@@ -39,7 +41,19 @@ type ContextPanelRequest = Pick<
 export interface ContextPanelStep
   extends
     ContextPanelRequest,
-    Pick<RequestContextStep, 'sequence' | 'unmeasuredTools' | 'toolCalls' | 'status' | 'outputTokens' | 'durationMs' | 'freshContext'> {
+    Pick<
+      RequestContextStep,
+      | 'sequence'
+      | 'unmeasuredTools'
+      | 'toolCalls'
+      | 'status'
+      | 'outputTokens'
+      | 'cacheReadTokens'
+      | 'cacheWriteTokens'
+      | 'reasoningTokens'
+      | 'durationMs'
+      | 'freshContext'
+    > {
   bytes: Pick<RequestContextBytes, 'instructions' | 'skills' | 'toolSchemas' | 'user' | 'assistant' | 'toolResults'>
   turn?: ContextPanelTurn
   toolContributions?: {
@@ -77,6 +91,236 @@ export type ContextPanelEvent = { at: string; turn?: ContextPanelTurn } & (
   | ({ kind: 'compaction' } & Pick<ContextCompactionEvent, 'source' | 'status' | 'trigger' | 'beforeTokens' | 'afterTokens' | 'durationMs'>)
 )
 
+export interface ContextPanelVitals {
+  turns: number
+  /** Model request steps when measured, else observed assistant/tool steps. */
+  steps: number
+  toolCalls: number
+  skills: number
+  subagents: number
+  compactions: number
+  resets: number
+  tokens?: TokenUsage & {
+    totalTokens: number
+    /** cacheReadTokens / inputTokens in [0, 1] when cacheReadTokens was reported and inputTokens > 0. */
+    cacheHitRatio?: number
+    source: 'harness' | 'gateway' | 'standard'
+  }
+  /** Validated ISO currency code only (USD, CNY, EUR, GBP, JPY). */
+  cost?: { amount: number; currency: string }
+  timing?: {
+    activeMs: number
+    timedTurns: number
+    waitMs?: number
+    toolMs?: number
+    reasoningMs?: number
+    modelMs?: number
+    outputTokensPerSec?: number
+  }
+}
+
+export type ContextPanelStepMilestone = 'spike' | 'compacted' | 'slow' | 'failed' | 'reset'
+
+export interface ContextPanelStepAction {
+  kind: ToolKind
+  label: string
+  failed?: true
+  durationMs?: number
+  bytes?: number
+  toolRef?: string
+}
+
+export interface ContextPanelWindowStep {
+  sequence: number
+  at: string
+  turn?: ContextPanelTurn
+  /** 1-based step index within the owning turn. */
+  stepInTurn?: number
+  used?: number
+  size?: number
+  /** Change in used tokens from the immediately preceding comparable step. */
+  delta?: number
+  source?: UsageReport['contextSource']
+  epoch?: number
+  configuredSize?: true
+  usage?: TokenUsage
+  durationMs?: number
+  toolCalls?: number
+  freshContext?: true
+  compacted?: true
+  milestone?: ContextPanelStepMilestone
+  actions?: readonly ContextPanelStepAction[]
+}
+
+export interface ContextPanelToolDetail extends ContextPanelToolCount {
+  kind: ToolKind
+  totalMs: number
+  /** Opaque reference to the slowest measured call of this tool. */
+  longestRef?: string
+  /** Opaque reference to the most recent failed call of this tool. */
+  failedRef?: string
+  /** Opaque reference to the most recent call of this tool. */
+  latestRef?: string
+}
+
+export interface ContextPanelCommandProgram {
+  name: string
+  runs: number
+  failed: number
+}
+
+export interface ContextPanelCommandRun {
+  status: 'running' | 'completed' | 'failed'
+  program?: string
+  /** Present only for verified official views when device dataScope reads project files. */
+  command?: string
+  exitCode?: number
+  durationMs?: number
+  turn?: ContextPanelTurn
+  toolRef: string
+}
+
+export interface ContextPanelCommands {
+  runs: number
+  failed: number
+  slow: number
+  totalMs: number
+  longestMs: number
+  programs: readonly ContextPanelCommandProgram[]
+  records: readonly ContextPanelCommandRun[]
+}
+
+export interface ContextPanelFileEntry {
+  /** Verified project-relative path (official file-reading views only), or safe extension group label. */
+  path: string
+  ext?: string
+  reads: number
+  /** Unmodified re-reads of this file beyond the initial read without an intervening write. */
+  redundantReads?: number
+  writes: number
+  searches: number
+  addedLines: number
+  removedLines: number
+  latestTurn?: ContextPanelTurn
+  toolRef?: string
+  fileRef?: string
+}
+
+export interface ContextPanelFiles {
+  totalFiles: number
+  reads: number
+  writes: number
+  searches: number
+  images: number
+  addedLines: number
+  removedLines: number
+  entries: readonly ContextPanelFileEntry[]
+}
+
+export interface ContextPanelSubagent {
+  index: number
+  status: 'running' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'unknown'
+  label: string
+  toolCalls: number
+  durationMs?: number
+  usage?: TokenUsage
+  turn?: ContextPanelTurn
+  toolRef?: string
+}
+
+export interface ContextPanelPhaseSlice {
+  kind: 'model' | 'reasoning' | 'tool' | 'failed' | 'wait'
+  durationMs: number
+  /** Normalized share of total ribbon duration in (0, 1]. */
+  share: number
+  label?: string
+  turn?: ContextPanelTurn
+  toolRef?: string
+}
+
+export interface ContextPanelRepeatedFile {
+  path: string
+  reads: number
+  redundantReads: number
+  fileRef?: string
+  toolRef?: string
+}
+
+export interface ContextPanelDiagnostics {
+  acquisition: {
+    filesRead: number
+    filesModified: number
+    readCalls: number
+    writeCalls: number
+    searchCalls: number
+    redundantReads: number
+    repeatedFiles: readonly ContextPanelRepeatedFile[]
+    failedLookups: number
+    failedLookupRef?: string
+  }
+  execution: {
+    settledCalls: number
+    succeededCalls: number
+    failedCalls: number
+    maxFailureStreak: number
+    recoveredStreaks: number
+    unresolvedFailure?: true
+    streakRef?: string
+    unresolvedRef?: string
+    slowCalls: number
+    longestCallMs: number
+    slowestRef?: string
+  }
+  hygiene: {
+    activeFromTurn?: number
+    activeBytes: number
+    noiseBytes: number
+    largestToolBytes: number
+    largestToolLines?: number
+    largestToolLabel?: string
+    largestToolRef?: string
+    cacheHitRatio?: number
+    reasoningOutputRatio?: number
+    largestSpikeSeq?: number
+    largestSpikeTokens?: number
+    largestSpikeTurn?: ContextPanelTurn
+  }
+}
+
+export type ContextPanelAnatomyCategoryId =
+  | 'toolOutputs'
+  | 'toolSchemas'
+  | 'reasoning'
+  | 'assistant'
+  | 'userAndRefs'
+  | 'instructionsAndSkills'
+
+export interface ContextPanelAnatomyItem {
+  id: string
+  label: string
+  bytes: number
+  lines?: number
+  status?: 'ok' | 'failed' | 'redundant'
+  turn?: ContextPanelTurn
+  toolRef?: string
+  fileRef?: string
+}
+
+export interface ContextPanelAnatomyCategory {
+  id: ContextPanelAnatomyCategoryId
+  bytes: number
+  items: number
+  noiseBytes?: number
+  entries: readonly ContextPanelAnatomyItem[]
+}
+
+export interface ContextPanelAnatomy {
+  activeFromTurn?: number
+  totalBytes: number
+  noiseBytes: number
+  categories: readonly ContextPanelAnatomyCategory[]
+}
+
 /** Read-only measurements the workbench can derive from the authorized details of one session. */
 export interface SessionContext {
   kind: 'standard' | 'harness'
@@ -89,8 +333,19 @@ export interface SessionContext {
     /** Change in used tokens from the immediately preceding, comparable turn. */
     delta?: number
   }>
+  windowSteps?: readonly ContextPanelWindowStep[]
   events?: readonly ContextPanelEvent[]
   tools: { total: number; failures: number; groups: ContextPanelToolCount[] }
+  toolDetails?: readonly ContextPanelToolDetail[]
+  commands?: ContextPanelCommands
+  files?: ContextPanelFiles
+  subagents?: readonly ContextPanelSubagent[]
+  vitals?: ContextPanelVitals
+  diagnostics?: ContextPanelDiagnostics
+  anatomy?: ContextPanelAnatomy
+  timelineRibbon?: readonly ContextPanelPhaseSlice[]
+  /** True while older history pages of a paged session are still loading in the background. */
+  loadingOlder?: true
   freshAt?: string
 }
 

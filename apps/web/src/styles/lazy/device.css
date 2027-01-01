@@ -524,10 +524,6 @@
     white-space: pre;
     user-select: text;
   }
-  .sim-log:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
   .sim-apps {
     flex: 1;
     min-height: 0;

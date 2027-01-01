@@ -47,7 +47,7 @@ export function Line({
 /** Output a person reads (already redacted by the Host): monospaced, scrollable, reachable by keyboard. */
 export function Output({ text, label }: { text: string; label: string }) {
   return (
-    <pre className="delivery-output" tabIndex={0} aria-label={label}>
+    <pre className="delivery-output" aria-label={label}>
       <VisibleText text={text} />
     </pre>
   )

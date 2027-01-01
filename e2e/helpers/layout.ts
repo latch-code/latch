@@ -19,6 +19,12 @@ export async function settleShell(page: Page): Promise<void> {
   })
 }
 
+/** Resizes the window and waits until the page is laid out for it. `setViewportSize` alone resolves a frame too early. */
+export async function resize(page: Page, size: { width: number; height: number }): Promise<void> {
+  await page.setViewportSize(size)
+  await settleShell(page)
+}
+
 /**
  * Waits for what is moving on the page now, except endless motion (a spinner). By state and not by `finished`: in a part
  * the page skips (a shut sidebar's list, what 看板 covers) that promise stays open until the part is shown again.

@@ -23,6 +23,7 @@ const COPY = defineCopy(
     cannotFork: '这个会话尚不能分叉',
     noReasoning: '这个模型没有思考档位',
     changesDenied: '这台设备看不到项目改动',
+    contextDenied: '这台设备没有查看权限',
     reviewRunning: '当前已有正在进行的审查',
     cannotReview: '当前还没有可审查的轮次',
   },
@@ -36,6 +37,7 @@ const COPY = defineCopy(
     cannotFork: 'This session can’t be forked yet',
     noReasoning: 'This model has no reasoning levels',
     changesDenied: 'This device can’t view project changes',
+    contextDenied: 'This device can’t view this session',
     reviewRunning: 'A review is already in progress',
     cannotReview: 'Nothing to review in this session yet',
   },
@@ -117,6 +119,10 @@ export function composerActions(
       shell.setRoute({ entry: 'sessions' })
       shell.openChangesTab()
     },
+    context: () => {
+      shell.setRoute({ entry: 'sessions' })
+      shell.showSurface({ kind: 'context' })
+    },
     team: () => {
       if (selectedId === null) {
         shell.chooseTeamMode(true)
@@ -141,6 +147,7 @@ export function composerActions(
     think: locked ?? (!thinking ? COPY.noReasoning : undefined),
     permissions: locked,
     changes: !shell.canViewChanges ? COPY.changesDenied : undefined,
+    context: !access.scopes.has('view') ? COPY.contextDenied : undefined,
     team:
       blocked
       ?? (!catalog?.features?.teams
@@ -164,6 +171,7 @@ export function composerActions(
   return LATCH_ACTIONS.flatMap(action => {
     if (action.name === 'new' && topicOwner(summary)) return []
     if (['clear', 'btw', 'fork', 'review'].includes(action.name) && !session) return []
+    if (action.name === 'context' && (selectedId === null || current?.summary.id !== selectedId)) return []
     if (action.name === 'changes' && (!session || !projectFor(catalog, summary))) return []
     return [
       {

@@ -97,36 +97,49 @@ function VitalsStrip({
   vitals,
   by,
   phone = false,
+  onOpenContext,
 }: {
   vitals: SessionVitals
   /** Who reported the Harness's numbers, for the breakdown. */
   by: string
   phone?: boolean
+  onOpenContext?: (() => void) | undefined
 }) {
   const api = useApi()
   const { turns, speed, tokens, context } = vitals
+  const workBody = (
+    <>
+      <Gauge size={12} strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+      {turns && (
+        <span>
+          {COPY.turns(turns.turns)}
+          {turns.steps > 0 ? COPY.steps(turns.steps) : ''}
+        </span>
+      )}
+      {speed !== undefined && (
+        <>
+          {turns && (
+            <span className="vitals-dot" aria-hidden="true">
+              ·
+            </span>
+          )}
+          <span>{formatNumber(speed)} tok/s</span>
+        </>
+      )}
+    </>
+  )
   const work = (turns || speed !== undefined) && (
     <Tooltip
       content={<TipLines lines={[turns && COPY.work(turns.turns, turns.steps), speed !== undefined && COPY.speedReported(speed, by)]} />}>
-      <span className="vitals-item" tabIndex={0} data-item="work">
-        <Gauge size={12} strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-        {turns && (
-          <span>
-            {COPY.turns(turns.turns)}
-            {turns.steps > 0 ? COPY.steps(turns.steps) : ''}
-          </span>
-        )}
-        {speed !== undefined && (
-          <>
-            {turns && (
-              <span className="vitals-dot" aria-hidden="true">
-                ·
-              </span>
-            )}
-            <span>{formatNumber(speed)} tok/s</span>
-          </>
-        )}
-      </span>
+      {!phone && onOpenContext ? (
+        <button type="button" className="vitals-item" data-item="work" onClick={onOpenContext}>
+          {workBody}
+        </button>
+      ) : (
+        <span className="vitals-item" data-item="work">
+          {workBody}
+        </span>
+      )}
     </Tooltip>
   )
   const tokenItem = tokens && (
@@ -170,6 +183,21 @@ function VitalsStrip({
       </button>
     </Tooltip>
   )
+  const contextBody = context && (
+    <>
+      {context.percent !== undefined ? (
+        <>
+          <ContextRing percent={context.percent} near={context.near} />
+          <span>{context.percent}%</span>
+        </>
+      ) : (
+        <span>
+          {COPY.contextPrefix}
+          {formatTokens(context.used)}
+        </span>
+      )}
+    </>
+  )
   const contextItem = context && (
     <Tooltip
       content={
@@ -182,19 +210,15 @@ function VitalsStrip({
           ]}
         />
       }>
-      <span className="vitals-item" tabIndex={0} data-item="context" data-near={context.near ? '' : undefined}>
-        {context.percent !== undefined ? (
-          <>
-            <ContextRing percent={context.percent} near={context.near} />
-            <span>{context.percent}%</span>
-          </>
-        ) : (
-          <span>
-            {COPY.contextPrefix}
-            {formatTokens(context.used)}
-          </span>
-        )}
-      </span>
+      {onOpenContext ? (
+        <button type="button" className="vitals-item" data-item="context" data-near={context.near ? '' : undefined} onClick={onOpenContext}>
+          {contextBody}
+        </button>
+      ) : (
+        <span className="vitals-item" data-item="context" data-near={context.near ? '' : undefined}>
+          {contextBody}
+        </span>
+      )}
     </Tooltip>
   )
   const items: Item[] = [
@@ -239,14 +263,16 @@ export const SessionVitalsLine = memo(function SessionVitalsLine({
   awaited = false,
   harness,
   phone,
+  onOpenContext,
 }: {
   summary: Pick<TaskSummary, 'id' | 'usage' | 'status' | 'harnessId'>
   detail: Pick<TaskDetail, 'summary' | 'messages' | 'usageReport'> | null | undefined
   awaited?: boolean
   harness: Pick<HarnessInfo, 'capabilities'> | undefined
   phone: boolean
+  onOpenContext?: (() => void) | undefined
 }) {
   const vitals = useMemo(() => sessionVitals(summary, detail), [summary, detail])
   if (awaited || !hasVitals(vitals)) return <div className="vitals-strip" aria-hidden="true" />
-  return <VitalsStrip vitals={vitals} by={harness ? harnessName(harness) : 'Harness'} phone={phone} />
+  return <VitalsStrip vitals={vitals} by={harness ? harnessName(harness) : 'Harness'} phone={phone} onOpenContext={onOpenContext} />
 })

@@ -564,6 +564,18 @@ function cliConfigPaths(input: {
       const dir = accountDirectory ?? (env.DSH_HOME || join(home, '.dsh'))
       return { files: [join(dir, '.env'), join(dir, 'profiles', 'acp', '.env')] }
     }
+    case 'antigravity': {
+      const geminiDir = join(home, '.gemini')
+      return {
+        files: [
+          join(geminiDir, 'antigravity-cli', 'settings.json'),
+          join(geminiDir, 'config', 'mcp_config.json'),
+          join(geminiDir, 'config', 'hooks.json'),
+          ...(accountDirectory ? [join(accountDirectory, 'application_default_credentials.json')] : []),
+        ],
+        directories: [join(geminiDir, 'config', 'plugins'), join(geminiDir, 'config', 'skills'), join(home, '.agents', 'skills')],
+      }
+    }
     default:
       return undefined
   }

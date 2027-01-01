@@ -49,6 +49,7 @@ export interface RowSnapshot {
 export type DetailStaticFields = Pick<
   DriverTaskDetail,
   | 'usageReport'
+  | 'windowSteps'
   | 'contextEvents'
   | 'commands'
   | 'skills'
@@ -169,12 +170,17 @@ export interface Live {
   consultationExecution?: string
   consultationSessions?: Set<string>
   launchMode?: string
+  launchThinking?: { model: string; value: string }
   /** Metadata digest of the harness CLI's user configuration when this process started. */
   configHash?: string
   /** The `session/load` of an agent's earlier session, whose replay is kept while it runs. */
   capture?: Capture
   /** Subagent sessions the agent announced on a bound session, by their ACP session. */
   children: Map<string, Child>
+  /** Nested Antigravity subagent UUIDs observed in child transcripts, mapped to their top-level parent `Child` and title. */
+  nestedAntigravityChildren?: Map<string, { parent: Child; title: string }>
+  /** Active standing background tasks (e.g. Antigravity `/schedule` cron jobs or daemons) that keep `live` from passive eviction. */
+  standingBackgroundTasks?: Set<string>
   /** The MCP servers of Latch's each session was given, by ACP session, for a profile that removes them (`mcpRemoval`). */
   latchMcp?: Map<string, string[]>
   idleTimer?: NodeJS.Timeout
@@ -298,6 +304,9 @@ export interface Run {
   segment?: Segment
   /** A tool or another item can settle the visible row before Codex finishes that item. Scoped to this turn. */
   openCodexRows?: Map<string, { index: number; id: string }>
+  /** Per-step sequence numbers recorded in `task.windowSteps` during this turn, keyed by the wire's step identifier. */
+  stepSequences?: Map<string, number>
+  stepFreshRecorded?: true
   graceTimer?: NodeJS.Timeout
   /** System notes appended once the turn settles, after its last reply. */
   notes: string[]
@@ -412,6 +421,7 @@ export interface Launch {
   command: string
   hash: string
   definitionHash: string
+  bindingHash: string
   launchMode?: string
   folders?: LaunchFolders
   route?: ModelRoute
@@ -423,6 +433,7 @@ export interface Launch {
 export interface Confirmed {
   launchHash?: string
   definitionHash?: string
+  bindingHash?: string
   launchMode?: string
   /** The definition the session runs as when it is not the owner (`AcpRecord.account`), which the launch covers. */
   account?: string

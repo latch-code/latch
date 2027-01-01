@@ -160,16 +160,19 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
     if (!host) return undefined
     if (!docked) {
       host.removeAttribute('data-quick-chat')
+      host.removeAttribute('data-quick-chat-folding')
       host.style.removeProperty('--quick-chat-width')
       setQuickChatDock(0)
       return undefined
     }
     const active = !leaving
     if (active) {
+      host.removeAttribute('data-quick-chat-folding')
       host.style.setProperty('--quick-chat-width', quickChatSpace(latestWidth.current) + 'px')
       host.setAttribute('data-quick-chat', '')
       setQuickChatDock(quickChatSpace(latestWidth.current))
     } else {
+      host.setAttribute('data-quick-chat-folding', '')
       host.removeAttribute('data-quick-chat')
       setQuickChatDock(0)
     }
@@ -189,6 +192,7 @@ export default function QuickChatPanel({ quick, check, shell, peer, peers, pick,
       transitionEnd.current?.()
       const host = appShell.current
       host?.removeAttribute('data-quick-chat')
+      host?.removeAttribute('data-quick-chat-folding')
       host?.style.removeProperty('--quick-chat-width')
       if (draggingRef.current) {
         draggingRef.current = false

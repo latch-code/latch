@@ -111,6 +111,17 @@ export interface Child {
   messages?: Map<string, DirectedMessage>
   /** The message from its parent that is its row's brief (`Subagent.prompt`); `owned` when the brief was written from it. */
   brief?: { messageId: string; owned: boolean }
+  /** In-flight parent `send_message` follow-ups awaiting flush into this child's (or a nested descendant's) transcript. */
+  pendingFollowUps?: Map<string, { text: string; knownIds: ReadonlySet<string>; sentAtMs: number; nested?: true }>
+}
+
+/** Collects all transcript-recorded (`!followup:`) user follow-up steps across a subagent's steps and nested subagents. */
+export function collectRecordedSubagentUserSteps(steps: readonly StoredRow[], out: StoredRow[] = []): StoredRow[] {
+  for (const step of steps) {
+    if (step.role === 'user' && !step.id.startsWith('followup:')) out.push(step)
+    if (step.subagent?.steps.length) collectRecordedSubagentUserSteps(step.subagent.steps, out)
+  }
+  return out
 }
 
 /** One view of a message between sessions, as its updates left it. */

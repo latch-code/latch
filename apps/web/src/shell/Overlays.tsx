@@ -9,7 +9,7 @@ import { notificationActionLabel, notificationDescription } from '../core/notifi
 import { ShellPalette } from '../palette/ShellPalette.tsx'
 import { ConfirmDialog, PromptDialog } from '../components/overlays.tsx'
 import { RemoteFolderDialog } from '../components/RemoteFolderDialog.tsx'
-import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
+import { DeleteSessionDialog, deleteSessionToast } from '../components/DeleteSessionDialog.tsx'
 import { ProjectWork } from '../agents/ProjectWork.tsx'
 import { PROJECT_WORK_COPY } from '../agents/projectWork.ts'
 import { Button, CloseGlyph, Dialog, EASING, Icon, IconButton, MOTION, motionAllowed, Toast, usePresence } from '@latch-code/ui'
@@ -312,6 +312,8 @@ export function Overlays({ shell }: { shell: ShellState }) {
     setTagging,
     deleting,
     setDeleting,
+    markDeletingSession,
+    markSessionDeleted,
     sessionDrafts,
     draftSessionId,
     removingWorktree,
@@ -581,13 +583,20 @@ export function Overlays({ shell }: { shell: ShellState }) {
             && readsProjectFiles(snapshot.device.dataScope)
             && deleting.mode !== 'chat'
             && !deleting.personal
-            && !deleting.worktree?.removed
+            && !(deleting.worktree?.removed && !deleting.worktrees?.some(slot => !slot.removed))
             && deletionListed
           }
+          canCheckWorktrees={
+            access.scopes.has('run') && readsProjectFiles(snapshot.device.dataScope) && !deleting.personal && deletionListed
+          }
+          onDeletingChange={active => {
+            markDeletingSession(deleting.id, active)
+          }}
           onClose={() => {
             setDeleting(null)
           }}
-          onDeleted={async () => {
+          onDeleted={async result => {
+            markSessionDeleted(deleting.id)
             setStopped(previous => {
               if (!previous.has(deleting.id)) return previous
               const next = new Map(previous)
@@ -600,6 +609,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
             if (deleting.id === draftSessionId.current) choose(null)
             // Leaving it saved its text; the session is gone, so the text goes too.
             sessionDrafts.current.remove(deleting.id)
+            setToast(deleteSessionToast(result))
             await refresh()
           }}
         />

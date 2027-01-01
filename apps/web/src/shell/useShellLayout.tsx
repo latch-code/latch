@@ -18,6 +18,7 @@ import {
   type AppSnapshot,
   type BoardGroup,
   type ComputerDestination,
+  type Message,
   type TaskDetail,
   type TerminalTarget,
   type WorkspaceInfo,
@@ -175,6 +176,7 @@ import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
 import { isAutoPanelKey, PanelAutoOpenGuard, type AutoPanelKey } from '../panel/panelAutoOpen.ts'
 import { useSimulatorEvents } from '../panel/device/useSimulatorEvents.ts'
 import { useRevealedLogin } from '../panel/terminal/loginRuns.ts'
+import { useSshDockSnapshot } from './sshDockState.ts'
 import { terminalPath } from '../panel/terminal/model.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
@@ -635,13 +637,11 @@ export function useShellLayout({
     window.addEventListener('focus', syncFocus)
     window.addEventListener('blur', syncFocus)
     window.addEventListener('pointerdown', syncFocus, true)
-    window.addEventListener('keydown', syncFocus, true)
     document.addEventListener('visibilitychange', syncFocus)
     return () => {
       window.removeEventListener('focus', syncFocus)
       window.removeEventListener('blur', syncFocus)
       window.removeEventListener('pointerdown', syncFocus, true)
-      window.removeEventListener('keydown', syncFocus, true)
       document.removeEventListener('visibilitychange', syncFocus)
     }
   }, [])
@@ -2990,6 +2990,11 @@ export function useShellLayout({
     requestAnimationFrame(() => (route.start ? homeComposerRef : composerRef).current?.focus())
   }
   const folders = shellFolders(api)
+  const sshDockSnapshot = useSshDockSnapshot()
+  const sshDockOpen = Boolean(
+    sshDockSnapshot.openHostId && sshDockSnapshot.openHostId === snapshot.host?.hostId && sshDockSnapshot.closeActive,
+  )
+  const anySshDockOpen = Boolean(sshDockSnapshot.openHostId && sshDockSnapshot.closeActive)
   const openSshTools =
     !pageUnderMarket.inbox && remoteControl?.showTools && access.scopes.has('run') && snapshot.device.dataScope === 'all'
       ? () => {
@@ -3008,6 +3013,16 @@ export function useShellLayout({
             })
         }
       : undefined
+  const toggleSshTools = openSshTools
+    ? () => {
+        if (sshDockOpen) {
+          sshDockSnapshot.closeActive?.()
+          returnFocus(() => terminalToggle.current)
+        } else {
+          openSshTools()
+        }
+      }
+    : undefined
   const headless = isHeadlessHost(snapshot)
   const [remoteFolderDialog, setRemoteFolderDialog] = useState<{ start: boolean } | null>(null)
   const [remoteRestarting, setRemoteRestarting] = useState(false)
@@ -3681,6 +3696,12 @@ export function useShellLayout({
     } else if (!terminalOpen) setPreference('dockOpen', true)
   }
   const toggleTerminal = () => {
+    if (!terminalInPanel && anySshDockOpen) {
+      sshDockSnapshot.closeActive?.()
+      if (terminalOpen) closeTerminal()
+      else returnFocus(() => terminalToggle.current)
+      return
+    }
     if (terminalInPanel ? showingTab('terminal') : terminalOpen) {
       if (terminalInPanel) closePanel()
       else closeTerminal()
@@ -3741,11 +3762,17 @@ export function useShellLayout({
       if (height === dockDragHeightRef.current) return
       dockDragHeightRef.current = height
       appShell.current?.style.setProperty('--dock-height', `${height}px`)
+      if (anySshDockOpen && appShell.current?.parentElement?.classList.contains('shell-stack')) {
+        appShell.current.parentElement.style.setProperty('--stage-dock', `${height}px`)
+      }
       return
     }
     const wasDragging = dockDragActiveRef.current
     if (dockDragHeightRef.current !== null) {
       appShell.current?.style.setProperty('--dock-height', `${height}px`)
+      if (appShell.current?.parentElement?.classList.contains('shell-stack')) {
+        appShell.current.parentElement.style.setProperty('--stage-dock', anySshDockOpen ? `${height}px` : '0px')
+      }
       void appShell.current?.offsetWidth
     }
     dockDragActiveRef.current = false
@@ -4048,7 +4075,7 @@ export function useShellLayout({
     }
     if (action === 'terminal') {
       if (canTerminal) toggleTerminal()
-      else openSshTools?.()
+      else toggleSshTools?.()
       return
     }
     if (action === 'browser') {
@@ -4149,6 +4176,22 @@ export function useShellLayout({
     if (!inspectedSubagentId)
       subagentOpener.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     setSubagentView({ sessionId: selectedId, id })
+  })
+  const stepBackSubagent = useStableCallback(() => {
+    if (!inspectedSubagentId) return
+    const findParent = (rows: readonly Message[], parentId: string | null, depth = 0): string | null | undefined => {
+      for (const message of rows) {
+        if (!message.subagent) continue
+        if (message.id === inspectedSubagentId) return parentId
+        if (depth < 8) {
+          const found = findParent(message.subagent.steps, message.id, depth + 1)
+          if (found !== undefined) return found
+        }
+      }
+      return undefined
+    }
+    const parentId = current?.summary.id === selectedId ? (findParent(current.messages, null) ?? null) : null
+    inspectSubagent(parentId)
   })
   const stopSubagent = useStableCallback(async (subagentId: string) => {
     if (!current) return
@@ -5138,6 +5181,10 @@ export function useShellLayout({
   /** Phones: a session's changes pushed over the list from its row's 「复核 N 处改动」. */
   const phoneReview = usePhoneReview({ phone: phone && selectedId === null, snapshot, isUnread: session.unread, setSeen: session.setSeen })
   const column = usePresence(columnOpen, MOTION.panelExit)
+  const lastOpenInspectorWidthRef = useRef(inspectorWidth)
+  if (columnOpen) lastOpenInspectorWidthRef.current = inspectorWidth
+  const displayedInspectorWidth =
+    inspectorDragWidthRef.current ?? (!columnOpen && column.leaving ? lastOpenInspectorWidthRef.current : inspectorWidth)
   // Which way the columns last moved: a fold takes the exit timing. Unchanged state keeps the last direction.
   // `placed`: the right column changed because another page or session was opened, not because it was toggled where the
   // person is. It then takes its place at once: sliding would wrap the conversation anew on every frame of the way.
@@ -5221,7 +5268,7 @@ export function useShellLayout({
     },
   )
   useBackLayer(pageMode && panelPageOpen, closeInfoPage)
-  useBackLayer(pageMode && inspectedSubagentId !== null, () => inspectSubagent(null))
+  useBackLayer(pageMode && inspectedSubagentId !== null, stepBackSubagent)
   // Phones: the list a session is pushed over can no longer hold focus (nor the sheet a new one started from, sliding
   // away), so the page takes it at its way back, as a settings page does; focus already on the page, or in a dialog
   // still open, stays where it is.
@@ -5601,6 +5648,9 @@ export function useShellLayout({
     remoteControl,
     sshPlugins,
     openSshTools,
+    toggleSshTools,
+    sshDockOpen,
+    anySshDockOpen,
     headless,
     remoteFolderDialog,
     closeRemoteFolderDialog,
@@ -5621,7 +5671,8 @@ export function useShellLayout({
     sidebarLimit,
     sidebarWidth,
     liveSidebarWidth: sidebarDragWidthRef.current ?? sidebarWidth,
-    liveInspectorWidth: inspectorDragWidthRef.current ?? inspectorWidth,
+    liveInspectorWidth: displayedInspectorWidth,
+    inspectorLeaving: column.leaving && !columnPlaced && placement?.kind === 'column',
     setSidebarShut,
     toggleSidebar,
     startSidebarDrag,
@@ -5635,6 +5686,7 @@ export function useShellLayout({
     revealContextRow,
     inspectedSubagentId,
     inspectSubagent,
+    stepBackSubagent,
     stopSubagent,
     leaveSubagentForChat,
     contextToolMessageId: activeContextRow?.kind === 'tool' ? activeContextRow.messageId : undefined,

@@ -111,10 +111,12 @@ export function readAntigravitySubagentCall(fields: ToolFields): SubagentCallAct
 const BACKGROUND_OUTPUT_RE =
   /\b(?:running (?:in (?:the )?background|as a background task)|continu(?:e|ing) running in (?:the )?background|background(?:ed)?(?:\s+(?:at once|as a? ?task|command|workflow|process)))\b/iu
 const COMMAND_EXITED_RE = /^Command exited with code \d+/mu
+const TASK_ID_OUTPUT_RE = /\btask id:?\s*"?([^\s"]+)"?/iu
 
 /**
  * Recognizes non-subagent Antigravity tool calls that launch background work (`run_workflow`, backgrounded non-daemon
- * `run_command`, or `swarm` `add`) whose completion later arrives as an unsolicited reactive wakeup after `end_turn`.
+ * `run_command`, one-shot `schedule` timer, or `swarm` `add`) whose completion later arrives as an unsolicited reactive
+ * wakeup after `end_turn`.
  */
 export function isAntigravityBackgroundToolCall(fields: ToolFields): boolean {
   if (fields.status === 'failed') return false
@@ -137,11 +139,51 @@ export function isAntigravityBackgroundToolCall(fields: ToolFields): boolean {
     return BACKGROUND_OUTPUT_RE.test(output)
   }
 
+  if (tool === 'schedule') {
+    return input?.IsDaemon !== true && typeof input?.DurationSeconds === 'number' && Number.isFinite(input.DurationSeconds)
+  }
+
   if (tool === 'swarm') {
     return nonEmptyString(input?.action)?.toLowerCase() === 'add'
   }
 
   return false
+}
+
+/**
+ * Recognizes standing Antigravity background tasks (`schedule` recurring cron / `IsDaemon: true`, daemon `run_command`,
+ * and `manage_task` `kill`) that must outlive passive idle-process eviction so recurring `/schedule` triggers still fire.
+ */
+export function antigravityStandingTaskChange(fields: ToolFields): { kind: 'start' | 'stop'; taskId: string } | undefined {
+  if (fields.status === 'failed') return undefined
+  const tool = antigravityToolName(fields)
+  if (!tool) return undefined
+  const input = isRecord(fields.rawInput) ? fields.rawInput : undefined
+  const output = outputTextOf(fields)
+  const extractedId = output ? TASK_ID_OUTPUT_RE.exec(output)?.[1]?.trim().toLowerCase() : undefined
+
+  if (tool === 'schedule') {
+    const hasCron = typeof input?.CronExpression === 'string' && input.CronExpression.trim().length > 0
+    if (hasCron || input?.IsDaemon === true) {
+      return { kind: 'start', taskId: extractedId ?? `call:${fields.toolCallId}` }
+    }
+    return undefined
+  }
+
+  if (tool === 'run_command') {
+    if (input?.IsDaemon === true && output && !COMMAND_EXITED_RE.test(output) && BACKGROUND_OUTPUT_RE.test(output)) {
+      return { kind: 'start', taskId: extractedId ?? `call:${fields.toolCallId}` }
+    }
+    return undefined
+  }
+
+  if (tool === 'manage_task') {
+    const action = nonEmptyString(input?.Action)
+    const targetId = nonEmptyString(input?.TaskId)?.toLowerCase()
+    if (action === 'kill' && targetId) return { kind: 'stop', taskId: targetId }
+  }
+
+  return undefined
 }
 
 const CLAUDE_ASYNC_LAUNCH_TEXT = /^Async agent launched successfully\b/iu

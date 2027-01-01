@@ -96,7 +96,7 @@ describe('message markdown', () => {
     expect(html).toContain('<ol>')
     expect(html).toContain('type="checkbox" disabled="" checked=""')
     expect(html).toContain('<del>旧内容</del>')
-    expect(html).toContain('class="message-table-scroll" tabindex="0" role="region"')
+    expect(html).toContain('class="message-table-scroll" role="region"')
     expect(html).toContain('<th>名称</th>')
     expect(html).not.toContain('<pre>')
   })
@@ -309,7 +309,7 @@ describe('message markdown', () => {
     expect(html).toContain('aria-expanded="false"')
     expect(html).toContain('展开全部 28 行')
     expect(html).toContain('line 28\n</code>')
-    expect(html).toContain('tabindex="0" aria-label="text 代码"')
+    expect(html).toContain('aria-label="text 代码"')
   })
 
   it.each([
@@ -475,10 +475,12 @@ describe('message markdown', () => {
     expect(html).toMatch(/<blockquote>\s*<p>普通引用保持原样。<\/p>\s*<\/blockquote>/u)
   })
 
-  it('renders safe inline CSS colour swatches and diff code row markers without accepting arbitrary declarations', () => {
+  it('renders safe inline CSS colour swatches and diff code row markers while keeping issue numbers and linked code plain', () => {
     const html = render(
       [
-        '主色 `#6b9bfa`、`rgb(36, 97, 224)`、`oklch(65% 0.15 250)`；拒绝 `var(--ink)`、`#fff;color:red`、`url(https://a.test)`。',
+        '主色 `#6b9bfa`、`rgb(36, 97, 224)`、`oklch(65% 0.15 250)`、`color(display-p3 0.92 0.35 0.1)`；',
+        '关联编号 `#149`、`#3597`、`#8070`、`#1049`、`#11777`、`#123456` 与链接 [`#6b9bfa`](https://github.com/latch-code/latch/issues/92)、[`#3597`](https://github.com/multica-ai/multica/issues/3597) 不画色块；',
+        '拒绝 `var(--ink)`、`#fff;color:red`、`url(https://a.test)`。',
         '',
         '```diff',
         '--- a/src/app.ts',
@@ -489,8 +491,15 @@ describe('message markdown', () => {
         '```',
       ].join('\n'),
     )
-    expect(html.match(/class="message-color-swatch"/gu)).toHaveLength(3)
+    expect(html.match(/class="message-color-swatch"/gu)).toHaveLength(4)
     expect(html).toContain('style="background-color:#6b9bfa"')
+    expect(html).toContain('style="background-color:color(display-p3 0.92 0.35 0.1)"')
+    expect(html).toContain('<code>#149</code>')
+    expect(html).toContain('<code>#3597</code>')
+    expect(html).toContain('<code>#8070</code>')
+    expect(html).toContain('<code>#1049</code>')
+    expect(html).toContain('<code>#123456</code>')
+    expect(html).not.toMatch(/<a\b[^>]*>[\s\S]*?message-color-swatch[\s\S]*?<\/a>/u)
     expect(html).toContain('<code>var(--ink)</code>')
     expect(html).toContain('<code>#fff;color:red</code>')
     expect(html).toContain('data-diff=""')
@@ -534,6 +543,115 @@ describe('message markdown', () => {
     expect(html).toContain('href="https://github.com/latch-code/latch/issues/92"')
     expect(html).toContain('>latch-code/latch#92</span>')
     expect(html).toContain('</a>，保留 foohttps://github.com/acme/pkg 原文。')
+  })
+
+  it.each([true, false])('keeps the closing bold markers out of a bare PR link (streaming=%s)', streaming => {
+    const pull = 'https://github.com/latch-code/latch/pull/176'
+    const html = render(`- 链接： **${pull}**（分支 \`latch/test\`）`, streaming)
+    expect(nonIconHrefs(html)).toEqual([pull])
+    expect(html).toContain('<strong><a ')
+    expect(html).toContain('data-kind="pull"')
+    expect(html).toContain('>latch-code/latch#176</span>')
+    expect(html).toContain('</a></strong>（分支 <code>latch/test</code>）')
+    expect(html).not.toContain('**')
+  })
+
+  it('separates consecutive emphasized bare URLs and leaves the surrounding Markdown intact', () => {
+    const first = 'https://example.org/a*b*c?q=a**b#part'
+    const second = 'https://example.org/path_(one)'
+    const plain = 'https://example.org/plain'
+    const text = `**${first}**，*${second}*（\`code\`）。 ${plain}。后文`
+    for (const html of [
+      render(text),
+      render(text + ' $x$'),
+      renderToStaticMarkup(createElement(MessageContent, { text, path: 'readme.md' })),
+      renderToStaticMarkup(createElement(DeliveredMarkdown, { text })),
+    ]) {
+      expect(nonIconHrefs(html)).toEqual([first, second, plain])
+      expect(html).toContain('</a></strong>，<em><a ')
+      expect(html).toContain('</a></em>（<code>code</code>）。')
+      expect(html).toContain('</a>。后文')
+    }
+  })
+
+  it('does not strip literal stars from URLs or reinterpret escapes, code and explicit links', () => {
+    const url = 'https://example.org/path**'
+    const text = `${url}。 \\*\\*${url}， \`**${url}。\` **[原文](${url})**（说明）`
+    const html = render(text)
+    expect(nonIconHrefs(html)).toEqual([url, url, url])
+    expect(html).toContain(`<code>**${url}。</code>`)
+    expect(html).toContain('>原文</a></strong>（说明）')
+    expect(html.match(/<strong>/gu)).toHaveLength(1)
+  })
+
+  it.each([
+    ['**', 'strong', '。'],
+    ['**', 'strong', '后续'],
+    ['**', 'strong', '〔注〕'],
+    ['**', 'strong', '〖说明〗'],
+    ['**', 'strong', '(details)'],
+    ['__', 'strong', '，更多'],
+    ['~~', 'del', '；已撤销'],
+  ])('renders %s around a URL as <%s> before %s', (marker, tag, tail) => {
+    const url = 'https://example.org/test'
+    const html = render(`${marker}${url}${marker}${tail}`)
+    expect(nonIconHrefs(html)).toEqual([url])
+    expect(html).toContain(`<${tag}><a `)
+    expect(html).toContain(`</a></${tag}>${tail}`)
+  })
+
+  it('keeps neighboring prose and explicit destinations outside emphasized autolinks', () => {
+    const url = 'https://example.org/page'
+    const html = render(`https://example.org/other，**${url}**。 [**${url}**（说明）](https://example.org/target)`)
+    expect(nonIconHrefs(html)).toEqual(['https://example.org/other', url, 'https://example.org/target'])
+    expect(html).toContain('</a>，<strong><a ')
+    expect(html).toContain(`<strong>${url}</strong>（说明）</a>`)
+    expect(nonIconHrefs(render(`foohttps://example.org/other，**${url}**。`))).toEqual([url])
+    const image = render(`![**${url}**（说明）](https://example.org/image.png)`)
+    expect(nonIconHrefs(image)).toEqual(['https://example.org/image.png'])
+    expect(image).not.toContain('<img')
+  })
+
+  it('closes links before adjoining Chinese prose and new emphasis', () => {
+    const first = 'https://example.org/one'
+    const second = 'https://example.org/two'
+    for (const streaming of [true, false]) {
+      for (const text of [`**${first}**和**${second}**。`, `${first}，另见**${second}**。`]) {
+        expect(nonIconHrefs(render(text, streaming)), text).toEqual([first, second])
+      }
+      const html = render(`**${first}**后续**重点**。`, streaming)
+      expect(nonIconHrefs(html)).toEqual([first])
+      expect(html).toContain('</a></strong>后续<strong>重点</strong>。')
+    }
+  })
+
+  it('keeps balanced brackets and source positions when a directive follows the links', () => {
+    const first = 'https://example.org/first'
+    const second = 'https://example.org/array[0]'
+    const html = render(`${first}，**${second}**。\n::browser-complete{title="Done"}`)
+    expect(nonIconHrefs(html)).toEqual([first, 'https://example.org/array%5B0%5D'])
+    expect(html).toContain('array[0]</a></strong>。')
+    expect(html).toContain('data-directive="browser-complete"')
+  })
+
+  it('retains stars inside the path and keeps restricted links inert in delivered messages', () => {
+    const url = 'https://example.org/a**(b)'
+    const text = `**${url}**。 **https://example.org@github.com/project/repo**， [不可用](javascript:void)`
+    const html = renderToStaticMarkup(createElement(DeliveredMarkdown, { text }))
+    expect(nonIconHrefs(html)).toEqual([url])
+    expect(html).not.toContain('data-kind="github"')
+  })
+
+  it('preserves the PR destination as the closing stars, punctuation and next block arrive', () => {
+    const url = 'https://github.com/latch-code/latch/pull/176'
+    const start = `链接：**${url}`
+    for (const tail of ['', '*', '**', '**（', '**（分支）', '**（分支）\n\n下一段']) {
+      const html = render(start + tail, true)
+      expect(nonIconHrefs(html), tail).toEqual([url])
+      expect(html, tail).toContain('<strong><a ')
+      expect(html, tail).not.toContain('**')
+    }
+    expect(render(start)).toContain('链接：**<a ')
   })
 
   it.each([false, true])('renders Codex assistant directives cleanly without leaking raw syntax (streaming=%s)', streaming => {

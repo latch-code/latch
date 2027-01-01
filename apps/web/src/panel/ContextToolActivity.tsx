@@ -1,4 +1,4 @@
-import type { ContextPanelToolCount, SessionContext } from '@latch-code/protocol'
+import type { ContextPanelToolCount, ContextPanelToolDetail, SessionContext } from '@latch-code/protocol'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { formatDuration } from '../format.ts'
 
@@ -10,6 +10,9 @@ const COPY = defineCopy(
     calls: (n: number) => `共 ${formatNumber(n)} 次`,
     failed: (n: number) => `${formatNumber(n)} 次失败`,
     longest: (time: string) => `单次最长实测 ${time}`,
+    totalTime: (time: string) => `累计 ${time}`,
+    jumpFailed: '定位失败',
+    jumpSlowest: '定位最慢',
     more: (n: number) => `其余 ${formatNumber(n)} 种工具`,
   },
   {
@@ -19,17 +22,35 @@ const COPY = defineCopy(
     calls: (n: number) => plural(n, { one: '{n} call', other: '{n} calls' }),
     failed: (n: number) => plural(n, { one: '{n} failure', other: '{n} failures' }),
     longest: (time: string) => `Longest measured call ${time}`,
+    totalTime: (time: string) => `Total ${time}`,
+    jumpFailed: 'View failure',
+    jumpSlowest: 'View slowest',
     more: (n: number) => plural(n, { one: '{n} more tool', other: '{n} more tools' }),
   },
 )
 
-function ToolRows({ groups, total }: { groups: ContextPanelToolCount[]; total: number }) {
+type ToolRowItem = ContextPanelToolCount | ContextPanelToolDetail
+const isDetail = (item: ToolRowItem): item is ContextPanelToolDetail => 'totalMs' in item
+
+function ToolRows({
+  groups,
+  total,
+  revealTool,
+}: {
+  groups: readonly ToolRowItem[]
+  total: number
+  revealTool?: ((ref: string) => void) | undefined
+}) {
   return (
     <ul className="context-tool-rows">
-      {groups.map(group => {
+      {groups.map((group, index) => {
         const duration = formatDuration(group.longestMs)
+        const detail = isDetail(group) ? group : undefined
+        const totalDuration = detail && detail.calls > 1 && detail.totalMs > detail.longestMs ? formatDuration(detail.totalMs) : undefined
+        const showFailedJump = Boolean(revealTool && detail?.failedRef && group.failed > 0)
+        const showSlowestJump = Boolean(revealTool && detail?.longestRef && duration)
         return (
-          <li key={group.name}>
+          <li key={`${group.name}-${index}`}>
             <bdi title={group.name || COPY.unknown}>{group.name || COPY.unknown}</bdi>
             <span className="context-tool-track" aria-hidden="true">
               <i style={{ width: `${(100 * (group.calls - group.failed)) / total}%` }} />
@@ -43,6 +64,24 @@ function ToolRows({ groups, total }: { groups: ContextPanelToolCount[]; total: n
                 {duration && COPY.longest(duration)}
               </small>
             )}
+            {(totalDuration || showFailedJump || showSlowestJump) && (
+              <div className="context-tool-jumps">
+                {totalDuration && <span className="context-tool-total-ms">{COPY.totalTime(totalDuration)}</span>}
+                {showFailedJump && (
+                  <button
+                    type="button"
+                    className="context-inline-jump context-inline-jump-err"
+                    onClick={() => revealTool!(detail!.failedRef!)}>
+                    {COPY.jumpFailed}
+                  </button>
+                )}
+                {showSlowestJump && (
+                  <button type="button" className="context-inline-jump" onClick={() => revealTool!(detail!.longestRef!)}>
+                    {COPY.jumpSlowest}
+                  </button>
+                )}
+              </div>
+            )}
           </li>
         )
       })}
@@ -50,8 +89,17 @@ function ToolRows({ groups, total }: { groups: ContextPanelToolCount[]; total: n
   )
 }
 
-export function ContextToolActivity({ tools: { groups, total, failures } }: { tools: SessionContext['tools'] }) {
+export function ContextToolActivity({
+  tools: { groups, total, failures },
+  toolDetails,
+  revealTool,
+}: {
+  tools: SessionContext['tools']
+  toolDetails?: SessionContext['toolDetails']
+  revealTool?: ((ref: string) => void) | undefined
+}) {
   useLocale()
+  const rows: readonly ToolRowItem[] = toolDetails && toolDetails.length > 0 ? toolDetails : groups
   return (
     <section className="context-tool-activity">
       <header>
@@ -63,11 +111,11 @@ export function ContextToolActivity({ tools: { groups, total, failures } }: { to
           </span>
         )}
       </header>
-      {total ? <ToolRows groups={groups.slice(0, 3)} total={total} /> : <p>{COPY.empty}</p>}
-      {groups.length > 3 && (
+      {total ? <ToolRows groups={rows.slice(0, 4)} total={total} revealTool={revealTool} /> : <p>{COPY.empty}</p>}
+      {rows.length > 4 && (
         <details>
-          <summary>{COPY.more(groups.length - 3)}</summary>
-          <ToolRows groups={groups.slice(3)} total={total} />
+          <summary>{COPY.more(rows.length - 4)}</summary>
+          <ToolRows groups={rows.slice(4)} total={total} revealTool={revealTool} />
         </details>
       )}
     </section>

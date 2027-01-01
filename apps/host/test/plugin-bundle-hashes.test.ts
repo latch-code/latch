@@ -15,8 +15,8 @@ const PINNED = {
   },
   'release-check': { revision: '83c29323556bae99b8d0b4a0cf8ad4a409105c43eff68c8be512f3b5b98c3f36', executionHash: undefined },
   'context-insights': {
-    revision: 'bcce4ce80765d646f1e4642d6285b7d7c564f430cdfa1ae153702f33172a84b6',
-    executionHash: 'd5993634b1b335955376cfc58adc9980f4307ab9719a94b032051e8efbcfe61b',
+    revision: '45a2d01cf2360fcbafab2073de4786c295fb69b35b5ece52b08abd66c8fef56d',
+    executionHash: 'b99942223b537fb8bdb0607874c9ec320854d59ca857e23be8ffc48df4ef55b0',
   },
   lark: {
     revision: '15675b9de30f7a7c4a10b4cf002446381608f2c13d619f731f9ea5b933e86aad',

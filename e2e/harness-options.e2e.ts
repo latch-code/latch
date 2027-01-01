@@ -8,7 +8,7 @@ import { AGENT_PRESETS, type AppSnapshot, type TaskDetail } from '@latch-code/pr
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSession, permissionControl, permissionWords } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSession, permissionControl, permissionWords, settleShell } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
 const OUTPUT = 'test-results/harness-options'
@@ -536,7 +536,7 @@ describe("choosing a Harness's own options before the first message", () => {
       await expect.poll(async () => (await latest()).summary.status).toBe('cancelled')
       const queue = page.getByRole('region', { name: '排队发送', exact: true })
       await queue.getByRole('button', { name: '展开排队消息', exact: true, expanded: false }).click()
-      const resume = queue.getByRole('button', { name: '确认并发送', exact: true })
+      const resume = queue.getByRole('button', { name: '确认恢复', exact: true })
       await expect.poll(() => resume.isEnabled()).toBe(true)
 
       const answer = join(directory, 'config-answer')
@@ -1459,11 +1459,17 @@ describe("choosing one of Codex's own models in a draft", () => {
     async outcome => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
       const gate = holdRequest()
+      const read = holdRequest()
       try {
         const page = await context.newPage()
         const sessionId = await openCodex(page, 'gpt-fake-mini')
         const writes: string[] = []
         const requests: string[] = []
+        // Both answers can arrive before the page sees the session with its confirmed model.
+        await page.route(`**/tasks/${sessionId}?*`, async route => {
+          if (outcome === 'unknown-level' && writes.includes('reasoning_effort=high')) await read.waiting
+          await route.continue()
+        })
         await page.route(`**/tasks/${sessionId}/config`, async route => {
           const { configId, value, requestId } = route.request().postDataJSON()
           requests.push(requestId)
@@ -1472,6 +1478,7 @@ describe("choosing one of Codex's own models in a draft", () => {
           if (outcome === 'refused') return route.fulfill({ status: 400, json: { error: 'config-value-invalid' } })
           if (outcome === 'unknown' || (outcome === 'unknown-level' && configId === 'reasoning_effort'))
             return route.fulfill({ status: 504, json: { error: 'config-unknown' } })
+          if (outcome === 'unknown-level') return route.fulfill({ json: {} })
           await route.continue()
         })
         page.on('request', request => {
@@ -1531,7 +1538,17 @@ describe("choosing one of Codex's own models in a draft", () => {
           if (outcome !== 'refused') {
             const bar = page.locator('[data-config-unknown]')
             await bar.waitFor()
-            if (outcome === 'unknown-level') expect(await chip(page, '模型').innerText()).not.toContain('Mini')
+            if (outcome === 'unknown-level') {
+              expect(await chip(page, '模型').innerText()).not.toContain('Mini')
+              const owner = await host.enroll({ listener: 'unix' })
+              const body = { configId: 'model', value: 'gpt-fake', requestId: randomUUID() }
+              await owner.json(`tasks/${sessionId}/config`, { method: 'POST', body })
+              const answered = page.waitForResponse(`**/tasks/${sessionId}?*`)
+              read.release()
+              await answered
+              await settleShell(page)
+              expect(await chip(page, '模型').innerText()).not.toContain('Mini')
+            }
             const send = page.locator('form.composer:visible').getByRole('button', { name: '发送', exact: true })
             expect(await send.isEnabled()).toBe(false)
             await next.press('Meta+Enter')
@@ -1550,6 +1567,7 @@ describe("choosing one of Codex's own models in a draft", () => {
         expect((await received('turn/start')).at(-1)?.params).toMatchObject({ model: 'gpt-fake', effort: 'high', serviceTier: 'priority' })
       } finally {
         gate.release()
+        read.release()
         await context.close()
       }
     },

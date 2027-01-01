@@ -540,6 +540,7 @@ export function TeamStartComposer({
               value={draftText}
               onChange={(value, caret) => {
                 setCompletion({ draft: value, at: caret })
+                if (status.state === 'refused') forget()
                 setSubmissionDraft(value)
               }}
               onCaret={(at, value) => setCompletion({ draft: value, at })}
@@ -685,7 +686,9 @@ export function TeamStartComposer({
 
         {status.state === 'refused' && (
           <div className="team-start-notice">
-            <InlineNotice tone="error">{status.reason}</InlineNotice>
+            <InlineNotice tone="error" onClose={forget}>
+              {status.reason}
+            </InlineNotice>
           </div>
         )}
         {status.state === 'unknown' && (

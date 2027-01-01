@@ -505,10 +505,10 @@
     transition: opacity var(--m-micro) var(--e-micro);
   }
   .work-board-card:hover .work-board-card-actions,
-  .work-board-card:has(:focus-visible) .work-board-card-actions,
+  .work-board-card:has(:focus-visible:not([data-pointer-focus])) .work-board-card-actions,
   .work-board-card-actions:has([aria-expanded='true']),
   .work-board-row:hover .work-board-card-actions,
-  .work-board-row:has(:focus-visible) .work-board-card-actions {
+  .work-board-row:has(:focus-visible:not([data-pointer-focus])) .work-board-card-actions {
     opacity: 1;
   }
   /* A touch screen holds the card down for the same menu: the hidden ⋯ takes no taps there. */
@@ -518,7 +518,7 @@
     }
   }
   /* Over a card's time, the ⋯ takes its place while shown. */
-  .work-board-card:is(:hover, :has(:focus-visible), :has([aria-expanded='true'])) .work-board-card-time {
+  .work-board-card:is(:hover, :has(:focus-visible:not([data-pointer-focus])), :has([aria-expanded='true'])) .work-board-card-time {
     opacity: 0;
   }
   .work-board-card[data-decision] .work-board-card-actions {

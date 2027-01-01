@@ -553,12 +553,24 @@ export function NewTopic({
           label={COPY.message(name)}
           placeholder={COPY.placeholder(name)}
           draft={draft}
-          onDraft={setDraft}
+          onDraft={next => {
+            setDraft(next)
+            if (refused) delegation.dismissRefused(owner)
+            if (defaultsError) setDefaultsError('')
+          }}
           pending={pending}
           pendingInTranscript={pendingInTranscript}
           outgoingInTranscript={pendingInTranscript}
           sending={sending}
           error={refused ? COPY.refused(refused.message) : defaultsError}
+          {...(refused || defaultsError
+            ? {
+                onDismissError: () => {
+                  if (refused) delegation.dismissRefused(owner)
+                  if (defaultsError) setDefaultsError('')
+                },
+              }
+            : {})}
           {...(reason ? { pendingReason: reason } : {})}
           onRetry={() => {
             void delegation.retry(owner, accepted, { choice: modelChoice ?? choice, catalog }).then(opened)

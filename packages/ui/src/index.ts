@@ -79,7 +79,15 @@ export { CopyButton, useCopy } from './copy.tsx'
 export { Group, Row } from './group.tsx'
 export { Hint, InlineNotice, Toast, type NoticeTone, type ToastTone } from './notice.tsx'
 export { Badge, Count, Kbd, StatusDot, StatusPill, ariaKeyShortcuts, keyGlyphs, type CountTone, type Tone } from './pill.tsx'
-export { ResizeHandle, beginPaneTransition, isLayoutMoving, isWidthResizing, watchLayoutMoving, type ResizePhase } from './resize.tsx'
+export {
+  ResizeHandle,
+  beginPaneTransition,
+  isLayoutMoving,
+  isWidthDragging,
+  isWidthResizing,
+  watchLayoutMoving,
+  type ResizePhase,
+} from './resize.tsx'
 export { SegmentedControl, type SegmentOption } from './segmented.tsx'
 export { StatusGlyph, StatusSlot, StatusWord, StatusWords, type SlotStatus, type StatusTone } from './status.tsx'
 export { EmptyState, ErrorState, Loading, ProgressBar, Skeleton } from './state.tsx'
@@ -92,7 +100,7 @@ export { Drawer, DrawerStack } from './drawer.tsx'
 export { Tile, type TileArt, type TileMark, type TileSize, type TileState } from './tile.tsx'
 export { TileAction, TileChoice, type TileChoiceOption } from './tile-choice.tsx'
 export { Tooltip, TooltipSurface } from './tooltip.tsx'
-export { useScrollHover } from './pointer.ts'
+export { isKeyboardFocusVisible, useScrollHover, watchPointer } from './pointer.ts'
 export type { ContextPluginPanelProps, PluginPanelProps } from './plugins.ts'
 export { Modal, ModalHeader, Scrim } from './dialog.tsx'
 export { ConfirmDialog, PromptDialog } from './async-dialog.tsx'

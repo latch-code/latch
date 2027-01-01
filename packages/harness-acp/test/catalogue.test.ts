@@ -78,6 +78,31 @@ describe('the catalogue a phone receives with every snapshot', () => {
     const huge = Array.from({ length: 200 }, (_, index) => `${'n'.repeat(200)}${index}`)
     expect(shownCatalogue(built([select('model', 'model', huge, value => value), select('other', 'model_config', huge)]))).toBeUndefined()
   })
+
+  it('preserves cached models and per-model options when a degraded session/new omits the model selector', () => {
+    const model = select('model', 'model', ['argon', 'carbon', 'neon'])
+    const effort = select('thought_level', 'thought_level', ['low', 'medium', 'high'])
+    const mode = select('mode', 'mode', ['default', 'auto'])
+    const seeded = withModelOptions([], [{ ...model, currentValue: 'carbon' }, effort])
+    const prior = {
+      ...built([model, effort, mode]),
+      perModel: seeded,
+      source: 'check' as const,
+    }
+    const afterDegraded = startCatalogue(prior, {
+      options: [{ ...mode, currentValue: 'auto' }],
+      isMode: option => option.category === 'mode',
+      startMode: 'default',
+      definitionHash: hash,
+      launchHash: hash,
+      at: 'later',
+      source: 'session',
+    })
+    expect(afterDegraded.options.map(option => option.id)).toEqual(['model', 'thought_level', 'mode'])
+    expect(afterDegraded.options.find(option => option.id === 'mode')?.currentValue).toBe('default')
+    expect(afterDegraded.perModel).toEqual(seeded)
+    expect(afterDegraded.source).toBe('check')
+  })
 })
 
 describe("when a draft reads a Harness's lists by itself", () => {

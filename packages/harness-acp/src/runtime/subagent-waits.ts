@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { RunClock } from '@latch-code/core/node-kit'
 import type { DriverTaskDetail, PlanEntry, TaskStatus } from '@latch-code/protocol'
+import type { SubagentDraft } from '../rows.ts'
 import {
   readAntigravityParentSubagents,
   readAntigravityParentTurnProgress,
@@ -15,11 +16,11 @@ import {
   type AntigravityStorePlace,
 } from '../antigravity-store.ts'
 import type { ToolState } from '../mapping.ts'
-import { patchSubagent, settleSubagent, type Child } from '../subagents.ts'
+import { collectRecordedSubagentUserSteps, patchSubagent, settleSubagent, type Child } from '../subagents.ts'
 import { compareVersions } from '../version.ts'
 import { antigravityPlace } from './children.ts'
 import type { RuntimeContext } from './context.ts'
-import { activeAsyncChildren, childRow, editableChildRow } from './helpers.ts'
+import { activeAsyncChildren, childRow, editableChildRow, trackedAsyncChildren } from './helpers.ts'
 import type { QuotaReads } from './quota-reads.ts'
 import type { Requests } from './requests.ts'
 import type { AcpState, AcpTask, Live, Run } from './types.ts'
@@ -90,7 +91,7 @@ export class SubagentWaits {
     private readonly host: SubagentWaitsHost,
   ) {}
 
-  startInPromptSubagentPoll(run: Run, live: Live): void {
+  startInPromptSubagentPoll(run: Run, live: Live, delayMs = this.context.limits.subagentPollMs): void {
     if (
       !this.context.selection.profile?.reactiveSubagentWakeup
       || run.reactivePhase
@@ -104,7 +105,7 @@ export class SubagentWaits {
     run.subagentPollTimer = setTimeout(() => {
       delete run.subagentPollTimer
       void this.pollInPromptSubagents(run, live)
-    }, this.context.limits.subagentPollMs)
+    }, delayMs)
     run.subagentPollTimer.unref()
   }
 
@@ -149,26 +150,29 @@ export class SubagentWaits {
           }
           this.host.notify(run.taskId)
         }
-        return
-      }
-      // While the parent has an open text/reasoning segment, allow normal pauses between streamed chunks (especially
-      // extended-thinking summaries) before concluding it is idle waiting on subagents; settle that segment once it
-      // genuinely goes quiet so the UI does not show live "思考中" alongside "等待 N 个子 Agent 返回结果…".
-      const pauseMs = run.segment
-        ? run.segment.text
-          ? Math.min(5_000, this.context.limits.subagentPollMs * 12)
-          : Math.min(10_000, this.context.limits.subagentPollMs * 25)
-        : Math.min(2_500, this.context.limits.subagentPollMs * 6)
-      const parentQuiet = run.subagentLastParentAt === undefined || this.context.clock() - run.subagentLastParentAt >= pauseMs
-      if (parentQuiet && !this.host.requests.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
-        const settledSegment = Boolean(run.segment)
-        if (run.segment) this.host.updateAppliers.settleSegment(run, currentTask, 'completed')
-        const changed =
-          settledSegment || run.awaitingSubagents !== active.length || run.activity.phase !== 'tool' || run.activity.toolName !== 'subagent'
-        run.awaitingSubagents = active.length
-        run.runningTool = undefined
-        this.host.phase(run, 'tool', 'subagent')
-        if (changed) this.host.notify(run.taskId)
+      } else {
+        // While the parent has an open text/reasoning segment, allow normal pauses between streamed chunks (especially
+        // extended-thinking summaries) before concluding it is idle waiting on subagents; settle that segment once it
+        // genuinely goes quiet so the UI does not show live "思考中" alongside "等待 N 个子 Agent 返回结果…".
+        const pauseMs = run.segment
+          ? run.segment.text
+            ? Math.min(5_000, this.context.limits.subagentPollMs * 12)
+            : Math.min(10_000, this.context.limits.subagentPollMs * 25)
+          : Math.min(2_500, this.context.limits.subagentPollMs * 6)
+        const parentQuiet = run.subagentLastParentAt === undefined || this.context.clock() - run.subagentLastParentAt >= pauseMs
+        if (parentQuiet && !this.host.requests.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
+          const settledSegment = Boolean(run.segment)
+          if (run.segment) this.host.updateAppliers.settleSegment(run, currentTask, 'completed')
+          const changed =
+            settledSegment
+            || run.awaitingSubagents !== active.length
+            || run.activity.phase !== 'tool'
+            || run.activity.toolName !== 'subagent'
+          run.awaitingSubagents = active.length
+          run.runningTool = undefined
+          this.host.phase(run, 'tool', 'subagent')
+          if (changed) this.host.notify(run.taskId)
+        }
       }
     } finally {
       run.subagentPollInFlight = false
@@ -183,9 +187,14 @@ export class SubagentWaits {
       && !live.wire.stopping
       && this.host.runs.get(run.taskId) === run
       && run.live === live
-      && activeAsyncChildren(currentTask, live).length > 0
     ) {
-      this.startInPromptSubagentPoll(run, live)
+      const stillActive = activeAsyncChildren(currentTask, live).length > 0
+      if (stillActive) {
+        this.startInPromptSubagentPoll(run, live)
+      } else if (run.subagentPlace && trackedAsyncChildren(currentTask, live).length > 0) {
+        // Keep a low-frequency watch poll while `session/prompt` remains open so peer-reopened or background-woken children stream live.
+        this.startInPromptSubagentPoll(run, live, Math.min(2_000, Math.max(250, this.context.limits.subagentPollMs * 6)))
+      }
     }
   }
 
@@ -369,7 +378,7 @@ export class SubagentWaits {
   /** Missing logs never turn a last-known running state into proof of completion. */
   async syncAntigravitySubagents(task: AcpTask, live: Live, run: Run, place: AntigravityStorePlace): Promise<Set<Child>> {
     const unavailable = new Set<Child>()
-    const children = activeAsyncChildren(task, live)
+    const children = trackedAsyncChildren(task, live)
     if (!children.length) return unavailable
 
     if (task.acp.acpSessionId && children.some(child => !child.nativeSessionId)) {
@@ -415,31 +424,66 @@ export class SubagentWaits {
     let changed = false
     for (const child of children) {
       if (!child.nativeSessionId) continue
-      if (!childRow(task, child)?.subagent) continue
+      const currentRow = childRow(task, child)
+      if (!currentRow?.subagent) continue
       const snap = await readAntigravitySubagent(place, child.nativeSessionId)
       if (run.cancelRequested || this.host.closed || live.wire.stopping || this.host.lives.get(run.taskId) !== live) break
       if (!snap) {
-        unavailable.add(child)
+        if (currentRow.subagent.status === 'running' || currentRow.subagent.status === 'waiting') unavailable.add(child)
         continue
       }
-      const subagent = childRow(task, child)?.subagent
-      if (!subagent || subagent.steps === snap.steps || subagent.status === 'cancelled') continue
-      // A send_message can reopen a finished child before its new USER_INPUT / SYSTEM_MESSAGE reaches the transcript.
-      // Match newly written entries only: an earlier question with identical text is not the new one.
-      const local = subagent.steps.filter(step => step.id.startsWith('followup:'))
-      if (local.length) {
-        const previous = new Set(subagent.steps.filter(step => step.role === 'user').map(step => step.id))
-        const written = snap.steps.filter(step => step.role === 'user' && !previous.has(step.id))
-        if (local.some(step => step.state !== 'failed' && !written.some(entry => entry.text.trim() === step.text.trim()))) continue
+      if (snap.nested?.length) {
+        const nestedMap = (live.nestedAntigravityChildren ??= new Map())
+        for (const ref of snap.nested) {
+          nestedMap.delete(ref.conversationId)
+          nestedMap.set(ref.conversationId, { parent: child, title: ref.title })
+          while (nestedMap.size > 512) nestedMap.delete(nestedMap.keys().next().value!)
+        }
       }
-      const failed = local.filter(step => step.state === 'failed')
-      const steps = failed.length ? [...snap.steps, ...failed] : snap.steps
-      const next = { ...subagent, ...snap, observability: 'streamed' as const, steps }
+      const subagent = childRow(task, child)?.subagent
+      if (!subagent || subagent.status === 'cancelled') continue
+      // A send_message can reopen a finished child (or nested child) before its new USER_INPUT / SYSTEM_MESSAGE reaches
+      // disk. Hold stale non-running snapshots briefly until the new entry appears across the subagent tree.
+      if (child.pendingFollowUps?.size) {
+        const directRecorded = snap.steps.filter(step => step.role === 'user' && !step.id.startsWith('followup:'))
+        const treeRecorded = collectRecordedSubagentUserSteps(snap.steps)
+        const claimed = new Set<string>()
+        const nowMs = this.context.clock()
+        let awaitingFlush = false
+        for (const [callKey, entry] of child.pendingFollowUps) {
+          const pool = entry.nested ? treeRecorded : directRecorded
+          const matched = pool.find(step => !entry.knownIds.has(step.id) && !claimed.has(step.id))
+          if (matched) claimed.add(matched.id)
+          if (matched || nowMs - entry.sentAtMs >= 5_000) {
+            child.pendingFollowUps.delete(callKey)
+          } else if (snap.status !== 'running') {
+            awaitingFlush = true
+          }
+        }
+        if (awaitingFlush) continue
+      }
+      if (subagent.steps === snap.steps && !subagent.steps.some(step => step.id.startsWith('followup:'))) continue
+      const failed = subagent.steps.filter(step => step.id.startsWith('followup:') && step.state === 'failed')
+      const pendingDirect = child.pendingFollowUps?.size
+        ? subagent.steps.filter(
+            step =>
+              step.id.startsWith('followup:') && step.state !== 'failed' && child.pendingFollowUps!.has(step.id.slice('followup:'.length)),
+          )
+        : []
+      const extra = [...pendingDirect, ...failed]
+      const steps = extra.length ? [...snap.steps, ...extra] : snap.steps
+      const { nested: _nested, ...snapFields } = snap
+      const next: SubagentDraft = { ...subagent, ...snapFields, observability: 'streamed' as const, steps }
+      if (snapFields.result === undefined) delete next.result
+      if (snapFields.error === undefined) delete next.error
       if (isDeepStrictEqual(subagent, next)) continue
       const row = editableChildRow(task, child)!
       row.subagent = next
       child.status = next.status
-      row.state = next.status === 'done' ? 'completed' : next.status === 'failed' ? 'failed' : 'running'
+      if (next.status === 'running') delete child.ended
+      else if (next.status === 'done' || next.status === 'failed' || next.status === 'cancelled') child.ended = true
+      row.state =
+        next.status === 'done' ? 'completed' : next.status === 'failed' ? 'failed' : next.status === 'cancelled' ? 'cancelled' : 'running'
       changed = true
     }
     if (changed) {

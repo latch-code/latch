@@ -1853,7 +1853,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     for (const word of hidden) expect(positions[word], word).toHaveLength(0)
                     const top = positions[heading]![0]!
                     if (!finished) expect(positions.PairingView![0]).toBeLessThan(top)
-                    const actions = await queueActionRows(shot, finished ? '发送' : '引导')
+                    const actions = await queueActionRows(shot, finished ? '确认恢复' : '引导')
                     expect(actions.some(y => y > top + 0.01 && y < positions['回复 Codex']![0]!)).toBe(true)
                     return
                   }

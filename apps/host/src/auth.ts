@@ -1287,10 +1287,15 @@ export class DeviceStore {
         detail: { deviceId: device.id },
       })
       const replaced = device.pending
+      const previousExpiresAt = device.credentialExpiresAt
       device.pending = { hash: sha256Hex(credential), issuedAt: now }
+      // A local desktop shell on `host.sock` proves continuous possession of its OS-Keychain P-256 key on renewal, so an
+      // actively used desktop never hits a 30-day lockout during an active L3 turn while an unused record still expires.
+      if (device.listener === 'unix') device.credentialExpiresAt = Math.max(device.credentialExpiresAt, now + CREDENTIAL_LIFETIME)
       try {
         await this.persist()
       } catch (error) {
+        device.credentialExpiresAt = previousExpiresAt
         if (replaced) device.pending = replaced
         else delete device.pending
         await this.audit.append({ action: 'action.failed', actor, detail: { refSeq: seq } }).catch(() => {})

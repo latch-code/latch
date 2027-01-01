@@ -33,7 +33,6 @@ const COPY = defineCopy(
     fileSearch: '搜索文件',
     files: '浏览文件、切换文件标签',
     closeFile: '关闭当前文件',
-    quickLook: '快速查看预览中的文件',
     previous: '上一个会话',
     next: '下一个会话',
     numbered: '跳到第 N 个会话 · 模型面板里选第 N 个模型',
@@ -72,7 +71,6 @@ const COPY = defineCopy(
     fileSearch: 'Search files',
     files: 'Browse files or switch file tabs',
     closeFile: 'Close current file',
-    quickLook: 'Quick Look at the previewed file',
     previous: 'Previous session',
     next: 'Next session',
     numbered: 'Go to session N · Pick model N in the model picker',
@@ -292,14 +290,6 @@ const SHORTCUTS = [
     get label() {
       return COPY.closeFile
     },
-  },
-  {
-    id: 'quick-look',
-    get label() {
-      return COPY.quickLook
-    },
-    desktop: 'Space',
-    browser: null,
   },
   {
     id: 'previous',

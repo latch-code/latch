@@ -75,31 +75,92 @@ public enum PhoneSubagents {
         return "\(count)"
     }
 
+    private static func isWaitPlaceholder(_ text: String?) -> Bool {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              trimmed.range(of: #"^Waiting for [^\r\n]+ to (?:finish|report|complete|return)\b[^\r\n]*\.?$"#,
+                            options: [.regularExpression, .caseInsensitive]) != nil else { return false }
+        return true
+    }
+
+    private static func directLeafAction(_ steps: [NativeJSON], hasNested: Bool) -> String? {
+        if let activeTool = steps.last(where: { $0["role"].string == "tool" && $0["subagent"] == .null && $0["state"].string == "running" }) {
+            let label = PhoneConversation.toolLabel(activeTool)
+            return firstLine([label.verb, label.object].compactMap { $0 }.joined(separator: " "))
+        }
+        if let recent = steps.last(where: {
+            ($0["role"].string == "tool" && $0["subagent"] == .null)
+                || ($0["role"].string == "assistant" && $0["subagent"] == .null
+                    && !($0["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && (!hasNested || !isWaitPlaceholder($0["text"].string)))
+        }) {
+            if recent["role"].string == "tool" {
+                let label = PhoneConversation.toolLabel(recent)
+                return firstLine([label.verb, label.object].compactMap { $0 }.joined(separator: " "))
+            }
+            return firstLine(recent["text"].string)
+        }
+        return nil
+    }
+
+    private static func recursiveStepCount(_ agent: NativeJSON, depth: Int = 0) -> Int {
+        let steps = Array(agent["steps"].array.prefix(200))
+        var directTools = 0
+        var nestedTools = 0
+        var childCount = 0
+        for step in steps {
+            if case .object = step["subagent"] {
+                childCount += 1
+                nestedTools += depth < 4 ? max(1, recursiveStepCount(step["subagent"], depth: depth + 1)) : 1
+            } else if step["role"].string == "tool" {
+                directTools += 1
+            }
+        }
+        let reported = Int(agent["stats"]["toolCount"].integer ?? 0)
+        return childCount == 0 ? max(reported, directTools) : max(reported, directTools + nestedTools)
+    }
+
     public static func ticker(_ agent: NativeJSON, approval: NativeJSON? = nil) -> String? {
         if let approval, case .object = approval {
             let heading = PhoneConversation.toolHeading(approval["tool"], toolName: approval["toolName"].string)
             return firstLine("等你批准：" + heading)
         }
         let steps = agent["steps"].array
+        let hasNested = steps.contains { $0["subagent"] != .null }
         if let active = steps.last(where: {
             ($0["subagent"] != .null && ["running", "waiting"].contains($0["subagent"]["status"].string ?? ""))
                 || ($0["role"].string == "tool" && $0["subagent"] == .null && $0["state"].string == "running")
         }) {
             if active["subagent"] != .null {
-                return firstLine("子 Agent \(active["subagent"]["title"].string ?? "子 Agent") 运行中")
+                var currentChild = active["subagent"]
+                for depth in 1...4 {
+                    if depth < 4, let deeper = currentChild["steps"].array.last(where: {
+                        $0["subagent"] != .null && ["running", "waiting"].contains($0["subagent"]["status"].string ?? "")
+                    }) {
+                        currentChild = deeper["subagent"]
+                        continue
+                    }
+                    let childTitle = currentChild["title"].string ?? "子 Agent"
+                    let childSteps = currentChild["steps"].array
+                    let childHasNested = childSteps.contains { $0["subagent"] != .null }
+                    if let action = directLeafAction(childSteps, hasNested: childHasNested) {
+                        return firstLine("\(childTitle) · \(action)")
+                    }
+                    return firstLine("子 Agent \(childTitle) 运行中")
+                }
             }
             let label = PhoneConversation.toolLabel(active)
             return firstLine([label.verb, label.object].compactMap { $0 }.joined(separator: " "))
         }
         let said = agent["result"].string ?? agent["team"]["result"].string ?? agent["error"].string ?? agent["team"]["failure"].string
-            ?? steps.last(where: { $0["role"].string != "tool" && $0["role"].string != "user" && $0["subagent"] == .null && !($0["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?["text"].string
+            ?? steps.last(where: {
+                $0["role"].string != "tool" && $0["role"].string != "user" && $0["subagent"] == .null
+                    && !($0["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && (!hasNested || !isWaitPlaceholder($0["text"].string))
+            })?["text"].string
         if let summary = firstLine(said) { return summary }
         // While running between tool calls, show the latest completed tool step instead of going blank.
         if ["running", "waiting"].contains(agent["status"].string ?? "") {
-            if let recentTool = steps.last(where: { $0["role"].string == "tool" && $0["subagent"] == .null }) {
-                let label = PhoneConversation.toolLabel(recentTool)
-                if let text = firstLine([label.verb, label.object].compactMap { $0 }.joined(separator: " ")) { return text }
-            }
+            if let text = directLeafAction(steps, hasNested: hasNested) { return text }
             if agent["observability"].string == "envelope" { return "后台运行中" }
         }
         return nil
@@ -118,8 +179,7 @@ public enum PhoneSubagents {
         let hasApproval = approval != nil && approval != .null
         let rawStatus = hasApproval ? "waiting" : agent["status"].string
         let steps = Array(agent["steps"].array.prefix(200))
-        let observedTools = steps.filter { $0["role"].string == "tool" || $0["subagent"] != .null }.count
-        let reportedTools = Int(agent["stats"]["toolCount"].integer ?? 0)
+        let totalSteps = recursiveStepCount(agent)
         let rawRole = agent["role"].string?.trimmingCharacters(in: .whitespacesAndNewlines)
         let role = (rawRole?.isEmpty == false && rawRole != title) ? rawRole : nil
         let startedAt = PhoneTime.parse(agent["stats"]["startedAt"])
@@ -151,7 +211,7 @@ public enum PhoneSubagents {
             result: (agent["result"].string ?? agent["team"]["result"].string)?.trimmingCharacters(in: .whitespacesAndNewlines),
             error: (agent["error"].string ?? agent["team"]["failure"].string)?.trimmingCharacters(in: .whitespacesAndNewlines),
             ticker: ticker(agent, approval: hasApproval ? approval : nil),
-            stepCount: max(reportedTools, observedTools),
+            stepCount: totalSteps,
             rawStatus: rawStatus,
             status: stopping ? "正在停止…" : rawStatus.flatMap { words[$0] },
             waiting: !stopping && rawStatus == "waiting",
@@ -400,8 +460,8 @@ public enum PhoneQueueControl {
             "items": .array(items.map { .object(["id": .string($0.id), "contentRevision": .number(Double($0.contentRevision))]) }),
             "mode": .string(mode),
         ]
-        if mode == "arm" {
-            guard let runId, LinkBytes.matches(runId, "[A-Za-z0-9_-]{1,128}") else { throw NativeFailure.invalidRecord }
+        if mode == "arm", let runId {
+            guard LinkBytes.matches(runId, "[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}") else { throw NativeFailure.invalidRecord }
             fields["runId"] = .string(runId)
         }
         return try NativePendingWrite(method: .post, path: path, fields: fields)
@@ -423,7 +483,8 @@ public enum PhoneQueueControl {
 
     public static func steer(session: String, item: String, run: String, contentRevision: UInt64) throws -> NativePendingWrite {
         let path = "/link/api/tasks/\(session)/queue/\(item)/steer"
-        guard action(.post, path) == .steer, contentRevision <= LinkBytes.maximumInteger, LinkBytes.matches(run, "[A-Za-z0-9_-]{1,128}") else { throw NativeFailure.invalidRecord }
+        guard action(.post, path) == .steer, contentRevision <= LinkBytes.maximumInteger,
+              LinkBytes.matches(run, "[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}") else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .post, path: path, fields: [
             "runId": .string(run), "contentRevision": .number(Double(contentRevision)),
         ])
@@ -476,13 +537,15 @@ public enum PhoneQueueDelivery: Sendable, Equatable {
                   let run = PhoneFollowUp.attachmentSteerRun(summary: summary, detail: detail) else { return nil }
             self = .steer(run)
         } else {
-            guard state == "parked", detail["queue"].array.first?["id"].string == id,
+            let queue = detail["queue"].array
+            guard queue.first?["id"].string == id,
                   detail["approvals"].array.isEmpty else { return nil }
             switch item["delivery"] {
             case .null:
-                guard !resumeSupported else { return nil }
+                let queueHealthy = queue.allSatisfy { $0["state"].string == "waiting" && $0["delivery"] == .null }
+                guard (state == "waiting" && queueHealthy) || (state == "parked" && !resumeSupported) else { return nil }
                 self = .send
-            case .string("uncertain"): self = .retry
+            case .string("uncertain") where state == "parked": self = .retry
             default: return nil
             }
         }

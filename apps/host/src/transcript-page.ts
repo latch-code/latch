@@ -26,6 +26,7 @@ const FIELDS = ['text', 'details', 'reasoning', 'input', 'output'] as const
  * they see, and preview hashes bind it.
  */
 const SHED = [
+  'windowSteps',
   'contextSteps',
   'contextEvents',
   'requestContext',

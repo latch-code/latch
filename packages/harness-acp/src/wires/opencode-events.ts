@@ -346,32 +346,56 @@ export function promptUsage(tokens: Tokens | undefined): Json | undefined {
 export interface Compaction {
   messageId: string
   reason: string
+  startedAt?: number
 }
 
 const CANCELLED_COMPACTION = new Set(['aborted', 'compaction.interrupted'])
 
+function compactionMetrics(compaction: Compaction, ended: boolean): Record<string, unknown> | undefined {
+  const trigger = compaction.reason === 'auto' || compaction.reason === 'manual' ? compaction.reason : undefined
+  const durationMs = ended && compaction.startedAt !== undefined ? Math.max(0, Date.now() - compaction.startedAt) : undefined
+  if (!trigger && durationMs === undefined) return undefined
+  return { ...(trigger ? { trigger } : {}), ...(durationMs !== undefined ? { durationMs } : {}) }
+}
+
 export function compactionStarted(compaction: Compaction): Update {
-  return { sessionUpdate: 'compaction_update', compactionId: compaction.messageId, status: 'in_progress' }
+  const metrics = compactionMetrics(compaction, false)
+  return {
+    sessionUpdate: 'compaction_update',
+    compactionId: compaction.messageId,
+    status: 'in_progress',
+    ...(metrics ? { latchCompaction: metrics } : {}),
+  }
 }
 
 export function compactionEnded(compaction: Compaction, summary: string): Update {
+  const metrics = compactionMetrics(compaction, true)
   return {
     sessionUpdate: 'compaction_update',
     compactionId: compaction.messageId,
     status: 'completed',
+    ...(metrics ? { latchCompaction: metrics } : {}),
     summary: summary ? [{ type: 'text', text: summary }] : null,
   }
 }
 
 export function compactionFailed(compaction: Compaction, error: unknown): Update {
   const { type, message } = rec(error)
+  const metrics = compactionMetrics(compaction, true)
   if (typeof type === 'string' && CANCELLED_COMPACTION.has(type))
-    return { sessionUpdate: 'compaction_update', compactionId: compaction.messageId, status: 'cancelled', summary: null }
+    return {
+      sessionUpdate: 'compaction_update',
+      compactionId: compaction.messageId,
+      status: 'cancelled',
+      ...(metrics ? { latchCompaction: metrics } : {}),
+      summary: null,
+    }
   const text = typeof message === 'string' ? message : ''
   return {
     sessionUpdate: 'compaction_update',
     compactionId: compaction.messageId,
     status: 'failed',
+    ...(metrics ? { latchCompaction: metrics } : {}),
     summary: null,
     // A defect arrives as a multi-line printed cause, which says nothing to a person.
     error: !text || (type === 'compaction.failed' && text.includes('\n')) ? 'Compaction failed' : text,

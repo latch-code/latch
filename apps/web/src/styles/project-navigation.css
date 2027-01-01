@@ -434,8 +434,8 @@
       opacity var(--m-micro) var(--e-micro),
       color var(--m-micro) var(--e-micro);
   }
-  .session-list .project-pin:not(:hover, :has(:focus-visible)) > .project-unpin,
-  .session-list[data-scrolling] .project-pin:not(:has(:focus-visible)) > .project-unpin {
+  .session-list .project-pin:not(:hover, :has(:focus-visible:not([data-pointer-focus]))) > .project-unpin,
+  .session-list[data-scrolling] .project-pin:not(:has(:focus-visible:not([data-pointer-focus]))) > .project-unpin {
     opacity: 0;
     pointer-events: none;
   }

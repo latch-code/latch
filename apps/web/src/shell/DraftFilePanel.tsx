@@ -23,7 +23,7 @@ const COPY = defineCopy(
 /** A new project's files stay apart from the conversation still being read under Home. */
 export function DraftFilePanel({ shell, inline = false, project = false }: { shell: ShellState; inline?: boolean; project?: boolean }) {
   const { draftFileContext: context, draftFileTabs: tabs, setDraftFilesOpen } = shell
-  const open = shell.draftFilesOpen || (project && shell.canBrowseDraftFiles)
+  const open = shell.draftFilesOpen || (inline && !project) || (project && shell.canBrowseDraftFiles)
   if (!context || context.kind !== 'workspace') return null
   const workspace = shell.catalog?.workspaces.find(item => item.id === context.workspaceId)
   const folders = shell.access.local && shell.access.admin ? shellFolders(shell.api) : null

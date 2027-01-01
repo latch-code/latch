@@ -230,7 +230,7 @@ object ScreensStage {
         put("state", if (paused) "parked" else "waiting")
         put("canSteer", true)
         if (index != 1) put("attachmentCount", if (index == 0) 2 else 1)
-        if (paused) put("reason", if (index == 0) "Host 已重启，请确认后发送" else "发送第一条后，后续消息将依次发送")
+        if (paused) put("reason", if (index == 0) "Host 已重启，请确认队列" else "发送第一条后，后续消息将依次发送")
       }
       checkNotNull(QueuedPromptItem.fromJson(row))
     }

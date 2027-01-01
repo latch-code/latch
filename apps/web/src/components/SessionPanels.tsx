@@ -9,7 +9,7 @@ import {
   type FileHistory,
 } from '../preview/fileHistory.ts'
 import type { FileTab } from '../preview/useFileTabs.ts'
-import type { FileContext, FileMetadata, FileMention } from '@latch-code/protocol'
+import type { FileContext, FileMetadata, FileMention, FileOpenTarget } from '@latch-code/protocol'
 import { FileTree } from '../preview/FileTree.tsx'
 import { fileContextKey } from '../preview/fileContext.ts'
 import type { FileQuote } from '../preview/quote.ts'
@@ -172,8 +172,10 @@ export const SessionPanels = memo(function SessionPanels({
   local = false,
   deviceId,
   detail,
+  canReadContextFiles = false,
   onRevealTurn,
   onRevealTool,
+  onOpenContextFile,
   onFileView,
   onSelectHistory,
   fileContext,
@@ -247,8 +249,10 @@ export const SessionPanels = memo(function SessionPanels({
   local?: boolean
   deviceId?: string
   detail?: TaskDetail | null
+  canReadContextFiles?: boolean
   onRevealTurn?: (messageId: string) => void
   onRevealTool?: (messageId: string) => void
+  onOpenContextFile?: (target: FileOpenTarget) => void
   onFileView?(id: string, view: 'preview' | 'changes'): void
   onSelectHistory?(file: FileHistory): void
   panels?: UiPanelInfo[]
@@ -329,13 +333,14 @@ export const SessionPanels = memo(function SessionPanels({
   const deviceStarted = useStarted(showing('device'))
   const terminalStarted = useStarted(showing('terminal'))
   const treeStarted = useStarted(showing('files'))
-  // A file's history is the whole session's edits: with its preview open, older turns are read only if any ran tools or produced outputs.
+  // A file's history is the whole session's edits, and the context panel counts the whole session's turns and tools.
   useWholeHistory(
     detail,
-    activeFile !== undefined
+    (activeFile !== undefined
       && 'sessionId' in activeFile.target
       && activeFile.target.sessionId === detail?.summary.id
-      && (earlierFacts(detail).steps > 0 || earlierFacts(detail).outputs === true),
+      && (earlierFacts(detail).steps > 0 || earlierFacts(detail).outputs === true))
+      || (showing('context') && panelsVisible !== false),
   )
   // Only parse tool call histories when a file preview tab is actually open, memoized against edit-bearing messages so
   // live assistant text streaming does not re-walk the session's tool history every frame.
@@ -400,8 +405,11 @@ export const SessionPanels = memo(function SessionPanels({
         canCompose={canCompose}
         onCompose={onCompose}
         detail={detail ?? undefined}
+        official={plugin === bundledContext}
+        canReadFiles={canReadContextFiles}
         onRevealTurn={onRevealTurn}
         onRevealTool={onRevealTool}
+        onRevealFile={onOpenContextFile}
       />
     ) : null
   const empty = !activeFile && selected === undefined
@@ -590,7 +598,14 @@ export const SessionPanels = memo(function SessionPanels({
           bundledContext ? (
             clientView
           ) : detail?.summary.id === summary.id ? (
-            <BuiltInContextPanel key={summary.id} detail={detail} onRevealTurn={onRevealTurn} onRevealTool={onRevealTool} />
+            <BuiltInContextPanel
+              key={summary.id}
+              detail={detail}
+              canReadFiles={canReadContextFiles}
+              onRevealTurn={onRevealTurn}
+              onRevealTool={onRevealTool}
+              onRevealFile={onOpenContextFile}
+            />
           ) : (
             <SessionContextPanel />
           )
@@ -622,14 +637,22 @@ export const SessionPanels = memo(function SessionPanels({
 
 function BuiltInContextPanel({
   detail,
+  canReadFiles,
   onRevealTurn,
   onRevealTool,
+  onRevealFile,
 }: {
   detail: TaskDetail
+  canReadFiles: boolean
   onRevealTurn: ((messageId: string) => void) | undefined
   onRevealTool: ((messageId: string) => void) | undefined
+  onRevealFile: ((target: FileOpenTarget) => void) | undefined
 }) {
-  const bridge = useSessionContext(detail, onRevealTurn, onRevealTool)
+  const bridge = useSessionContext(detail, onRevealTurn, onRevealTool, {
+    official: true,
+    canReadFiles,
+    onRevealFile,
+  })
   return <SessionContextPanel {...bridge} />
 }
 
@@ -649,7 +672,7 @@ function BlockContent({ block }: { block: UiPanelBlock }) {
               <VisibleText text={block.language} />
             </span>
           )}
-          <pre tabIndex={0}>
+          <pre>
             <code>
               <VisibleText text={block.text} />
             </code>
@@ -683,7 +706,7 @@ function BlockContent({ block }: { block: UiPanelBlock }) {
       )
     case 'table':
       return (
-        <div className="plugin-panel-table" role="region" tabIndex={0} aria-label={COPY.table}>
+        <div className="plugin-panel-table" role="region" aria-label={COPY.table}>
           <table>
             <thead>
               <tr>

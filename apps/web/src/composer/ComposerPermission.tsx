@@ -29,6 +29,8 @@ export interface ComposerPermissionState {
   feedback?: ReactNode
   /** The popover opened: a draft reads its modes then, when they are first needed. */
   onOpen?: () => void
+  /** The popover closed: settled in-place errors clear so reopening starts clean. */
+  onClose?: () => void
 }
 
 /** 「权限：先问你。」 then what it means and whose setting it is: the control's hover. */
@@ -82,6 +84,7 @@ export function ComposerPermission({
       side="auto"
       onOpenChange={open => {
         if (open) permission?.onOpen?.()
+        else permission?.onClose?.()
       }}
       trigger={props => (
         <Tooltip side="bottom" content={submitted?.hint ?? permissionControlTip(view)}>

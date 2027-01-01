@@ -8,7 +8,7 @@ import { ProjectGovernance } from '../src/shell/ProjectGovernance.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 import { snapshot } from './collaboration-snapshot.ts'
 import { fakeHostApi } from './host-api.ts'
-import { skillProjects } from '../src/agents/AgentProjectSkills.tsx'
+import { AgentProjectSkills, skillProjects } from '../src/agents/AgentProjectSkills.tsx'
 import { readGovernanceRequest } from '../src/shell/projectGovernanceWrites.ts'
 const requestId = 'f4838aba-eda4-4248-8952-89b2e7b39f54'
 test('restores only a bounded project governance operation and never arbitrary command fields', () => {
@@ -46,6 +46,47 @@ test('opens project skills only from this Agent’s visible, available and recor
   } as unknown as Parameters<typeof skillProjects>[0]
   expect(skillProjects(snapshot, projects, 'member').map(p => p.id)).toEqual(['lead', 'room', 'worked'])
   expect(skillProjects(snapshot, projects, 'unknown')).toEqual([])
+})
+
+test('renders project skills options with escaped hidden characters, basename fallback, and routes to selected governance', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const showProject = vi.fn()
+  const shell = {
+    catalog: {
+      features: { projectGovernance: true, projectCoordinators: true },
+      workspaces: [
+        { id: 'eval', name: 'agent_eval\u202E', path: '/work/eval' },
+        { id: 'unnamed', name: '', path: '/work/unnamed_repo' },
+      ],
+    },
+    snapshot: {
+      device: { dataScope: 'all' },
+      projectCoordinators: [
+        { projectId: 'eval', coordinator: { agentId: 'member' } },
+        { projectId: 'unnamed', coordinator: { agentId: 'member' } },
+      ],
+      tasks: [],
+    },
+    access: { scopes: new Set(['view', 'run']) },
+    showProject,
+  } as unknown as ShellState
+  try {
+    act(() => root.render(createElement(AgentProjectSkills, { shell, owner: 'member', disabled: false })))
+    const options = Array.from(container.querySelectorAll('option')).map(el => el.textContent)
+    expect(options).toEqual(['agent_eval\\u{202E}', 'unnamed_repo'])
+    const select = container.querySelector('select')!
+    act(() => {
+      select.value = 'unnamed'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    act(() => container.querySelector('button')!.click())
+    expect(showProject).toHaveBeenCalledWith('unnamed', undefined, 'governance', 'member')
+  } finally {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
 })
 
 test('restored worktree cleanup only checks the receipt and never repeats the command on an older Host', async () => {

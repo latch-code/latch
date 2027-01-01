@@ -440,9 +440,10 @@ export interface AgentRecord {
   confirmedCommand?: string
   /**
    * What this definition was before the Host moved it from a preset's adapter to the preset's own program (Claude,
-   * OpenCode): a session confirmed on exactly that earlier definition continues on this one.
+   * OpenCode) or before an owner-confirmed definition update: a session confirmed on exactly that earlier definition
+   * continues on this one.
    */
-  migratedFrom?: { command: string; args: string[]; confirmedCommand?: string }
+  migratedFrom?: { command: string; args: string[]; confirmedCommand?: string; env?: Record<string, string> }
   /** The person saved or changed what runs after the presets had their own programs: the Host never moves it. */
   routeKept?: true
   /** Set by the Host alone: the plugin offer this definition was added from. Dropped once its command or arguments change. */

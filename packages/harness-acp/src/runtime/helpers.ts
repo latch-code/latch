@@ -151,3 +151,15 @@ export function activeAsyncChildren(task: AcpTask, live: Live): Child[] {
   }
   return [...seen]
 }
+
+/** All top-level async subagents of `task` on `live` that were not explicitly cancelled, including ones that settled and may reopen. */
+export function trackedAsyncChildren(task: AcpTask, live: Live): Child[] {
+  const seen = new Set<Child>()
+  for (const child of live.children.values()) {
+    if (child.taskId !== task.summary.id || child.parent || !child.async) continue
+    const row = childRow(task, child)
+    const status = row ? row.subagent?.status : child.status
+    if (status !== 'cancelled') seen.add(child)
+  }
+  return [...seen]
+}

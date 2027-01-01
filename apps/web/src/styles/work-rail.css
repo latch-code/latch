@@ -52,7 +52,7 @@
     right var(--m-panel) var(--e-panel),
     top var(--m-panel) var(--e-panel);
 }
-.app-shell.v3-frame[data-folding] > .stage-outline > [data-edge] {
+.app-shell.v3-frame:where([data-folding], [data-quick-chat-folding]) > .stage-outline > [data-edge] {
   transition-duration: calc(var(--m-panel) * 0.7);
   transition-timing-function: var(--e-exit);
 }
@@ -116,6 +116,80 @@
   .v3-frame[data-lights][data-sidebar='collapsed'][data-inspector='open'] > .inspector-resize {
     top: calc(var(--lights-line, 27px) * 2);
   }
+  .app-shell.v3-frame[data-lights][data-sidebar-toggled]:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) {
+    transition: padding-top var(--m-panel) var(--e-panel);
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar-toggled]:where([data-folding]):not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving]) {
+    transition-duration: calc(var(--m-panel) * 0.7);
+    transition-timing-function: var(--e-exit);
+  }
+  .app-shell.v3-frame[data-lights]:is([data-resizing], [data-placed], [data-layout-changing]):not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving]),
+  :where(:root:is([data-motion='reduce'], [data-capture='still']))
+    .app-shell.v3-frame[data-lights][data-sidebar-toggled]:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving]) {
+    transition: none;
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) {
+    padding-top: calc(var(--lights-line, 27px) * 2);
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .session-panel-strip {
+    height: 40px;
+    padding-inline-end: var(--sp-8);
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .agent-profile-head {
+    height: 44px;
+    padding-inline-end: var(--sp-8);
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .subagent-inspector-nav {
+    min-height: 40px;
+    padding-inline: var(--sp-8);
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .subagent-inspector-nav[data-stacked] {
+    display: flex;
+    gap: var(--sp-4);
+    padding-inline: var(--sp-8);
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .subagent-inspector-nav[data-stacked]::before {
+    content: none;
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .subagent-inspector-nav[data-stacked]
+    > .ui-button {
+    margin-inline-start: 0;
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .subagent-inspector-nav[data-stacked]
+    > .subagent-inspector-pager {
+    margin-inline: 0;
+  }
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'])
+    > .titlebar:has(> .titlebar-views:not(:empty))
+    ~ .inspector-column:not([data-leaving])
+    :is(.session-panel-strip, .agent-profile-head, .subagent-inspector-nav)::after,
+  .app-shell.v3-frame[data-lights][data-sidebar='collapsed']:not([data-inspector='sheet'], [data-remote-stage])
+    > .titlebar:not([data-board], [data-frame-only]):has(> .titlebar-views:not(:empty))
+    ~ .inspector-column:not([data-leaving])::after {
+    content: none;
+  }
+}
+@media (min-width: 1280px) and (prefers-reduced-motion: reduce) {
+  .app-shell.v3-frame[data-lights][data-sidebar-toggled]:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) {
+    transition: none;
+  }
 }
 .v3-frame[data-inspector='open']:not([data-quick-chat]) > .inspector-resize {
   right: calc(var(--inspector-width) + var(--stage-gutter) - 3px);
@@ -137,7 +211,7 @@
  * One line parts the rail from the list, from the window's top to the status bar. It is the shell's, since the sidebar
  * starts under the title row; it stands over the title row's own ground, also on another computer's stage (z 5).
  */
-.v3-frame[data-sidebar='open']:not([data-apps-nav])::before {
+.v3-frame:is([data-sidebar='open'], [data-sidebar-toggled]):not([data-apps-nav])::before {
   content: '';
   position: absolute;
   inset-block: var(--rail-line-top, 0px) var(--workbench-connection-height, 0px);
@@ -146,6 +220,21 @@
   width: 1px;
   background: var(--line);
   pointer-events: none;
+  opacity: 1;
+  transition: opacity var(--m-panel) var(--e-panel);
+}
+.v3-frame[data-sidebar='collapsed']:where([data-sidebar-toggled]):not([data-apps-nav])::before {
+  opacity: 0;
+  transition: opacity calc(var(--m-panel) * 0.7) var(--e-exit);
+}
+:where(:root:is([data-motion='reduce'], [data-capture='still']))
+  .v3-frame:is([data-sidebar='open'], [data-sidebar-toggled]):not([data-apps-nav])::before {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .v3-frame:is([data-sidebar='open'], [data-sidebar-toggled]):not([data-apps-nav])::before {
+    transition: none;
+  }
 }
 /* The traffic lights are wider than the rail: the line starts under their row. */
 .v3-frame[data-lights] {
@@ -260,6 +349,8 @@
   height: 100%;
   padding-block: var(--sp-8);
   background: var(--sidebar);
+  user-select: none;
+  -webkit-user-select: none;
   z-index: 1;
 }
 /* Static edge lighting never samples the windows or the scrolling content underneath. */
@@ -308,20 +399,6 @@
   width: var(--rail-hit);
   height: var(--rail-hit);
   color: var(--ink-2);
-}
-/* Distinct surface for the primary New Session action so Compose never blends into navigation tabs. */
-.work-rail .rail-compose.ui-icon-button {
-  color: var(--ink);
-}
-.work-rail .rail-compose.ui-icon-button::before {
-  background-color: var(--raised);
-  box-shadow: var(--sh-1);
-}
-.work-rail .rail-compose.ui-icon-button:hover:not([aria-disabled='true'])::before {
-  background-color: var(--raised);
-  box-shadow:
-    inset 0 0 0 1px var(--line-strong),
-    var(--sh-1);
 }
 .rail-space,
 .rail-place {
@@ -464,48 +541,21 @@
   font-size: var(--fs-ui);
   font-weight: 600;
 }
-.work-recent {
-  display: grid;
-  gap: var(--sp-4);
-}
-.work-recent button {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: var(--sp-12);
-  border: 0;
-  padding: var(--sp-12);
-  background: transparent;
-  color: var(--ink);
-  font-size: var(--fs-ui);
-  border-radius: var(--r-8);
-  cursor: pointer;
-  text-align: start;
-}
-.work-recent button:hover {
-  background: var(--hover);
-}
-.work-recent button[aria-current] {
-  background: var(--selected);
-  box-shadow: var(--selected-ring);
-  font-weight: 500;
-}
-.work-recent span,
-.work-recent small {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.work-recent small {
-  margin-left: auto;
-  max-width: 36%;
-  color: var(--muted);
-  font-size: var(--fs-caption);
+.v3-frame[data-preview-space][data-preview-leaving] > .sidebar > .sidebar-body,
+.work-peek-title[data-leaving] {
+  pointer-events: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion='reduce'], [data-capture='still']) .v3-frame[data-preview-space] > .sidebar > .sidebar-body,
-  :root:not([data-motion='reduce'], [data-capture='still']) .work-peek-title {
+  :root:not([data-motion='reduce'], [data-capture='still'])
+    .v3-frame[data-preview-space]:not([data-preview-leaving])
+    > .sidebar
+    > .sidebar-body,
+  :root:not([data-motion='reduce'], [data-capture='still']) .work-peek-title:not([data-leaving]) {
     animation: rail-peek var(--m-enter) var(--e-enter);
+  }
+  :root:not([data-motion='reduce'], [data-capture='still']) .v3-frame[data-preview-space][data-preview-leaving] > .sidebar > .sidebar-body,
+  :root:not([data-motion='reduce'], [data-capture='still']) .work-peek-title[data-leaving] {
+    animation: rail-peek-out calc(var(--m-enter) * 0.7) var(--e-exit) both;
   }
 }
 @keyframes rail-peek {
@@ -516,6 +566,16 @@
   to {
     opacity: 1;
     transform: translateX(0);
+  }
+}
+@keyframes rail-peek-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--sp-6)));
   }
 }
 @media (max-height: 760px) {
@@ -534,8 +594,8 @@
   }
 }
 /*
- * The rail frame shares the same column slide as classic mode, keeping transcript width held steady via
- * beginPaneTransition so the list, stage outline and conversation edges land smoothly together.
+ * The rail frame shares the same column slide as classic mode, keeping reading anchors pinned synchronously before
+ * paint via beginPaneTransition so the list, stage outline and conversation edges land smoothly together.
  */
 :where(:root:is([data-motion='reduce'], [data-capture='still'])) .app-shell.v3-frame > .stage-outline > [data-edge],
 :where(:root:is([data-motion='reduce'], [data-capture='still']))

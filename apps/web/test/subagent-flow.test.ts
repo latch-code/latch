@@ -3,25 +3,31 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Approval, Message, Subagent, TaskDetail } from '@latch-code/protocol'
 import {
+  cleanDelegationPreview,
   cleanSubagentResult,
   hasActiveSubagent,
+  isSubagentWaitPlaceholder,
   joinSubagentSteps,
   projectTurns,
   runStatus,
+  subagentChildCount,
   subagentDuration,
   subagentStepCount,
   subagentTicker,
+  subagentTreeTicker,
 } from '../src/conversation.ts'
 import {
   SubagentApprovals,
   SubagentConversation,
   SubagentGroup,
   SubagentInspect,
+  SubagentInspectedId,
   SubagentRow,
   SubagentStop,
 } from '../src/components/SubagentRow.tsx'
 import { Transcript } from '../src/components/Transcript.tsx'
 import { TranscriptHydrationContext } from '../src/components/transcriptHydration.ts'
+import { OverviewAgentSection } from '../src/shell/OverviewAgentSection.tsx'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'
 import { SubagentInspector } from '../src/shell/SubagentInspector.tsx'
 import { activityWords } from '../src/sessions.ts'
@@ -407,6 +413,9 @@ describe('subagent execution flow presentation', () => {
     expect(inspectorHtml.indexOf('>123<')).toBeLessThan(inspectorHtml.indexOf('主 Agent · 任务指令'))
     expect(inspectorHtml).not.toContain('contenteditable')
     expect(inspectorHtml).not.toContain('<textarea')
+    expect(inspectorHtml).toContain('subagent-inspector-nav')
+    expect(inspectorHtml).toContain('subagent-inspector-body')
+    expect(inspectorHtml).toContain('subagent-inspector-pager')
     expect(inspectorHtml).toContain('1 / 2')
     expect(inspectorHtml).toContain('120 tokens')
     expect(inspectorHtml).toContain('定位到对话位置')
@@ -487,5 +496,180 @@ describe('subagent execution flow presentation', () => {
       }),
     )
     expect(offlineTranscript).not.toContain('停止子 Agent general-purpose')
+  })
+
+  it('omits step counts on collapsed rows, penetrates live nested actions, renders connected sidebar trees, and suppresses coordinator wait filler', () => {
+    const layer0 = subagentMessage(
+      'sub-l0',
+      {
+        title: 'Layer 0 Investigation Worker',
+        role: 'DeepInvestigatorWorkerL0',
+        status: 'done',
+        result: '已完成全仓安全保护与体验权衡的系统性盘点。',
+        stats: {
+          toolCount: 111,
+          startedAt: '2026-12-01T10:00:00.000Z',
+          completedAt: '2026-12-01T10:16:12.000Z',
+          usage: { inputTokens: 8_000_000, outputTokens: 441_701 },
+        },
+        steps: [readStep('l0-r1', 'auth.ts')],
+      },
+      { createdAt: '2026-12-01T10:00:00.000Z' },
+    )
+    const improvement = subagentMessage(
+      'sub-imp',
+      {
+        title: 'Improvement Investigation Worker',
+        role: 'DeepInvestigatorImprovementWorker',
+        status: 'running',
+        prompt:
+          '<original_task>\n**Task**:\n/boost 盘点无用保护并优化交互体验\n\n**Additional Context**:\n前序对话背景第一行\n前序对话背景第二行\n</original_task>',
+        stats: {
+          toolCount: 27,
+          startedAt: '2026-12-01T10:16:15.000Z',
+        },
+        steps: [{ ...readStep('imp-r1', 'server.ts:11545'), state: 'running' }],
+      },
+      { state: 'running', createdAt: '2026-12-01T10:16:15.000Z' },
+    )
+    const coordinator = subagentMessage(
+      'sub-coord',
+      {
+        title: 'Security UX Investigator',
+        role: 'DeepInvestigator',
+        async: true,
+        observability: 'streamed',
+        status: 'running',
+        stats: {
+          toolCount: 2,
+          startedAt: '2026-12-01T10:00:00.000Z',
+          usage: { inputTokens: 150_000, outputTokens: 28_170 },
+        },
+        steps: [
+          layer0,
+          { id: 'w1', role: 'assistant', text: 'Waiting for Layer 0 Investigation Worker to report findings.' },
+          improvement,
+          { id: 'w2', role: 'assistant', text: 'Waiting for Improvement Investigation Worker to report findings.' },
+        ],
+      },
+      { state: 'running', createdAt: '2026-12-01T10:00:00.000Z' },
+    )
+
+    // 1. Recursive step count reflects descendant work for telemetry, while collapsed rows follow Plan C (no `N 步`).
+    expect(subagentChildCount(coordinator.subagent!)).toBe(2)
+    expect(subagentStepCount(coordinator.subagent!)).toBe(138)
+    expect(isSubagentWaitPlaceholder('Waiting for Layer 0 Investigation Worker to report findings.')).toBe(true)
+    expect(subagentTicker(coordinator.subagent!)).toBe('Improvement Investigation Worker · 读取 server.ts:11545')
+
+    // Nested approval on a child bubbles straight to the outer collapsed ticker.
+    const nestedApproval: Approval = {
+      id: 'ap-nested',
+      sessionId: 's1',
+      subagentId: 'sub-imp',
+      toolName: 'edit_file',
+      reason: 'Edit',
+      requestedAt: '2026-12-01T10:18:00.000Z',
+      tool: { kind: 'edit', toolTitle: '编辑文件', locations: ['server.ts'] },
+    }
+    expect(subagentTicker(coordinator.subagent!, undefined, [nestedApproval])).toContain('Improvement Investigation Worker · 需要你审批：')
+
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(
+        SubagentInspect.Provider,
+        { value: () => {} },
+        createElement(
+          SubagentInspectedId.Provider,
+          { value: 'sub-imp' },
+          createElement(SubagentRow, { message: coordinator, frozen: false }),
+        ),
+      ),
+    )
+    expect(collapsedHtml).toContain('data-active=""')
+    expect(collapsedHtml).toContain('Improvement Investigation Worker · 读取 server.ts:11545')
+    expect(collapsedHtml).not.toMatch(/\d+\s*步/u)
+
+    // 2. Sidebar connected tree keeps children attached under their parent (active child ahead of settled sibling) with branch rails, fork count, and non-duplicating parent ticker.
+    const roster = overviewAgents('s1', [], [{ id: 'u1', role: 'user', text: '/boost' }, coordinator], [])
+    expect(roster.children.map(row => [row.id, row.depth, row.childCount, row.activeChildCount, row.subtreeActive])).toEqual([
+      ['sub-coord', 0, 2, 1, true],
+      ['sub-imp', 1, 0, 0, true],
+      ['sub-l0', 1, 0, 0, false],
+    ])
+    expect(roster.children[1]!.ancestors).toEqual([{ id: 'sub-coord', title: 'Security UX Investigator' }])
+    expect(subagentTreeTicker(coordinator.subagent!, undefined, 1)).toBe('等待 1 个子 Agent 返回结果…')
+
+    const treeHtml = renderToStaticMarkup(
+      createElement(OverviewAgentSection, {
+        rows: roster.children,
+        inspectedSubagentId: 'sub-imp',
+        harnesses: [],
+        connected: true,
+        actions: { openSession: () => {}, inspect: () => {} },
+      }),
+    )
+    expect(treeHtml).toContain('overview-agent-fork')
+    expect(treeHtml).toContain('overview-agent-tree')
+    expect(treeHtml).toContain('data-more=""')
+    expect(treeHtml).toContain('aria-current="true"')
+    expect(treeHtml).toContain('等待 1 个子 Agent 返回结果…')
+    expect(treeHtml).toContain('读取 server.ts:11545')
+
+    // 3. Coordinator inspector suppresses stale "Waiting for ... to report findings." bubbles, shows childCount badge + rich nested rows + read-only footer.
+    const coordInspectorHtml = renderToStaticMarkup(
+      createElement(SubagentInspector, {
+        row: roster.children[0]!,
+        approvals: [],
+        connected: true,
+        onBack: () => {},
+        onInspect: () => {},
+        onReveal: () => {},
+        onReview: () => {},
+      }),
+    )
+    expect(coordInspectorHtml).toContain('2 个子 Agent')
+    expect(coordInspectorHtml).toContain('自动运行 · 只读')
+    expect(coordInspectorHtml).toContain('已完成全仓安全保护与体验权衡的系统性盘点。')
+    expect(coordInspectorHtml).toContain('读取 server.ts:11545')
+    expect(coordInspectorHtml).not.toContain('Waiting for Layer 0 Investigation Worker to report findings.')
+    expect(coordInspectorHtml).not.toMatch(/\d+\s*步/u)
+
+    // 4. Nested worker inspector renders truthful root crumb (`主对话` vs `概要`), distinct breadcrumb landmark, and strips `<original_task>` XML noise in preview.
+    const preview = cleanDelegationPreview(improvement.subagent!.prompt!)
+    expect(preview.clipped).toBe(true)
+    expect(preview.preview).not.toContain('<original_task>')
+    expect(preview.preview).toContain('**Task**:')
+
+    const childFromChatHtml = renderToStaticMarkup(
+      createElement(SubagentInspector, {
+        row: roster.children[1]!,
+        approvals: [],
+        connected: true,
+        returnsToPanel: false,
+        onBack: () => {},
+        onClose: () => {},
+        onInspect: () => {},
+        onReveal: () => {},
+        onReview: () => {},
+      }),
+    )
+    expect(childFromChatHtml).toContain('aria-label="子 Agent 层级"')
+    expect(childFromChatHtml).toContain('>主对话<')
+    expect(childFromChatHtml).toContain('Security UX Investigator')
+    expect(childFromChatHtml).not.toContain('&lt;original_task&gt;')
+
+    const childFromPanelHtml = renderToStaticMarkup(
+      createElement(SubagentInspector, {
+        row: roster.children[1]!,
+        approvals: [],
+        connected: true,
+        returnsToPanel: true,
+        onBack: () => {},
+        onClose: () => {},
+        onInspect: () => {},
+        onReveal: () => {},
+        onReview: () => {},
+      }),
+    )
+    expect(childFromPanelHtml).toContain('>概要<')
   })
 })

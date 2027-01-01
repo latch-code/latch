@@ -47,16 +47,20 @@ it('links web addresses in sent prose while preserving the surrounding text and 
 it('shortens bare GitHub and long web URLs in user bubbles while keeping the raw URL in the copy token and inline code literal', () => {
   const issue = 'https://github.com/latch-code/latch/issues/92'
   const longUrl = 'https://review.example.org/regression/sets/00000000-1111-4222-8333-444444444444'
-  const text = `请看 ${issue}、${longUrl}，主色 \`#6b9bfa\`，命令 \`curl https://github.com/org/repo\``
+  const text = `请看 ${issue}、${longUrl}，主色 \`#6b9bfa\`，编号 \`#3597\` / \`#123456\` / \` #6b9bfa \`，命令 \`curl https://github.com/org/repo\``
   const html = renderToStaticMarkup(createElement(UserText, { text }))
   expect(html).toContain(`href="${issue}"`)
   expect(html).toContain('<span class="message-link-compact" aria-hidden="true">latch-code/latch#92</span>')
   expect(html).toContain(`<span class="prompt-chip-token">${issue}</span>`)
   expect(html).toContain('<span class="message-link-compact" aria-hidden="true">review.example.org/…/00000000-11…333-444444444444</span>')
   expect(html).toContain(`<span class="prompt-chip-token">${longUrl}</span>`)
+  expect(html.match(/class="message-color-swatch"/gu)).toHaveLength(1)
   expect(html).toContain(
     '<code class="user-inline-code message-color-code"><span class="message-color-head"><span class="message-color-swatch" style="background-color:#6b9bfa" aria-hidden="true"></span>#6b9bfa</span></code>',
   )
+  expect(html).toContain('<code class="user-inline-code">#3597</code>')
+  expect(html).toContain('<code class="user-inline-code">#123456</code>')
+  expect(html).toContain('<code class="user-inline-code"> #6b9bfa </code>')
   expect(html).toContain('<code class="user-inline-code">curl https://github.com/org/repo</code>')
   expect(html).not.toContain('href="https://github.com/org/repo"')
 })
@@ -114,6 +118,29 @@ it('keeps file chips, reply citations and ordinary code alongside multiple termi
   expect(html).toContain('<pre class="user-code"><code>code sample</code></pre>')
   expect(html).toContain('class="hidden-char"')
   expect(html).not.toContain('\u202E')
+  expect(html).not.toContain(fence)
+})
+
+it('renders SSH terminal excerpts in sent user bubbles with terminal chrome and non-link semantic token spans', () => {
+  const fence = '`'.repeat(3)
+  const text = [
+    '帮我看下远端启动输出：',
+    'SSH · devbox-gpu · 终端 2（较早的输出未包含）',
+    fence + 'text',
+    'zengwenjie.paq@n37-028-098:~/Workspaces/ml-trainer$ npm run dev',
+    '  VITE v6.2.0  ready in 148 ms',
+    '  ➜  Local:   http://localhost:5173/',
+    '  Authorization: Bearer [已隐藏]',
+    fence,
+  ].join('\n')
+  const html = renderToStaticMarkup(createElement(UserText, { text }))
+  expect(html).toContain('<figure class="sent-terminal-excerpt">')
+  expect(html).toContain('SSH · devbox-gpu · 终端 2<small>（较早的输出未包含）</small>')
+  expect(html).toContain('<span class="sent-terminal-user">zengwenjie.paq@n37-028-098</span>')
+  expect(html).toContain('<span class="sent-terminal-cwd">~/Workspaces/ml-trainer</span>')
+  expect(html).toContain('<span class="sent-terminal-addr">http://localhost:5173/</span>')
+  expect(html).toContain('<span class="sent-terminal-redacted">[已隐藏]</span>')
+  expect(html).not.toContain('<a ')
   expect(html).not.toContain(fence)
 })
 

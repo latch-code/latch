@@ -413,8 +413,9 @@ describe('CloudHandoffDialog', () => {
       // Ready: one sentence, the items folded behind a toggle.
       const ready = container.querySelector('[data-lid-check]')!
       expect(ready.getAttribute('data-lid-check')).toBe('ready')
-      expect(ready.textContent).toContain('手机仍能收到审批')
+      expect(ready.textContent).toContain('合上这台 Mac 后，手机仍能收到审批')
       expect(container.querySelector('[data-lid-item]')).toBeNull()
+      expect(container.querySelector('.cloud-handoff-top .ui-segmented')?.getAttribute('data-size')).toBe('md')
       expect(api).toHaveBeenCalledWith(`tasks/${SOURCE}/git`, expect.anything())
       expect(container.textContent).toContain('本机有2 个文件未提交、1 个提交未推送，都不会带到 linux-a')
 
@@ -427,7 +428,14 @@ describe('CloudHandoffDialog', () => {
       await act(async () => {})
       const notReady = container.querySelector('[data-lid-check]')!
       expect(notReady.getAttribute('data-lid-check')).toBe('not-ready')
-      expect(notReady.textContent).toContain('一遇到审批或提问就会停住')
+      expect(notReady.textContent).toContain('合上这台 Mac 后，任务一遇到审批或提问就会停住')
+      expect([...notReady.querySelectorAll('svg.cloud-handoff-lid-icon')].map(icon => icon.getAttribute('width'))).toEqual([
+        '14',
+        '14',
+        '14',
+        '14',
+        '14',
+      ])
       expect(
         [...container.querySelectorAll('[data-lid-item]')].map(item => [
           item.getAttribute('data-lid-item'),
@@ -442,6 +450,98 @@ describe('CloudHandoffDialog', () => {
       expect(notReady.textContent).toContain('手机要和每台电脑各配对一次')
       // The check does not block the handoff: leaving anyway is the person's call.
       expect(button(container, '交给其他电脑')?.hasAttribute('disabled')).toBe(false)
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('rechecks in place without jumping the form or losing keyboard focus, and moves focus to the toggle once ready', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    let resolveNext: ((value: ReturnType<typeof inspected>) => void) | undefined
+    let callCount = 0
+    const inspectCloudHandoff = vi.fn(() => {
+      callCount += 1
+      if (callCount === 1) {
+        return Promise.resolve(
+          inspected(remoteId, {
+            relayConfigured: false,
+            relayConnected: false,
+            pushConfigured: false,
+            phonePaired: false,
+            phoneAlerts: false,
+          }),
+        )
+      }
+      return new Promise<ReturnType<typeof inspected>>(resolve => {
+        resolveNext = resolve
+      })
+    })
+    window.latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      devMode: true,
+      computers: {
+        list: async () => ({ computers }),
+        subscribe: () => () => {},
+        open: async () => ({ ok: true }),
+        inspectCloudHandoff,
+        cloudHandoff: vi.fn(),
+      },
+    } as unknown as typeof window.latchShell
+    const { container, root } = await mount(makeShell(computers), hostApi(undefined))
+    try {
+      await act(async () => {})
+      const recheck = container.querySelector<HTMLButtonElement>('[data-lid-recheck]')!
+      recheck.focus()
+      expect(document.activeElement).toBe(recheck)
+
+      // First recheck: still missing items. Shows inline spinner, no extra loading row below, keeps focus on recheck.
+      await act(async () => {
+        recheck.click()
+      })
+      expect(recheck.getAttribute('aria-busy')).toBe('true')
+      expect(recheck.querySelector('.ui-spinner')).not.toBeNull()
+      expect(container.querySelector('.cloud-handoff-loading')).toBeNull()
+      expect(document.activeElement).toBe(recheck)
+      // Clicking again while busy does not fire a duplicate inspection.
+      await act(async () => {
+        recheck.click()
+      })
+      expect(inspectCloudHandoff).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        resolveNext!(
+          inspected(remoteId, {
+            relayConfigured: true,
+            relayConnected: true,
+            pushConfigured: false,
+            phonePaired: false,
+            phoneAlerts: false,
+          }),
+        )
+      })
+      expect(recheck.hasAttribute('aria-busy')).toBe(false)
+      expect(document.activeElement).toBe(recheck)
+
+      // Second recheck: all items repaired on the remote computer -> folds to ready and hands focus to the toggle.
+      await act(async () => {
+        recheck.click()
+      })
+      await act(async () => {
+        resolveNext!(
+          inspected(remoteId, {
+            relayConfigured: true,
+            relayConnected: true,
+            pushConfigured: false,
+            phonePaired: true,
+            phoneAlerts: true,
+          }),
+        )
+      })
+      expect(container.querySelector('[data-lid-check]')?.getAttribute('data-lid-check')).toBe('ready')
+      expect(container.querySelector('[data-lid-recheck]')).toBeNull()
+      const toggle = container.querySelector<HTMLButtonElement>('.cloud-handoff-lid-toggle')!
+      expect(document.activeElement).toBe(toggle)
     } finally {
       act(() => root.unmount())
     }

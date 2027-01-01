@@ -92,7 +92,7 @@ public struct PhoneInputReferences {
     private static let references = try! NSRegularExpression(pattern: #"\[conversation-ref:[a-f0-9-]{36}\] ([^\n]{1,500}?) · read_conversation_reference"#)
     private static let excerpts = try! NSRegularExpression(pattern: #"(?m)^\[引用回复 [^/\s\]]{1,768}/[^/\s\]]{1,768}@\d{1,8}\](?=\n> )"#)
     private static let handoffs = try! NSRegularExpression(pattern: #"(?m)^交回结果：\n(>(?: [^\n]*)?(?:\n>(?: [^\n]*)?)*)$"#)
-    private static let terminalTitle = try! NSRegularExpression(pattern: #"^(?:终端 [0-9,]+(?: · 最近报错)?|Terminal [0-9,]+(?: · Latest error)?)(?:（较早的输出未包含）| \(earlier output omitted\))?$"#)
+    private static let terminalTitle = try! NSRegularExpression(pattern: #"^(?:(?:SSH · )?[\p{L}\p{N}][^\n`]{0,79}? · )?(?:终端 [0-9,]+(?: · 最近报错)?|Terminal [0-9,]+(?: · Latest error)?)(?:（较早的输出未包含）| \(earlier output omitted\))?$"#)
     private static let hooks = try! NSRegularExpression(pattern: #"(?m)^(提交钩子|推送前的钩子) ([\w.-]{1,128}) 没通过(?:，退出码 [0-9]+)?，(没有生成提交|没有推送)：\n\n(`{3,})text\n([\s\S]*?)\n\4$"#)
 
     private static let grantLine = try! NSRegularExpression(

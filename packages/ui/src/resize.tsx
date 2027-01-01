@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useRef, type CSSProperties, type PointerEvent } from 'react'
 import { captureStill, motionAllowed } from './changes.ts'
 import { cx } from './internal.ts'
 import { UI_COPY, useUiLocale } from './locale.ts'
@@ -69,6 +69,12 @@ export function isLayoutMoving(): boolean {
   return readResizing().moving
 }
 
+/** True while a horizontal width resize handle is actively dragged by the pointer. */
+export function isWidthDragging(): boolean {
+  const value = typeof document !== 'undefined' ? document.documentElement.dataset.resizing : undefined
+  return activeDrag === 'width' || value === ''
+}
+
 /** True while a horizontal width drag or width-changing pane transition is active (excludes height-only drags). */
 export function isWidthResizing(): boolean {
   return readResizing().widthMoving
@@ -119,15 +125,14 @@ export function beginPaneTransition(durationMs: number, options: { width?: boole
 }
 
 /**
- * The edge of a pane: an invisible 8px hit zone which shows a 1px line in line-strong after a 300ms hover (at once while dragging,
- * and with the focus ring from the keyboard). It never moves the layout and is never blue.
+ * The edge of a pane: an invisible 8px hit zone which shows a 1px line in line-strong after a 300ms hover (and at once
+ * while dragging). It takes no keyboard focus, never moves the layout, and is never blue.
  *
  * It reports dimensions and leaves the rules to its owner: a drag reports the raw size under the pointer as it moves and
- * once more when it ends; arrows step 8px (32 with
- * Shift), Home and End go to `min` and `max`. Escape during a drag goes back to the size it started from, as one last move
- * and then the end of the drag, which an owner takes as unchanged. Enter toggles a collapsible column or resets the other panes. A double click resets it. The
- * pointer is captured while dragging, so text is not selected and no frame takes the pointer. `edge` is the side of
- * the column the handle is on: `end` for a column on the left (the sidebar), `start` for one on the right.
+ * once more when it ends. Escape during a drag goes back to the size it started from, as one last move and then the end
+ * of the drag, which an owner takes as unchanged. A double click resets it (unless the press dragged). The pointer is
+ * captured while dragging, so text is not selected and no frame takes the pointer. `edge` is the side of the column the
+ * handle is on: `end` for a column on the left (the sidebar), `start` for one on the right.
  */
 export function ResizeHandle({
   label,
@@ -140,7 +145,7 @@ export function ResizeHandle({
   onDragStart,
   onResize,
   onReset,
-  onToggle,
+  onToggle: _onToggle,
   className,
   style,
 }: {
@@ -164,6 +169,7 @@ export function ResizeHandle({
   useUiLocale()
   const handleRef = useRef<HTMLDivElement>(null)
   const drag = useRef<{ pointer: number; position: number; from: number; last: number; cancelled?: true; cleanup: () => void } | null>(null)
+  const draggedSinceDown = useRef(false)
   const report = useRef(onResize)
   report.current = onResize
   // Removed in the middle of a drag (the window crossed a breakpoint): the page must not keep the resize cursor and
@@ -222,29 +228,6 @@ export function ResizeHandle({
     finish(size, event.currentTarget)
   }
 
-  const keydown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const step = event.shiftKey ? 32 : 8
-    const before = horizontal ? 'ArrowUp' : 'ArrowLeft'
-    const after = horizontal ? 'ArrowDown' : 'ArrowRight'
-    const grow = direction === 1 ? after : before
-    const shrink = direction === 1 ? before : after
-    const from = collapsed ? min : value
-    let next: number | undefined
-    if (event.key === grow) next = Math.min(max, from + step)
-    else if (event.key === shrink) next = Math.max(min, from - step)
-    else if (event.key === 'Home') next = min
-    else if (event.key === 'End') next = max
-    else if (event.key === 'Enter') {
-      event.preventDefault()
-      if (onToggle) onToggle()
-      else onReset()
-      return
-    }
-    if (next === undefined) return
-    event.preventDefault()
-    onResize(next, 'commit')
-  }
-
   return (
     <div
       ref={handleRef}
@@ -255,17 +238,16 @@ export function ResizeHandle({
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuetext={collapsed ? UI_COPY.collapsed : UI_COPY.pixels(value)}
-      tabIndex={0}
       className={cx('ui-resize-handle', className)}
       data-edge={edge}
       data-dragging={drag.current ? '' : undefined}
       style={style}
-      onKeyDown={keydown}
       onDoubleClick={() => {
-        onReset()
+        if (!draggedSinceDown.current) onReset()
       }}
       onPointerDown={event => {
         if (event.isPrimary === false || event.button !== 0 || drag.current) return
+        draggedSinceDown.current = false
         // No text selection starts, and the pointer stays with the handle over frames and other elements.
         event.preventDefault()
         const target = event.currentTarget
@@ -336,7 +318,9 @@ export function ResizeHandle({
       }}
       onPointerMove={event => {
         if (drag.current?.pointer !== event.pointerId || drag.current.cancelled) return
-        drag.current.last = sizeAt(position(event))
+        const at = position(event)
+        if (Math.abs(at - drag.current.position) > 2) draggedSinceDown.current = true
+        drag.current.last = sizeAt(at)
         onResize(drag.current.last, 'drag')
       }}
       onPointerUp={event => {

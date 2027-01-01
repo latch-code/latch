@@ -33,6 +33,7 @@ import {
   FolderGlyph,
   PlusGlyph,
   ModelGlyph,
+  SettingsGlyph,
 } from '@latch-code/ui'
 import { defineCopy, formatList, formatNumber, plural } from '../core/i18n.ts'
 
@@ -220,7 +221,7 @@ export function ModelPicker({
             count === 0 && <MenuFooterNote>{SETUP_COPY.addProviderElsewhere(computer)}</MenuFooterNote>
           )}
           {onManage && (
-            <MenuFooterLink closes onClick={onManage}>
+            <MenuFooterLink icon={ModelGlyph} closes onClick={onManage}>
               {COPY.manageServices}
             </MenuFooterLink>
           )}
@@ -478,7 +479,7 @@ export function ProjectPicker({
             <MenuFooterNote>{headless ? SETUP_COPY.addProjectHeadless(computer) : SETUP_COPY.addProjectElsewhere(computer)}</MenuFooterNote>
           )}
           {onManage && (
-            <MenuFooterLink closes onClick={onManage}>
+            <MenuFooterLink icon={SettingsGlyph} closes onClick={onManage}>
               {COPY.manageProjects}
             </MenuFooterLink>
           )}

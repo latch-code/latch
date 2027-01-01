@@ -74,6 +74,7 @@ import { GitHubLinkScopeContext } from '../../core/githubLinkSummaries.ts'
 import { snapshotAuthority } from '../../core/useHarness.ts'
 import { currentLocale, useLocale, type Locale } from '../../core/i18n.ts'
 import { currentShell, shellComputers } from '../../core/shell.ts'
+import { isWidthResizing, watchLayoutMoving } from '../../core/layoutMotion.ts'
 import { useHeldWidth } from '../../core/useHeldWidth.ts'
 import { GenerativeUiActionContext, type GenerativeUiActions } from '../../generative-ui/actionContext.tsx'
 import { GenerativeUiStage } from '../../generative-ui/GenerativeUiStage.tsx'
@@ -1862,6 +1863,7 @@ export function AgentRoomView({
   const writtenTopRef = useRef<number | null>(null)
   const smoothJumpUntilRef = useRef(0)
   const followRafRef = useRef(0)
+  const resizeAnchorRef = useRef<RoomReading | undefined>(undefined)
   const [away, setAway] = useState(false)
   const [anchoredMessage, setAnchoredMessage] = useState<{ id: string; seq: number } | null>(null)
   const anchorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1986,6 +1988,7 @@ export function AgentRoomView({
     restoring.current = undefined
     store.savePosition(undefined)
     smoothJumpUntilRef.current = 0
+    resizeAnchorRef.current = undefined
     followBottomRef.current = true
     readerIntentUntilRef.current = 0
     pointerHeldRef.current = false
@@ -2005,6 +2008,7 @@ export function AgentRoomView({
       targetEl.tabIndex = -1
       targetEl.focus({ preventScroll: true })
       followBottomRef.current = false
+      resizeAnchorRef.current = undefined
       readerIntentUntilRef.current = performance.now() + 2000
       const scrollerRect = scroller.getBoundingClientRect()
       const targetRect = targetEl.getBoundingClientRect()
@@ -2210,20 +2214,50 @@ export function AgentRoomView({
 
   useHeldWidth(scrollRef)
 
-  // Keep bottom pinned across late-loading images, attachment cards, and composer resizes via rAF-coalesced ResizeObserver.
+  // Pin bottom or the active reading block synchronously before paint on every size change (preventing 1-frame scroll jumps).
   useEffect(() => {
     const scroller = scrollRef.current
     const stream = streamRef.current
     if (!scroller || !stream || typeof ResizeObserver === 'undefined') return
+    let widthMoving = false
+    const syncResizeAnchor = () => {
+      const next = isWidthResizing()
+      if (next && !widthMoving) {
+        resizeAnchorRef.current =
+          !followBottomRef.current && scroller.clientHeight > 0 && performance.now() >= smoothJumpUntilRef.current
+            ? roomReading(scroller, stream, firstMessageId)
+            : undefined
+      } else if (!next) {
+        resizeAnchorRef.current = undefined
+      }
+      widthMoving = next
+    }
+    const unwatch = watchLayoutMoving(syncResizeAnchor)
+    syncResizeAnchor()
     const observer = new ResizeObserver(() => {
-      if (scrollRef.current !== scroller || !followBottomRef.current) return
-      if (scroller.clientHeight <= 0) return
-      scheduleFollowBottom()
+      if (scrollRef.current !== scroller || scroller.clientHeight <= 0) return
+      if (pointerHeldRef.current || touchHeldRef.current || performance.now() < smoothJumpUntilRef.current) return
+      if (followBottomRef.current) {
+        if (followRafRef.current && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(followRafRef.current)
+          followRafRef.current = 0
+        }
+        writeRoomScrollTop(scroller, scroller.scrollHeight)
+        return
+      }
+      if (resizeAnchorRef.current) {
+        const top = positionInRoom(scroller, stream, resizeAnchorRef.current, firstMessageId)
+        if (top !== undefined) writeRoomScrollTop(scroller, top)
+      }
     })
     observer.observe(scroller)
     observer.observe(stream, { box: 'border-box' })
-    return () => observer.disconnect()
-  }, [roomId, hasDetail, scheduleFollowBottom])
+    return () => {
+      resizeAnchorRef.current = undefined
+      unwatch()
+      observer.disconnect()
+    }
+  }, [roomId, hasDetail, firstMessageId, writeRoomScrollTop])
 
   // Track visible/nearby rows (`data-drawn`) and stamp real measured height onto far-offscreen settled rows so
   // `content-visibility: auto` skips offscreen paint without causing 140px scrollbar/height jumps.
@@ -2302,13 +2336,19 @@ export function AgentRoomView({
       if (performance.now() < smoothJumpUntilRef.current) return
       if (!followBottomRef.current) {
         followBottomRef.current = true
+        resizeAnchorRef.current = undefined
         store.savePosition(undefined)
         setAway(false)
       }
-    } else if (readerActive && distance > 64) {
-      followBottomRef.current = false
-      setAway(true)
-      store.savePosition({ top: el.scrollTop, firstId: firstMessageId })
+    } else if (readerActive) {
+      if (resizeAnchorRef.current && streamRef.current) {
+        resizeAnchorRef.current = roomReading(el, streamRef.current, firstMessageId)
+      }
+      if (distance > 64) {
+        followBottomRef.current = false
+        setAway(true)
+        store.savePosition({ top: el.scrollTop, firstId: firstMessageId })
+      }
     }
   }, [roomId, firstMessageId, store])
 

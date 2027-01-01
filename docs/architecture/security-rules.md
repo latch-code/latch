@@ -53,11 +53,11 @@ sources:
 - **不代执行与不重放有状态请求。** 网关不代执行工具、不下载图片 URL。无法转换的内容在出站前返回 400，不静默丢弃，也不把失败变成空成功。携带服务端状态或可能已在服务端执行过的请求绝不改发另一服务，也不重发第二次。
 - **客户端工具搜索（`tool_search`）。** Responses 入口含 `execution: "client"` 的 `tool_search` 或其历史调用时，网关将其改写为普通函数 `latch_tool_search`（保留 `latch_` 前缀，同名用户工具返回 400）：每次从请求自身历史无状态重推已载入工具（去除 `defer_loading`，按命名空间与名称去重并入工具列表），将模型调用还原为 `tool_search_call`（`arguments` 非 JSON 对象时当轮失败）；同协议转发仅在用到客户端搜索时改写（抑制该调用的 `function_call_arguments` 事件），其余请求逐字节透传；服务端 `tool_search` 保持托管工具原样转发。
 - **推理封装。** `latch2.` 是 HMAC 来源完整性封装而非加密；签名密钥仅驻留 Host 内存，封装仅回放给签发它的同一服务与模型。
-- **故障切换与服务修改。** 切换候选前写 `task.model.fallback`，会话换路线前写 `task.model.route-changed`，审计失败则不切换；路线只由 Host 计算。运行中会话所属服务被改时立即作废凭据，协议或地址变更不自动迁移会话。`PUT /providers/:id` 改变目标时须带 `expectedTarget`（仅收紧的修改免带）。
+- **故障切换与服务修改。** 切换候选前写 `task.model.fallback`，会话换路线前写 `task.model.route-changed`，审计失败则不切换；路线只由 Host 计算。运行中会话所属服务被改时立即作废凭据，协议或地址变更不自动迁移会话（支持 `routeSwitch` 的会话遇 `model-route-changed` 可在模型面板重选当前或同服务模型刷新路线）。`PUT /providers/:id` 改变目标时须带 `expectedTarget`（仅收紧的修改免带）。
 - **用量账本与预算。** 账本只记元数据，绝不记提示与回复正文、工具参数与结果、推理、图片、密钥、请求/响应头或查询串；账本写入失败只记日志不阻断请求。预算与汇总文件权限 `0600`、schema 为 strict。放宽预算或备选顺序、调高上限、改币种或改单价须先写审计（失败返回 503 `model-spend-audit-unavailable`）；仅收紧开销的操作容忍审计失败并附 `x-latch-audit: failed`。汇总仅向当前设备暴露可读会话 ID（其余合并为一行），非 `all` 设备不可见 Agent ID 与 Agent 预算。
 - **插件提供与拥有的服务。**
   - **普通提供（`registerModelService`）**：本机按插件当时报告的地址与协议经确认添加为带 `offer` 的已保存服务。插件停用、服务未运行（`offer-stopped`）或报告地址与保存不一致（`offer-moved`）时停止供会话使用且不发任何请求；更新地址须带 `expectedTarget` 重新确认并重填密钥。
-  - **安装时接好（`offer.owned: true`）**：声明 `modelServices`、`services[].offers` 或 `harnesses` 的自定义插件在 `plugin.package.apply` 一次确认中绑定接线快照（存于 `assets.json`，先写 `plugin.wiring.applied`；撤下写 `plugin.wiring.withdrawn` 且容忍审计失败）。**地址与出站由接线动态推导而不写入 `policy.json`**：仅当插件启用、接线匹配且托管服务正在该端口监听时，`127.0.0.1:<端口>` 才可出站并按需读取插件密钥设置（未填标 `key-missing`）；托管服务换端口自动跟随，手改端口设置标 `offer-moved` 需 `provider.confirm-origin` 更新接线。地址、协议、密钥与删除归插件所有（409 `provider-offer-owned` / `agent-offer-owned`）。
+  - **安装时接好（`offer.owned: true`）**：声明 `modelServices`、`services[].offers` 或 `harnesses` 的自定义插件在 `plugin.package.apply` 一次确认中绑定接线快照（存于 `assets.json`，先写 `plugin.wiring.applied`；撤下写 `plugin.wiring.withdrawn` 且容忍审计失败）。**地址与出站由接线动态推导而不写入 `policy.json`**：仅当插件启用、接线匹配且托管服务正在该端口监听时，`127.0.0.1:<端口>` 才可出站并按需读取插件密钥设置（未填标 `key-missing`）；托管服务（`managedLoopback`）换回环临时端口自动跟随且已有网关会话平滑延续，手改端口设置标 `offer-moved` 需 `provider.confirm-origin` 更新接线。地址、协议、密钥与删除归插件所有（409 `provider-offer-owned` / `agent-offer-owned`）。
 
 ## 我的 Agent 与协作安全边界
 

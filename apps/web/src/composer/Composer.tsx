@@ -213,6 +213,7 @@ export function Composer({
   sending,
   error,
   errorActions,
+  onDismissError,
   pendingReason,
   onRetry,
   onAbandon,
@@ -345,6 +346,8 @@ export function Composer({
   error: string
   /** The refusal's own next steps (换个模型, 打开设置 › Harness, 重试…), beside the reason. */
   errorActions?: ReadonlyArray<{ label: string; run: () => void }>
+  /** Dismisses a settled error notice above the input while leaving any unsent draft intact. */
+  onDismissError?: () => void
   /** Why the pending submission is still unconfirmed after the last try, in the short wording of an inline error. */
   pendingReason?: string
   onRetry: () => void
@@ -586,23 +589,31 @@ export function Composer({
   useShortcutBindings()
   const desktop = clientKind() === 'desktop'
   const chords = queueDraft && followUpShortcuts(followUpDefault, desktop, { sendKey, coarse })
-  // While a modifier is held in the input, the send button names what Enter with it would do, when that is the other way.
+  // While a modifier is held in the input, the send button previews what Enter or click with it would do.
   const [heldAction, setHeldAction] = useState<FollowUpDefault | null>(null)
+  const heldActionRef = useRef<FollowUpDefault | null>(null)
   const previewChords = chooseDelivery && !coarse && chords ? chords : null
   const steerChord = previewChords?.steer ?? null
   const queueChord = previewChords?.queue ?? null
   const previewingHeld = heldAction !== null
   useEffect(() => {
-    setHeldAction(null)
+    const setHeld = (next: FollowUpDefault | null) => {
+      if (next === heldActionRef.current) return
+      heldActionRef.current = next
+      setHeldAction(next)
+    }
+    setHeld(null)
     if (steerChord === null && queueChord === null) return
     const update = (event: KeyboardEvent) => {
-      setHeldAction(
+      // Skip DOM queries and allocations on ordinary non-modifier keystrokes when no preview is active.
+      if (!(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) && heldActionRef.current === null) return
+      setHeld(
         box.current?.contains(document.activeElement) === true && !event.isComposing
           ? matchHeldFollowUp(keyModifiers(event), steerChord, queueChord)
           : null,
       )
     }
-    const clear = () => setHeldAction(null)
+    const clear = () => setHeld(null)
     const onFocusOut = (event: FocusEvent) => {
       if (!(event.relatedTarget instanceof Node && box.current?.contains(event.relatedTarget))) clear()
     }
@@ -629,9 +640,11 @@ export function Composer({
     // OS shortcuts (IME switch, screenshots, native menus) can swallow a modifier keyup without blurring the window;
     // reconcile against the next pointer event's real hardware modifier flags.
     const reconcile = (event: PointerEvent) => {
-      setHeldAction(
-        box.current?.contains(document.activeElement) === true ? matchHeldFollowUp(modifiers(event), steerChord, queueChord) : null,
-      )
+      const next =
+        box.current?.contains(document.activeElement) === true ? matchHeldFollowUp(modifiers(event), steerChord, queueChord) : null
+      if (next === heldActionRef.current) return
+      heldActionRef.current = next
+      setHeldAction(next)
     }
     window.addEventListener('pointermove', reconcile, { capture: true, passive: true })
     window.addEventListener('pointerdown', reconcile, { capture: true, passive: true })
@@ -665,7 +678,25 @@ export function Composer({
     )
       submit()
   }, [draft, sendable, submit, textareaRef, slashSendRevision, run, answer])
-  const escapeAt = useRef({ at: 0, run: run?.id })
+  const escapeAt = useRef<{ at: number; run: string | undefined; event?: globalThis.KeyboardEvent }>({ at: 0, run: run?.id })
+  const pressEscapeToStop = useStableCallback((event: globalThis.KeyboardEvent): boolean => {
+    if (!run || run.cancel !== 'idle') return false
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      escapeAt.current = { at: 0, run: run.id, event }
+      return false
+    }
+    // Never count the same KeyboardEvent twice if `.cm-content` handled it and it then bubbled to `window`.
+    if (escapeAt.current.event === event) return true
+    const now = Math.max(1, performance.now())
+    if (escapeAt.current.at && escapeAt.current.run === run.id && now - escapeAt.current.at <= 500) {
+      event.preventDefault()
+      escapeAt.current = { at: 0, run: run.id, event }
+      run.onCancel()
+    } else {
+      escapeAt.current = { at: now, run: run.id, event }
+    }
+    return true
+  })
   const promptWalk = useRef<PromptWalk | null>(null)
   const recalled = useRef<{ draft: string; caret: number } | null>(null)
   // ↑ past the oldest prompt held, while the page before it is read: where the walk stood, over how many prompts.
@@ -754,18 +785,10 @@ export function Composer({
     if (event.key === 'Escape' && escapeIsLeftover(event)) return
     // Esc belongs to the approval drawer while one waits (it refuses once), or to the text just written.
     if (event.key === 'Escape' && approvalWaits) {
-      escapeAt.current.at = 0
+      escapeAt.current = { at: 0, run: run?.id, event }
       return
     }
-    if (event.key === 'Escape' && run?.cancel === 'idle') {
-      const now = performance.now()
-      if (escapeAt.current.at && escapeAt.current.run === run.id && now - escapeAt.current.at <= 500) {
-        event.preventDefault()
-        run.onCancel()
-        escapeAt.current = { at: 0, run: run.id }
-      } else escapeAt.current = { at: now, run: run.id }
-      return
-    }
+    if (event.key === 'Escape' && pressEscapeToStop(event)) return
     escapeAt.current.at = 0
     const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
     // Only from the first line upwards or the last line downwards, so the keys still move the caret inside a longer text.
@@ -857,9 +880,38 @@ export function Composer({
     ?? (locked ? COPY.waitForSubmit : empty ? COPY.writeFirst : (heldReason ?? (queueDraft && !steerable ? COPY.sendAfterTurn : undefined)))
 
   // The toolbar has one action slot. A draft replaces Stop with its send action until it is cleared.
+  // While an existing session's turn-starting prompt waits on cold process/session setup (`preparing`), hold the send slot
+  // steady across fast (<500ms) acknowledgements or immediate startup refusals, then expose Stop in sync with `发送中…`
+  // (while `Esc Esc` works immediately once `run` is reserved even while the editor is locked).
+  const preparingTurnSend = sending && pending !== null && !pending.steer && !pending.queue
+  const showPreparingStop = useDelayedFlag(preparingTurnSend && !!run, 500)
   const answering = answer?.kind === 'question' && !empty
   const choosing = typedAction !== undefined
-  const stopInSlot = !!run && !sending && !queueDraft && !heldDraft && !answering && !choosing && !rounding
+  const stopInSlot = !!run && (!sending || showPreparingStop) && !queueDraft && !heldDraft && !answering && !choosing && !rounding
+  useEffect(() => {
+    if (!preparingTurnSend || run?.cancel !== 'idle' || approvalWaits || covered) return
+    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (box.current?.closest('[inert], [hidden], [aria-hidden="true"]')) return
+      if (document.querySelector('dialog[open], :popover-open:not([role="tooltip"])')) return
+      if (
+        event.target instanceof Element
+        && event.target.closest(
+          'input, textarea, select, [contenteditable="true"], [role="menu"], [role="dialog"], .ui-popover, [data-own-escape]',
+        )
+        && !box.current?.contains(event.target)
+      )
+        return
+      if (event.key !== 'Escape') {
+        escapeAt.current.at = 0
+        return
+      }
+      if (escapeIsLeftover(event)) return
+      pressEscapeToStop(event)
+    }
+    window.addEventListener('keydown', onWindowKeyDown)
+    return () => window.removeEventListener('keydown', onWindowKeyDown)
+  }, [preparingTurnSend, run, approvalWaits, covered, pressEscapeToStop])
   const slot = attachments?.preparing
     ? 'cancel-prepare'
     : stopInSlot
@@ -1106,6 +1158,7 @@ export function Composer({
     <InlineNotice
       key="error"
       tone="error"
+      {...(onDismissError ? { onClose: onDismissError } : {})}
       {...(errorActions?.length
         ? {
             action: (
@@ -1128,6 +1181,7 @@ export function Composer({
         key="peer"
         tone={peers.attempt.state === 'unknown' ? 'warn' : 'error'}
         title={peers.attempt.state === 'unknown' ? MENTION_COPY.unknown : undefined}
+        {...(peers.attempt.state === 'failed' ? { onClose: peers.abandon } : {})}
         action={
           peers.attempt.state === 'unknown' ? (
             <>
@@ -1287,7 +1341,7 @@ function FollowUpButton({
 }: {
   defaultQueue: boolean
   queueNote: { id: string; text: string } | undefined
-  /** A modifier is held: what Enter with it does, queue (`true`) or send now; the button's name stays the default. */
+  /** A modifier is held: what Enter or click with it does, queue (`true`) or send now; the button's name stays the default. */
   held?: boolean | undefined
   sendable: boolean
   coarse: boolean
@@ -1300,7 +1354,7 @@ function FollowUpButton({
 }) {
   const shownQueue = held ?? defaultQueue
   const Glyph = shownQueue ? ListPlus : SendGlyph
-  const DefaultGlyph = defaultQueue ? ListPlus : SendGlyph
+  const AlternateGlyph = shownQueue ? SendGlyph : ListPlus
   const button = (menu?: MenuTriggerProps) => (
     <button
       {...menu}
@@ -1315,6 +1369,15 @@ function FollowUpButton({
           event.preventDefault()
           return
         }
+        const clickedAction = choices && !coarse ? matchHeldFollowUp(modifiers(event), chords.steer, chords.queue) : null
+        const effectiveQueue = clickedAction !== null ? clickedAction === 'queue' : shownQueue
+        if (choices && effectiveQueue !== defaultQueue) {
+          event.preventDefault()
+          if (menu?.['aria-expanded']) menu.onClick()
+          if (effectiveQueue) choices.queue()
+          else choices.steer()
+          return
+        }
         if (!menu) return
         const touch = 'pointerType' in event.nativeEvent ? event.nativeEvent.pointerType === 'touch' : coarse
         if (event.detail !== 0 && touch) {
@@ -1326,11 +1389,11 @@ function FollowUpButton({
         <Glyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
         <span className="queue-button-label">{shownQueue ? COPY.queue : COPY.sendNow}</span>
       </span>
-      {/* The default's face keeps its room, so a held key centers the alternate face without shifting the row. */}
-      {shownQueue !== defaultQueue && (
+      {/* Reserve the alternate face's width whenever both delivery choices exist, so Mod-hold never shifts the toolbar. */}
+      {choices !== undefined && (
         <span className="queue-button-face queue-button-sizer" aria-hidden="true">
-          <DefaultGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
-          <span className="queue-button-label">{defaultQueue ? COPY.queue : COPY.sendNow}</span>
+          <AlternateGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
+          <span className="queue-button-label">{shownQueue ? COPY.sendNow : COPY.queue}</span>
         </span>
       )}
     </button>

@@ -252,6 +252,30 @@ describe('device credentials', () => {
     expect(() => context.devices.challenge(device.id)).toThrow(expect.objectContaining({ status: 401 }))
   })
 
+  it('extends credential lifetime on signed renewal for the local host.sock desktop while still expiring an unused desktop', async () => {
+    const context = await fixture()
+    const desktop = await enroll(context, unix)
+    context.clock.now += 20 * 24 * 3600_000
+    const renewed = await renew(context, desktop)
+    expect(await context.devices.authenticate(presented(renewed), unix)).toMatchObject({ ok: true })
+    // Past the initial 30-day enrollment deadline, the actively renewed local desktop remains valid.
+    context.clock.now = Date.UTC(2026, 9, 23, 10) + CREDENTIAL_LIFETIME + 24 * 3600_000
+    expect(await context.devices.authenticate(presented(renewed), unix)).toEqual({
+      ok: false,
+      code: 'renewal-required',
+      deviceId: desktop.id,
+    })
+    const renewedAgain = await renew(context, renewed)
+    expect(await context.devices.authenticate(presented(renewedAgain), unix)).toMatchObject({ ok: true })
+    // Left unrenewed for another full 30 days, it expires cleanly.
+    context.clock.now += CREDENTIAL_LIFETIME + 1
+    expect(await context.devices.authenticate(presented(renewedAgain), unix)).toEqual({
+      ok: false,
+      code: 'credential-expired',
+      deviceId: desktop.id,
+    })
+  })
+
   it('checks renewal challenges and signatures', async () => {
     const context = await fixture()
     const device = await enroll(context, loopback)
@@ -619,8 +643,8 @@ describe('device credentials', () => {
     const closing = context.devices.close().then(() => {
       closed = true
     })
-    await new Promise(done => setTimeout(done, 50))
-    expect(held).toHaveLength(1)
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    await new Promise(done => setTimeout(done, 20))
     expect(closed).toBe(false)
     holding = false
     for (const done of held) done()

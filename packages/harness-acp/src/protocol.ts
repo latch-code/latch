@@ -334,6 +334,7 @@ export const compactionUpdate = z.object({
     .extend({ turnId: z.string().max(128).optional().catch(undefined) })
     .optional()
     .catch(undefined),
+  latchCompaction: contextCompactionMetrics.optional().catch(undefined),
   summary: z.array(z.unknown()).nullish(),
   error: z.string().nullish(),
 })
@@ -390,6 +391,18 @@ export const tokensUpdate = turnTokens.extend({
   beforeTurnId: z.string().max(128).optional(),
   /** This turn's output that streamed as text and reasoning, and for how long by the Harness's own times. */
   stream: z.object({ outputTokens: z.number().positive().finite(), ms: z.number().positive().finite() }).optional().catch(undefined),
+})
+
+/** Per-step context window and token telemetry emitted by Latch's own native harness wires. */
+export const CONTEXT_STEP_UPDATE = '_latch_context_step'
+export const contextStepUpdate = z.object({
+  stepKey: z.string().min(1).max(200).optional().catch(undefined),
+  turnId: z.string().max(128).optional().catch(undefined),
+  used: z.number().nonnegative().finite().optional().catch(undefined),
+  size: z.number().positive().finite().optional().catch(undefined),
+  durationMs: z.number().nonnegative().finite().optional().catch(undefined),
+  toolCalls: z.number().int().nonnegative().finite().optional().catch(undefined),
+  usage: turnTokens.optional().catch(undefined),
 })
 
 /**

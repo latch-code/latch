@@ -1,9 +1,12 @@
 import { appendCodeQuestion } from '../core/draftHandoff.ts'
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 
+import { SentCatalogue } from '../components/MentionedText.tsx'
 import { promptInputOf } from '../composer/PromptEditor.tsx'
 import { SendingMessage } from '../components/SendingMessage.tsx'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
+import { snapshotAuthority } from '../core/useHarness.ts'
+import { hasCatalogueTokens, peekHarnessCommands, useHarnessCommands } from '../hooks/useHarnessCommands.ts'
 import { ArrowDownLeft, Columns2, Users } from 'lucide-react'
 import {
   Button,
@@ -496,14 +499,48 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
       <AgentMentionHistory mentions={mentions} snapshot={snapshot} open={shell.openMentionTarget} />
     </>
   )
+  const authority = snapshotAuthority(snapshot)
+  const sendingHarnessId = sendingView?.submission.harnessId ?? agent?.harnessId
+  const sendingWorkspaceId = sendingView?.submission.workspaceId ?? agent?.defaultProjectId
+  const sendingHarness = sendingHarnessId ? shell.catalog?.harnesses.find(item => item.id === sendingHarnessId) : undefined
+  const peekedSendingCatalogue = sendingView
+    ? peekHarnessCommands(shell.api.scope, authority, sendingHarnessId, sendingWorkspaceId)
+    : undefined
+  const needsSendingCatalogue =
+    Boolean(sendingView)
+    && peekedSendingCatalogue === undefined
+    && hasCatalogueTokens(sendingView?.submission.prompt)
+    && Boolean(sendingHarness?.commandCatalogue)
+    && sendingHarness?.status === 'ready'
+    && shell.access.scopes.has('view')
+    && shell.connection === 'connected'
+  const fetchedSendingCatalogue = useHarnessCommands(
+    needsSendingCatalogue && sendingHarness && sendingView
+      ? {
+          harnessId: sendingHarness.id,
+          workspaceId: sendingWorkspaceId,
+          mode: sendingView.submission.mode ?? 'agent',
+        }
+      : undefined,
+    needsSendingCatalogue
+      ? JSON.stringify([authority, sendingHarness?.id, sendingHarness?.commandCatalogue?.generation, sendingWorkspaceId])
+      : '',
+    { authority, poll: false },
+  )
+  const sendingCatalogue = useMemo(() => {
+    const fallback = fetchedSendingCatalogue ?? peekedSendingCatalogue
+    return { commands: fallback?.commands, skills: fallback?.skills }
+  }, [fetchedSendingCatalogue, peekedSendingCatalogue])
   const sending = !locked && !missing && !confirming && sendingView && (
     <div className="agent-chat-sending">
-      <SendingMessage
-        key={sendingView.submission.requestId}
-        view={sendingView}
-        showUnknown={false}
-        speaker={agent ? { name: agent.name, avatar: agent.avatar ?? 'unknown' } : undefined}
-      />
+      <SentCatalogue.Provider value={sendingCatalogue}>
+        <SendingMessage
+          key={sendingView.submission.requestId}
+          view={sendingView}
+          showUnknown={false}
+          speaker={agent ? { name: agent.name, avatar: agent.avatar ?? 'unknown' } : undefined}
+        />
+      </SentCatalogue.Provider>
     </div>
   )
   return (
@@ -514,12 +551,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
           {frame}
         </header>
         {continuing ? (
-          <div
-            className="agent-chat-body has-past"
-            ref={reading.containerRef}
-            {...reading.handlers}
-            tabIndex={0}
-            aria-label={COPY.history(name)}>
+          <div className="agent-chat-body has-past" ref={reading.containerRef} {...reading.handlers} aria-label={COPY.history(name)}>
             <div className="transcript-content" ref={reading.contentRef}>
               <AgentChatHistory shell={shell} owner={owner} reading={reading} />
               {earlier}

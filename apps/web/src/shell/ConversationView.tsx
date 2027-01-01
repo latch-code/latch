@@ -48,7 +48,7 @@ import {
 import { PrFollowNotice, usePrFollowNotice } from '../panel/delivery/PrFollow.tsx'
 import { ConnectionBanners } from './ConnectionBanners.tsx'
 import { DEVICE_FAILURE_STEPS, OWNER_FAILURE_STEPS, SendingBubble, SessionComposer, takeFailureStep } from './SessionComposers.tsx'
-import type { FailureStep } from '../conversation/failureAction.ts'
+import { FAILURE_ACTION_LABEL, type FailureStep } from '../conversation/failureAction.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { SourceHandoffDock, type HandoffRequest } from '../handoffs/SourceHandoff.tsx'
 import { TargetHandoffDock } from '../handoffs/TargetHandoff.tsx'
@@ -91,8 +91,10 @@ import { useSessionReviews } from '../conversation/useSessionReviews.ts'
 import { CodeSideQuestionHistory } from '../conversation/CodeSideQuestions.tsx'
 import { useTopicResults } from '../agents/TopicResults.tsx'
 import { agentDeliveryWords, findAgent, speakerOf } from '../agents/model.ts'
+import { useExecutionWrites } from '../agents/useExecutionWrites.ts'
 import { loginSurface } from '../panel/terminal/loginRuns.ts'
 import { useOpenedMark } from '../core/attend.ts'
+import { hasCatalogueTokens, peekHarnessCommands, useHarnessCommands } from '../hooks/useHarnessCommands.ts'
 import { snapshotAuthority, snapshotScope } from '../core/useHarness.ts'
 import { useEditFrom } from '../conversation/EditFrom.tsx'
 import { sendingMessageFor, type SendingMessage as SendingView } from '../core/sendingMessage.ts'
@@ -279,12 +281,67 @@ export function ConversationView({
     const { catalog, choice } = startingChoice
     return routedModel ?? choice.model?.model ?? ownModelName(draftConfig(findHarness(catalog, choice.harnessId), choice.config)?.config)
   }, [startingChoice, routedModel])
+  const authority = snapshotAuthority(snapshot)
+  const delegationAccepted = selectedId !== null ? shell.delegation.acceptedForSession(selectedId) : undefined
+  const delegationSendingView = delegationAccepted
+    ? sendingMessageFor(
+        snapshot,
+        {
+          sessionId: selectedId,
+          submission: delegationAccepted.submission,
+          state: 'accepted',
+          startedAt: delegationAccepted.startedAt,
+        },
+        selectedId,
+        current,
+      )
+    : null
+  const activeSendingView = shell.sendingView ?? delegationSendingView
+  const pendingSubmission = starting?.submission ?? activeSendingView?.submission
+  const fallbackHarnessId = current?.summary.harnessId ?? summary?.harnessId ?? pendingSubmission?.harnessId
+  const fallbackWorkspaceId = current?.summary.workspaceId ?? summary?.workspaceId ?? pendingSubmission?.workspaceId
+  const fallbackMode = current?.summary.mode ?? summary?.mode ?? pendingSubmission?.mode ?? 'agent'
+  const fallbackHarness = fallbackHarnessId ? catalog?.harnesses.find(item => item.id === fallbackHarnessId) : undefined
+  const peekedCatalogue =
+    current?.commands === undefined && current?.skills === undefined
+      ? peekHarnessCommands(shell.api.scope, authority, fallbackHarnessId, fallbackWorkspaceId)
+      : undefined
+  const sessionOpening =
+    Boolean(starting) || Boolean(activeSendingView) || current?.activity?.phase === 'starting' || current?.activity?.phase === 'tracking'
+  const hasCandidateTokens =
+    hasCatalogueTokens(pendingSubmission?.prompt)
+    || Boolean(sessionOpening && current?.messages.some(message => message.role === 'user' && hasCatalogueTokens(message.text)))
+  const needsFallbackCatalogue =
+    current?.commands === undefined
+    && current?.skills === undefined
+    && peekedCatalogue === undefined
+    && sessionOpening
+    && hasCandidateTokens
+    && Boolean(fallbackHarness?.commandCatalogue)
+    && fallbackHarness?.status === 'ready'
+    && access.scopes.has('view')
+    && connection === 'connected'
+  const fetchedFallbackCatalogue = useHarnessCommands(
+    needsFallbackCatalogue && fallbackHarness
+      ? {
+          harnessId: fallbackHarness.id,
+          workspaceId: fallbackWorkspaceId,
+          mode: fallbackMode,
+          ...(pendingSubmission?.model ? { model: pendingSubmission.model } : {}),
+        }
+      : undefined,
+    needsFallbackCatalogue
+      ? JSON.stringify([authority, fallbackHarness?.id, fallbackHarness?.commandCatalogue?.generation, fallbackWorkspaceId])
+      : '',
+    { authority, poll: false },
+  )
+  const fallbackCatalogue = fetchedFallbackCatalogue ?? peekedCatalogue
   // A sent message draws its skills, commands and members as the input does; members only while this session leads a team.
   const leadTeam = current && catalog?.features?.teams ? leadTeamOf(shell.snapshot.teams, current.summary.id) : undefined
   const sentCatalogue = useMemo(
     () => ({
-      commands: current?.commands,
-      skills: current?.skills,
+      commands: current?.commands ?? fallbackCatalogue?.commands,
+      skills: current?.skills ?? fallbackCatalogue?.skills,
       members: leadTeam
         ? memberChoices(leadTeam, shell.snapshot.tasks).map(choice => ({
             ...choice,
@@ -292,7 +349,15 @@ export function ConversationView({
           }))
         : undefined,
     }),
-    [current?.commands, current?.skills, leadTeam, shell.snapshot.tasks, catalog?.harnesses],
+    [
+      current?.commands,
+      current?.skills,
+      fallbackCatalogue?.commands,
+      fallbackCatalogue?.skills,
+      leadTeam,
+      shell.snapshot.tasks,
+      catalog?.harnesses,
+    ],
   )
   const personalAgent = findAgent(snapshot, topicOwner(shell.summary) ?? '')
   const sideQuestion = useSideQuestion(selectedId)
@@ -327,21 +392,6 @@ export function ConversationView({
   const projection = useTranscriptProjection(current, historyRefresh?.messages)
   const liveId = current && isLive(current) ? liveMessageId(current) : undefined
   const displayedHistory = historyRefresh ? historyRefresh.history : current?.history
-  const delegationAccepted = selectedId !== null ? shell.delegation.acceptedForSession(selectedId) : undefined
-  const delegationSendingView = delegationAccepted
-    ? sendingMessageFor(
-        snapshot,
-        {
-          sessionId: selectedId,
-          submission: delegationAccepted.submission,
-          state: 'accepted',
-          startedAt: delegationAccepted.startedAt,
-        },
-        selectedId,
-        current,
-      )
-    : null
-  const activeSendingView = shell.sendingView ?? delegationSendingView
   const preparing = !starting && (preparingHistory || preparingPaths || updating)
   const loadingTranscript = preparing || (!starting && current === null && !activeSendingView && !sessionError)
   const printFailed = (text: string) => shell.setToast({ text, tone: 'error' })
@@ -364,6 +414,8 @@ export function ConversationView({
     [customAgents, generalAgent, agent, generalChat],
   )
   const projectOwner = current && isPersonalChat(snapshot, current.summary) ? topicOwner(current.summary) : undefined
+  const executionWrites = useExecutionWrites(shell, projectOwner ?? '')
+  const [retiringPersonalChat, setRetiringPersonalChat] = useState(false)
   // Follow a switch made on another device only from the primary chat the person was already viewing.
   // A deliberately opened historical record, a pending write or an unsent draft stays where it is.
   const lastPrimary = useRef<{ owner: string; sessionId: string; authority: string } | null>(null)
@@ -1056,7 +1108,60 @@ export function ConversationView({
   )
   // Same engine, same project, in a fork when the Host can make one; what was being written goes along.
   const continueInNew = () => {
-    if (!current || !catalog?.features?.fork || !access.scopes.has('run')) {
+    if (!current || !access.scopes.has('run')) {
+      startNew()
+      return
+    }
+    // A prompt refused on its way back or stranded in the stopped session's queue goes along into the new session's draft.
+    const ownDraft = submission.readDraft() || (refusedInput?.from === 'send' ? (refusedInput.prompt ?? '') : '')
+    const queuedItems = (current.queue ?? []).filter(item => item.delivery === undefined)
+    const queuedTexts = queuedItems.map(item => item.text.trim()).filter(Boolean)
+    const draft = [...queuedTexts, ownDraft].filter(Boolean).join('\n\n')
+    // A Personal Agent's primary 1:1 chat stays in 我的 Agent: retire the stopped segment into inline history and carry its draft.
+    if (
+      projectOwner
+      && personalAgent
+      && !personalAgent.workComputer
+      && catalog?.features?.agentHarnessSwitch
+      && snapshot.device.dataScope === 'all'
+    ) {
+      if (retiringPersonalChat || executionWrites.saving) return
+      setRetiringPersonalChat(true)
+      const stoppedId = current.summary.id
+      const preserveDrainedDraft = () => {
+        if (!draft) return
+        submission.setDraft(draft)
+        shell.firstChatDrafts.save(projectOwner, draft, true)
+      }
+      void (async () => {
+        let drainedAny = false
+        try {
+          for (const item of queuedItems) {
+            await shell.api(`tasks/${encodeURIComponent(stoppedId)}/queue/${encodeURIComponent(item.id)}`, { method: 'DELETE' })
+            drainedAny = true
+          }
+          const updated = await executionWrites.submit({
+            baseRevision: personalAgent.revision,
+            harnessId: personalAgent.harnessId,
+            switchHarness: true,
+          })
+          if (!updated) {
+            if (drainedAny) preserveDrainedDraft()
+            return
+          }
+          if (draft) shell.firstChatDrafts.save(projectOwner, draft, true)
+          submission.setDraft('')
+          shell.openMyAgent({ id: projectOwner })
+        } catch (error) {
+          if (drainedAny) preserveDrainedDraft()
+          shell.setToast({ text: errorMessage(error), tone: 'error' })
+        } finally {
+          setRetiringPersonalChat(false)
+        }
+      })()
+      return
+    }
+    if (!catalog?.features?.fork) {
       startNew()
       return
     }
@@ -1065,8 +1170,6 @@ export function ConversationView({
       startNew()
       return
     }
-    // A prompt refused on its way back never sat in the input, so it goes along in place of the empty one.
-    const draft = submission.readDraft() || (refusedInput?.from === 'send' ? (refusedInput.prompt ?? '') : '')
     choose(null)
     submission.setFork({
       taskId: current.summary.id,
@@ -1162,7 +1265,6 @@ export function ConversationView({
                     ref={reading.containerRef}
                     {...reading.handlers}
                     data-backdrop-scroll={showBackdrop ? '' : undefined}
-                    tabIndex={0}
                     aria-label={SHELL_COPY.transcript}>
                     <div
                       className="transcript-content"
@@ -1174,71 +1276,72 @@ export function ConversationView({
                       {!starting && current && !olderHeld && projectOwner && showTranscript && !shell.retainedDetail && (
                         <AgentChatHistory shell={shell} owner={projectOwner} reading={reading} />
                       )}
-                      {starting ? (
-                        <SendingMessage view={starting} showUnknown={false} />
-                      ) : current === null ? (
-                        activeSendingView ? (
-                          <SendingMessage
-                            key={activeSendingView.submission.requestId}
-                            view={activeSendingView}
-                            {...(speaker ? { speaker } : {})}
-                          />
+                      <SentCatalogue.Provider value={sentCatalogue}>
+                        {starting ? (
+                          <SendingMessage view={starting} showUnknown={false} />
+                        ) : current === null ? (
+                          activeSendingView ? (
+                            <SendingMessage
+                              key={activeSendingView.submission.requestId}
+                              view={activeSendingView}
+                              {...(speaker ? { speaker } : {})}
+                            />
+                          ) : (
+                            <SendingBubble shell={shell} />
+                          )
                         ) : (
-                          <SendingBubble shell={shell} />
-                        )
-                      ) : (
-                        <FillPlace.Provider
-                          value={
-                            shell.canTerminal && shell.terminalTarget?.sessionId === current.summary.id ? current.summary.id : undefined
-                          }>
-                          <ChangesLinkContext.Provider value={changesLink}>
-                            <BrowserLinksContext.Provider value={shell.browserLinks?.sessionId === selectedId ? shell.browserLinks : null}>
-                              <DeliveryLinkContext.Provider value={shell.deliveryLink}>
-                                <GitHubLinkScopeContext.Provider value={githubLinkScope}>
-                                  <ToolDiffOpenContext.Provider value={openToolDiff}>
-                                    <OutputsOpenContext.Provider value={shell.openOutputs}>
-                                      <TeamPageContext.Provider value={teamPage}>
-                                        <RoundPageContext.Provider value={roundPage}>
-                                          <TurnReviewContext.Provider value={turnReviewControl}>
-                                            {olderHeld && (
-                                              <OlderHistoryRow
-                                                detail={{
-                                                  summary: current.summary,
-                                                  ...(displayedHistory ? { history: displayedHistory } : {}),
-                                                }}
-                                              />
-                                            )}
-                                            {mentions && <EarlierMentions mentions={mentions} />}
-                                            {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
-                                              <div className="session-start-note" role="note">
-                                                <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>
-                                                  {COPY.unfilteredHint}
-                                                </Hint>
-                                              </div>
-                                            )}
-                                            {!olderHeld && current.summary.teamOf && (
-                                              <MemberLine
-                                                summary={current.summary}
-                                                teams={snapshot.teams}
-                                                tasks={snapshot.tasks}
-                                                harnesses={catalog?.harnesses}
-                                                untitled={SHELL_COPY.untitled}
-                                                onOpen={choose}
-                                              />
-                                            )}
-                                            {!olderHeld && current.summary.forkOf?.moved && (
-                                              <MoveHistory
-                                                snapshot={snapshot}
-                                                currentId={current.summary.id}
-                                                fork={current.summary.forkOf}
-                                                harnesses={catalog?.harnesses}
-                                                to={{ name: harnessName, harness: harnessInfo }}
-                                                resumed={firstUserForked(current)}
-                                              />
-                                            )}
-                                            <ReplyQuoteSource.Provider value={replyQuoteSource!}>
-                                              <PlanDraftActions.Provider value={planDraftActions}>
-                                                <SentCatalogue.Provider value={sentCatalogue}>
+                          <FillPlace.Provider
+                            value={
+                              shell.canTerminal && shell.terminalTarget?.sessionId === current.summary.id ? current.summary.id : undefined
+                            }>
+                            <ChangesLinkContext.Provider value={changesLink}>
+                              <BrowserLinksContext.Provider
+                                value={shell.browserLinks?.sessionId === selectedId ? shell.browserLinks : null}>
+                                <DeliveryLinkContext.Provider value={shell.deliveryLink}>
+                                  <GitHubLinkScopeContext.Provider value={githubLinkScope}>
+                                    <ToolDiffOpenContext.Provider value={openToolDiff}>
+                                      <OutputsOpenContext.Provider value={shell.openOutputs}>
+                                        <TeamPageContext.Provider value={teamPage}>
+                                          <RoundPageContext.Provider value={roundPage}>
+                                            <TurnReviewContext.Provider value={turnReviewControl}>
+                                              {olderHeld && (
+                                                <OlderHistoryRow
+                                                  detail={{
+                                                    summary: current.summary,
+                                                    ...(displayedHistory ? { history: displayedHistory } : {}),
+                                                  }}
+                                                />
+                                              )}
+                                              {mentions && <EarlierMentions mentions={mentions} />}
+                                              {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
+                                                <div className="session-start-note" role="note">
+                                                  <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>
+                                                    {COPY.unfilteredHint}
+                                                  </Hint>
+                                                </div>
+                                              )}
+                                              {!olderHeld && current.summary.teamOf && (
+                                                <MemberLine
+                                                  summary={current.summary}
+                                                  teams={snapshot.teams}
+                                                  tasks={snapshot.tasks}
+                                                  harnesses={catalog?.harnesses}
+                                                  untitled={SHELL_COPY.untitled}
+                                                  onOpen={choose}
+                                                />
+                                              )}
+                                              {!olderHeld && current.summary.forkOf?.moved && (
+                                                <MoveHistory
+                                                  snapshot={snapshot}
+                                                  currentId={current.summary.id}
+                                                  fork={current.summary.forkOf}
+                                                  harnesses={catalog?.harnesses}
+                                                  to={{ name: harnessName, harness: harnessInfo }}
+                                                  resumed={firstUserForked(current)}
+                                                />
+                                              )}
+                                              <ReplyQuoteSource.Provider value={replyQuoteSource!}>
+                                                <PlanDraftActions.Provider value={planDraftActions}>
                                                   <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
                                                     <TransferSession.Provider
                                                       value={
@@ -1301,6 +1404,7 @@ export function ConversationView({
                                                           {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
                                                           onReveal={reading.reveal}
                                                           onInspectSubagent={shell.inspectSubagent}
+                                                          inspectedSubagentId={shell.inspectedSubagentId}
                                                           contextToolMessageId={shell.contextToolMessageId}
                                                           findOpen={searching}
                                                           revealMessageId={shell.revealMessageId}
@@ -1318,30 +1422,32 @@ export function ConversationView({
                                                       </FilePeek>
                                                     </TransferSession.Provider>
                                                   </BatchProvider>
-                                                </SentCatalogue.Provider>
-                                              </PlanDraftActions.Provider>
-                                            </ReplyQuoteSource.Provider>
-                                            {projectOwner && shell.agentBatches.source === projectOwner && <BatchReadError shell={shell} />}
-                                            {mentions?.readError && (
-                                              <AgentMentionHistory
-                                                mentions={mentions}
-                                                items={[]}
-                                                snapshot={snapshot}
-                                                open={shell.openMentionTarget}
-                                              />
-                                            )}
-                                            <SendingBubble shell={shell} />
-                                          </TurnReviewContext.Provider>
-                                        </RoundPageContext.Provider>
-                                      </TeamPageContext.Provider>
-                                    </OutputsOpenContext.Provider>
-                                  </ToolDiffOpenContext.Provider>
-                                </GitHubLinkScopeContext.Provider>
-                              </DeliveryLinkContext.Provider>
-                            </BrowserLinksContext.Provider>
-                          </ChangesLinkContext.Provider>
-                        </FillPlace.Provider>
-                      )}
+                                                </PlanDraftActions.Provider>
+                                              </ReplyQuoteSource.Provider>
+                                              {projectOwner && shell.agentBatches.source === projectOwner && (
+                                                <BatchReadError shell={shell} />
+                                              )}
+                                              {mentions?.readError && (
+                                                <AgentMentionHistory
+                                                  mentions={mentions}
+                                                  items={[]}
+                                                  snapshot={snapshot}
+                                                  open={shell.openMentionTarget}
+                                                />
+                                              )}
+                                              <SendingBubble shell={shell} />
+                                            </TurnReviewContext.Provider>
+                                          </RoundPageContext.Provider>
+                                        </TeamPageContext.Provider>
+                                      </OutputsOpenContext.Provider>
+                                    </ToolDiffOpenContext.Provider>
+                                  </GitHubLinkScopeContext.Provider>
+                                </DeliveryLinkContext.Provider>
+                              </BrowserLinksContext.Provider>
+                            </ChangesLinkContext.Provider>
+                          </FillPlace.Provider>
+                        )}
+                      </SentCatalogue.Provider>
                     </div>
                     <TranscriptSkeleton loading={loadingTranscript} />
                   </div>
@@ -1420,7 +1526,12 @@ export function ConversationView({
                           {SHELL_COPY.rebuild}
                         </Button>
                       )}
-                      <Button size="xs" onClick={continueInNew}>
+                      {stopCode === 'agent-definition-changed' && access.admin && (
+                        <Button size="xs" onClick={() => takeFailureStep('harness', openSettings)}>
+                          {FAILURE_ACTION_LABEL.harness}
+                        </Button>
+                      )}
+                      <Button size="xs" loading={retiringPersonalChat || executionWrites.saving} onClick={continueInNew}>
                         {RECOVERY_COPY.continueInNew}
                       </Button>
                     </p>

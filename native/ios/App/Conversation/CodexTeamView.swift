@@ -169,8 +169,8 @@ struct CodexTeamView: View {
                                             .phoneMark()
                                     }
                                     Spacer(minLength: 4)
-                                    if row.stepCount > 0 {
-                                        Text("\(row.stepCount) 步").font(.caption2.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
+                                    if let ms = row.durationMs, let duration = PhoneSubagents.formatDuration(seconds: Double(ms) / 1000) {
+                                        Text(duration).font(.caption2.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
                                     }
                                     if let status = row.status {
                                         SubagentStatusBadge(

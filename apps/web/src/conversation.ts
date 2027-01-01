@@ -1339,11 +1339,35 @@ function firstLine(text: string | undefined, max = 200): string | undefined {
 }
 
 const ASYNC_LAUNCH_PLACEHOLDER = /^Async agent launched successfully\b/iu
+const SUBAGENT_WAIT_PLACEHOLDER = /^Waiting for [^\r\n]+ to (?:finish|report|complete|return)\b[^\r\n]*\.?$/iu
+const DELEGATION_OPEN_TAG = /^(?:<(?:original_task|task|context|instructions|user_request)>\s*)+/iu
+const DELEGATION_CLOSE_TAG = /(?:\s*<\/(?:original_task|task|context|instructions|user_request)>)+$/iu
+const MAX_SUBAGENT_TREE_DEPTH = 4
 
 /** Strips Claude Code's internal async-launch placeholder text so older transcripts never show it as a report. */
 export function cleanSubagentResult(text: string | undefined): string | undefined {
   if (!text) return undefined
   return ASYNC_LAUNCH_PLACEHOLDER.test(text.trim()) ? undefined : text
+}
+
+/** True when a coordinator turn-yield line only says it is waiting on a spawned worker (`Waiting for ... to report findings.`). */
+export function isSubagentWaitPlaceholder(text: string | undefined): boolean {
+  if (!text) return false
+  return SUBAGENT_WAIT_PLACEHOLDER.test(text.trim())
+}
+
+/** Strips outer XML wrapper tags and collapses blank lines for a compact 2-line brief preview without altering expanded text. */
+export function cleanDelegationPreview(text: string): { preview: string; clipped: boolean } {
+  const trimmed = text.trim()
+  const unwrapped = trimmed.replace(DELEGATION_OPEN_TAG, '').replace(DELEGATION_CLOSE_TAG, '').trim() || trimmed
+  const nonEmptyLines = unwrapped
+    .split(/\r?\n/u)
+    .map(line => line.trim())
+    .filter(Boolean)
+  const twoLines = nonEmptyLines.slice(0, 2).join('\n')
+  const sliced = twoLines.match(/^.{0,140}/su)![0]
+  const clipped = unwrapped !== trimmed || nonEmptyLines.length > 2 || sliced.length < twoLines.length
+  return { preview: sliced.trimEnd(), clipped }
 }
 
 /** Whether this message (or any nested child step) holds a subagent that is still running, waiting or stopping. */
@@ -1354,29 +1378,80 @@ export function hasActiveSubagent(message: Message): boolean {
   return child.steps.some(hasActiveSubagent)
 }
 
+/** Direct nested subagent count spawned inside `agent.steps`. */
+export function subagentChildCount(agent: Subagent): number {
+  let count = 0
+  for (const step of agent.steps) {
+    if (step.subagent) count++
+  }
+  return count
+}
+
+function subagentDirectLeafAction(agent: Subagent, hasNested?: () => boolean): string | undefined {
+  const runningTool = agent.steps.findLast(step => step.role === 'tool' && !step.subagent && step.state === 'running')
+  if (runningTool) return firstLine(toolText(runningTool))
+  let nested: boolean | undefined
+  const checkNested = () => (nested ??= hasNested ? hasNested() : subagentChildCount(agent) > 0)
+  const last = agent.steps.findLast(
+    step =>
+      (step.role === 'tool' && !step.subagent)
+      || (step.role === 'assistant' && Boolean(step.text.trim()) && (!isSubagentWaitPlaceholder(step.text) || !checkNested())),
+  )
+  if (last?.role === 'tool') {
+    const label = toolLabel(last)
+    return firstLine(label.verb ? `${label.verb} ${label.object}` : label.object)
+  }
+  if (last) return firstLine(last.text)
+  return undefined
+}
+
 /**
- * The one-line summary shown on a collapsed subagent row: an open approval first, then a running tool or nested child,
- * then its settled result or failure or last spoken line, or its brief / background note when nothing has streamed yet.
+ * The one-line summary shown on a collapsed subagent row: an open approval first, then a running tool or active nested
+ * worker (penetrating up to `MAX_SUBAGENT_TREE_DEPTH` hops along the active spine to surface the leaf worker's live tool
+ * or approval), then its settled result or failure or last spoken line, or its brief / background note.
  */
-export function subagentTicker(agent: Subagent, approval?: Approval): string | undefined {
+export function subagentTicker(agent: Subagent, approval?: Approval, approvals?: readonly Approval[]): string | undefined {
   if (approval) return firstLine(COPY.subagentApproval(toolHeading(approval.tool, approval.toolName)))
+  let nestedKnown: boolean | undefined
+  const hasNested = () => (nestedKnown ??= subagentChildCount(agent) > 0)
   const activeStep = agent.steps.findLast(
     step =>
       (step.subagent && (step.subagent.status === 'running' || step.subagent.status === 'waiting'))
       || (step.role === 'tool' && !step.subagent && step.state === 'running'),
   )
-  if (activeStep?.subagent) return firstLine(COPY.subagentChildRunning(activeStep.subagent.title))
+  if (activeStep?.subagent) {
+    let currentStep = activeStep
+    let currentChild = activeStep.subagent
+    for (let depth = 1; depth <= MAX_SUBAGENT_TREE_DEPTH; depth++) {
+      const childApproval = approvals?.find(item => item.subagentId === currentStep.id)
+      if (childApproval) {
+        const ask = firstLine(COPY.subagentApproval(toolHeading(childApproval.tool, childApproval.toolName)))
+        return firstLine(ask ? `${currentChild.title} · ${ask}` : currentChild.title)
+      }
+      const deeperChildStep =
+        depth < MAX_SUBAGENT_TREE_DEPTH
+          ? currentChild.steps.findLast(
+              step => Boolean(step.subagent) && (step.subagent!.status === 'running' || step.subagent!.status === 'waiting'),
+            )
+          : undefined
+      if (deeperChildStep?.subagent) {
+        currentStep = deeperChildStep
+        currentChild = deeperChildStep.subagent
+        continue
+      }
+      const leafAction = subagentDirectLeafAction(currentChild)
+      if (leafAction) return firstLine(`${currentChild.title} · ${leafAction}`)
+      return firstLine(COPY.subagentChildRunning(currentChild.title))
+    }
+  }
   if (activeStep) return firstLine(toolText(activeStep))
   const brief = agent.description?.trim()
   const distinctBrief = brief && brief !== agent.title ? firstLine(brief) : undefined
   if (agent.status === 'running' || agent.status === 'waiting') {
-    const last = agent.steps.findLast(step => step.role === 'tool' || (step.role === 'assistant' && step.text.trim()))
-    if (last?.subagent) return firstLine(last.subagent.title)
-    if (last?.role === 'tool') {
-      const label = toolLabel(last)
-      return firstLine(label.verb ? `${label.verb} ${label.object}` : label.object)
-    }
-    if (last) return firstLine(last.text)
+    const ownAction = subagentDirectLeafAction(agent, hasNested)
+    if (ownAction) return ownAction
+    const lastChild = agent.steps.findLast(step => Boolean(step.subagent))
+    if (lastChild?.subagent) return firstLine(lastChild.subagent.title)
     if (distinctBrief) return distinctBrief
   }
   const said =
@@ -1384,7 +1459,14 @@ export function subagentTicker(agent: Subagent, approval?: Approval): string | u
     ?? cleanSubagentResult(agent.team?.result)
     ?? agent.error
     ?? agent.team?.failure
-    ?? agent.steps.findLast(step => step.role !== 'tool' && step.role !== 'user' && !step.subagent && step.text.trim())?.text
+    ?? agent.steps.findLast(
+      step =>
+        step.role !== 'tool'
+        && step.role !== 'user'
+        && !step.subagent
+        && Boolean(step.text.trim())
+        && (!isSubagentWaitPlaceholder(step.text) || !hasNested()),
+    )?.text
   const summary = firstLine(said)
   if (summary) return summary
   if ((agent.status === 'running' || agent.status === 'waiting') && (agent.observability === 'envelope' || agent.async === true)) {
@@ -1393,10 +1475,38 @@ export function subagentTicker(agent: Subagent, approval?: Approval): string | u
   return distinctBrief
 }
 
-/** Tool and nested-delegation count for a subagent, preferring Host-computed stats when steps were truncated. */
-export function subagentStepCount(agent: Subagent): number {
-  const observed = agent.steps.filter(step => step.role === 'tool' || Boolean(step.subagent)).length
-  return Math.max(agent.stats?.toolCount ?? 0, observed)
+/**
+ * Subtitle for a subagent node in the sidebar tree where its nested children are already rendered directly beneath it:
+ * shows its own approval/tool/result, or a concise waiting-on-children status instead of duplicating the child's tool line.
+ */
+export function subagentTreeTicker(agent: Subagent, approval: Approval | undefined, activeChildCount: number): string | undefined {
+  if (approval) return firstLine(COPY.subagentApproval(toolHeading(approval.tool, approval.toolName)))
+  const runningTool = agent.steps.findLast(step => step.role === 'tool' && !step.subagent && step.state === 'running')
+  if (runningTool) return firstLine(toolText(runningTool))
+  if (activeChildCount > 0 && (agent.status === 'running' || agent.status === 'waiting')) {
+    return COPY.awaitingSubagents(activeChildCount)
+  }
+  return subagentTicker(agent, approval)
+}
+
+/**
+ * Recursive tool and delegation count across a subagent subtree (bounded to `MAX_SUBAGENT_TREE_DEPTH`), used by context
+ * breakdown telemetry; collapsed conversation rows omit step counts in favor of duration and live activity.
+ */
+export function subagentStepCount(agent: Subagent, depth = 0): number {
+  let directTools = 0
+  let nestedTools = 0
+  let childCount = 0
+  for (const step of agent.steps) {
+    if (step.subagent) {
+      childCount++
+      nestedTools += depth < MAX_SUBAGENT_TREE_DEPTH ? Math.max(1, subagentStepCount(step.subagent, depth + 1)) : 1
+    } else if (step.role === 'tool') {
+      directTools++
+    }
+  }
+  if (childCount === 0) return Math.max(agent.stats?.toolCount ?? 0, directTools)
+  return Math.max(agent.stats?.toolCount ?? 0, directTools + nestedTools)
 }
 
 /** Elapsed duration for a subagent from its own timestamps or the enclosing row's timestamps. */

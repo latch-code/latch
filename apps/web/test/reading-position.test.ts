@@ -103,6 +103,45 @@ it('preserves the visible message offset when rows above it grow', () => {
   expect(f.controller.isFollowing).toBe(false)
 })
 
+it('stays where the focus went when the message that takes it grows', () => {
+  const f = fixture()
+  f.controller.sync('a', true, f.viewport)
+  f.controller.input(-1, f.viewport)
+  f.userScroll(300)
+  f.settle()
+  // Tab reaches a link further down. The browser scrolls to it, and the folded message around it opens before the scroll event.
+  f.controller.focus()
+  f.geometry.top = 520
+  f.geometry.extent = 1200
+  f.controller.layout(f.viewport)
+  f.controller.scroll(f.viewport)
+  expect(f.geometry.top).toBe(520)
+  f.settle()
+  f.controller.layout(f.viewport)
+  expect(f.geometry.top).toBe(520)
+  // While following, Shift+Tab to something above reads from there. New output does not pull the page away from the focus.
+  f.controller.jumpToLatest(f.viewport)
+  f.controller.scroll(f.viewport)
+  f.controller.focus()
+  f.userScroll(640)
+  expect(f.controller.isFollowing).toBe(false)
+  f.settle()
+  f.geometry.extent = 1400
+  f.controller.layout(f.viewport)
+  expect(f.geometry.top).toBe(640)
+})
+
+it('keeps following when the focus moves without a scroll', () => {
+  const f = fixture()
+  f.controller.sync('a', true, f.viewport)
+  f.controller.scroll(f.viewport)
+  f.controller.focus()
+  f.geometry.extent = 1100
+  f.controller.layout(f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+  expect(f.geometry.top).toBe(900)
+})
+
 it('does not counteract an active drag with an anchor correction', () => {
   const f = fixture()
   f.controller.sync('a', true, f.viewport)

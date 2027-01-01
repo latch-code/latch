@@ -176,6 +176,9 @@ const contextStep = requestContext.extend({
   toolCalls: count,
   status: z.enum(['running', 'completed', 'failed', 'cancelled', 'interrupted']),
   outputTokens: count.optional(),
+  cacheReadTokens: count.optional(),
+  cacheWriteTokens: count.optional(),
+  reasoningTokens: count.optional(),
   durationMs: count.optional(),
   freshContext: z.literal(true).optional(),
 })

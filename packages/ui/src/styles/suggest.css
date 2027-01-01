@@ -34,9 +34,7 @@
   transform: none;
   transition:
     opacity var(--m-enter) var(--e-enter),
-    transform var(--m-enter) var(--e-enter),
-    display var(--m-enter) allow-discrete,
-    overlay var(--m-enter) allow-discrete;
+    transform var(--m-enter) var(--e-enter);
 }
 .ui-suggest:not([popover]) {
   position: relative;

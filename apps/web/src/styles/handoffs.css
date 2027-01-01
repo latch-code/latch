@@ -654,13 +654,14 @@ span.topbar-handoff:hover {
 }
 .cloud-handoff-lid {
   display: grid;
-  gap: var(--sp-6);
+  gap: var(--sp-8);
   padding: var(--sp-8) var(--sp-12);
   border: 1px solid var(--line);
   border-radius: var(--r-8);
   background: var(--band);
   font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
+  line-height: var(--lh-caption);
+  text-spacing-trim: trim-start;
   color: var(--ink-2);
 }
 .cloud-handoff-lid-head {
@@ -669,29 +670,39 @@ span.topbar-handoff:hover {
   gap: var(--sp-6);
   min-width: 0;
 }
-.cloud-handoff-lid-head > svg,
-.cloud-handoff-lid-list svg {
-  flex: none;
-  margin-top: var(--sp-2);
+.cloud-handoff-lid-icon {
+  margin-block-start: calc((var(--lh-caption) - var(--sp-14)) / 2);
+  color: var(--muted);
 }
 .cloud-handoff-lid-verdict {
   flex: 1;
   min-width: 0;
   color: var(--ink);
+  text-wrap: pretty;
+  overflow-wrap: break-word;
 }
-.cloud-handoff-lid[data-lid-check='ready'] .cloud-handoff-lid-head > svg,
-.cloud-handoff-lid-list li[data-state='ok'] svg {
+.cloud-handoff-lid[data-lid-check='ready'] .cloud-handoff-lid-head > .cloud-handoff-lid-icon,
+.cloud-handoff-lid-list > li[data-state='ok'] > .cloud-handoff-lid-icon {
   color: var(--green);
 }
-.cloud-handoff-lid[data-lid-check='not-ready'] .cloud-handoff-lid-head > svg,
-.cloud-handoff-lid-list li[data-state='missing'] svg {
-  color: var(--amber);
+.cloud-handoff-lid[data-lid-check='not-ready'] .cloud-handoff-lid-head > .cloud-handoff-lid-icon,
+.cloud-handoff-lid-list > li[data-state='missing'] > .cloud-handoff-lid-icon {
+  color: var(--amber-icon);
+}
+.cloud-handoff-lid-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--sp-8);
+  min-height: var(--lh-caption);
 }
 .cloud-handoff-lid-toggle {
+  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
+  min-height: var(--lh-caption);
   padding: 0;
   border: 0;
   background: none;
@@ -699,65 +710,97 @@ span.topbar-handoff:hover {
   font: inherit;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    color var(--m-micro) var(--e-micro),
+    opacity var(--m-micro) var(--e-micro);
 }
-.cloud-handoff-lid-toggle:hover:not(:disabled) {
+.cloud-handoff-lid-toggle:hover:not([aria-disabled='true']) {
   color: var(--ink);
 }
-.cloud-handoff-lid-toggle:disabled {
-  cursor: default;
-  opacity: 0.45;
+.cloud-handoff-lid-toggle[aria-busy='true'] {
+  cursor: progress;
+}
+.cloud-handoff-lid-toggle[data-pending] > .cloud-handoff-lid-recheck-words {
+  opacity: 0;
+}
+.cloud-handoff-lid-spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
 }
 .cloud-handoff-lid-toggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: var(--r-4);
 }
+@media (pointer: coarse) {
+  .cloud-handoff-lid-toggle::before {
+    content: '';
+    position: absolute;
+    inset: calc((100% - var(--touch)) / 2) calc(-1 * var(--sp-4));
+  }
+}
 .cloud-handoff-lid-list {
   display: grid;
-  gap: var(--sp-4);
+  grid-template-columns: 14px auto minmax(0, 1fr);
+  gap: var(--sp-6);
   margin: 0;
-  padding: 0;
+  padding: var(--sp-8) 0 0;
+  border-top: 1px solid var(--line);
   list-style: none;
 }
-.cloud-handoff-lid-list li {
+.cloud-handoff-lid-list > li {
+  grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-columns: subgrid;
   align-items: start;
-  gap: var(--sp-6);
 }
 .cloud-handoff-lid-label {
   color: var(--ink);
   font-weight: 500;
   white-space: nowrap;
 }
-.cloud-handoff-trail {
-  display: flex;
-  flex-wrap: wrap;
-  /* The sentence and the words on the buttons share a baseline, also when the sentence takes two lines. */
-  align-items: baseline;
-  gap: var(--sp-4) var(--sp-6);
+.cloud-handoff-lid-detail {
   min-width: 0;
+  text-wrap: pretty;
+  overflow-wrap: break-word;
+}
+.cloud-handoff-trail {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--sp-8);
+  min-width: 0;
+  padding-block: var(--sp-4);
   color: var(--ink-2);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
 }
 /* Green says it is going well there. A computer that is offline, or a state nobody knows, is neither good nor bad. */
-.cloud-handoff-trail > svg {
-  flex: none;
-  align-self: flex-start;
-  margin-top: var(--sp-4);
+.cloud-handoff-trail-icon {
+  margin-block-start: calc((var(--lh-caption-para) - var(--sp-14)) / 2);
   color: var(--muted);
 }
-.cloud-handoff-trail[data-cloud-handoff-trail='running'] > svg,
-.cloud-handoff-trail[data-cloud-handoff-trail='stopped'] > svg {
+.cloud-handoff-trail[data-cloud-handoff-trail='running'] > .cloud-handoff-trail-icon,
+.cloud-handoff-trail[data-cloud-handoff-trail='stopped'] > .cloud-handoff-trail-icon {
   color: var(--green);
 }
-.cloud-handoff-trail[data-cloud-handoff-trail='waiting'] > svg,
-.cloud-handoff-trail[data-cloud-handoff-trail='unconfirmed'] > svg {
+.cloud-handoff-trail[data-cloud-handoff-trail='waiting'] > .cloud-handoff-trail-icon,
+.cloud-handoff-trail[data-cloud-handoff-trail='unconfirmed'] > .cloud-handoff-trail-icon {
   color: var(--amber-icon);
 }
-.cloud-handoff-trail[data-cloud-handoff-trail='failed'] > svg {
+.cloud-handoff-trail[data-cloud-handoff-trail='failed'] > .cloud-handoff-trail-icon {
   color: var(--red);
+}
+.cloud-handoff-trail-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4) var(--sp-6);
+  min-width: 0;
+}
+.cloud-handoff-trail-body > .ui-button {
+  margin-block: calc((var(--lh-caption-para) - var(--sp-24)) / 2);
 }
 /* Where it stands comes last in the sentence and matters most: the line wraps, it is never cut. */
 .cloud-handoff-trail-text {
@@ -833,7 +876,7 @@ span.topbar-handoff:hover {
   min-block-size: 112px;
   line-height: var(--lh-ui-para);
 }
-@media (max-width: 639.98px) {
+@media (max-width: 767.98px) {
   .cloud-handoff-dialog .ui-dialog-subtitle + .cloud-handoff-body {
     margin-block-start: var(--sp-12);
   }
@@ -842,5 +885,19 @@ span.topbar-handoff:hover {
   .cloud-handoff-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-10);
+  }
+
+  .cloud-handoff-lid {
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+  }
+
+  .cloud-handoff-lid-icon {
+    margin-block-start: calc((var(--lh-caption-para) - var(--sp-14)) / 2);
+  }
+
+  .cloud-handoff-lid-actions,
+  .cloud-handoff-lid-toggle {
+    min-height: var(--lh-caption-para);
   }
 }
