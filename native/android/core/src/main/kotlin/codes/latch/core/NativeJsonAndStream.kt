@@ -1122,6 +1122,9 @@ object NativeHostRefusal {
   /** What the clients say of a refusal in words of their own (`securityCopy.ts`). */
   fun spoken(code: String?, isZh: Boolean): String? = when (code) {
     "background-not-stoppable" -> if (isZh) "它已经结束，或者不能单独停止。" else "It has already ended, or cannot be stopped by itself."
+    "queue-run-unsettled" -> if (isZh) "这一轮没有正常结束，这条消息没有发出。请核对后再发送。"
+      else "The turn did not end cleanly, so this message was not sent. Check it, then send again."
+    "queue-run-changed" -> if (isZh) "当前轮次已变化，请重新查看队列后再确认。" else "The current turn changed. Review the queue, then confirm again."
     else -> null
   }
 

@@ -465,6 +465,9 @@ private fun ConversationPane(
     onMarkClearing = { on -> viewModel.markClearing(sessionId, on) },
     onGoalCommand = { command -> viewModel.sendGoalCommand(sessionId, command) },
     onStartBeside = { prompt, harness, workspace, worktree -> viewModel.startBeside(sessionId, prompt, harness, workspace, worktree) },
+    onEndRunNow = { run -> viewModel.endRunNow(sessionId, run) },
+    onInterruptWith = { item -> viewModel.interruptWithQueuedPrompt(sessionId, item) },
+    onStartTyping = { viewModel.warmSession(sessionId) },
     onStopBackground = { work -> viewModel.stopBackground(sessionId, work) },
     onSendOnward = { text, at -> viewModel.sendOnward(sessionId, text, at) },
     onContinueElsewhere = { upTo, prompt, harness, workspace, worktree ->

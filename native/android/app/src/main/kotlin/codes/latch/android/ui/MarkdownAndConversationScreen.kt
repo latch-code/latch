@@ -134,13 +134,16 @@ import codes.latch.android.model.QuestionCardItem
 import codes.latch.android.model.QueueStatus
 import codes.latch.android.model.QueuedPromptItem
 import codes.latch.android.model.clearRefusal
+import codes.latch.android.model.interrupting
 import codes.latch.android.model.mayRun
 import codes.latch.android.model.onward
 import codes.latch.android.model.slashContext
+import codes.latch.android.model.stoppingRun
 import codes.latch.android.theme.LatchColors
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.core.AttachmentLabel
 import codes.latch.core.LimitTime
+import codes.latch.core.NativeHostRefusal
 import codes.latch.core.ProjectedTurn
 import codes.latch.core.QuestionRecord
 import codes.latch.core.SessionEvidence
@@ -188,6 +191,9 @@ fun ConversationScreen(
   onMarkClearing: (Boolean) -> Unit = {},
   onGoalCommand: (String) -> Unit = {},
   onStartBeside: (prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) -> Unit = { _, _, _, _ -> },
+  onEndRunNow: (runId: String) -> Unit = {},
+  onInterruptWith: (QueuedPromptItem) -> Unit = {},
+  onStartTyping: () -> Unit = {},
   onStopBackground: (workId: String) -> Unit = {},
   onSendOnward: (text: String, at: Long?) -> Unit = { _, _ -> },
   onContinueElsewhere: (upTo: String, prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) -> Unit = { _, _, _, _, _ -> },
@@ -574,7 +580,11 @@ fun ConversationScreen(
           hasApprovals = state.activeApprovals.isNotEmpty(),
           supportsResume = state.queueResumeSupported,
           hasRunId = state.selectedSession?.runId != null,
+          interrupt = state.interrupting(),
+          interruptBusy = state.interruptedBy != null,
+          unsent = state.unsentAfterInterrupt,
           isZh = isZh,
+          onInterrupt = onInterruptWith,
           onSteerOrSend = onSteerQueuedPrompt,
           onResume = onResumeQueuedPrompts,
           onClear = onClearQueuedPrompts,
@@ -658,6 +668,14 @@ fun ConversationScreen(
       }
     }
 
+    val stopping = state.stoppingRun()
+    if (stopping != null && "forceStop" in state.features) {
+      val asked = state.pendingControls.firstOrNull { it.stops(sessionId, stopping) }?.createdAtMs
+      StopNowStrip(stopping, asked, busy = state.pendingControls.any { it.stops(sessionId, stopping, force = true) && it.requestId in state.stopsInFlight }, isZh) {
+        onEndRunNow(stopping)
+      }
+    }
+
     // Concentric Composer (`26.dp` outer capsule, `4.dp` outer + `4.dp` inner = `8.dp` inset -> `36.dp` / `18.dp`-radius action button)
     ConcentricPromptComposer(
       composer = composer,
@@ -689,6 +707,7 @@ fun ConversationScreen(
         runCatching { voiceLauncher.launch(intent) }
       },
       onCancelRun = onCancelRun,
+      onStartTyping = onStartTyping,
       onSubmit = { queue, steer ->
         when (val decision = SlashMenus.decide(composer.text, slash, isZh)) {
           SlashDecision.Send -> {
@@ -925,6 +944,7 @@ private fun ConcentricPromptComposer(
   onOpenFilesSheet: () -> Unit,
   onStartVoice: () -> Unit,
   onCancelRun: () -> Unit,
+  onStartTyping: () -> Unit,
   onSubmit: (queue: Boolean, steer: Boolean) -> Unit,
 ) {
   val colors = LocalLatchColors.current
@@ -1161,7 +1181,11 @@ private fun ConcentricPromptComposer(
         }
         BasicTextField(
           value = composer.value,
-          onValueChange = composer::type,
+          onValueChange = { next ->
+            val starts = draft.isEmpty() && next.text.isNotEmpty()
+            composer.type(next)
+            if (starts) onStartTyping()
+          },
           textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.ink),
           cursorBrush = SolidColor(colors.accent),
           maxLines = 6,
@@ -1297,7 +1321,13 @@ private fun PromptQueue(
   hasApprovals: Boolean,
   supportsResume: Boolean,
   hasRunId: Boolean,
+  /** The one that stopping the run would send, and whether that is on its way. */
+  interrupt: QueuedPromptItem?,
+  interruptBusy: Boolean,
+  /** The one an interrupt did not send. */
+  unsent: String?,
   isZh: Boolean,
+  onInterrupt: (QueuedPromptItem) -> Unit,
   onSteerOrSend: (QueuedPromptItem) -> Unit,
   onResume: () -> Unit,
   onClear: (scope: String) -> Unit,
@@ -1581,6 +1611,7 @@ private fun PromptQueue(
           val repeated = !coveredByBar && item.status == QueueStatus.PAUSED && previous?.status == item.status && previous.reason == item.reason
           val canSteerRow = canAct && isRunning && hasRunId && item.canSteer && item.delivery == null && item.status != QueueStatus.DROPPED &&
             item.sendAt == null
+          val canInterruptRow = canAct && item.id == interrupt?.id
           val canRetryRow = canAct && !isRunning && index == 0 && item.delivery == "uncertain"
           val canSendNowRow = canAct && !isRunning && item.delivery == null && (item.sendAt != null || index == 0 &&
             ((queueHealthy && item.status == QueueStatus.WAITING) || (!supportsResume && item.status == QueueStatus.PAUSED)))
@@ -1616,22 +1647,28 @@ private fun PromptQueue(
                 }
                 Text(reason ?: item.status.label(isZh), style = MaterialTheme.typography.bodySmall, color = color)
               }
+              if (item.id == unsent) NativeHostRefusal.spoken("queue-run-unsettled", isZh)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.amber)
+              }
             }
 
-            if (canAct && item.status != QueueStatus.SENDING) {
-              if (canSteerRow || canSendNowRow || canRetryRow) {
+            if (canInterruptRow && interruptBusy) {
+              CircularProgressIndicator(Modifier.size(16.dp), colors.muted, strokeWidth = 2.dp)
+            } else if (canAct && item.status != QueueStatus.SENDING) {
+              if (canSteerRow || canInterruptRow || canSendNowRow || canRetryRow) {
                 Box(
                   modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(colors.sunken)
                     .border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp))
-                    .clickable(role = Role.Button) { onSteerOrSend(item) }
+                    .clickable(role = Role.Button) { if (canInterruptRow) onInterrupt(item) else onSteerOrSend(item) }
                     .padding(horizontal = 10.dp, vertical = 5.dp)
                     .testTag("queue_primary_${item.id}"),
                 ) {
                   Text(
                     text = when {
                       canSteerRow -> if (isZh) "引导" else "Steer"
+                      canInterruptRow -> if (isZh) "打断并发送" else "Interrupt and send"
                       canSendNowRow -> if (isZh) "发送" else "Send"
                       else -> if (isZh) "重试" else "Retry"
                     },

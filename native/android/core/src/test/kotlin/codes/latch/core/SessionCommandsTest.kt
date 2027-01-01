@@ -204,7 +204,7 @@ class SessionCommandsTest {
     assertNull(gate.begin(detail()))
     for (more in listOf(
       ""","commands":[{"name":"compact"}]""", ""","goal":{"objective":"Ship","status":"active"}""", ""","clearContext":true""", ""","contextCleared":true""",
-      ""","background":[{"id":"b1","kind":"command","label":"pnpm dev"}]""",
+      ""","background":[{"id":"b1","kind":"command","label":"pnpm dev"}]""", ""","activity":{"phase":"cancelling"}""",
     )) assertNotNull(more, gate.begin(detail(more)))
     for (more in listOf(""""runEnd":{"reason":"process-exited"}""", """"runOutcome":"failed"""", """"board":{"reason":"done"}"""))
       assertNotNull(more, gate.begin(json("""{"summary":{"id":"s1","status":"completed",$more},"messages":[]}""").jsonObject))
@@ -227,6 +227,7 @@ class SessionCommandsTest {
   fun aRefusalIsSaidInTheLanguageOfTheScreen() {
     assertEquals("它已经结束，或者不能单独停止。", NativeHostRefusal.spoken("background-not-stoppable", isZh = true))
     assertEquals("It has already ended, or cannot be stopped by itself.", NativeHostRefusal.spoken("background-not-stoppable", isZh = false))
+    assertEquals("这一轮没有正常结束，这条消息没有发出。请核对后再发送。", NativeHostRefusal.spoken("queue-run-unsettled", isZh = true))
     assertNull(NativeHostRefusal.spoken("queue-full", isZh = true))
     assertNull(NativeHostRefusal.spoken(null, isZh = true))
   }

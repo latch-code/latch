@@ -577,6 +577,10 @@ data class LatchUiState(
   val sessionFacts: SessionFacts? = null,
   /** Background work whose stop is on its way, or was taken and is not yet in the Harness's list. */
   val backgroundStops: Set<String> = emptySet(),
+  /** The queued message whose interrupt is on its way. */
+  val interruptedBy: String? = null,
+  /** The queued message that an interrupt did not send, since the run did not end cleanly. */
+  val unsentAfterInterrupt: String? = null,
   /** Sessions whose next message starts a new context. Nothing of it has reached the Host. */
   val clearingSessions: Set<String> = emptySet(),
   val sessions: List<SessionSummaryItem> = emptyList(),
@@ -851,7 +855,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         agentMemories = emptyList(), agentMemoryProposals = emptyList(), agentBatches = emptyList(),
         personalAgents = emptyList(), automations = emptyList(), agentInstructions = null, agentRequest = null,
         agentProfileLoading = false, agentProfileError = false,
-        sessionFacts = null, backgroundStops = emptySet(), promptTemplates = emptyList(),
+        sessionFacts = null, backgroundStops = emptySet(), unsentAfterInterrupt = null, promptTemplates = emptyList(),
         drafts = if (background) it.drafts else it.drafts.filterKeys { id -> !id.startsWith("agent_") && id !in privateDraftIds },
         retainedPrivateDraftIds = if (background) privateDraftIds else emptySet(),
         activeQuestions = emptyList(),
@@ -1830,6 +1834,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         liveReasoning = "",
         sessionFacts = null,
         backgroundStops = emptySet(),
+        unsentAfterInterrupt = null,
         selectedDiffPath = null,
         selectedDiffText = null,
         selectedDiffLines = emptyList(),
@@ -2255,8 +2260,24 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   fun cancelActiveRun(sessionId: String) {
     val current = _uiState.value
     val runId = current.sessions.firstOrNull { it.id == sessionId }?.runId
-    val earlier = current.pendingControls.firstOrNull { it.kind == "cancel" && it.targetId == sessionId && it.runId == runId }
-    sendStop(earlier ?: PendingControlRecord(UUID.randomUUID().toString(), "cancel", sessionId, runId))
+    sendStop(PendingControlRecord.stop(current.pendingControls, sessionId, runId))
+  }
+
+  /** Ends the run that already stops. The stop before it goes on waiting for its own answer. */
+  fun endRunNow(sessionId: String, runId: String) =
+    sendStop(PendingControlRecord.stop(_uiState.value.pendingControls, sessionId, runId, force = true))
+
+  private val warmed = HashMap<String, Long>()
+
+  /** Nobody waits for it, and nothing says how it went. */
+  fun warmSession(sessionId: String) {
+    val client = workspaceClient ?: return
+    val now = System.currentTimeMillis()
+    if (_uiState.value.conversationId != sessionId || !_uiState.value.mayWarm() || now - (warmed[sessionId] ?: 0) < 60_000) return
+    warmed[sessionId] = now
+    viewModelScope.launch(Dispatchers.IO) {
+      try { client.warmSession(sessionId) } catch (_: NativeException) { }
+    }
   }
 
   internal fun sendStop(control: PendingControlRecord) {
@@ -2277,7 +2298,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         // Keep the original computer's request if it is disconnected before the answer arrives.
         if (!retry) withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, recorded) }
         if (!bound()) return@launch
-        val answer = withContext(Dispatchers.IO) { client.cancelRun(session, control.runId, requestId = id) }
+        val answer = withContext(Dispatchers.IO) { client.cancelRun(session, control.runId, control.force, requestId = id) }
         if (!bound()) return@launch
         if (!control.confirmsStop(answer)) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
         dismissPendingControl(id)
@@ -2556,6 +2577,27 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       } catch (e: NativeException) {
         postToast(e.message, isError = true)
       }
+    }
+  }
+
+  /** 打断并发送: the run stops and this message goes next. */
+  fun interruptWithQueuedPrompt(sessionId: String, item: QueuedPromptItem) {
+    val client = workspaceClient ?: return
+    val state = _uiState.value
+    val runId = state.selectedSession?.runId ?: return
+    if (state.conversationId != sessionId || state.interruptedBy != null || state.interrupting()?.id != item.id || !state.mayRun) return
+    _uiState.update { it.copy(interruptedBy = item.id, unsentAfterInterrupt = null) }
+    viewModelScope.launch {
+      try {
+        withContext(Dispatchers.IO) { client.interruptWithQueueItem(sessionId, item.id, runId, item.contentRevision) }
+      } catch (error: NativeException) {
+        if (workspaceClient !== client || _uiState.value.conversationId != sessionId) return@launch
+        if (error.hostErrorCode == "queue-run-unsettled") _uiState.update { it.copy(unsentAfterInterrupt = item.id) }
+        else postToast(said(error), isError = true)
+      } finally {
+        _uiState.update { it.copy(interruptedBy = null) }
+      }
+      if (workspaceClient === client && _uiState.value.conversationId == sessionId) loadSessionDetail(sessionId)
     }
   }
 

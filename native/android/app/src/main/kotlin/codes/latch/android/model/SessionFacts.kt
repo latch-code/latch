@@ -22,6 +22,8 @@ data class SessionFacts(
   /** The earlier context is gone already: the next message starts a new one whether or not it asks. */
   val contextCleared: Boolean = false,
   val background: List<BackgroundWork> = emptyList(),
+  /** The run was asked to stop, here or elsewhere, and has not ended. */
+  val stopping: Boolean = false,
   /** How the latest turn ended, where something can lead on from it. */
   val end: TurnEnd? = null,
 ) {
@@ -32,6 +34,7 @@ data class SessionFacts(
       clearContext = detail["clearContext"] == JsonPrimitive(true),
       contextCleared = detail["contextCleared"] == JsonPrimitive(true),
       background = BackgroundWork.list(detail["background"]),
+      stopping = (detail["activity"] as? JsonObject)?.get("phase") == JsonPrimitive("cancelling"),
       end = TurnEnd.read(detail, messages),
     )
   }
@@ -72,6 +75,29 @@ internal fun LatchUiState.clearRefusal(): String? {
     !facts.clearContext -> if (isZh) "这个 Harness 尚不支持" else "This Harness does not support it yet"
     else -> null
   }
+}
+
+private val SessionSummaryItem.runs: Boolean get() = status == "running" || status == "waiting-approval"
+
+/** The open conversation's run that was asked to stop and still runs. */
+internal fun LatchUiState.stoppingRun(): String? {
+  val session = selectedSession?.takeIf { it.runs } ?: return null
+  val run = session.runId ?: return null
+  return run.takeIf { sessionFacts?.stopping == true || pendingControls.any { it.stops(session.id, run) } }
+}
+
+/** The queued message that stopping the run would send: the first one that waits, where the run cannot take it. */
+internal fun LatchUiState.interrupting(): QueuedPromptItem? {
+  if (interruptedBy != null) return queuedPrompts.firstOrNull { it.id == interruptedBy }
+  if ("queueInterrupt" !in features || selectedSession?.let { it.runs && it.runId != null } != true || stoppingRun() != null) return null
+  return queuedPrompts.firstOrNull { it.status == QueueStatus.WAITING && it.delivery == null && it.sendAt == null }?.takeIf { !it.canSteer }
+}
+
+/** An external Harness at rest may start while the person writes. */
+internal fun LatchUiState.mayWarm(): Boolean {
+  val session = selectedSession ?: return false
+  return "sessionWarm" in features && session.harnessId !in slashHarnesses.builtIn && !session.runs && !session.archived &&
+    mayRun && contentWindowOpen && !privacyCurtainVisible
 }
 
 /** What may follow on a turn that ended, here and now. */

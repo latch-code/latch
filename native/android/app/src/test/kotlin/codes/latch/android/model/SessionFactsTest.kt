@@ -6,6 +6,8 @@ import codes.latch.android.ui.ComposerText
 import codes.latch.android.ui.asyncQuestionDraft
 import codes.latch.core.PromptTemplate
 import codes.latch.core.QuestionLimits
+import codes.latch.core.OutboxCodec
+import codes.latch.core.PendingControlRecord
 import codes.latch.core.SessionCommand
 import codes.latch.core.SessionSend
 import codes.latch.core.TurnEnd
@@ -59,6 +61,49 @@ class SessionFactsTest {
     assertFalse("It has no project", state("codex", project = null).copy(features = able.features).onward().fork)
     val closed = able.copy(sessions = able.sessions.map { it.copy(archived = true) }).onward()
     assertFalse(closed.send || closed.fork)
+  }
+
+  private fun running(vararg features: String) = state("codex").let { open ->
+    open.copy(sessions = open.sessions.map { it.copy(status = "running", runId = "r1") }, features = features.toSet())
+  }
+
+  @Test fun aStopAndTheOneThatEndsTheRunAreTwoRequests() {
+    val stop = PendingControlRecord.stop(emptyList(), "main", "r1")
+    val open = running().copy(pendingControls = listOf(stop))
+    assertNull(running().stoppingRun())
+    assertEquals("r1", open.stoppingRun())
+    assertEquals("It was stopped on another device", "r1", running().copy(sessionFacts = SessionFacts(stopping = true)).stoppingRun())
+    assertNull("Another run", open.copy(sessions = open.sessions.map { it.copy(runId = "r2") }).stoppingRun())
+    assertNull(open.copy(sessions = open.sessions.map { it.copy(status = "idle") }).stoppingRun())
+    val now = PendingControlRecord.stop(listOf(stop), "main", "r1", force = true)
+    assertTrue(now.force && now.requestId != stop.requestId)
+    assertEquals("No answer yet: the same request again", now, PendingControlRecord.stop(listOf(now, stop), "main", "r1", force = true))
+    assertEquals(stop, PendingControlRecord.stop(listOf(now, stop), "main", "r1"))
+    assertEquals(listOf(now, stop), OutboxCodec.decodeControls(OutboxCodec.encodeControls(listOf(now, stop))))
+  }
+
+  @Test fun stopsTheRunForTheFirstMessageItCannotTake() {
+    val first = QueuedPromptItem("q1", "First")
+    val rows = listOf(QueuedPromptItem("q0", "Held", status = QueueStatus.PAUSED), first, QueuedPromptItem("q2", "Second"))
+    val open = running("queueInterrupt").copy(queuedPrompts = rows)
+    assertEquals(first, open.interrupting())
+    assertNull("The run takes it as it is", open.copy(queuedPrompts = listOf(first.copy(canSteer = true), rows[2])).interrupting())
+    assertNull("It waits for a time", open.copy(queuedPrompts = listOf(first.copy(sendAt = 1))).interrupting())
+    assertNull(open.copy(features = emptySet()).interrupting())
+    assertNull(open.copy(sessions = open.sessions.map { it.copy(status = "idle") }).interrupting())
+    val stopping = open.copy(pendingControls = listOf(PendingControlRecord.stop(emptyList(), "main", "r1")))
+    assertNull("It stops already", stopping.interrupting())
+    assertEquals("Its own request stops the run", first, stopping.copy(interruptedBy = "q1").interrupting())
+  }
+
+  @Test fun startsOnlyAnExternalHarnessAtRestWhileThePersonWrites() {
+    val open = state("codex").copy(features = setOf("sessionWarm"), contentWindowOpen = true)
+    assertTrue(open.mayWarm())
+    for (state in listOf(
+      open.copy(features = emptySet()), open.copy(contentWindowOpen = false), open.copy(privacyCurtainVisible = true),
+      state("standard").copy(features = open.features, contentWindowOpen = true), running("sessionWarm").copy(contentWindowOpen = true),
+      open.copy(sessions = open.sessions.map { it.copy(archived = true) }),
+    )) assertFalse(state.mayWarm())
   }
 
   @Test fun onlyTheHarnessWhosePermissionsLatchEnforcesHasItsActions() {

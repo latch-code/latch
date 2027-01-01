@@ -53,10 +53,9 @@ object ProjectRequests {
   @ConsistentCopyVisibility
   data class StopTarget internal constructor(val session: String, val run: String) {
     fun pending(controls: List<PendingControlRecord>): PendingControlRecord? =
-      controls.firstOrNull { it.kind == "cancel" && it.targetId == session && it.runId == run }
+      controls.firstOrNull { it.stops(session, run) }
 
-    fun request(controls: List<PendingControlRecord>): PendingControlRecord =
-      pending(controls) ?: PendingControlRecord(UUID.randomUUID().toString(), "cancel", session, run)
+    fun request(controls: List<PendingControlRecord>): PendingControlRecord = PendingControlRecord.stop(controls, session, run)
   }
 
   private val mention = Regex("#((?:itm_|task[-_]|ses[-_])[A-Za-z0-9_-]+)")

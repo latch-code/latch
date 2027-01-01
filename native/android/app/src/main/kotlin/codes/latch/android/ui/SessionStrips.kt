@@ -1,11 +1,13 @@
 package codes.latch.android.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -28,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import codes.latch.android.theme.LocalLatchColors
 import codes.latch.core.OwnTurnCause
 import codes.latch.core.SessionGoal
+import kotlinx.coroutines.delay
 
 /** The goal the session's Harness goes on working towards: one line, with the Harness's own commands for it. */
 @Composable
@@ -121,6 +125,32 @@ internal fun GoalStrip(goal: SessionGoal, mayRun: Boolean, canSend: (String) -> 
           Text(goal.objective, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
           goal.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.ink2) }
         }
+      }
+    }
+  }
+}
+
+/** The run was asked to stop and takes its time: after five seconds it can be ended at once. */
+@Composable
+internal fun StopNowStrip(run: String, asked: Long?, busy: Boolean, isZh: Boolean, onEnd: () -> Unit) {
+  val colors = LocalLatchColors.current
+  // A stop from another device is counted from when this one saw it.
+  val since = remember(run) { asked ?: System.currentTimeMillis() }
+  var waited by remember(run) { mutableStateOf(false) }
+  LaunchedEffect(run) {
+    delay(since + 5_000 - System.currentTimeMillis())
+    waited = true
+  }
+  AnimatedVisibility(waited) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.Center,
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).testTag("stop_now_strip"),
+    ) {
+      Text(if (isZh) "正在停止 ·" else "Stopping ·", style = MaterialTheme.typography.bodyMedium, color = colors.ink2)
+      TextButton(onClick = onEnd, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp),
+        modifier = Modifier.heightIn(min = 44.dp).testTag("end_run_now")) {
+        Text(if (isZh) "立即结束" else "End now", color = if (busy) colors.faint else colors.red)
       }
     }
   }

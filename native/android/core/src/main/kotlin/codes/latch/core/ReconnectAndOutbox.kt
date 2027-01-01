@@ -575,7 +575,12 @@ data class PendingControlRecord(
   @OptIn(ExperimentalSerializationApi::class)
   @EncodeDefault
   val createdAtMs: Long = System.currentTimeMillis(),
+  /** Ends the run without waiting any longer: a request of its own beside the stop that waits. */
+  val force: Boolean = false,
 ) {
+  fun stops(session: String, run: String?, force: Boolean = false): Boolean =
+    kind == "cancel" && targetId == session && runId == run && this.force == force
+
   /** Older Hosts only replied with accepted. When present, a receipt must be for this exact request. */
   fun confirmsStop(answer: JsonObject): Boolean {
     if (kind != "cancel" || answer["accepted"] != JsonPrimitive(true)) return false
@@ -583,6 +588,13 @@ data class PendingControlRecord(
     val receipt = entry as? JsonObject ?: return false
     return receipt["sessionId"] == JsonPrimitive(targetId) && receipt["requestId"] == JsonPrimitive(requestId) &&
       receipt["runId"] == runId?.let { JsonPrimitive(it) } && receipt["outcome"]?.strOrNull() in setOf("ended", "stopped")
+  }
+
+  companion object {
+    /** The stop of this run that still has no answer, or a new one. */
+    fun stop(controls: List<PendingControlRecord>, session: String, run: String?, force: Boolean = false): PendingControlRecord =
+      controls.firstOrNull { it.stops(session, run, force) }
+        ?: PendingControlRecord(UUID.randomUUID().toString(), "cancel", session, run, force = force)
   }
 }
 

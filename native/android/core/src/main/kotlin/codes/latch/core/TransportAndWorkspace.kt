@@ -1534,11 +1534,13 @@ class LatchWorkspaceClient(
   suspend fun cancelRun(
     sessionId: String,
     runId: String? = null,
+    force: Boolean = false,
     requestId: String = UUID.randomUUID().toString(),
   ): JsonObject {
     val body = buildJsonObject {
       put("requestId", requestId)
       runId?.let { put("runId", it) }
+      if (force) put("force", true)
     }
     val res = transport.requestJson("POST", "/link/api/tasks/$sessionId/cancel", body, timeoutMs = 45_000L)
     requireOk(res)
@@ -1672,6 +1674,23 @@ class LatchWorkspaceClient(
     requireOk(res)
     return res.json!!.jsonObject
   }
+
+  /** Stops the run and sends this item once it has settled. */
+  suspend fun interruptWithQueueItem(sessionId: String, itemId: String, runId: String, contentRevision: Int) = requireOk(
+    transport.requestJson(
+      "POST",
+      "/link/api/tasks/$sessionId/queue/$itemId/interrupt",
+      buildJsonObject {
+        put("runId", runId)
+        put("contentRevision", contentRevision)
+      },
+      timeoutMs = 60_000L,
+    ),
+  )
+
+  /** Lets the Harness of a session at rest start while the person writes. */
+  suspend fun warmSession(sessionId: String) =
+    requireOk(transport.requestJson("POST", "/link/api/tasks/$sessionId/warm", buildJsonObject {}))
 
   suspend fun getQueueItemContent(sessionId: String, itemId: String): JsonObject {
     val res = transport.requestJson("GET", "/link/api/tasks/$sessionId/queue/$itemId")

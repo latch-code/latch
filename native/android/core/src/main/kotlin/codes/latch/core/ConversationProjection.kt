@@ -1096,6 +1096,7 @@ class ConversationProjectionGate {
       detail["messages"] ?: detail["rows"], detail["messageWindow"],
       detail["approvals"], detail["questions"], detail["queue"], detail["queueRevision"],
       detail["commands"], detail["goal"], detail["clearContext"], detail["contextCleared"], detail["background"],
+      JsonPrimitive((detail["activity"] as? JsonObject)?.get("phase") == JsonPrimitive("cancelling")),
       summary?.get("runEnd"), summary?.get("runOutcome"), summary?.get("board"),
     )
     if (!force && current?.cached == cached && current?.fields == fields) return null
