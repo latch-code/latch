@@ -336,6 +336,7 @@ import { RouteMoves } from './runtime/route-move.ts'
 import { retryStart } from './runtime/start-retry.ts'
 import { attachmentsReach, awaitPromptTurn, TurnSteering } from './runtime/steer.ts'
 import { ensureSubagentPlace, promptWaitsSubagents, stopInPromptSubagentPoll, SubagentWaits } from './runtime/subagent-waits.ts'
+import { TERMINATED, terminatedReply } from './runtime/terminated.ts'
 import { makeTemporaryDirectory, prepareTmpDir, removeTemporaryDirectory, tmpDirFor, tmpRoot } from './runtime/tmp-dirs.ts'
 import { addCallTokens, tokenUsage } from './runtime/tokens.ts'
 import {
@@ -4991,10 +4992,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     switch (stopReason) {
       case 'end_turn':
-        if (this.terminatedReply(run)) {
-          notes.push(`${name} 中止了这一轮，没有给出原因`)
-          return 'failed'
-        }
+        if (this.terminatedReply(run, notes)) return 'failed'
         if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'authenticated')
         return 'idle'
       case 'cancelled':
@@ -5023,22 +5021,27 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  /**
-   * The turn's whole reply is one of the texts the profile's CLI sends for a turn it terminated. Only the turn's single
-   * piece of reply text counts, compared whole: a reply that goes on, or follows another, is a reply. A piece already
-   * settled keeps its ID and is marked failed like the one still open.
-   */
-  terminatedReply(run: Run): boolean {
-    const texts = this.selection.profile?.terminatedReplies
+  /** The agent called this turn done after writing an error of its own as the reply: then its end is that error. */
+  terminatedReply(run: Run, notes: string[]): boolean {
     const task = this.state.tasks[run.taskId]
-    if (!texts?.length || !task || run.userMessageId === undefined) return false
-    const from = task.messages.findIndex(message => message.id === run.userMessageId)
-    if (from < 0) return false
-    const settled = task.messages.slice(from + 1).filter(message => message.role === 'assistant' && message.text)
-    const replies = [...settled.map(message => message.text), ...(run.segment?.text ? [run.segment.text] : [])]
-    if (replies.length !== 1 || !texts.includes(replies[0]!.trim())) return false
-    for (const message of settled) editableRow(task.messages, task.messages.indexOf(message)).state = 'failed'
+    const end = task && terminatedReply(run, task, this.selection.profile?.terminatedReply)
+    if (!end) return false
+    if (end.kind === 'login') this.loginRefused(run, notes)
+    else {
+      const { said, code } = TERMINATED[end.kind]
+      const note = said(this.runAccountName(run))
+      if (code) run.failure = { note, code }
+      notes.push(note)
+      if (end.endsProcess) this.forgetProcessAfterAuth(run.live)
+    }
     return true
+  }
+
+  private loginRefused(run: Run, notes: string[]): void {
+    run.end = 'login-required'
+    if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'unauthenticated')
+    this.forgetProcessAfterAuth(run.live)
+    notes.push(this.authMessage(run.live))
   }
 
   failure(run: Run, error: unknown, notes: string[]): TaskStatus {
@@ -5082,10 +5085,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (error instanceof RpcError) {
       if (error.code === RPC.cancelled) return 'cancelled'
       if (error.code === RPC.authRequired) {
-        run.end = 'login-required'
-        if (!this.state.tasks[run.taskId]?.acp.route) this.observeOwnLogin(run.live, 'unauthenticated')
-        this.forgetProcessAfterAuth(run.live)
-        notes.push(this.authMessage(run.live))
+        this.loginRefused(run, notes)
         return 'failed'
       }
       if (error.code === RPC.notFound) {

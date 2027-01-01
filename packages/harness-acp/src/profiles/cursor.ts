@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { AgentAsk } from '../questions.ts'
 import { cursorDialect } from '../wires/dialects/cursor.ts'
 import { isRecord } from '../wires/process.ts'
-import type { HarnessProfile, LoginCheck, SessionUpdate } from './types.ts'
+import type { HarnessProfile, LoginCheck, SessionUpdate, TerminatedReply } from './types.ts'
 import { readStandardSubagentCall } from './subagent-calls.ts'
 
 /** `acp-sessions/<id>/meta.json` (schema 1): the folder the session was started in. */
@@ -128,11 +128,18 @@ export function readCursorStatus(output: string): LoginCheck {
   return { status: 'unknown' }
 }
 
+/** What `cursor-agent acp` writes below the reply it breaks off, before an `end_turn`. */
+function terminatedReply(paragraph: string): TerminatedReply | undefined {
+  if (/^Error: RetriableError: .+$/u.test(paragraph)) return { kind: 'service' }
+  return /^(?:Upgrade your plan|Add a payment method) to continue$/u.test(paragraph) ? { kind: 'quota' } : undefined
+}
+
 export const CURSOR_PROJECT_SKIP = ['.cursor/plans'] as const
 
 export const cursorProfile: HarnessProfile = {
   presetId: 'cursor',
   version: 4,
+  terminatedReply,
   processMode: {
     prepare(_directory, mode) {
       const args = mode === 'agent-force' ? ['--force'] : mode === 'ask' || mode === 'plan' ? ['--mode', mode] : []

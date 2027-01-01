@@ -212,6 +212,16 @@ interface HarnessExtensions {
 export type RetryReport = { kind: 'attempt'; attempt: number; of: number; reason: string } | { kind: 'interrupted' } | { kind: 'restart' }
 
 /**
+ * What an error written as a reply was about: the model service, the account's own limit, the login, a full context, a
+ * history the service refuses for good, the CLI's own list of models, or something else. `endsProcess`: the process
+ * keeps failing the same way, so the next message needs another one.
+ */
+export interface TerminatedReply {
+  kind: 'service' | 'quota' | 'login' | 'context' | 'history' | 'model-list' | 'other'
+  endsProcess?: true
+}
+
+/**
  * A call the harness says it refused itself before it ran, without asking: its model reviewed it (`model`) or its own rules
  * or modes did (`rule`). `reason`: the harness's own words for why, untrusted.
  */
@@ -922,10 +932,10 @@ export interface HarnessProfile {
    */
   readonly promptSteer?: true
   /**
-   * The replies its CLI sends, ending the turn as `end_turn`, for a turn it terminated without saying why over ACP. A
-   * turn whose whole reply is one of them ends as failed; a reply that only contains the text stays a reply.
+   * Its CLI writes an error of its own into the reply and ends the turn as `end_turn`. Given the last paragraph of a
+   * turn's reply, whole and with nothing after it: which error it is, or undefined for words of the model's.
    */
-  readonly terminatedReplies?: readonly string[]
+  terminatedReply?(paragraph: string): TerminatedReply | undefined
   readonly thinkingInModel?: true
   /** A documented process setting, presented as configured rather than independently reported by the Agent. */
   launchThinking?(model: string | undefined, selected?: { model: string; value: string }): SessionConfigOption | undefined

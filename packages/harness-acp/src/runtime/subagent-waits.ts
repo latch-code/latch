@@ -78,7 +78,7 @@ interface SubagentWaitsHost {
   runAccountName(run: Run): string
   holdIdle(live: Live): void
   /** How a turn ends, for the turn a wakeup begins; the prompt's own turns end the same way. */
-  terminatedReply(run: Run): boolean
+  terminatedReply(run: Run, notes: string[]): boolean
   failure(run: Run, error: unknown, notes: string[]): TaskStatus
   toolsSettled(run: Run, notes: string[]): Promise<void>
   finishTurn(run: Run, status: TaskStatus, notes: string[]): void
@@ -622,11 +622,7 @@ export class SubagentWaits {
               if (parentTurn) live.lastParentTurn = parentTurn
               else if (baselineParent) live.lastParentTurn = baselineParent
               this.host.quotaReads.askQuota(live, true)
-              if (this.host.terminatedReply(run)) {
-                notes.push(`${this.host.runAccountName(run)} 中止了这一轮，没有给出原因`)
-                return 'failed'
-              }
-              return 'idle'
+              return this.host.terminatedReply(run, notes) ? 'failed' : 'idle'
             }
             if (parentTurn) baselineParent = parentTurn
             run.wakeupEventAt = undefined

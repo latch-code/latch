@@ -2546,7 +2546,7 @@ describe('ACP permission mode', () => {
     expect(starts).toEqual([definitionArgs, ['acp', skipPermissions, `${skipPermissions}=false`, skipPermissions, '--', skipPermissions]])
   })
 
-  describe('a turn Antigravity terminated without a reason', () => {
+  describe('an error its program wrote as the reply', () => {
     const TERMINATED = '⚠ Agent execution terminated due to error.'
     const MODES = { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'default,accept-edits,auto', FAKE_ACP_INITIAL_MODE: 'default' }
     /** The fake agent says each queued text as its whole reply and ends the turn with `end_turn`. */
@@ -2569,7 +2569,7 @@ describe('ACP permission mode', () => {
       expect(detail.summary.runEnd).toBeUndefined()
       expect(replies(detail)).toMatchObject([{ text: TERMINATED, state: 'failed' }])
       if (replies(live)[0]) expect(replies(detail)[0]!.id).toBe(replies(live)[0]!.id)
-      expect(detail.messages.at(-1)).toMatchObject({ role: 'system', state: 'failed', text: 'Fake 中止了这一轮，没有给出原因' })
+      expect(detail.messages.at(-1)).toMatchObject({ role: 'system', state: 'failed', text: 'Fake 中止了这一轮' })
       await bridge.prompt(sessionId, 'again', rid())
       const next = await settled(bridge, sessionId)
       expect(next.summary.status).toBe('idle')
@@ -2585,6 +2585,112 @@ describe('ACP permission mode', () => {
       expect(detail.summary.status).toBe('idle')
       expect(replies(detail).map(message => message.state)).toEqual(['completed', 'completed'])
       expect(detail.messages.some(message => message.role === 'system' && message.state === 'failed')).toBe(false)
+    })
+
+    const EXECUTOR = '⚠ agent executor error: generating and executing: '
+    const refused = (code: number, message: string, status: string) =>
+      `\n${EXECUTOR}Error ${code}, Message: ${message}, Status: ${status}, Details: []\n`
+    const turn = (...steps: unknown[]) => `steps ${JSON.stringify(steps)}`
+    const say = (text: string, messageId: string) => ({
+      update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } },
+    })
+    const loginSeen = async (record: AgentRecord) => (await vi.waitFor(() => harnessLogin(record)))?.reported?.status
+
+    it.each([
+      [
+        refused(503, 'The model is overloaded. Please try again later.', 'UNAVAILABLE'),
+        'service-busy',
+        'Fake 的模型服务出错，这一轮没有完成。',
+      ],
+      [
+        refused(429, 'Resource has been exhausted (e.g. check quota).', 'RESOURCE_EXHAUSTED'),
+        'service-busy',
+        'Fake 的模型服务出错，这一轮没有完成。',
+      ],
+      ['⚠ There was a network issue connecting to the server, please try again.', 'service-busy', 'Fake 的模型服务出错，这一轮没有完成。'],
+      ['⚠ Individual quota reached. Resets in 2h30m0s.', 'usage-limited', 'Fake 的额度已用完。'],
+      [
+        refused(400, 'The input token count (2000000) exceeds the maximum number of tokens allowed (1048576).', 'INVALID_ARGUMENT'),
+        'context-full',
+        '这个会话的上下文已满。',
+      ],
+      [
+        `${EXECUTOR}mediaresolve: request inline media budget exceeded`,
+        'native-session-rejected',
+        'Fake 的模型服务不再接受这个会话的历史记录。',
+      ],
+      [`${EXECUTOR}no candidates`, undefined, 'Fake 中止了这一轮'],
+    ])('fails a turn whose last piece of reply is the error %j', async (error, code, said) => {
+      const bridge = await (await preset('antigravity', MODES)).open()
+      const prompt = turn(
+        say('Looking.', 'step-1'),
+        { update: { sessionUpdate: 'tool_call', toolCallId: 't', title: 'ls', status: 'completed' } },
+        say(error, 'step-2'),
+      )
+      const { sessionId } = await bridge.createTask({ prompt, requestId: rid() })
+      const detail = await settled(bridge, sessionId)
+      expect(detail.summary.runOutcome).toBe('failed')
+      expect(replies(detail).map(message => message.state)).toEqual(['completed', 'failed'])
+      expect(detail.messages.at(-1)).toMatchObject({ role: 'system', state: 'failed', text: said })
+      expect(detail.messages.at(-1)!.errorCode).toBe(code)
+    })
+
+    it('leaves a turn that goes on after the error, or only quotes it, as it is', async () => {
+      const bridge = await (await preset('antigravity', MODES)).open()
+      const { sessionId } = await bridge.createTask({
+        prompt: turn(say(TERMINATED, 'step-1'), say('Done after all.', 'step-2')),
+        requestId: rid(),
+      })
+      expect((await settled(bridge, sessionId)).summary.runOutcome).toBe('completed')
+      const tool = { update: { sessionUpdate: 'tool_call', toolCallId: 't', title: 'ls', status: 'completed' } }
+      for (const steps of [[say(TERMINATED, 'step-3'), tool], [say(`The log says:\n${TERMINATED}`, 'step-4')]]) {
+        await bridge.prompt(sessionId, turn(...steps), rid())
+        expect((await settled(bridge, sessionId)).summary.runOutcome).toBe('completed')
+      }
+    })
+
+    it('leads to the login where the error is a refused one', async () => {
+      const fixture = await preset('antigravity', MODES)
+      const bridge = await fixture.open()
+      const error = refused(400, 'API key not valid. Please pass a valid API key.', 'INVALID_ARGUMENT')
+      const { sessionId } = await bridge.createTask({ prompt: turn({ say: error }), requestId: rid() })
+      const { summary } = await settled(bridge, sessionId)
+      expect([summary.runOutcome, summary.runEnd?.reason]).toEqual(['failed', 'login-required'])
+      expect(await loginSeen(fixture.record)).toBe('unauthenticated')
+    })
+
+    it.each(['unknown model key MODEL_PLACEHOLDER_M7: model not found', 'expected tool step at index 12, got <nil>'])(
+      'answers the next message from a new process after %j, and sends nothing by itself',
+      async reason => {
+        const fixture = await preset('antigravity', { ...MODES, FAKE_ACP_CAPS: 'resume' })
+        const bridge = await fixture.open()
+        const { sessionId } = await bridge.createTask({ prompt: turn({ say: EXECUTOR + reason }), requestId: rid() })
+        const failed = await settled(bridge, sessionId)
+        expect(failed.messages.at(-1)).toMatchObject({ state: 'failed', text: 'Fake 的进程出错，已停止它。' })
+        await bridge.prompt(sessionId, 'echo again', rid())
+        expect((await settled(bridge, sessionId)).summary.runOutcome).toBe('completed')
+        const prompts = received(await fixture.log(), 'session/prompt')
+        expect(prompts).toHaveLength(2)
+        expect(prompts[1]!.pid).not.toBe(prompts[0]!.pid)
+        expect(prompts[1]!.params!.sessionId).toBe(prompts[0]!.params!.sessionId)
+      },
+    )
+
+    it.each([
+      ['Error: RetriableError: [unavailable] connection lost', 'service-busy'],
+      ['Upgrade your plan to continue', 'usage-limited'],
+      ['Add a payment method to continue', 'usage-limited'],
+    ])('reads Cursor’s own after the reply it broke off: %j', async (error, code) => {
+      const fixture = await preset('cursor', { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'agent,ask,plan' })
+      const bridge = await fixture.open()
+      const { sessionId } = await bridge.createTask({ prompt: turn({ say: 'I will look' }, { say: `\n\n${error}` }), requestId: rid() })
+      const detail = await settled(bridge, sessionId)
+      expect(detail.summary.runOutcome).toBe('failed')
+      expect(detail.messages.at(-1)).toMatchObject({ state: 'failed', errorCode: code })
+      expect(harnessLogin(fixture.record)?.reported).toBeUndefined()
+      await bridge.prompt(sessionId, turn({ say: `It printed “${error}”` }), rid())
+      expect((await settled(bridge, sessionId)).summary.runOutcome).toBe('completed')
+      expect(harnessLogin(fixture.record)?.reported?.status).toBe('authenticated')
     })
 
     it.each([undefined, 'qwen'])('leaves the same reply from another Harness a reply (%s)', async presetId => {

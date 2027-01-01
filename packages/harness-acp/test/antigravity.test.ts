@@ -1110,7 +1110,7 @@ rl.on('line', line => {
           sendUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Background job finished.' } })
           sendUpdate({ sessionUpdate: 'usage_update', used: 10500, size: 1048576 })
           setTimeout(() => {
-            sendUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '后台任务已完成并汇总结果。' } })
+            sendUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: process.env.FAKE_AGY_WAKEUP_TEXT || '后台任务已完成并汇总结果。' } })
             sendUpdate({ sessionUpdate: 'usage_update', used: 11200, size: 1048576 })
           }, 120)
         }, Number(process.env.FAKE_AGY_WAKEUP_MS || '80'))
@@ -2507,6 +2507,18 @@ it('holds reactive turns across background run_workflow / run_command, ignores m
   const bgCmdSettled = await waitForDetail(bridge, bgCmd.sessionId, detail => detail.summary.status === 'idle')
   expect(bgCmdSettled.summary.runOutcome).toBe('completed')
   expect(bgCmdSettled.messages.filter(m => m.role === 'assistant').at(-1)?.text).toBe('后台任务已完成并汇总结果。')
+})
+
+it('fails a turn whose wakeup ended in an error written as the reply', async () => {
+  const error = '⚠ agent executor error: generating and executing: Error 503, Message: Overloaded., Status: UNAVAILABLE, Details: []'
+  const { bridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_WAKEUP_MS: '60', FAKE_AGY_WAKEUP_TEXT: error },
+    pluginOptions: { subagentPollMs: 25, subagentWakeupIdleMs: 60 },
+  })
+  const { sessionId } = await bridge.createTask({ prompt: 'bg-workflow-flow', requestId: 'bg-wf-error' })
+  const detail = await waitForDetail(bridge, sessionId, ({ summary }) => summary.status === 'failed')
+  expect(detail.messages.filter(m => m.role === 'assistant').at(-1)).toMatchObject({ text: error, state: 'failed' })
+  expect(detail.messages.at(-1)).toMatchObject({ role: 'system', errorCode: 'service-busy' })
 })
 
 it('re-enters a live running turn when an idle Antigravity session receives an unsolicited reactive wakeup and supports cancellation', async () => {

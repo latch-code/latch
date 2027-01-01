@@ -5,7 +5,7 @@ import type { AntigravityReleasePlatform } from '../update-command.ts'
 import { antigravityOwnMcpCommand, antigravityPluginCommand } from './antigravity-extensions.ts'
 import { antigravityQuotaCommand } from './antigravity-quota.ts'
 import { readAntigravitySubagentCall } from './subagent-calls.ts'
-import type { HarnessProfile, ProjectedChild, ReleaseSource } from './types.ts'
+import type { HarnessProfile, ProjectedChild, ReleaseSource, TerminatedReply } from './types.ts'
 
 const MAX_CONFIG_BYTES = 1024 * 1024
 const HOOK_DIRS = ['.agents', '.agent', '_agents', '_agent'] as const
@@ -13,6 +13,39 @@ const TOOL_PERMISSIONS: Readonly<Record<string, string>> = {
   'always-proceed': 'always-proceed（工具自动放行）',
   'proceed-in-sandbox': 'proceed-in-sandbox',
   strict: 'strict',
+}
+
+/**
+ * agy 1.6.7 writes an error as a reply of its own after 「⚠ 」. The texts are those of its binary; the executor's own, with
+ * the service's answer behind it, was seen for a 400, a 429, a 503 and a refused key.
+ */
+const ERROR_FRAME =
+  /^(?:agent executor error|failed to construct executor|[A-Z_]{2,40} \(code \d+\)|request failed(?: with empty body)? \(code \d+\))(?::|$)/u
+const ERROR_SENTENCE =
+  /^(?:Agent execution terminated due to error\.|There was a network issue connecting to the server, please try again\.)$|^Verify your account to continue/u
+const QUOTA =
+  /\b(?:(?:individual|third-party) quota|usage limit|quota limit) reached\b|\bexhausted your (?:quota|capacity) on this model\b|\bcredits balance is too low\b/iu
+/** In this order; an error none of them knows is still one. */
+const ERRORS: readonly (readonly [RegExp, TerminatedReply])[] = [
+  [QUOTA, { kind: 'quota' }],
+  [/unknown model key \S+: model not found|expected tool step at index \d+, got/u, { kind: 'model-list', endsProcess: true }],
+  [/request inline media budget exceeded/u, { kind: 'history' }],
+  [/input token count \(\d+\) exceeds the maximum/u, { kind: 'context' }],
+  [/\bAPI_KEY_INVALID\b|API key not valid|\bUNAUTHENTICATED\b|authentication expired; please sign in again/u, { kind: 'login' }],
+  [
+    /\b(?:RESOURCE_EXHAUSTED|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED)\b|\b(?:Error|code) (?:429|5\d\d)\b|network issue connecting/u,
+    { kind: 'service' },
+  ],
+]
+/** The sentences about a limit, which also come alone. */
+const QUOTA_SENTENCE =
+  /^(?:individual|third-party|quota limit|(?:5-hour )?(?:third-party )?usage limit|you have exhausted|your AI credits)\b/iu
+
+function terminatedReply(paragraph: string): TerminatedReply | undefined {
+  if (!paragraph.startsWith('⚠ ')) return undefined
+  const said = paragraph.slice(2)
+  if (!ERROR_FRAME.test(said) && !ERROR_SENTENCE.test(said) && !(QUOTA_SENTENCE.test(said) && QUOTA.test(said))) return undefined
+  return ERRORS.find(([pattern]) => pattern.test(said))?.[1] ?? { kind: 'other' }
 }
 
 async function readSafeJson(path: string): Promise<Record<string, unknown> | undefined> {
@@ -264,8 +297,7 @@ export const antigravityProfile: HarnessProfile = {
   // agy sums step usage since the turn's start and clears it when session/prompt ends; TotalTokens = input + cachedRead + cachedWrite + output (1.5.8 fixture, 1.5.17 binary).
   usageScope: 'turn',
   inputExcludesCache: true,
-  // All a turn its backend refused says (agy 1.5.8, observed 2026-11-15): no error and no reason reach ACP.
-  terminatedReplies: ['⚠ Agent execution terminated due to error.'],
+  terminatedReply,
   minimumVersion: {
     args: ['--version'],
     read: output => /^\s*(\d+\.\d+\.\d+)\s*$/u.exec(output)?.[1],
