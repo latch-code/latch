@@ -29,7 +29,8 @@ import { AppError, type ModelMessage, type TeamPlanningRequest, type ToolCall } 
 import type { AtomicWriteFs } from './node-kit/atomic.ts'
 import { blockingSection, timedSync } from './node-kit/blocking.ts'
 import { sha256Hex } from './node-kit/digest.ts'
-import { SessionFilesError, sessionFiles } from './node-kit/session-files.ts'
+import { SessionFilesError } from './node-kit/session-directory.ts'
+import { sessionFiles } from './node-kit/session-files.ts'
 import { ERROR_CODE, runEndSchema } from './run-end.ts'
 
 export interface StoredHistory extends Omit<ModelMessage, 'attachments'> {
