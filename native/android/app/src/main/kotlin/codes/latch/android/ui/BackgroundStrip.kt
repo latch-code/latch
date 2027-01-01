@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Layers
@@ -85,7 +86,7 @@ internal fun BackgroundStrip(work: List<BackgroundWork>, stops: Set<String>, isZ
       Icon((only?.kind ?: BackgroundWork.Kind.TASK).icon, null, Modifier.size(18.dp), colors.muted)
       Text(only?.label ?: BackgroundWork.words(work.size, isZh), style = MaterialTheme.typography.bodyMedium, color = colors.ink2,
         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      if (only != null) WorkClock(only)
+      if (only != null) WorkClock(only) else Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(20.dp), colors.muted)
     }
     if (only != null) StopWork(only, stops, isZh, onStop)
   }

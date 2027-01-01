@@ -58,7 +58,7 @@ internal object HarnessStage {
     else -> state
   }
 
-  private fun LatchUiState.open(harness: String, facts: SessionFacts, draft: String = "", running: Boolean = false) = copy(
+  fun LatchUiState.open(harness: String, facts: SessionFacts, draft: String = "", running: Boolean = false) = copy(
     selectedSessionId = SESSION,
     sessions = sessions.map {
       if (it.id != SESSION) it

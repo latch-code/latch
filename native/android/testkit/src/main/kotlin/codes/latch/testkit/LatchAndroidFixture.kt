@@ -948,6 +948,16 @@ private suspend fun handleNativePairAndWorkspace(input: JsonObject): JsonObject 
         readFileText = workspace.readFileRange(handle, etag, 0L, size).decodeToString()
       }
 
+      // Nothing runs, so each is turned down for what it names. A body the Host cannot read would be `invalid-input`.
+      suspend fun answer(send: suspend () -> Any) = JsonPrimitive(try { send(); "ok" } catch (e: NativeException) { e.hostErrorCode })
+      val controls = buildJsonObject {
+        put("warm", answer { workspace.warmSession(sessionId) })
+        put("stopBackground", answer { workspace.stopBackground(sessionId, "gone") })
+        put("moveCommand", answer { workspace.moveCommandToBackground(sessionId, "gone") })
+        put("interrupt", answer { workspace.interruptWithQueueItem(sessionId, "gone", "run-gone", 0) })
+        put("endNow", answer { workspace.cancelRun(sessionId, "run-gone", force = true) })
+      }
+
       val workCreated = workspace.createWorkItem(title = "Android 看板验证", prompt = "核对移动端任务看板流转")
       val workItem = workCreated["item"]!!.jsonObject
       val workId = workItem["id"]!!.jsonPrimitive.content
@@ -1019,6 +1029,7 @@ private suspend fun handleNativePairAndWorkspace(input: JsonObject): JsonObject 
         put("secondNotModified304", notMod2)
         put("streamCandidates", streamCandidates)
         put("readFileText", readFileText?.let(::JsonPrimitive) ?: JsonNull)
+        put("controls", controls)
         put("workItemId", workId)
         put("workItemPatchedRevision", workPatched["item"]?.jsonObject?.get("revision")?.jsonPrimitive?.int ?: 0)
         put("agentId", agentId)

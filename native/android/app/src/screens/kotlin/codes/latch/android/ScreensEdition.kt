@@ -666,7 +666,7 @@ object ScreensStage {
         },
       )
     }
-    viewModel.hydrateStageState { TextStage.apply(scene, HarnessStage.apply(scene, it)) }
+    viewModel.hydrateStageState { ControlsStage.apply(scene, TextStage.apply(scene, HarnessStage.apply(scene, it))) }
   }
 }
 

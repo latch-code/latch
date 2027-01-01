@@ -354,6 +354,13 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
         firstNotModified: false,
         secondNotModified304: true,
         readFileText: 'Pure Kotlin Android file preview verified',
+        controls: {
+          warm: 'ok',
+          stopBackground: 'background-not-stoppable',
+          moveCommand: 'command-not-movable',
+          interrupt: 'queue-not-found',
+          endNow: 'ok',
+        },
         project: {
           startsReconciled: true,
           reviewedPlan: true,
