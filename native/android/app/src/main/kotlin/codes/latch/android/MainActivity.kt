@@ -468,6 +468,7 @@ private fun ConversationPane(
     onEndRunNow = { run -> viewModel.endRunNow(sessionId, run) },
     onInterruptWith = { item -> viewModel.interruptWithQueuedPrompt(sessionId, item) },
     onStartTyping = { viewModel.warmSession(sessionId) },
+    onMoveToBackground = { message, settled -> viewModel.moveCommandToBackground(sessionId, message, settled) },
     onStopBackground = { work -> viewModel.stopBackground(sessionId, work) },
     onSendOnward = { text, at -> viewModel.sendOnward(sessionId, text, at) },
     onContinueElsewhere = { upTo, prompt, harness, workspace, worktree ->

@@ -947,7 +947,18 @@ data class SteeredPromptNote(
   val text: String,
   val attachments: List<AttachmentLabel> = emptyList(),
   val delivery: String? = null,
-)
+  /** The turn waits for a command, which may go on in the background so that this is read. */
+  val waitsForCommand: Boolean = false,
+) {
+  /** What the clients say of it (`messageRow.copy.ts`). */
+  fun words(isZh: Boolean): String = when (delivery) {
+    "pending" -> if (isZh) "已提交，等待读取" else "Sent, awaiting pickup"
+    "consumed" -> if (isZh) "本轮已读取" else "Read this turn"
+    "not-delivered" -> if (isZh) "追加未送达" else "Addition not delivered"
+    "unknown" -> if (isZh) "未确认是否读取" else "Pickup unconfirmed"
+    else -> if (isZh) "已追加到本轮" else "Steered into turn"
+  }
+}
 
 /** A failure the Host noted in the turn. */
 data class FailureNote(val text: String, val resetsAt: Long?)
@@ -1043,6 +1054,8 @@ class ProjectedTurn internal constructor(
   val ownTurn: OwnTurnCause? = null,
   /** The person's message started on an empty context. */
   val freshContext: Boolean = false,
+  /** The Harness never got the person's message. */
+  val undelivered: Boolean = false,
   val failures: List<FailureNote> = emptyList(),
   val subagentLinks: List<Pair<String, String>>, // sessionId to title
   val assistantText: String,
@@ -1074,6 +1087,8 @@ internal data class TurnFingerprint(
   val proposedPlan: Boolean = false,
   val ownTurn: OwnTurnCause? = null,
   val freshContext: Boolean = false,
+  /** The Harness never got the person's message. */
+  val undelivered: Boolean = false,
   val failures: List<FailureNote> = emptyList(),
   val subagentLinks: List<Pair<String, String>>,
   val assistantText: String,
@@ -1169,6 +1184,8 @@ object TranscriptTurnProjector {
     val userTimestamp = if (asked) (first["createdAt"]?.strOrNull() ?: first["timestamp"]?.strOrNull()) else null
     val freshContext = asked && (first["freshContext"] as? JsonPrimitive)?.booleanOrNull == true
 
+    val undelivered = asked && first["steerDelivery"]?.strOrNull() == "not-delivered"
+
     val steeredNotes = ArrayList<SteeredPromptNote>()
     val reasoningParts = ArrayList<String>()
     val toolCalls = ArrayList<ProjectedToolCall>()
@@ -1211,7 +1228,9 @@ object TranscriptTurnProjector {
       }
 
       if (rawRole == "user" && steered) {
-        steeredNotes.add(SteeredPromptNote(mid, rawText, AttachmentLabel.fromMessage(m), m["steerDelivery"]?.strOrNull()))
+        val delivery = m["steerDelivery"]?.strOrNull()
+        steeredNotes.add(SteeredPromptNote(mid, rawText, AttachmentLabel.fromMessage(m), delivery,
+          waitsForCommand = delivery == "pending" && m["steerWaitsFor"]?.strOrNull() == "command"))
         continue
       }
 
@@ -1351,6 +1370,7 @@ object TranscriptTurnProjector {
       proposedPlan = proposedPlan,
       ownTurn = ownTurn,
       freshContext = freshContext,
+      undelivered = undelivered,
       failures = failures,
       subagentLinks = subagents,
       assistantText = combinedProse,
@@ -1383,6 +1403,7 @@ object TranscriptTurnProjector {
       proposedPlan = proposedPlan,
       ownTurn = ownTurn,
       freshContext = freshContext,
+      undelivered = undelivered,
       failures = failures,
       subagentLinks = subagents,
       assistantText = combinedProse,

@@ -224,6 +224,21 @@ class SessionCommandsTest {
   }
 
   @Test
+  fun saysWhatBecameOfAMessageAndWhetherACommandIsInItsWay() {
+    fun turn(opening: String, added: String) = TranscriptTurnProjector.projectMessages(listOf(
+      json("""{"id":"u1","role":"user","text":"Go"$opening}"""),
+      json("""{"id":"u2","role":"user","steered":true,"text":"And the tests"$added}"""),
+    ).map { it.jsonObject }).single()
+
+    val waits = turn(""","steerDelivery":"not-delivered"""", ""","steerDelivery":"pending","steerWaitsFor":"command"""")
+    assertTrue(waits.undelivered)
+    assertEquals("u2", waits.steeredNotes.single().takeIf { it.waitsForCommand }?.id)
+    assertEquals("已提交，等待读取", waits.steeredNotes.single().words(isZh = true))
+    val read = turn("", ""","steerDelivery":"consumed","steerWaitsFor":"command"""")
+    assertFalse("Nothing is left to wait for", read.undelivered || read.steeredNotes.single().waitsForCommand)
+  }
+
+  @Test
   fun aRefusalIsSaidInTheLanguageOfTheScreen() {
     assertEquals("它已经结束，或者不能单独停止。", NativeHostRefusal.spoken("background-not-stoppable", isZh = true))
     assertEquals("It has already ended, or cannot be stopped by itself.", NativeHostRefusal.spoken("background-not-stoppable", isZh = false))

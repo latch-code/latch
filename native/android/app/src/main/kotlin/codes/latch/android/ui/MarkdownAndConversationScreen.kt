@@ -194,6 +194,7 @@ fun ConversationScreen(
   onEndRunNow: (runId: String) -> Unit = {},
   onInterruptWith: (QueuedPromptItem) -> Unit = {},
   onStartTyping: () -> Unit = {},
+  onMoveToBackground: (messageId: String, settled: () -> Unit) -> Unit = { _, _ -> },
   onStopBackground: (workId: String) -> Unit = {},
   onSendOnward: (text: String, at: Long?) -> Unit = { _, _ -> },
   onContinueElsewhere: (upTo: String, prompt: String, harnessId: String, workspaceId: String?, worktree: Boolean) -> Unit = { _, _, _, _, _ -> },
@@ -488,6 +489,7 @@ fun ConversationScreen(
             onForkTurn = if (turn.ownTurn != null) null else {
               { onForkFromTurn(turn.userText.ifBlank { turn.assistantText.take(200) }) }
             },
+            onMoveToBackground = onMoveToBackground.takeIf { "moveToBackground" in state.features && state.mayRun },
             onComposed = onSettledTurnComposed,
             onOpened = onOpened,
           )
@@ -1827,6 +1829,7 @@ private fun ProjectedTurnRow(
   onSendPrompt: ((String) -> Unit)? = null,
   onOpenTurnChanges: () -> Unit,
   onForkTurn: (() -> Unit)?,
+  onMoveToBackground: ((messageId: String, settled: () -> Unit) -> Unit)?,
   onComposed: (() -> Unit)?,
   onOpened: () -> Unit,
 ) {
@@ -1840,6 +1843,8 @@ private fun ProjectedTurnRow(
     turn.ownTurn?.let { OwnTurnDivider(it, isZh) }
     // 1. User Opening Bubble (`18.dp` radius)
     if (turn.userText.isNotEmpty() || turn.userAttachments.isNotEmpty()) {
+      if (turn.undelivered) Text(if (isZh) "未送达" else "Not delivered", style = MaterialTheme.typography.labelSmall, color = colors.red,
+        modifier = Modifier.align(Alignment.End).padding(end = 4.dp).testTag("turn_undelivered"))
       var expandedLongPrompt by rememberSaveable(turn.id) { mutableStateOf(false) }
       val isLongPrompt = turn.userText.length > 600
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1872,14 +1877,20 @@ private fun ProjectedTurnRow(
     // 2. Steered mid-turn prompts (`已追加到本轮`)
     turn.steeredNotes.forEach { steered ->
       Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        if (steered.waitsForCommand && onMoveToBackground != null) {
+          var asked by remember(steered.id) { mutableStateOf(false) }
+          TextButton(
+            onClick = { asked = true; onMoveToBackground(steered.id) { asked = false } },
+            enabled = !asked,
+            contentPadding = PaddingValues(horizontal = 4.dp),
+            modifier = Modifier.heightIn(min = 44.dp).testTag("move_to_background"),
+          ) {
+            Text(if (isZh) "命令转到后台" else "Move command to background", style = MaterialTheme.typography.labelMedium,
+              color = if (asked) colors.faint else colors.accentInk)
+          }
+        }
         Text(
-          text = when (steered.delivery) {
-            "pending" -> if (isZh) "已追加，等待 Agent 读取" else "Waiting for the agent to read"
-            "consumed" -> if (isZh) "Agent 已读取追加内容" else "Read by the agent"
-            "not-delivered" -> if (isZh) "追加未送达，需要时请重新发送" else "Not delivered. Resend if needed."
-            "unknown" -> if (isZh) "追加结果未确认，请先核对会话" else "Delivery unconfirmed. Check the conversation first."
-            else -> if (isZh) "已追加到本轮" else "Steered into turn"
-          },
+          text = steered.words(isZh),
           style = MaterialTheme.typography.labelSmall,
           color = when (steered.delivery) {
             "unknown" -> colors.amber

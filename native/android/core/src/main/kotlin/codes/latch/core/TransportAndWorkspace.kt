@@ -1551,6 +1551,10 @@ class LatchWorkspaceClient(
   suspend fun stopBackground(sessionId: String, workId: String) =
     requireOk(transport.requestJson("POST", "/link/api/tasks/$sessionId/stop-background", buildJsonObject { put("workId", workId) }))
 
+  /** Lets the command that an added message waits for go on in the background. */
+  suspend fun moveCommandToBackground(sessionId: String, messageId: String) =
+    requireOk(transport.requestJson("POST", "/link/api/tasks/$sessionId/background-command", buildJsonObject { put("messageId", messageId) }))
+
   suspend fun resolveApproval(
     approvalId: String,
     decision: String, // "allow" | "reject" (accepts "approve" alias)

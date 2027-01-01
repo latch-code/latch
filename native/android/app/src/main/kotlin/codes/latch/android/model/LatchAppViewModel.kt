@@ -2341,6 +2341,20 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
+  /** `settled` once the Host answered: the button may be pressed again then. */
+  fun moveCommandToBackground(sessionId: String, messageId: String, settled: () -> Unit) {
+    val client = workspaceClient ?: return settled()
+    viewModelScope.launch {
+      try {
+        withContext(Dispatchers.IO) { client.moveCommandToBackground(sessionId, messageId) }
+      } catch (error: NativeException) {
+        if (workspaceClient === client) postToast(said(error), isError = true)
+      } finally {
+        settled()
+      }
+    }
+  }
+
   private fun said(error: NativeException): String = NativeHostRefusal.spoken(error.hostErrorCode, _uiState.value.isZh) ?: error.message
 
   fun retryPendingControl(control: PendingControlRecord) {
