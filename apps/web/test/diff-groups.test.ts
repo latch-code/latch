@@ -47,6 +47,34 @@ it('keeps a removed line beside the one that replaced it in every group of a spl
   }
 })
 
+it('keeps both editors on a replacement across a group boundary and layout changes', async () => {
+  const diff = { ...rewritten, oldText: text('old', 401), newText: text('new', 401) }
+  const view = diffLines(diff.oldText, diff.newText)
+  const show = (layout: 'unified' | 'split') =>
+    act(async () =>
+      root.render(
+        createElement(DiffLines, {
+          diff,
+          view,
+          layout,
+          annotation: line => (line.oldLine ?? line.newLine) === 401 && createElement('textarea'),
+        }),
+      ),
+    )
+  await show('unified')
+  await expand()
+  const [before, after] = all('textarea')
+  expect(before).toBeDefined()
+  expect(after).toBeDefined()
+  await show('split')
+  expect(all('.diff-group').map(group => group.style.getPropertyValue('--diff-rows'))).toEqual(['400', '1'])
+  expect(all('textarea')[0]).toBe(before)
+  expect(all('textarea')[1]).toBe(after)
+  await show('unified')
+  expect(all('textarea')[0]).toBe(before)
+  expect(all('textarea')[1]).toBe(after)
+})
+
 it('keeps the comments being written, on the first lines and on a page a search opened, when the rest is opened', async () => {
   const view = diffLines(undefined, created.newText)
   const lines = view.hunks.flatMap(hunk => hunk.lines)

@@ -6,7 +6,18 @@ import { ProjectTransferProvider } from './ProjectTransfer.tsx'
 import { DROP_COPY, ReferenceDrag, useReferenceDrag } from '../conversation/referenceDrag.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import { createPortal } from 'react-dom'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { AttachmentDropTarget, DocumentPreview, dropAttachments, type AttachmentReceiver } from '../composer/AttachmentDrafts.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
@@ -72,7 +83,7 @@ import { canOfferCloudHandoff, cloudHandoffSourceKey } from '../handoffs/canOffe
 import { CloudHandoffDialog } from '../handoffs/CloudHandoffDialog.tsx'
 import { EditLeaveGuard } from '../preview/EditLeaveGuard.tsx'
 import { EditorChooser } from '../components/OpenInEditor.tsx'
-import { RightPanel, SessionDraftEntry } from './RightPanel.tsx'
+import { RightPanel, SessionChanges, SessionDraftEntry, useChangesPlace } from './RightPanel.tsx'
 import { TerminalDock } from './TerminalDock.tsx'
 import { LazyTerminalPanel } from '../panel/terminal/LazyTerminal.tsx'
 import { workbenchPanes } from './WorkbenchPanes.tsx'
@@ -218,6 +229,8 @@ export function AppShell({
     hostProblem,
   } = shell
   const stagingWrites = useStagingWrites(summary, snapshot)
+  const changesPlace = useChangesPlace(shell.contextKey)
+  const changes = summary && shell.canViewChanges ? changesPlace : null
   // The fork behind an open /btw panel is the panel's: it joins the list once opened as a session.
   const sideForks = useSideQuestionForks()
   useRowPrefetch(navigation, shell.prefetchSession, !phone)
@@ -760,6 +773,30 @@ export function AppShell({
     const target = dropTarget.current
     return target && (fileDrag === undefined || fileDrag?.key === target.controller.trayKey) ? target : undefined
   }
+  const pageKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === 'Escape' && !event.defaultPrevented) {
+      event.preventDefault()
+      if (shell.inspectedSubagentId) shell.stepBackSubagent()
+      else closeInfoPage()
+    }
+  }
+  const columnKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    // Esc inside the panel shuts it, after what is inside had its turn; it never reaches a run or a request.
+    // Fields, menus, dialogs and editors keep their own Esc.
+    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (
+      event.target instanceof Element
+      && event.target.closest(
+        'dialog, [popover], [role="menu"], [role="listbox"], [role="dialog"], input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+      )
+    )
+      return
+    event.preventDefault()
+    overlayDismissed()
+    if (shell.inspectedSubagentId) shell.stepBackSubagent()
+    else if (shell.homeInspector) shell.togglePanel()
+    else shell.closePanel()
+  }
   const dropEvents = {
     onDragEnter(event: DragEvent) {
       if (referenceDrag.enter(event)) return
@@ -1082,13 +1119,7 @@ export function AppShell({
                           className="info-page"
                           data-leaving={page.leaving ? '' : undefined}
                           aria-label={SHELL_COPY.sidePanel}
-                          onKeyDown={event => {
-                            if (event.key === 'Escape' && !event.defaultPrevented) {
-                              event.preventDefault()
-                              if (shell.inspectedSubagentId) shell.stepBackSubagent()
-                              else closeInfoPage()
-                            }
-                          }}>
+                          onKeyDown={pageKeyDown}>
                           {!shell.inspectedSubagentId && (
                             <header className="info-page-head">
                               {shell.itemReturn ? (
@@ -1121,7 +1152,7 @@ export function AppShell({
                             </header>
                           )}
                           <div className="info-page-body">
-                            <RightPanel shell={shell} stagingWrites={stagingWrites} />
+                            <RightPanel shell={shell} changes={pageMode ? changes : null} />
                           </div>
                         </section>
                       )}
@@ -1134,34 +1165,14 @@ export function AppShell({
                       // A floating panel that closes keeps its place while it fades out.
                       data-leaving={column.leaving && placement.kind === 'sheet' && !shell.marketplace ? '' : undefined}
                       inert={!columnOpen || route.entry !== 'sessions' || board || (start && !shell.homeInspectorOpen) || undefined}
-                      onKeyDown={event => {
-                        // Esc inside the panel shuts it, after what is inside had its turn; it never reaches a run or a request.
-                        // Fields, menus, dialogs and editors keep their own Esc.
-                        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
-                        if (
-                          event.target instanceof Element
-                          && event.target.closest(
-                            'dialog, [popover], [role="menu"], [role="listbox"], [role="dialog"], input, textarea, select, [contenteditable]:not([contenteditable="false"])',
-                          )
-                        )
-                          return
-                        event.preventDefault()
-                        overlayDismissed()
-                        if (shell.inspectedSubagentId) shell.stepBackSubagent()
-                        else if (shell.homeInspector) shell.togglePanel()
-                        else shell.closePanel()
-                      }}>
+                      onKeyDown={columnKeyDown}>
                       {column.present && (
                         <div
                           className="inspector-column-inner"
                           data-profile={
                             shell.profileColumn || Boolean(shell.profileRetained && !shell.workspacePanelOpen) ? '' : undefined
                           }>
-                          {shell.homeInspector ? (
-                            <DraftFilePanel shell={shell} inline />
-                          ) : (
-                            <RightPanel shell={shell} stagingWrites={stagingWrites} />
-                          )}
+                          {shell.homeInspector ? <DraftFilePanel shell={shell} inline /> : <RightPanel shell={shell} changes={changes} />}
                         </div>
                       )}
                     </aside>
@@ -1175,6 +1186,14 @@ export function AppShell({
                       onReset={resetInspector}
                     />
                   )}
+                  {changes?.target
+                    && createPortal(
+                      <div className="changes-place" onKeyDown={pageMode ? pageKeyDown : columnKeyDown} {...(pageMode ? dropEvents : {})}>
+                        <SessionChanges shell={shell} stagingWrites={stagingWrites} />
+                      </div>,
+                      changes.target,
+                      shell.contextKey,
+                    )}
                 </LiveScope>
                 <TerminalDock
                   shell={shell}

@@ -1,5 +1,5 @@
 import { closedFileName } from '../preview/useFileTabs.ts'
-import { useCallback, useMemo, useRef } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { MOTION, usePresence } from '@latch-code/ui'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { fileContextKey } from '../preview/fileContext.ts'
@@ -93,8 +93,124 @@ export function SessionDraftEntry({ shell, creator = false }: { shell: ShellStat
   )
 }
 
+/** The column and page overlap on exit. Only the active slot owns this session's review and its unsaved editors. */
+export function useChangesPlace(contextKey: string) {
+  const [mounted, setMounted] = useState<{ key: string; node: HTMLDivElement } | null>(null)
+  const host = useRef<HTMLDivElement | null>(null)
+  const offsets = useRef<Array<{ area: HTMLElement; top: number; left: number }>>([])
+  const attach = useCallback(
+    (place: HTMLDivElement | null) => {
+      if (!place) return undefined
+      const node = (host.current ??= document.createElement('div'))
+      node.className = 'changes-place'
+      place.append(node)
+      for (const { area, top, left } of offsets.current) {
+        if (node.contains(area)) area.scrollTo(left, top)
+      }
+      offsets.current = []
+      setMounted({ key: contextKey, node })
+      return () => {
+        if (node.parentElement !== place) return
+        // Reparenting resets native scroll offsets. Read them just before the DOM is detached.
+        for (const area of node.querySelectorAll<HTMLElement>('.changes-list, .changes-tree, .diff-lines, .diff-split-side')) {
+          if (area.scrollTop || area.scrollLeft) offsets.current.push({ area, top: area.scrollTop, left: area.scrollLeft })
+        }
+        // A move attaches the same node in this commit. Activity also detaches refs while keeping the DOM.
+        queueMicrotask(() => {
+          offsets.current = []
+          if (node.isConnected) return
+          node.remove()
+          setMounted(null)
+        })
+      }
+    },
+    [contextKey],
+  )
+  return { slot: <div className="changes-place" ref={attach} />, target: mounted?.key === contextKey ? mounted.node : null }
+}
+
+export function SessionChanges({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
+  const {
+    summary,
+    current,
+    canViewChanges,
+    workspacePanelOpen,
+    inspectedSubagentId,
+    panelSelected,
+    board,
+    marketplace,
+    route,
+    connection,
+    topHarness,
+    access,
+    snapshot,
+    phone,
+    changesTarget,
+    catalog,
+    openFile,
+    choose,
+    setToast,
+    setChangesTotals,
+    canDeliver,
+    canReviewDrafts,
+    showCreatorDraft,
+    setCreatorDraftTarget,
+    showSurface,
+  } = shell
+  if (!summary || !canViewChanges) return null
+  const shown = workspacePanelOpen && !inspectedSubagentId && panelSelected === 'changes'
+  const offline = connection === 'reconnecting' || connection === 'offline'
+  return (
+    <ChangesPanel
+      shown={shown && !board && !marketplace && route.entry === 'sessions'}
+      summary={summary}
+      messages={current?.messages ?? []}
+      earlierTurns={earlierFacts(current).turns}
+      hasOlderTurns={holdsOlder(current)}
+      onNeedOlderTurns={() => {
+        void loadOlderHistory(summary.id)
+      }}
+      engine={topHarness ? harnessName(topHarness) : 'Harness'}
+      local={access.local}
+      canRun={access.scopes.has('run')}
+      stagingWrites={stagingWrites}
+      canRead={readsProjectFiles(snapshot.device.dataScope)}
+      canChooseComparisonBase={snapshot.device.dataScope === 'all'}
+      hostName={snapshot.hostName}
+      phone={phone}
+      offline={offline}
+      {...(changesTarget ? { target: changesTarget } : {})}
+      reviewNotes={catalog?.features?.reviewNotes === true}
+      gitHunks={catalog?.features?.gitHunks === true}
+      canQueue={catalog?.features?.queue === true}
+      notesRevision={snapshot.reviewNotes?.find(counts => counts.sessionId === summary.id)?.revision ?? 0}
+      onOpenFile={file => {
+        openFile({ sessionId: summary.id, reference: file.path, rootId: file.root })
+      }}
+      onOpenSession={choose}
+      knownSession={id => snapshot.tasks.some(task => task.id === id)}
+      onToast={(text, tone = 'ok') => {
+        setToast({ text, tone })
+      }}
+      onTotals={setChangesTotals}
+      {...(canDeliver ? { onDeliver: () => showSurface({ kind: 'delivery' }) } : {})}
+      {...(canReviewDrafts
+        ? {
+            appDraft: summary.pluginCreation ? (
+              showCreatorDraft && shown && <div data-draft-place="changes" ref={setCreatorDraftTarget} />
+            ) : (
+              <SessionDraftEntry shell={shell} />
+            ),
+          }
+        : {})}
+    />
+  )
+}
+
+type PanelProps = { shell: ShellState; changes: ReturnType<typeof useChangesPlace> | null }
+
 /** The session's panels: the same surfaces in the column beside the conversation and in the page over it. */
-export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
+export function RightPanel({ shell, changes }: PanelProps) {
   // Keep an exiting workspace or standalone subagent reader for its transition without mounting one just to open or close a child.
   const workspace = usePresence(shell.workspacePanelOpen, shell.pageMode ? MOTION.pushExit : MOTION.panelExit)
   const lastSubagentIdRef = useRef<string | null>(null)
@@ -106,14 +222,14 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
       {shownSubagentId && <SubagentConversationPanel shell={shell} id={shownSubagentId} />}
       {workspace.present && (
         <div className="session-panel-host" hidden={!!shownSubagentId}>
-          <WorkspacePanel shell={shell} stagingWrites={stagingWrites} />
+          <WorkspacePanel shell={shell} changes={changes} />
         </div>
       )}
     </>
   )
 }
 
-function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
+function WorkspacePanel({ shell, changes }: PanelProps) {
   const locale = useLocale()
   useShortcutBindings()
   const {
@@ -161,10 +277,8 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
     emptyTakesFocus,
     panelShown,
     panelSelected,
-    changesTarget,
     outputsTarget,
     changesTotals,
-    setChangesTotals,
     openFile,
     level,
     phone,
@@ -251,55 +365,8 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
       {...(summary && shell.panelAvailable('overview')
         ? { overview: <SessionOverview key={summary.id} shell={shell} summary={summary} /> }
         : {})}
-      {...(summary && canViewChanges
-        ? {
-            changes: (
-              <ChangesPanel
-                shown={showing('changes') && !shell.board && !shell.marketplace && shell.route.entry === 'sessions'}
-                summary={summary}
-                messages={current?.messages ?? []}
-                earlierTurns={earlierFacts(current).turns}
-                hasOlderTurns={holdsOlder(current)}
-                onNeedOlderTurns={() => {
-                  void loadOlderHistory(summary.id)
-                }}
-                engine={topHarness ? harnessName(topHarness) : 'Harness'}
-                local={access.local}
-                canRun={access.scopes.has('run')}
-                stagingWrites={stagingWrites}
-                canRead={readsProjectFiles(snapshot.device.dataScope)}
-                canChooseComparisonBase={snapshot.device.dataScope === 'all'}
-                hostName={snapshot.hostName}
-                phone={phone}
-                offline={offline}
-                {...(changesTarget ? { target: changesTarget } : {})}
-                reviewNotes={catalog?.features?.reviewNotes === true}
-                gitHunks={catalog?.features?.gitHunks === true}
-                canQueue={catalog?.features?.queue === true}
-                notesRevision={snapshot.reviewNotes?.find(counts => counts.sessionId === summary.id)?.revision ?? 0}
-                onOpenFile={file => {
-                  openFile({ sessionId: summary.id, reference: file.path, rootId: file.root })
-                }}
-                onOpenSession={choose}
-                knownSession={id => snapshot.tasks.some(task => task.id === id)}
-                onToast={(text, tone = 'ok') => {
-                  setToast({ text, tone })
-                }}
-                onTotals={setChangesTotals}
-                {...(canDeliver ? { onDeliver: () => showSurface({ kind: 'delivery' }) } : {})}
-                {...(shell.canReviewDrafts
-                  ? {
-                      appDraft: summary.pluginCreation ? (
-                        shell.showCreatorDraft && showing('changes') && <div data-draft-place="changes" ref={shell.setCreatorDraftTarget} />
-                      ) : (
-                        <SessionDraftEntry shell={shell} />
-                      ),
-                    }
-                  : {})}
-              />
-            ),
-          }
-        : {})}
+      changes={changes?.slot}
+      changesRetained={!!changes?.target}
       {...(summary && canViewOutputs
         ? {
             outputs: (

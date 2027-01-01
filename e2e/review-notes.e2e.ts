@@ -96,6 +96,21 @@ it('keeps line feedback on the Host: a range, the pending set, one message, re-a
     await panel.getByRole('button', { name: '加入待发', exact: true }).click()
     await panel.getByText('待发反馈 1 条').waitFor()
 
+    // Moving the panel must keep the editor even when another tab is in front.
+    await panel.getByRole('button', { name: '编辑', exact: true }).click()
+    const editing = panel.getByRole('textbox', { name: '反馈', exact: true })
+    await editing.fill('尚未保存的修改')
+    await openPanelTab(desk.page, '文件')
+    for (const name of ['铺满', '还原']) {
+      await desk.page.getByRole('button', { name, exact: true }).click()
+      await settleShell(desk.page)
+      expect(await panel.locator('textarea').inputValue()).toBe('尚未保存的修改')
+    }
+    await openPanelTab(desk.page, '改动')
+    expect(await editing.inputValue()).toBe('尚未保存的修改')
+    await editing.press('Escape')
+    await panel.getByText('税率应来自账户设置，不要写死。', { exact: true }).waitFor()
+
     // Line 18 from the keyboard: focus its button, Enter, then in the empty box Shift ↓ and Shift ↑ back to one line.
     await line(18).focus()
     await desk.page.keyboard.press('Enter')

@@ -194,6 +194,7 @@ export const SessionPanels = memo(function SessionPanels({
   folders,
   cwd,
   changes,
+  changesRetained = false,
   outputs,
   changesTotals,
   delivery,
@@ -224,6 +225,8 @@ export const SessionPanels = memo(function SessionPanels({
   /** A phone's only home for the folders and facts held by the title row's popover elsewhere. */
   launcherNote?: ReactNode
   changes?: ReactNode
+  /** An already opened review moves with the panel even when another tab is selected. */
+  changesRetained?: boolean
   outputs?: ReactNode
   delivery?: ReactNode
   /** The desktop app's own window on this Mac: the browser; elsewhere a read-only list of its tabs. */
@@ -327,7 +330,7 @@ export const SessionPanels = memo(function SessionPanels({
     const ref = appRef(page)
     return tabsOpen.includes(`app:${ref}`) && (startedApps.includes(ref) || selected === `app:${ref}`)
   })
-  const changesStarted = useStarted(showing('changes'))
+  const changesStarted = useStarted(showing('changes') || (changesRetained && tabsOpen.includes('changes')))
   const outputsStarted = useStarted(showing('outputs'))
   const deliveryStarted = useStarted(showing('delivery'))
   const browserStarted = useStarted(showing('browser'))

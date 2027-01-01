@@ -121,7 +121,9 @@
   min-width: max-content;
   padding: 0;
 }
-.diff-file[data-layout='split'] .diff-table {
+/* Only an unwrapped unified table takes its width from the longest line. In split mode the sides own that width. */
+:is(.diff-file, .diff-lines)[data-layout='split'] .diff-table,
+:is(.changes-panel, .code-review)[data-wrap] .diff-table {
   min-width: 0;
 }
 /* Each group sets its own rows. A width once drawn stays, so a group of shorter lines does not pull back a diff that is scrolled sideways. */
@@ -157,6 +159,25 @@
   width: max-content;
   min-height: var(--lh-code);
   white-space: pre;
+}
+/* Share row heights across the two regions, including blank partners and the optional pair of headings. */
+:is(.changes-panel, .code-review)[data-wrap] .diff-split-side {
+  display: grid;
+  grid-row: 1 / span var(--diff-rows);
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: visible;
+}
+:is(.changes-panel, .code-review)[data-wrap] .diff-side-row {
+  width: auto;
+}
+:is(.changes-panel, .code-review)[data-wrap] :is(.diff-line, .diff-side-row) > .diff-text {
+  /* Keep room for the code even when the source indent alone is wider than the column. */
+  --diff-hang: min(calc(var(--diff-indent, 0ch) + 2ch), 25%);
+  padding-inline-start: var(--diff-hang);
+  text-indent: calc(-1 * var(--diff-hang));
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
 }
 .diff-absent {
   background: var(--sunken);

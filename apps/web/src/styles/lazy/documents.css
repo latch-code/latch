@@ -856,22 +856,6 @@
   .code-review .diff-view[data-mode='full'] .diff-ln-one {
     display: none;
   }
-  .code-review[data-wrap] .diff-table {
-    min-width: 0;
-  }
-  .code-review[data-wrap] .diff-body,
-  .code-review[data-wrap] .diff-split-side {
-    overflow-x: hidden;
-  }
-  .code-review[data-wrap] .diff-side-row {
-    width: auto;
-  }
-  .code-review[data-wrap] :is(.diff-line, .diff-side-row) > .diff-text {
-    overflow-wrap: anywhere;
-    padding-inline-start: calc(var(--diff-indent, 0ch) + 2ch);
-    text-indent: calc(-1 * (var(--diff-indent, 0ch) + 2ch));
-    white-space: pre-wrap;
-  }
   @container code-review (max-width: 640px) {
     .code-review-content {
       flex-direction: column;
