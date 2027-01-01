@@ -10,8 +10,8 @@ let root: ReturnType<typeof createRoot>
 const onDeleted = vi.fn(async () => {})
 const button = (label: string) => [...container.querySelectorAll('button')].find(item => item.textContent === label)!
 const checkbox = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')
-const preview = (count: number, planHash = 'b'.repeat(64)) =>
-  Response.json({ planHash, remove: count, bytes: count * 6, skipped: 0, removes: [], notRemoved: [] })
+const preview = (count: number, planHash = 'b'.repeat(64), skipped = 0) =>
+  Response.json({ planHash, remove: count, bytes: count * 6, skipped, removes: [], notRemoved: [] })
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   container = document.body.appendChild(document.createElement('div'))
@@ -222,7 +222,7 @@ it.each([true, false])(
     bundle.summary = { ...bundle.summary, active: 3, total: 3, dirty: 2 }
     const writes: unknown[] = []
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-      if (url.endsWith('/preview')) return preview(42)
+      if (url.endsWith('/preview')) return preview(42, undefined, 1)
       if (url.endsWith('/worktrees?preview=1')) return Response.json(bundle)
       writes.push(JSON.parse(String(init?.body)))
       if (writes.length === 1) throw new TypeError('connection lost')
@@ -259,8 +259,10 @@ it.each([true, false])(
     expect(chosen()).toContain(defaultClean ? '释放 2 个' : '释放 1 个')
     act(() => release.click())
     expect(chosen()).toContain(defaultClean ? '释放 1 个' : '保留工作树')
+    expect(container.textContent).toContain(defaultClean ? '单独清理时会跳过 1 个' : '保留 1 个已修改或无法校验的临时产物。')
     act(() => release.click())
-    expect(container.textContent).toContain('随工作树')
+    expect(container.textContent).toContain('单独清理时会跳过 1 个')
+    expect(container.textContent).toContain('所选工作树内的文件会随工作树一起删除')
     await act(async () => button('删除并清理').click())
     expect(release.disabled).toBe(true)
     await act(async () => button('重试删除').click())

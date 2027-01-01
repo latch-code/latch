@@ -40,7 +40,8 @@ const COPY = defineCopy(
     retryPreview: '重新检查',
     choose: (count: number, size: string) => `同时清理临时产物（${formatNumber(count)} 个文件 · ${size}）`,
     scope: '仅清理这个会话记录为新增、被 .gitignore 忽略且内容未变的文件。',
-    skipped: (count: number) => `单独清理时会跳过 ${formatNumber(count)} 个已修改或无法校验的文件。`,
+    skipped: (count: number) => `保留 ${formatNumber(count)} 个已修改或无法校验的临时产物。`,
+    skippedWithRelease: (count: number) => `单独清理时会跳过 ${formatNumber(count)} 个已修改或无法校验的临时产物。`,
     paths: '查看文件路径',
     more: (count: number) => `查看更多路径（剩余 ${formatNumber(count)} 个）`,
     stale: '临时产物已变化。请重新核对，如需清理请再次勾选。',
@@ -70,7 +71,7 @@ const COPY = defineCopy(
       kept
         ? `共释放 ${formatNumber(count)} 个工作树，另有 ${formatNumber(kept)} 个保留在项目残留中。`
         : `共释放 ${formatNumber(count)} 个工作树。`,
-    wtOverlap: '临时产物和清理时跳过的文件都会随工作树一起删除。',
+    wtOverlap: '所选工作树内的文件会随工作树一起删除，包括单独清理时跳过的文件。',
     wtSelected: '自主选择释放项',
     wtSelectedDesc: (multiRepo: boolean) =>
       multiRepo ? '按仓库勾选工作树，单独确认要丢弃的文件。' : '自定义工作树与分支释放选项，确认要丢弃的文件。',
@@ -116,6 +117,8 @@ const COPY = defineCopy(
       `Also clean up temporary outputs (${plural(count, { one: '{n} file', other: '{n} files' })} · ${size})`,
     scope: 'Only unchanged files recorded as new in this session and ignored by .gitignore will be removed.',
     skipped: (count: number) =>
+      `Keeping ${plural(count, { one: '{n} modified or unverifiable temporary file', other: '{n} modified or unverifiable temporary files' })}.`,
+    skippedWithRelease: (count: number) =>
       `Separate cleanup skips ${plural(count, { one: '{n} modified or unverifiable temporary file', other: '{n} modified or unverifiable temporary files' })}.`,
     paths: 'View file paths',
     more: (count: number) => `Show more paths (${formatNumber(count)} remaining)`,
@@ -147,7 +150,7 @@ const COPY = defineCopy(
     wtCombined: 'Release checked and clean worktrees',
     wtTotal: (count: number, kept: number) =>
       `Release ${plural(count, { one: '{n} worktree', other: '{n} worktrees' })}${kept ? ` and keep ${formatNumber(kept)} as leftovers` : ''}.`,
-    wtOverlap: 'Releasing a worktree also deletes temporary files and files skipped by separate cleanup.',
+    wtOverlap: 'Releasing a selected worktree deletes all files inside it, including files skipped by separate cleanup.',
     wtSelected: 'Choose manually',
     wtSelectedDesc: (multiRepo: boolean) =>
       multiRepo ? 'Pick exact repositories to release or discard.' : 'Choose worktree and branch options, or confirm discarding changes.',
@@ -772,7 +775,11 @@ export function DeleteSessionDialog({
                 </>
               )}
               {preview?.remove === 0 && <p className="outputs-confirm-note">{COPY.empty}</p>}
-              {preview && preview.skipped > 0 && <p className="outputs-confirm-note">{COPY.skipped(preview.skipped)}</p>}
+              {preview && preview.skipped > 0 && (
+                <p className="outputs-confirm-note">
+                  {willReleaseWorktrees ? COPY.skippedWithRelease(preview.skipped) : COPY.skipped(preview.skipped)}
+                </p>
+              )}
             </>
           )}
           {showWorktrees && (
@@ -1059,7 +1066,7 @@ export function DeleteSessionDialog({
               ) : null}
             </div>
           )}
-          {showWorktrees && (cleanup || !!preview?.skipped) && explicitSlots.some(slot => effectiveIgnored(slot.inventory!) > 0) && (
+          {showWorktrees && willReleaseWorktrees && (cleanup || !!preview?.skipped) && (
             <p className="outputs-confirm-note">{COPY.wtOverlap}</p>
           )}
           {busy && activeSubmit?.releasingWorktrees && (
