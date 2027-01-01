@@ -6035,12 +6035,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.limits.requestTimeoutMs,
       this.limits.handshakeTimeoutMs + this.limits.sessionSetupTimeoutMs + this.limits.configTimeoutMs,
     )
-    const deadline = this.clock() + bindBudgetMs
+    let deadline = this.clock() + bindBudgetMs
     const remainingMs = (ceilingMs: number, method: string): number => {
       const left = deadline - this.clock()
       if (left <= 0) throw new RequestTimeout(method)
       return Math.min(ceilingMs, left)
     }
+    const moreTime = (ms: number): void => void (deadline += ms)
     let live: Live | undefined
     let current: string | undefined
     let sessionOpened = false
@@ -6070,7 +6071,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.enter(this.quiet, taskId)
         quiet = true
       }
-      const binding = await this.session(taskId, live, signal, remainingMs)
+      const binding = await this.session(taskId, live, signal, remainingMs, moreTime)
       sessionOpened = true
       // 核对 only reads: no start choice and no mode is set, and no turn can follow until it ends; the next turn's
       // binding sets and reads back the mode as always.
@@ -6327,6 +6328,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     live: Live,
     signal: AbortSignal,
     remainingMs?: (ceilingMs: number, method: string) => number,
+    moreTime?: (ms: number) => void,
   ): Promise<Binding> {
     const wire = live.wire
     // Opening a session is bounded more tightly than other requests: an agent that never answers is stopped and the
@@ -6357,7 +6359,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const began = this.clock()
       const opened = (result: unknown): unknown => {
         const how = SESSION_OPENINGS[method]
-        if (how) this.telemetry.sessionOpen(taskId, how, this.clock() - began)
+        const took = this.clock() - began
+        // Only a history that still arrives takes longer than that; the settings written after it do not pay for it.
+        if (took > setupMs) moreTime?.(took)
+        if (how) this.telemetry.sessionOpen(taskId, how, took)
         return result
       }
       return wire.request(method, request, setupMs, signal).then(opened, async (error: unknown) => {
@@ -6365,7 +6370,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         // The turn fails once the process is gone, as after an initialize that timed out: stdin closed, then signals.
         if (this.lives.get(taskId) === live) this.lives.delete(taskId)
         await wire.stop('stop', this.limits.stopGraceMs)
-        throw this.handshakeTimeout(method, setupMs)
+        throw this.handshakeTimeout(method, error.afterMs ?? setupMs)
       })
     }
     const task = this.task(taskId)

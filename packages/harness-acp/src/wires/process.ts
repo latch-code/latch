@@ -43,7 +43,11 @@ export class ConnectionStopping extends Error {
 }
 
 export class RequestTimeout extends Error {
-  constructor(readonly method: string) {
+  /** `afterMs`: where that is not the time the request was given. */
+  constructor(
+    readonly method: string,
+    readonly afterMs?: number,
+  ) {
     super(`${method} timed out`)
     this.name = 'RequestTimeout'
   }

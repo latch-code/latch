@@ -42,6 +42,14 @@ interface Pending {
 const BEFORE_STOP_MS = 3000
 /** How long an agent whose own turn does not end has to stop by itself once it is told to. */
 const ABANDON_MS = 2000
+/** How long a session may take to open while its history still arrives. */
+const LOAD_LIMIT_MS = 10 * 60_000
+let loadLimitMs = LOAD_LIMIT_MS
+
+/** Tests only: that limit (`undefined` restores the default). */
+export function setLoadLimit(next: number | undefined): void {
+  loadLimitMs = next ?? LOAD_LIMIT_MS
+}
 /** What a dialect keeps back of the time to add text, so that its answer still counts. */
 const STEER_MARGIN_MS = 500
 /** Requests that say a session is Latch's to run. A harness's turns on any other, a subagent's, are not Latch's to stop. */
@@ -69,6 +77,8 @@ export class AcpWire implements AgentWire {
   private nextId = 0
   private readonly pending = new Map<RpcId, Pending>()
   private readonly withdrawnIds = new Set<RpcId>()
+  /** The sessions whose history is being replayed, each with what gives its request the whole time again. */
+  private readonly loads = new Map<string, () => void>()
   private v2?: AcpV2Adapter
   private readonly own: OwnWork
   private readonly sessions = new Set<string>()
@@ -337,9 +347,13 @@ export class AcpWire implements AgentWire {
         return Promise.reject(error)
       }
     }
+    // Its time is for silence: the history of a long session takes as long as it takes.
+    const replays = method === 'session/load' || (method === 'session/resume' && isRecord(params) && params.replayFrom !== undefined)
+    const loading = replays && isRecord(params) ? String(params.sessionId) : undefined
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined
+      let limit: NodeJS.Timeout | undefined
       const withdraw = (error: Error): void => {
         if (!this.pending.delete(id)) return
         cleanup()
@@ -352,12 +366,17 @@ export class AcpWire implements AgentWire {
       }
       const cleanup = (): void => {
         clearTimeout(timer)
+        clearTimeout(limit)
+        if (loading !== undefined) this.loads.delete(loading)
         signal?.removeEventListener('abort', onAbort)
         if (prompt !== undefined) this.promptEnded(prompt)
       }
       if (timeoutMs) {
-        timer = setTimeout(() => withdraw(new RequestTimeout(method)), timeoutMs)
-        timer.unref()
+        const silence = (timer = setTimeout(() => withdraw(new RequestTimeout(method)), timeoutMs).unref())
+        if (loading !== undefined) {
+          this.loads.set(loading, () => void silence.refresh())
+          limit = setTimeout(() => withdraw(new RequestTimeout(method, loadLimitMs)), loadLimitMs).unref()
+        }
       }
       signal?.addEventListener('abort', onAbort, { once: true })
       this.pending.set(id, {
@@ -485,6 +504,7 @@ export class AcpWire implements AgentWire {
     if (typeof message.method === 'string') {
       const method = message.method
       if (id === undefined || id === null) {
+        if (this.loads.size && method === 'session/update' && isRecord(message.params)) this.loads.get(String(message.params.sessionId))?.()
         if (this.observe(method, message.params) || saysReplaced(message.params)) return
         try {
           const said = this.v2?.translateInboundNotification(method, message.params) ?? [{ method, params: message.params }]

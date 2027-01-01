@@ -255,6 +255,34 @@ it('preserves the streamed assistant reply under its live ID when ending the tur
   await reopened.close()
 })
 
+it('sets the mode after a history that took longer to arrive than binding a session has', async () => {
+  const fixture = await fakeAgent({
+    FAKE_ACP_CAPS: 'load',
+    FAKE_ACP_CONFIG: 'options',
+    FAKE_ACP_MODES: 'build,plan',
+    FAKE_ACP_RESUME_MODE: 'build',
+    FAKE_ACP_SLOW_SETUP: '300',
+  })
+  const first = await fixture.open()
+  const id = await fixture.start(first, 'echo one')
+  await settled(first, id)
+  await first.setConfig!(id, 'mode', 'plan')
+  await first.close()
+
+  let shift = 0
+  const bridge = await fixture.open({ clock: () => Date.now() + shift })
+  const sent = async (method: string) => (await fixture.log()).filter(entry => entry.event === 'recv' && entry.method === method).length
+  const before = await sent('session/set_config_option')
+  const again = fixture.prompt(bridge, id, 'echo two')
+  await vi.waitFor(async () => expect(await sent('session/load')).toBe(1), { timeout: 5_000, interval: 10 })
+  shift = 10 * 60_000
+  await again
+  const detail = await settled(bridge, id)
+  expect(detail.messages.at(-1)).toMatchObject({ role: 'assistant', text: expect.stringContaining('two') })
+  expect(await sent('session/set_config_option')).toBe(before + 1)
+  expect(detail.config?.find(option => option.id === 'mode')?.currentValue).toBe('plan')
+})
+
 it('tags max_tokens with model-incomplete by default and runs bounded 3-step auto-continuation when opted in', async () => {
   const fixture = await fakeAgent({ FAKE_ACP_CAPS: 'resume' })
   const bridge = await fixture.open()
