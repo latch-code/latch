@@ -3,10 +3,10 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FsThrottle, capture, compare, type CaptureContext } from '../src/changes/capture.ts'
+import { capture, compare, type CaptureContext } from '../src/changes/capture.ts'
 import { ObjectStore, type CloneFile } from '../src/changes/objects.ts'
 import { SessionFiles, privateDirectory, type Manifest, type TurnRecord } from '../src/changes/records.ts'
-import { ProtectedIndex, fileKey, walkFolders } from '../src/changes/walk.ts'
+import { FsThrottle, ProtectedIndex, fileKey, walkFolders } from '../src/changes/walk.ts'
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {

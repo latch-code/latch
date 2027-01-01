@@ -105,7 +105,12 @@ const jobs = {
       // One byte more than expected shows a file that grew while being read.
       const buffer = Buffer.allocUnsafeSlow(size + 1);
       let length = 0;
-      for (let got = 1; got > 0 && length < buffer.length; length += got) got = readSync(file, buffer, length, buffer.length - length, length);
+      // Read one extra byte if available, but do not issue a separate EOF read for every stable file.
+      do {
+        const got = readSync(file, buffer, length, buffer.length - length, length);
+        if (!got) break;
+        length += got;
+      } while (length < size);
       if (length !== size || signature(fstatSync(file, { bigint: true })) !== sig) return undefined;
       const bytes = buffer.subarray(0, size), hash = digest('sha256', bytes, 'hex');
       return { sig, size, mode: Number(info.mode & 0o777n), hash, ...(holds(pathOf(store, hash), size) ? {} : { bytes }) };

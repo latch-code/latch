@@ -14,7 +14,7 @@ import { hasSecretContent, isSecretPath } from '../files/secrets.ts'
 import { SNIFF_BYTES } from '../files/sniff.ts'
 import type { ObjectStore } from './objects.ts'
 import { CHANGE_LIMIT, type Change, type Entry, type FileState, type Manifest } from './records.ts'
-import { identityOf, signature, signedFile, splitKey, type Walk, type WalkedFile } from './walk.ts'
+import { FsThrottle, identityOf, signature, signedFile, splitKey, type Walk, type WalkedFile } from './walk.ts'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
 const PARALLEL = 8
@@ -58,24 +58,6 @@ function snapshotFsConcurrency(): number {
   return Math.max(2, Math.min(12, pool - 2))
 }
 
-/** Runs at most `limit` tasks at a time, in the order they were asked for; a finished task hands its place on. */
-export class FsThrottle {
-  private active = 0
-  private readonly waiting: Array<() => void> = []
-  constructor(private readonly limit: number) {}
-
-  async run<T>(task: () => Promise<T>): Promise<T> {
-    if (this.active < this.limit) this.active++
-    else await new Promise<void>(resolve => this.waiting.push(resolve))
-    try {
-      return await task()
-    } finally {
-      const next = this.waiting.shift()
-      if (next) next()
-      else this.active--
-    }
-  }
-}
 const snapshotFsThrottle = new FsThrottle(snapshotFsConcurrency())
 
 const digestOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')

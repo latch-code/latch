@@ -91,6 +91,26 @@ describe('bounded per-run workspace changes', () => {
       expect(outputEntry(tree, 'note.txt').entry !== undefined).toBe(folder !== 'private/nested')
     }
   })
+  it('drops a directory listing if observation stopped while the folder was being checked', async () => {
+    const f = await fixture()
+    const guard = new ProtectedPaths([f.privateDir])
+    const contains = guard.contains.bind(guard)
+    let stopped = false
+    vi.spyOn(guard, 'contains').mockImplementation(async path => {
+      const inside = await contains(path)
+      stopped = true
+      return inside
+    })
+    await writeFile(join(f.root, 'note.txt'), 'public')
+    const scans = await scanOutputs([{ root: { id: 'main', path: f.root }, path: '' }], guard, [f.privateDir], {
+      entries: 10,
+      deadline: Date.now() + 2000,
+      stopped: () => stopped,
+    })
+    const { tree } = scans.get('main\n')!
+    expect(tree.gap).toBe('interrupted')
+    expect(tree.entries.size).toBe(0)
+  })
   it('drains pending file metadata up to the shared entry limit, including a partial batch', async () => {
     const f = await fixture()
     const root = { id: 'main', path: f.root }

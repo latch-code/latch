@@ -108,6 +108,25 @@ export class ProtectedIndex {
   }
 }
 
+/** Runs at most `limit` tasks at a time, in the order they were asked for; a finished task hands its place on. */
+export class FsThrottle {
+  private active = 0
+  private readonly waiting: Array<() => void> = []
+  constructor(private readonly limit: number) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.active < this.limit) this.active++
+    else await new Promise<void>(resolve => this.waiting.push(resolve))
+    try {
+      return await task()
+    } finally {
+      const next = this.waiting.shift()
+      if (next) next()
+      else this.active--
+    }
+  }
+}
+
 /** The folders' real paths, in order; a folder that no longer exists, is not a directory or is protected is left out. */
 export async function realRoots(folders: readonly FileRoot[], guard: ProtectedIndex): Promise<FileRoot[]> {
   const roots: FileRoot[] = []
