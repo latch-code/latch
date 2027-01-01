@@ -86,6 +86,16 @@ export class Background {
     return { commands, tasks: list.filter(({ kind }) => kind !== 'timer').length - commands }
   }
 
+  /** What a settled session goes on with: what ends by itself, or else only commands. A timer that is set does nothing yet. */
+  goesOn(task: AcpTask): 'tasks' | 'commands' | undefined {
+    const live = this.host.lives.get(task.summary.id)
+    if (!live) return undefined
+    const count = this.count(task)
+    // Some wires know that something goes on, and nothing of what.
+    if (!count) return live.wire.hasRunningExecution ? 'tasks' : undefined
+    return count.tasks ? 'tasks' : count.commands ? 'commands' : undefined
+  }
+
   /**
    * Stops one piece alone. It stays listed until the harness no longer reports it: a stop that was sent is not one that
    * took effect. `false`: it is not there, cannot be stopped alone, or the harness refused.

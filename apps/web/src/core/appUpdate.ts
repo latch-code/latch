@@ -38,7 +38,9 @@ export const UPDATE_COPY = defineCopy(
         counts.unknown && `结果未知 ${counts.unknown}`,
         counts.queued && `排队 ${counts.queued}`,
         counts.terminals && `终端命令 ${counts.terminals}`,
+        counts.backgroundTasks && `后台任务 ${counts.backgroundTasks}`,
         counts.services && `本地服务 ${counts.services}（随终端结束）`,
+        counts.backgroundCommands && `后台命令 ${counts.backgroundCommands}（随安装结束）`,
       ]
         .filter(Boolean)
         .join(' · '),
@@ -105,10 +107,16 @@ export const UPDATE_COPY = defineCopy(
         counts.unknown && `${formatNumber(counts.unknown)} unresolved`,
         counts.queued && `${formatNumber(counts.queued)} queued`,
         counts.terminals && plural(counts.terminals, { one: '{n} terminal command', other: '{n} terminal commands' }),
+        counts.backgroundTasks && plural(counts.backgroundTasks, { one: '{n} background task', other: '{n} background tasks' }),
         counts.services
           && plural(counts.services, {
             one: '{n} local service ends with the terminal',
             other: '{n} local services end with the terminal',
+          }),
+        counts.backgroundCommands
+          && plural(counts.backgroundCommands, {
+            one: '{n} background command ends with the install',
+            other: '{n} background commands end with the install',
           }),
       ]
         .filter(Boolean)

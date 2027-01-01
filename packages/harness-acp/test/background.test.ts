@@ -4,7 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { HARNESS_PROFILES, type HarnessProfile } from '../src/profiles/index.ts'
 import { BACKGROUND_UPDATE } from '../src/protocol.ts'
 import type { AcpDialect, DialectIo } from '../src/wires/dialect.ts'
-import { fakeAgent, settled } from './helpers/fake-bridge.ts'
+import { fakeAgent, settled, until } from './helpers/fake-bridge.ts'
 
 const SECRET = `lmg1.${'s'.repeat(43)}`
 
@@ -18,14 +18,14 @@ async function fixture(dialect: Partial<AcpDialect> = {}) {
     ...grok,
     dialect: given => {
       io = given
-      return {
+      const own: AcpDialect = {
         support: () => ({}),
         prompt: params => {
           acpSessionId = params.sessionId
           return params
         },
-        ...dialect,
       }
+      return Object.defineProperties(own, Object.getOwnPropertyDescriptors(dialect))
     },
   })
   onTestFinished(() => void profiles.set('grok', grok))
@@ -84,6 +84,31 @@ describe('work a harness goes on with in the background', () => {
     await bridge.close()
     for (const file of await readdir(fake.dataDir, { recursive: true }))
       expect(await readFile(join(fake.dataDir, file), 'utf8').catch(() => '')).not.toContain('a command of its own')
+  })
+
+  it('counts a settled session by what ends by itself before its commands, and no timer', async () => {
+    let goesOn = false
+    const { fake, bridge, id, report } = await fixture({
+      get working() {
+        return goesOn
+      },
+    })
+    const counts = (over = {}) => ({ running: 0, waiting: 0, backgroundTasks: 0, backgroundCommands: 0, ...over })
+    const [command, timer, task] = ['command', 'timer', 'task'].map(kind => ({ id: kind, kind, label: kind }))
+    goesOn = true
+    // It says that something goes on, and not what.
+    expect(bridge.activityCounts!()).toEqual(counts({ backgroundTasks: 1 }))
+    report(timer)
+    expect(bridge.activityCounts!()).toEqual(counts())
+    report(timer, command)
+    expect(bridge.activityCounts!()).toEqual(counts({ backgroundCommands: 1 }))
+    report(timer, command, task)
+    expect(bridge.activityCounts!()).toEqual(counts({ backgroundTasks: 1 }))
+    await fake.prompt(bridge, id, `steps ${JSON.stringify([{ wait: 5_000 }])}`)
+    await until(bridge, id, detail => detail.summary.status === 'running')
+    expect(bridge.activityCounts!()).toEqual(counts({ running: 1 }))
+    expect((await bridge.detail(id)).summary.background).toEqual({ commands: 1, tasks: 1 })
+    await bridge.cancel(id)
   })
 
   it('says that a piece is being stopped until the harness no longer lists it', async () => {

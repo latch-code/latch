@@ -370,8 +370,8 @@ function planFor(release, host) {
   return same && host.protocol >= release.minHostProtocol ? 'app' : 'host'
 }
 
-/** What holds an install back: everything but the local services, which only end with the terminals that run them. */
-const blocking = busy => busy.running + busy.waiting + busy.unknown + busy.queued + busy.terminals
+/** What holds an install back: everything but local services and commands in the background, which may never end. */
+const blocking = busy => busy.running + busy.waiting + busy.unknown + busy.queued + busy.terminals + busy.backgroundTasks
 
 /** Applied plugin packages, still on, whose format the coming version does not load. */
 function incompatiblePlugins(release, host) {
@@ -386,7 +386,7 @@ function parseHostStatus(value) {
   if (!plainObject(value) || !plainObject(value.busy) || !plainObject(value.window)) return undefined
   const count = item => Number.isInteger(item) && item >= 0
   const { running, waiting, unknown } = value.busy
-  const extra = ['queued', 'terminals', 'services'].map(key => value.busy[key] ?? 0)
+  const extra = ['queued', 'terminals', 'services', 'backgroundTasks', 'backgroundCommands'].map(key => value.busy[key] ?? 0)
   if (![running, waiting, unknown, ...extra].every(count) || typeof value.window.open !== 'boolean') return undefined
   if (typeof value.version !== 'string' || !Number.isInteger(value.protocol)) return undefined
   const plugin = item =>
@@ -397,7 +397,16 @@ function parseHostStatus(value) {
     open: value.window.open,
     version: value.version,
     protocol: value.protocol,
-    busy: { running, waiting, unknown, queued: extra[0], terminals: extra[1], services: extra[2] },
+    busy: {
+      running,
+      waiting,
+      unknown,
+      queued: extra[0],
+      terminals: extra[1],
+      services: extra[2],
+      backgroundTasks: extra[3],
+      backgroundCommands: extra[4],
+    },
     plugins: value.plugins.map(item => ({
       id: item.id,
       name: item.name,
@@ -423,7 +432,16 @@ function createHostGate({ request, activity }) {
       open: false,
       version: counts.version,
       protocol: counts.protocol ?? 0,
-      busy: { running: counts.running, waiting: counts.waiting, unknown: 0, queued: 0, terminals: 0, services: 0 },
+      busy: {
+        running: counts.running,
+        waiting: counts.waiting,
+        unknown: 0,
+        queued: 0,
+        terminals: 0,
+        services: 0,
+        backgroundTasks: counts.backgroundTasks ?? 0,
+        backgroundCommands: counts.backgroundCommands ?? 0,
+      },
       plugins: [],
       held: [],
       window: false,

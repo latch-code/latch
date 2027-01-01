@@ -1175,7 +1175,7 @@ function startUpdates({ proxy, supervisor, preferences }) {
       if (!checked?.ok) return undefined
       const { info } = checked
       const activity = info.activity ?? { running: info.activeSessions ?? 0, waiting: 0 }
-      return { running: activity.running, waiting: activity.waiting, version: info.version, protocol: info.protocol }
+      return { ...activity, version: info.version, protocol: info.protocol }
     },
   })
   const updater = updates.createUpdater({

@@ -77,6 +77,7 @@ import {
   selectConversationText,
   selectRows,
   type ConversationSelection,
+  type ActivityCounts,
   type DriverTaskHead,
   type RowSelection,
   type SelectedRows,
@@ -733,14 +734,21 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return largestSessions(this.store.sizes(), this.state.tasks, limit)
   }
 
-  activityCounts(): { running: number; waiting: number } {
+  activityCounts(): ActivityCounts {
     let running = 0
     let waiting = 0
+    let backgroundTasks = 0
+    let backgroundCommands = 0
     for (const task of Object.values(this.state.tasks)) {
       if (task.summary.status === 'running') running++
       else if (task.summary.status === 'waiting-approval') waiting++
+      else {
+        const goesOn = this.background.goesOn(task)
+        if (goesOn === 'tasks') backgroundTasks++
+        else if (goesOn === 'commands') backgroundCommands++
+      }
     }
-    return { running, waiting }
+    return { running, waiting, backgroundTasks, backgroundCommands }
   }
 
   start(): Promise<void> {

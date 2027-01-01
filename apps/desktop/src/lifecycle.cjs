@@ -48,6 +48,8 @@ const UNANSWERED_LIMIT = 3
 
 /** On battery the Mac is kept awake only while a session runs, for at most this long at a time. */
 const BATTERY_LIMIT_MS = 60 * 60 * 1000
+/** How long commands in the background, which may never end, keep the Mac awake once nothing else does. */
+const COMMANDS_LIMIT_MS = 2 * 60 * 60 * 1000
 /**
  * 「到点前后保持唤醒」: from this long before a scheduled time of an Agent that asked for it, until its run settles, but
  * never longer than lead plus hold in one go (the Host's apps/host/src/computer.ts has the same numbers).
@@ -283,13 +285,21 @@ function scheduleOf(info) {
   return { ...(next ? { next } : {}), running: wake.running }
 }
 
+/** Settled sessions whose Harness goes on by itself, from a Host that counts them. */
+function backgroundOf(activity = {}) {
+  const count = key => (Number.isInteger(activity[key]) && activity[key] > 0 ? activity[key] : 0)
+  return { backgroundTasks: count('backgroundTasks'), backgroundCommands: count('backgroundCommands') }
+}
+
 function activityOf(info) {
   const schedule = scheduleOf(info)
-  if (!info) return { running: 0, waiting: 0, schedule }
-  if (plainObject(info.activity) && Number.isInteger(info.activity.running) && Number.isInteger(info.activity.waiting))
-    return { running: info.activity.running, waiting: info.activity.waiting, schedule }
+  if (!info) return { running: 0, waiting: 0, ...backgroundOf(), schedule }
+  if (plainObject(info.activity) && Number.isInteger(info.activity.running) && Number.isInteger(info.activity.waiting)) {
+    const { running, waiting } = info.activity
+    return { running, waiting, ...backgroundOf(info.activity), schedule }
+  }
   // Older Hosts report one count; it is treated as running sessions.
-  return { running: Number.isInteger(info.activeSessions) ? info.activeSessions : 0, waiting: 0, schedule }
+  return { running: Number.isInteger(info.activeSessions) ? info.activeSessions : 0, waiting: 0, ...backgroundOf(), schedule }
 }
 
 /**
@@ -622,6 +632,9 @@ function createHostSupervisor(options) {
       const activity = activityOf(result.info)
       if (activity.running + activity.waiting > 0)
         return { ok: false, error: 'host-busy', message: '有会话正在运行或等待审批，结束后再重新启动 Host。' }
+      // Commands left running do not hold it: one that never ends would for good.
+      if (activity.backgroundTasks > 0)
+        return { ok: false, error: 'host-busy', message: '有会话仍在后台工作，结束或停止后再重新启动 Host。' }
       if (result.info.terminals || result.info.restartBlocked)
         return { ok: false, error: 'host-busy', message: '仍有终端、排队的消息或未完成的操作。请先关闭终端或等操作完成，再重新启动。' }
       stopping = true
@@ -731,10 +744,11 @@ function createHostSupervisor(options) {
 }
 
 /**
- * Keeps the Mac from idle sleep while the Host has work: on power while a session runs or an approval waits; on battery
- * only while a session runs, for at most an hour at a time (the hour starts again once no session runs or power
- * returns). The blocker is Electron's powerSaveBlocker with 'prevent-app-suspension', which holds an assertion against
- * idle system sleep and lets the display sleep. Closing the lid still puts a Mac without an external display to sleep.
+ * Keeps the Mac from idle sleep while the Host has work: on power while a session runs, works in the background or waits
+ * for an approval, and for two hours after that while commands are left running; on battery only while a session runs or
+ * works in the background, for at most an hour at a time (the hour starts again once none does or power returns). The
+ * blocker is Electron's powerSaveBlocker with 'prevent-app-suspension', which holds an assertion against idle system
+ * sleep and lets the display sleep. Closing the lid still puts a Mac without an external display to sleep.
  *
  * Apart from that switch, an Agent's 「到点前后保持唤醒」 holds the same assertion from two minutes before its scheduled
  * time until the run settles, at most 32 minutes in one go, on power or battery. The Host says only when (host-info's
@@ -750,11 +764,12 @@ function createKeepAwake({
   onChange = /** @type {(view: unknown) => void} */ (() => {}),
 }) {
   let on = enabled
-  let activity = { running: 0, waiting: 0 }
+  let activity = { running: 0, waiting: 0, backgroundTasks: 0, backgroundCommands: 0 }
   /** @type {{ next?: string, running: number }} */
   let schedule = { running: 0 }
   let blockerId
   let batterySince
+  let commandsSince
   let batteryLimitReached = false
   let scheduleSince
   let scheduleLimitReached = false
@@ -767,7 +782,7 @@ function createKeepAwake({
     return {
       enabled: on,
       active,
-      cause: !active ? null : busy ? (activity.running > 0 ? 'running' : 'waiting') : 'schedule',
+      cause: !active ? null : !busy ? 'schedule' : activity.running === 0 && activity.waiting > 0 ? 'waiting' : 'running',
       power: onBattery() ? 'battery' : 'ac',
       batteryLimitReached,
       scheduleLimitReached,
@@ -797,11 +812,16 @@ function createKeepAwake({
     const at = now()
     const waits = []
     const battery = onBattery()
-    if (!battery || activity.running === 0) {
+    const working = activity.running + activity.backgroundTasks > 0
+    if (!battery || !working) {
       batterySince = undefined
       batteryLimitReached = false
     }
-    let want = on && (battery ? activity.running > 0 && !batteryLimitReached : activity.running + activity.waiting > 0)
+    if (working || activity.waiting > 0 || activity.backgroundCommands === 0) commandsSince = undefined
+    else commandsSince ??= at
+    const commandsLeft = commandsSince === undefined ? 0 : commandsSince + COMMANDS_LIMIT_MS - at
+    let want = on && (battery ? working && !batteryLimitReached : working || activity.waiting > 0 || commandsLeft > 0)
+    if (want && commandsLeft > 0) waits.push(commandsLeft)
     if (want && battery) {
       batterySince ??= at
       const left = batterySince + BATTERY_LIMIT_MS - at
@@ -839,7 +859,7 @@ function createKeepAwake({
     view,
     /** From host-info over host.sock; zero when the Host is not running. */
     setActivity(next) {
-      activity = { running: Math.max(0, next.running), waiting: Math.max(0, next.waiting) }
+      activity = { running: Math.max(0, next.running), waiting: Math.max(0, next.waiting), ...backgroundOf(next) }
       if (next.schedule)
         schedule = { ...(next.schedule.next ? { next: next.schedule.next } : {}), running: Math.max(0, next.schedule.running) }
       evaluate()
@@ -1013,6 +1033,7 @@ module.exports = {
   LIFECYCLE_CHANNELS,
   CRASH_LIMIT,
   BATTERY_LIMIT_MS,
+  COMMANDS_LIMIT_MS,
   SCHEDULE_LEAD_MS,
   SCHEDULE_HOLD_MS,
   DESKTOP_REPORT_MS,

@@ -80,15 +80,13 @@ describe('the update area', () => {
   })
 
   it('waits in amber for the sessions it names, with a way to see them and to cancel', () => {
-    const html = render(
-      view({ state: 'waiting', release, waiting: { count: 3, running: 1, waiting: 1, unknown: 0, queued: 0, terminals: 1, services: 2 } }),
-      {
-        onOpenSession: () => {},
-      },
-    )
+    const sessions = { running: 1, waiting: 1, unknown: 0, queued: 0, backgroundTasks: 1, backgroundCommands: 1 }
+    const html = render(view({ state: 'waiting', release, waiting: { count: 4, ...sessions, terminals: 1, services: 2 } }), {
+      onOpenSession: () => {},
+    })
     expect(html).toContain('data-tone="waiting"')
-    expect(html).toContain('等 3 项结束')
-    expect(html).toContain('运行中 1 · 需要你处理 1 · 终端命令 1 · 本地服务 2（随终端结束）')
+    expect(html).toContain('等 4 项结束')
+    expect(html).toContain('运行中 1 · 需要你处理 1 · 终端命令 1 · 后台任务 1 · 本地服务 2（随终端结束） · 后台命令 1（随安装结束）')
     expect(html).toContain('查看')
     expect(html).toContain('取消')
     expect(primaries(html)).toEqual([])

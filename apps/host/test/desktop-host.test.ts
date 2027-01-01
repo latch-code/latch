@@ -396,6 +396,13 @@ describe('desktop Host launch', () => {
     expect(busy.notice?.split('\n')[0]).toBe('检测到新的构建，但有会话正在运行或等待审批，未重启 Host；结束后在 Latch 中点「重启 Latch」。')
     expect(alive(first.pid)).toBe(true)
 
+    // Subagents that go on after their turn are work too, for a plain stop as well; commands left running are not.
+    await writeFile(join(dataDir, 'busy.json'), JSON.stringify({ running: 0, waiting: 0, backgroundTasks: 1, backgroundCommands: 1 }))
+    expect(await runStop(options.args, stopIo, first.instanceId)).toBe(1)
+    expect(stopIo.error).toHaveBeenLastCalledWith(expect.stringContaining('有 1 个会话仍在后台工作'))
+    expect((await ensureDesktopHost(options, { script })).notice).toContain('有会话仍在后台工作，未重启 Host')
+    expect(alive(first.pid)).toBe(true)
+
     for (const extra of [{ terminals: 1 }, { restartBlocked: true }]) {
       await writeFile(join(dataDir, 'busy.json'), JSON.stringify({ running: 0, waiting: 0, ...extra }))
       expect(await runStop([...options.args, '--reason', 'restart'], stopIo, first.instanceId)).toBe(1)
