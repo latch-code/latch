@@ -3,6 +3,8 @@ package codes.latch.android.model
 import androidx.compose.runtime.Immutable
 import codes.latch.core.PendingWriteRecord
 import codes.latch.core.ProjectRequests
+import codes.latch.core.RichBlock
+import codes.latch.core.RichMarkdownEngine
 import codes.latch.core.SecurityText
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -25,7 +27,22 @@ data class ProjectAgent(val id: String, val name: String, val revision: Long, va
 
 @Immutable
 data class ProjectMessage(val id: String, val text: String, val mine: Boolean, val outside: Boolean, val streaming: Boolean,
-                          val returnedSessionId: String? = null)
+                          val returnedSessionId: String? = null, private val tail: Boolean = false) {
+  /** Its beginning is missing. */
+  internal val cut: Boolean
+    get() = tail || text.length > SHOWN
+
+  /** Only the coordinator's own replies are laid out. What you wrote, outside material and the end of an over-long reply stay as written. */
+  internal fun blocks(): List<RichBlock> = when {
+    mine || outside || cut -> emptyList()
+    streaming -> RichMarkdownEngine.parseGrowing(text, id)
+    else -> RichMarkdownEngine.parseSettled(text, id)
+  }
+
+  internal companion object {
+    const val SHOWN = 64_000
+  }
+}
 
 @Immutable
 data class ProjectLead(
@@ -125,11 +142,16 @@ data class ProjectDetail(
   companion object {
     fun read(value: JsonObject, access: ProjectAccess, questions: List<QuestionCardItem>, approvals: List<ApprovalCardItem>): ProjectDetail? {
       val lead = ProjectLead.parse(value, access.full) ?: return null
-      val messages = value.rows("messages").mapNotNull { row ->
+      val firstCut = value.count("olderEnd") != null
+      val messages = value.rows("messages").mapIndexedNotNull { index, row ->
         val outside = row.flag("outside")
+        val text = row.word("text") ?: return@mapIndexedNotNull null
+        val streaming = row.flag("streaming")
         ProjectMessage(
-          row.word("id") ?: return@mapNotNull null, row.word("text") ?: return@mapNotNull null,
-          row.word("role") == "user" && !outside, outside, row.flag("streaming"), row.word("returnedSessionId").takeIf { outside },
+          row.word("id") ?: return@mapIndexedNotNull null, text,
+          row.word("role") == "user" && !outside, outside, streaming, row.word("returnedSessionId").takeIf { outside },
+          // The Host puts "…" before a growing reply it cut, and leaves at least 4,000 characters. A shorter one begins with its own.
+          tail = index == 0 && firstCut || streaming && text.length >= 4_000 && text.startsWith("…"),
         )
       }.distinctBy { it.id }
       val notes = value.rows("memories").mapNotNull { note ->
@@ -372,6 +394,17 @@ data class RoomPost(
   internal val open: Boolean
     get() = if (remote != null) remote in OPEN_REMOTE else status in OPEN_LOCAL
 
+  /**
+   * [words] laid out: a reply as on a conversation page, your own only where they hold complete code. Made with the page,
+   * before it shows, so a row is measured once.
+   */
+  internal val blocks: List<RichBlock> = when {
+    kind == "system" || words.isEmpty() -> emptyList()
+    mine -> RichMarkdownEngine.parseTyped(words, id)
+    open -> RichMarkdownEngine.parseGrowing(words, id)
+    else -> RichMarkdownEngine.parseSettled(words, id)
+  }
+
   internal val cancelled: Boolean
     get() = (remote ?: status) == "cancelled"
 
@@ -502,15 +535,16 @@ internal fun roomRows(posts: List<RoomPost>, folding: RoomFolding, opened: Set<S
 }
 
 /**
- * The row and its top where the list has to stand for its new [rows], from what was [seen] down the page before. Null where
- * it stays by itself, because its first row is still there. A folded message leaves its place to its round's row, in sight.
+ * The row and its top where the list has to stand for its new [rows], from what was [seen] down the page before and how far
+ * the list itself [moved] down since. Null where it stays by itself, because it did not move and its first row is still there.
+ * A folded message leaves its place to its round's row, in sight.
  */
-internal fun roomPlace(rows: List<RoomRow>, seen: List<Pair<Any, Int>>): Pair<Int, Int>? {
+internal fun roomPlace(rows: List<RoomRow>, seen: List<Pair<Any, Int>>, moved: Int = 0): Pair<Int, Int>? {
   for ((key, top) in seen) {
     val row = rows.indexOfFirst { it.key == key }
-    if (row >= 0) return if (key == seen.first().first) null else row to top
+    if (row >= 0) return if (moved == 0 && key == seen.first().first) null else row to top - moved
     val fold = rows.indexOfFirst { it is RoomRow.Fold && it.fold.messages.any { id -> "p:$id" == key } }
-    if (fold >= 0) return fold to maxOf(0, top)
+    if (fold >= 0) return fold to maxOf(0, top - moved)
   }
   return null
 }
@@ -548,7 +582,7 @@ data class ProjectRoomPage(
   val questions: List<QuestionCardItem> = emptyList(),
 ) {
   companion object {
-    fun read(value: JsonObject, questions: List<QuestionCardItem> = emptyList()): ProjectRoomPage {
+    fun read(value: JsonObject): ProjectRoomPage {
       // The message of a member on this computer stays `running` while it waits. Only the room's speakers tell.
       val waiting = (value["room"] as? JsonObject)?.rows("activeSpeakers").orEmpty()
         .filter { it.flag("waitingApproval") }.mapNotNull { it.word("messageId") }.toSet()
@@ -579,7 +613,7 @@ data class ProjectRoomPage(
           waiting = id in waiting || remote == "waiting-approval",
         )
       }.distinctBy { it.id }
-      return ProjectRoomPage(messages, value.flag("hasOlder") && messages.isNotEmpty(), questions)
+      return ProjectRoomPage(messages, value.flag("hasOlder") && messages.isNotEmpty())
     }
   }
 }

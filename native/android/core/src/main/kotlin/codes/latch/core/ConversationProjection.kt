@@ -616,6 +616,7 @@ data class RichListItem(
 
 object RichMarkdownEngine {
   private val settledCache = BoundedLruCache<String, List<RichBlock>>(256)
+  private val TYPED_FENCE = Regex("^(`{3,})[^`]*$")
   private val FILE_PATH_CANDIDATE = Regex("^(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+(?:#L\\d+(?:-L?\\d+)?)?$|^[A-Za-z0-9._-]+\\.(?:kt|kts|swift|ts|tsx|js|jsx|json|md|py|go|rs|toml|yaml|yml|css|html|sh|xml|sql|gradle)$")
 
   fun clearCache() = settledCache.clear()
@@ -715,11 +716,78 @@ object RichMarkdownEngine {
     if (markdown.isEmpty()) return emptyList()
     val cacheKey = "$turnId:${markdown.length}:${markdown.hashCode()}"
     settledCache.get(cacheKey)?.let { return it }
-    val built = buildRichBlocks(MarkdownParser.parseFull(markdown), keyPrefix = turnId.ifEmpty { "blk" }, cacheSyntax = true)
+    val built = parseGrowing(markdown, turnId)
     if (markdown.length <= 65_536) {
       settledCache.put(cacheKey, built)
     }
     return built
+  }
+
+  /**
+   * A reply still being written. No version of it is kept. Its blocks equal those of [parseSettled], so what is
+   * complete stays on screen untouched when the reply ends.
+   */
+  fun parseGrowing(markdown: String, turnId: String = ""): List<RichBlock> =
+    buildRichBlocks(MarkdownParser.parseFull(markdown), keyPrefix = turnId.ifEmpty { "blk" }, cacheSyntax = true)
+
+  /**
+   * What a person typed: only complete code blocks are laid out, the rest stays as typed. As in the web's `fencedParts`,
+   * a line of at least three backticks opens a block and only a line of at least as many closes it.
+   */
+  fun parseTyped(text: String, id: String): List<RichBlock> {
+    val lines = text.split('\n')
+    val out = ArrayList<RichBlock>()
+    fun prose(from: Int, to: Int) {
+      val part = lines.subList(from, to).joinToString("\n").removePrefix("\n").removeSuffix("\n")
+      if (part.isNotBlank()) out.add(RichBlock.Paragraph("$id:p:${out.size}:${part.hashCode()}", listOf(InlineRun.Plain(part)), part))
+    }
+    var prose = 0
+    var at = 0
+    // No fence this wide is closed any more, so later ones are not searched for again.
+    var unclosed = Int.MAX_VALUE
+    while (at < lines.size) {
+      val fence = TYPED_FENCE.matchEntire(lines[at])?.groupValues?.get(1)?.length
+      if (fence == null || fence >= unclosed) {
+        at++
+        continue
+      }
+      val end = (at + 1 until lines.size).firstOrNull { line ->
+        val run = lines[line].trimEnd()
+        run.length >= fence && run.all { it == '`' }
+      }
+      if (end == null) {
+        unclosed = fence
+        continue
+      }
+      prose(prose, at)
+      val language = lines[at].substring(fence).trim()
+      out.add(codeFence(id, out.size, MarkdownBlock.CodeFence(language, lines.subList(at + 1, end).joinToString("\n"), closed = true), cacheSyntax = true))
+      prose = end + 1
+      at = prose
+    }
+    if (out.isEmpty()) return listOf(RichBlock.Paragraph("$id:p:0:${text.hashCode()}", listOf(InlineRun.Plain(text)), text))
+    prose(prose, lines.size)
+    return out
+  }
+
+  private fun codeFence(keyPrefix: String, idx: Int, block: MarkdownBlock.CodeFence, cacheSyntax: Boolean): RichBlock.CodeFence {
+    val lines = block.code.split('\n')
+    val preview = if (lines.size > 18) lines.take(18).joinToString("\n") else block.code
+    val shouldCache = cacheSyntax && block.closed
+    val previewSpans = SyntaxHighlighter.tokenize(preview, block.language, cacheable = shouldCache)
+    val fullSpans = if (lines.size <= 18) previewSpans else if (shouldCache && block.code.length <= 24_000) {
+      SyntaxHighlighter.tokenize(block.code, block.language, cacheable = true)
+    } else null
+    return RichBlock.CodeFence(
+      stableKey = "$keyPrefix:code:$idx:${block.language}:${block.closed}:${block.code.hashCode()}",
+      language = block.language,
+      code = block.code,
+      closed = block.closed,
+      lineCount = lines.size,
+      previewCode = preview,
+      previewSpans = previewSpans,
+      fullSpans = fullSpans,
+    )
   }
 
   internal fun buildRichBlocks(
@@ -756,29 +824,13 @@ object RichMarkdownEngine {
             closed = block.closed,
           )
         } else {
-          val lines = block.code.split('\n')
-          val preview = if (lines.size > 18) lines.take(18).joinToString("\n") else block.code
-          val shouldCache = cacheSyntax && block.closed
-          val previewSpans = SyntaxHighlighter.tokenize(preview, block.language, cacheable = shouldCache)
-          val fullSpans = if (lines.size <= 18) previewSpans else if (shouldCache && block.code.length <= 24_000) {
-            SyntaxHighlighter.tokenize(block.code, block.language, cacheable = true)
-          } else null
-          RichBlock.CodeFence(
-            stableKey = "$keyPrefix:code:$idx:${block.language}:${block.closed}:${block.code.hashCode()}",
-            language = block.language,
-            code = block.code,
-            closed = block.closed,
-            lineCount = lines.size,
-            previewCode = preview,
-            previewSpans = previewSpans,
-            fullSpans = fullSpans,
-          )
+          codeFence(keyPrefix, idx, block, cacheSyntax)
         }
       }
       is MarkdownBlock.MermaidFence -> layoutMermaid("$keyPrefix:mmd:$idx:${block.source.hashCode()}", block)
       is MarkdownBlock.Table ->
         RichBlock.Table(
-          stableKey = "$keyPrefix:tbl:$idx:${block.headers.hashCode()}:${block.rows.size}",
+          stableKey = "$keyPrefix:tbl:$idx:${block.headers.hashCode()}:${block.rows.hashCode()}",
           headers = block.headers.map(::parseInline),
           rows = block.rows.map { r -> r.map(::parseInline) },
         )

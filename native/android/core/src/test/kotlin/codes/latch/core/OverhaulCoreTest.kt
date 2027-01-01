@@ -210,6 +210,70 @@ class OverhaulCoreTest {
   }
 
   @Test
+  fun aGrowingReplyOnlyChangesAtItsEnd() {
+    val reply = """
+      **结论：** 可以合入。
+
+      ## 核对
+      1. 断线重连
+      2. 新回复到达
+      - [x] 展开过程
+
+      ```kotlin
+      fun keep() = Unit
+
+      val end = true
+      ```
+      结果如下
+      | 场景 | 结果 |
+      | --- | --- |
+      | 新回复 | **不动** |
+
+      > 只剩横竖屏。
+
+      见 [说明](https://example.com) 与 `RoomReader.kt`。
+    """.trimIndent()
+    val readings = (1..reply.length).map { RichMarkdownEngine.parseGrowing(reply.take(it), "m1") }
+    // The last two, because a lone "2" is a line of its own until the rest of "2. …" makes it part of the list above.
+    readings.zipWithNext { before, after -> assertEquals(before.dropLast(2), after.take((before.size - 2).coerceAtLeast(0))) }
+    // What is drawn is kept by a block's key, so new words have to change it.
+    readings.zipWithNext { before, after ->
+      for ((old, new) in before.zip(after)) if (old.stableKey == new.stableKey) assertEquals(old, new)
+    }
+    val settled = RichMarkdownEngine.parseSettled(reply, "m1")
+    assertEquals(settled, readings.last())
+    assertEquals(
+      listOf("Paragraph", "Heading", "OrderedList", "BulletList", "CodeFence", "Paragraph", "Table", "Quote", "Paragraph"),
+      settled.map { it::class.simpleName },
+    )
+    assertEquals(settled.size, settled.map { it.stableKey }.toSet().size)
+  }
+
+  @Test
+  fun typedWordsOnlyLayOutCompleteCodeBlocks() {
+    fun shown(text: String) = RichMarkdownEngine.parseTyped(text, "m1").map { block ->
+      when (block) {
+        is RichBlock.CodeFence -> block.language + "|" + block.code
+        is RichBlock.Paragraph -> block.runs.joinToString("") { (it as InlineRun.Plain).text }
+        else -> error("$block")
+      }
+    }
+    for (typed in listOf(
+      "plain `code` **text**\n\n# not a heading\n- not a list\n",
+      "看这个\n```ts\nopen",
+      "  ```\nindented\n  ```",
+      "```a`b\nnot a fence\n```",
+    )) assertEquals(listOf(typed), shown(typed))
+    assertEquals(listOf("before", "ts|let i = 0", "after"), shown("before\n```ts\nlet i = 0\n```\nafter"))
+    assertEquals(listOf("前文", "|a\n\nb", "\n后文"), shown("前文\n\n```\na\n\nb\n```\n\n\n后文\n"))
+    assertEquals("a shorter run does not close it", listOf("|a\n```"), shown("````\na\n```\n````"))
+    assertEquals("only what closes is a block", listOf("````\nopen", "|a", "b"), shown("````\nopen\n```\na\n```  \nb"))
+    assertEquals("never an interactive card", listOf("latch-ui|{}"), shown("```latch-ui\n{}\n```"))
+    val two = RichMarkdownEngine.parseTyped("```\na\n```\n```\na\n```", "m1")
+    assertEquals(2, two.map { it.stableKey }.toSet().size)
+  }
+
+  @Test
   fun syntaxHighlighterAndMermaidLayeredDagCoverAllFamilies() {
     val ktCode = """
       @Immutable

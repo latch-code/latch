@@ -1,7 +1,9 @@
 package codes.latch.android.model
 
 import codes.latch.android.ui.roomProgress
+import codes.latch.core.InlineRun
 import codes.latch.core.ProjectRequests
+import codes.latch.core.RichBlock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -123,6 +125,9 @@ class ProjectRoomCollaborationTest {
     assertEquals(1 to 40, roomPlace(rows, listOf(key("a1") to 40, key("b1") to 500)))
     assertEquals("past its start, the round's row comes into sight", 1 to 0, roomPlace(rows, listOf(key("b1") to -500, key("a2") to 200)))
     assertEquals("a round's row is named anew when its question leaves the page", 2 to 90, roomPlace(rows, listOf("f:gone" to -20, key("a2") to 90)))
+    assertEquals("the list itself moved down", 0 to -94, roomPlace(rows, listOf(key("you1") to -10, key("a1") to 90), 84))
+    assertEquals("and back up", 2 to 174, roomPlace(rows, listOf("f:gone" to -20, key("a2") to 90), -84))
+    assertEquals("a round's row stays in sight all the same", 1 to 0, roomPlace(rows, listOf(key("b1") to 40), 84))
     assertNull(roomPlace(rows, listOf(key("gone") to 0)))
     assertNull(roomPlace(rows, emptyList()))
   }
@@ -146,6 +151,75 @@ class ProjectRoomCollaborationTest {
     assertEquals("（本轮未完成：failed）", post("（本轮未完成：failed）", null).words)
     assertEquals("写到一半", post("写到一半", "额度用完了。").words)
     assertEquals("（本轮未完成：cancelled）", post("（本轮未完成：cancelled）", null, "cancelled").words)
+  }
+
+  @Test
+  fun repliesAreLaidOutAndYourOwnWordsStayAsTyped() {
+    fun post(kind: String, text: String, status: String? = null, error: String? = null) = ProjectRoomPage.read(buildJsonObject {
+      putJsonArray("messages") {
+        addJsonObject {
+          put("id", id("a1"))
+          put("text", text)
+          if (status != null) put("status", status)
+          if (error != null) put("error", error)
+          putJsonObject("author") { put("kind", kind) }
+        }
+      }
+    }).messages.single()
+    fun kinds(post: RoomPost) = post.blocks.map { it::class.simpleName }
+
+    val text = "**结论**\n\n- 第一项\n\n```ts\nconst a = 1\n```"
+    val reply = post("agent", text, "completed")
+    assertEquals(listOf("Paragraph", "BulletList", "CodeFence"), kinds(reply))
+    assertEquals(listOf(InlineRun.Bold("结论")), (reply.blocks.first() as RichBlock.Paragraph).runs)
+    assertEquals("a reply that ends changes nothing on screen", post("agent", text, "running").blocks, reply.blocks)
+
+    val mine = post("person", text)
+    assertEquals(listOf("Paragraph", "CodeFence"), kinds(mine))
+    assertEquals(listOf(InlineRun.Plain("**结论**\n\n- 第一项")), (mine.blocks.first() as RichBlock.Paragraph).runs)
+
+    assertEquals("the line itself is drawn", emptyList<String>(), kinds(post("system", "已停下 **这一步**")))
+    assertEquals(emptyList<String>(), kinds(post("agent", "（本轮未完成：failed）", "failed", "额度用完了。")))
+    assertEquals(listOf("Paragraph", "CodeFence"), kinds(post("agent", "写到一半\n```ts\nconst a", "failed", "额度用完了。")))
+  }
+
+  @Test
+  fun onlyTheCoordinatorsOwnRepliesAreLaidOut() {
+    fun message(text: String, mine: Boolean = false, outside: Boolean = false, streaming: Boolean = false) =
+      ProjectMessage("m1", text, mine, outside, streaming)
+    val text = "**结论**\n- 第一项"
+    assertEquals(listOf("Paragraph", "BulletList"), message(text).blocks().map { it::class.simpleName })
+    assertEquals(message(text).blocks(), message(text, streaming = true).blocks())
+    assertTrue(message(text, mine = true).blocks().isEmpty())
+    assertTrue(message(text, outside = true).blocks().isEmpty())
+  }
+
+  @Test
+  fun aReplyWhoseBeginningIsMissingStaysAsWritten() {
+    fun cut(vararg texts: String, olderEnd: Int? = null, streaming: Boolean = false) = ProjectDetail.read(buildJsonObject {
+      put("projectId", "project")
+      put("revision", 1)
+      put("milestone", 1)
+      if (olderEnd != null) put("olderEnd", olderEnd)
+      putJsonArray("messages") {
+        for ((index, text) in texts.withIndex()) addJsonObject {
+          put("id", "m$index")
+          put("text", text)
+          put("streaming", streaming)
+        }
+      }
+    }, access, emptyList(), emptyList())!!.messages.map { it.cut to it.blocks().isEmpty() }
+    // Laid out from here, the code would turn into words and the words into code.
+    val rest = "const a = 1\n```\n**结论** " + "。".repeat(4_000)
+    val asWritten = true to true
+    val laidOut = false to false
+    assertEquals(listOf(laidOut, laidOut), cut(rest, "**好**"))
+    assertEquals("only the first one of a page can go on before it", listOf(asWritten, laidOut), cut(rest, "**好**", olderEnd = 900))
+    assertEquals(listOf(asWritten), cut("…$rest", streaming = true))
+    assertEquals(listOf(laidOut), cut(rest, streaming = true))
+    assertEquals("an ellipsis of its own", listOf(laidOut), cut("…好的。", streaming = true))
+    assertEquals(listOf(laidOut), cut("a".repeat(64_000)))
+    assertEquals(listOf(asWritten), cut("a".repeat(64_001)))
   }
 
   @Test
