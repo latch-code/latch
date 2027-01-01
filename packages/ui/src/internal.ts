@@ -176,8 +176,9 @@ function visibleWindow(): { top: number; left: number; width: number; height: nu
 /**
  * The one placement routine of every layer pinned to a trigger (menus, pickers, popovers, suggestions, tooltips).
  * Places `layer` (a fixed-position element, usually in the top layer) next to `anchor` now, on every resize or scroll
- * of the window or its visible part, and whenever the layer itself changes size (its content turns into a taller panel,
- * or it widens), until the returned function is called. It writes the position straight onto the element and sets
+ * of the window or its visible part, whenever the layer itself changes size (its content turns into a taller panel,
+ * or it widens), and as the anchor is pushed aside (a panel slides open beside it), until the returned function is
+ * called. It writes the position straight onto the element and sets
  * `data-side` to the side it chose and `data-align` to the edge it lines up with, which the entrance reads to grow out
  * of the trigger's corner. Collisions: it flips to the side with room, slides along the edge to stay 8px inside the
  * window, and a layer taller than the room on its side keeps inside with a max-height and scrolls within. Call it once
@@ -191,12 +192,14 @@ export function pinLayer(
 ): () => void {
   // Once placed, the layer prefers the side it is on, so content that changes height does not make it jump across.
   const box = anchor.getBoundingClientRect()
+  let stood = box
   const start = visibleWindow()
   let chosen: 'bottom' | 'top' =
     side === 'auto' ? (box.top - start.top > start.top + start.height - box.bottom ? 'top' : 'bottom') : side === 'top' ? 'top' : 'bottom'
   let settled = false
   const place = (initialTarget?: DOMRect, initialView?: ReturnType<typeof visibleWindow>) => {
     const target = initialTarget ?? anchor.getBoundingClientRect()
+    stood = target
     const view = initialView ?? visibleWindow()
     const margin = sizing === 'window' ? 0 : WINDOW_MARGIN
     if (sizing === 'anchor') layer.style.width = `${Math.min(target.width, Math.max(0, view.width - 2 * WINDOW_MARGIN))}px`
@@ -287,6 +290,16 @@ export function pinLayer(
   addEventListener('scroll', scrolled, true)
   window.visualViewport?.addEventListener('resize', replace)
   window.visualViewport?.addEventListener('scroll', replace)
+  // What pushes the anchor aside neither scrolls nor resizes the window, but what holds the anchor changes size on every
+  // frame of it. Most such changes (a reply that grows) leave the anchor where it stood.
+  const pushed = new ResizeObserver(() => {
+    const now = anchor.getBoundingClientRect()
+    if (!moved(stood, now)) return
+    place(now)
+    // A submenu stands beside this layer.
+    repositionPinnedLayers(layer)
+  })
+  for (const holder of holders(anchor)) pushed.observe(holder)
   // What the layer holds, not the layer: placing changes only the layer's own box (its max-height), which is not
   // watched, so a placement never reports itself back. Content swapped in is watched from its first report.
   // A frame later: placing can resize what is watched (a list as wide as its input), which must not loop back at once.
@@ -314,6 +327,7 @@ export function pinLayer(
     removeEventListener('scroll', scrolled, true)
     window.visualViewport?.removeEventListener('resize', replace)
     window.visualViewport?.removeEventListener('scroll', replace)
+    pushed.disconnect()
     cancelAnimationFrame(frame)
     resized?.disconnect()
     swapped?.disconnect()
@@ -325,6 +339,17 @@ export interface PointAnchor {
   getBoundingClientRect(): DOMRect
 }
 export const pointAnchor = (x: number, y: number): PointAnchor => ({ getBoundingClientRect: () => new DOMRect(x, y, 0, 0) })
+
+/** The elements `anchor` stands in, from its parent up to the page; none for a point. */
+function holders(anchor: Element | PointAnchor): Element[] {
+  const found: Element[] = []
+  for (let holder = anchor instanceof Element ? anchor.parentElement : null; holder; holder = holder.parentElement) found.push(holder)
+  return found
+}
+
+/** Whether a box stands elsewhere, or is larger or smaller. */
+const moved = (from: DOMRect, to: DOMRect) =>
+  from.left !== to.left || from.top !== to.top || from.right !== to.right || from.bottom !== to.bottom
 
 const pinnedLayers = new WeakMap<Element, () => void>()
 
@@ -338,14 +363,22 @@ export function repositionPinnedLayers(surface: Element): void {
  * layer pinned to it opened), until the returned function is called. A scroll elsewhere (the transcript following a
  * stream) leaves the anchor in place. So does a scroll that happened as the layer opened, such as focus or a click
  * scrolling an off-screen trigger into view: the browser reports it a frame later, after the anchor has settled.
+ * A list that changed size (the window turned, a panel slid open beside it) scrolls itself to hold its place, which is
+ * not the person scrolling away: the anchor counts from where that left it.
  */
 export function onAnchorScrolled(anchor: Element, onMove: () => void): () => void {
-  const origin = anchor.getBoundingClientRect()
+  let origin = anchor.getBoundingClientRect()
+  const sizes = new Map(holders(anchor).map(holder => [holder, [holder.clientWidth, holder.clientHeight]]))
   const scroll = (event: Event) => {
+    const scroller = event.target instanceof Document ? event.target.documentElement : event.target
     // Only a scroll of the page or of a container around the anchor can move it.
-    if (!(event.target instanceof Node) || !event.target.contains(anchor)) return
+    if (!(scroller instanceof Element) || !scroller.contains(anchor)) return
     const now = anchor.getBoundingClientRect()
-    if (Math.abs(now.top - origin.top) >= 1 || Math.abs(now.left - origin.left) >= 1) onMove()
+    const [width, height] = sizes.get(scroller) ?? []
+    if (width !== scroller.clientWidth || height !== scroller.clientHeight) {
+      sizes.set(scroller, [scroller.clientWidth, scroller.clientHeight])
+      origin = now
+    } else if (Math.abs(now.top - origin.top) >= 1 || Math.abs(now.left - origin.left) >= 1) onMove()
   }
   addEventListener('scroll', scroll, true)
   return () => {
