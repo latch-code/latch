@@ -19141,6 +19141,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         backgroundWork: true,
         forceStop: true,
         sessionWarm: true,
+        queueInterrupt: true,
         pinnedDefaults: true,
         worktreeLifecycle: true,
         worktreeCleanupReceipts: true,
@@ -24382,7 +24383,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function handleQueue(req: IncomingMessage, res: ServerResponse, caller: Caller, path: string, method: string): Promise<boolean> {
-      const match = path.match(/^\/link\/api\/tasks\/([^/]+)\/queue(?:\/([^/]+)(\/send|\/steer)?)?$/u)
+      const match = path.match(/^\/link\/api\/tasks\/([^/]+)\/queue(?:\/([^/]+)(\/send|\/steer|\/interrupt)?)?$/u)
       if (!match || (!match[2] && method !== 'PUT')) return false
       requireScope(caller, 'run')
       const sessionId = safeDecode(match[1]!)
@@ -24491,7 +24492,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { edited: true })
         return true
       }
-      if (method === 'POST' && match[3] === '/steer') {
+      // 立即发送 starts a turn: not inside the install window, while the item is still waiting to be sent.
+      const refuseInWindow = () => {
+        if (updateWindow.isOpen() && promptQueues.view(sessionId).some(item => item.id === itemId)) refuseWhileUpdating('turn')
+      }
+      if (method === 'POST' && (match[3] === '/steer' || match[3] === '/interrupt')) {
         const input = z
           .strictObject({
             runId: z.string().min(1).max(128),
@@ -24499,8 +24504,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             confirmWindow: z.literal(true).optional(),
           })
           .parse(await jsonBody(req, TASK_BODY_LIMIT))
-        await promptQueues.steer(sessionId, itemId, input, queueActor(caller), authorize)
-        json(res, { steered: true })
+        if (match[3] === '/steer') {
+          await promptQueues.steer(sessionId, itemId, input, queueActor(caller), authorize)
+          json(res, { steered: true })
+          return true
+        }
+        limits.classC.take(caller.device.id)
+        refuseInWindow()
+        await promptQueues.interrupt(sessionId, itemId, input, queueActor(caller), authorize, () =>
+          cancelTask(caller, sessionId, { runId: input.runId }, res),
+        )
+        json(res, { accepted: true })
         return true
       }
       if (method === 'POST' && match[3] === '/send') {
@@ -24510,8 +24524,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             z.strictObject({ confirmWindow: z.literal(true).optional(), contentRevision: z.number().int().nonnegative() }),
           ])
           .parse(await optionalJsonBody(req))
-        // 立即发送 starts a turn: not inside the install window, while the item is still waiting to be sent.
-        if (updateWindow.isOpen() && promptQueues.view(sessionId).some(item => item.id === itemId)) refuseWhileUpdating('turn')
+        refuseInWindow()
         await promptQueues.send(
           sessionId,
           itemId,

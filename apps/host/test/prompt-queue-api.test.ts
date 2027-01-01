@@ -416,6 +416,36 @@ describe('queue HTTP boundaries', () => {
     release.at(-1)!()
     await expect.poll(async () => (await detail()).summary.status).toBe('idle')
   })
+  it('stops the running turn and sends the named item next, alone, with the records of a stop and of a sent item', async () => {
+    const { host, owner, phone, calls, path, detail } = await fixture()
+    const queue = async (prompt: string) =>
+      (await owner.json<{ queued: { id: string } }>(`${path}/prompt`, { body: { queue: true, prompt, requestId: randomUUID() } })).queued.id
+    await queue('Waits')
+    const id = await queue('Now')
+    const { runId } = (await detail()).summary
+    const interrupt = (device: TestDevice, body: object) => device.request(`${path}/queue/${id}/interrupt`, { body })
+    const viewer = await host.enroll({ scopes: ['view'] })
+    expect((await interrupt(viewer, { runId, contentRevision: 0 })).status).toBe(403)
+    const stale = await interrupt(phone, { runId: 'run_other', contentRevision: 0 })
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toMatchObject({ error: 'queue-run-changed' })
+    expect((await detail()).summary.status).toBe('running')
+
+    const answer = await interrupt(phone, { runId, contentRevision: 0 })
+    expect(answer.headers.get('x-latch-audit')).toBeNull()
+    expect(await answer.json()).toEqual({ accepted: true })
+    await expect.poll(() => calls).toEqual(['First', 'Now'])
+    expect((await detail()).queue).toMatchObject([{ text: 'Waits', state: 'parked' }])
+    const audit = (await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { action: string; detail: Record<string, unknown> })
+      .filter(row => row.action === 'task.cancelled' || row.action === 'task.prompt.sent')
+    expect(audit.map(row => [row.action, row.detail])).toEqual([
+      ['task.cancelled', { sessionId: path.slice('tasks/'.length), runId }],
+      ['task.prompt.sent', { sessionId: path.slice('tasks/'.length), itemId: id }],
+    ])
+  })
   it('sends nothing in an archived session until a person takes it back and sends by hand', async () => {
     const { owner, calls, release, path, detail } = await fixture()
     const queue = (prompt: string) => owner.request(`${path}/prompt`, { body: { queue: true, prompt, requestId: randomUUID() } })

@@ -1528,6 +1528,62 @@ describe('persistent Host prompt queues', () => {
     ])
     expect(options.send).not.toHaveBeenCalled()
   })
+  /** Two items behind a running turn, and a stop that settles the turn once `settle` is called. */
+  async function interrupted() {
+    const made = await fixture()
+    const { queue, detail } = made
+    await queue.submit(actor, 'task', input('First'))
+    await queue.submit(actor, 'task', input('Second'))
+    const id = queue.view('task')[1]!.id
+    let settle!: () => void
+    const settled = new Promise<void>(resolve => (settle = resolve))
+    const stop = vi.fn(async () => {
+      await queue.stopped('task')
+      await settled
+      if (detail.summary.runId !== 'run-1') return
+      detail.summary.status = 'idle'
+      detail.summary.runOutcome = 'cancelled'
+    })
+    const press = (runId = 'run-1') => queue.interrupt('task', id, { runId, contentRevision: 0 }, actor, async () => {}, stop)
+    return { ...made, id, stop, press, settle }
+  }
+  it('sends the one item it names once the run has settled, and leaves the others to the person', async () => {
+    const { queue, detail, options, stop, press, settle } = await interrupted()
+    const presses = [press(), press()]
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2))
+    // The lock is every session's: another one's message does not wait for this run.
+    await queue.submit(actor, 'other', input('Elsewhere'))
+    expect(options.send).not.toHaveBeenCalled()
+    settle()
+    await Promise.all(presses)
+    expect(vi.mocked(options.send).mock.calls.map(call => call[2].text)).toEqual(['Second'])
+    expect(queue.view('task')).toMatchObject([{ text: 'First', state: 'parked', reason: '已停止' }])
+    completed(detail)
+    await queue.changed('task')
+    await press()
+    expect(options.send).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    ['ended by force', { reason: 'forced-stop' as const, at: '' }],
+    ['left a result unknown', { reason: 'turn-ended' as const, at: '', unknownResultCount: 1 }],
+  ])('sends nothing after a run that %s', async (_why, runEnd) => {
+    const { queue, detail, options, stop, press, settle, id } = await interrupted()
+    const answer = press()
+    await vi.waitFor(() => expect(stop).toHaveBeenCalled())
+    detail.summary.runEnd = runEnd
+    settle()
+    await expect(answer).rejects.toMatchObject({ status: 409, code: 'queue-run-unsettled' })
+    expect(options.send).not.toHaveBeenCalled()
+    expect(queue.view('task')[1]).toMatchObject({ id, state: 'parked' })
+  })
+  it('stops nothing for a run that is not the current one, or for an item that could not be sent', async () => {
+    const { queue, options, stop, press } = await interrupted()
+    await expect(press('run-0')).rejects.toMatchObject({ status: 409, code: 'queue-run-changed' })
+    vi.mocked(options.check).mockRejectedValue(new AppError(403, 'device-revoked', 'revoked'))
+    await expect(press()).rejects.toMatchObject({ code: 'queue-paused' })
+    expect(queue.view('task')[1]).toMatchObject({ state: 'dropped' })
+    expect(stop).not.toHaveBeenCalled()
+  })
   it('marks all revoked writers dropped in one resume pass and keeps idle confirmation stable while approvals linger', async () => {
     const { queue, detail, options } = await fixture()
     const revokedA: QueueActor = { ...actor, deviceId: 'revoked-a' }

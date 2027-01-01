@@ -1044,6 +1044,54 @@ export class PromptQueues {
     })
   }
 
+  /**
+   * 「打断并发送」: stops the run named by `input` through `stop`, and once it has settled sends this one item, whatever
+   * its place. What else waited stays parked by that stop. A run that ended by force or left a result unknown is the
+   * person's to check first, so the item stays as well.
+   */
+  async interrupt(
+    sessionId: string,
+    itemId: string,
+    input: { runId: string; contentRevision: number },
+    sender: QueueActor,
+    authorize: () => Promise<void>,
+    stop: () => Promise<unknown>,
+  ): Promise<void> {
+    const look = async () => {
+      this.assertOpen()
+      await authorize()
+      const { state, contentRevision = 0 } = this.find(sessionId, itemId)
+      if (contentRevision !== input.contentRevision) throw new AppError(409, 'queue-content-changed', '这条消息已更新，请重新发送。')
+      if (state === 'sent') return undefined
+      const item = this.editable(sessionId, itemId)
+      const head = await this.options.head(sessionId)
+      if (head.summary.runId !== input.runId) throw new AppError(409, 'queue-run-changed', '当前轮次已变化，请重新查看队列。')
+      return { item, head }
+    }
+    const runs = await this.lock(async () => {
+      const now = await look()
+      if (!now || !ACTIVE.has(now.head.summary.status)) return false
+      // An item that could not be sent stops nothing.
+      try {
+        await this.checkWriters(deliveryWriters(now.item))
+      } catch (error) {
+        throw await this.writerRefusal(now.item, error)
+      }
+      return true
+    })
+    // Not under the lock: it is every session's, and a run may take its time to settle.
+    if (runs) await stop()
+    await this.lock(async () => {
+      const now = await look()
+      if (!now) return
+      const { status, runOutcome, runEnd } = now.head.summary
+      const settled = runOutcome === 'cancelled' || runOutcome === 'completed'
+      if (ACTIVE.has(status) || !settled || runEnd || now.head.approvals.length)
+        throw new AppError(409, 'queue-run-unsettled', '这一轮没有正常停下，请核对结果后再发送。')
+      await this.dispatch(now.item, { authorize, sender, resumeIds: new Set() })
+    })
+  }
+
   private canSteer(item: Record, steerAttachments: boolean): boolean {
     return (
       (item.state === 'parked' || item.state === 'waiting')
