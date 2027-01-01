@@ -31,8 +31,9 @@ it.skipIf(!binary).each(['subagent', 'compaction'] as const)(
         const users = (body.messages ?? [])
           .filter(item => item.role === 'user')
           .map(item => (typeof item.content === 'string' ? item.content : JSON.stringify(item.content)))
+          .join('\n')
         if (scenario === 'subagent') {
-          if (users.some(text => text.startsWith('Return child-route-marker.'))) {
+          if (users.includes('Return child-route-marker.')) {
             childCalled = true
             return { text: 'child-route-marker' }
           }
@@ -46,7 +47,8 @@ it.skipIf(!binary).each(['subagent', 'compaction'] as const)(
           overflowSent = true
           return { error: { status: 400, message: 'maximum context length exceeded (context_length_exceeded)' } }
         }
-        if (users.some(text => text.startsWith('You are now acting as a compaction engine'))) {
+        // Its own words for the request, up to 0.3 and from 0.4.
+        if (/You are now acting as a compaction engine|CONTEXT CHECKPOINT COMPACTION/u.test(users)) {
           compacted = true
           return { text: 'Earlier retained marker: earlier-route-marker.' }
         }

@@ -440,6 +440,8 @@ it.each(['chromium', 'webkit'] as const)(
       await input.focus()
       await input.fill('/compact ')
       await expect.poll(() => chips(input)).toEqual([['command', 'compact', '']])
+      // Until the page knows the turn is over the key queues the message, and a queued one has no bubble.
+      await page.getByRole('button', { name: '发送', exact: true }).waitFor()
       await input.press('Control+Enter')
       const pendingBubble = page.locator('.sending-message .user-bubble-text')
       await pendingBubble.locator('.prompt-chip[data-kind="command"]').waitFor()
@@ -457,6 +459,8 @@ it.each(['chromium', 'webkit'] as const)(
       await routeDone
       await page.unroute(`**/link/api/tasks/${sessionId}/prompt*`)
       await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+      // The chip under the pointer has to be the kept message's: the one still being sent gives way to it.
+      await page.locator('.sending-message').waitFor({ state: 'detached' })
       const sentCommand = page.locator('.user-bubble-text .prompt-chip[data-kind="command"]').last()
       await sentCommand.waitFor()
       await page.mouse.move(1, 1)

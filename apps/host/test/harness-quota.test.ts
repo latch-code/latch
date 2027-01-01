@@ -358,7 +358,7 @@ it('rejects unconfirmed commands and keeps pending receipts across timeouts and 
       credits: [{ id: 'pass-1', resetType: 'codexRateLimits', status: 'available', expiresAt: seconds(now + 12 * HOUR) }],
     },
   }
-  await writeFile(limitsFile, JSON.stringify({ ...baseLimits, _consumeDelayMs: 3_000 }))
+  await writeFile(limitsFile, JSON.stringify({ ...baseLimits, _consumeDelayMs: 30_000 }))
   await mkdir(join(root, 'bin'))
   const command = join(root, 'bin', 'codex')
   await writeFile(
@@ -426,7 +426,8 @@ it('rejects unconfirmed commands and keeps pending receipts across timeouts and 
       createAcpAgentPlugin(agent, {
         accounts: host.accounts,
         requireConfirmedCommand: true,
-        requestTimeoutMs: 1_200,
+        // The program's start has the same limit, and takes seconds on a busy machine.
+        requestTimeoutMs: 5_000,
         stopGraceMs: 200,
         log: () => {},
       }),
