@@ -5537,7 +5537,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     if (status === 'idle') {
       const wasPaused = this.health.pausedUntil() !== undefined
-      this.health.recovered()
+      this.health.recovered(run.taskId)
       this.clearPauseTimer()
       if (wasPaused) this.notify()
     }
@@ -5765,8 +5765,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   private async spawnProcess(key: string, cwd: string, confirmed: Confirmed, spawnSignal?: AbortSignal): Promise<Live> {
     const name = accountName(this.context, confirmed.account)
-    const paused = this.health.pausedUntil()
-    if (paused) throw new AppError(503, 'agent-paused', `${name} 在一分钟内连续崩溃 3 次，已暂停自动重启。请检查安装与登录状态，稍后再试。`)
+    if (this.health.pausedUntil())
+      throw new AppError(503, 'agent-paused', `${name} 在多个会话中连续崩溃，已暂停自动重启。请检查安装与登录状态，稍后再试。`)
+    if (this.health.sessionPausedUntil(key))
+      throw new AppError(503, 'agent-paused', `${name} 在这个会话中连续崩溃 3 次，已暂停自动重启。请稍后再试，或新建会话。`)
     const strict = !Object.hasOwn(this.state.tasks, key) && !this.sessionCleanup.forgetting.has(key)
     const first = await this.assertLaunch(cwd, confirmed, undefined, strict ? { strictProjectConfig: true } : undefined)
     const run = this.runs.get(key)
@@ -5792,7 +5794,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           this.selection.profile?.gateway?.commandVersionOnly === true,
         )
       : undefined
-    const wait = this.health.restartDelay(this.limits.restartDelayMs)
+    const wait = this.health.restartDelay(key, this.limits.restartDelayMs)
     const waitSignal = spawnSignal ? AbortSignal.any([this.lifetime.signal, spawnSignal]) : this.lifetime.signal
     if (wait) await sleep(wait, undefined, { signal: waitSignal, ref: false }).catch(() => {})
     if (spawnSignal?.aborted) throw spawnSignal.reason ?? cancelledBeforeSend()
@@ -6249,7 +6251,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // A process only warmed ahead of a turn or sitting idle between turns says nothing about whether the Harness keeps
     // crashing on active work; counting idle disconnects would pause healthy sibling sessions on a transient network drop.
     if (unexpected && !live.warmOnly && activeWork) {
-      this.health.crashed()
+      this.health.crashed(live.key)
       this.schedulePauseRecovery()
       if (live.initialized) this.health.lastError = `进程意外退出（${describeExit(info)}）`
     }

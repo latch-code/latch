@@ -176,7 +176,7 @@ Codex 直连的 `agentMessage.questions` 来自异步消息。它与上述表单
 | 409 `permission-unverified` / `permission-drift` | 发输入前无法读回确认预期模式（本轮未发）；运行中检测到模式被自行放宽（中止并锁死会话） |
 | 409 `harness-version-unsupported` / `agent-auth-required` / `harness-session-lost` | 版本低于门槛或不符 `versionRule`；要求先登录；Agent 无法恢复原生会话 |
 | 501 `not-supported` / 502 `terminal-open-failed` | Agent 不支持修改该配置项；打开终端失败 |
-| 503 `agent-not-found` / `agent-start-failed` / `agent-paused` / `agent-busy` / `agent-exited` | 二进制缺失、启动失败、连崩 3 次暂停 1 分钟、达显式进程上限、进程已退出 |
+| 503 `agent-not-found` / `agent-start-failed` / `agent-paused` / `agent-busy` / `agent-exited` | 二进制缺失、启动失败、1 分钟内连崩 3 次暂停重启 1 分钟（单一会话出错只暂停该会话，涉及多个会话才暂停整个 Harness）、达显式进程上限、进程已退出 |
 | 504 `agent-handshake-timeout` / `agent-timeout` | 握手（30s，pi 60s）、建会话（60s）或启动设置（30s，单次绑定总预算 ≤ 120s）超时停进程组；其他请求满 120s 超时 |
 
 ## 尚未实现

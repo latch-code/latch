@@ -1786,15 +1786,16 @@ describe('ACP project configuration', () => {
   })
 
   it('continues starting a created session when project configuration changes during restart backoff', async () => {
-    const fixture = await opencode({ restartDelayMs: 600 })
+    const fixture = await opencode({ restartDelayMs: 600 }, { FAKE_ACP_CAPS: 'resume' })
     const bridge = await fixture.open()
     const crashed = await bridge.createTask({ prompt: 'crash', requestId: rid() })
     expect((await settled(bridge, crashed.sessionId)).summary.status).toBe('failed')
     // After a crash the next start waits out the restart delay; configuration added meanwhile does not kill the session.
-    const { sessionId } = await bridge.createTask({ prompt: 'echo after backoff', requestId: rid() })
+    const sending = bridge.prompt(crashed.sessionId, 'echo after backoff', rid())
     await new Promise(resolve => setTimeout(resolve, 150))
     await writeFile(join(fixture.workspace, 'opencode.json'), '{}')
-    const detail = await settled(bridge, sessionId)
+    await sending
+    const detail = await settled(bridge, crashed.sessionId)
     expect(detail.summary.status).toBe('idle')
     expect(assistants(detail).at(-1)?.text).toBe('echo: echo after backoff')
   })
@@ -4566,18 +4567,47 @@ describe('ACP process failures', () => {
     expect(after.messages).toHaveLength(before.messages.length)
   })
 
+  it('pauses only the repeatedly crashing session, even after a sibling completes a turn', async () => {
+    const fixture = await setup({ FAKE_ACP_CAPS: 'resume' })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'crash', requestId: rid() })
+    expect((await settled(bridge, sessionId)).summary.status).toBe('failed')
+    for (let attempt = 1; attempt < 3; attempt++) {
+      await bridge.prompt(sessionId, 'crash', rid())
+      expect((await settled(bridge, sessionId)).summary.runEnd?.reason).toBe('process-exited')
+    }
+    const sibling = await bridge.createTask({ prompt: 'echo still working', requestId: rid() })
+    expect((await settled(bridge, sibling.sessionId)).summary.status).toBe('idle')
+    expect(fixture.driver.status?.().status).toBe('ready')
+    await expect(bridge.prompt(sessionId, 'echo blocked', rid())).rejects.toMatchObject({ code: 'agent-paused' })
+    expect((await fixture.log()).filter(entry => entry.event === 'start')).toHaveLength(4)
+  })
+
   it('pauses restarts for a full minute after the third crash', () => {
     const health = new AgentHealth()
-    health.crashed(0)
-    health.crashed(30_000)
+    health.crashed('one', 0)
+    health.crashed('one', 30_000)
+    expect(health.restartDelay('one', 500, 30_000)).toBe(1000)
+    expect(health.restartDelay('two', 500, 30_000)).toBe(0)
     expect(health.pausedUntil(30_000)).toBeUndefined()
-    health.crashed(59_000)
-    expect(health.pausedUntil(59_000)).toBe(119_000)
+    health.crashed('one', 59_000)
+    expect(health.pausedUntil(59_000)).toBeUndefined()
+    expect(health.sessionPausedUntil('one', 59_000)).toBe(119_000)
     // The first crash leaving the window does not end the pause early.
-    expect(health.pausedUntil(60_500)).toBe(119_000)
+    expect(health.sessionPausedUntil('one', 60_500)).toBe(119_000)
+    expect(health.sessionPausedUntil('one', 118_999)).toBe(119_000)
+    expect(health.sessionPausedUntil('one', 119_000)).toBeUndefined()
+    expect(health.restartDelay('one', 500, 119_000)).toBe(0)
+  })
+
+  it('pauses the Harness for a minute when three consecutive crashes span two sessions', () => {
+    const health = new AgentHealth()
+    health.crashed('one', 0)
+    health.crashed('two', 30_000)
+    expect(health.pausedUntil(30_000)).toBeUndefined()
+    health.crashed('one', 59_000)
     expect(health.pausedUntil(118_999)).toBe(119_000)
     expect(health.pausedUntil(119_000)).toBeUndefined()
-    expect(health.restartDelay(500, 119_000)).toBe(0)
   })
 
   it('pauses restarts after three crashes within a minute', async () => {
