@@ -2,130 +2,45 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   roomDefaultResponders,
   roomRepliesOf,
   type AgentRoomDetail,
   type AgentRoomFiles,
-  type AgentRoomMessage,
   type AgentRoomReplies,
   type AppSnapshot,
-  type AttachmentRef,
   type TaskDetail,
 } from '@latch-code/protocol'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { AgentRoomStore, newRoomId, projectRoomSummary } from '../src/agent-rooms.ts'
 import { HarnessHub } from '../src/hub.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { closeRooms, roomLines, startRooms, told, waitFor, type RoomPosted } from './helpers/rooms.ts'
 
 const SLOW = { timeout: 40_000 }
-const hosts: TestHost[] = []
 const dirs: string[] = []
 
 afterEach(async () => {
   vi.restoreAllMocks()
-  for (const host of hosts.splice(0)) await host.close()
+  await closeRooms()
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
-type Reply = string | { text?: string; error?: string; until?: string }
-type Posted = { room: AgentRoomDetail; message: AgentRoomMessage }
-
-async function waitFor<T>(read: () => Promise<T | undefined>, timeoutMs = 12_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const value = await read()
-    if (value !== undefined) return value
-    await new Promise(resolve => setTimeout(resolve, 60))
-  }
-  throw new Error(`waitFor timed out after ${timeoutMs}ms`)
+/** Holds the next reply that ends while what it changed is being counted, until `go`. */
+function holdRecording() {
+  let go!: () => void
+  const counted = new Promise<void>(resolve => (go = resolve))
+  const read = HarnessHub.prototype.detailSummary
+  const spy = vi.spyOn(HarnessHub.prototype, 'detailSummary')
+  const held = new Promise<void>(reached => {
+    spy.mockImplementationOnce(async function (this: HarnessHub, id) {
+      reached()
+      await counted
+      return read.call(this, id)
+    })
+  })
+  return { held, go }
 }
-
-/** A Host whose Agents each run their own fake engine, so a reply can be queued, failed or held on a gate file. */
-async function setup(replies: Record<string, readonly Reply[]>, options: Parameters<typeof startTestHost>[0] = {}) {
-  const host = await startTestHost({ demo: false, ...options })
-  hosts.push(host)
-  const owner = await host.enroll({ listener: 'unix' })
-  const gate = (name: string) => join(host.root, `gate-${name}`)
-  const ids: Record<string, string> = {}
-  for (const [index, [name, queued]] of Object.entries(replies).entries()) {
-    const harnessId = `replies-acp-${index}`
-    const queue = join(host.root, `${harnessId}.json`)
-    // An empty queue makes the fake engine echo its prompt, whose `@` examples would relay.
-    const held = queued.map(r => (typeof r === 'object' && r.until ? { ...r, until: gate(r.until) } : r))
-    await writeFile(queue, JSON.stringify([...held, ...Array<string>(20).fill('好的。')]))
-    const harness = await owner.confirmed('agents', {
-      method: 'POST',
-      body: { id: harnessId, name: harnessId, command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_REPLY_QUEUE: queue } },
-    })
-    expect(harness.status).toBe(201)
-    const agent = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
-      method: 'POST',
-      body: { requestId: randomUUID(), name, description: name, harnessId, mode: 'agent', instructions: name, skills: [] },
-    })
-    ids[name] = agent.id ?? agent.agent!.id
-  }
-  const nameOf = (id: string) => Object.keys(ids).find(name => ids[name] === id) ?? id
-  const createRoom = async (memberIds: string[], extra: Record<string, unknown> = {}) => {
-    const { room } = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
-      method: 'POST',
-      body: { requestId: randomUUID(), title: '回应规则', memberIds, ...extra },
-    })
-    return bindRoom(room.room.id)
-  }
-  const bindRoom = (roomId: string) => {
-    const path = `agent-rooms/${roomId}`
-    const read = () => owner.json<AgentRoomDetail>(path)
-    const send = (body: Record<string, unknown>) =>
-      owner.request(`${path}/messages`, { method: 'POST', body: { requestId: randomUUID(), ...body } })
-    const post = async (body: Record<string, unknown>) => {
-      const response = await send(body)
-      expect(response.status).toBe(201)
-      return (await response.json()) as Posted
-    }
-    const patch = async (body: Record<string, unknown>) =>
-      owner.request(path, { method: 'PATCH', body: { requestId: randomUUID(), baseRevision: (await read()).room.revision, ...body } })
-    const control = (body: Record<string, unknown>) =>
-      owner.json<AgentRoomDetail>(`${path}/control`, { method: 'POST', body: { requestId: randomUUID(), ...body } })
-    /** Names of the members a message started, in room order. */
-    const startedBy = (detail: AgentRoomDetail, messageId: string) =>
-      detail.messages.flatMap(m => (m.author.kind === 'agent' && m.triggerMessageId === messageId ? [nameOf(m.author.agentId)] : []))
-    const until = (done: (detail: AgentRoomDetail) => boolean) =>
-      waitFor(async () => {
-        const detail = await read()
-        return done(detail) ? detail : undefined
-      })
-    const settled = (detail: AgentRoomDetail) =>
-      !detail.room.activeSpeakers?.length && !detail.messages.some(m => ['sending', 'running', 'waiting-approval'].includes(m.status ?? ''))
-    const idle = () => until(d => settled(d) && !d.room.waiting?.length)
-    const running = (name: string) =>
-      until(d => d.messages.some(m => m.author.kind === 'agent' && m.author.agentId === ids[name] && m.status === 'running'))
-    const prompts = async (name: string) => {
-      const sessionId = (await read()).members.find(m => m.agentId === ids[name])!.sessionId!
-      return (await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.filter(m => m.role === 'user')
-    }
-    return { roomId, path, read, send, post, patch, control, startedBy, until, settled, idle, running, prompts }
-  }
-  const upload = async (name: string, harnessId = 'replies-acp-0') => {
-    const bytes = Buffer.from(`${name}\n`, 'utf8')
-    const { attachment } = await owner.json<{ attachment: AttachmentRef }>('attachments', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/octet-stream',
-        'x-latch-attachment': Buffer.from(
-          JSON.stringify({ requestId: randomUUID(), name, size: bytes.length, selection: { harnessId } }),
-        ).toString('base64url'),
-      },
-      rawBody: bytes,
-    })
-    return attachment
-  }
-  const open = (name: string) => writeFile(gate(name), '')
-  return { host, owner, ids, nameOf, createRoom, bindRoom, upload, open }
-}
-
-const system = (detail: AgentRoomDetail) => detail.messages.filter(m => m.author.kind === 'system').map(m => m.text)
 
 describe('who answers a room message that @s nobody', () => {
   it('resolves the rule the same way for the Host and its clients', () => {
@@ -177,7 +92,7 @@ describe('who answers a room message that @s nobody', () => {
     ['all', ['阿甲', '阿乙', '阿丙']],
     ['mentions', []],
   ])('answers with the rule %s whatever is attached, and an @ always decides itself', SLOW, async (mode, byRule) => {
-    const { ids, owner, createRoom, upload } = await setup({ 阿甲: [], 阿乙: [], 阿丙: [] })
+    const { ids, owner, createRoom, upload } = await startRooms({ 阿甲: [], 阿乙: [], 阿丙: [] })
     const room = await createRoom([ids.阿甲!, ids.阿乙!, ids.阿丙!])
     // 阿丙 speaks last, so the former “last speaker” rule would pick it every time.
     const quoted = await room.post({ text: '@阿丙 先说一句' })
@@ -226,7 +141,7 @@ describe('who answers a room message that @s nobody', () => {
   })
 
   it('starts with the first selected member, follows the setting, and falls back when that member leaves', SLOW, async () => {
-    const { host, ids, createRoom } = await setup({ 阿甲: [], 阿乙: [], 阿丙: [] })
+    const { host, ids, createRoom } = await startRooms({ 阿甲: [], 阿乙: [], 阿丙: [] })
     const room = await createRoom([ids.阿乙!, ids.阿甲!])
     expect((await room.read()).room.replies).toEqual({ mode: 'one', agentId: ids.阿乙 })
 
@@ -255,7 +170,7 @@ describe('who answers a room message that @s nobody', () => {
   it('answers with the first member in a room stored before the setting, not with whoever spoke last', SLOW, async () => {
     const roomId = newRoomId()
     const at = '2026-12-20T00:00:00.000Z'
-    const { ids, bindRoom } = await setup(
+    const { ids, bindRoom } = await startRooms(
       { 阿甲: [], 阿乙: [] },
       {
         seed: async ({ dataDir }) => {
@@ -293,7 +208,7 @@ describe('who answers a room message that @s nobody', () => {
   })
 
   it('refuses a post that would not do what its sender was shown, and stores nothing', SLOW, async () => {
-    const { ids, createRoom } = await setup({ 阿甲: [], 阿乙: [], 阿丙: [] })
+    const { ids, createRoom } = await startRooms({ 阿甲: [], 阿乙: [], 阿丙: [] })
     const room = await createRoom([ids.阿甲!, ids.阿乙!])
     const conflict = { text: '看一下', expectedResponders: [ids.阿甲], targetAgentId: ids.阿甲 }
     expect((await room.send(conflict)).status).toBe(400)
@@ -319,7 +234,7 @@ describe('who answers a room message that @s nobody', () => {
     expect((await room.patch({ replies: { mode: 'mentions' } })).status).toBe(200)
     const again = await room.send({ requestId, text: '看一下', expectedResponders: [ids.阿甲] })
     expect(again.status).toBe(200)
-    expect(((await again.json()) as Posted).message.id).toBe(sent.message.id)
+    expect(((await again.json()) as RoomPosted).message.id).toBe(sent.message.id)
     const noted = await room.post({ text: '记一笔', expectedResponders: [] })
     expect(room.startedBy(noted.room, noted.message.id)).toEqual([])
   })
@@ -327,7 +242,7 @@ describe('who answers a room message that @s nobody', () => {
 
 describe('direct room mentions', () => {
   it('starts every named member once, even when the first fails and auto-relay is paused', SLOW, async () => {
-    const { ids, createRoom, open } = await setup({
+    const { ids, createRoom, open } = await startRooms({
       管理员: [],
       '专业 Reviewer': [{ error: 'workspace routing discovery failed' }],
       专业架构师: [{ text: '请 @管理员 核对。', until: 'release' }],
@@ -359,7 +274,7 @@ describe('direct room mentions', () => {
   })
 
   it('starts free addressees and keeps each direct post for the busy member, even on resubmission', SLOW, async () => {
-    const { ids, createRoom, open } = await setup({
+    const { ids, createRoom, open } = await startRooms({
       阿甲: [{ text: '先前的事完成。', until: 'first' }, '甲看了第一条。', '甲收到补充。', '甲看了第二条。'],
       阿乙: ['乙看了第一条。', '乙看了第二条。'],
     })
@@ -400,7 +315,7 @@ describe('direct room mentions', () => {
   })
 
   it.each(['waiting', 'dispatching'])('rejects a changed audience while a direct recipient is %s', SLOW, async phase => {
-    const { ids, createRoom, open } = await setup({
+    const { ids, createRoom, open } = await startRooms({
       阿甲: [{ text: '上轮完成。', until: 'busy' }, '不能发。'],
       阿乙: ['已完成。'],
       阿丙: [],
@@ -443,7 +358,7 @@ describe('direct room mentions', () => {
   })
 
   it('rejects stale or conflicting mention previews before any member starts', SLOW, async () => {
-    const { ids, createRoom } = await setup({ 阿甲: [], 阿乙: [] })
+    const { ids, createRoom } = await startRooms({ 阿甲: [], 阿乙: [] })
     const audience = [ids.阿甲!, ids.阿乙!]
     const room = await createRoom(audience)
     const text = '@阿甲 @阿乙 看看'
@@ -457,9 +372,46 @@ describe('direct room mentions', () => {
   })
 })
 
+describe('a reply that has ended and is still being recorded', () => {
+  it.each([
+    ['after looking at who answers', (id: string) => ({ expectedMentions: { audience: [id], workspaceId: null, responders: [id] } })],
+    ['from a client that does not say what it showed', () => ({})],
+  ])('neither refuses the next message nor is lost to it, %s', SLOW, async (_, shown) => {
+    const rooms = await startRooms({ 阿甲: [{ text: '先看完了。', until: 'first' }, '再看完了。'] })
+    const room = await rooms.createRoom([rooms.ids['阿甲']!])
+    await room.post({ text: '@阿甲 先看一下' })
+    await room.running('阿甲')
+    const recording = holdRecording()
+    await rooms.open('first')
+    await recording.held
+    const next = room.send({ text: '@阿甲 再看一下', ...shown(rooms.ids['阿甲']!) })
+    await delay(150)
+    recording.go()
+    expect((await next).status).toBe(201)
+    expect(told(rooms, await room.idle())).toEqual(['你：@阿甲 先看一下', '阿甲：先看完了。', '你：@阿甲 再看一下', '阿甲：再看完了。'])
+  })
+
+  it('stays when the person stops those still at work', SLOW, async () => {
+    const rooms = await startRooms({ 阿甲: [{ text: '先看完了。', until: 'first' }], 阿乙: [{ text: '没说完。', until: 'never' }] })
+    const room = await rooms.createRoom([rooms.ids['阿甲']!, rooms.ids['阿乙']!])
+    await room.post({ text: '@阿甲 @阿乙 看一下' })
+    await room.running('阿甲')
+    await room.running('阿乙')
+    const recording = holdRecording()
+    await rooms.open('first')
+    await recording.held
+    const stopped = room.control({ action: 'stop' })
+    await delay(150)
+    recording.go()
+    await stopped
+    await delay(300)
+    expect(told(rooms, await room.idle())).toEqual(['你：@阿甲 @阿乙 看一下', '阿甲：先看完了。', '阿乙：cancelled'])
+  })
+})
+
 describe('answering a room question', () => {
   it('closes just the quoted question once and lets its author ask a room member for help', SLOW, async () => {
-    const { ids, createRoom, owner } = await setup({
+    const { ids, createRoom, owner } = await startRooms({
       阿甲: ['已核对。'],
       阿乙: ['@你 采用哪一版？', '按照第二版处理，@阿甲 请复核。'],
     })
@@ -486,7 +438,7 @@ describe('answering a room question', () => {
     expect((await room.read()).messages).toEqual(original.messages)
     const results = await Promise.all([room.send(request), room.send(request)])
     expect(results.every(r => r.ok)).toBe(true)
-    const { message, room: posted } = (await results[0]!.json()) as Posted
+    const { message, room: posted } = (await results[0]!.json()) as RoomPosted
     expect(message).toMatchObject({ replyToId, plan })
     expect(posted.room.decision).toBeUndefined()
     expect(room.startedBy(posted, message.id)).toEqual(['阿乙'])
@@ -509,7 +461,11 @@ describe('answering a room question', () => {
   })
 
   it('uses the explicit mentions for an answer, preserves a parallel reply and rejects retired ignore-question', SLOW, async () => {
-    const { ids, owner, createRoom } = await setup({ 阿甲: ['@你 用哪版？'], 阿乙: ['@你 先上线吗？', '已处理。'], 阿丙: ['已核对。'] })
+    const { ids, owner, createRoom } = await startRooms({
+      阿甲: ['@你 用哪版？'],
+      阿乙: ['@你 先上线吗？', '已处理。'],
+      阿丙: ['已核对。'],
+    })
     const audience = [ids.阿甲!, ids.阿乙!, ids.阿丙!]
     const room = await createRoom(audience, { autoRelay: false })
     await room.post({ text: '@阿甲 @阿乙 请提问。' })
@@ -533,7 +489,7 @@ describe('answering a room question', () => {
   })
 
   it('allows exactly one selected namesake, checks every distinct address and retries only the failed recipient', SLOW, async () => {
-    const { ids, createRoom, owner } = await setup({
+    const { ids, createRoom, owner } = await startRooms({
       阿甲: ['@你 用哪版？', '收到。'],
       Reviewer: [],
       reviewer: [{ error: 'retry me' }, '已复核。'],
@@ -569,7 +525,7 @@ describe('answering a room question', () => {
   })
 
   it('checks the reviewed audience again before a queued answer runs', SLOW, async () => {
-    const { ids, createRoom, open } = await setup({
+    const { ids, createRoom, open } = await startRooms({
       阿甲: ['@你 开始吗？', { text: '完成。', until: 'busy' }],
       阿乙: [],
     })
@@ -586,15 +542,15 @@ describe('answering a room question', () => {
     } finally {
       await open('busy')
     }
-    const end = await room.until(d => system(d).some(line => line.includes('聊天室的项目或成员已变化')))
+    const end = await room.until(d => roomLines(d).some(line => line.includes('聊天室的项目或成员已变化')))
     expect(room.startedBy(end, message.id)).toEqual([])
     expect(end.room.waiting).toBeUndefined()
   })
 
-  it('continues parallel handoffs under one limit without changing their triggers', SLOW, async () => {
-    const { ids, createRoom, open } = await setup({
+  it('counts the limit for each post by itself, and one that reaches it holds up no other', SLOW, async () => {
+    const { ids, createRoom, open } = await startRooms({
       阿甲: ['@你 开始吗？', '@阿乙 复核第一条。', '[[LATCH_NO_REPLY]]'],
-      阿乙: [{ text: '我先做完手头的事。', until: 'busy' }, '已顺便核对第二条。', '已复核第一条。'],
+      阿乙: [{ text: '我先做完手头的事。', until: 'busy' }, '已复核第一条。', '已顺便核对第二条。'],
       阿丙: [{ text: '@阿丁 @阿戊 复核第二条。', until: 'second' }, '@阿乙 顺便核对第二条。', '[[LATCH_NO_REPLY]]'],
       阿丁: ['已核对第二条。'],
       阿戊: ['第二条无误。'],
@@ -620,21 +576,24 @@ describe('answering a room question', () => {
     const first = held.messages.find(m => m.text.includes('复核第一条。'))!
     const second = held.messages.find(m => m.text.includes('复核第二条。'))!
     expect(room.startedBy(held, second.id)).toEqual(['阿丁', '阿戊'])
+    // The first post has not used its own batch yet, so its hand-off begins as soon as 阿乙 is free.
+    expect(held.room.waiting).toEqual([{ agentId: ids.阿乙, messageId: first.id, fromAgentId: ids.阿甲 }])
     await open('busy')
-    await room.idle()
-    await room.control({ action: 'continue-limit' })
     const partial = await room.idle()
+    expect(room.startedBy(partial, first.id)).toEqual(['阿乙'])
     expect(partial.room.pausedReason).toBe('relay-limit')
-    expect(room.startedBy(partial, first.id)).toEqual([])
+    expect(partial.room.held).toHaveLength(1)
+    const stopped = partial.messages.find(m => m.id === partial.room.held![0])!
+    expect(stopped.text).toBe('阿丙 想交给 阿乙，已连续回应 1 轮，还没有开始。')
     await room.control({ action: 'continue-limit' })
     const done = await room.idle()
-    expect(room.startedBy(done, first.id)).toEqual(['阿乙'])
-    expect(done.room.consecutiveBotTurns).toBe(1)
+    expect(room.startedBy(done, stopped.triggerMessageId!)).toEqual(['阿乙'])
     expect(done.room.pausedReason).toBeUndefined()
+    expect(done.room.held).toBeUndefined()
   })
 
   it('keeps a busy answer and its excerpt limit separate from ordinary waiting messages', SLOW, async () => {
-    const { ids, createRoom, open } = await setup({
+    const { ids, createRoom, open } = await startRooms({
       阿甲: ['@你 用哪版？', { text: '前一轮完成。', until: 'busy' }, '第二版已选定，@阿乙 请复核。', '补充已收到。'],
       阿乙: ['复核完成。'],
     })
@@ -672,7 +631,7 @@ describe('answering a room question', () => {
 
 describe('a default responder that is still answering', () => {
   it('is never interrupted: it takes the waiting messages and their files up when it is done', SLOW, async () => {
-    const { ids, owner, createRoom, upload, open } = await setup({
+    const { ids, owner, createRoom, upload, open } = await startRooms({
       阿甲: [{ text: '第一轮看完了。', until: 'first' }, '合在一起回应。'],
       阿乙: [],
     })
@@ -710,7 +669,7 @@ describe('a default responder that is still answering', () => {
   })
 
   it('answers after a turn that failed, and while relays are held', SLOW, async () => {
-    const { ids, createRoom, open } = await setup({ 阿甲: [{ error: 'upstream temporary failure', until: 'first' }, '现在回应。'] })
+    const { ids, createRoom, open } = await startRooms({ 阿甲: [{ error: 'upstream temporary failure', until: 'first' }, '现在回应。'] })
     const room = await createRoom([ids.阿甲!])
     await room.post({ text: '先做一件久的' })
     await room.running('阿甲')
@@ -723,7 +682,7 @@ describe('a default responder that is still answering', () => {
   })
 
   it('lets the free members start at once when everyone answers', SLOW, async () => {
-    const { ids, createRoom, open } = await setup({ 阿甲: [{ text: '久的做完了。', until: 'first' }], 阿乙: [], 阿丙: [] })
+    const { ids, createRoom, open } = await startRooms({ 阿甲: [{ text: '久的做完了。', until: 'first' }], 阿乙: [], 阿丙: [] })
     const room = await createRoom([ids.阿甲!, ids.阿乙!, ids.阿丙!], { replies: { mode: 'all' } })
     await room.post({ text: '@阿甲 先做一件久的' })
     await room.running('阿甲')
@@ -736,7 +695,7 @@ describe('a default responder that is still answering', () => {
   })
 
   it('also waits for a note the person sent straight to that member', SLOW, async () => {
-    const { owner, ids, createRoom, open } = await setup({ 阿甲: ['在。', { text: '补充处理完了。', until: 'note' }, '轮到这条了。'] })
+    const { owner, ids, createRoom, open } = await startRooms({ 阿甲: ['在。', { text: '补充处理完了。', until: 'note' }, '轮到这条了。'] })
     const room = await createRoom([ids.阿甲!])
     await room.post({ text: '在吗' })
     const { sessionId } = (await room.idle()).members[0]!
@@ -753,7 +712,7 @@ describe('a default responder that is still answering', () => {
 
   it('looks at a busy session once for events that come close together, and answers as soon as it is free', SLOW, async () => {
     const subscribed = vi.spyOn(HarnessHub.prototype, 'subscribe')
-    const { owner, ids, createRoom, open } = await setup({ 阿甲: ['在。', { text: '补充处理完了。', until: 'note' }, '轮到这条了。'] })
+    const { owner, ids, createRoom, open } = await startRooms({ 阿甲: ['在。', { text: '补充处理完了。', until: 'note' }, '轮到这条了。'] })
     const hub = subscribed.mock.contexts[0] as HarnessHub
     const room = await createRoom([ids.阿甲!])
     await room.post({ text: '在吗' })
@@ -783,7 +742,9 @@ describe('a default responder that is still answering', () => {
 
   it('is answered by one turn when its member is asked to try again', SLOW, async () => {
     for (const named of [false, true]) {
-      const { ids, createRoom, upload, open } = await setup({ 阿甲: [{ error: '服务出错。' }, { text: '说到一半。', until: 'stopped' }] })
+      const { ids, createRoom, upload, open } = await startRooms({
+        阿甲: [{ error: '服务出错。' }, { text: '说到一半。', until: 'stopped' }],
+      })
       const room = await createRoom([ids.阿甲!])
       const first = await room.post({ text: '先看第一件' })
       const failed = (await room.until(d => d.messages.some(m => m.status === 'failed'))).messages.find(m => m.status === 'failed')!
@@ -814,14 +775,14 @@ describe('a default responder that is still answering', () => {
   })
 
   it('says so when a stop leaves the waiting message unanswered', SLOW, async () => {
-    const { ids, createRoom } = await setup({ 阿甲: [{ text: '不会说完。', until: 'never' }] })
+    const { ids, createRoom } = await startRooms({ 阿甲: [{ text: '不会说完。', until: 'never' }] })
     const room = await createRoom([ids.阿甲!])
     await room.post({ text: '先做一件久的' })
     await room.running('阿甲')
     const next = await room.post({ text: '再看这个' })
     const stopped = await room.control({ action: 'stop', agentId: ids.阿甲 })
     expect(stopped.room.waiting).toBeUndefined()
-    expect(system(stopped)).toEqual(['阿甲 已停止，没有回应你刚才的消息。需要的话直接 @ 阿甲。'])
+    expect(roomLines(stopped)).toEqual(['阿甲 已停止，没有回应你刚才的消息。需要的话直接 @ 阿甲。'])
     await new Promise(resolve => setTimeout(resolve, 400))
     expect(room.startedBy(await room.read(), next.message.id)).toEqual([])
   })
@@ -829,17 +790,20 @@ describe('a default responder that is still answering', () => {
 
 describe('a message whose device lost access while it waited', () => {
   it('starts nobody and says so', SLOW, async () => {
-    const { host, owner, ids, createRoom, open } = await setup({ 阿甲: [{ text: '第一轮看完了。', until: 'first' }] })
+    const { host, owner, ids, createRoom, open } = await startRooms({ 阿甲: [{ text: '第一轮看完了。', until: 'first' }] })
     const room = await createRoom([ids.阿甲!])
     const other = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'all', name: 'Leaving device' })
     await room.post({ text: '先做一件久的' })
     await room.running('阿甲')
-    const sent = await other.json<Posted>(`${room.path}/messages`, { method: 'POST', body: { requestId: randomUUID(), text: '再看这个' } })
+    const sent = await other.json<RoomPosted>(`${room.path}/messages`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), text: '再看这个' },
+    })
     const leaving = host.host.security.devices.list().find(device => device.name === 'Leaving device')!
     expect((await owner.request(`devices/${leaving.id}`, { method: 'DELETE' })).ok).toBe(true)
     await open('first')
-    const done = await room.until(d => system(d).length > 0)
-    expect(system(done)[0]).toMatch(/^阿甲 没能回应你的消息：/u)
+    const done = await room.until(d => roomLines(d).length > 0)
+    expect(roomLines(done)[0]).toMatch(/^阿甲 没能回应你的消息：/u)
     expect(done.room.waiting).toBeUndefined()
     expect(room.startedBy(await room.idle(), sent.message.id)).toEqual([])
   })
@@ -853,7 +817,7 @@ describe('a relay that waits for a busy member', () => {
 
   it('is shown while it waits and delivered once', SLOW, async () => {
     // A self-mention must not wake the member with the shorter name.
-    const { ids, createRoom, open } = await setup({
+    const { ids, createRoom, open } = await startRooms({
       ...gated,
       阿甲: ['我是 @阿甲，方案写好了，@阿乙 请复核。', '[[LATCH_NO_REPLY]]'],
       阿: [],
@@ -871,11 +835,11 @@ describe('a relay that waits for a busy member', () => {
     const done = await room.until(d => room.startedBy(d, from.id).length > 0 && room.settled(d))
     expect(done.room.waiting).toBeUndefined()
     expect(room.startedBy(done, from.id)).toEqual(['阿乙'])
-    expect(system(done)).toEqual([])
+    expect(roomLines(done)).toEqual([])
   })
 
   it('ends with one line in the room when the person writes something else', SLOW, async () => {
-    const { ids, createRoom, open } = await setup({ ...gated, 阿甲: ['方案写好了，@阿乙 请复核。', '好的。'] })
+    const { ids, createRoom, open } = await startRooms({ ...gated, 阿甲: ['方案写好了，@阿乙 请复核。', '好的。'] })
     const room = await createRoom([ids.阿甲!, ids.阿乙!])
     await room.post({ text: '@阿乙 先看日志' })
     await room.running('阿乙')
@@ -884,15 +848,22 @@ describe('a relay that waits for a busy member', () => {
     const from = waiting.messages.find(m => m.text.includes('方案写好了'))!
     const { room: after } = await room.post({ text: '先停一停，换个方向' })
     expect(after.room.waiting).toBeUndefined()
-    expect(system(after)).toEqual(['你发了新消息，阿乙 不再接 阿甲 的接力。需要的话直接 @ 阿乙。'])
+    expect(roomLines(after)).toEqual(['阿甲 想交给 阿乙，你刚发了新消息，还没有开始。'])
     await open('log')
     const done = await room.idle()
     expect(room.startedBy(done, from.id)).toEqual([])
-    expect(system(done)).toHaveLength(1)
+    expect(roomLines(done)).toHaveLength(1)
+
+    // The line offers what it says has not begun, and begins it once.
+    expect(done.room.held).toEqual([done.messages.find(m => m.text === roomLines(done)[0])!.id])
+    await Promise.all([1, 2].map(() => room.control({ action: 'resume', messageId: done.room.held![0]! })))
+    const resumed = await room.idle()
+    expect(room.startedBy(resumed, from.id)).toEqual(['阿乙'])
+    expect(resumed.room.held).toBeUndefined()
   })
 
   it('also ends when the message is only posted', SLOW, async () => {
-    const { ids, createRoom, open } = await setup(gated)
+    const { ids, createRoom, open } = await startRooms(gated)
     const room = await createRoom([ids.阿甲!, ids.阿乙!], { replies: { mode: 'mentions' } })
     await room.post({ text: '@阿乙 先看日志' })
     await room.running('阿乙')
@@ -900,8 +871,8 @@ describe('a relay that waits for a busy member', () => {
     await room.until(d => Boolean(d.room.waiting))
     const { room: after } = await room.post({ text: '记一笔：换个方向' })
     expect(after.room.waiting).toBeUndefined()
-    expect(after.messages.at(-1)?.text).toBe('记一笔：换个方向')
-    expect(system(after)).toEqual(['你发了新消息，阿乙 不再接 阿甲 的接力。需要的话直接 @ 阿乙。'])
+    expect(after.messages.at(-2)?.text).toBe('记一笔：换个方向')
+    expect(roomLines(after)).toEqual(['阿甲 想交给 阿乙，你刚发了新消息，还没有开始。'])
     await open('log')
     await room.idle()
   })

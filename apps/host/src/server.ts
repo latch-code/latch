@@ -10243,6 +10243,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         .catch(error => log(`启动时清理已删除 Agent 的团队编制绑定失败：${errorText(error)}`))
       await mcpStore.pruneDeletedAgents(liveAgentIds).catch(error => log(`启动时清理已删除 Agent 的 MCP 作用域失败：${errorText(error)}`))
     }
+    await agentRoomRoutes.recoverRooms().catch(error => log(`启动时核对聊天室里没有做完的步骤失败：${errorText(error)}`))
     agentMentions = await AgentMentions.open(dataDir, {
       owners: () => new Set([...(customAgents.general() ? [GENERAL_AGENT_ID] : []), ...customAgents.list().map(agent => agent.id)]),
       access(caller, write) {
@@ -23971,7 +23972,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const isGeneral = hub!.generalChatOf(sessionId)
       const owner = hub!.agentOf(sessionId) ?? (isGeneral ? { customAgentId: GENERAL_AGENT_ID } : undefined)
       if (!owner) {
-        const roomMember = agentRooms.membershipOf(sessionId) ?? hub!.roomOf(sessionId) ?? roomMembershipForTurn(sessionId)
+        // The room or the session itself says whose turn this is, never the room turn that happened to start it.
+        const roomMember = agentRooms.membershipOf(sessionId) ?? hub!.roomOf(sessionId)
         if (!roomMember) return undefined
         if (roomTurn && (roomMember.roomId !== roomTurn.roomId || roomMember.agentId !== roomTurn.agentId))
           throw new AppError(409, 'room-responder-changed', '回应人已变化，请重新核对。')

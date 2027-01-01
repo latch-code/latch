@@ -154,8 +154,8 @@ Host 约每 40ms 合并会话增量推向订阅 SSE 连接；断流不取消后�
 | `/agent-context/inspect`、`/agent-context/follows` | POST 核对一次只读预览，或按 `requestId` 开始、停止、确认跟进。先审计读取和新增，再返回内容或开放持续观察。 |
 | `/work/items/:id/review` | POST 核对所有来源并记录人的验收。 |
 | `/agent-rooms/:id/messages` | 支持 `roomDirectMentions` 时，网页和桌面端在普通发言中点名已入室的本机成员时，纯文字 POST 可带 `expectedMentions`。Host 核对项目、全体成员和按首次提及顺序去重的回应人，变化时拒绝。该预览参与请求幂等核对，仅约束初次投递。多人点名中忙碌的成员单独排队。手动选择回应人时单独提交 `plan`。 |
-| `/agent-rooms/:id/messages`（待答问题） | POST 发送 `requestId`、`text`、原问题的 `replyToId` 和 `plan`（含 `mode`、`workspaceId`、全体 `audience`、实际 `responders`）。支持 `roomQuestionReplies` 时可用 `answer` 解决问题并请成员继续。`clarify` 追问一人并保留问题，`decision` 只记录决定。需全部数据范围、`view` 和 `run`。不可混用附件、文件或会话引用、打断指令和其他寻址字段。详见[聊天室协作](project-coordination.md#会话依据跟进与聊天室协作)。 |
-| `/agent-rooms/:id/control` | `roomQuestionDismissal` 可用时，POST 携带 `action`（`ignore-question` 或 `restore-question`）、`messageId`、`baseRevision` 和 UUID `requestId`，要求 `view`、`run` 和全部数据范围。成功返回聊天室详情和原请求号。可传 `after` 只取增量，游标无效或缺失时返回最近 40 条。聊天室的 `compactThroughRevision`、消息的 `questionState` 与控制审计字段从 Host 数据格式 10 起支持。 |
+| `/agent-rooms/:id/messages`（决定与答复） | POST 发送 `requestId`、`text`、成员回复的 `replyToId` 和 `plan`（含 `mode`、`workspaceId`、全体 `audience`、实际 `responders`）。`decision` 只记录决定，`answer` 请成员继续，每条已完成的回复只接受一次。旧客户端的 `clarify` 返回 409。需全部数据范围、`view` 和 `run`。不可混用附件、文件或会话引用、打断指令和其他寻址字段。详见[聊天室协作](project-coordination.md#会话依据跟进与聊天室协作)。 |
+| `/agent-rooms/:id/control` | POST 携带 `requestId` 和 `action`：`stop`、`retry`、`pause`、`resume` 或 `continue-limit`，要求 `view`、`run` 和全部数据范围，返回聊天室详情。`resume` 带停住行的 `messageId` 时只放行这一步，可用的行在摘要的 `held` 里，见[聊天室自己往下走](project-coordination.md#聊天室自己往下走)。Host 仍接受旧客户端的 `ignore-question` 与 `restore-question`，不再提供 `roomQuestionDismissal`。聊天室的 `compactThroughRevision`、消息的 `questionState` 与控制审计字段从 Host 数据格式 10 起支持。 |
 | `/agent-context/receipt` | POST 只读核对本设备原请求是否已有持久回执。聊天室答复用 `kind: "post"`、`roomId`、`requestId`、`replyToId` 和原 `mode`。仅返回请求号、操作种类和能否确认。聊天室、私有待办和跟进要求全部数据权限，项目验收还核对该待办对本设备是否可见。查不到回执保持未知。 |
 
 ### 领域模块与系统配置路由（`routes/*`、`server.ts`）

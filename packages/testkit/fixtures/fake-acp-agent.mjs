@@ -1586,9 +1586,10 @@ function queuedEdit(session, tool) {
 
 /**
  * FAKE_ACP_REPLY_QUEUE names a JSON file of replies: each prompt takes the first, a text or `{ text, until, error }`, and
- * says it instead of the prompt's scenario; with `until` the turn runs until that file exists, so a test sees it running;
- * `error` fails the turn with that message, as an agent that is not signed in does; with `code` -32603 as an internal
- * error after saying `text`, as Claude's adapter does when the model service refuses a request.
+ * says it instead of the prompt's scenario; with `until` the turn runs until that file exists, so a test sees it running,
+ * or until it is cancelled; `error` fails the turn with that message, as an agent that is not signed in does; with `code`
+ * -32603 as an internal error after saying `text`, as Claude's adapter does when the model service refuses a request.
+ * `run` names a scenario the turn goes through before `text`, as asking a question.
  */
 function queuedReply() {
   if (!env.FAKE_ACP_REPLY_QUEUE || !existsSync(env.FAKE_ACP_REPLY_QUEUE)) return undefined
@@ -1598,15 +1599,20 @@ function queuedReply() {
   return typeof entry === 'string' ? { text: entry } : entry
 }
 
-function replying({ text, until, error, code, ui }) {
-  return async ({ say, tool }) => {
-    while (until && !existsSync(until)) await delay(50)
+function replying({ text, until, error, code, ui, run }) {
+  return async turn => {
+    const { say, tool, sessionId } = turn
+    while (until && !existsSync(until)) {
+      if (cancelled.has(sessionId)) return { stopReason: 'cancelled' }
+      await delay(50)
+    }
     if (error && code === -32603) {
       if (text) say(text)
       throw rpcError(code, `Internal error: ${error}`)
     }
     if (error) throw rpcError(-32000, error)
     if (ui) tool({ toolCallId: randomUUID(), title: 'latch-skills.render_ui', kind: 'other', status: 'completed', rawInput: ui })
+    if (run) await scenarios[run](turn)
     if (text !== undefined) say(text)
     return END
   }

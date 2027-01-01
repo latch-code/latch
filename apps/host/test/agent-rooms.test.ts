@@ -210,6 +210,8 @@ describe('agent-rooms helpers and persistence', () => {
     expect(() => checkReviewedRetry(room, reply.id, 'a', local)).toThrow()
     room.messages.push({ ...reply, id: 'failed', triggerMessageId: 'again', status: 'failed' })
     expect(() => checkReviewedRetry(room, 'failed', 'a', local)).not.toThrow()
+    room.messages.push({ ...person, id: 'decided', plan: { ...plan, mode: 'decision', responders: [] }, replyToId: 'second' })
+    expect(() => checkReviewedRetry(room, 'failed', 'a', local)).not.toThrow()
     expect(() => checkReviewedRetry(room, 'failed', 'b', local)).toThrow()
     expect(() => checkReviewedRetry(room, 'failed', 'a', () => false)).toThrow()
     expect(() => checkReviewedRetry({ ...room, workspaceId: 'other' }, 'failed', 'a', local)).toThrow()
@@ -1029,8 +1031,10 @@ describe('Host Agent Chat Rooms integration', () => {
       expect((await owner.request(`agent-rooms/${roomId}/messages/${completedAgents[1]!.id}/ui`)).status).toBe(404)
       expect(completedAgents[1]?.author.kind === 'agent' && completedAgents[1].author.agentId).toBe(laozhouId)
       expect(completedAgents[1]?.relayDepth).toBe(1)
-      expect(afterRelay.room.autoRelay).toBe(false)
+      // Only the step that reached the limit waits. The room's own switch stays as the person left it.
+      expect(afterRelay.room.autoRelay).toBe(true)
       expect(afterRelay.room.pausedReason).toBe('relay-limit')
+      expect(afterRelay.room.held).toHaveLength(1)
 
       // Verify room sessions are tagged with `roomOf`, use persistent helper home (no throwaway `sessionFolder`),
       // stay off the board, never trigger completion notifications, and NEVER hijack customAgents.chats() slots!
@@ -1990,10 +1994,13 @@ describe('Host Agent Chat Rooms integration', () => {
         body: { requestId: randomUUID(), text: '@专业 Reviewer 再试一次' },
       })
       expect(secondPost.status, await secondPost.text()).toBe(201)
+      // The member's session shows its failure a moment before the room has recorded it.
       await waitFor(async () => {
         const snap = await owner.json<AppSnapshot>('snapshot')
         const rm = snap.agentRooms?.find(r => r.id === roomId)
-        return rm?.attention?.kind === 'failed' ? rm : undefined
+        if (rm?.attention?.kind !== 'failed') return undefined
+        const detail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return detail.messages.filter(m => m.status === 'failed').length === 2 ? rm : undefined
       })
 
       expect(
@@ -3794,7 +3801,7 @@ describe('Host Agent Chat Rooms integration', () => {
         m => m.author.kind === 'agent' && (m.author.agentId === localAViaAcp || m.author.agentId === localB),
       )
       expect(localRelays).toHaveLength(1)
-      expect(room2After.room.autoRelay).toBe(false)
+      expect(room2After.room.autoRelay).toBe(true)
       expect(room2After.room.pausedReason).toBe('relay-limit')
 
       // B3 mention replacement: updating a completed reply to text without `@` MUST completely clear old `mentions`.
@@ -3958,17 +3965,18 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(withMsgId.status).toBe(200)
       const afterB3 = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
       expect(afterB3.messages.find(m => m.id === m2.id)?.text).toBe('远端结论已全部完成，请 @本地故障成员 接手！')
-      // Held with the reason; auto-reply itself stays as the person left it, so their next message lifts the hold.
+      // The step that could not begin says why and can be continued once that is solved. Nothing else in the room stops.
       expect(afterB3.room.autoRelay).toBe(true)
-      expect(afterB3.room.pausedReason).toBe('error')
-      expect(
-        afterB3.messages.some(m => m.author.kind === 'system' && m.text.includes('其他电脑上的回复已保存，但未能自动接力本机成员')),
-      ).toBe(true)
+      expect(afterB3.room.pausedReason).toBeUndefined()
+      const refused = afterB3.messages.find(m => m.text.includes('其他电脑上的回复已保存，但未能自动接力本机成员'))
+      expect(refused).toMatchObject({ author: { kind: 'system' }, triggerMessageId: m2.id })
+      expect(afterB3.room.held).toEqual([refused!.id])
+      expect(afterB3.room.attention).toEqual({ kind: 'limit', count: 1, messageId: refused!.id })
     },
   )
 
   it(
-    'blocks local auto-relay for late replies from removed remote members or after switching room project, tracks replySyncPending in remote-turns, and restores pendingRelays when continue-limit fails (R5 P1 #2 + P2s)',
+    'blocks local auto-relay for late replies from removed remote members or after switching room project, tracks replySyncPending in remote-turns, and keeps a stopped step when continue-limit fails (R5 P1 #2 + P2s)',
     SLOW,
     async () => {
       const root = await mkdtemp(join(tmpdir(), 'latch-room-r5-'))
@@ -4152,7 +4160,7 @@ describe('Host Agent Chat Rooms integration', () => {
       const trackedAfter = await owner.json<{ turns: Array<{ roomId: string; messageId: string }> }>('agent-rooms/remote-turns')
       expect(trackedAfter.turns).not.toContainEqual({ roomId: room2Id, messageId: r2Msg.id })
 
-      // 3. `continue-limit` preserves `pendingRelays` & `pausedReason: 'relay-limit'` when dispatch fails, and succeeds once restored!
+      // 3. A step stopped at the limit stays stopped when it cannot begin on `continue-limit`, and begins once it can.
       const room3Created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
         method: 'POST',
         body: {
@@ -4246,10 +4254,10 @@ describe('Host Agent Chat Rooms integration', () => {
         body: { requestId: randomUUID(), action: 'continue-limit' },
       })
       expect(failedContinue.status).toBe(409)
-      // Room MUST stay paused on `relay-limit` (NOT flipped to autoRelay: true with dropped queue!).
+      // The step stays where it was, still to be continued.
       const afterFailedContinue = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
       expect(afterFailedContinue.room.pausedReason).toBe('relay-limit')
-      expect(afterFailedContinue.room.autoRelay).toBe(false)
+      expect(afterFailedContinue.room.held).toHaveLength(1)
 
       // Re-add `r5-local-acp` and retry `continue-limit` -> queued `@本地二号员` MUST now dispatch cleanly (and return to `@本地接力员`)!
       await writeFile(repliesFile, JSON.stringify(['二号员补跑完成', '[[LATCH_NO_REPLY]]']))
@@ -4362,7 +4370,7 @@ describe('Host Agent Chat Rooms integration', () => {
           method: 'POST',
           body: { requestId: randomUUID(), action: 'continue-limit' },
         })
-        expect(resumed.messages.filter(m => m.triggerMessageId === localTurn.id)).toHaveLength(0)
+        expect(resumed.messages.filter(m => m.triggerMessageId === localTurn.id && m.author.kind === 'agent')).toHaveLength(0)
       }
     },
   )

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import {
@@ -64,10 +65,14 @@ import {
   projectRoomDetail,
   projectRoomMessage,
   projectRoomSummary,
+  isUnfinishedRoomText,
+  roomReplyText,
+  unfinishedRoomText,
   resolveMentionDispatchTargets,
   roomMessageMentionsUser,
   roomRepliesSchema,
   ROOM_ID_RE,
+  ROOM_EMPTY_REPLY_TEXT,
   ROOM_NO_REPLY_TEXT,
   sanitizeRoomFileRefs,
   sanitizeRoomText,
@@ -82,26 +87,49 @@ import {
   type RoomUpstreamDiffBrief,
 } from '../agent-rooms.ts'
 import {
+  type HeldRoomStep,
+  type HeldRoomStepOptions,
+  type NextRoomStep,
+  REMOTE_WAIT_MS,
+  type RoomQueuedTurn,
+  type RoomStepTarget,
+  type RoomTurnKind,
+  type RoomWakeReason,
+  agentIdOf,
   checkReviewedDelivery,
   checkReviewedRetry,
+  heldRoomSteps,
+  inSameRoomBatch,
   indexRoomMessages,
-  nextRoomStep,
-  reviewedRoomTargets,
+  isCancelledReply,
+  isLatestRoomTask,
+  isRoomRequest,
+  relaysMayRun,
+  relaysOffByPerson,
+  remoteWaitEnd,
   roomAddressedByPerson,
   roomAskedBy,
+  roomAudienceSchema,
+  roomBatchReplies,
+  roomBatchWentOn,
   roomCallsOf,
+  roomCallsUsed,
+  roomGathererOf,
   roomPlanSchema,
+  roomReplyState,
   roomRootOf,
+  roomStepAfter,
+  roomTakenOver,
+  roomTurnBegan,
   roomTurnKind,
   roomTurnScope,
-  roomAudienceSchema,
   validateRoomAudience,
   validateRoomPlan,
-  type RoomQueuedTurn,
-  type RoomTurnKind,
+  validateRoomReaders,
 } from '../room-collaboration.ts'
 import { remoteWorkReport, updateRemoteWorkPost } from '../remote-work-posts.ts'
 import type { HostRoomNotificationInput } from '../notifications.ts'
+import { failureReasonOf, runFailureReason } from '../run-failure.ts'
 import { derivedUuid, stuckOf } from '../teams.ts'
 import type { Caller, DeviceCaller, RouteContext, RouteModule } from './registry.ts'
 
@@ -265,6 +293,8 @@ export interface AgentRoomRoutes extends RouteModule {
   forgetAgent(agentId: string, options?: { notify?: boolean }): Promise<boolean>
   /** Startup reconciliation: prunes members/open turns belonging to Agents no longer present on this Host. */
   reconcileAgents(liveAgentIds: ReadonlySet<string>): Promise<boolean>
+  /** Once at startup: says in each room what did not go on because Latch closed, and waits again for other computers. */
+  recoverRooms(): Promise<void>
   /** Stops following runs, then waits for the starts, replies and hand-offs under way, so none writes afterwards. */
   close(): Promise<void>
 }
@@ -293,7 +323,6 @@ const ACTIVE_TASK_STATUSES = new Set(['running', 'waiting-approval'])
 const UNSETTLED_REMOTE_STATUSES = new Set<AgentRoomRemoteStatus>(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
 const REMOTE_FOLLOWED_STATUSES = new Set<AgentRoomRemoteStatus>(['unknown', 'running', 'waiting-approval'])
 const REMOTE_TERMINAL_STATUSES = new Set<AgentRoomRemoteStatus>(['completed', 'failed', 'cancelled', 'interrupted'])
-const REMOTE_OFFLINE_AUTO_RETRY_MS = 10 * 60_000
 const CTRL_ACTIVITY = /[\u0000-\u001f\u007f]/gu
 const remoteLiveSchema = z.strictObject({
   text: z.string().max(8_192).optional(),
@@ -654,25 +683,75 @@ function standardRoomPreview(detail: TaskDetail, run: ActiveRun): string | undef
   return cleanRoomReply(text.replace(/\p{Surrogate}/gu, '�')) || undefined
 }
 
-interface PendingRelay {
-  agentId: string
-  triggerMessageId?: string
-  relayDepth: number
+/** A step kept for a member that was still answering when its turn came. */
+interface DeferredRelay extends RoomQueuedTurn {
+  caller: DeviceCaller
 }
 
-/** A hand-off kept for a member that was still answering when a peer `@`-mentioned it. */
-interface DeferredRelay {
-  triggerMessageId: string
-  relayDepth: number
-  caller: DeviceCaller
-  slotPaid?: boolean
-}
+/** A turn that is no longer in the queue, and the device it was to run for where that is known. */
+type TakenTurn = RoomQueuedTurn & { caller?: DeviceCaller }
 
 /** Only consecutive default posts can share a turn. Addressed messages keep their trigger and sender. */
 interface DeferredPosts {
-  messageIds: string[]
+  agentId: string
+  messageIds: readonly string[]
   caller: DeviceCaller
   separate?: 'answer' | DirectMentions
+}
+
+/**
+ * What waits for the busy members of each room, oldest first. Memory only. A write changes it while it holds the room, so
+ * whoever writes next already sees it, and takes the change back when it fails.
+ */
+class RoomQueue<T extends { agentId: string }> {
+  private readonly rooms = new Map<string, readonly T[]>()
+
+  constructor(private readonly changed: (roomId: string) => void) {}
+
+  of(roomId: string): readonly T[] {
+    return this.rooms.get(roomId) ?? []
+  }
+
+  /** The oldest entry of one member. */
+  first(roomId: string, agentId: string): T | undefined {
+    return this.of(roomId).find(entry => entry.agentId === agentId)
+  }
+
+  get size(): number {
+    return this.rooms.size
+  }
+
+  /** Adds an entry, or puts it where `before` stood. The function returned takes exactly that back. */
+  put(roomId: string, entry: T, before?: T): () => void {
+    const entries = this.of(roomId)
+    this.set(roomId, before ? entries.map(e => (e === before ? entry : e)) : [...entries, entry])
+    return () =>
+      this.set(
+        roomId,
+        this.of(roomId).flatMap(e => (e !== entry ? [e] : before ? [before] : [])),
+      )
+  }
+
+  take(roomId: string, which: (entry: T) => boolean = () => true): { taken: readonly T[]; putBack: () => void } {
+    const entries = this.of(roomId)
+    const taken = entries.filter(which)
+    if (!taken.length) return { taken, putBack: () => {} }
+    this.set(
+      roomId,
+      entries.filter(e => !taken.includes(e)),
+    )
+    return { taken, putBack: () => this.set(roomId, [...taken, ...this.of(roomId)]) }
+  }
+
+  clear(): void {
+    this.rooms.clear()
+  }
+
+  private set(roomId: string, entries: readonly T[]): void {
+    if (entries.length) this.rooms.set(roomId, entries)
+    else this.rooms.delete(roomId)
+    this.changed(roomId)
+  }
 }
 
 /**
@@ -694,18 +773,22 @@ function turnTrigger(
   return { trigger, triggerKind, ...roomTurnScope(room.messages, trigger.id) }
 }
 
-/**
- * What a failure adds to the room: relays wait until the person has looked. A pause the person chose already holds
- * them and carries no reason; writing one here would let their next message end the pause they asked for. The failed
- * message itself still raises the room's attention (`unseenRoomFailures`).
- */
+/** The replies a write cancels, in room order. */
+const newlyCancelled = (before: readonly AgentRoomMessage[], after: readonly AgentRoomMessage[]): string[] =>
+  after.flatMap((m, i) => (m.status === 'cancelled' && before[i]?.id === m.id && before[i].status !== 'cancelled' ? [m.id] : []))
+
+/** Why a reply wakes the member it is about to. */
+const wakeReasonOf = (room: AgentRoomRecord, turn: Pick<RoomQueuedTurn, 'triggerMessageId' | 'relayDepth'>): RoomWakeReason => {
+  const kind = roomTurnKind(room.messages, turn)
+  return kind === 'direct' ? 'call' : kind
+}
+
 /** Why a relay could not go on once the device that started the round may no longer run Agents. */
 const RELAY_NO_ACCESS = '发起这一轮的设备已不能运行 Agent'
 const RELAY_FAILED_LEAD = '自动接力没有成功，下一位成员没有回应：'
 
-function failurePause(current: Pick<AgentRoomRecord, 'autoRelay' | 'pausedReason'>): { pausedReason?: 'error' } {
-  return current.autoRelay === false && !current.pausedReason ? {} : { pausedReason: 'error' }
-}
+const RESTARTED = '刚才重启了'
+const NO_ANSWER = '没有回应你刚才的消息'
 
 export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRouteDeps): AgentRoomRoutes {
   const { recheck, limits, audited, actorOf, hub, now } = context
@@ -713,110 +796,60 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   const activeRuns = new Map<string, Map<string, ActiveRun>>()
   /** O(1) lookup from backing session ID to active room run for event-driven `hub.subscribe`. */
   const sessionRuns = new Map<string, ActiveRun>()
-  const pendingRelays = new Map<string, PendingRelay[]>()
   /**
-   * FIFO hand-offs aimed at a local member that was still answering (`roomId -> targetAgentId -> hand-offs[]`).
-   * Delivered in arrival order when that member's own turn settles. Memory only; an unaddressed message from a person,
-   * a stop or a project switch drops it.
+   * Steps for a local member that was still answering when their turn came. Each begins once that member's own turn settles.
+   * One that the person's next message or a stop keeps from beginning is written into the room as a line to continue from.
    */
-  const deferredRelays = new Map<string, Map<string, DeferredRelay[]>>()
+  const deferredRelays = new RoomQueue<DeferredRelay>(roomId => bumpLiveRevision(roomId))
   /**
-   * Default posts, answers and reviewed multi-recipient mentions wait for busy responders. They take priority
-   * over handoffs, start while relays are held and survive later messages. Kept in memory only until a stop,
-   * member removal or project switch.
+   * Default posts, answers and reviewed multi-recipient mentions wait for busy responders. They take priority over
+   * hand-offs, start while relays are held and survive later messages. Kept until a stop, member removal or project switch.
    */
-  const deferredPosts = new Map<string, Map<string, DeferredPosts[]>>()
+  const deferredPosts = new RoomQueue<DeferredPosts>(roomId => bumpLiveRevision(roomId))
+  /** Members on other computers whose place in the room is still being written. Their batch already waits for them. */
+  const remotePlaces = new Map<string, RoomQueuedTurn[]>()
   /** Sessions at work outside the room that a waiting message is watching, and whether each changed since its last look. */
   const waitingLooks = new Map<string, { changed: boolean }>()
-  const dropWaiting = (kept: Map<string, Map<string, unknown>>, roomId: string, agentId?: string): void => {
-    const waiting = kept.get(roomId)
-    if (!waiting || (agentId && !waiting.delete(agentId))) return
-    if (!agentId || !waiting.size) kept.delete(roomId)
-    bumpLiveRevision(roomId)
+  /** Puts a step behind what its member is doing. The function returned takes exactly that back. */
+  const enqueueDeferredRelay = (roomId: string, relay: DeferredRelay): (() => void) =>
+    deferredRelays
+      .of(roomId)
+      .some(r => r.agentId === relay.agentId && r.triggerMessageId === relay.triggerMessageId && r.relayDepth === relay.relayDepth)
+      ? () => {}
+      : deferredRelays.put(roomId, relay)
+  /** Lets a message wait for its busy member, together with the default messages already waiting for it. */
+  const enqueueDeferredPost = (
+    roomId: string,
+    { messageId, ...post }: Omit<DeferredPosts, 'messageIds'> & { messageId: string },
+  ): (() => void) => {
+    const last = deferredPosts.of(roomId).findLast(p => p.agentId === post.agentId)
+    if (post.separate || !last || last.separate) return deferredPosts.put(roomId, { ...post, messageIds: [messageId] })
+    return deferredPosts.put(roomId, { ...post, messageIds: [...last.messageIds, messageId].slice(-AGENT_ROOM_LIMITS.messages) }, last)
   }
-  const dropDeferredRelays = (roomId: string, agentId?: string): void => dropWaiting(deferredRelays, roomId, agentId)
-  const dropDeferredPosts = (roomId: string, agentId?: string): void => dropWaiting(deferredPosts, roomId, agentId)
-  const enqueueDeferredRelay = (roomId: string, agentId: string, entry: DeferredRelay): void => {
-    const byAgent = deferredRelays.get(roomId) ?? new Map<string, DeferredRelay[]>()
-    const queue = byAgent.get(agentId) ?? []
-    if (!queue.some(item => item.triggerMessageId === entry.triggerMessageId && item.relayDepth === entry.relayDepth)) {
-      queue.push(entry)
-      byAgent.set(agentId, queue)
-      deferredRelays.set(roomId, byAgent)
-      bumpLiveRevision(roomId)
+  const holdRemotePlaces = (roomId: string, turns: readonly RoomQueuedTurn[]): (() => void) => {
+    remotePlaces.set(roomId, [...(remotePlaces.get(roomId) ?? []), ...turns])
+    return () => {
+      const left = remotePlaces.get(roomId)?.filter(turn => !turns.includes(turn)) ?? []
+      if (left.length) remotePlaces.set(roomId, left)
+      else remotePlaces.delete(roomId)
     }
   }
-  const shiftDeferredRelay = (roomId: string, agentId: string): DeferredRelay | undefined => {
-    const byAgent = deferredRelays.get(roomId)
-    const queue = byAgent?.get(agentId)
-    if (!byAgent || !queue?.length) return undefined
-    const next = queue.shift()!
-    if (!queue.length) {
-      byAgent.delete(agentId)
-      if (!byAgent.size) deferredRelays.delete(roomId)
-    }
-    bumpLiveRevision(roomId)
-    return next
-  }
-  const queueOf = (roomId: string): RoomQueuedTurn[] => {
-    const out: RoomQueuedTurn[] = []
-    for (const [agentId, batches] of deferredPosts.get(roomId) ?? []) {
-      for (const batch of batches) {
-        const triggerMessageId = batch.messageIds.at(-1)
-        if (triggerMessageId) out.push({ agentId, triggerMessageId, relayDepth: 0 })
-      }
-    }
-    for (const [agentId, relays] of deferredRelays.get(roomId) ?? []) {
-      for (const relay of relays) {
-        out.push({ agentId, triggerMessageId: relay.triggerMessageId, relayDepth: relay.relayDepth })
-      }
-    }
-    return out
-  }
-  /** A new direct turn covers earlier default messages, never a separately addressed message. */
-  function consumeDeferredPosts(roomId: string, agentId: string, started?: DeferredPosts) {
-    const byAgent = deferredPosts.get(roomId)
-    const queue = byAgent?.get(agentId)
-    if (!byAgent || !queue) return
-    const kept = queue.filter(batch => (started ? batch !== started : batch.separate))
-    if (!kept.length) dropDeferredPosts(roomId, agentId)
-    else if (kept.length !== queue.length) {
-      byAgent.set(agentId, kept)
-      bumpLiveRevision(roomId)
-    }
-  }
-  function owedPostIds(roomId: string, agentId: string) {
-    return deferredPosts
-      .get(roomId)
-      ?.get(agentId)
-      ?.flatMap(batch => (batch.separate ? [] : batch.messageIds))
-  }
-  function eligiblePending(room: AgentRoomRecord) {
-    const pending = pendingRelays.get(room.id)
-    if (!pending?.length) return
-    const byId = indexRoomMessages(room.messages)
-    const current = pending.filter(item => {
-      if (!room.members.some(member => member.agentId === item.agentId)) return false
-      if (!item.triggerMessageId) return true
-      const message = byId.get(item.triggerMessageId)
-      const author = message?.author
-      if (!message || author?.kind !== 'agent' || !room.members.some(m => m.agentId === author.agentId)) return false
-      const root = roomRootOf(room.messages, message, byId)
-      if (root?.plan) return reviewedRoomTargets(room, message.id, [item.agentId], localResponder).includes(item.agentId)
-      if (!message.remote) {
-        return Boolean(deps.findAgent(item.agentId))
-      }
-      return (
-        room.syncRemoteReplies !== false
-        && message.remoteDispatch?.syncReply === true
-        && message.remoteDispatch.workspaceId !== REVOKED_RELAY_SCOPE
-        && message.remoteDispatch.workspaceId === room.workspaceId
-      )
-    })
-    if (current.length) pendingRelays.set(room.id, current)
-    else pendingRelays.delete(room.id)
-    return current
-  }
+  const postTurn = ({ agentId, messageIds }: DeferredPosts): RoomQueuedTurn => ({
+    agentId,
+    triggerMessageId: messageIds.at(-1)!,
+    relayDepth: 0,
+  })
+  const takenPost = (post: DeferredPosts): TakenTurn => ({ ...postTurn(post), caller: post.caller })
+  /** Every turn that has been decided but has no place in the room yet. */
+  const queueOf = (roomId: string): RoomQueuedTurn[] => [
+    ...(remotePlaces.get(roomId) ?? []),
+    ...deferredPosts.of(roomId).map(postTurn),
+    ...deferredRelays.of(roomId),
+  ]
+  /** A turn that starts for the person's newest message covers earlier default messages, never a separately addressed one. */
+  const takeCoveredPosts = (roomId: string, agentId: string) => deferredPosts.take(roomId, p => p.agentId === agentId && !p.separate)
+  const owedPostIds = (roomId: string, agentId: string): string[] =>
+    deferredPosts.of(roomId).flatMap(p => (p.agentId === agentId && !p.separate ? p.messageIds : []))
   const roomLiveRevisions = new Map<string, number>()
   /** Ephemeral in-memory live progress for active remote/SSH turns (`roomId -> messageId -> overlay`). Never written to disk. */
   const remoteLiveOverlays = new Map<string, Map<string, RoomLiveMessageOverlay>>()
@@ -827,7 +860,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   /** Member starts, replies being recorded and hand-offs that no request waits on. `close` does. */
   const background = new Set<Promise<void>>()
   const settling = new Set<string>()
+  /** Messages of the person on their way into a room, by room, device and request. */
+  const posting = new Map<string, Promise<void>>()
   let closed = false
+  /** Rooms on their way out: their members are being stopped and their sessions retired. */
+  const deleting = new Set<string>()
+  /** Why nothing begins by itself here now, or undefined while it may. A step that is due then leaves its line. */
+  const restingWhy = (room: AgentRoomRecord): string | undefined =>
+    closed ? RESTARTED : room.archived ? '聊天室已归档' : deleting.has(room.id) ? '' : undefined
 
   const bumpLiveRevision = (roomId: string): number => {
     const next = (roomLiveRevisions.get(roomId) ?? 0) + 1
@@ -843,15 +883,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const staleIds = new Set<string>()
     for (const room of rooms) {
       const activeByAgent = activeRuns.get(room.id)
-      let lastPersonIdx = -1
-      for (let i = room.messages.length - 1; i >= 0; i -= 1) {
-        if (room.messages[i]!.author.kind === 'person') {
-          lastPersonIdx = i
-          break
-        }
-      }
+      const { lastAskedIdx } = getRoomStaticProjection(room)
       const seenAgents = new Set<string>()
-      for (let i = room.messages.length - 1; i > lastPersonIdx; i -= 1) {
+      for (let i = room.messages.length - 1; i > lastAskedIdx; i -= 1) {
         const msg = room.messages[i]!
         if (msg.author.kind !== 'agent') continue
         if (seenAgents.has(msg.author.agentId)) continue
@@ -902,6 +936,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
   interface DetachedLocalRuns {
     stoppedMsgIds: Set<string>
+    /** The device whose round each of them answered. What goes on without them goes on for that device. */
+    startedBy: Map<string, DeviceCaller>
     trackedCancelIds: Set<string>
     liveTextByMsgId: Map<string, string>
     sessionIds: Set<string>
@@ -915,6 +951,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
   const makeDetachedRuns = (): DetachedLocalRuns => ({
     stoppedMsgIds: new Set<string>(),
+    startedBy: new Map<string, DeviceCaller>(),
     trackedCancelIds: new Set<string>(),
     liveTextByMsgId: new Map<string, string>(),
     sessionIds: new Set<string>(),
@@ -956,6 +993,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     }
     for (const run of matched) {
       state.stoppedMsgIds.add(run.messageId)
+      state.startedBy.set(run.messageId, run.caller)
       if (!state.trackedCancelIds.has(run.messageId)) {
         state.trackedCancelIds.add(run.messageId)
         cancellingMsgIds.set(run.messageId, (cancellingMsgIds.get(run.messageId) ?? 0) + 1)
@@ -1079,6 +1117,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         await Promise.allSettled([...preCancelledIds].map(sid => deps.cancelSession(options.caller, sid, options.res!).catch(() => {})))
       }
       if (detached.startups.size) await settleStartups()
+      await repliesRecorded(options.roomId)
       const scope: CancelledLocalTargetScope = {
         detached,
         hadRunning,
@@ -1099,8 +1138,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       return await fn(scope)
     } finally {
       releaseDetachedRuns(detached)
-      // A turn cancelled here settles without `settleRun`, so whoever waited for its member is looked at now.
-      for (const agentId of deferredPosts.get(options.roomId)?.keys() ?? []) runInBackground(answerDeferredPosts(options.roomId, agentId))
+      // A turn cancelled here settles without `settleRun`, so what waited for its member is looked at now.
+      const { roomId } = options
+      const waited = new Set([...deferredPosts.of(roomId), ...deferredRelays.of(roomId)].map(entry => entry.agentId))
+      for (const agentId of waited) takeUpWaiting({ roomId, agentId })
       // Include any additional starters detached by the serialized update.
       if (detached.startups.size) await settleStartups()
     }
@@ -1120,6 +1161,21 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         && isUnsettledLocalRoomStatus(m.status)
         && isLocalMessageTracked(room.id, m.id, agentId),
     )
+
+  /**
+   * A reply that has ended is no longer shown at work while what it changed is counted, which takes a moment. A message
+   * or a stop that comes in that moment waits for it: neither may be refused over that reply or write over it.
+   */
+  async function repliesRecorded(roomId: string): Promise<void> {
+    const until = Date.now() + 3_000
+    const recording = () =>
+      settling.size > 0
+      && deps
+        .store()
+        .get(roomId)
+        ?.messages.some(m => settling.has(m.id))
+    while (recording() && Date.now() < until) await delay(15)
+  }
 
   /** The member's session can also be at work on a note sent straight to it, which is no turn of the room. */
   const isSessionBusy = async (sessionId: string): Promise<boolean> => {
@@ -1141,24 +1197,21 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   /** Authoritatively heals any dead orphaned local unsettled message in `AgentRoomStore` once so store, ETag, and `?after=` stay consistent. */
   const healOrphanedLocalTurns = async (roomId: string): Promise<AgentRoomRecord> => {
     const store = deps.store()
-    let healed = false
+    const orphans = new Set<string>()
     const updated = await store.update(
       roomId,
-      current => {
-        let changed = false
+      (current, at) => {
         const messages = current.messages.map(m => {
           if (m.remote || m.author.kind !== 'agent' || !isUnsettledLocalRoomStatus(m.status)) return m
           if (isLocalMessageTracked(current.id, m.id, m.author.agentId)) return m
-          changed = true
+          orphans.add(m.id)
           return { ...m, status: 'unknown' as const }
         })
-        if (!changed) return undefined
-        healed = true
-        return { ...current, messages }
+        return orphans.size ? holdInterrupted({ ...current, messages }, orphans, at) : undefined
       },
       { touchUpdatedAt: false },
     )
-    if (healed) {
+    if (orphans.size) {
       bumpLiveRevision(roomId)
       deps.notifyChanged()
     }
@@ -1295,6 +1348,18 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     background.add(settled)
   }
 
+  /** What waits begins in a write nobody else repeats. One that fails takes everything back, so it is tried again. */
+  const beginWhatWaits = (roomId: string, task: () => Promise<void>, againMs = 1_000): void =>
+    runInBackground(
+      task().catch((error: unknown) => {
+        const again = setTimeout(() => {
+          if (!closed && deps.store().get(roomId)) beginWhatWaits(roomId, task, Math.min(againMs * 2, 60_000))
+        }, againMs)
+        again.unref?.()
+        throw error
+      }),
+    )
+
   const isRunCurrent = (run: ActiveRun): boolean => !closed && !run.cancelled && activeRuns.get(run.roomId)?.get(run.agentId) === run
 
   function checkDirectMention(
@@ -1307,7 +1372,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     recheck(caller, 'view')
     recheck(caller, 'run')
     deps.agentAccess(caller, true)
-    validateRoomAudience(expected, room)
+    validateRoomReaders(expected, room)
     const source = room.messages.find(m => m.id === triggerId)
     const recipients = source?.mentions
     if (
@@ -1376,7 +1441,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
    */
   const lookForWaiting = (sessionId: string): void => {
     const owner = deferredPosts.size ? deps.store().membershipOf(sessionId) : undefined
-    if (!owner || !deferredPosts.get(owner.roomId)?.has(owner.agentId)) return
+    if (!owner || !deferredPosts.first(owner.roomId, owner.agentId)) return
     const running = waitingLooks.get(sessionId)
     if (running) {
       running.changed = true
@@ -1386,7 +1451,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     waitingLooks.set(sessionId, look)
     const run = async (): Promise<void> => {
       try {
-        while (look.changed && !closed && deferredPosts.get(owner.roomId)?.has(owner.agentId)) {
+        while (look.changed && !closed && deferredPosts.first(owner.roomId, owner.agentId)) {
           look.changed = false
           const answering = answerDeferredPosts(owner.roomId, owner.agentId)
           runInBackground(answering)
@@ -1430,19 +1495,18 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     for (const run of sessionRuns.values()) scheduleSync(run)
   })
 
-  const waitingOf = (room: AgentRoomRecord): AgentRoomWaiting[] => {
-    const waiting: AgentRoomWaiting[] = []
-    for (const [agentId, queue] of deferredPosts.get(room.id) ?? []) {
-      for (const { messageIds } of queue) waiting.push({ agentId, messageId: messageIds.at(-1)! })
-    }
-    for (const [agentId, relays] of deferredRelays.get(room.id) ?? []) {
-      for (const { triggerMessageId } of relays) {
-        const author = room.messages.find(m => m.id === triggerMessageId)?.author
-        if (author?.kind === 'agent') waiting.push({ agentId, messageId: triggerMessageId, fromAgentId: author.agentId })
-      }
-    }
-    return waiting
-  }
+  /** A turn is queued before the write it belongs to is saved, and shown once the room holds the message it answers. */
+  const waitingOf = (room: AgentRoomRecord): AgentRoomWaiting[] => [
+    ...deferredPosts.of(room.id).flatMap(({ agentId, messageIds }) => {
+      const messageId = messageIds.findLast(id => room.messages.some(m => m.id === id))
+      return messageId ? [{ agentId, messageId }] : []
+    }),
+    ...deferredRelays.of(room.id).flatMap(({ agentId, triggerMessageId }) => {
+      const from = room.messages.find(m => m.id === triggerMessageId)
+      const settled = from && !(from.remote ? UNSETTLED_REMOTE_STATUSES.has(from.remote.status) : isUnsettledLocalRoomStatus(from.status))
+      return settled && from.author.kind === 'agent' ? [{ agentId, messageId: triggerMessageId, fromAgentId: from.author.agentId }] : []
+    }),
+  ]
 
   const liveOf = (
     room: AgentRoomRecord,
@@ -1530,11 +1594,13 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
       }
     }
-    if (!attention && room.pausedReason === 'relay-limit') {
-      attention = { kind: 'limit', count: 1 }
+    const held = heldStepsOf(room)
+    if (!attention) {
+      const toContinue = waitsForPerson(room, held)
+      if (toContinue.length) attention = { kind: 'limit', count: toContinue.length, messageId: toContinue.at(-1)!.lineId }
     }
     if (!attention) {
-      const failures = unseenRoomFailures(room, tasks)
+      const failures = unseenRoomFailures(room, tasks, turnsStillDue(room, held))
       if (failures.length > 0) {
         attention = {
           kind: 'failed',
@@ -1549,6 +1615,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const waiting = waitingOf(room)
     return {
       attentionResolved: true,
+      ...(held.length ? { held: held.map(step => step.lineId) } : {}),
+      ...(atRelayLimit(room, held) ? { atRelayLimit: true } : {}),
       ...(activeSpeakers.length ? { activeSpeakers } : {}),
       ...(waiting.length ? { waiting } : {}),
       ...(attention ? { attention } : {}),
@@ -1612,6 +1680,16 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       if (info?.workComputer?.hostId !== target.hostId || info?.workComputer?.agentId !== target.agentId) {
         throw new AppError(409, 'post-target-gone', '这个 Agent 绑定的其他电脑已变化，请重新选择。')
       }
+    }
+  }
+
+  /** Only the desktop app on this computer reaches other computers. */
+  const sendsElsewhere = (caller: DeviceCaller): boolean => {
+    try {
+      deps.requireDesktop?.(caller)
+      return deps.requireDesktop !== undefined
+    } catch {
+      return false
     }
   }
 
@@ -1727,7 +1805,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       const { recipient, roster, names } = resolveRosterForPrompt(run.caller, room, run.agentId)
       const historyWithoutPlaceholders = room.messages.filter(m => !ctx.placeholderIds.has(m.id))
       const wtTrigger = turnTrigger(room, run.messageId, historyWithoutPlaceholders, ctx)
-      const wtTurnCtx = promptContextForTurn(room, run.messageId, run.agentId, historyWithoutPlaceholders, names, 'full', ctx.isRelay)
+      const wtTurnCtx = promptContextForTurn(room, run.messageId, run.agentId, names, 'full', ctx.isRelay)
       const wtDiffs = await collectUpstreamDiffs(room, run.messageId, wtTurnCtx.turnKind, names, wtTrigger?.excerptOnly)
       const prompt = buildRoomTurnPrompt({
         ...wtTrigger,
@@ -1863,72 +1941,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       settling.add(run.messageId)
       try {
         unregisterRun(run)
-        const errMsg = cause instanceof Error ? cause.message : String(cause)
-        let wtFailEffects: AdvanceBatchEffects | undefined
-        if (store.get(run.roomId)) {
-          await store
-            .update(run.roomId, (current, at) => {
-              if (run.cancelled) return undefined
-              const msgIdx = current.messages.findIndex(m => m.id === run.messageId)
-              if (msgIdx < 0 || !isUnsettledLocalRoomStatus(current.messages[msgIdx]!.status)) return undefined
-              let lastPersonIdx = -1
-              for (let i = current.messages.length - 1; i >= 0; i -= 1) {
-                if (current.messages[i]!.author.kind === 'person') {
-                  lastPersonIdx = i
-                  break
-                }
-              }
-              const inCurrentRound = msgIdx > lastPersonIdx
-              const directFailure = roomAskedBy(current.messages, current.messages[msgIdx]!)?.author.kind !== 'agent'
-              const nextMessages = current.messages.map(msg =>
-                msg.id === run.messageId
-                  ? {
-                      ...msg,
-                      text: `（未能准备工作树：${errMsg}）`,
-                      status: 'failed' as const,
-                      error: errMsg.slice(0, 380),
-                    }
-                  : msg,
-              )
-              const basePause =
-                inCurrentRound && directFailure ? (failurePause(current).pausedReason ?? current.pausedReason) : current.pausedReason
-              const advanced = advanceRoomBatchInStore({
-                roomId: run.roomId,
-                baseRecord: current,
-                messages: nextMessages,
-                members: current.members,
-                settledMessageId: run.messageId,
-                caller: run.caller,
-                at,
-                autoRelay: current.autoRelay,
-                pausedReason: basePause,
-                consecutiveBotTurns: current.consecutiveBotTurns,
-              })
-              wtFailEffects = advanced.effects
-              const { pausedReason: _prevPause, ...restCurrent } = current
-              return {
-                ...restCurrent,
-                autoRelay: advanced.autoRelay,
-                ...(advanced.pausedReason ? { pausedReason: advanced.pausedReason } : {}),
-                consecutiveBotTurns: advanced.consecutiveBotTurns,
-                messages: advanced.messages,
-              }
-            })
-            .catch(() => {
-              rollbackStartingRuns(wtFailEffects?.localRuns)
-              wtFailEffects = undefined
-            })
-          if (wtFailEffects) {
-            await finishAdvancedEffects(run.roomId, run.caller, wtFailEffects)
-          }
-          const pendingFailTimer = roomLiveTimers.get(run.roomId)
-          if (pendingFailTimer) {
-            clearTimeout(pendingFailTimer)
-            roomLiveTimers.delete(run.roomId)
-          }
-          bumpLiveRevision(run.roomId)
-          deps.notifyChanged()
-        }
+        await failTurn(run, '未能准备工作树', cause)
       } finally {
         settling.delete(run.messageId)
         takeUpWaiting(run)
@@ -1967,17 +1980,19 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const nextWaitingApproval = status === 'waiting-approval'
         const hasQuestions = deps.questionCount(run.sessionId) > 0
         const nextStuck = !nextWaitingApproval && !hasQuestions ? stuckOf(detail.summary, telemetry.turnTools, now()) : undefined
-        const nextActivity = nextWaitingApproval
-          ? '需要你审批'
-          : hasQuestions
-            ? '需要你回答'
-            : nextStuck === 'failing'
-              ? '可能卡住 · 同一调用连续失败'
-              : nextStuck === 'quiet'
-                ? '可能卡住 · 长时间无新进展'
-                : telemetry.activeTool
-                  ? `正在执行 ${telemetry.activeTool}`
-                  : undefined
+        // Waiting without a card to approve is a question; the session lists it a moment later.
+        const nextActivity =
+          nextWaitingApproval && detail.approvals.length > 0
+            ? '需要你审批'
+            : nextWaitingApproval || hasQuestions
+              ? '需要你回答'
+              : nextStuck === 'failing'
+                ? '可能卡住 · 同一调用连续失败'
+                : nextStuck === 'quiet'
+                  ? '可能卡住 · 长时间无新进展'
+                  : telemetry.activeTool
+                    ? `正在执行 ${telemetry.activeTool}`
+                    : undefined
         const attentionChanged = nextWaitingApproval !== run.waitingApproval || nextStuck !== run.stuck
         const changed =
           attentionChanged || nextText !== run.liveText || nextActivity !== run.liveActivity || telemetry.toolCount !== run.toolCount
@@ -2014,738 +2029,912 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     return !!agent?.available && !agent.workComputer
   }
 
-  /** Tracks `rootMessageId -> distinct call batches already consumed before the latest continue-limit`. */
-  const resumedCallFloorByRoot = new Map<string, number>()
-  /** Rooms currently auditing/committing remote auto-relay placeholders right after a local settlement. */
-  const pendingRemoteRelayRooms = new Map<string, number>()
+  const nameOf = (agentId: string): string | undefined => deps.findAgent(agentId)?.name
+  const speakerOf = (message: AgentRoomMessage): string =>
+    message.author.kind === 'agent' ? (nameOf(message.author.agentId) ?? message.author.agentName ?? 'Agent') : '用户'
+  const namesOf = (agentIds: readonly string[]): string => agentIds.flatMap(id => nameOf(id) ?? []).join('、')
 
-  function distinctCallBatchesUnderRoot(
-    messages: readonly AgentRoomMessage[],
-    rootId: string,
-    byId: ReadonlyMap<string, AgentRoomMessage> = indexRoomMessages(messages),
-  ): number {
-    const triggers = new Set<string>()
-    for (const msg of messages) {
-      if (
-        msg.author.kind === 'agent'
-        && msg.triggerMessageId !== undefined
-        && msg.status !== 'cancelled'
-        && roomRootOf(messages, msg, byId)?.id === rootId
-        && roomTurnKind(messages, msg, byId) === 'call'
-      ) {
-        triggers.add(msg.triggerMessageId)
-      }
-    }
-    return triggers.size
+  /** A member that did not finish, or one on another computer that has been out of reach for ten minutes. */
+  const isFailedReply = (message: AgentRoomRecord['messages'][number]): boolean => roomReplyState(message, { nowMs: now() }) === 'bad'
+
+  /** Why a reply may not hand work to a member on another computer, or nothing when it may. */
+  const keptHere = (room: AgentRoomRecord, reply: AgentRoomMessage): string | undefined => {
+    if (reply.remote) return '其他电脑上的成员不会自动转交跨电脑成员'
+    const { excerptOnly, reviewed } = roomTurnScope(room.messages, reply.id)
+    // Nothing on another computer would keep a turn to the excerpt that was shared.
+    return excerptOnly ? '摘录评审不转交其他电脑' : reviewed ? '这一轮只由这台电脑上的成员回应' : undefined
   }
 
-  function callsUsedForRoot(
-    messages: readonly AgentRoomMessage[],
-    rootId: string,
-    byId: ReadonlyMap<string, AgentRoomMessage> = indexRoomMessages(messages),
-  ): number {
-    const total = distinctCallBatchesUnderRoot(messages, rootId, byId)
-    const floor = resumedCallFloorByRoot.get(rootId) ?? 0
-    return Math.max(0, total - floor)
-  }
-
-  function appendPendingRelays(
-    roomId: string,
-    items: ReadonlyArray<{ agentId: string; relayDepth: number; triggerMessageId: string }>,
-  ): void {
-    if (!items.length) return
-    const existing = pendingRelays.get(roomId) ?? []
-    const next = [...existing]
-    for (const item of items) {
-      if (!next.some(p => p.agentId === item.agentId && p.triggerMessageId === item.triggerMessageId && p.relayDepth === item.relayDepth)) {
-        next.push(item)
-      }
-    }
-    pendingRelays.set(roomId, next)
-  }
-
-  function findActivePersonSpokeHold(
-    room: Pick<AgentRoomRecord, 'id' | 'messages' | 'members' | 'relayLimit' | 'consecutiveBotTurns' | 'syncRemoteReplies'>,
-  ): { systemMessageId: string; triggerMessageId: string } | undefined {
-    const byId = indexRoomMessages(room.messages)
-    const memberIds = room.members.map(m => m.agentId)
-    for (let i = room.messages.length - 1; i >= 0; i -= 1) {
-      const msg = room.messages[i]!
-      if (msg.author.kind !== 'system' || !msg.triggerMessageId) continue
-      const triggerId = msg.triggerMessageId
-      const alreadyResumed = room.messages
-        .slice(i + 1)
-        .some(m => m.author.kind === 'agent' && m.triggerMessageId === triggerId && m.status !== 'cancelled')
-      if (alreadyResumed) continue
-      const trigger = byId.get(triggerId)
-      if (!trigger || trigger.author.kind !== 'agent') continue
-      const root = roomRootOf(room.messages, trigger, byId)
-      const callsUsed = root ? callsUsedForRoot(room.messages, root.id, byId) : room.consecutiveBotTurns
-      const step = nextRoomStep(room.messages, triggerId, {
-        limit: room.relayLimit,
-        callsUsed,
-        resumed: true,
-        queue: queueOf(room.id),
-        members: memberIds,
-        isLocalMember: localResponder,
-        isAsking: m => Boolean(m.sideSessionId && deps.questionCount(m.sideSessionId) > 0),
-        syncRemoteReplies: room.syncRemoteReplies !== false,
-        nowMs: now(),
-      })
-      if (step.kind === 'wake') {
-        return { systemMessageId: msg.id, triggerMessageId: triggerId }
-      }
-    }
-    return undefined
-  }
-
-  function personSpokeHoldLine(
-    settledMsg: AgentRoomMessage,
-    wakeReason: 'call' | 'gather' | 'return',
-    targets: ReadonlyArray<{ agentId: string }>,
-    at: string,
-  ): AgentRoomMessage {
-    const targetNames =
-      targets
-        .map(t => deps.findAgent(t.agentId)?.name)
-        .filter((name): name is string => Boolean(name))
-        .join('、') || '下一位成员'
-    const speakerName =
-      settledMsg.author.kind === 'agent'
-        ? (deps.findAgent(settledMsg.author.agentId)?.name ?? settledMsg.author.agentName ?? '成员')
-        : '成员'
-    const text =
-      wakeReason === 'call'
-        ? `${speakerName} 想交给 ${targetNames}，你刚发了新消息，还没有开始。`
-        : wakeReason === 'gather'
-          ? `同批成员已答完，你刚发了新消息，还没有由 ${targetNames} 收拢结论。`
-          : `${speakerName} 已完成，你刚发了新消息，还没有交回 ${targetNames}。`
+  function ruleOptions(room: AgentRoomRecord) {
     return {
-      id: newRoomMessageId(),
-      at,
-      author: { kind: 'system' },
-      letter: 'handoff',
-      triggerMessageId: settledMsg.id,
-      text,
+      isLocalMember: localResponder,
+      mayCall: (reply: AgentRoomMessage, id: string) => !deps.findAgent(id)?.workComputer || keptHere(room, reply) === undefined,
+      nowMs: now(),
+      queue: queueOf(room.id),
     }
   }
 
-  interface PendingRemoteAutoRelay {
+  /** A reply from another computer wakes somebody only in the project it was asked for. */
+  const isInScope = (room: AgentRoomRecord, reply: Parameters<NonNullable<HeldRoomStepOptions['mayGoOnFrom']>>[0]): boolean =>
+    !reply.remote
+    || (room.syncRemoteReplies !== false
+      && reply.remoteDispatch?.syncReply === true
+      && reply.remoteDispatch.workspaceId === room.workspaceId)
+
+  /** The stopped steps this room can still go on with. Worked out on each read and never stored. */
+  function heldStepsOf(room: AgentRoomRecord): HeldRoomStep[] {
+    return heldRoomSteps(room, {
+      ...ruleOptions(room),
+      agentExists: id => deps.findAgent(id) !== undefined,
+      mayGoOnFrom: reply => isInScope(room, reply),
+    })
+  }
+
+  /** The same without a pause: what the person will find once they switch automatic replies on again. */
+  const heldBehindPause = ({ pausedReason: _pause, ...room }: AgentRoomRecord): HeldRoomStep[] => heldStepsOf({ ...room, autoRelay: true })
+
+  /** Whether the room shows as having reached its limit: a step waits only for that, and no other pause comes first. */
+  const atRelayLimit = (room: AgentRoomRecord, held = heldStepsOf(room)): boolean => relaysMayRun(room) && held.some(step => step.limited)
+
+  /** Whether somebody is answering what the person asked last, or will as soon as they are free. */
+  const isRoomBusy = (room: AgentRoomRecord): boolean => {
+    if (roomRunsOf(room.id)?.size || deferredPosts.of(room.id).length || deferredRelays.of(room.id).length) return true
+    // A reply that is being recorded has left the runs, and what follows it is not decided yet.
+    if (settling.size && room.messages.some(m => settling.has(m.id))) return true
+    const { unsettled, waitsUntil } = getRoomStaticProjection(room)
+    return unsettled || remotePlaces.has(room.id) || (waitsUntil !== undefined && now() < waitsUntil)
+  }
+
+  /** The steps nothing but the person can move on. What stopped before they spoke last is theirs to leave. */
+  function waitsForPerson(room: AgentRoomRecord, held: readonly HeldRoomStep[]): readonly HeldRoomStep[] {
+    if (!held.length || isRoomBusy(room)) return []
+    const { lastAskedIdx } = getRoomStaticProjection(room)
+    const sinceThen = new Set(room.messages.slice(lastAskedIdx + 1).map(m => m.id))
+    return held.filter(step => sinceThen.has(step.lineId))
+  }
+
+  /** Decided turns that have not begun, whatever they wait for. */
+  const turnsStillDue = (room: AgentRoomRecord, held: readonly HeldRoomStep[]): RoomQueuedTurn[] => [
+    ...queueOf(room.id),
+    ...held.flatMap(step => step.targets),
+  ]
+
+  /** What was still to begin with members that leave, or because one of them asked for it: queued, or waiting for the person. */
+  function takeTurnsOf(room: AgentRoomRecord, isTheirs: (agentId: string) => boolean, follow: Follow): TakenTurn[] {
+    const concerns = (turn: RoomQueuedTurn): boolean => {
+      const author = room.messages.find(m => m.id === turn.triggerMessageId)?.author
+      return isTheirs(turn.agentId) || (author?.kind === 'agent' && isTheirs(author.agentId))
+    }
+    const held = heldBehindPause(room).flatMap(step => step.targets)
+    const posts = deferredPosts.take(room.id, p => isTheirs(p.agentId))
+    const relays = deferredRelays.take(room.id, concerns)
+    follow.undo.push(posts.putBack, relays.putBack)
+    return [...posts.taken.map(takenPost), ...relays.taken, ...held.filter(concerns)]
+  }
+
+  /**
+   * The replies of members that leave whose batch goes on without them: what is still under way elsewhere, and a failure
+   * in what the person asked last, which nobody can try again now.
+   */
+  const repliesLeftBehind = (room: AgentRoomRecord, isTheirs: (agentId: string) => boolean): string[] =>
+    room.messages.flatMap(m => {
+      if (m.author.kind !== 'agent' || !isTheirs(m.author.agentId)) return []
+      const state = roomReplyState(m, { nowMs: now() })
+      return (m.remote && state === 'unsettled') || (state === 'bad' && isLatestRoomTask(room.messages, m)) ? [m.id] : []
+    })
+
+  /** A failure holds the room only while the member that failed is there to be asked again. */
+  function withoutFailurePause(room: AgentRoomRecord): AgentRoomRecord {
+    if (room.pausedReason !== 'error') return room
+    const latest = room.messages.filter(m => isLatestRoomTask(room.messages, m))
+    const failed = room.members.some(({ agentId }) => {
+      const last = latest.findLast(m => m.author.kind === 'agent' && m.author.agentId === agentId)
+      return last !== undefined && isFailedReply(last)
+    })
+    if (failed) return room
+    const { pausedReason: _lifted, ...rest } = room
+    return rest
+  }
+
+  /** The replies that waited for these steps together with whoever the steps were for. */
+  const siblingsOf = (room: AgentRoomRecord, steps: readonly HeldRoomStep[]): string[] =>
+    steps.flatMap(({ targets }) =>
+      targets.flatMap(turn => room.messages.findLast(m => m.author.kind === 'agent' && inSameRoomBatch(m, { ...m, ...turn }))?.id ?? []),
+    )
+
+  /** Stopping everything also ends the steps that had stopped before. What the room said about them stays. */
+  function withoutHeldSteps(room: AgentRoomRecord, steps: readonly HeldRoomStep[]): AgentRoomRecord {
+    const lines = new Set(steps.map(step => step.lineId))
+    if (!lines.size) return room
+    const messages = room.messages.map(m => {
+      if (!lines.has(m.id)) return m
+      const { letter: _letter, triggerMessageId: _trigger, ...line } = m
+      return line
+    })
+    return { ...room, messages }
+  }
+
+  /** Which step has not begun, and why when the person could not tell from the room. */
+  function stopText(
+    room: AgentRoomRecord,
+    from: AgentRoomMessage,
+    reason: RoomWakeReason,
+    targets: readonly string[],
+    why?: string,
+  ): string {
+    const to = namesOf(targets) || '下一位成员'
+    const because = why ? `，${why}` : ''
+    if (reason === 'call') return `${speakerOf(from)} 想交给 ${to}${because}，还没有开始。`
+    return reason === 'gather'
+      ? `同批成员已答完${because}，还没有由 ${to} 收拢结论。`
+      : `${settledText(room, from)}${because}，还没有交回 ${to}。`
+  }
+
+  /** How the batch of a reply that goes back to whoever asked has ended. */
+  function settledText(room: AgentRoomRecord, from: AgentRoomMessage): string {
+    const batch = room.messages.filter(m => inSameRoomBatch(m, from))
+    const ids = [...new Set(batch.map(m => (m.author.kind === 'agent' ? m.author.agentId : '')))]
+    if (!roomBatchReplies(room.messages, from).length) return `${namesOf(ids) || speakerOf(from)} 没有完成`
+    return ids.length > 1 ? '同批成员已答完' : `${speakerOf(from)} ${isFailedReply(from) ? '没有完成' : '已完成'}`
+  }
+
+  /** The line the person can continue from. Its trigger is the reply the step answers to. */
+  function stopLine(from: AgentRoomMessage, text: string, at: string): AgentRoomMessage {
+    return { id: newRoomMessageId(), at, author: { kind: 'system' }, letter: 'handoff', triggerMessageId: from.id, text }
+  }
+
+  /** A reply's `@` that woke nobody, so no hand-off disappears silently. Without a reason the member is out of reach. */
+  function notAnsweredText(from: AgentRoomMessage, targets: readonly string[], why?: string): string | undefined {
+    const to = namesOf(targets)
+    const because = why ? `${why}，对方` : '对方当前不在本机聊天室或暂不可用，'
+    return to ? `${speakerOf(from)} @ 了 ${to}，但${because}没有回应。需要的话直接 @ ${to}。` : undefined
+  }
+
+  /** An order arranged by hand is not taken up again once it has ended. */
+  function orderEndedText(from: AgentRoomMessage, next: readonly string[], why: string): string | undefined {
+    const to = namesOf(next)
+    return to ? `你安排的接力停在 ${speakerOf(from)} 这里：${why}，${to} 没有接着回应。需要的话直接 @ ${to}。` : undefined
+  }
+
+  /** What the person's own pause kept from happening. They chose it, so there is nothing to continue. */
+  function withPausedStep(
+    room: AgentRoomRecord,
+    from: AgentRoomMessage,
+    reason: RoomWakeReason,
+    targets: readonly string[],
+    why = room.pausedReason === 'manual' ? '你停止了全部回应' : '自动回应已暂停',
+  ): AgentRoomRecord {
+    const to = namesOf(targets)
+    if (!to) return room
+    if (reason === 'call') {
+      const ordered = roomRootOf(room.messages, from)?.plan?.mode === 'relay'
+      return withNote(room, ordered ? orderEndedText(from, targets, why) : notAnsweredText(from, targets, why))
+    }
+    const asked = reason === 'gather' ? withUnansweredCalls(room, from, why) : room
+    if (asked !== room) return asked
+    return withNote(
+      room,
+      reason === 'gather'
+        ? `同批成员已答完，但${why}，没有由 ${to} 收拢结论。需要的话直接 @ ${to}。`
+        : `${settledText(room, from)}，但${why}，没有交回 ${to}。需要的话直接 @ ${to}。`,
+    )
+  }
+
+  function withLine(room: AgentRoomRecord, line: AgentRoomMessage): AgentRoomRecord {
+    const last = room.messages.at(-1)
+    if (last?.author.kind === 'system' && last.text === line.text && last.triggerMessageId === line.triggerMessageId) return room
+    return { ...room, messages: [...room.messages, line] }
+  }
+
+  /** Something the room says and offers nothing for. Once is enough until the person asks for something again. */
+  function withNote(room: AgentRoomRecord, text: string | undefined): AgentRoomRecord {
+    if (!text) return room
+    const lastAsked = room.messages.findLastIndex(isRoomRequest)
+    const said = room.messages.some((m, i) => i > lastAsked && m.author.kind === 'system' && m.text === text)
+    return said ? room : { ...room, messages: [...room.messages, systemLine(text)] }
+  }
+
+  /** The `@`s of a batch's replies that wake nobody, so no hand-off disappears silently. Whoever began is not among them. */
+  function withUnansweredCalls(room: AgentRoomRecord, settled: AgentRoomMessage, why: string): AgentRoomRecord {
+    let record = room
+    for (const reply of room.messages) {
+      if (reply.status !== 'completed' || !inSameRoomBatch(reply, settled)) continue
+      const turn = { triggerMessageId: reply.id, relayDepth: (reply.relayDepth ?? 0) + 1 }
+      const ids = roomCallsOf(room.messages, reply).filter(agentId => !roomTurnBegan(room.messages, { ...turn, agentId }, []))
+      record = withNote(record, notAnsweredText(reply, ids, why))
+    }
+    return record
+  }
+
+  /** The members a reply hands work to that it cannot reach from here. It goes on as if it had not named them. */
+  function withOutOfReachNoted(room: AgentRoomRecord, settled: AgentRoomMessage): AgentRoomRecord {
+    const [reply, other] = roomBatchReplies(room.messages, settled)
+    if (!reply || other || isFailedReply(reply)) return room
+    const ids = roomCallsOf(room.messages, reply).filter(id => deps.findAgent(id)?.workComputer)
+    const why = ids.length ? keptHere(room, reply) : undefined
+    if (!why) return room
+    const names = namesOf(ids)
+    const text = reply.remote ? `${speakerOf(reply)} @ 了 ${names}，${why}。需要的话直接 @ ${names}。` : notAnsweredText(reply, ids, why)
+    return withNote(room, text)
+  }
+
+  interface RemoteRelay {
     info: RoomAgentInfo & { workComputer: { hostId: string; agentId: string } }
     relayDepth: number
-    triggerMessageId: string
-    speakerName: string
-    text: string
   }
 
-  interface AdvanceBatchEffects {
+  /** A step that waited for busy members, and everybody it was for. */
+  interface QueuedStep {
+    from: AgentRoomMessage
+    reason: RoomWakeReason
+    to: string[]
+  }
+
+  /** The turns of one step that a saved record has given a place, or will once their hand-over is on record. */
+  interface RoomStepStart {
+    from: AgentRoomMessage
+    reason: RoomWakeReason
+    caller: DeviceCaller
     localPlans: LocalPlaceholderPlan[]
     localRuns?: Map<string, ActiveRun>
     localRelayDepth: number
-    remoteRelays: PendingRemoteAutoRelay[]
-    remoteCountsTowardLimit: boolean
-    pendingRelaysToAppend?: Array<{ agentId: string; relayDepth: number; triggerMessageId: string }>
-    deferredRelaysToEnqueue?: Array<{ agentId: string; relay: DeferredRelay }>
-    memoryCommitted?: boolean
+    remoteRelays: RemoteRelay[]
+    /** What the members on other computers are sent. */
+    remoteText: string
+    /** Their place in the room is written, or never will be. */
+    releaseRemote: () => void
   }
 
-  function commitAdvancedMemoryEffects(roomId: string, effects: AdvanceBatchEffects | undefined): void {
-    if (!effects || effects.memoryCommitted) return
-    effects.memoryCommitted = true
-    if (effects.pendingRelaysToAppend?.length) {
-      appendPendingRelays(roomId, effects.pendingRelaysToAppend)
-    }
-    if (effects.deferredRelaysToEnqueue?.length) {
-      for (const entry of effects.deferredRelaysToEnqueue) {
-        enqueueDeferredRelay(roomId, entry.agentId, entry.relay)
-      }
-    }
+  /** What one write sets going. It begins once the write is saved, and all of it is taken back when that fails. */
+  interface Follow {
+    steps: RoomStepStart[]
+    undo: Array<() => void>
+    /** Nothing begins with this write: what is due waits for the person, and the line says this. */
+    rests?: string
   }
 
-  function advanceRoomBatchInStore(input: {
-    roomId: string
-    baseRecord: AgentRoomRecord
-    messages: AgentRoomRecord['messages']
-    members: AgentRoomRecord['members']
-    settledMessageId: string
-    caller?: DeviceCaller
-    at: string
-    autoRelay: boolean
-    pausedReason: AgentRoomRecord['pausedReason']
-    consecutiveBotTurns: number
-    resumed?: boolean
-  }): {
-    messages: AgentRoomRecord['messages']
-    autoRelay: boolean
-    pausedReason: AgentRoomRecord['pausedReason']
-    consecutiveBotTurns: number
-    effects?: AdvanceBatchEffects
-  } {
-    let nextMessages = input.messages
-    let nextAutoRelay = input.autoRelay
-    let nextPausedReason = input.pausedReason
-    let nextConsecutive = input.consecutiveBotTurns
-
-    if (input.baseRecord.archived || closed) {
-      return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-    }
-
-    const byId = indexRoomMessages(nextMessages)
-    const settledMsg = byId.get(input.settledMessageId)
-    if (!settledMsg || settledMsg.author.kind !== 'agent') {
-      return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-    }
-
-    const settledDepth = settledMsg.relayDepth ?? 0
-    const batchMessages = nextMessages.filter(
-      m => m.author.kind === 'agent' && m.triggerMessageId === settledMsg.triggerMessageId && (m.relayDepth ?? 0) === settledDepth,
-    )
-    const batchIds = new Set(batchMessages.map(m => m.id))
-
-    if (!input.resumed) {
-      const alreadyProgressed = nextMessages.some(
-        m =>
-          m.triggerMessageId !== undefined
-          && batchIds.has(m.triggerMessageId)
-          && ((m.author.kind === 'agent' && m.status !== 'cancelled') || m.author.kind === 'system'),
-      )
-      if (alreadyProgressed) {
-        return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-      }
-    }
-
-    const memberIds = input.members.map(m => m.agentId)
-    const root = roomRootOf(nextMessages, settledMsg, byId)
-    const callsUsed = root ? callsUsedForRoot(nextMessages, root.id, byId) : nextConsecutive
-
-    const step = nextRoomStep(nextMessages, input.settledMessageId, {
-      limit: input.baseRecord.relayLimit,
-      callsUsed,
-      ...(input.resumed ? { resumed: true } : {}),
-      queue: queueOf(input.roomId),
-      members: memberIds,
-      isLocalMember: localResponder,
-      isAsking: m => Boolean(m.sideSessionId && deps.questionCount(m.sideSessionId) > 0),
-      syncRemoteReplies: input.baseRecord.syncRemoteReplies !== false,
-      nowMs: now(),
-    })
-
-    const appendSys = (line: string | AgentRoomMessage | undefined) => {
-      if (!line) return
-      const msg: AgentRoomMessage =
-        typeof line === 'string' ? { id: newRoomMessageId(), at: input.at, author: { kind: 'system' }, text: line } : line
-      if (nextMessages.at(-1)?.author.kind === 'system' && nextMessages.at(-1)?.text === msg.text) return
-      nextMessages = [...nextMessages, msg]
-    }
-
-    const emitBatchHeldLines = (reasonOverride?: AgentRoomRecord['pausedReason']) => {
-      const roomSnapshot: AgentRoomRecord = {
-        ...input.baseRecord,
-        members: input.members,
-        messages: nextMessages,
-        autoRelay: nextAutoRelay,
-        ...((reasonOverride ?? nextPausedReason) ? { pausedReason: (reasonOverride ?? nextPausedReason)! } : {}),
-      }
-      const latestByAgent = new Map<string, AgentRoomMessage>()
-      for (const m of batchMessages) {
-        if (m.author.kind === 'agent') latestByAgent.set(m.author.agentId, m)
-      }
-      for (const m of latestByAgent.values()) {
-        if (m.author.kind !== 'agent' || m.status !== 'completed' || !m.mentions?.length) continue
-        const inRoomTargets = m.mentions.filter(id => memberIds.includes(id))
-        appendSys(relayHeldLine(roomSnapshot, m.author.agentId, inRoomTargets.length ? inRoomTargets : m.mentions))
-      }
-    }
-
-    if (step.kind === 'wait') {
-      return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-    }
-
-    if (step.kind === 'done') {
-      if (
-        batchMessages.length === 1
-        && settledMsg.status === 'completed'
-        && (settledMsg.mentions?.length ?? 0) > 0
-        && roomCallsOf(nextMessages, settledMsg, byId).some(id => !memberIds.includes(id))
-      ) {
-        const missing = roomCallsOf(nextMessages, settledMsg, byId).filter(id => !memberIds.includes(id))
-        appendSys(
-          unrunHandoffLine(
-            { ...input.baseRecord, members: input.members, messages: nextMessages },
-            settledMsg.id,
-            settledMsg.author.agentId,
-            missing,
-          ),
-        )
-      }
-      return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-    }
-
-    if (step.kind === 'stop') {
-      if (step.reason === 'failed') {
-        if (!(nextAutoRelay === false && !nextPausedReason)) {
-          nextPausedReason = 'error'
-        }
-        emitBatchHeldLines('error')
-      } else if (step.reason === 'caller-left') {
-        const callerName = (step.callerAgentId ? deps.findAgent(step.callerAgentId)?.name : undefined) ?? '派活成员'
-        appendSys(`${callerName} 已不在聊天室，结果停在这里。`)
-      } else if (step.reason === 'no-local-gatherer') {
-        appendSys('同批成员都已回复，但没有这台电脑上的成员可以收拢结论。')
-      }
-      return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-    }
-
-    let wakeTargets: Array<{ agentId: string; relayDepth: number }>
-    let wakeTriggerId: string
-    let wakeCountsTowardLimit: boolean
-    let wakeReason: 'call' | 'gather' | 'return'
-
-    const pendingToAppend: Array<{ agentId: string; relayDepth: number; triggerMessageId: string }> = []
-    const deferredToEnqueue: Array<{ agentId: string; relay: DeferredRelay }> = []
-    const withMemoryEffects = (): {
-      messages: AgentRoomRecord['messages']
-      autoRelay: boolean
-      pausedReason: AgentRoomRecord['pausedReason']
-      consecutiveBotTurns: number
-      effects?: AdvanceBatchEffects
-    } => ({
-      messages: nextMessages,
-      autoRelay: nextAutoRelay,
-      pausedReason: nextPausedReason,
-      consecutiveBotTurns: nextConsecutive,
-      ...(pendingToAppend.length > 0 || deferredToEnqueue.length > 0
-        ? {
-            effects: {
-              localPlans: [],
-              localRelayDepth: 0,
-              remoteRelays: [],
-              remoteCountsTowardLimit: false,
-              ...(pendingToAppend.length > 0 ? { pendingRelaysToAppend: pendingToAppend } : {}),
-              ...(deferredToEnqueue.length > 0 ? { deferredRelaysToEnqueue: deferredToEnqueue } : {}),
-            },
-          }
-        : {}),
-    })
-
-    if (step.kind === 'plan') {
-      if (
-        settledMsg.status !== 'completed'
-        || !settledMsg.text.trim()
-        || settledMsg.text === ROOM_NO_REPLY_TEXT
-        || isRoomNoReply(settledMsg.text)
-      ) {
-        return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-      }
-      const roomView: AgentRoomRecord = { ...input.baseRecord, members: input.members, messages: nextMessages }
-      const mentions = reviewedRoomTargets(roomView, settledMsg.id, settledMsg.mentions ?? [], localResponder)
-      if (!mentions.length) {
-        if (settledMsg.mentions?.length) {
-          appendSys(unrunHandoffLine(roomView, settledMsg.id, settledMsg.author.agentId, settledMsg.mentions))
-        }
-        return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-      }
-      if (!input.resumed && callsUsed >= input.baseRecord.relayLimit) {
-        if (nextAutoRelay === false && !nextPausedReason) {
-          appendSys(relayHeldLine(roomView, settledMsg.author.agentId, mentions))
-        } else {
-          nextAutoRelay = false
-          nextPausedReason = 'relay-limit'
-          pendingToAppend.push(...mentions.map(agentId => ({ agentId, relayDepth: settledDepth + 1, triggerMessageId: settledMsg.id })))
-        }
-        return withMemoryEffects()
-      }
-      wakeTargets = mentions.map(agentId => ({ agentId, relayDepth: settledDepth + 1 }))
-      wakeTriggerId = settledMsg.id
-      wakeCountsTowardLimit = true
-      wakeReason = 'call'
-    } else if (step.kind === 'hold') {
-      if (step.reason === 'relay-limit') {
-        if (nextAutoRelay === false && !nextPausedReason) {
-          emitBatchHeldLines()
-        } else {
-          nextAutoRelay = false
-          nextPausedReason = 'relay-limit'
-          pendingToAppend.push(...step.targets.map(t => ({ ...t, triggerMessageId: step.triggerMessageId })))
-        }
-        return withMemoryEffects()
-      }
-      if (!nextAutoRelay || nextPausedReason) {
-        if (nextPausedReason === 'relay-limit') {
-          pendingToAppend.push(...step.targets.map(t => ({ ...t, triggerMessageId: step.triggerMessageId })))
-        } else {
-          emitBatchHeldLines()
-        }
-        return withMemoryEffects()
-      }
-      appendSys(personSpokeHoldLine(settledMsg, step.wakeReason, step.targets, input.at))
-      return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-    } else {
-      wakeTargets = step.targets
-      wakeTriggerId = step.triggerMessageId
-      wakeCountsTowardLimit = step.countsTowardLimit
-      wakeReason = step.reason
-    }
-
-    if (root?.plan) {
-      const roomView: AgentRoomRecord = { ...input.baseRecord, members: input.members, messages: nextMessages }
-      const planOk =
-        !roomView.archived
-        && (roomView.workspaceId ?? null) === root.plan.workspaceId
-        && roomView.members.length === root.plan.audience.length
-        && roomView.members.every(m => root.plan!.audience.includes(m.agentId))
-      if (!planOk) {
-        appendSys('聊天室的项目或成员已变化，后续自动接力没有执行。')
-        return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-      }
-      wakeTargets = wakeTargets.filter(t => root.plan!.audience.includes(t.agentId) && localResponder(t.agentId))
-      if (!wakeTargets.length) {
-        return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-      }
-    }
-
-    if (!input.resumed && (!nextAutoRelay || nextPausedReason)) {
-      if (nextPausedReason === 'relay-limit') {
-        if (wakeCountsTowardLimit) {
-          pendingToAppend.push(...wakeTargets.map(t => ({ ...t, triggerMessageId: wakeTriggerId })))
-          return withMemoryEffects()
-        }
-      } else {
-        const beforeLen = nextMessages.length
-        emitBatchHeldLines()
-        if (nextMessages.length === beforeLen && settledMsg.author.kind === 'agent') {
-          const held = relayHeldLine(
-            {
-              ...input.baseRecord,
-              members: input.members,
-              messages: nextMessages,
-              autoRelay: nextAutoRelay,
-              ...(nextPausedReason ? { pausedReason: nextPausedReason } : {}),
-            },
-            settledMsg.author.agentId,
-            wakeTargets.map(t => t.agentId),
-          )
-          appendSys(held)
-        }
-        return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-      }
-    }
-
-    const remoteTargets: Array<{
-      item: { agentId: string; relayDepth: number }
-      info: RoomAgentInfo & { workComputer: { hostId: string; agentId: string } }
-    }> = []
-    const localTargets: Array<{ agentId: string; relayDepth: number }> = []
-    const skippedIds: string[] = []
-    const remoteToRemoteIds: string[] = []
-
-    for (const target of wakeTargets) {
-      if (!memberIds.includes(target.agentId)) {
-        skippedIds.push(target.agentId)
-        continue
-      }
-      const info = deps.findAgent(target.agentId)
-      if (!info) {
-        skippedIds.push(target.agentId)
-        continue
-      }
-      if (info.workComputer) {
-        if (settledMsg.remote) {
-          remoteToRemoteIds.push(target.agentId)
-          continue
-        }
-        remoteTargets.push({
-          item: target,
-          info: info as RoomAgentInfo & { workComputer: { hostId: string; agentId: string } },
-        })
-      } else if (info.available || settledMsg.remote) {
-        localTargets.push(target)
-      } else {
-        skippedIds.push(target.agentId)
-      }
-    }
-
-    if (remoteToRemoteIds.length > 0 && settledMsg.author.kind === 'agent') {
-      const author = deps.findAgent(settledMsg.author.agentId)?.name ?? 'Agent'
-      const remoteNames = remoteToRemoteIds.map(id => deps.findAgent(id)?.name).filter((n): n is string => Boolean(n))
-      if (remoteNames.length) {
-        appendSys(
-          `${author} @ 了 ${remoteNames.join('、')}，其他电脑上的成员不会自动转交跨电脑成员。需要的话直接 @ ${remoteNames.join('、')}。`,
-        )
-      }
-    }
-
-    if (!localTargets.length && !remoteTargets.length) {
-      if (skippedIds.length && settledMsg.author.kind === 'agent') {
-        appendSys(
-          unrunHandoffLine(
-            { ...input.baseRecord, members: input.members, messages: nextMessages },
-            settledMsg.id,
-            settledMsg.author.agentId,
-            skippedIds,
-          ),
-        )
-      }
-      return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-    }
-
-    if (!input.caller) {
-      return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
-    }
-
+  /** Writes the room, then starts what that write decided. Returns the room as it is by then. */
+  async function writeRoom(
+    roomId: string,
+    change: (current: AgentRoomRecord, at: string, follow: Follow) => AgentRoomRecord | undefined,
+    options: Parameters<AgentRoomStore['update']>[2] & { saved?: () => void | Promise<void> } = {},
+  ): Promise<AgentRoomRecord> {
+    const follow: Follow = { steps: [], undo: [] }
+    const { saved: whenSaved, ...storeOptions } = options
+    let record: AgentRoomRecord
     try {
-      recheck(input.caller, 'run')
-      deps.agentAccess(input.caller, true)
-    } catch {
-      if (!(nextAutoRelay === false && !nextPausedReason)) nextPausedReason = 'error'
-      appendSys(`${RELAY_FAILED_LEAD}${RELAY_NO_ACCESS}`)
-      return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
+      record = await deps.store().update(roomId, (current, at) => change(current, at, follow), storeOptions)
+    } catch (error) {
+      for (const back of follow.undo.toReversed()) back()
+      throw error
+    }
+    await whenSaved?.()
+    for (const step of follow.steps) await startStep(roomId, step)
+    return deps.store().get(roomId) ?? record
+  }
+
+  /**
+   * Decides what follows once a reply has settled, in the same write that settles it, and returns the room with it. Turns
+   * that begin are given their place here and start once the write is saved. A step that may not begin leaves a line.
+   */
+  function advanceRoom(input: {
+    /** The room as this write leaves it, with the reply already settled. */
+    record: AgentRoomRecord
+    settledMessageId: string
+    /** Whose permission the next turns run with. Without one the step waits for the person. */
+    caller: DeviceCaller | undefined
+    at: string
+    follow: Follow
+    /** This turn waited for a busy member. Its step is looked at again, and only what has not begun without them begins. */
+    queued?: RoomQueuedTurn
+    /** The stopped step the person lets go on. What keeps it from beginning is thrown, for them to read. */
+    resumed?: HeldRoomStep
+    /** The person stopped whoever was asked: that ends it, and nothing is offered. */
+    stopped?: boolean
+  }): AgentRoomRecord {
+    const { at, caller, follow, queued, resumed } = input
+    let { record } = input
+    const settled = record.messages.find(m => m.id === input.settledMessageId)
+    if (settled?.author.kind !== 'agent') return record
+    const options = ruleOptions(record)
+    // A step that waits for the person is waited for like one that waits for a busy member. One they let go on, taken from
+    // the queue just now, no longer waits for them: its line counts as open again only because it has not begun yet.
+    if (!resumed) {
+      const waiting = heldStepsOf(record).flatMap(held => held.targets)
+      options.queue.push(...(queued ? waiting.filter(turn => turn.triggerMessageId !== settled.id) : waiting))
+    }
+    if (!resumed && !queued) {
+      if (roomBatchWentOn(record.messages, settled, new Set(options.queue.map(q => q.triggerMessageId)), record.members)) return record
+      record = withCallCount(withFailurePause(record, settled), settled)
+    }
+    const said = (text: string | undefined): AgentRoomRecord => withNote(record, text)
+    const step: NextRoomStep = resumed
+      ? { kind: 'wake', reason: resumed.reason, targets: resumed.targets, triggerMessageId: resumed.targets[0]!.triggerMessageId }
+      : roomStepAfter(record, settled.id, {
+          ...options,
+          resumed: queued !== undefined,
+          callDecided: queued !== undefined && queued.relayDepth > (settled.relayDepth ?? 0),
+        })
+
+    if (step.kind === 'wait') return record
+    if (step.kind === 'plan') {
+      // In an order arranged by hand, whoever comes last ends it.
+      if (roomRootOf(record.messages, settled)?.plan?.mode === 'relay') return record
+      return said(notAnsweredText(settled, roomCallsOf(record.messages, settled), '本轮已按选定的回应人执行'))
+    }
+    if (step.kind === 'done') {
+      record = withOutOfReachNoted(record, settled)
+      const members = new Set(record.members.map(m => m.agentId))
+      const missing = step.responderIds.length === 1 ? roomCallsOf(record.messages, settled).filter(id => !members.has(id)) : []
+      return said(notAnsweredText(settled, missing))
+    }
+    if (step.kind === 'stop') {
+      const next = step.nextAgentIds ?? []
+      if (step.reason === 'failed') return withUnansweredCalls(record, settled, '本轮有成员没有完成')
+      if (step.reason === 'caller-left') {
+        const left = record.messages.findLast(m => m.author.kind === 'agent' && m.author.agentId === step.callerAgentId)
+        return said(`${left ? speakerOf(left) : '派活成员'} 已不在聊天室，结果停在这里。`)
+      }
+      if (step.reason === 'no-local-gatherer') return said('同批成员都已回复，但没有这台电脑上的成员可以收拢结论。')
+      if (step.reason === 'audience-changed') return said('聊天室的项目或成员已变化，后续自动接力没有执行。')
+      if (step.reason === 'superseded') return said(orderEndedText(settled, next, '你发了新消息'))
+      if (step.reason === 'next-unavailable') return said(orderEndedText(settled, next, '对方暂不可用'))
+      if (step.reason === 'origin-gone') return said('这一轮最早的消息已不在聊天室里，后续没有自动接力。')
+      return record
     }
 
-    const activeSet = activeRuns.get(input.roomId)
-    const isBusyNow = (agentId: string): boolean =>
-      Boolean(activeSet?.has(agentId))
-      || nextMessages.some(
-        m => !m.remote && m.author.kind === 'agent' && m.author.agentId === agentId && isUnsettledLocalRoomStatus(m.status),
-      )
+    const { triggerMessageId } = step
+    if (queued) {
+      const waitedFor = step.targets.some(t => t.agentId === queued.agentId && t.relayDepth === queued.relayDepth)
+      // The room changed while it waited and calls for something else now, which is decided like any other step.
+      if (triggerMessageId !== queued.triggerMessageId || !waitedFor)
+        return advanceRoom({ record, settledMessageId: settled.id, caller, at, follow })
+    }
+    if (step.kind === 'hold' && step.reason === 'unanswered' && input.stopped) return record
+    const targets = queued
+      ? step.targets.filter(t => !roomTurnBegan(record.messages, { ...t, triggerMessageId }, options.queue))
+      : step.targets
+    if (!targets.length) return record
+    if (!resumed) record = withOutOfReachNoted(record, settled)
+    const reason = step.kind === 'hold' ? step.wakeReason : step.reason
+    const from = record.messages.find(m => m.id === triggerMessageId)!
+    /** Everybody it was still to begin with. Those kept for busy members rest with the others, or each would leave a line. */
+    const everybody = (): string[] => {
+      const { relayDepth } = targets[0]!
+      const kept = deferredRelays.take(record.id, r => r.triggerMessageId === triggerMessageId && r.relayDepth === relayDepth)
+      follow.undo.push(kept.putBack)
+      const ids = new Set([...targets, ...kept.taken].map(t => t.agentId))
+      return step.targets.flatMap(t => (ids.has(t.agentId) ? [t.agentId] : []))
+    }
+    const waits = (why?: string): AgentRoomRecord => withLine(record, stopLine(from, stopText(record, from, reason, everybody(), why), at))
+    const refused = (error: unknown, lead = RELAY_FAILED_LEAD): AgentRoomRecord => {
+      if (resumed) throw error
+      everybody()
+      return withLine(record, stopLine(from, `${lead}${errorText(error)}`, at))
+    }
+    if (relaysOffByPerson(record)) return withPausedStep(record, from, reason, everybody())
+    if (!isInScope(record, from)) return withPausedStep(record, from, reason, everybody(), '聊天室已更换项目')
+    if (step.kind === 'hold') {
+      const why = step.reason === 'relay-limit' ? `已连续回应 ${record.relayLimit} 轮` : '你刚发了新消息'
+      return waits(step.reason === 'unanswered' ? undefined : why)
+    }
+    if (!relaysMayRun(record)) return waits('有成员没有完成')
+    const rests = follow.rests ?? restingWhy(record)
+    if (rests !== undefined) return waits(rests)
+    if (!caller) return waits()
+    try {
+      recheck(caller, 'run')
+      deps.agentAccess(caller, true)
+    } catch (error) {
+      return refused(resumed ? error : new Error(RELAY_NO_ACCESS))
+    }
 
-    const busyLocals = localTargets.filter(t => isBusyNow(t.agentId))
-    const freeLocals = localTargets.filter(t => !isBusyNow(t.agentId))
+    const local: RoomStepTarget[] = []
+    const unavailable: RoomStepTarget[] = []
+    let remoteRelays: RemoteRelay[] = []
+    for (const target of targets) {
+      const info = deps.findAgent(target.agentId)
+      if (info?.workComputer) remoteRelays.push({ info: { ...info, workComputer: info.workComputer }, relayDepth: target.relayDepth })
+      else (info?.available ? local : unavailable).push(target)
+    }
+    const elsewhere = remoteRelays.map(r => r.info.id)
+    if (elsewhere.length && !sendsElsewhere(caller)) {
+      if (resumed && !local.length) requireRemoteCaller(caller)
+      remoteRelays = []
+    } else elsewhere.length = 0
+    if (unavailable.length) {
+      const ids = unavailable.map(t => t.agentId)
+      if (unavailable.length < step.targets.length) record = said(notAnsweredText(from, ids))
+      // Its start says what is wrong with it: to the person who lets it go on, and after a reply that is already saved.
+      else if ((resumed || from.remote) && ids.some(id => deps.findAgent(id))) local.push(...unavailable)
+      else return waits(`${namesOf(ids)} 暂不可用`)
+    }
+    const free = local.filter(t => !isAnswering(record, t.agentId))
+    // Said once everybody else of this step has begun: a line is over as soon as a first turn follows it.
+    const leaveElsewhere = (room: AgentRoomRecord): AgentRoomRecord =>
+      elsewhere.length && free.length === local.length
+        ? withLine(room, stopLine(from, stopText(room, from, reason, elsewhere, '需要在桌面端继续'), at))
+        : room
+    if (!local.length && !remoteRelays.length) return leaveElsewhere(record)
 
     let localPlans: LocalPlaceholderPlan[] = []
-    if (freeLocals.length > 0) {
-      try {
+    try {
+      if (free.length) {
         localPlans = prepareLocalPlaceholders(
-          { ...input.baseRecord, members: input.members, messages: nextMessages },
-          input.caller,
-          freeLocals.map(t => t.agentId),
-          input.at,
+          record,
+          caller,
+          free.map(t => t.agentId),
+          at,
         )
-      } catch (error) {
-        if (!(nextAutoRelay === false && !nextPausedReason)) nextPausedReason = 'error'
-        const reason = settledMsg.remote
-          ? `其他电脑上的回复已保存，但未能自动接力本机成员：${error instanceof AppError ? error.message : '本机接力成员暂不可用，请检查它的运行方式。'}`
-          : `${RELAY_FAILED_LEAD}${error instanceof Error ? error.message : String(error)}`
-        appendSys(reason)
-        return { messages: nextMessages, autoRelay: nextAutoRelay, pausedReason: nextPausedReason, consecutiveBotTurns: nextConsecutive }
       }
+    } catch (error) {
+      return refused(error, from.remote ? '其他电脑上的回复已保存，但未能自动接力本机成员：' : undefined)
     }
 
-    for (const busy of busyLocals) {
-      deferredToEnqueue.push({
-        agentId: busy.agentId,
-        relay: {
-          triggerMessageId: wakeTriggerId,
-          relayDepth: busy.relayDepth,
-          caller: input.caller,
-          slotPaid: true,
-        },
-      })
+    // Kept in memory before the write ends: whoever writes next must already count these as waited for.
+    for (const target of local) {
+      if (free.includes(target)) continue
+      follow.undo.push(enqueueDeferredRelay(record.id, { ...target, triggerMessageId, caller }))
     }
-
-    const paidLocally = wakeCountsTowardLimit && (localPlans.length > 0 || busyLocals.length > 0)
-    if (paidLocally) {
-      nextConsecutive += 1
-    }
-
+    const releaseRemote = remoteRelays.length
+      ? holdRemotePlaces(
+          record.id,
+          remoteRelays.map(r => ({ agentId: r.info.id, triggerMessageId, relayDepth: r.relayDepth })),
+        )
+      : () => {}
+    follow.undo.push(releaseRemote)
+    const localRelayDepth = free[0]?.relayDepth ?? targets[0]!.relayDepth
     let localRuns: Map<string, ActiveRun> | undefined
-    const depthByAgent = new Map(freeLocals.map(t => [t.agentId, t.relayDepth]))
-    const primaryDepth = freeLocals[0]?.relayDepth ?? wakeTargets[0]?.relayDepth ?? 0
-
-    if (localPlans.length > 0 && !closed) {
-      const groupId = localPlans.length >= 2 || remoteTargets.length > 0 ? newDispatchGroupId() : undefined
-      localRuns = buildStartingRuns({
-        roomId: input.roomId,
-        plans: localPlans,
-        caller: input.caller,
-        isRelay: wakeReason === 'call' || primaryDepth > 0,
-        relayDepth: primaryDepth,
-      })
+    if (localPlans.length) {
+      const depthOf = new Map(free.map(t => [t.agentId, t.relayDepth]))
+      const groupId = localPlans.length > 1 || remoteRelays.length ? newDispatchGroupId() : undefined
+      localRuns = buildStartingRuns({ roomId: record.id, plans: localPlans, caller, isRelay: true, relayDepth: localRelayDepth })
       for (const run of localRuns.values()) {
-        run.relayDepth = depthByAgent.get(run.agentId) ?? primaryDepth
+        run.relayDepth = depthOf.get(run.agentId) ?? localRelayDepth
         registerRun(run)
       }
-      const placeholders: AgentRoomMessage[] = localPlans.map(plan => {
-        const d = depthByAgent.get(plan.agentId) ?? primaryDepth
-        return {
-          id: plan.msgId,
-          at: plan.startedAt,
-          author: {
-            kind: 'agent' as const,
-            agentId: plan.agentId,
-            agentName: plan.agentName,
-            harnessId: plan.harnessId,
-            sessionId: plan.existingSessionId ?? '',
-          },
-          ...(plan.existingSessionId ? { sideSessionId: plan.existingSessionId } : {}),
-          text: '',
-          status: 'sending' as const,
-          ...(d > 0 ? { relayDepth: d } : {}),
-          triggerMessageId: wakeTriggerId,
-          ...(groupId ? { dispatchGroupId: groupId } : {}),
-        }
-      })
-      nextMessages = [...nextMessages, ...placeholders]
+      const runs = localRuns
+      follow.undo.push(() => rollbackStartingRuns(runs))
+      record = {
+        ...record,
+        messages: [
+          ...record.messages,
+          ...localPlans.map((plan): AgentRoomMessage => {
+            const relayDepth = depthOf.get(plan.agentId) ?? localRelayDepth
+            return {
+              id: plan.msgId,
+              at: plan.startedAt,
+              author: {
+                kind: 'agent',
+                agentId: plan.agentId,
+                agentName: plan.agentName,
+                harnessId: plan.harnessId,
+                sessionId: plan.existingSessionId ?? '',
+              },
+              ...(plan.existingSessionId ? { sideSessionId: plan.existingSessionId } : {}),
+              text: '',
+              status: 'sending',
+              ...(relayDepth > 0 ? { relayDepth } : {}),
+              triggerMessageId,
+              ...(groupId ? { dispatchGroupId: groupId } : {}),
+            }
+          }),
+        ],
+      }
     }
-
-    const speakerName =
-      settledMsg.author.kind === 'agent'
-        ? (deps.findAgent(settledMsg.author.agentId)?.name ?? settledMsg.author.agentName ?? 'Agent')
-        : 'Agent'
-    const remoteRelays: PendingRemoteAutoRelay[] = remoteTargets
-      .filter(() => settledMsg.text.trim().length > 0)
-      .map(({ item, info }) => ({
-        info,
-        relayDepth: item.relayDepth,
-        triggerMessageId: wakeTriggerId,
-        speakerName,
-        text: settledMsg.text,
-      }))
-
-    if (remoteRelays.length > 0) {
-      pendingRemoteRelayRooms.set(input.roomId, (pendingRemoteRelayRooms.get(input.roomId) ?? 0) + 1)
-    }
-
-    return {
-      messages: nextMessages,
-      autoRelay: nextAutoRelay,
-      pausedReason: nextPausedReason,
-      consecutiveBotTurns: nextConsecutive,
-      ...(localPlans.length > 0 || remoteRelays.length > 0 || pendingToAppend.length > 0 || deferredToEnqueue.length > 0
-        ? {
-            effects: {
-              localPlans,
-              ...(localRuns ? { localRuns } : {}),
-              localRelayDepth: primaryDepth,
-              remoteRelays,
-              remoteCountsTowardLimit: wakeCountsTowardLimit && !paidLocally,
-              ...(pendingToAppend.length > 0 ? { pendingRelaysToAppend: pendingToAppend } : {}),
-              ...(deferredToEnqueue.length > 0 ? { deferredRelaysToEnqueue: deferredToEnqueue } : {}),
-            },
-          }
-        : {}),
-    }
+    follow.steps.push({
+      from,
+      reason,
+      caller,
+      localPlans,
+      ...(localRuns ? { localRuns } : {}),
+      localRelayDepth,
+      remoteRelays,
+      remoteText: remoteRelays.length ? handBackText(record, from, reason) : '',
+      releaseRemote,
+    })
+    return leaveElsewhere(withCallCount(record, from))
   }
 
-  async function finishAdvancedEffects(roomId: string, caller: DeviceCaller | undefined, effects: AdvanceBatchEffects): Promise<void> {
-    commitAdvancedMemoryEffects(roomId, effects)
-    if (!caller) return
-    const store = deps.store()
-    if (effects.remoteRelays.length > 0) {
-      try {
-        const roomSnap = store.get(roomId)
-        if (roomSnap && !roomSnap.archived && !closed) {
-          const handoffGroupId = newDispatchGroupId()
-          const prepared: Array<{
-            msgId: string
-            entry: PendingRemoteAutoRelay
-            prompt: string
-          }> = []
-          for (const entry of effects.remoteRelays) {
-            const prompt = formatRemoteHandoffPrompt({
-              roomTitle: roomSnap.title,
-              speakerName: entry.speakerName,
-              text: entry.text,
-              maxChars: REMOTE_TEXT_MAX,
-            })
-            const remoteMsgId = newRoomMessageId()
-            await audited({
-              action: 'agent.room.posted',
-              actor: actorOf(caller),
-              detail: {
-                roomId,
-                messageId: remoteMsgId,
-                authorKind: 'agent',
-                targetAgentId: entry.info.id,
-                hostId: entry.info.workComputer.hostId,
-                remoteAgentId: entry.info.workComputer.agentId,
-                relayDepth: entry.relayDepth,
-                textHash: sha256Hex(prompt),
-              },
-            })
-            prepared.push({ msgId: remoteMsgId, entry, prompt })
-          }
-          if (prepared.length > 0) {
-            await store.update(roomId, (current, at) => {
-              if (current.archived || !current.autoRelay || current.pausedReason) return undefined
-              const alreadyPrepared = new Set(
-                current.messages
-                  .filter(m => m.remote && prepared.some(p => p.entry.triggerMessageId === m.triggerMessageId))
-                  .map(m => m.remote!.customAgentId),
-              )
-              const eligible = prepared.filter(
-                p => !alreadyPrepared.has(p.entry.info.id) && current.members.some(m => m.agentId === p.entry.info.id),
-              )
-              if (!eligible.length) return undefined
-              const frozenSync = current.syncRemoteReplies !== false
-              const placeholders: AgentRoomRecord['messages'][number][] = eligible.map(p => ({
-                id: p.msgId,
+  /**
+   * The room once some of its members no longer answer what they were asked: stopped, spoken to about something else, or
+   * gone. Whoever waited for them goes on without them.
+   */
+  function advanceWithout(input: {
+    /** The room as this write leaves it. */
+    record: AgentRoomRecord
+    /** Their replies that ended without an answer. */
+    replies?: readonly string[]
+    /** What they had still to begin. It is no longer in the queue. */
+    turns?: readonly TakenTurn[]
+    /** Whose permission what follows runs with, for each reply and turn that does not know its own. */
+    caller: DeviceCaller | undefined
+    startedBy?: ReadonlyMap<string, DeviceCaller>
+    at: string
+    follow: Follow
+    /** The person stopped them. */
+    stopped?: boolean
+  }): AgentRoomRecord {
+    const { at, follow, stopped = false } = input
+    let { record } = input
+    const looked = new Set<string>()
+    const goOn = (settled: AgentRoomMessage, caller = input.caller): void => {
+      const batch = `${settled.triggerMessageId}:${settled.relayDepth ?? 0}`
+      if (looked.has(batch)) return
+      looked.add(batch)
+      record = advanceRoom({ record, settledMessageId: settled.id, caller, at, follow, stopped })
+    }
+    for (const id of input.replies ?? []) {
+      const reply = record.messages.find(m => m.id === id)
+      if (reply) goOn(reply, input.startedBy?.get(id))
+    }
+    for (const { agentId, triggerMessageId, relayDepth, caller } of input.turns ?? []) {
+      const peer = record.messages.findLast(
+        m => m.author.kind === 'agent' && m.triggerMessageId === triggerMessageId && (m.relayDepth ?? 0) === relayDepth,
+      )
+      if (peer) {
+        goOn(peer, caller)
+        continue
+      }
+      const from = record.messages.find(m => m.id === triggerMessageId)
+      // Others who have not begun either are waited for. A message from the person that nobody answers leads nowhere.
+      if (
+        from?.author.kind !== 'agent'
+        || queueOf(record.id).some(q => q.triggerMessageId === triggerMessageId && q.relayDepth === relayDepth)
+      )
+        continue
+      const authorId = from.author.agentId
+      if ([agentId, authorId].every(id => record.members.some(m => m.agentId === id))) {
+        record = withLine(
+          record,
+          stopLine(from, stopText(record, from, wakeReasonOf(record, { triggerMessageId, relayDepth }), [agentId]), at),
+        )
+      } else goOn(from, caller)
+    }
+    return record
+  }
+
+  /**
+   * The steps that waited for a busy member wait for the person instead, each with its own line. `spoke` is why an order
+   * arranged by hand ends there: they asked for something new.
+   */
+  function holdDeferredRelays(
+    input: AgentRoomRecord,
+    at: string,
+    follow: Follow,
+    { why, spoke }: { why?: string | undefined; spoke?: string } = { why: '你刚发了新消息', spoke: '你发了新消息' },
+  ): AgentRoomRecord {
+    let record = input
+    for (const { from, reason, to } of takeQueuedSteps(input, follow)) {
+      const plan = roomRootOf(record.messages, from)?.plan
+      const text = spoke && plan && plan.mode !== 'answer' ? orderEndedText(from, to, spoke) : undefined
+      record = text ? withNote(record, text) : withLine(record, stopLine(from, stopText(record, from, reason, to, why), at))
+    }
+    return record
+  }
+
+  /** The steps that waited for busy members, each with everybody it was for. They are no longer in the queue. */
+  function takeQueuedSteps(room: AgentRoomRecord, follow: Follow): QueuedStep[] {
+    const { taken, putBack } = deferredRelays.take(room.id)
+    follow.undo.push(putBack)
+    const steps = new Map<string, QueuedStep>()
+    for (const relay of taken) {
+      const key = `${relay.triggerMessageId}:${relay.relayDepth}`
+      const from = room.messages.find(m => m.id === relay.triggerMessageId)
+      if (from?.author.kind !== 'agent') continue
+      const step: QueuedStep = steps.get(key) ?? { from, reason: wakeReasonOf(room, relay), to: [] }
+      step.to.push(relay.agentId)
+      steps.set(key, step)
+    }
+    return [...steps.values()]
+  }
+
+  /** Messages of the person that these members were to answer next, and now do not. */
+  const unansweredText = (agentIds: readonly string[], why?: string): string | undefined => {
+    const names = namesOf([...new Set(agentIds)])
+    return names && `${why ? `${why}，` : ''}${names} ${NO_ANSWER}。需要的话直接 @ ${names}。`
+  }
+
+  /**
+   * Everything that waits only in memory is left to the person: the room says it before it is forgotten, and nothing else
+   * begins with this write either.
+   */
+  function leaveWaiting(input: AgentRoomRecord, at: string, follow: Follow, why = ''): AgentRoomRecord {
+    follow.rests = why
+    const { taken, putBack } = deferredPosts.take(input.id)
+    follow.undo.push(putBack)
+    const asked = taken.map(p => p.agentId)
+    const record = withNote(holdDeferredRelays(input, at, follow, { why }), unansweredText(asked, why))
+    return advanceWithout({ record, turns: taken.map(postTurn), caller: undefined, at, follow })
+  }
+
+  /** The next steps that nothing will begin by itself wait for the person instead, each with its own line. */
+  function holdSteps(
+    input: AgentRoomRecord,
+    at: string,
+    why: string | undefined,
+    which: (reply: AgentRoomMessage, reason: RoomWakeReason, targets: readonly RoomStepTarget[]) => boolean,
+  ): AgentRoomRecord {
+    let record = input
+    const looked = new Set<string>()
+    for (const reply of input.messages) {
+      const batch = `${reply.triggerMessageId}:${reply.relayDepth ?? 0}`
+      if (reply.author.kind !== 'agent' || looked.has(batch)) continue
+      looked.add(batch)
+      const options = ruleOptions(record)
+      options.queue.push(...heldStepsOf(record).flatMap(held => held.targets))
+      const step = roomStepAfter(record, reply.id, { ...options, resumed: true })
+      if (step.kind !== 'wake') continue
+      const { triggerMessageId, reason } = step
+      // Some of them may have begun while others still waited for a busy member.
+      const targets = step.targets.filter(t => !roomTurnBegan(record.messages, { ...t, triggerMessageId }, options.queue))
+      const partly = targets.length < step.targets.length
+      if (
+        !targets.length
+        || (!partly && roomBatchWentOn(record.messages, reply, new Set(options.queue.map(q => q.triggerMessageId)), record.members))
+      )
+        continue
+      if (!which(reply, reason, targets)) continue
+      const from = record.messages.find(m => m.id === triggerMessageId)!
+      const ids = targets.map(t => t.agentId)
+      record = withLine(record, stopLine(from, stopText(record, from, reason, ids, why), at))
+    }
+    return record
+  }
+
+  /**
+   * After replies were cut short, the steps they would have led to and the ones that waited for those members are left to
+   * the person: nothing begins again by itself.
+   */
+  function holdInterrupted(input: AgentRoomRecord, ids: ReadonlySet<string>, at: string, why?: string): AgentRoomRecord {
+    if (!input.messages.some(m => ids.has(m.id))) return input
+    const by = (m: AgentRoomMessage) => (m.author.kind === 'agent' ? m.author.agentId : undefined)
+    const endOf = (m: AgentRoomMessage) => (ids.has(m.id) ? Infinity : Date.parse(m.at) + (m.durationMs ?? 0))
+    const askedBy = (post: AgentRoomMessage | undefined): readonly string[] => {
+      if (!post || !isRoomRequest(post)) return []
+      const addressed = roomAddressedByPerson(input.messages, post, localResponder)
+      return addressed.length ? addressed : ruleTargets(input)
+    }
+    /** What waited for this member had only been noted in memory. */
+    const wasCut = (agentId: string): boolean => {
+      const last = input.messages.findLast(m => by(m) === agentId)
+      return last !== undefined && !last.remote && ids.has(last.id)
+    }
+    const wasBusy = (agentId: string, when: number): boolean =>
+      input.messages.some(m => by(m) === agentId && !m.remote && Date.parse(m.at) <= when && when <= endOf(m))
+    const record = relaysOffByPerson(input)
+      ? input
+      : holdSteps(input, at, why, (reply, _reason, targets) => {
+          const batch = input.messages.filter(m => inSameRoomBatch(m, reply))
+          if (batch.some(m => ids.has(m.id))) return true
+          // The person had stopped them all, which ended it.
+          if (batch.every(isCancelledReply)) return false
+          const settledAt = Math.max(...batch.map(endOf))
+          if (targets.some(t => wasCut(t.agentId) && wasBusy(t.agentId, settledAt))) return true
+          const trigger = input.messages.find(m => m.id === reply.triggerMessageId)
+          return askedBy(trigger).some(id => wasCut(id) && !batch.some(m => by(m) === id))
+        })
+    const unanswered = input.members.flatMap(({ agentId }) => {
+      if (!wasCut(agentId)) return []
+      const since = input.messages.slice(input.messages.findLastIndex(m => by(m) === agentId) + 1)
+      // An orderly stop has said so already.
+      const told = since.some(m => m.author.kind === 'system' && m.text.includes(NO_ANSWER) && m.text.includes(namesOf([agentId])))
+      return !told && since.some(m => askedBy(m).includes(agentId)) ? [agentId] : []
+    })
+    return withNote(record, unansweredText(unanswered, why))
+  }
+
+  /** Rooms saved before each stopped step had its own line were paused as a whole at the limit. */
+  function withoutLimitPause(room: AgentRoomRecord, at: string): AgentRoomRecord {
+    if (room.pausedReason !== 'relay-limit') return room
+    const { pausedReason: _limit, ...rest } = room
+    const lastAsked = room.messages.findLastIndex(isRoomRequest)
+    return holdSteps(
+      { ...rest, autoRelay: true },
+      at,
+      `已连续回应 ${room.relayLimit} 轮`,
+      (reply, reason) => reason === 'call' && room.messages.indexOf(reply) > lastAsked,
+    )
+  }
+
+  /** A member did not finish what the person asked last, so later steps wait until they have looked. A pause they chose stays theirs. */
+  function withFailurePause(record: AgentRoomRecord, reply: AgentRoomMessage): AgentRoomRecord {
+    if (relaysOffByPerson(record) || record.pausedReason === 'error' || !isFailedReply(reply)) return record
+    // Nobody can ask one that left again, so what it did not finish holds up nothing.
+    if (!record.members.some(m => reply.author.kind === 'agent' && m.agentId === reply.author.agentId)) return record
+    if (roomAskedBy(record.messages, reply)?.author.kind === 'agent' || !isLatestRoomTask(record.messages, reply)) return record
+    return { ...record, pausedReason: 'error' }
+  }
+
+  /** `consecutiveBotTurns` as clients and earlier versions read it. No rule is decided by it. */
+  function withCallCount(record: AgentRoomRecord, reply: Pick<AgentRoomMessage, 'id' | 'triggerMessageId'>): AgentRoomRecord {
+    const root = roomRootOf(record.messages, reply)
+    const used = root ? roomCallsUsed(record.messages, root.id) : record.consecutiveBotTurns
+    return used === record.consecutiveBotTurns ? record : { ...record, consecutiveBotTurns: used }
+  }
+
+  /** What a member on another computer is sent: the reply that hands work over, or everything its batch brought back. */
+  function handBackText(record: AgentRoomRecord, from: AgentRoomMessage, reason: RoomWakeReason): string {
+    if (reason === 'call') return from.text
+    const batch = roomBatchReplies(record.messages, from)
+    if (batch.length < 2) return roomReplyText(from)
+    const share = Math.floor((REMOTE_TEXT_MAX * 0.9) / batch.length)
+    return batch.map(m => clipSurrogateSafe(`${speakerOf(m)}：${roomReplyText(m)}`, share).text).join('\n\n')
+  }
+
+  const remoteWaits = new Map<string, { from: number; timer: ReturnType<typeof setTimeout> }>()
+
+  /** Waiting for a computer that is out of reach ends by itself, and what follows is decided at that moment. */
+  function watchRemoteWaits(roomId: string, caller?: DeviceCaller): void {
+    const watched = remoteWaits.get(roomId)
+    clearTimeout(watched?.timer)
+    remoteWaits.delete(roomId)
+    const room = deps.store().get(roomId)
+    if (!room || closed) return
+    // This computer may have slept through the end of a wait. Nothing followed from it yet, so it still counts.
+    const open = (end: number) => end > now() || (watched !== undefined && end >= watched.from)
+    const ends = room.messages.flatMap(m => remoteWaitEnd(m) ?? []).filter(open)
+    if (!ends.length) return
+    const from = Math.min(...ends)
+    const timer = setTimeout(
+      () => {
+        remoteWaits.delete(roomId)
+        beginWhatWaits(roomId, () => endRemoteWaits(roomId, from, caller))
+      },
+      Math.max(0, from - now()),
+    )
+    timer.unref?.()
+    remoteWaits.set(roomId, { from, timer })
+  }
+
+  /** `from` leaves out the waits that ended before: the room already went on without them. */
+  async function endRemoteWaits(roomId: string, from: number, caller: DeviceCaller | undefined): Promise<void> {
+    await writeRoom(roomId, (current, at, follow) => {
+      const ended = current.messages.filter(m => {
+        const end = remoteWaitEnd(m)
+        return end !== undefined && end >= from && end <= now()
+      })
+      const record = advanceWithout({ record: current, replies: ended.map(m => m.id), caller, at, follow })
+      return record === current ? undefined : record
+    })
+    watchRemoteWaits(roomId, caller)
+    deps.notifyChanged()
+  }
+
+  async function startStep(roomId: string, step: RoomStepStart): Promise<void> {
+    const { caller, from, localPlans, localRuns, remoteRelays } = step
+    if (remoteRelays.length) {
+      await writeRemoteRelays(roomId, step).catch(async (error: unknown) => {
+        const at = new Date(now()).toISOString()
+        await deps
+          .store()
+          .update(roomId, current => withLine(current, stopLine(from, `${RELAY_FAILED_LEAD}${errorText(error)}`, at)))
+          .catch(() => {})
+      })
+      bumpLiveRevision(roomId)
+      deps.notifyChanged()
+    }
+    if (!localPlans.length || closed) return
+    await launchPreparedLocalTurns({
+      roomId,
+      plans: localPlans,
+      ...(localRuns ? { runsByAgent: localRuns } : {}),
+      caller,
+      isRelay: true,
+      relayDepth: step.localRelayDepth,
+    })
+    deps.notifyChanged()
+  }
+
+  /** Records each hand-over in the audit log, then gives those members their place in the room. */
+  async function writeRemoteRelays(roomId: string, step: RoomStepStart): Promise<void> {
+    const { from, reason, caller, remoteRelays, remoteText } = step
+    let arrived = (): void => {}
+    try {
+      const room = deps.store().get(roomId)
+      if (!room || !remoteText.trim()) return
+      const groupId = newDispatchGroupId()
+      const promptText = formatRemoteHandoffPrompt({
+        roomTitle: room.title,
+        speakerName: speakerOf(from),
+        text: remoteText,
+        excerptOnly: roomTurnScope(room.messages, from.id).excerptOnly,
+        maxChars: REMOTE_TEXT_MAX,
+      })
+      const promptHash = sha256Hex(promptText)
+      const prepared: Array<RemoteRelay & { id: string }> = []
+      // Asked once: whoever has no line in the audit log gets no place below either.
+      const rests = restingWhy(room)
+      for (const relay of remoteRelays) {
+        const id = newRoomMessageId()
+        prepared.push({ ...relay, id })
+        if (rests !== undefined) continue
+        await audited({
+          action: 'agent.room.posted',
+          actor: actorOf(caller),
+          detail: {
+            roomId,
+            messageId: id,
+            authorKind: 'agent',
+            targetAgentId: relay.info.id,
+            hostId: relay.info.workComputer.hostId,
+            remoteAgentId: relay.info.workComputer.agentId,
+            relayDepth: relay.relayDepth,
+            textHash: promptHash,
+          },
+        })
+      }
+      const place = (before: AgentRoomRecord, at: string, follow: Follow): AgentRoomRecord | undefined => {
+        step.releaseRemote()
+        if (!before.messages.some(m => m.id === from.id)) return undefined
+        // The room may have changed while the audit log was written: a member left, or no step may begin by itself now.
+        const left = prepared.filter(({ info }) => !before.members.some(m => m.agentId === info.id))
+        const turns = left.map(({ info, relayDepth }) => ({ agentId: info.id, triggerMessageId: from.id, relayDepth }))
+        const current = turns.length ? advanceWithout({ record: before, turns, caller, at, follow }) : before
+        const placed = prepared.filter(
+          p =>
+            !left.includes(p)
+            && !roomTurnBegan(current.messages, { agentId: p.info.id, triggerMessageId: from.id, relayDepth: p.relayDepth }, []),
+        )
+        if (!placed.length) return current === before ? undefined : current
+        const why = relaysMayRun(current) ? (rests ?? restingWhy(current)) : '有成员没有完成'
+        if (why !== undefined) {
+          const ids = placed.map(p => p.info.id)
+          if (relaysOffByPerson(current)) return withPausedStep(current, from, reason, ids)
+          return withLine(current, stopLine(from, stopText(current, from, reason, ids, why), at))
+        }
+        // Whoever reads the room before this write is saved still finds them on their way.
+        arrived = holdRemotePlaces(
+          roomId,
+          placed.map(p => ({ agentId: p.info.id, triggerMessageId: from.id, relayDepth: p.relayDepth })),
+        )
+        return withCallCount(
+          {
+            ...current,
+            messages: [
+              ...current.messages,
+              ...placed.map(({ id, info, relayDepth }) => ({
+                id,
                 at,
-                author: {
-                  kind: 'agent' as const,
-                  agentId: p.entry.info.id,
-                  agentName: p.entry.info.name,
-                  harnessId: 'remote',
-                  sessionId: '',
-                },
+                author: { kind: 'agent' as const, agentId: info.id, agentName: info.name, harnessId: 'remote', sessionId: '' },
                 text: '',
                 status: 'sending' as const,
-                dispatchGroupId: handoffGroupId,
-                triggerMessageId: p.entry.triggerMessageId,
+                dispatchGroupId: groupId,
+                triggerMessageId: from.id,
                 triggerDeviceId: caller.device.id,
-                ...(p.entry.relayDepth > 0 ? { relayDepth: p.entry.relayDepth } : {}),
+                ...(relayDepth > 0 ? { relayDepth } : {}),
                 remoteDispatch: {
-                  promptText: p.prompt,
-                  promptHash: sha256Hex(p.prompt),
-                  syncReply: frozenSync,
+                  promptText,
+                  promptHash,
+                  syncReply: current.syncRemoteReplies !== false,
                   ...(current.workspaceId ? { workspaceId: current.workspaceId } : {}),
                 },
                 remote: {
-                  customAgentId: p.entry.info.id,
-                  hostId: p.entry.info.workComputer.hostId,
-                  agentId: p.entry.info.workComputer.agentId,
+                  customAgentId: info.id,
+                  hostId: info.workComputer.hostId,
+                  agentId: info.workComputer.agentId,
                   status: 'prepared' as const,
                   revision: 1,
                 },
-              }))
-              return {
-                ...current,
-                consecutiveBotTurns: current.consecutiveBotTurns + (effects.remoteCountsTowardLimit ? 1 : 0),
-                messages: [...current.messages, ...placeholders],
-              }
-            })
-            bumpLiveRevision(roomId)
-            deps.notifyChanged()
-          }
-        }
-      } finally {
-        const left = (pendingRemoteRelayRooms.get(roomId) ?? 1) - 1
-        if (left <= 0) pendingRemoteRelayRooms.delete(roomId)
-        else pendingRemoteRelayRooms.set(roomId, left)
+              })),
+            ],
+          },
+          from,
+        )
       }
-    }
-
-    if (effects.localPlans.length > 0 && !closed) {
-      await launchPreparedLocalTurns({
-        roomId,
-        plans: effects.localPlans,
-        ...(effects.localRuns ? { runsByAgent: effects.localRuns } : {}),
-        caller,
-        isRelay: true,
-        relayDepth: effects.localRelayDepth,
-      }).catch(async error => {
-        await store.update(roomId, current => relayFailed(current, error)).catch(() => {})
-        deps.notifyChanged()
-      })
-      deps.notifyChanged()
+      await writeRoom(roomId, place, { saved: () => arrived() })
+      watchRemoteWaits(roomId, caller)
+    } finally {
+      step.releaseRemote()
+      arrived()
     }
   }
 
+  /** What a turn is told about those who answer beside it, or about the work it takes over. */
   function promptContextForTurn(
     room: AgentRoomRecord,
     messageId: string,
     agentId: string,
-    historyWithoutPlaceholders: readonly AgentRoomMessage[],
     names: ReadonlyMap<string, string>,
     promptMode: 'full' | 'delta',
     fallbackIsRelay: boolean,
@@ -2754,76 +2943,47 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     concurrentPeers?: string[]
     gathererName?: string
     batchMessages?: AgentRoomMessage[]
+    callsUsed?: number
   } {
-    const byId = indexRoomMessages(room.messages)
-    const selfMsg = byId.get(messageId)
-    const turnKind: RoomTurnKind = selfMsg ? roomTurnKind(room.messages, selfMsg, byId) : fallbackIsRelay ? 'call' : 'direct'
-    const selfDepth = selfMsg?.relayDepth ?? 0
-    const queued = queueOf(room.id)
-
-    let concurrentPeers: string[] | undefined
-    let gathererName: string | undefined
-    if ((turnKind === 'direct' || turnKind === 'call') && selfMsg?.triggerMessageId) {
-      const siblingIds = new Set<string>()
-      const orderedBatchIds: string[] = []
-      for (const m of room.messages) {
-        if (
-          m.author.kind === 'agent'
-          && m.triggerMessageId === selfMsg.triggerMessageId
-          && (m.relayDepth ?? 0) === selfDepth
-          && m.status !== 'cancelled'
-        ) {
-          if (!orderedBatchIds.includes(m.author.agentId)) orderedBatchIds.push(m.author.agentId)
-          if (m.author.agentId !== agentId) siblingIds.add(m.author.agentId)
-        }
-      }
-      for (const q of queued) {
-        if (q.triggerMessageId === selfMsg.triggerMessageId && q.relayDepth === selfDepth) {
-          if (!orderedBatchIds.includes(q.agentId)) orderedBatchIds.push(q.agentId)
-          if (q.agentId !== agentId) siblingIds.add(q.agentId)
-        }
-      }
-      if (siblingIds.size > 0) {
-        concurrentPeers = [...siblingIds].map(id => names.get(id) ?? deps.findAgent(id)?.name ?? 'Agent')
-        if (turnKind === 'direct') {
-          const trigger = byId.get(selfMsg.triggerMessageId)
-          if ((trigger?.mentions?.length ?? 0) > 1 && orderedBatchIds.length > 1) {
-            const firstLocalId = orderedBatchIds.find(id => localResponder(id))
-            if (firstLocalId) gathererName = names.get(firstLocalId) ?? deps.findAgent(firstLocalId)?.name
-          }
-        }
-      }
+    const { messages } = room
+    const byId = indexRoomMessages(messages)
+    const self = byId.get(messageId)
+    if (!self?.triggerMessageId) return { turnKind: fallbackIsRelay ? 'call' : 'direct' }
+    const turnKind = roomTurnKind(messages, self, byId)
+    if (turnKind === 'gather' || turnKind === 'return') {
+      // A session that goes on already holds what this member answered itself.
+      const ownIsKnown = turnKind === 'gather' && promptMode === 'delta'
+      const batchMessages = roomTakenOver(messages, self, byId).filter(m => !(ownIsKnown && agentIdOf(m) === agentId))
+      return { turnKind, ...(batchMessages.length ? { batchMessages } : {}) }
     }
 
-    let batchMessages: AgentRoomMessage[] | undefined
-    if ((turnKind === 'gather' || turnKind === 'return') && selfMsg?.triggerMessageId) {
-      const settledTrigger = byId.get(selfMsg.triggerMessageId)
-      if (settledTrigger && settledTrigger.author.kind === 'agent') {
-        const batchDepth = settledTrigger.relayDepth ?? 0
-        const latestByAgent = new Map<string, AgentRoomMessage>()
-        for (const m of historyWithoutPlaceholders) {
-          if (
-            m.author.kind === 'agent'
-            && m.triggerMessageId === settledTrigger.triggerMessageId
-            && (m.relayDepth ?? 0) === batchDepth
-            && m.status !== 'cancelled'
-            && m.remote?.status !== 'cancelled'
-          ) {
-            if (promptMode === 'delta' && turnKind === 'gather' && m.author.agentId === agentId) continue
-            latestByAgent.set(m.author.agentId, m)
-          }
-        }
-        if (latestByAgent.size > 0) {
-          batchMessages = [...latestByAgent.values()]
-        }
+    const waiting = queueOf(room.id).filter(q => q.triggerMessageId === self.triggerMessageId && q.relayDepth === (self.relayDepth ?? 0))
+    const batch = new Set([...roomBatchReplies(messages, self).map(m => agentIdOf(m)!), ...waiting.map(q => q.agentId)])
+    const named = (id: string) => names.get(id) ?? nameOf(id) ?? 'Agent'
+    const concurrentPeers = [...batch].filter(id => id !== agentId).map(named)
+    const root = roomRootOf(messages, self, byId)
+    if (turnKind === 'call') {
+      return {
+        turnKind,
+        ...(concurrentPeers.length ? { concurrentPeers } : {}),
+        ...(root ? { callsUsed: roomCallsUsed(messages, root.id, byId) } : {}),
       }
     }
-
+    // Only a batch the person named draws one conclusion, and only while the Host may take that step by itself.
+    const addressed = root ? roomAddressedByPerson(messages, root, localResponder, byId) : []
+    const gathers = concurrentPeers.length > 0 && addressed.length > 1 && relaysMayRun(room) && (!root?.plan || root.plan.mode === 'answer')
+    const gatherer = gathers
+      ? roomGathererOf(
+          [...batch],
+          addressed,
+          room.members.map(m => m.agentId),
+          localResponder,
+        )
+      : undefined
     return {
       turnKind,
-      ...(concurrentPeers?.length ? { concurrentPeers } : {}),
-      ...(gathererName ? { gathererName } : {}),
-      ...(batchMessages?.length ? { batchMessages } : {}),
+      ...(concurrentPeers.length ? { concurrentPeers } : {}),
+      ...(gatherer ? { gathererName: named(gatherer) } : {}),
     }
   }
 
@@ -2832,7 +2992,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   function clipSurrogateSafe(raw: string, maxChars: number): { text: string; truncated: boolean } {
     if (raw.length <= maxChars) return { text: raw, truncated: false }
     const end = /[\uD800-\uDBFF]/u.test(raw[maxChars - 1] ?? '') ? maxChars - 1 : maxChars
-    return { text: `${raw.slice(0, Math.max(0, end))}\n…（补丁较长已截断）`, truncated: true }
+    return { text: `${raw.slice(0, Math.max(0, end))}\n…（内容较长，已截断）`, truncated: true }
   }
 
   async function collectUpstreamDiffs(
@@ -2849,28 +3009,15 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const triggerMsg = byId.get(selfMsg.triggerMessageId)
     if (!triggerMsg || triggerMsg.author.kind !== 'agent') return undefined
 
-    let sources: AgentRoomMessage[] = []
-    if (turnKind === 'call') {
-      sources = [triggerMsg]
-    } else {
-      const batchDepth = triggerMsg.relayDepth ?? 0
-      const latestByAgent = new Map<string, AgentRoomMessage>()
-      for (const m of room.messages) {
-        if (
-          m.author.kind === 'agent'
-          && m.triggerMessageId === triggerMsg.triggerMessageId
-          && (m.relayDepth ?? 0) === batchDepth
-          && m.status !== 'cancelled'
-          && m.remote?.status !== 'cancelled'
-        ) {
-          latestByAgent.set(m.author.agentId, m)
-        }
-      }
-      sources = [...latestByAgent.values()]
-    }
-
+    const sources = turnKind === 'call' ? [triggerMsg] : roomTakenOver(room.messages, selfMsg, byId)
+    // Only in a worktree of its own are the changes this member's: the project folder also holds what the person and others
+    // changed there, and whoever takes over works in that same folder.
     const candidates = sources.filter(
-      (m, idx, arr) => Boolean(m.sideSessionId) && !m.remote && arr.findIndex(other => other.sideSessionId === m.sideSessionId) === idx,
+      (m, idx, arr) =>
+        m.sideSessionId !== undefined
+        && !m.remote
+        && deps.sessionHasWorktree?.(m.sideSessionId) === true
+        && arr.findIndex(other => other.sideSessionId === m.sideSessionId) === idx,
     )
     if (!candidates.length) return undefined
 
@@ -2882,9 +3029,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       if (remainingTotal < 256 || !up.sideSessionId || up.author.kind !== 'agent') break
       const turnId = up.author.runId
       let diff = turnId ? await deps.reviewDiff(up.sideSessionId, 'turn', turnId).catch(() => undefined) : undefined
-      if (!diff || diff.list.files.length === 0) {
-        diff = await deps.reviewDiff(up.sideSessionId, 'session').catch(() => undefined)
-      }
+      if (!diff?.list.files.length) diff = await deps.reviewDiff(up.sideSessionId, 'session').catch(() => undefined)
       if (!diff || diff.list.files.length === 0) continue
 
       const rawSections = diff.patch.text ? diff.patch.text.split(/(?=^diff --git )/mu).filter(s => s.trim().length > 0) : []
@@ -2926,6 +3071,86 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     return briefs.length ? briefs : undefined
   }
 
+  /** Settles a local turn and decides what follows, in one write that is taken back as a whole when it fails. */
+  async function settleInRoom(
+    run: ActiveRun,
+    change: {
+      settle: (message: AgentRoomMessage) => Partial<AgentRoomMessage>
+      members?: (members: AgentRoomRecord['members']) => AgentRoomRecord['members']
+      ui?: { messageId: string; cards: ReturnType<typeof roomCards> }
+    },
+  ): Promise<void> {
+    await writeRoom(
+      run.roomId,
+      (current, at, follow) => {
+        const before = current.messages.find(m => m.id === run.messageId)
+        if (run.cancelled || !before || !isUnsettledLocalRoomStatus(before.status)) return undefined
+        const elapsedMs = now() - Date.parse(run.startedAt)
+        const durationMs = elapsedMs >= 0 ? Math.min(86_400_000, Math.round(elapsedMs)) : undefined
+        return advanceRoom({
+          record: {
+            ...current,
+            // The member's cursor stays where its launch put it: the last message it was sent.
+            ...(change.members ? { members: change.members(current.members) } : {}),
+            messages: current.messages.map(m =>
+              m.id === run.messageId ? { ...m, ...change.settle(m), ...(durationMs !== undefined ? { durationMs } : {}) } : m,
+            ),
+          },
+          settledMessageId: run.messageId,
+          caller: run.caller,
+          at,
+          follow,
+        })
+      },
+      {
+        ...(change.ui ? { ui: change.ui } : {}),
+        saved: () => {
+          // What follows has its place by now, so the room is as busy as it looks.
+          settling.delete(run.messageId)
+          const liveTimer = roomLiveTimers.get(run.roomId)
+          if (liveTimer) {
+            clearTimeout(liveTimer)
+            roomLiveTimers.delete(run.roomId)
+          }
+          bumpLiveRevision(run.roomId)
+          deps.notifyChanged()
+        },
+      },
+    )
+  }
+
+  /** A turn that ended before its member could answer. */
+  async function failTurn(
+    run: ActiveRun,
+    what: string,
+    cause: unknown,
+    members?: (members: AgentRoomRecord['members']) => AgentRoomRecord['members'],
+  ): Promise<void> {
+    if (!deps.store().get(run.roomId)) return
+    const error = failureReasonOf(errorText(cause))
+    await settleInRoom(run, {
+      settle: () => ({ text: `（${what}${error ? `：${error}` : ''}）`, status: 'failed', ...(error ? { error } : {}) }),
+      ...(members ? { members } : {}),
+    }).catch((failed: unknown) => context.log(`聊天室的回应没有记录：${errorText(failed)}`))
+  }
+
+  /** A turn that has its place in the room but could not start says why, and whoever waited for it goes on. */
+  async function failStart(
+    run: ActiveRun,
+    cause: unknown,
+    members?: (members: AgentRoomRecord['members']) => AgentRoomRecord['members'],
+  ): Promise<void> {
+    if (!isRunCurrent(run)) return
+    settling.add(run.messageId)
+    try {
+      unregisterRun(run)
+      await failTurn(run, '未能启动回应', cause, members)
+    } finally {
+      settling.delete(run.messageId)
+      takeUpWaiting(run)
+    }
+  }
+
   async function settleRun(run: ActiveRun, detail: TaskDetail, telemetry: TurnTelemetry): Promise<void> {
     if (closed || settling.has(run.messageId) || !isRunCurrent(run)) return
     settling.add(run.messageId)
@@ -2948,131 +3173,37 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       const mentionsUser = Boolean(cleaned && outcome === 'completed' && roomMessageMentionsUser(cleaned, allMemberCandidates))
       const letter = cleaned ? classifyRoomLetter(cleaned, named) : 'status'
       const silentText = silent ? ROOM_NO_REPLY_TEXT : ''
-      const msgStatus: AgentRoomMessage['status'] = outcome === 'completed' ? 'completed' : outcome === 'cancelled' ? 'cancelled' : 'failed'
+      const msgStatus = outcome === 'completed' ? 'completed' : outcome === 'cancelled' ? 'cancelled' : 'failed'
       // Steering and queued turns can share this session. Only the exact room submission anchors generated files.
       const requestId = run.turnRequestId ?? derivedUuid(['agent-room-turn', run.roomId, run.messageId])
-      const turnId = detail.messages.findLast(m => m.role === 'user' && m.requestId === requestId)?.turnId
+      const turnStart = detail.messages.findLastIndex(m => m.role === 'user' && m.requestId === requestId)
+      const turnId = detail.messages[turnStart]?.turnId
       const cards = msgStatus === 'completed' ? roomCards(detail, requestId) : []
       const fallback = cards.length
         ? cleanRoomReply(cards.map(({ document }) => document.summary?.trim() || document.title || '交互视图').join('\n'))
         : ''
-      const elapsedMs = now() - Date.parse(run.startedAt)
-      const durationMs = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.min(86_400_000, Math.round(elapsedMs)) : undefined
+      const said = turnStart < 0 ? [] : detail.messages.slice(turnStart + 1)
+      const failure = msgStatus === 'failed' ? runFailureReason(said, detail.summary.runEnd) : undefined
       const delivery =
         msgStatus === 'completed' && deps.sessionDeliverySummary
           ? await deps.sessionDeliverySummary(run.sessionId).catch(() => undefined)
           : undefined
 
-      let didSettle = false
-      let effects: AdvanceBatchEffects | undefined
-      try {
-        await store.update(
-          run.roomId,
-          (current, at) => {
-            if (run.cancelled) return undefined
-            const msgIdx = current.messages.findIndex(m => m.id === run.messageId)
-            if (msgIdx < 0 || !isUnsettledLocalRoomStatus(current.messages[msgIdx]!.status)) return undefined
-            didSettle = true
-            let lastPersonIdx = -1
-            for (let i = current.messages.length - 1; i >= 0; i -= 1) {
-              if (current.messages[i]!.author.kind === 'person') {
-                lastPersonIdx = i
-                break
-              }
-            }
-            const inCurrentRound = msgIdx > lastPersonIdx
-            const settledTarget = current.messages[msgIdx]!
-            const directFailure = msgStatus === 'failed' && roomAskedBy(current.messages, settledTarget)?.author.kind !== 'agent'
-            const updatedMessages = current.messages.map(msg =>
-              msg.id === run.messageId
-                ? {
-                    ...msg,
-                    ...(turnId && msg.author.kind === 'agent' ? { author: { ...msg.author, runId: turnId } } : {}),
-                    status: msgStatus,
-                    letter,
-                    ...(cards.length ? { hasUi: true as const } : {}),
-                    text:
-                      cleaned
-                      || silentText
-                      || fallback
-                      || (msgStatus === 'completed' ? '（本轮已完成，无文字输出）' : `（本轮未完成：${msgStatus}）`),
-                    ...(telemetry.toolCount > 0 ? { toolCount: telemetry.toolCount } : {}),
-                    ...(named.length ? { mentions: named } : {}),
-                    ...(msgStatus === 'completed' ? { mentionsUser } : {}),
-                    ...(delivery && delivery.files > 0 ? { delivery } : {}),
-                    ...(durationMs !== undefined ? { durationMs } : {}),
-                  }
-                : msg,
-            )
-
-            // Staying silent on an outward `call` batch (when all batch peers were silent) refunds its 1 outward-call slot.
-            const wasOutwardCall = roomTurnKind(updatedMessages, updatedMessages[msgIdx]!) === 'call'
-            const batchPeers = updatedMessages.filter(
-              m =>
-                m.author.kind === 'agent'
-                && m.triggerMessageId === settledTarget.triggerMessageId
-                && (m.relayDepth ?? 0) === (settledTarget.relayDepth ?? 0)
-                && m.status !== 'cancelled',
-            )
-            const allBatchSilent =
-              silent
-              && wasOutwardCall
-              && batchPeers.length > 0
-              && batchPeers.every(m => m.status === 'completed' && (m.text === ROOM_NO_REPLY_TEXT || isRoomNoReply(m.text)))
-              && !queueOf(run.roomId).some(
-                q => q.triggerMessageId === settledTarget.triggerMessageId && q.relayDepth === (settledTarget.relayDepth ?? 0),
-              )
-            if (allBatchSilent) {
-              const root = roomRootOf(updatedMessages, updatedMessages[msgIdx]!)
-              if (root) resumedCallFloorByRoot.set(root.id, (resumedCallFloorByRoot.get(root.id) ?? 0) + 1)
-            }
-            const baseConsecutive = allBatchSilent ? Math.max(0, current.consecutiveBotTurns - 1) : current.consecutiveBotTurns
-            const basePaused =
-              directFailure && inCurrentRound ? (failurePause(current).pausedReason ?? current.pausedReason) : current.pausedReason
-
-            const advanced = advanceRoomBatchInStore({
-              roomId: run.roomId,
-              baseRecord: current,
-              messages: updatedMessages,
-              members: current.members,
-              settledMessageId: run.messageId,
-              caller: run.caller,
-              at,
-              autoRelay: current.autoRelay,
-              pausedReason: basePaused,
-              consecutiveBotTurns: baseConsecutive,
-            })
-            effects = advanced.effects
-            const { pausedReason: _prevPause, ...restCurrent } = current
-            return {
-              ...restCurrent,
-              autoRelay: advanced.autoRelay,
-              ...(advanced.pausedReason ? { pausedReason: advanced.pausedReason } : {}),
-              consecutiveBotTurns: advanced.consecutiveBotTurns,
-              // The member's cursor stays where its launch put it: the last message it was sent.
-              messages: advanced.messages,
-            }
-          },
-          cards.length ? { ui: { messageId: run.messageId, cards } } : undefined,
-        )
-      } catch (error) {
-        rollbackStartingRuns(effects?.localRuns)
-        throw error
-      }
-      if (didSettle && !run.cancelled && !closed && effects) {
-        commitAdvancedMemoryEffects(run.roomId, effects)
-      }
-      const pendingLiveTimer = roomLiveTimers.get(run.roomId)
-      if (pendingLiveTimer) {
-        clearTimeout(pendingLiveTimer)
-        roomLiveTimers.delete(run.roomId)
-      }
-      bumpLiveRevision(run.roomId)
-      deps.notifyChanged()
-
-      if (didSettle && !run.cancelled && !closed && effects) {
-        await finishAdvancedEffects(run.roomId, run.caller, effects)
-      }
+      await settleInRoom(run, {
+        settle: msg => ({
+          ...(turnId && msg.author.kind === 'agent' ? { author: { ...msg.author, runId: turnId } } : {}),
+          status: msgStatus,
+          letter,
+          ...(cards.length ? { hasUi: true as const } : {}),
+          text: cleaned || silentText || fallback || (msgStatus === 'completed' ? ROOM_EMPTY_REPLY_TEXT : unfinishedRoomText(msgStatus)),
+          ...(failure ? { error: failure } : {}),
+          ...(telemetry.toolCount > 0 ? { toolCount: telemetry.toolCount } : {}),
+          ...(named.length ? { mentions: named } : {}),
+          ...(msgStatus === 'completed' ? { mentionsUser } : {}),
+          ...(delivery && delivery.files > 0 ? { delivery } : {}),
+        }),
+        ...(cards.length ? { ui: { messageId: run.messageId, cards } } : {}),
+      })
     } finally {
       settling.delete(run.messageId)
       takeUpWaiting(run)
@@ -3080,9 +3211,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   }
 
   /** What a member turns to once its own turn is over: the messages it owes an answer, then a peer's hand-off. */
-  function takeUpWaiting(run: ActiveRun): void {
-    if (deferredPosts.get(run.roomId)?.has(run.agentId)) runInBackground(answerDeferredPosts(run.roomId, run.agentId))
-    else deliverDeferredRelay(run)
+  function takeUpWaiting({ roomId, agentId }: Pick<ActiveRun, 'roomId' | 'agentId'>): void {
+    if (deferredPosts.first(roomId, agentId)) runInBackground(answerDeferredPosts(roomId, agentId))
+    else if (deferredRelays.first(roomId, agentId)) beginWhatWaits(roomId, () => startDeferredRelays(roomId, agentId))
   }
 
   /** The files and sessions a turn started for several of a person's messages at once is given, newest kept. */
@@ -3121,7 +3252,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   /** Start only the first pending batch when the member is free. */
   async function answerDeferredPosts(roomId: string, agentId: string): Promise<void> {
     const store = deps.store()
-    const waiting = deferredPosts.get(roomId)?.get(agentId)?.[0]
+    const waiting = deferredPosts.first(roomId, agentId)
     const room = store.get(roomId)
     if (closed || !waiting || !room || isAnswering(room, agentId)) return
     const sessionId = room.members.find(m => m.agentId === agentId)?.sessionId
@@ -3130,174 +3261,70 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const latest = posts.at(-1)
     try {
       if (!latest || room.archived) {
-        consumeDeferredPosts(roomId, agentId, waiting)
+        deferredPosts.take(roomId, p => p === waiting)
         return
       }
       const replyTo = quoteOf(room, latest.replyToId)
       const given = await gatherPosts(waiting.caller, posts)
       recheck(waiting.caller, 'run')
       deps.agentAccess(waiting.caller, true)
-      await dispatchAgentTurns({
+      await startMemberTurn({
         roomId,
-        triggerMessageId: latest.id,
-        targetAgentIds: [agentId],
+        agentId,
         caller: waiting.caller,
-        isRelay: false,
         relayDepth: 0,
+        triggerMessageId: latest.id,
         ...given,
         ...(replyTo ? { replyTo } : {}),
         deferred: waiting,
       })
     } catch (error) {
-      // Said in the room: the person was told this member would answer.
-      if (deferredPosts.get(roomId)?.get(agentId)?.[0] !== waiting) return
-      consumeDeferredPosts(roomId, agentId, waiting)
+      // Said in the room: the person was told this member would answer. Whoever waits for its answer goes on.
+      if (!deferredPosts.take(roomId, p => p === waiting).taken.length) return
       const name = deps.findAgent(agentId)?.name ?? 'Agent'
       // A phone's message is no exception to its reading window: once that ended, the phone may start nothing.
       const line =
         error instanceof AppError && error.code === 'native-verification-required'
           ? `手机上的验证已结束，${name} 没有回应你刚才的消息。需要的话再发一次。`
-          : `${name} 没能回应你的消息：${error instanceof Error ? error.message : String(error)}`
-      await store.update(roomId, current => withSystemLine(current, line)).catch(() => {})
+          : `${name} 没能回应你的消息：${errorText(error)}`
+      await writeRoom(roomId, (current, at, follow) =>
+        advanceWithout({ record: withNote(current, line), turns: [postTurn(waiting)], caller: waiting.caller, at, follow }),
+      ).catch(() => {})
     } finally {
       deps.notifyChanged()
       const latest = store.get(roomId)
       if (latest && !isAnswering(latest, agentId)) {
-        const next = deferredPosts.get(roomId)?.get(agentId)?.[0]
-        if (!next) deliverDeferredRelay({ roomId, agentId })
+        const next = deferredPosts.first(roomId, agentId)
+        if (!next) beginWhatWaits(roomId, () => startDeferredRelays(roomId, agentId))
         else if (next !== waiting) runInBackground(answerDeferredPosts(roomId, agentId))
       }
     }
   }
 
-  /** The line for hand-offs that a person's new message ends while they wait for a busy member. */
-  function supersededRelayLine(room: AgentRoomRecord, answering: readonly string[], onlyTargets?: ReadonlySet<string>): string | undefined {
-    const ended = waitingOf(room).flatMap(({ agentId, fromAgentId }) => {
-      if (!fromAgentId) return []
-      if (onlyTargets && !onlyTargets.has(agentId)) return []
-      const to = deps.findAgent(agentId)?.name
-      const from = deps.findAgent(fromAgentId)?.name
-      return to && from ? [{ agentId, to, from }] : []
-    })
-    if (!ended.length) return undefined
-    const left = ended.filter(({ agentId }) => !answering.includes(agentId)).map(({ to }) => to)
-    return `你发了新消息，${ended.map(({ to, from }) => `${to} 不再接 ${from} 的接力`).join('，')}。${left.length ? `需要的话直接 @ ${left.join('、')}。` : ''}`
-  }
-
-  /** Delivers the oldest FIFO hand-off that arrived while this member was answering, unless an unaddressed post superseded it. */
-  function deliverDeferredRelay(run: Pick<ActiveRun, 'roomId' | 'agentId'>): void {
-    const next = shiftDeferredRelay(run.roomId, run.agentId)
-    if (!next || closed) return
-    deps.notifyChanged()
-    const room = deps.store().get(run.roomId)
-    if (!room) return
-    const triggerIdx = room.messages.findIndex(m => m.id === next.triggerMessageId)
-    if (triggerIdx < 0) return
-    const unaddressedSince = room.messages
-      .slice(triggerIdx + 1)
-      .some(
-        m =>
-          m.author.kind === 'person' && m.plan?.mode !== 'decision' && roomAddressedByPerson(room.messages, m, localResponder).length === 0,
-      )
-    if (unaddressedSince) return
-    const say = (change: (current: AgentRoomRecord) => AgentRoomRecord): void => {
-      runInBackground(
-        deps
-          .store()
-          .update(run.roomId, change)
-          .then(() => deps.notifyChanged())
-          .catch(() => {}),
-      )
+  /** Begins the steps that waited for this member. One that may not begin is said in the room, and the next is tried. */
+  async function startDeferredRelays(roomId: string, agentId: string): Promise<void> {
+    for (;;) {
+      let took = false
+      await writeRoom(roomId, (current, at, follow) => {
+        const relay = deferredRelays.first(roomId, agentId)
+        if (closed || !relay || isAnswering(current, agentId)) return undefined
+        took = true
+        follow.undo.push(deferredRelays.take(roomId, r => r === relay).putBack)
+        const { caller } = relay
+        const record = advanceRoom({ record: current, settledMessageId: relay.triggerMessageId, caller, at, follow, queued: relay })
+        const waiting = [...queueOf(roomId), ...heldStepsOf(record).flatMap(held => held.targets)]
+        if (roomTurnBegan(record.messages, relay, waiting)) return record
+        // It came to nothing. Those asked together with this member have answered all the same.
+        const peer = record.messages.findLast(m => inSameRoomBatch(m, { ...m, ...relay }))
+        return peer ? advanceRoom({ record, settledMessageId: peer.id, caller, at, follow }) : record
+      })
+      if (!took) return
+      deps.notifyChanged()
     }
-    if (!room.autoRelay || room.pausedReason) {
-      // Relays were paused or held while this member was answering. A reached limit keeps the hand-off for
-      // 「继续」; any other hold is said in the room, as for a hand-off that arrives during it.
-      if (room.pausedReason === 'relay-limit') {
-        appendPendingRelays(run.roomId, [{ agentId: run.agentId, relayDepth: next.relayDepth, triggerMessageId: next.triggerMessageId }])
-        return
-      }
-      const trigger = room.messages[triggerIdx]!
-      const held = trigger.author.kind === 'agent' ? relayHeldLine(room, trigger.author.agentId, [run.agentId]) : undefined
-      if (held) say(current => withSystemLine(current, held))
-      return
-    }
-    try {
-      recheck(next.caller, 'run')
-      deps.agentAccess(next.caller, true)
-    } catch {
-      say(current => relayFailed(current, new Error(RELAY_NO_ACCESS)))
-      return
-    }
-    runInBackground(
-      dispatchAgentTurns({
-        roomId: run.roomId,
-        triggerMessageId: next.triggerMessageId,
-        targetAgentIds: [run.agentId],
-        caller: next.caller,
-        isRelay: true,
-        relayDepth: next.relayDepth,
-        countsTowardLimit: !next.slotPaid,
-      }).catch(async error => {
-        // Said in the room like a hand-off that failed at once: a member that cannot start must not fail silently.
-        await deps
-          .store()
-          .update(run.roomId, current => relayFailed(current, error))
-          .catch(() => {})
-        deps.notifyChanged()
-      }),
-    )
-  }
-
-  /**
-   * The line for a member's `@` that woke nobody because relays are held, or undefined when the limit banner already
-   * says so (the hand-offs past the limit are kept and offered there).
-   */
-  function relayHeldLine(room: AgentRoomRecord, authorId: string, targets: readonly string[]): string | undefined {
-    if (room.pausedReason === 'relay-limit') return undefined
-    const names = targets.map(id => deps.findAgent(id)?.name).filter((name): name is string => Boolean(name))
-    if (!names.length) return undefined
-    const author = deps.findAgent(authorId)?.name ?? 'Agent'
-    const why =
-      room.pausedReason === 'error' ? '本轮有成员没有完成' : room.pausedReason === 'manual' ? '你停止了全部回应' : '自动回应已暂停'
-    return `${author} @ 了 ${names.join('、')}，但${why}，对方没有回应。需要的话直接 @ ${names.join('、')}。`
-  }
-
-  /** Explains why a completed reply's `@` mentions did not wake any member so no hand-off disappears silently. */
-  function unrunHandoffLine(room: AgentRoomRecord, replyId: string, authorId: string, targets: readonly string[]): string | undefined {
-    const names = targets.map(id => deps.findAgent(id)?.name).filter((name): name is string => Boolean(name))
-    if (!names.length) return undefined
-    const author = deps.findAgent(authorId)?.name ?? 'Agent'
-    let idx = room.messages.findIndex(m => m.id === replyId)
-    while (idx >= 0) {
-      const m = room.messages[idx]!
-      if (m.author.kind === 'person' || !m.triggerMessageId) break
-      while (--idx >= 0 && room.messages[idx]!.id !== m.triggerMessageId) {}
-    }
-    if (idx >= 0 && room.messages.slice(idx + 1).some(m => m.author.kind === 'person')) {
-      return `${author} @ 了 ${names.join('、')}，但你刚发了新消息，对方没有自动回应。需要的话直接 @ ${names.join('、')}。`
-    }
-    const plan = idx >= 0 ? room.messages[idx]?.plan : undefined
-    if (plan) {
-      if (plan.mode === 'relay') return undefined
-      return `${author} @ 了 ${names.join('、')}，但本轮已按选定的回应人执行，对方没有回应。需要的话直接 @ ${names.join('、')}。`
-    }
-    return `${author} @ 了 ${names.join('、')}，但对方当前不在本机聊天室或暂不可用，没有回应。需要的话直接 @ ${names.join('、')}。`
   }
 
   function systemLine(text: string): AgentRoomMessage {
     return { id: newRoomMessageId(), at: new Date(now()).toISOString(), author: { kind: 'system' }, text }
-  }
-
-  function withSystemLine(current: AgentRoomRecord, text: string): AgentRoomRecord {
-    return { ...current, messages: [...current.messages, systemLine(text)] }
-  }
-
-  /** The room after a hand-off that could not start its member: the reason as a system line, and relays held. */
-  function relayFailed(current: AgentRoomRecord, error: unknown): AgentRoomRecord {
-    return {
-      ...withSystemLine(current, `${RELAY_FAILED_LEAD}${error instanceof Error ? error.message : String(error)}`),
-      ...failurePause(current),
-    }
   }
 
   interface LocalPlaceholderPlan {
@@ -3324,6 +3351,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     targetAgentIds: readonly string[],
     at: string,
   ): LocalPlaceholderPlan[] {
+    if (deleting.has(room.id)) throw new AppError(404, 'room-not-found', '找不到这个聊天室。')
     const uniqueTargets = [...new Set(targetAgentIds)]
     const plans: LocalPlaceholderPlan[] = []
     for (const targetAgentId of uniqueTargets) {
@@ -3534,7 +3562,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         run.canUpgradeWorktree = worktreeState === 'deferred' && !trigger?.excerptOnly
 
         // The message that started this turn is always sent whole. Earlier history stays clipped per message.
-        const turnCtx = promptContextForTurn(room, plan.msgId, plan.agentId, historyWithoutPlaceholders, names, promptMode, input.isRelay)
+        const turnCtx = promptContextForTurn(room, plan.msgId, plan.agentId, names, promptMode, input.isRelay)
         const upstreamDiffs = await collectUpstreamDiffs(room, plan.msgId, turnCtx.turnKind, names, trigger?.excerptOnly)
         const prompt = buildRoomTurnPrompt({
           ...trigger,
@@ -3689,95 +3717,17 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         if (newlyCreatedSessionId) {
           await deps.retireSession(newlyCreatedSessionId, { reason: 'room-retire', releasePristine: true }).catch(() => {})
         }
-        if (run.cancelled || closed || !isRunCurrent(run)) return
-        settling.add(run.messageId)
-        try {
-          unregisterRun(run)
-          // The driver explicitly rejected resume before accepting the new turn. Keep the old transcript and require a manual retry.
-          const lost =
-            cause instanceof AppError && cause.code === 'harness-session-lost' && plan.existingSessionId && !newlyCreatedSessionId
-          const errMsg = lost
-            ? '原会话无法恢复，历史记录已保留。点重试可用新会话继续。'
-            : cause instanceof Error
-              ? cause.message
-              : String(cause)
-          let launchFailEffects: AdvanceBatchEffects | undefined
-          if (store.get(input.roomId)) {
-            await store
-              .update(input.roomId, (current, at) => {
-                if (run.cancelled) return undefined
-                const msgIdx = current.messages.findIndex(m => m.id === plan.msgId)
-                if (msgIdx < 0 || !isUnsettledLocalRoomStatus(current.messages[msgIdx]!.status)) return undefined
-                let lastPersonIdx = -1
-                for (let i = current.messages.length - 1; i >= 0; i -= 1) {
-                  if (current.messages[i]!.author.kind === 'person') {
-                    lastPersonIdx = i
-                    break
-                  }
-                }
-                const inCurrentRound = msgIdx > lastPersonIdx
-                const directFailure = roomAskedBy(current.messages, current.messages[msgIdx]!)?.author.kind !== 'agent'
-                const nextMembers = lost
-                  ? current.members.map(member => {
-                      if (member.agentId !== plan.agentId || member.sessionId !== plan.existingSessionId) return member
-                      const { sessionId: _oldSession, lastSeenMessageId: _oldCursor, ...rest } = member
-                      return rest
-                    })
-                  : current.members
-                const nextMessages = current.messages.map(msg =>
-                  msg.id === plan.msgId
-                    ? {
-                        ...msg,
-                        text: `（未能启动回应：${errMsg}）`,
-                        status: 'failed' as const,
-                        error: errMsg.slice(0, 380),
-                      }
-                    : msg,
-                )
-                const basePause =
-                  inCurrentRound && directFailure ? (failurePause(current).pausedReason ?? current.pausedReason) : current.pausedReason
-                const advanced = advanceRoomBatchInStore({
-                  roomId: input.roomId,
-                  baseRecord: current,
-                  messages: nextMessages,
-                  members: nextMembers,
-                  settledMessageId: plan.msgId,
-                  caller: input.caller,
-                  at,
-                  autoRelay: current.autoRelay,
-                  pausedReason: basePause,
-                  consecutiveBotTurns: current.consecutiveBotTurns,
-                })
-                launchFailEffects = advanced.effects
-                const { pausedReason: _prevPause, ...restCurrent } = current
-                return {
-                  ...restCurrent,
-                  autoRelay: advanced.autoRelay,
-                  ...(advanced.pausedReason ? { pausedReason: advanced.pausedReason } : {}),
-                  consecutiveBotTurns: advanced.consecutiveBotTurns,
-                  members: nextMembers,
-                  messages: advanced.messages,
-                }
+        // The driver explicitly rejected resume before accepting the new turn. Keep the old transcript and require a manual retry.
+        const lost = cause instanceof AppError && cause.code === 'harness-session-lost' && plan.existingSessionId && !newlyCreatedSessionId
+        await failStart(run, lost ? new Error('原会话无法恢复，历史记录已保留。点重试可用新会话继续。') : cause, members =>
+          lost
+            ? members.map(member => {
+                if (member.agentId !== plan.agentId || member.sessionId !== plan.existingSessionId) return member
+                const { sessionId: _oldSession, lastSeenMessageId: _oldCursor, ...rest } = member
+                return rest
               })
-              .catch(() => {
-                rollbackStartingRuns(launchFailEffects?.localRuns)
-                launchFailEffects = undefined
-              })
-            if (launchFailEffects) {
-              await finishAdvancedEffects(input.roomId, input.caller, launchFailEffects)
-            }
-            const pendingFailTimer = roomLiveTimers.get(input.roomId)
-            if (pendingFailTimer) {
-              clearTimeout(pendingFailTimer)
-              roomLiveTimers.delete(input.roomId)
-            }
-            bumpLiveRevision(input.roomId)
-            deps.notifyChanged()
-          }
-        } finally {
-          settling.delete(run.messageId)
-          takeUpWaiting(run)
-        }
+            : members,
+        )
       }
     }
 
@@ -3799,182 +3749,81 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   }
 
   /**
-   * Commits `'sending'` placeholders in ONE atomic room store write and launches all local members asynchronously
-   * so HTTP endpoints (`retry`, `continue-limit`, auto-relay) return immediately without blocking on worktree/ACP startup.
+   * Starts one member of this computer on what the person asked of it: the messages that waited for it, or an earlier turn
+   * once more. Its place is saved in one write and its start goes on in the background, so nobody waits for a worktree or
+   * an ACP start.
    */
-  async function dispatchAgentTurns(input: {
-    req?: IncomingMessage
-    res?: ServerResponse
+  async function startMemberTurn(input: {
     roomId: string
-    targetAgentIds: readonly string[]
+    agentId: string
     caller: DeviceCaller
-    isRelay: boolean
     relayDepth: number
+    triggerMessageId?: string
     sessionBriefs?: readonly RoomSessionRefBrief[]
     fileRefs?: readonly AgentRoomFileRef[]
     attachments?: readonly AttachmentRef[]
     replyTo?: { speaker: string; text: string }
-    forceFullPrompt?: boolean
-    dispatchGroupId?: string
-    triggerMessageId?: string
-    retryId?: string
-    /** A single limit can hold hand-offs from several parallel speakers. */
-    continued?: ReadonlyMap<string, PendingRelay>
-    /** Explicit manual retry: preserves `relayDepth` without consuming a new relay slot or aborting on `pausedReason === 'error'`. */
-    isRetry?: boolean
-    /** When false, this turn belongs to an outward batch whose slot was already paid. */
-    countsTowardLimit?: boolean
-    priorDetached?: DetachedLocalRuns
-    preCancelledSessions?: ReadonlySet<string>
     /** The waiting messages this turn answers. It starts only while they still wait and the member is free. */
     deferred?: DeferredPosts
-    /** This turn answers what waits for its members, whether or not they are free. */
-    coversWaiting?: boolean
+    /** An earlier turn once more, sent whole. What the member is doing is stopped for it. */
+    retry?: { messageId?: string; cancelScope: CancelledLocalTargetScope; coversWaiting: boolean }
   }): Promise<void> {
-    const store = deps.store()
-    const room = store.get(input.roomId)
+    const { roomId, agentId, caller, relayDepth, triggerMessageId, deferred, retry } = input
+    const room = deps.store().get(roomId)
     if (!room) throw new AppError(404, 'room-not-found', '找不到这个聊天室。')
-    const uniqueTargets = [...new Set(input.targetAgentIds)]
-    if (!uniqueTargets.length) return
-    for (const targetAgentId of uniqueTargets) {
-      if (!room.members.some(m => m.agentId === targetAgentId)) {
-        throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前聊天室里。')
-      }
-    }
+    if (!room.members.some(m => m.agentId === agentId)) throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前聊天室里。')
 
-    let reservedPlans: ReturnType<typeof prepareLocalPlaceholders> = []
+    const turn = {
+      roomId,
+      caller,
+      relayDepth,
+      ...(input.sessionBriefs?.length ? { sessionBriefs: input.sessionBriefs } : {}),
+      ...(input.fileRefs?.length ? { fileRefs: input.fileRefs } : {}),
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+      ...(retry ? { forceFullPrompt: true } : {}),
+    }
+    const directMentions = deferred?.separate === 'answer' ? undefined : deferred?.separate
+    let plans: LocalPlaceholderPlan[] = []
     let runsByAgent: Map<string, ActiveRun> | undefined
-    let overflowTargets: string[] = []
-    const detached = input.priorDetached ?? makeDetachedRuns()
-    const directMentions = input.deferred?.separate === 'answer' ? undefined : input.deferred?.separate
-    const sourceFor = (agentId: string): PendingRelay =>
-      input.continued?.get(agentId) ?? {
-        agentId,
-        relayDepth: input.relayDepth,
-        ...(input.triggerMessageId ? { triggerMessageId: input.triggerMessageId } : {}),
-      }
-    const triggerFields = (agentId: string) => {
-      const { relayDepth, triggerMessageId } = sourceFor(agentId)
-      return {
-        ...(relayDepth > 0 ? { relayDepth } : {}),
-        ...(triggerMessageId ? { triggerMessageId } : {}),
-      }
-    }
-    const countsLimit = input.isRelay && input.countsTowardLimit !== false
-
-    try {
-      await store.update(room.id, (current, at) => {
-        if (input.isRelay && (current.archived || !current.autoRelay || current.pausedReason)) return undefined
-        if (input.forceFullPrompt && !input.isRelay) checkReviewedRetry(current, input.retryId, uniqueTargets[0], localResponder)
-        if (input.deferred) {
-          const id = uniqueTargets[0]!
-          if (deferredPosts.get(room.id)?.get(id)?.[0] !== input.deferred || isAnswering(current, id)) return undefined
-          if (directMentions) checkDirectMention(current, input.triggerMessageId, directMentions, input.caller, id)
+    await writeRoom(
+      roomId,
+      (current, at, follow) => {
+        if (!current.members.some(m => m.agentId === agentId)) return undefined
+        if (retry) checkReviewedRetry(current, retry.messageId, agentId, localResponder)
+        if (deferred) {
+          if (deferredPosts.first(roomId, agentId) !== deferred || isAnswering(current, agentId)) return undefined
+          if (directMentions) checkDirectMention(current, triggerMessageId, directMentions, caller, agentId)
           else {
-            recheck(input.caller, 'run')
-            deps.agentAccess(input.caller, true)
+            recheck(caller, 'run')
+            deps.agentAccess(caller, true)
           }
-          if (input.deferred.separate === 'answer') {
-            const plan = current.messages.find(m => m.id === input.triggerMessageId)?.plan
-            if (plan?.mode !== 'answer' || !plan.responders.includes(id) || !localResponder(id))
+          if (deferred.separate === 'answer') {
+            const plan = current.messages.find(m => m.id === triggerMessageId)?.plan
+            if (plan?.mode !== 'answer' || !plan.responders.includes(agentId) || !localResponder(agentId))
               throw new AppError(409, 'room-responder-changed', '回应人已不可用，请重新核对。')
             validateRoomAudience(plan, current)
           }
         }
-        const activeSet = activeRuns.get(room.id)
-        const byId = indexRoomMessages(current.messages)
-        const eligible = uniqueTargets.filter(id => {
-          if (!current.members.some(m => m.agentId === id)) return false
-          if (!input.isRelay) return true
-          const { triggerMessageId } = sourceFor(id)
-          if (!triggerMessageId) return false
-          const triggerMsg = byId.get(triggerMessageId)
-          const root = triggerMsg ? roomRootOf(current.messages, triggerMsg, byId) : undefined
-          const allowed = root?.plan
-            ? reviewedRoomTargets(current, triggerMessageId, [id], localResponder).includes(id)
-            : input.continued?.has(id)
-              ? Boolean(deps.findAgent(id) && !deps.findAgent(id)?.workComputer)
-              : localResponder(id)
-          return (
-            allowed
-            && !activeSet?.has(id)
-            && !current.messages.some(m => m.author.kind === 'agent' && m.author.agentId === id && isUnsettledLocalRoomStatus(m.status))
-          )
-        })
-        if (!eligible.length) return undefined
-
-        let selected = eligible
-        let batchesConsumed = 0
-        if (countsLimit) {
-          const remainingBatches = Math.max(0, current.relayLimit - current.consecutiveBotTurns)
-          const allowedTriggers = new Set<string>()
-          selected = []
-          overflowTargets = []
-          for (const id of eligible) {
-            const trigKey = sourceFor(id).triggerMessageId ?? ''
-            if (allowedTriggers.has(trigKey)) {
-              selected.push(id)
-            } else if (allowedTriggers.size < remainingBatches) {
-              allowedTriggers.add(trigKey)
-              selected.push(id)
-            } else {
-              overflowTargets.push(id)
-            }
-          }
-          batchesConsumed = allowedTriggers.size
-        } else {
-          overflowTargets = []
-        }
-
-        if (!selected.length) {
-          if (overflowTargets.length > 0) {
-            return { ...current, autoRelay: false, pausedReason: 'relay-limit' as const }
-          }
-          return undefined
-        }
-        let priorMessages = current.messages
-        if (!input.isRelay && !input.deferred) {
-          const selectedSet = new Set(selected)
-          detachLocalRuns(room.id, selectedSet, detached)
-          priorMessages = settleLocalMessagesForTargets(current.messages, selectedSet, detached, '（已停止）')
-        }
-        reservedPlans = prepareLocalPlaceholders(current, input.caller, selected, at)
-        runsByAgent = buildStartingRuns({
+        const before = retry ? retry.cancelScope.settleInStore(current.messages, '（已停止）') : current.messages
+        plans = prepareLocalPlaceholders(current, caller, [agentId], at)
+        const runs = buildStartingRuns({
+          ...turn,
           ...(directMentions ? { directMentions } : {}),
-          roomId: room.id,
-          plans: reservedPlans,
-          caller: input.caller,
-          isRelay: input.isRelay || (input.isRetry === true && input.relayDepth > 0),
-          relayDepth: input.relayDepth,
-          ...(input.sessionBriefs?.length ? { sessionBriefs: input.sessionBriefs } : {}),
-          ...(input.fileRefs?.length ? { fileRefs: input.fileRefs } : {}),
-          ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-          ...(input.replyTo ? { replyTo: input.replyTo } : {}),
-          ...(input.forceFullPrompt ? { forceFullPrompt: true } : {}),
+          plans,
+          isRelay: retry !== undefined && relayDepth > 0,
         })
-        for (const run of runsByAgent.values()) {
-          run.relayDepth = sourceFor(run.agentId).relayDepth
-          registerRun(run)
-        }
+        runsByAgent = runs
+        follow.undo.push(() => rollbackStartingRuns(runs))
+        for (const run of runs.values()) registerRun(run)
         const { pausedReason, ...base } = current
-        const keepPause =
-          input.deferred && pausedReason
-            ? pausedReason
-            : input.isRetry && pausedReason && pausedReason !== 'error'
-              ? pausedReason
-              : undefined
-        return {
+        const record: AgentRoomRecord = {
           ...base,
-          ...(keepPause ? { pausedReason: keepPause } : {}),
-          ...(overflowTargets.length > 0 ? { autoRelay: false, pausedReason: 'relay-limit' as const } : {}),
-          consecutiveBotTurns: countsLimit
-            ? current.consecutiveBotTurns + batchesConsumed
-            : input.isRelay || input.deferred || input.isRetry
-              ? current.consecutiveBotTurns
-              : 0,
+          // Asking again lifts the hold a failure left. Any other pause stays.
+          ...(pausedReason && !(retry && pausedReason === 'error') ? { pausedReason } : {}),
           messages: [
-            ...priorMessages,
-            ...reservedPlans.map((p): AgentRoomMessage => ({
+            ...before,
+            ...plans.map((p): AgentRoomMessage => ({
               id: p.msgId,
               at: p.startedAt,
               author: {
@@ -3987,51 +3836,26 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               ...(p.existingSessionId ? { sideSessionId: p.existingSessionId } : {}),
               text: '',
               status: 'sending',
-              ...triggerFields(p.agentId),
-              ...(input.dispatchGroupId ? { dispatchGroupId: input.dispatchGroupId } : {}),
+              ...(relayDepth > 0 ? { relayDepth } : {}),
+              ...(triggerMessageId ? { triggerMessageId } : {}),
             })),
           ],
         }
-      })
-    } catch (error) {
-      rollbackStartingRuns(runsByAgent)
-      throw error
-    } finally {
-      releaseDetachedRuns(detached)
-    }
-
-    if (input.res) {
-      const lateCancelIds = [...detached.sessionIds].filter(sid => !input.preCancelledSessions?.has(sid))
-      if (lateCancelIds.length) {
-        await Promise.allSettled(lateCancelIds.map(sid => deps.cancelSession(input.caller, sid, input.res!).catch(() => {})))
-      }
-    }
-
-    if (overflowTargets.length > 0) {
-      const existingPending = pendingRelays.get(room.id) ?? []
-      const seenPending = new Set(existingPending.map(item => item.agentId))
-      pendingRelays.set(room.id, [...existingPending, ...overflowTargets.filter(agentId => !seenPending.has(agentId)).map(sourceFor)])
-    }
-    if (!reservedPlans.length) {
-      if (overflowTargets.length > 0) deps.notifyChanged()
-      return
-    }
-    if (input.deferred || input.coversWaiting)
-      for (const { agentId } of reservedPlans) consumeDeferredPosts(room.id, agentId, input.deferred)
-
-    await launchPreparedLocalTurns({
-      roomId: room.id,
-      plans: reservedPlans,
-      ...(runsByAgent ? { runsByAgent } : {}),
-      caller: input.caller,
-      isRelay: input.isRelay,
-      relayDepth: input.relayDepth,
-      ...(input.sessionBriefs?.length ? { sessionBriefs: input.sessionBriefs } : {}),
-      ...(input.fileRefs?.length ? { fileRefs: input.fileRefs } : {}),
-      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-      ...(input.replyTo ? { replyTo: input.replyTo } : {}),
-      ...(input.forceFullPrompt ? { forceFullPrompt: true } : {}),
-    })
+        if (deferred) follow.undo.push(deferredPosts.take(roomId, p => p === deferred).putBack)
+        else if (retry?.coversWaiting) follow.undo.push(takeCoveredPosts(roomId, agentId).putBack)
+        return advanceWithout({
+          record,
+          replies: newlyCancelled(current.messages, before),
+          startedBy: retry?.cancelScope.detached.startedBy ?? new Map(),
+          caller,
+          at,
+          follow,
+        })
+      },
+      retry ? { saved: () => retry.cancelScope.cancelLateSessions() } : {},
+    )
+    if (!plans.length) return
+    await launchPreparedLocalTurns({ ...turn, plans, ...(runsByAgent ? { runsByAgent } : {}), isRelay: false })
     deps.notifyChanged()
   }
 
@@ -4041,25 +3865,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     let anyChanged = false
 
     for (const room of store.list()) {
-      const byAgent = roomRunsOf(room.id)
-      if (byAgent?.size) {
-        for (const [agentId, run] of [...byAgent.entries()]) {
-          if (!isRemoved(agentId)) continue
-          run.cancelled = true
-          unregisterRun(run)
-          if (run.sessionId) sessionsToRetire.add(run.sessionId)
-        }
-      }
-      for (const kept of [deferredRelays, deferredPosts]) {
-        for (const agentId of [...(kept.get(room.id)?.keys() ?? [])]) if (isRemoved(agentId)) dropWaiting(kept, room.id, agentId)
-      }
-      const pending = pendingRelays.get(room.id)
-      if (pending?.length) {
-        const kept = pending.filter(entry => !isRemoved(entry.agentId))
-        if (kept.length !== pending.length) {
-          if (kept.length) pendingRelays.set(room.id, kept)
-          else pendingRelays.delete(room.id)
-        }
+      // Whose permission the others go on with. Without it, what waited for a deleted Agent waits for the person.
+      const startedBy = new Map<string, DeviceCaller>()
+      for (const [agentId, run] of [...(roomRunsOf(room.id)?.entries() ?? [])]) {
+        if (!isRemoved(agentId)) continue
+        run.cancelled = true
+        unregisterRun(run)
+        if (run.sessionId) sessionsToRetire.add(run.sessionId)
+        startedBy.set(run.messageId, run.caller)
       }
 
       const hasRemovedMember = room.members.some(m => isRemoved(m.agentId))
@@ -4083,9 +3896,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         if (isRemoved(m.agentId) && m.sessionId) sessionsToRetire.add(m.sessionId)
       }
 
-      await store.update(
+      await writeRoom(
         room.id,
-        current => {
+        (current, at, follow) => {
           const nextMembers = current.members.filter(m => !isRemoved(m.agentId))
           let msgChanged = false
           const nextMessages = current.messages.map(msg => {
@@ -4104,11 +3917,15 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             return { ...msg, status: 'cancelled' as const, text: msg.text || '（该 Agent 已删除）' }
           })
           if (nextMembers.length === current.members.length && !msgChanged) return undefined
-          return {
-            ...current,
-            members: nextMembers,
-            messages: nextMessages,
-          }
+          return advanceWithout({
+            record: withoutFailurePause({ ...current, members: nextMembers, messages: nextMessages }),
+            replies: [...newlyCancelled(current.messages, nextMessages), ...repliesLeftBehind(current, isRemoved)],
+            turns: takeTurnsOf(current, isRemoved, follow),
+            startedBy,
+            caller: undefined,
+            at,
+            follow,
+          })
         },
         { touchUpdatedAt: false },
       )
@@ -4125,11 +3942,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
   interface CachedRoomNotificationRound {
     namesSig: string
-    roundKey: string
-    hasUnsettledMsg: boolean
-    mentions: NonNullable<HostRoomNotificationInput['mentions']>
     latestSubstantive: HostRoomNotificationInput['settledReply'] | undefined
-    messagesById: Map<string, AgentRoomRecord['messages'][number]>
   }
   const roomNotifCache = new WeakMap<AgentRoomRecord, CachedRoomNotificationRound>()
 
@@ -4182,36 +3995,16 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
         let cached = roomNotifCache.get(room)
         if (!cached || cached.namesSig !== namesSig) {
-          const staticProj = getRoomStaticProjection(room)
-          const { lastPersonIdx, roundKey } = staticProj
-          let hasUnsettledMsg = false
+          const { lastAskedIdx } = getRoomStaticProjection(room)
           const seenNotifs = new Set(room.seenNotificationIds ?? [])
-          const mentions: NonNullable<HostRoomNotificationInput['mentions']>[number][] = []
           let latestSubstantive: HostRoomNotificationInput['settledReply'] | undefined
-          const messagesById = new Map<string, AgentRoomRecord['messages'][number]>()
-
-          for (let i = lastPersonIdx + 1; i < room.messages.length; i += 1) {
+          for (let i = lastAskedIdx + 1; i < room.messages.length; i += 1) {
             const msg = room.messages[i]!
-            messagesById.set(msg.id, msg)
-            if (isUnsettledLocalRoomStatus(msg.status) || (msg.remote && UNSETTLED_REMOTE_STATUSES.has(msg.remote.status))) {
-              hasUnsettledMsg = true
-              continue
-            }
             if (msg.author.kind !== 'agent' || msg.status !== 'completed') continue
             if (msg.text === ROOM_NO_REPLY_TEXT || isRoomNoReply(msg.text)) continue
             const agentName = deps.findAgent(msg.author.agentId)?.name ?? msg.author.agentName
             const mentionsUser = msg.mentionsUser === true || (msg.mentionsUser !== false && roomMessageMentionsUser(msg.text, candidates))
             const opened = seenNotifs.has(msg.id)
-            if (mentionsUser) {
-              mentions.push({
-                messageId: msg.id,
-                at: msg.at,
-                agentId: msg.author.agentId,
-                ...(agentName ? { agentName } : {}),
-                excerpt: msg.text,
-                ...(opened ? { opened: true } : {}),
-              })
-            }
             latestSubstantive = {
               messageId: msg.id,
               at: msg.at,
@@ -4222,24 +4015,21 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               ...(opened ? { opened: true } : {}),
             }
           }
-          cached = { namesSig, roundKey, hasUnsettledMsg, mentions, latestSubstantive, messagesById }
+          cached = { namesSig, latestSubstantive }
           roomNotifCache.set(room, cached)
         }
 
-        const hasLocalActive = (activeRuns.get(room.id)?.size ?? 0) > 0
-        const hasDeferred = deferredRelays.has(room.id) || deferredPosts.has(room.id)
-        const hasPendingRemoteRelay = (pendingRemoteRelayRooms.get(room.id) ?? 0) > 0
-        const busy = hasLocalActive || hasDeferred || hasPendingRemoteRelay || cached.hasUnsettledMsg
-        const held = !busy && !room.pausedReason && Boolean(findActivePersonSpokeHold(room))
-
-        const staticProj = getRoomStaticProjection(room)
-        const rawFailures = unseenRoomFailures(room, staticProj.runningSideChecks.length > 0 ? getTaskMap() : undefined)
+        const busy = isRoomBusy(room)
+        const heldSteps = heldStepsOf(room)
+        const held = waitsForPerson(room, heldSteps).at(-1)?.lineId
+        const tasksToInspect = getRoomStaticProjection(room).runningSideChecks.length > 0 ? getTaskMap() : undefined
+        const rawFailures = unseenRoomFailures(room, tasksToInspect, turnsStillDue(room, heldSteps))
         const failures: HostRoomNotificationInput['failures'][number][] = rawFailures.map(f => {
-          const msg = cached.messagesById.get(f.messageId) ?? room.messages.find(m => m.id === f.messageId)
+          const msg = room.messages.find(m => m.id === f.messageId)
           const agentId = msg?.author.kind === 'agent' ? msg.author.agentId : undefined
           const agentName =
             (agentId ? deps.findAgent(agentId)?.name : undefined) ?? (msg?.author.kind === 'agent' ? msg.author.agentName : undefined)
-          const excerpt = msg?.error || (msg?.text && !msg.text.startsWith('（本轮未完成') ? msg.text : undefined)
+          const excerpt = msg?.error || (msg?.text && !isUnfinishedRoomText(msg.text) ? msg.text : undefined)
           return {
             messageId: f.messageId,
             at: msg?.at ?? room.updatedAt,
@@ -4256,11 +4046,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           ...(room.workspaceId ? { workspaceId: room.workspaceId } : {}),
           notifications: (room.notifications ?? 'all') as AgentRoomNotificationMode,
           busy,
-          ...(held ? { held: true } : {}),
+          ...(held ? { held } : {}),
           ...(room.pausedReason ? { pausedReason: room.pausedReason } : {}),
-          roundKey: cached.roundKey,
-          mentions: cached.mentions,
-          ...(!busy && !held && !room.pausedReason && failures.length === 0 && cached.latestSubstantive
+          ...(!busy && !held && !room.pausedReason && !rawFailures.some(f => !f.earlier) && cached.latestSubstantive
             ? { settledReply: cached.latestSubstantive }
             : {}),
           failures,
@@ -4292,9 +4080,40 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       return pruneRemovedAgents(id => !liveAgentIds.has(id), false)
     },
 
+    async recoverRooms() {
+      const store = deps.store()
+      for (const room of store.list()) {
+        const interrupted = store.interrupted.get(room.id) ?? new Set<string>()
+        const closedAfter = Date.parse(room.updatedAt)
+        const waitEnded = room.messages.filter(m => (remoteWaitEnd(m) ?? 0) > closedAfter && remoteWaitEnd(m)! <= now())
+        if (interrupted.size || waitEnded.length || room.pausedReason === 'relay-limit') {
+          const cut = new Set([...interrupted, ...waitEnded.map(m => m.id)])
+          await store.update(
+            room.id,
+            (current, at) => {
+              const record = holdInterrupted(withoutLimitPause(current, at), cut, at, RESTARTED)
+              return record === current ? undefined : record
+            },
+            { touchUpdatedAt: false },
+          )
+        }
+        watchRemoteWaits(room.id)
+      }
+    },
+
     async close() {
       closed = true
       unsubscribeHub()
+      // What waits only in memory is said in its room before it is forgotten.
+      const waiting = deps
+        .store()
+        .list()
+        .filter(({ id }) => deferredPosts.of(id).length || deferredRelays.of(id).length)
+      await Promise.allSettled(
+        waiting.map(({ id }) =>
+          writeRoom(id, (current, at, follow) => leaveWaiting(current, at, follow, RESTARTED), { touchUpdatedAt: false }),
+        ),
+      )
       for (const byAgent of activeRuns.values()) {
         for (const run of byAgent.values()) {
           run.cancelled = true
@@ -4310,9 +4129,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       roomNativeLiveLastSentAt.clear()
       activeRuns.clear()
       sessionRuns.clear()
-      pendingRelays.clear()
       deferredRelays.clear()
       deferredPosts.clear()
+      remotePlaces.clear()
+      for (const { timer } of remoteWaits.values()) clearTimeout(timer)
+      remoteWaits.clear()
       roomLiveRevisions.clear()
       remoteLiveOverlays.clear()
       // A reply being recorded left `activeRuns` already and may not be in the store's queue yet; a start still saves its session.
@@ -4361,19 +4182,16 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             const isRelay = roomTurnKind(room.messages, msg) !== 'direct'
             const relayAllowed =
               !isRelay
-              || (room.autoRelay
-                && !room.pausedReason
+              || (relaysMayRun(room)
                 && msg.remoteDispatch !== undefined
                 && msg.remoteDispatch.workspaceId !== REVOKED_RELAY_SCOPE
                 && msg.remoteDispatch.workspaceId === room.workspaceId)
-            const recentOffline =
-              wantsMeta
-              && msg.remote.status === 'offline'
-              && Number.isFinite(Date.parse(msg.at))
-              && nowMs - Date.parse(msg.at) < REMOTE_OFFLINE_AUTO_RETRY_MS
+            const isRecent = Number.isFinite(Date.parse(msg.at)) && nowMs - Date.parse(msg.at) < REMOTE_WAIT_MS
+            const recentOffline = wantsMeta && msg.remote.status === 'offline' && isRecent
             if (
               !msg.remote.deviceId
-              && (msg.remote.status === 'prepared' || recentOffline)
+              // Whoever handed the work over went on without it once the wait was over.
+              && ((msg.remote.status === 'prepared' && (!isRelay || isRecent)) || recentOffline)
               && bindingMatches
               && relayAllowed
               && room.members.some(m => m.agentId === msg.remote!.customAgentId)
@@ -4529,11 +4347,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
         if (method === 'PATCH') {
           const { report, replyText, replySyncPending } = parseRoomRemoteReport(await jsonBody(req, REMOTE_REPORT_LIMIT))
-          let changed = false
-          let remoteEffects: AdvanceBatchEffects | undefined
-          let updated: AgentRoomRecord
-          try {
-            updated = await store.update(roomId, (record, at) => {
+          const updated = await writeRoom(
+            roomId,
+            (record, at, follow) => {
               const claiming = Boolean(report.deviceId) || report.status === 'offline'
               const { msg, remote, syncAllowed } = authored(record, claiming)
               if (!remote.deviceId && report.deviceId) {
@@ -4565,7 +4381,6 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 throw new AppError(409, 'remote-post-changed', '投递回执已变化，请重新读取。')
               }
               if (nextRemote === remote && msg.triggerDeviceId === caller.device.id && !replyChanged && !replySyncChanged) return undefined
-              changed = true
               const selfAgentId = msg.author.kind === 'agent' ? msg.author.agentId : undefined
               const senderStillMember = Boolean(selfAgentId && record.members.some(m => m.agentId === selfAgentId))
               const sameProjectScope = Boolean(
@@ -4668,69 +4483,27 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 }
               }
 
-              let nextAutoRelay = record.autoRelay
-              let nextPausedReason = record.pausedReason
-              let nextConsecutiveBotTurns = record.consecutiveBotTurns
-
-              const remoteFailed = nextRemote.status === 'failed' || nextRemote.status === 'interrupted'
-              if (remoteFailed && roomAskedBy(nextMessages, msg)?.author.kind !== 'agent') {
-                nextPausedReason = failurePause(record).pausedReason ?? nextPausedReason
-              }
-
-              if (
-                ((!wasTerminalReady && nowTerminalReady) || (!wasCompletedWithText && nowCompletedWithText))
-                && !record.archived
-                && !closed
-              ) {
-                const advanced = advanceRoomBatchInStore({
-                  roomId,
-                  baseRecord: record,
-                  messages: nextMessages,
-                  members: record.members,
-                  settledMessageId: messageId,
-                  caller,
-                  at,
-                  autoRelay: nextAutoRelay,
-                  pausedReason: nextPausedReason,
-                  consecutiveBotTurns: nextConsecutiveBotTurns,
-                })
-                nextMessages = advanced.messages
-                nextAutoRelay = advanced.autoRelay
-                nextPausedReason = advanced.pausedReason
-                nextConsecutiveBotTurns = advanced.consecutiveBotTurns
-                remoteEffects = advanced.effects
-              }
-
-              const { pausedReason: _prevPause, ...recordBase } = record
-              return {
-                ...recordBase,
-                autoRelay: nextAutoRelay,
-                ...(nextPausedReason ? { pausedReason: nextPausedReason } : {}),
-                consecutiveBotTurns: nextConsecutiveBotTurns,
-                messages: nextMessages,
-              }
-            })
-          } catch (error) {
-            rollbackStartingRuns(remoteEffects?.localRuns)
-            throw error
-          }
-          if (changed) {
-            commitAdvancedMemoryEffects(roomId, remoteEffects)
-            const latestRemoteStatus = updated.messages.find(m => m.id === messageId)?.remote?.status
-            if (latestRemoteStatus && REMOTE_TERMINAL_STATUSES.has(latestRemoteStatus)) {
-              const overlays = remoteLiveOverlays.get(roomId)
-              if (overlays) {
-                overlays.delete(messageId)
-                if (overlays.size === 0) remoteLiveOverlays.delete(roomId)
-              }
-            }
-            bumpLiveRevision(roomId)
-            deps.notifyChanged()
-          }
-          if (remoteEffects && !closed) {
-            await finishAdvancedEffects(roomId, caller, remoteEffects)
-          }
-          const latestMsg = store.get(roomId)?.messages.find(m => m.id === messageId) ?? updated.messages.find(m => m.id === messageId)
+              const next: AgentRoomRecord = { ...record, messages: nextMessages }
+              const settles = (!wasTerminalReady && nowTerminalReady) || (!wasCompletedWithText && nowCompletedWithText)
+              return settles ? advanceRoom({ record: next, settledMessageId: messageId, caller, at, follow }) : next
+            },
+            {
+              saved: () => {
+                const latestStatus = store.get(roomId)?.messages.find(m => m.id === messageId)?.remote?.status
+                if (latestStatus && REMOTE_TERMINAL_STATUSES.has(latestStatus)) {
+                  const overlays = remoteLiveOverlays.get(roomId)
+                  if (overlays) {
+                    overlays.delete(messageId)
+                    if (overlays.size === 0) remoteLiveOverlays.delete(roomId)
+                  }
+                }
+                watchRemoteWaits(roomId, caller)
+                bumpLiveRevision(roomId)
+                deps.notifyChanged()
+              },
+            },
+          )
+          const latestMsg = updated.messages.find(m => m.id === messageId)
           if (!latestMsg) throw new AppError(404, 'room-message-not-found', '找不到这条发往其他电脑的消息。')
           json(res, { message: projectRoomMessage(latestMsg) })
           return true
@@ -4914,7 +4687,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const after = rawAfter && MSG_ID_RE.test(rawAfter) ? rawAfter : undefined
           const live = liveOf(room, tasks, approvals)
           const isNative = caller.nativeOpening !== undefined
-          const etag = `"rm-${sha256Hex(canonicalJson({ r: room.revision, l: live.liveRevision, n: isNative ? 1 : 0, limit, before: before ?? '', after: after ?? '', sp: live.activeSpeakers, w: live.waiting, at: live.attention })).slice(0, 24)}"`
+          const etag = `"rm-${sha256Hex(canonicalJson({ r: room.revision, l: live.liveRevision, h: live.held, p: live.atRelayLimit, n: isNative ? 1 : 0, limit, before: before ?? '', after: after ?? '', sp: live.activeSpeakers, w: live.waiting, at: live.attention })).slice(0, 24)}"`
           if (req.headers['if-none-match'] === etag) {
             res.writeHead(304, { etag, 'cache-control': 'private, no-store' })
             res.end()
@@ -4999,26 +4772,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               ? new Set([body.removeMemberId])
               : new Set()
           const toRetire = new Set<string>()
-          const hadQueuedForRemoved = body.removeMemberId ? queueOf(roomId).filter(q => q.agentId === body.removeMemberId) : []
-          if (resetMembers) {
-            for (const m of current.members) {
-              if (m.sessionId) toRetire.add(m.sessionId)
-            }
-            pendingRelays.delete(roomId)
-            dropDeferredRelays(roomId)
-            dropDeferredPosts(roomId)
-          } else if (body.removeMemberId) {
-            dropDeferredRelays(roomId, body.removeMemberId)
-            dropDeferredPosts(roomId, body.removeMemberId)
-            const removing = current.members.find(m => m.agentId === body.removeMemberId)
-            if (removing?.sessionId) toRetire.add(removing.sessionId)
+          for (const m of current.members) {
+            if (m.sessionId && (resetMembers || m.agentId === body.removeMemberId)) toRetire.add(m.sessionId)
           }
-          const updated = await withCancelledLocalTargets({ roomId, targets: stopTargets, caller, res }, async cancelScope => {
+          const updated = await withCancelledLocalTargets({ roomId, targets: stopTargets, caller, res }, cancelScope => {
             for (const sid of cancelScope.detached.sessionIds) toRetire.add(sid)
-            const patchEffects: AdvanceBatchEffects[] = []
-            let saved: AgentRoomRecord
-            try {
-              saved = await store.update(roomId, (record, at) => {
+            return writeRoom(
+              roomId,
+              (record, at, follow) => {
                 const settledMsgs = cancelScope.settleInStore(record.messages, '（已停止）')
                 for (const sid of cancelScope.detached.sessionIds) toRetire.add(sid)
                 let members = [...record.members]
@@ -5055,7 +4816,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   // Switching room project or worktree mode detaches old member sessions and resets delta cursors.
                   members = members.map(({ sessionId: _old, lastSeenMessageId: _oldSeen, ...rest }) => rest)
                 }
-                let nextMessages: AgentRoomRecord['messages'] = [
+                const nextMessages: AgentRoomRecord['messages'] = [
                   ...(body.syncRemoteReplies === false || body.removeMemberId || workspaceChanged || worktreeChanged
                     ? settledMsgs.map(m => {
                         let next = m
@@ -5085,59 +4846,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                     : settledMsgs),
                   ...sysMsgs,
                 ]
-                let nextAutoRelay = body.autoRelay ?? record.autoRelay
-                let nextPausedReason = body.autoRelay === true ? undefined : record.pausedReason
-                let nextConsecutive = record.consecutiveBotTurns
-
-                // If removing a member settled or dropped the last pending participant of an active batch, advance only that batch.
-                if (body.removeMemberId && !workspaceChanged && !worktreeChanged && body.archived !== true) {
-                  const affectedBatches = new Set<string>()
-                  for (const q of hadQueuedForRemoved) {
-                    affectedBatches.add(`${q.triggerMessageId ?? ''}:${q.relayDepth}`)
-                  }
-                  for (const prev of record.messages) {
-                    if (prev.author.kind !== 'agent' || prev.author.agentId !== body.removeMemberId) continue
-                    const wasUnsettled = prev.remote
-                      ? !REMOTE_TERMINAL_STATUSES.has(prev.remote.status) || Boolean(prev.replySyncPending)
-                      : isUnsettledLocalRoomStatus(prev.status)
-                    if (wasUnsettled) {
-                      affectedBatches.add(`${prev.triggerMessageId ?? ''}:${prev.relayDepth ?? 0}`)
-                    }
-                  }
-                  if (affectedBatches.size > 0) {
-                    let lastPersonIdx = -1
-                    for (let i = nextMessages.length - 1; i >= 0; i -= 1) {
-                      if (nextMessages[i]!.author.kind === 'person') {
-                        lastPersonIdx = i
-                        break
-                      }
-                    }
-                    const seenBatches = new Set<string>()
-                    const candidates = nextMessages.slice(lastPersonIdx + 1).filter(m => m.author.kind === 'agent')
-                    for (const candidate of candidates) {
-                      const key = `${candidate.triggerMessageId ?? ''}:${candidate.relayDepth ?? 0}`
-                      if (!affectedBatches.has(key) || seenBatches.has(key)) continue
-                      seenBatches.add(key)
-                      const advanced = advanceRoomBatchInStore({
-                        roomId,
-                        baseRecord: { ...record, relayLimit: body.relayLimit ?? record.relayLimit },
-                        messages: nextMessages,
-                        members,
-                        settledMessageId: candidate.id,
-                        caller,
-                        at,
-                        autoRelay: nextAutoRelay,
-                        pausedReason: nextPausedReason,
-                        consecutiveBotTurns: nextConsecutive,
-                      })
-                      nextMessages = advanced.messages
-                      nextAutoRelay = advanced.autoRelay
-                      nextPausedReason = advanced.pausedReason
-                      nextConsecutive = advanced.consecutiveBotTurns
-                      if (advanced.effects) patchEffects.push(advanced.effects)
-                    }
-                  }
-                }
+                // Switching automatic replies off is the person's own pause, whatever held them before.
+                const nextPausedReason =
+                  body.autoRelay === true || (body.autoRelay === false && record.autoRelay) ? undefined : record.pausedReason
 
                 const {
                   pausedReason: _oldPause,
@@ -5149,7 +4860,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 } = record
                 const nextPinnedAt = body.pinned === true ? (record.pinnedAt ?? at) : body.pinned === false ? undefined : record.pinnedAt
                 const nextNotifications = body.notifications !== undefined ? body.notifications : record.notifications
-                return {
+                const next: AgentRoomRecord = {
                   ...base,
                   title: nextTitle,
                   ...(nextWorkspace ? { workspaceId: nextWorkspace } : {}),
@@ -5163,7 +4874,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                         ),
                       }
                     : {}),
-                  autoRelay: nextAutoRelay,
+                  autoRelay: body.autoRelay ?? record.autoRelay,
                   ...(body.syncRemoteReplies !== undefined
                     ? { syncRemoteReplies: body.syncRemoteReplies }
                     : record.syncRemoteReplies !== undefined
@@ -5183,17 +4894,31 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   messages: nextMessages,
                   receipts: [...record.receipts, { deviceId: caller.device.id, requestId: body.requestId, payloadHash, at }],
                 }
-              })
-            } catch (error) {
-              for (const eff of patchEffects) rollbackStartingRuns(eff.localRuns)
-              throw error
-            }
-            await cancelScope.cancelLateSessions()
-            for (const eff of patchEffects) {
-              await finishAdvancedEffects(roomId, caller, eff)
-            }
-            if (body.removeMemberId || body.syncRemoteReplies === false) eligiblePending(saved)
-            return saved
+                const cancelled = newlyCancelled(record.messages, nextMessages)
+                const { startedBy } = cancelScope.detached
+                const moved = workspaceChanged ? '聊天室更换了项目' : worktreeChanged ? '聊天室更换了工作树设置' : undefined
+                if (moved !== undefined || (next.archived && !record.archived)) {
+                  const left = leaveWaiting(next, at, follow, moved ?? restingWhy(next))
+                  return advanceWithout({ record: left, replies: cancelled, startedBy, caller, at, follow })
+                }
+                // Others may have waited only for the member that left, or for replies that no longer come back.
+                const isLeaving = (id: string): boolean => id === body.removeMemberId
+                const noLongerAwaited =
+                  body.syncRemoteReplies === false
+                    ? record.messages.filter(m => m.remote && roomReplyState(m, { nowMs: now() }) === 'unsettled').map(m => m.id)
+                    : []
+                return advanceWithout({
+                  record: body.removeMemberId ? withoutFailurePause(next) : next,
+                  replies: [...cancelled, ...noLongerAwaited, ...(body.removeMemberId ? repliesLeftBehind(record, isLeaving) : [])],
+                  turns: body.removeMemberId ? takeTurnsOf(record, isLeaving, follow) : [],
+                  startedBy,
+                  caller,
+                  at,
+                  follow,
+                })
+              },
+              { saved: () => cancelScope.cancelLateSessions() },
+            )
           })
           if (toRetire.size) {
             await Promise.allSettled([...toRetire].map(sid => deps.retireSession(sid, { reason: 'room-retire', releasePristine: true })))
@@ -5214,41 +4939,47 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const current = store.get(roomId)
           if (!current) throw new AppError(404, 'room-not-found', '找不到这个聊天室。')
           const ownedIds = new Set(store.ownedSessionIds(roomId))
-          const byAgent = roomRunsOf(roomId)
-          if (byAgent?.size) {
-            const runs = [...byAgent.values()]
-            for (const r of runs) {
-              r.cancelled = true
-              unregisterRun(r)
-              if (r.sessionId) ownedIds.add(r.sessionId)
+          // From here on no member starts, also not in a reply's write that is already under way.
+          deleting.add(roomId)
+          try {
+            deferredRelays.take(roomId)
+            deferredPosts.take(roomId)
+            const byAgent = roomRunsOf(roomId)
+            if (byAgent?.size) {
+              const runs = [...byAgent.values()]
+              for (const r of runs) {
+                r.cancelled = true
+                unregisterRun(r)
+                if (r.sessionId) ownedIds.add(r.sessionId)
+              }
+              const cancelIds = runs.map(r => r.sessionId).filter(Boolean)
+              if (cancelIds.length) await Promise.allSettled(cancelIds.map(sid => deps.cancelSession(caller, sid, res)))
             }
-            const cancelIds = runs.map(r => r.sessionId).filter(Boolean)
-            if (cancelIds.length) await Promise.allSettled(cancelIds.map(sid => deps.cancelSession(caller, sid, res)))
+            const liveTimer = roomLiveTimers.get(roomId)
+            if (liveTimer) {
+              clearTimeout(liveTimer)
+              roomLiveTimers.delete(roomId)
+            }
+            roomLiveLastSentAt.delete(roomId)
+            roomLiveRevisions.delete(roomId)
+            remoteLiveOverlays.delete(roomId)
+            const seq = await audited(
+              {
+                action: 'agent.room.changed',
+                actor: actorOf(caller),
+                detail: { roomId, operation: 'delete', memberCount: current.members.length },
+              },
+              res,
+            )
+            if (seq === undefined) {
+              res.setHeader('x-latch-audit', 'failed')
+              deps.auditFailed(seq, caller)
+            }
+            for (const sid of store.ownedSessionIds(roomId)) ownedIds.add(sid)
+            await store.delete(roomId)
+          } finally {
+            deleting.delete(roomId)
           }
-          const liveTimer = roomLiveTimers.get(roomId)
-          if (liveTimer) {
-            clearTimeout(liveTimer)
-            roomLiveTimers.delete(roomId)
-          }
-          roomLiveLastSentAt.delete(roomId)
-          pendingRelays.delete(roomId)
-          dropDeferredRelays(roomId)
-          dropDeferredPosts(roomId)
-          roomLiveRevisions.delete(roomId)
-          remoteLiveOverlays.delete(roomId)
-          const seq = await audited(
-            {
-              action: 'agent.room.changed',
-              actor: actorOf(caller),
-              detail: { roomId, operation: 'delete', memberCount: current.members.length },
-            },
-            res,
-          )
-          if (seq === undefined) {
-            res.setHeader('x-latch-audit', 'failed')
-            deps.auditFailed(seq, caller)
-          }
-          await store.delete(roomId)
           deps.onRoomDeleted?.(roomId)
           await deps.removeRoomAttachments?.(roomId).catch(() => {})
           const releaseMode = deleteInput.worktreeRelease ?? 'clean'
@@ -5308,6 +5039,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const attachmentIds = body.attachmentIds ?? []
         const text = sanitizeRoomText(body.text, attachmentIds.length > 0)
         const fileRefs = sanitizeRoomFileRefs(body.fileRefs)
+        await repliesRecorded(roomId)
         const current = store.get(roomId)
         if (!current) throw new AppError(404, 'room-not-found', '找不到这个聊天室。')
         const preview = body.plan ?? body.expectedMentions
@@ -5353,19 +5085,28 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             replyToId: body.replyToId ?? null,
           }),
         )
-        const prior = current.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
-        if (prior) {
+        /** A request the room already took is answered with what it left there. */
+        const answeredBefore = async (room: AgentRoomRecord | undefined): Promise<boolean> => {
+          const prior = room?.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
+          if (!room || !prior) return false
           if (prior.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的消息内容。')
-          const original = current.messages.find(m => m.id === prior.resultId)
+          const original = room.messages.find(m => m.id === prior.resultId)
           if (!original && (preview || body.postOnly)) throw new AppError(409, 'room-question-changed', '原发言已不可用，请查看最新讨论。')
-          const existingMsg = original ?? current.messages[current.messages.length - 1]!
+          const existingMsg = original ?? room.messages[room.messages.length - 1]!
+          // Sent again because its files were not on record yet.
+          if (original?.attachments?.length) {
+            const ids = original.attachments.map(ref => ref.id)
+            await deps.bindRoomAttachments?.(caller, roomId, ids, body.requestId)
+            recheck(caller, 'view')
+            deps.agentAccess(caller)
+          }
           if (prior.resultId && body.plan?.decisionFor) {
             if (!deps.projectDecisions) throw new AppError(409, 'room-question-changed', '请核对原问题和目标项目。')
             await deps.projectDecisions.decision(caller, roomId, prior.resultId)
             recheck(caller, 'view')
             deps.agentAccess(caller)
           }
-          const existingRemotes: AgentRoomRemoteDispatchRef[] = current.messages
+          const existingRemotes: AgentRoomRemoteDispatchRef[] = room.messages
             .filter(
               m => m.triggerMessageId === existingMsg.id && m.remote && (m.remote.status === 'prepared' || m.remote.status === 'offline'),
             )
@@ -5376,12 +5117,13 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               agentId: m.remote!.agentId,
             }))
           json(res, {
-            room: projectRoomDetail(current, liveOf(current, undefined, hub.approvals())),
+            room: projectRoomDetail(room, liveOf(room, undefined, hub.approvals())),
             message: projectRoomMessage(existingMsg),
             ...(existingRemotes.length ? { remoteDispatches: existingRemotes } : {}),
           })
           return true
         }
+        if (await answeredBefore(current)) return true
 
         const chosen = Boolean(body.postOnly || body.plan || body.targetAgentId || body.targetAgentIds?.length)
         const answering = body.plan?.mode === 'answer'
@@ -5485,6 +5227,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           )
         }
 
+        // A plain quote goes on under the limits of what it quotes, wherever the member is.
+        const excerptOnly = !body.plan && !!body.replyToId && roomTurnScope(current.messages, body.replyToId).excerptOnly
         const localTargets: string[] = []
         const localTargetSelections: Array<{ harnessId: string; model?: ModelRef; sessionId?: string }> = []
         const remoteTargets: Array<{ info: RoomAgentInfo; workComputer: { hostId: string; agentId: string } }> = []
@@ -5533,6 +5277,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             )
           }
           checkRemoteRoomText(text)
+          // The limit of a shared excerpt goes along with the message, and must not cost it its last words.
+          if (excerptOnly && text.length > REMOTE_TEXT_MAX - 100)
+            throw new AppError(400, 'room-message-invalid', `引用摘录评审时，发给其他电脑的消息最多 ${REMOTE_TEXT_MAX - 100} 字。`)
         }
         let attachmentRefs: AttachmentRef[] = []
         if (attachmentIds.length) {
@@ -5577,7 +5324,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const plan = body.plan
           // Publishing text or a decision never cancels active runs, starts a speaker, or grants a new relay.
           let savedId = msgId
-          const updated = await store.update(roomId, (record, at) => {
+          const updated = await writeRoom(roomId, (record, at, follow) => {
             const accepted = record.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
             if (accepted?.resultId && accepted.payloadHash === payloadHash) {
               savedId = accepted.resultId
@@ -5586,12 +5333,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             if (accepted) throw new AppError(409, 'request-conflict', '请核对原来的请求。')
             checkPlan(record)
             if (byRule) checkRule(record, targetAgentIds)
-            const ended = supersededRelayLine(record, [])
-            return {
+            const posted: AgentRoomRecord = {
               ...record,
               messages: [
                 ...record.messages,
-                ...(ended ? [systemLine(ended)] : []),
                 {
                   id: msgId,
                   at,
@@ -5607,8 +5352,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               ],
               receipts: [...record.receipts, { deviceId: caller.device.id, requestId: body.requestId, payloadHash, at, resultId: msgId }],
             }
+            // A recorded decision asks nobody anything. Anything else said to the room holds what has not begun.
+            return plan?.mode === 'decision' ? posted : holdDeferredRelays(posted, at, follow)
           })
-          if (savedId === msgId) dropDeferredRelays(roomId)
           if (attachmentIds.length) await deps.bindRoomAttachments?.(caller, roomId, attachmentIds, body.requestId)
           deps.notifyChanged()
           recheck(caller, 'view')
@@ -5681,6 +5427,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             recentMessages: unseenRecent,
             agentNames: agentNamesForRemote,
             ...(replyTo ? { replyTo } : {}),
+            excerptOnly,
             latestText: text,
             maxChars: REMOTE_TEXT_MAX,
           })
@@ -5703,9 +5450,18 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           preparedRemotes.push({ msgId: remoteMsgId, ...target, promptText: targetPrompt, promptHash: targetHash })
         }
 
+        // Sent again while its first copy is still being written, it must neither stop what that one starts nor be stored twice.
+        const requestKey = canonicalJson([roomId, caller.device.id, body.requestId])
+        for (;;) {
+          if (await answeredBefore(store.get(roomId))) return true
+          const firstCopy = posting.get(requestKey)
+          if (!firstCopy) break
+          await firstCopy
+        }
+
         const addressed = [...targetAgentIds, ...mentions]
         if (body.expectedWorkspaceId) checkProject(store.get(roomId), addressed)
-        // A preview never cancels an active turn. Recheck inside the queue after the duplicate-receipt lookup.
+        // A preview never cancels an active turn. Rechecked while the write holds the room.
         // Targeted interruption: cancel active local runs (and any untracked running backing session, e.g. from `/steer`)
         // for the local member(s) being re-addressed, while other members running in parallel continue uninterrupted.
         const approvedInterruptions = body.interruptMessageIds
@@ -5738,33 +5494,23 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         )
         let localPlans: ReturnType<typeof prepareLocalPlaceholders> = []
         let localRuns: Map<string, ActiveRun> | undefined
-        const interruptedBatchEffects: AdvanceBatchEffects[] = []
         let turnAttachments = attachmentRefs
-        let waitingIds: string[] = []
         let personMsg!: AgentRoomMessage
-        await withCancelledLocalTargets({ roomId, targets: localTargetSet, members: current.members, caller, res }, async cancelScope => {
-          try {
-            await store.update(roomId, (record, at) => {
-              if (preview || approvedInterruptions) {
-                const accepted = record.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
-                if (accepted) {
-                  const posted = record.messages.find(m => m.id === accepted.resultId)
-                  if (accepted.payloadHash !== payloadHash || !posted) throw new AppError(409, 'request-conflict', '请核对原来的请求。')
-                  personMsg = projectRoomMessage(posted)
-                  return undefined
-                }
-              }
+        const written = withCancelledLocalTargets({ roomId, targets: localTargetSet, members: current.members, caller, res }, cancelScope =>
+          writeRoom(
+            roomId,
+            (record, at, follow) => {
               checkProject(record, addressed)
               checkPlan(record)
               checkInterruptions(record)
               if (byRule) checkRule(record, targetAgentIds)
-              waitingIds = waitForBusy
-                ? localTargets.filter(id => busyElsewhere.has(id) || isAnswering(record, id) || deferredPosts.get(roomId)?.has(id))
+              const waitingIds = waitForBusy
+                ? localTargets.filter(id => busyElsewhere.has(id) || isAnswering(record, id) || deferredPosts.first(roomId, id))
                 : []
               const starting = localTargets.filter(id => !waitingIds.includes(id))
               // The one member this starts may still owe earlier messages an answer: it gets their files along.
-              const owed = starting.length === 1 ? owedPostIds(roomId, starting[0]!) : undefined
-              if (owed) {
+              const owed = starting.length === 1 ? owedPostIds(roomId, starting[0]!) : []
+              if (owed.length) {
                 const earlier = record.messages.flatMap(m => (owed.includes(m.id) ? (m.attachments ?? []) : []))
                 turnAttachments = [...earlier, ...attachmentRefs].slice(-AGENT_ROOM_LIMITS.attachments)
               }
@@ -5854,7 +5600,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   ...(turnAttachments.length ? { attachments: turnAttachments } : {}),
                   ...(replyTo ? { replyTo } : {}),
                 })
-                for (const run of localRuns.values()) registerRun(run)
+                const runs = localRuns
+                follow.undo.push(() => rollbackStartingRuns(runs))
+                for (const run of runs.values()) registerRun(run)
               }
               const localPlaceholders: AgentRoomMessage[] = localPlans.map(plan => ({
                 id: plan.msgId,
@@ -5874,100 +5622,63 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               }))
               const { pausedReason: _clearPause, seenFailureIds: _clearSeen, seenNotificationIds: _clearNotifs, ...base } = record
               // A pause the person chose (auto-relay off with no pause reason) holds until they resume it. Pauses with a
-              // reason (relay limit, a failed turn, stop all) end when the person speaks again.
+              // reason (a failed turn, stop all) end when the person speaks again.
               const chosenPause = record.autoRelay === false && !record.pausedReason
-              const addressedToSpecific = !byRule || Boolean(quotedLocalResponder(record, body.replyToId))
-              const ended = addressedToSpecific
-                ? supersededRelayLine(record, targetAgentIds, localTargetSet)
-                : supersededRelayLine(record, targetAgentIds)
-              let combinedMessages: AgentRoomRecord['messages'] = [
-                ...priorMsgs,
-                ...autoInviteMsgs,
-                ...(ended ? [systemLine(ended)] : []),
-                personMsg,
-                ...remotePlaceholders,
-                ...localPlaceholders,
-              ]
-              let nextAutoRelay = !chosenPause
-              let nextPausedReason: AgentRoomRecord['pausedReason'] = undefined
-              let nextConsecutive =
-                addressedToSpecific && (activeRuns.get(roomId)?.size ?? 0) > localPlans.length ? record.consecutiveBotTurns : 0
-
-              // If an addressed post interrupted one member of an earlier multi-member sub-task whose siblings already
-              // finished, advance that earlier batch immediately so the calling Agent receives the completed siblings' work.
-              if (addressedToSpecific && cancelScope.detached.stoppedMsgIds.size > 0) {
-                const seenBatches = new Set<string>()
-                for (const stoppedId of cancelScope.detached.stoppedMsgIds) {
-                  const stoppedMsg = combinedMessages.find(m => m.id === stoppedId)
-                  if (!stoppedMsg || stoppedMsg.author.kind !== 'agent') continue
-                  const key = `${stoppedMsg.triggerMessageId ?? ''}:${stoppedMsg.relayDepth ?? 0}`
-                  if (seenBatches.has(key)) continue
-                  seenBatches.add(key)
-                  const advanced = advanceRoomBatchInStore({
-                    roomId,
-                    baseRecord: record,
-                    messages: combinedMessages,
-                    members,
-                    settledMessageId: stoppedId,
-                    caller,
-                    at,
-                    autoRelay: nextAutoRelay,
-                    pausedReason: nextPausedReason,
-                    consecutiveBotTurns: nextConsecutive,
-                  })
-                  combinedMessages = advanced.messages
-                  nextAutoRelay = advanced.autoRelay
-                  nextPausedReason = advanced.pausedReason
-                  nextConsecutive = advanced.consecutiveBotTurns
-                  if (advanced.effects) interruptedBatchEffects.push(advanced.effects)
-                }
-              }
-
-              return {
+              const posted: AgentRoomRecord = {
                 ...base,
-                autoRelay: nextAutoRelay,
-                ...(nextPausedReason ? { pausedReason: nextPausedReason } : {}),
-                consecutiveBotTurns: nextConsecutive,
+                autoRelay: !chosenPause,
+                consecutiveBotTurns: 0,
                 members,
-                messages: combinedMessages,
+                messages: [...priorMsgs, ...autoInviteMsgs, personMsg, ...remotePlaceholders, ...localPlaceholders],
                 receipts: [...record.receipts, { deviceId: caller.device.id, requestId: body.requestId, payloadHash, at, resultId: msgId }],
               }
-            })
-          } catch (error) {
-            rollbackStartingRuns(localRuns)
-            for (const eff of interruptedBatchEffects) rollbackStartingRuns(eff.localRuns)
-            throw error
-          }
-          if (personMsg.id === msgId) {
-            const addressedToSpecific = !byRule || Boolean(quotedLocalResponder(current, body.replyToId))
-            if (!addressedToSpecific) {
-              pendingRelays.delete(roomId)
-              dropDeferredRelays(roomId)
-            } else {
-              for (const id of localTargetSet) dropDeferredRelays(roomId, id)
-            }
-            // A member started now reads its earlier messages in the transcript.
-            for (const { agentId } of localPlans) consumeDeferredPosts(roomId, agentId)
-            const kept = deferredPosts.get(roomId) ?? new Map<string, DeferredPosts[]>()
-            for (const id of waitingIds) {
-              const queue = kept.get(id) ?? []
-              const last = queue.at(-1)
-              if (!separate && last && !last.separate) {
-                queue[queue.length - 1] = { messageIds: [...last.messageIds, msgId].slice(-AGENT_ROOM_LIMITS.messages), caller }
-              } else queue.push({ messageIds: [msgId], caller, ...(separate ? { separate } : {}) })
-              kept.set(id, queue.slice(-AGENT_ROOM_LIMITS.messages))
-            }
-            if (kept.size) deferredPosts.set(roomId, kept)
-          }
-          await cancelScope.cancelLateSessions()
-          for (const eff of interruptedBatchEffects) {
-            await finishAdvancedEffects(roomId, caller, eff)
-          }
-        })
+              // A member started now reads its earlier messages in the transcript, and one still busy answers them together
+              // with this one. Whoever was asked beside it then is not kept waiting.
+              const covered: TakenTurn[] = []
+              for (const { agentId } of localPlans) {
+                const { taken, putBack } = takeCoveredPosts(roomId, agentId)
+                follow.undo.push(putBack)
+                covered.push(...taken.map(takenPost))
+              }
+              for (const agentId of waitingIds) {
+                if (!separate)
+                  covered.push(...deferredPosts.of(roomId).flatMap(p => (p.agentId === agentId && !p.separate ? [takenPost(p)] : [])))
+                follow.undo.push(enqueueDeferredPost(roomId, { agentId, messageId: msgId, caller, ...(separate ? { separate } : {}) }))
+              }
+              const addressedMember = roomAddressedByPerson(posted.messages, personMsg, localResponder).length > 0
+              return advanceWithout({
+                record: addressedMember ? posted : holdDeferredRelays(posted, at, follow),
+                replies: newlyCancelled(record.messages, priorMsgs),
+                turns: covered,
+                startedBy: cancelScope.detached.startedBy,
+                caller,
+                at,
+                follow,
+              })
+            },
+            { saved: () => cancelScope.cancelLateSessions() },
+          ),
+        )
+        posting.set(
+          requestKey,
+          written.then(
+            () => {},
+            () => {},
+          ),
+        )
+        await written.finally(() => posting.delete(requestKey))
 
         if (attachmentIds.length) {
-          await deps.bindRoomAttachments?.(caller, roomId, attachmentIds, body.requestId)
+          try {
+            await deps.bindRoomAttachments?.(caller, roomId, attachmentIds, body.requestId)
+          } catch (error) {
+            // The message is saved and its members have their place in the room. They say why they do not begin.
+            const why = error instanceof AppError && error.code === 'attachment-publish-unknown' ? new Error('附件没有保存成功') : error
+            await Promise.all([...(localRuns?.values() ?? [])].map(run => failStart(run, why)))
+            throw error
+          }
         }
+        if (preparedRemotes.length) watchRemoteWaits(roomId, caller)
         deps.onRoomStarted?.(roomId)
 
         // Launch local Agent(s) asynchronously right after atomic persistence so POST /messages returns HTTP 201 in <30ms
@@ -6075,9 +5786,6 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 if (appliedLive) keptSessionId = member.sessionId
               }
             }
-            if (!keptSessionId || cancelScope.hadRunning || cancelScope.hadActiveBackingSession) {
-              dropDeferredRelays(roomId, agentId)
-            }
             retireOldSessionId = !keptSessionId && member.sessionId ? member.sessionId : undefined
 
             const nextMode = body.mode !== undefined ? body.mode : harnessChanged ? undefined : member.modeOverride
@@ -6089,44 +5797,53 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 : `已更新 @${info.name} 的运行方式`
             const cancelledNote = harnessChanged ? '（已更换运行方式，请重试）' : '（已调整权限，请重试）'
 
-            const saved = await store.update(roomId, (record, at) => {
-              const prevDetachedCount = cancelScope.detached.stoppedMsgIds.size
-              // What the member had written before the switch stopped it stays readable, as on a stop or an interruption.
-              const priorMsgs = cancelScope.settleInStore(record.messages, cancelledNote)
-              if (cancelScope.detached.stoppedMsgIds.size > prevDetachedCount && keptSessionId) {
-                retireOldSessionId = keptSessionId
-                keptSessionId = undefined
-                dropDeferredRelays(roomId, agentId)
-              }
-              return {
-                ...record,
-                members: record.members.map(m =>
-                  m.agentId === agentId
-                    ? {
-                        agentId: m.agentId,
-                        addedAt: m.addedAt,
-                        ...(keptSessionId ? { sessionId: keptSessionId } : {}),
-                        ...(keptSessionId && m.lastSeenMessageId ? { lastSeenMessageId: m.lastSeenMessageId } : {}),
-                        harnessOverride: resolved.harnessId,
-                        ...(nextModel ? { modelOverride: nextModel } : {}),
-                        ...(nextMode ? { modeOverride: nextMode } : {}),
-                      }
-                    : m,
-                ),
-                messages: [
-                  ...priorMsgs,
-                  {
-                    id: newRoomMessageId(),
-                    at,
-                    author: { kind: 'system' },
-                    letter: 'handoff',
-                    text: sysText,
-                  },
-                ],
-              }
-            })
-            await cancelScope.cancelLateSessions()
-            return saved
+            return writeRoom(
+              roomId,
+              (record, at, follow) => {
+                const prevDetachedCount = cancelScope.detached.stoppedMsgIds.size
+                // What the member had written before the switch stopped it stays readable, as on a stop or an interruption.
+                const priorMsgs = cancelScope.settleInStore(record.messages, cancelledNote)
+                if (cancelScope.detached.stoppedMsgIds.size > prevDetachedCount && keptSessionId) {
+                  retireOldSessionId = keptSessionId
+                  keptSessionId = undefined
+                }
+                const next: AgentRoomRecord = {
+                  ...record,
+                  members: record.members.map(m =>
+                    m.agentId === agentId
+                      ? {
+                          agentId: m.agentId,
+                          addedAt: m.addedAt,
+                          ...(keptSessionId ? { sessionId: keptSessionId } : {}),
+                          ...(keptSessionId && m.lastSeenMessageId ? { lastSeenMessageId: m.lastSeenMessageId } : {}),
+                          harnessOverride: resolved.harnessId,
+                          ...(nextModel ? { modelOverride: nextModel } : {}),
+                          ...(nextMode ? { modeOverride: nextMode } : {}),
+                        }
+                      : m,
+                  ),
+                  messages: [
+                    ...priorMsgs,
+                    {
+                      id: newRoomMessageId(),
+                      at,
+                      author: { kind: 'system' },
+                      letter: 'handoff',
+                      text: sysText,
+                    },
+                  ],
+                }
+                return advanceWithout({
+                  record: next,
+                  replies: newlyCancelled(record.messages, priorMsgs),
+                  startedBy: cancelScope.detached.startedBy,
+                  caller,
+                  at,
+                  follow,
+                })
+              },
+              { saved: () => cancelScope.cancelLateSessions() },
+            )
           },
         )
         if (retireOldSessionId) {
@@ -6214,13 +5931,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           deps.agentAccess(caller, false)
         }
 
-        let lastPersonIdx = -1
-        for (let i = current.messages.length - 1; i >= 0; i -= 1) {
-          if (current.messages[i]!.author.kind === 'person') {
-            lastPersonIdx = i
-            break
-          }
-        }
+        const { lastAskedIdx } = getRoomStaticProjection(current)
         let sweepEnd = current.messages.length - 1
         if (attendInput.upToMessageId) {
           const upToIdx = current.messages.findLastIndex(m => m.id === attendInput.upToMessageId)
@@ -6228,7 +5939,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
         const currentRoundCompletedIds: string[] = []
         if (attendInput.opened === true) {
-          for (let i = lastPersonIdx + 1; i <= sweepEnd; i += 1) {
+          for (let i = lastAskedIdx + 1; i <= sweepEnd; i += 1) {
             const m = current.messages[i]!
             if (m.author.kind === 'agent' && m.status === 'completed') currentRoundCompletedIds.push(m.id)
           }
@@ -6344,100 +6055,62 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
         if (body.action === 'stop') {
           const stopTargets: 'all' | ReadonlySet<string> = body.agentId ? new Set([body.agentId]) : 'all'
-          const stopEffects: AdvanceBatchEffects[] = []
+          const { agentId } = body
           const updated = await withCancelledLocalTargets(
             { roomId, targets: stopTargets, members: current.members, caller, res },
-            async cancelScope => {
-              if (!body.agentId) pendingRelays.delete(roomId)
-              dropDeferredRelays(roomId, body.agentId)
-              let saved: AgentRoomRecord
-              try {
-                saved = await store.update(roomId, (record, at) => {
-                  const settledLocal = cancelScope.settleInStore(record.messages, '（已手动停止）')
-                  const unanswered = [...(deferredPosts.get(roomId)?.keys() ?? [])]
-                    .filter(id => !body.agentId || id === body.agentId)
-                    .flatMap(id => deps.findAgent(id)?.name ?? [])
-                    .join('、')
-                  const newlyCancelledIds: string[] = []
-                  let nextMessages: AgentRoomRecord['messages'] = [
-                    ...settledLocal.map((m, idx) => {
-                      const prev = record.messages[idx]
-                      if (prev && prev.status !== 'cancelled' && m.status === 'cancelled') {
-                        newlyCancelledIds.push(m.id)
-                      }
-                      // Unclaimed prepared/offline remote turns can be safely cancelled locally (no bytes sent yet).
-                      if (
-                        m.remote
-                        && !m.remote.deviceId
-                        && (m.remote.status === 'prepared' || m.remote.status === 'offline')
-                        && (!body.agentId || m.remote.customAgentId === body.agentId)
-                      ) {
-                        newlyCancelledIds.push(m.id)
-                        return {
-                          ...m,
-                          status: 'cancelled' as const,
-                          remote: { ...m.remote, status: 'cancelled' as const, revision: m.remote.revision + 1 },
-                        }
-                      }
+            cancelScope =>
+              writeRoom(
+                roomId,
+                (room, at, follow) => {
+                  const posts = deferredPosts.take(roomId, p => !agentId || p.agentId === agentId)
+                  follow.undo.push(posts.putBack)
+                  const messages = cancelScope.settleInStore(room.messages, '（已手动停止）').map(m => {
+                    // Unclaimed prepared/offline remote turns can be safely cancelled locally (no bytes sent yet).
+                    if (
+                      !m.remote
+                      || m.remote.deviceId
+                      || (m.remote.status !== 'prepared' && m.remote.status !== 'offline')
+                      || (agentId && m.remote.customAgentId !== agentId)
+                    )
                       return m
-                    }),
-                    // The person was told these members would answer their message next.
-                    ...(unanswered ? [systemLine(`${unanswered} 已停止，没有回应你刚才的消息。需要的话直接 @ ${unanswered}。`)] : []),
-                  ]
-
-                  let nextAutoRelay = !body.agentId && record.autoRelay ? false : record.autoRelay
-                  let nextPausedReason: AgentRoomRecord['pausedReason'] = !body.agentId && record.autoRelay ? 'manual' : record.pausedReason
-                  let nextConsecutive = record.consecutiveBotTurns
-
-                  // Stopping a single member lets any remaining completed siblings in its batch gather or return.
-                  if (body.agentId && newlyCancelledIds.length > 0) {
-                    const seenBatches = new Set<string>()
-                    for (const cancelledId of newlyCancelledIds) {
-                      const cancelledMsg = nextMessages.find(m => m.id === cancelledId)
-                      if (!cancelledMsg || cancelledMsg.author.kind !== 'agent') continue
-                      const key = `${cancelledMsg.triggerMessageId ?? ''}:${cancelledMsg.relayDepth ?? 0}`
-                      if (seenBatches.has(key)) continue
-                      seenBatches.add(key)
-                      const advanced = advanceRoomBatchInStore({
-                        roomId,
-                        baseRecord: record,
-                        messages: nextMessages,
-                        members: record.members,
-                        settledMessageId: cancelledId,
-                        caller,
-                        at,
-                        autoRelay: nextAutoRelay,
-                        pausedReason: nextPausedReason,
-                        consecutiveBotTurns: nextConsecutive,
-                      })
-                      nextMessages = advanced.messages
-                      nextAutoRelay = advanced.autoRelay
-                      nextPausedReason = advanced.pausedReason
-                      nextConsecutive = advanced.consecutiveBotTurns
-                      if (advanced.effects) stopEffects.push(advanced.effects)
+                    const remote = { ...m.remote, status: 'cancelled' as const, revision: m.remote.revision + 1 }
+                    return { ...m, status: 'cancelled' as const, remote }
+                  })
+                  // The person was told these members would answer their message next.
+                  const unanswered = namesOf([...new Set(posts.taken.map(p => p.agentId))])
+                  let record = withNote(
+                    { ...room, messages },
+                    unanswered && `${unanswered} 已停止，${NO_ANSWER}。需要的话直接 @ ${unanswered}。`,
+                  )
+                  const turns: TakenTurn[] = posts.taken.map(takenPost)
+                  const replies = newlyCancelled(room.messages, messages)
+                  if (agentId) {
+                    const relays = deferredRelays.take(roomId, r => r.agentId === agentId)
+                    follow.undo.push(relays.putBack)
+                    turns.push(...relays.taken)
+                  } else {
+                    if (room.autoRelay) record = { ...record, autoRelay: false, pausedReason: 'manual' }
+                    for (const { from, reason, to } of takeQueuedSteps(record, follow)) {
+                      record = withPausedStep(record, from, reason, to, '你停止了全部回应')
                     }
+                    const held = heldBehindPause(record)
+                    replies.push(...siblingsOf(record, held))
+                    record = withoutHeldSteps(record, held)
                   }
-
-                  const { pausedReason: _oldPause, ...restRecord } = record
-                  return {
-                    ...restRecord,
-                    autoRelay: nextAutoRelay,
-                    ...(nextPausedReason ? { pausedReason: nextPausedReason } : {}),
-                    consecutiveBotTurns: nextConsecutive,
-                    messages: nextMessages,
-                  }
-                })
-              } catch (error) {
-                for (const eff of stopEffects) rollbackStartingRuns(eff.localRuns)
-                throw error
-              }
-              dropDeferredPosts(roomId, body.agentId)
-              await cancelScope.cancelLateSessions()
-              for (const eff of stopEffects) {
-                await finishAdvancedEffects(roomId, caller, eff)
-              }
-              return saved
-            },
+                  // Whoever waited for one member goes on without it. After a stop of everybody the room says what does not follow.
+                  return advanceWithout({
+                    record,
+                    replies,
+                    turns,
+                    startedBy: cancelScope.detached.startedBy,
+                    caller,
+                    at,
+                    follow,
+                    stopped: true,
+                  })
+                },
+                { saved: () => cancelScope.cancelLateSessions() },
+              ),
           )
           bumpLiveRevision(roomId)
           deps.notifyChanged()
@@ -6447,15 +6120,20 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
         if (body.action === 'retry') {
           deps.onRoomStarted?.(roomId)
-          const failedMsg = body.messageId ? current.messages.find(m => m.id === body.messageId) : undefined
-          const retryDepth = failedMsg?.relayDepth ?? 0
+          const named = body.messageId ? current.messages.find(m => m.id === body.messageId) : undefined
           const targetAgentId =
-            body.agentId
-            ?? (failedMsg?.author.kind === 'agent' ? failedMsg.author.agentId : ruleTargets(current)[0])
-            ?? current.members[0]?.agentId
+            body.agentId ?? (named?.author.kind === 'agent' ? named.author.agentId : ruleTargets(current)[0]) ?? current.members[0]?.agentId
           if (!targetAgentId) {
             throw new AppError(409, 'room-no-members', '当前聊天室还没有成员，请先添加成员后再试。')
           }
+          // Without a message it is this member's last turn once more, with everything that turn was limited to, unless
+          // newer messages wait for it.
+          const failedMsg =
+            named
+            ?? (body.messageId || owedPostIds(roomId, targetAgentId).length
+              ? undefined
+              : current.messages.findLast(m => m.author.kind === 'agent' && m.author.agentId === targetAgentId))
+          const retryDepth = failedMsg?.relayDepth ?? 0
           const targetInfo = validateRoomAgent(targetAgentId)
           if (!current.members.some(m => m.agentId === targetAgentId)) {
             throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前聊天室里。')
@@ -6468,9 +6146,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               hostId: targetInfo.workComputer.hostId,
               agentId: targetInfo.workComputer.agentId,
             })
-            const fallbackTrigger =
-              triggerMsg ?? [...current.messages].reverse().find(m => m.author.kind === 'person' && m.text.trim().length > 0)
+            const fallbackTrigger = triggerMsg ?? current.messages.findLast(m => isRoomRequest(m) && m.text.trim().length > 0)
             let promptText = failedMsg?.remoteDispatch?.promptText ?? ''
+            const excerptOnly = !!fallbackTrigger && roomTurnScope(current.messages, fallbackTrigger.id).excerptOnly
             if (!promptText) {
               if (fallbackTrigger?.author.kind === 'agent') {
                 const speakerName = deps.findAgent(fallbackTrigger.author.agentId)?.name ?? fallbackTrigger.author.agentName ?? 'Agent'
@@ -6478,6 +6156,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   roomTitle: current.title,
                   speakerName,
                   text: fallbackTrigger.text,
+                  excerptOnly,
                   maxChars: REMOTE_TEXT_MAX,
                 })
               } else if (fallbackTrigger?.text.trim()) {
@@ -6495,6 +6174,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   memberNames: memberNamesForRemote,
                   recentMessages: current.messages.filter(m => m.id !== fallbackTrigger.id),
                   agentNames: agentNamesForRemote,
+                  excerptOnly,
                   latestText: fallbackTrigger.text,
                   maxChars: REMOTE_TEXT_MAX,
                 })
@@ -6520,6 +6200,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 textHash: promptHash,
               },
             })
+            if (deleting.has(roomId)) throw new AppError(404, 'room-not-found', '找不到这个聊天室。')
             const updated = await store.update(roomId, ({ pausedReason, ...record }, at) => ({
               ...record,
               ...(pausedReason && pausedReason !== 'error' ? { pausedReason } : {}),
@@ -6556,6 +6237,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 },
               ],
             }))
+            watchRemoteWaits(roomId, caller)
             bumpLiveRevision(roomId)
             deps.notifyChanged()
             json(res, projectRoomDetail(updated, liveOf(updated, undefined, hub.approvals())))
@@ -6579,30 +6261,22 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               checkBackingOnlyWhenIdle: true,
             },
             async cancelScope => {
-              dropDeferredRelays(roomId, targetAgentId)
               // A retry that names no earlier message asks for the newest one, which is what waits for this member: one
               // turn answers it. A retried earlier message leaves the waiting ones their own turn, or they would get none.
-              const owed = triggerMsg ? undefined : owedPostIds(roomId, targetAgentId)
-              const posts = owed ? (store.get(roomId)?.messages.filter(m => owed.includes(m.id)) ?? []) : []
+              const owed = triggerMsg ? [] : owedPostIds(roomId, targetAgentId)
+              const posts = owed.length ? (store.get(roomId)?.messages.filter(m => owed.includes(m.id)) ?? []) : []
               const trigger = triggerMsg ?? posts.at(-1)
               const replyTo = triggerMsg?.plan?.mode === 'answer' ? quoteOf(current, triggerMsg.replyToId) : undefined
-              await dispatchAgentTurns({
-                req,
-                res,
+              await startMemberTurn({
                 roomId,
-                targetAgentIds: [targetAgentId],
+                agentId: targetAgentId,
                 caller,
-                isRelay: false,
-                isRetry: true,
                 relayDepth: retryDepth,
                 ...(trigger ? { triggerMessageId: trigger.id } : {}),
                 ...(replyTo ? { replyTo } : {}),
                 ...(triggerMsg?.attachments?.length ? { attachments: triggerMsg.attachments } : {}),
-                ...(posts.length ? { ...(await gatherPosts(caller, posts)), coversWaiting: true } : {}),
-                forceFullPrompt: true,
-                ...(body.messageId ? { retryId: body.messageId } : {}),
-                priorDetached: cancelScope.detached,
-                preCancelledSessions: cancelScope.preCancelledIds,
+                ...(posts.length ? await gatherPosts(caller, posts) : {}),
+                retry: { ...(body.messageId ? { messageId: body.messageId } : {}), cancelScope, coversWaiting: posts.length > 0 },
               })
             },
           )
@@ -6613,235 +6287,28 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
         if (body.action === 'resume' || body.action === 'continue-limit') {
           deps.onRoomStarted?.(roomId)
-          const selectedMsg = body.messageId ? current.messages.find(m => m.id === body.messageId) : undefined
-          const explicitTriggerId =
-            selectedMsg?.author.kind === 'system'
-              ? selectedMsg.triggerMessageId
-              : selectedMsg?.author.kind === 'agent'
-                ? selectedMsg.id
-                : undefined
-          const pending =
-            body.action === 'continue-limit' || (current.pausedReason === 'relay-limit' && Boolean(explicitTriggerId))
-              ? eligiblePending(current)
-              : undefined
-          const activeSpokeHold = explicitTriggerId ?? (!pending?.length ? findActivePersonSpokeHold(current)?.triggerMessageId : undefined)
-          const usePendingQueue =
-            Boolean(pending?.length) && (!explicitTriggerId || pending!.some(p => p.triggerMessageId === explicitTriggerId))
-
-          const prevAutoRelay = current.autoRelay
-          const prevPausedReason = current.pausedReason
-          const prevConsecutive = current.consecutiveBotTurns
-          if (usePendingQueue || activeSpokeHold) {
-            recheck(caller, 'run')
-            deps.agentAccess(caller, true)
-          }
-
-          if (body.action === 'continue-limit' || current.pausedReason === 'relay-limit') {
-            const byId = indexRoomMessages(current.messages)
-            for (const m of current.messages) {
-              if (m.author.kind === 'person') {
-                resumedCallFloorByRoot.set(m.id, distinctCallBatchesUnderRoot(current.messages, m.id, byId))
+          const updated = await writeRoom(roomId, (room, at, follow) => {
+            const held = heldStepsOf(room)
+            const { pausedReason, ...rest } = room
+            const on: AgentRoomRecord = { ...rest, autoRelay: true }
+            // A line lets its own step go on. Clients that know no such lines let every stopped step go on.
+            const wanted = body.messageId ? held.filter(step => step.lineId === body.messageId) : held
+            if (!wanted.length) {
+              const lifts = !body.messageId && body.action === 'resume' && (!room.autoRelay || pausedReason !== undefined)
+              return lifts ? on : undefined
+            }
+            let record = on
+            const refusals: unknown[] = []
+            for (const resumed of wanted) {
+              try {
+                record = advanceRoom({ record, settledMessageId: resumed.settledMessageId, caller, at, follow, resumed })
+              } catch (error) {
+                refusals.push(error)
               }
             }
-          }
-
-          let resumeEffects: AdvanceBatchEffects | undefined
-          let updated: AgentRoomRecord
-          try {
-            updated = await store.update(roomId, ({ pausedReason: _p, ...record }, at) => {
-              const resetConsecutive =
-                body.action === 'continue-limit' || current.pausedReason === 'relay-limit' ? 0 : record.consecutiveBotTurns
-              if (!usePendingQueue && activeSpokeHold) {
-                const advanced = advanceRoomBatchInStore({
-                  roomId,
-                  baseRecord: record as AgentRoomRecord,
-                  messages: record.messages,
-                  members: record.members,
-                  settledMessageId: activeSpokeHold,
-                  caller,
-                  at,
-                  autoRelay: true,
-                  pausedReason: undefined,
-                  consecutiveBotTurns: resetConsecutive,
-                  resumed: true,
-                })
-                resumeEffects = advanced.effects
-                return {
-                  ...record,
-                  autoRelay: advanced.autoRelay,
-                  ...(advanced.pausedReason ? { pausedReason: advanced.pausedReason } : {}),
-                  consecutiveBotTurns: advanced.consecutiveBotTurns,
-                  messages: advanced.messages,
-                }
-              }
-              return {
-                ...record,
-                autoRelay: true,
-                consecutiveBotTurns: resetConsecutive,
-              }
-            })
-          } catch (error) {
-            rollbackStartingRuns(resumeEffects?.localRuns)
-            throw error
-          }
-
-          if (resumeEffects) {
-            await finishAdvancedEffects(roomId, caller, resumeEffects)
-          } else if (usePendingQueue && pending?.length) {
-            const byIdForPending = indexRoomMessages(current.messages)
-            const allowedTriggers = new Set<string>()
-            const chosenAgents = new Set<string>()
-            const selectedPending: PendingRelay[] = []
-            const overflowPending: PendingRelay[] = []
-            for (const item of pending) {
-              const trigKey = item.triggerMessageId ?? ''
-              const trigMsg = item.triggerMessageId ? byIdForPending.get(item.triggerMessageId) : undefined
-              const isOutwardCall = !trigMsg || item.relayDepth > (trigMsg.relayDepth ?? 0)
-              const withinBatchCap = !isOutwardCall || allowedTriggers.has(trigKey) || allowedTriggers.size < current.relayLimit
-              if (withinBatchCap && !chosenAgents.has(item.agentId)) {
-                if (isOutwardCall) allowedTriggers.add(trigKey)
-                chosenAgents.add(item.agentId)
-                selectedPending.push(item)
-              } else {
-                overflowPending.push(item)
-              }
-            }
-            if (overflowPending.length > 0) {
-              pendingRelays.set(roomId, overflowPending)
-            } else {
-              pendingRelays.delete(roomId)
-            }
-            const pendingLocals = selectedPending.filter(p => !deps.findAgent(p.agentId)?.workComputer)
-            const pendingRemotes = selectedPending
-              .map(p => ({ item: p, info: deps.findAgent(p.agentId) }))
-              .filter(
-                (
-                  entry,
-                ): entry is {
-                  item: (typeof selectedPending)[number]
-                  info: RoomAgentInfo & { workComputer: { hostId: string; agentId: string } }
-                } => Boolean(entry.info?.workComputer),
-              )
-            try {
-              if (pendingRemotes.length) {
-                const handoffGroupId = newDispatchGroupId()
-                const prepared: Array<{
-                  msgId: string
-                  item: (typeof selectedPending)[number]
-                  info: RoomAgentInfo & { workComputer: { hostId: string; agentId: string } }
-                  prompt: string
-                }> = []
-                for (const { item, info } of pendingRemotes) {
-                  const trigger = item.triggerMessageId ? updated.messages.find(m => m.id === item.triggerMessageId) : undefined
-                  if (!trigger?.text.trim()) continue
-                  const speakerName =
-                    trigger.author.kind === 'agent'
-                      ? (deps.findAgent(trigger.author.agentId)?.name ?? trigger.author.agentName ?? 'Agent')
-                      : '用户'
-                  const prompt = formatRemoteHandoffPrompt({
-                    roomTitle: updated.title,
-                    speakerName,
-                    text: trigger.text,
-                    maxChars: REMOTE_TEXT_MAX,
-                  })
-                  const remoteMsgId = newRoomMessageId()
-                  await audited({
-                    action: 'agent.room.posted',
-                    actor: actorOf(caller),
-                    detail: {
-                      roomId,
-                      messageId: remoteMsgId,
-                      authorKind: 'agent',
-                      targetAgentId: info.id,
-                      hostId: info.workComputer.hostId,
-                      remoteAgentId: info.workComputer.agentId,
-                      relayDepth: item.relayDepth,
-                      textHash: sha256Hex(prompt),
-                    },
-                  })
-                  prepared.push({ msgId: remoteMsgId, item, info, prompt })
-                }
-                if (prepared.length) {
-                  const remoteTriggers = new Set(prepared.map(p => p.item.triggerMessageId ?? ''))
-                  const localTriggers = new Set(pendingLocals.map(p => p.triggerMessageId ?? ''))
-                  let newRemoteBatches = 0
-                  for (const t of remoteTriggers) if (!localTriggers.has(t)) newRemoteBatches += 1
-                  await store.update(roomId, (record, at) => {
-                    const frozenSync = record.syncRemoteReplies !== false
-                    return {
-                      ...record,
-                      ...(overflowPending.length > 0 ? { autoRelay: false, pausedReason: 'relay-limit' as const } : {}),
-                      consecutiveBotTurns: record.consecutiveBotTurns + newRemoteBatches,
-                      messages: [
-                        ...record.messages,
-                        ...prepared.map(entry => ({
-                          id: entry.msgId,
-                          at,
-                          author: {
-                            kind: 'agent' as const,
-                            agentId: entry.info.id,
-                            agentName: entry.info.name,
-                            harnessId: 'remote',
-                            sessionId: '',
-                          },
-                          text: '',
-                          status: 'sending' as const,
-                          dispatchGroupId: handoffGroupId,
-                          ...(entry.item.triggerMessageId ? { triggerMessageId: entry.item.triggerMessageId } : {}),
-                          triggerDeviceId: caller.device.id,
-                          relayDepth: entry.item.relayDepth,
-                          remoteDispatch: {
-                            promptText: entry.prompt,
-                            promptHash: sha256Hex(entry.prompt),
-                            syncReply: frozenSync,
-                            ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
-                          },
-                          remote: {
-                            customAgentId: entry.info.id,
-                            hostId: entry.info.workComputer.hostId,
-                            agentId: entry.info.workComputer.agentId,
-                            status: 'prepared' as const,
-                            revision: 1,
-                          },
-                        })),
-                      ],
-                    }
-                  })
-                }
-              }
-              if (pendingLocals.length) {
-                await dispatchAgentTurns({
-                  req,
-                  res,
-                  roomId,
-                  targetAgentIds: pendingLocals.map(p => p.agentId),
-                  caller,
-                  isRelay: true,
-                  relayDepth: 0,
-                  continued: new Map(pendingLocals.map(item => [item.agentId, item])),
-                })
-                if (overflowPending.length > 0) {
-                  await store.update(roomId, record => ({
-                    ...record,
-                    autoRelay: false,
-                    pausedReason: 'relay-limit' as const,
-                  }))
-                }
-              }
-            } catch (error) {
-              // Restore queued overflow relays and paused limit state if dispatch fails so queued turns are never dropped.
-              pendingRelays.set(roomId, pending)
-              await store
-                .update(roomId, record => ({
-                  ...record,
-                  autoRelay: prevAutoRelay,
-                  consecutiveBotTurns: prevConsecutive,
-                  ...(prevPausedReason ? { pausedReason: prevPausedReason } : {}),
-                }))
-                .catch(() => {})
-              throw error
-            }
-          }
+            if (refusals.length === wanted.length) throw refusals[0]
+            return record
+          })
           deps.notifyChanged()
           const latest = store.get(roomId) ?? updated
           json(res, projectRoomDetail(latest, liveOf(latest, undefined, hub.approvals())))

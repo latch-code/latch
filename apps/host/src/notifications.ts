@@ -71,15 +71,6 @@ export interface RemoteWorkNoticeInput {
   private: boolean
 }
 
-export interface HostRoomMentionNotice {
-  messageId: string
-  at: string
-  agentId: string
-  agentName?: string
-  excerpt?: string
-  opened?: boolean
-}
-
 export interface HostRoomFailureNotice {
   messageId: string
   at: string
@@ -96,14 +87,10 @@ export interface HostRoomNotificationInput {
   notifications: AgentRoomNotificationMode
   /** True while any local/remote member turn is sending/running/waiting or a deferred relay is queued. */
   busy: boolean
-  /** True while an automatic next step is held waiting for 「继续」 (e.g., an unaddressed mid-flight human post). */
-  held?: boolean
+  /** The room's newest line that says a next step waits for 「继续」. Told once for each such line. */
+  held?: string
   pausedReason?: 'manual' | 'relay-limit' | 'error'
-  /** Latest person message ID in this room (`'init'` when none), scoping the current round. */
-  roundKey: string
-  /** Kept optional for backwards-compatible callers; text `@用户` no longer triggers mid-round notifications. */
-  mentions?: readonly HostRoomMentionNotice[]
-  /** Latest completed substantive Agent reply when the entire round has settled (`!busy && !pausedReason && !held`). */
+  /** Latest completed substantive Agent reply once everything the person asked last has settled and nothing of it is held or failed. */
   settledReply?: {
     messageId: string
     at: string
@@ -113,7 +100,7 @@ export interface HostRoomNotificationInput {
     mentionsUser?: boolean
     opened?: boolean
   }
-  /** Unseen failures in the current round. */
+  /** Unseen failures, of what the person asked last or of an earlier task that ended after it. */
   failures: readonly HostRoomFailureNotice[]
 }
 
@@ -208,7 +195,7 @@ export class HostNotificationHub {
   private readonly baselineRemote = new Set<string>()
   private readonly baselineRoomLimits = new Set<string>()
   private readonly baselineRoomEvents = new Set<string>()
-  /** Candidate room mention/ready event IDs suppressed while a room was `mute` or `mentions`, preventing retroactive popups on unmute. */
+  /** Candidate room ready event IDs suppressed while a room was `mute` or `mentions`, preventing retroactive popups on unmute. */
   private readonly suppressedRoomEvents = new Set<string>()
   private readonly teamSettledRounds = new Set<string>()
   private lastPublicChanged = false
@@ -933,7 +920,7 @@ export class HostNotificationHub {
       this.tasks.set(task.id, nextObserved)
     }
 
-    // 9. Agent Chat Room notifications: relay-limit / person-spoke holds (`room-limit`),
+    // 9. Agent Chat Room notifications: steps that wait for the person to go on (`room-limit`),
     // room failures (`failed`), and end-of-chain settlements (`room-ready` under `all`).
     if (input.rooms === undefined) {
       for (const item of this.byEventId.values()) {
@@ -953,12 +940,13 @@ export class HostNotificationHub {
           private: true,
         }
 
-        if (room.pausedReason === 'relay-limit' || room.held === true) {
-          const limitEventId = `lim:room:${room.id}:${room.roundKey}`
-          upsertStateful(limitEventId, this.baselineRoomLimits, () => ({
+        if (room.held) {
+          const { held } = room
+          upsertStateful(`lim:room:${room.id}:${held}`, this.baselineRoomLimits, () => ({
             ...baseContext,
             kind: 'room-limit',
             at: now,
+            targetId: held,
             requiredScope: 'run',
           }))
         }
@@ -993,7 +981,7 @@ export class HostNotificationHub {
           changed = true
         }
 
-        if (!room.busy && !room.pausedReason && !room.held && room.failures.length === 0 && room.settledReply) {
+        if (!room.busy && !room.pausedReason && !room.held && room.settledReply) {
           const readyEventId = `rdy:room:${room.id}:${room.settledReply.messageId}`
           currentRoundRoomCandidates.add(readyEventId)
           if (room.notifications !== 'all') {
@@ -1280,7 +1268,7 @@ export class HostNotificationHub {
     }
     for (const room of input.rooms ?? []) {
       if (this.roomsStartedInInstance.has(room.id)) continue
-      if (room.pausedReason === 'relay-limit' || room.held === true) this.baselineRoomLimits.add(`lim:room:${room.id}:${room.roundKey}`)
+      if (room.held) this.baselineRoomLimits.add(`lim:room:${room.id}:${room.held}`)
       for (const failure of room.failures) this.baselineRoomEvents.add(`err:room:${room.id}:${failure.messageId}`)
       if (room.settledReply) this.baselineRoomEvents.add(`rdy:room:${room.id}:${room.settledReply.messageId}`)
     }
