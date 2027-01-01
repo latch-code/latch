@@ -97,6 +97,7 @@ public struct PhoneSlashMenu: Sendable {
     public let token: PhoneSlashToken
     public let options: [PhoneSlashOption]
     public let commandNotice: String?
+    public let offersInlineSkills: Bool
     /** The query is exactly one of Latch's actions, none of which this page can open. */
     public let namesAction: Bool
     fileprivate let draft: String
@@ -271,12 +272,14 @@ public enum PhoneSlash {
         for item in report {
             let row = item.object, description = item["description"].string
             guard row.keys.allSatisfy(fields.contains), let name = item["name"].string, (1...100).contains(name.utf16.count),
-                  name.unicodeScalars.allSatisfy({ !space(UInt16(clamping: $0.value)) && ![.control, .format].contains($0.properties.generalCategory) }),
+                  name.utf16.allSatisfy({ !space($0) && $0 >= 32 && $0 != 127 }),
                   let invocation = item["invocation"].string, ["$" + name, "/" + name, "/skill:" + name].contains(where: { equal($0, invocation) }),
                   seen.insert(Data(invocation.utf8)).inserted,
                   row["description"] == nil || description.map({ $0.utf16.count <= 1000 }) == true else { return [] }
             let scope = item["scope"].string.flatMap(PhoneSlashOption.Scope.init(rawValue:))
             guard row["scope"] == nil || (scope != nil && scope != .plugin && scope != .mcp) else { return [] }
+            // Skip a name we cannot offer visibly without discarding the rest of a valid report.
+            if name.unicodeScalars.contains(where: { [.control, .format].contains($0.properties.generalCategory) }) { continue }
             result.append(Skill(name: name, invocation: invocation, description: description, scope: scope))
         }
         return result
@@ -391,7 +394,9 @@ public enum PhoneSlash {
         else if context.unsupportedCommands { notice = "当前接入方式不提供 Harness 命令" }
         else if !context.session || context.firstTurn { notice = "发送第一条消息后，可查看 Harness 返回的命令" }
         else { notice = "当前连接尚未提供命令列表" }
-        return PhoneSlashMenu(token: token, options: sorted, commandNotice: notice, namesAction: reserved && named("/" + token.query) != nil,
+        return PhoneSlashMenu(token: token, options: sorted, commandNotice: notice,
+            offersInlineSkills: !token.initial && skills.contains { $0.invocation.hasPrefix("$") },
+            namesAction: reserved && named("/" + token.query) != nil,
             draft: draft, caret: caret ?? draft.utf16.count)
     }
     private static func aliases(_ command: NativeJSON) -> [String] {

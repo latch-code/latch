@@ -37,6 +37,13 @@ class SessionCommandsTest {
     assertNull(DraftCommands.read(json("""{"catalogue":null}""").jsonObject))
   }
 
+  @Test fun oneHiddenNameCannotRemoveTheOtherPublicSkills() {
+    val report = json("""[{"name":"a\u200Bb","invocation":"/a\u200Bb"},{"name":"check","invocation":"/check"}]""")
+    assertEquals(listOf("/check"), SessionSkill.list(report).map { it.invocation })
+    val withPath = json("""[{"name":"hidden","invocation":"/hidden","path":"private"},{"name":"check","invocation":"/check"}]""")
+    assertTrue(SessionSkill.list(withPath).isEmpty())
+  }
+
   @Test fun skillsKeepTheirOwnSpellingAndAGivenSlashAliasIsNeverCalledUnsupported() {
     val skills = SessionSkill.list(json("""[
       {"name":"audit","invocation":"${'$'}audit","scope":"project"},
@@ -48,6 +55,7 @@ class SessionCommandsTest {
     assertEquals(listOf("/audit", "\$audit", "/skill:notes", "/compact"), found("/").options.map { it.label })
     assertEquals("公开说明", found("/公开").options.single().description)
     val inline = found("请 /aud")
+    assertEquals("没有匹配的技能或提示模板", found("请 /nothing").notice)
     assertEquals("项目", inline.options.single().scope)
     assertEquals("请 \$audit ", SlashMenus.complete(inline, inline.options.single(), "请 /aud")?.text)
     assertTrue(found("请 /notes").options.isEmpty())

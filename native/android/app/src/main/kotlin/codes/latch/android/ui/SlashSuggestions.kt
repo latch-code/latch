@@ -84,7 +84,8 @@ internal fun DraftSlashSuggestions(
       val notice = when {
         loading -> if (zh) "正在读取命令列表…" else "Loading commands…"
         failed -> if (zh) "命令列表暂不可用。重新输入 / 可重试。" else "Commands unavailable. Type / again to retry."
-        cached?.previous == true && menu.options.isNotEmpty() -> if (zh) "来自上次会话" else "From a previous session"
+        cached?.previous == true && menu.options.any { it.kind == SlashOption.Kind.COMMAND || it.kind == SlashOption.Kind.SKILL } ->
+          if (zh) "来自上次会话" else "From a previous session"
         else -> menu.notice
       }
       SlashSuggestions(menu.copy(notice = notice), harness, zh, menuHeight) { option ->

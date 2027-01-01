@@ -19,6 +19,19 @@ final class PhoneSlashListTests: XCTestCase {
         try XCTUnwrap(PhoneSlash.menu(draft, commands: commands, templates: [], context: context))
     }
 
+    func testOneHiddenNameCannotRemoveTheOtherPublicSkills() throws {
+        var live = context
+        live.skills = try NativeJSON.decode(Data(#"""
+            [{"name":"a\u200Bb","invocation":"/a\u200Bb"},{"name":"check","invocation":"/check"}]
+            """#.utf8)).array
+        func labels() throws -> [String] {
+            try XCTUnwrap(PhoneSlash.menu("/", commands: [], templates: [], context: live)).options.map(\.label)
+        }
+        XCTAssertEqual(try labels(), ["/check"])
+        live.skills.append(.object(["name": .string("bad"), "invocation": .string("/bad"), "path": .string("private")]))
+        XCTAssertEqual(try labels(), [])
+    }
+
     func testSkillsKeepTheirNativeInvocationAndCommandAliases() throws {
         var live = context
         live.skills = try NativeJSON.decode(Data(#"""
@@ -40,6 +53,8 @@ final class PhoneSlashListTests: XCTestCase {
         XCTAssertEqual(try search("/compact").options.map(\.kind), [.skill])
         XCTAssertNil(try search("/").commandNotice)
         let inline = try search("请 /aud", list)
+        XCTAssertTrue(try search("请 /nothing", list).offersInlineSkills)
+        XCTAssertFalse(all.offersInlineSkills)
         let option = try XCTUnwrap(inline.options.first)
         XCTAssertEqual(option.scope?.label, "项目")
         XCTAssertEqual(PhoneSlash.complete(inline, optionId: option.id, draft: "请 /aud", caret: 6, enabled: true)?.text, "请 $audit ")

@@ -64,15 +64,17 @@ data class SessionSkill(val name: String, val invocation: String, val descriptio
     fun list(value: JsonElement?): List<SessionSkill> {
       val report = (value as? JsonArray)?.takeIf { it.size <= 200 } ?: return emptyList()
       val seen = mutableSetOf<String>()
-      return report.map { entry ->
+      return report.mapNotNull { entry ->
         val item = entry as? JsonObject ?: return emptyList()
         if (item.keys.any { it !in fields }) return emptyList()
         val name = item["name"]?.strOrNull()?.takeIf { it.length in 1..100 } ?: return emptyList()
-        if (name.any { SlashMatcher.isJsWhitespace(it) || it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }) return emptyList()
+        if (name.any { SlashMatcher.isJsWhitespace(it) || it.code < 32 || it.code == 127 }) return emptyList()
         val invocation = item["invocation"]?.strOrNull() ?: return emptyList()
         if (invocation != "\$$name" && invocation != "/$name" && invocation != "/skill:$name" || !seen.add(invocation)) return emptyList()
         val description = item["description"]?.let { it.strOrNull()?.takeIf { text -> text.length <= 1000 } ?: return emptyList() }
         val scope = item["scope"]?.let { it.strOrNull()?.takeIf(scopes::contains) ?: return emptyList() }
+        // A valid report may include a name with hidden formatting. Keep the other callable skills.
+        if (name.codePoints().anyMatch { Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() }) return@mapNotNull null
         SessionSkill(name, invocation, description, scope)
       }
     }
@@ -332,7 +334,7 @@ object SlashMenus {
     val order = if (token.query.isEmpty()) compareBy<SlashOption>({ it.kind }, { it.unavailable })
     else compareBy<SlashOption>({ it.unavailable }, { it.score }, { it.kind })
     val sorted = options.values.sortedWith(order)
-    return SlashMenu(token, sorted, notice(token, sorted, commands, context, isZh), draft)
+    return SlashMenu(token, sorted, notice(token, sorted, commands, skills, context, isZh), draft)
   }
 
   /** The draft with the option in place of what was typed. Null once the draft is no longer the one the menu was made for. */
@@ -357,10 +359,13 @@ object SlashMenus {
   }
 
   private fun notice(
-    token: SlashToken, options: List<SlashOption>, commands: List<SessionCommand>?, context: SlashContext, isZh: Boolean,
+    token: SlashToken, options: List<SlashOption>, commands: List<SessionCommand>?, skills: List<SessionSkill>, context: SlashContext, isZh: Boolean,
   ): String? {
     if (!token.initial) {
       if (options.isNotEmpty()) return null
+      if (skills.any { it.invocation.startsWith('$') }) {
+        return if (isZh) "没有匹配的技能或提示模板" else "No matching skills or prompt templates"
+      }
       return if (token.query.isEmpty()) { if (isZh) "没有可插入的提示模板" else "No prompt templates to insert" }
       else if (isZh) "没有匹配的提示模板" else "No matching prompt templates"
     }

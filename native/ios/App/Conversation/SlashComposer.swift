@@ -154,6 +154,7 @@ struct SlashSuggestions: View {
     let choose: (PhoneSlashOption) -> Void
     private var emptyMessage: String? {
         guard menu.options.isEmpty, !loading, failure == nil else { return nil }
+        if menu.offersInlineSkills { return "没有匹配的技能或提示模板" }
         if !menu.token.initial { return menu.token.query.isEmpty ? "没有可插入的提示模板" : "没有匹配的提示模板" }
         if menu.token.query.isEmpty { return nil }
         return menu.namesAction ? "这个动作在当前页面不可用" : "没有匹配的命令，文字会照常发送"
