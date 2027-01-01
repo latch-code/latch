@@ -459,8 +459,13 @@ private fun ConversationPane(
       if (returnAgentId != null) viewModel.returnToOriginAgent(returnAgentId)
       else viewModel.openSession(null)
     },
+    draftNow = { viewModel.uiState.value.drafts[sessionId].orEmpty() },
     onDraftChange = { viewModel.updateDraft(sessionId, it) },
     onSendPrompt = { text, queue, steer -> viewModel.sendSessionPrompt(sessionId, text, queue, steer) },
+    onMarkClearing = { on -> viewModel.markClearing(sessionId, on) },
+    onGoalCommand = { command -> viewModel.sendGoalCommand(sessionId, command) },
+    onStartBeside = { prompt, harness, workspace, worktree -> viewModel.startBeside(sessionId, prompt, harness, workspace, worktree) },
+    onNotice = { words -> viewModel.postToast(words, isError = true) },
     onFillCardPrompt = { text -> viewModel.appendCardPrompt(sessionId, text) },
     onSendCardPrompt = { text -> viewModel.sendSessionPrompt(sessionId, text, fromCard = true) },
     onCancelRun = { viewModel.cancelActiveRun(sessionId) },
@@ -482,7 +487,6 @@ private fun ConversationPane(
     onSubmitDispatchReview = { qid, ok, cIds, tIds, hOv, wOv ->
       viewModel.submitDispatchReview(sessionId, qid, ok, cIds, tIds, hOv, wOv)
     },
-    onAskSideQuestion = { q -> viewModel.askSideQuestion(sessionId, q) },
     onForkFromTurn = { seed -> viewModel.forkFromTurn(sessionId, seed) },
     onOpenChanges = { viewModel.loadChangesForSession(sessionId) },
     onSelectChangesScope = { scope, turnId -> viewModel.loadChangesForSession(sessionId, scope = scope, turnId = turnId) },

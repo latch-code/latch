@@ -1690,6 +1690,8 @@ internal fun NewSessionBottomSheet(
   state: LatchUiState,
   seedWorkItem: WorkBoardItem?,
   initialProjectId: String? = null,
+  /** A session to start beside: its project and Harness are chosen first. */
+  near: SessionSummaryItem? = null,
   initialPrompt: String? = null,
   onPrompt: ((String) -> Unit)? = null,
   onDismiss: () -> Unit,
@@ -1700,11 +1702,12 @@ internal fun NewSessionBottomSheet(
   var prompt by remember(seedWorkItem?.id, initialProjectId, state.activeHostId) {
     mutableStateOf(seedWorkItem?.prompt?.ifBlank { seedWorkItem.title } ?: initialPrompt ?: if (initialProjectId != null) "" else state.drafts["new"].orEmpty())
   }
-  var selectedHarness by rememberSaveable(state.activeHostId, initialProjectId) {
-    mutableStateOf(state.projectAccess?.harness?.takeIf { it in state.availableHarnesses } ?: state.availableHarnesses.firstOrNull() ?: "standard")
+  var selectedHarness by rememberSaveable(state.activeHostId, initialProjectId, near?.id) {
+    mutableStateOf(listOf(near?.harnessId, state.projectAccess?.harness).firstOrNull { it in state.availableHarnesses }
+      ?: state.availableHarnesses.firstOrNull() ?: "standard")
   }
-  var selectedWorkspaceId by rememberSaveable(state.activeHostId, initialProjectId, seedWorkItem?.id) {
-    mutableStateOf(initialProjectId ?: seedWorkItem?.projectId ?: state.availableProjects.firstOrNull()?.first)
+  var selectedWorkspaceId by rememberSaveable(state.activeHostId, initialProjectId, seedWorkItem?.id, near?.id) {
+    mutableStateOf(initialProjectId ?: seedWorkItem?.projectId ?: near?.workspaceId ?: state.availableProjects.firstOrNull()?.first)
   }
   val missingProject = selectedWorkspaceId in state.unavailableProjects ||
     (selectedWorkspaceId != null && state.availableProjects.none { it.first == selectedWorkspaceId })

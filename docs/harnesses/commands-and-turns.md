@@ -17,7 +17,7 @@ sources:
 
 ## 会话命令
 
-外部 Harness 的会话里，`/` 只属于这个 Harness：菜单只列它报告的命令与技能，命令也由它执行。Latch 自己的动作（清空、旁支提问、分叉、选模型、审查等）只在内置 Harness 里以 `/` 出现（网页 `hasLatchSlash`，iPhone `PhoneSlash.hasActions`），外部会话用按钮、会话菜单与命令面板。
+外部 Harness 的会话里，`/` 只属于这个 Harness：菜单只列它报告的命令与技能，命令也由它执行。Latch 自己的动作（清空、旁支提问、分叉、选模型、审查等）只在内置 Harness 里以 `/` 出现（网页 `hasLatchSlash`，iPhone `PhoneSlash.hasActions`，Android `SlashHarnesses.builtIn`），外部会话用按钮、会话菜单与命令面板。
 
 - **清单**：校验 `available_commands_update` / `availableCommands`（最多读 5,000 项，空表撤旧，全部不合格时保留旧表），由 `boundSessionCommands` 收成 ≤ 500 条、≤ 64 KiB：Harness 自带的在前，其次是项目与个人的，最后是插件与 MCP 的；放不下时先一起缩短说明，再舍去末尾。别名 `aliases` 与来源 `scope`（`project`、`user`、`plugin`、`mcp`，缺省为 Harness 自带）只取自 Latch 自己的线路或预设的 `readCommand`，其他 Agent 自述的不采信。清单没说的参数提示与「仅空闲可用」由预设的 `commandInputHints`、`idleCommands` 补上。
 - **发送**：以 Harness 已知的命令、别名或 `/name` 技能开头的消息单独发出，不附人物 brief、交接说明、换号记录或带队首条任务，这些留给下一条普通消息；只从首块文字认命令的 Harness（`keepLeadingSlashCommand`）则把这些附在命令之后，`commandsWithoutContext` 里的除外。路径或它不认识的词按普通文字发送。命令正常结束却没有任何内容时写一行「命令已执行，没有返回内容。」，压缩命令（`silentCompactCommand`）则补记一行压缩。运行中发出的命令排队，本轮结束后单独成轮；线路标明能在运行中执行的（`steerCommands`，如 `/goal`）立即交给 Harness。`idleOnly` 命令走 Harness 的原生请求。

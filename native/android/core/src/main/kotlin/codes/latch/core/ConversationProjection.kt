@@ -1065,31 +1065,70 @@ data class SteeredPromptNote(
   val delivery: String? = null,
 )
 
-data class SuggestedReply(
-  val messageId: String,
-  val title: String,
-  val options: List<String>,
-  val answer: String?,
-  val declined: Boolean,
-)
+/** Questions of an agent's, as one line that opens to them: those beside a reply, or the one its turn `waited` for, which stands before the reply it led to. */
+data class QuestionRecord(val messageId: String, val state: State, val rows: List<Row>, val waited: Boolean = false) {
+  enum class State { OPEN, ANSWERED, SKIPPED }
 
-/** Pair by field ID: a skipped field must not shift the later answers up by one. */
-private fun suggestedReplies(message: JsonObject, messageId: String): List<SuggestedReply> {
-  val questions = message["suggestedQuestions"] as? JsonArray ?: return emptyList()
-  val result = message["suggestedAnswer"] as? JsonObject
-  val answers = (result?.get("answers") as? JsonArray).orEmpty().take(10).filterIsInstance<JsonObject>()
-  val declined = (result?.get("declined") as? JsonPrimitive)?.booleanOrNull == true
-  return questions.take(10).mapIndexedNotNull { i, item ->
-    val choice = item as? JsonObject ?: return@mapIndexedNotNull null
-    val title = choice["title"]?.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 1000 } ?: return@mapIndexedNotNull null
-    val options = (choice["options"] as? JsonArray).orEmpty().take(20).mapNotNull { option ->
-      option.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 500 }?.let(SecurityText::escapeSecurityText)
+  data class Row(val title: String, val options: List<String>, val answer: String?)
+
+  companion object {
+    /** The questions a reply came with (`Message.suggestedQuestions`), answered or not. */
+    fun beside(message: JsonObject, messageId: String): QuestionRecord? {
+      val questions = message["suggestedQuestions"] as? JsonArray ?: return null
+      val result = message["suggestedAnswer"] as? JsonObject
+      val answers = answers(result)
+      val rows = questions.take(10).mapIndexedNotNull { i, item ->
+        val choice = item as? JsonObject ?: return@mapIndexedNotNull null
+        val title = choice["title"]?.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 1000 } ?: return@mapIndexedNotNull null
+        val options = (choice["options"] as? JsonArray).orEmpty().take(20).mapNotNull { option ->
+          option.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 500 }?.let(SecurityText::escapeSecurityText)
+        }
+        // Paired by ID: a skipped question must not shift the later answers up by one.
+        Row(SecurityText.escapeSecurityText(title), options, answers.firstOrNull { it["questionId"]?.strOrNull() == "q$i" }?.let(::said))
+      }
+      if (rows.isEmpty()) return null
+      return QuestionRecord(messageId, if (declined(result)) State.SKIPPED else if (rows.any { it.answer != null }) State.ANSWERED else State.OPEN, rows)
     }
-    val answer = answers.firstOrNull { it["questionId"]?.strOrNull() == "q$i" }?.let { row ->
-      val selected = (row["choices"] as? JsonArray).orEmpty().mapNotNull { it.strOrNull() }
-      (selected + listOfNotNull(row["other"]?.strOrNull())).joinToString(", ").takeIf { it.isNotBlank() }
+
+    /**
+     * The row of a question once it was answered (`QuestionResult` in the protocol). Null while it is open, and when it
+     * closed without an answer: that row has words of its own.
+     */
+    fun asked(message: JsonObject, messageId: String): QuestionRecord? {
+      if (message["toolName"]?.strOrNull() != "ask_user" || message["state"]?.strOrNull() != "completed") return null
+      val text = message["text"]?.strOrNull()?.takeIf { it.startsWith("{\"kind\":\"latch.question-result\"") } ?: return null
+      // The Host keeps up to 100,000 characters of a result. One that came cut says only that there was an answer.
+      val result = try { NativeJson.decodeString(text, 400_000) as? JsonObject } catch (_: Exception) { null }
+        ?: return QuestionRecord(messageId, State.ANSWERED, emptyList(), waited = true)
+      if (declined(result)) return QuestionRecord(messageId, State.SKIPPED, emptyList(), waited = true)
+      val rows = answers(result).mapNotNull { answer ->
+        answer["label"]?.strOrNull()?.let { Row(SecurityText.escapeSecurityText(it), emptyList(), said(answer)) }
+      }
+      return QuestionRecord(messageId, if (rows.isEmpty()) State.SKIPPED else State.ANSWERED, rows, waited = true)
     }
-    SuggestedReply(messageId, SecurityText.escapeSecurityText(title), options, answer?.let(SecurityText::escapeSecurityText), declined)
+
+    private fun answers(result: JsonObject?) = (result?.get("answers") as? JsonArray).orEmpty().take(50).filterIsInstance<JsonObject>()
+
+    private fun declined(result: JsonObject?) = (result?.get("declined") as? JsonPrimitive)?.booleanOrNull == true
+
+    private fun said(answer: JsonObject): String? {
+      val chosen = (answer["choices"] as? JsonArray).orEmpty().mapNotNull { it.strOrNull() }
+      return (chosen + listOfNotNull(answer["other"]?.strOrNull())).joinToString(", ").takeIf { it.isNotBlank() }?.let(SecurityText::escapeSecurityText)
+    }
+  }
+}
+
+/** Why a Harness began a turn that nobody wrote a message for (`Message.ownTurn`). A cause this version does not know is `OTHER`. */
+enum class OwnTurnCause(val key: String) {
+  TIMER("timer"), BACKGROUND("background"), GOAL("goal"), OTHER("other"),
+  ;
+
+  companion object {
+    fun of(message: JsonObject): OwnTurnCause? {
+      val own = message["ownTurn"] as? JsonObject ?: return null
+      val cause = own["cause"]?.strOrNull()
+      return entries.firstOrNull { it.key == cause } ?: OTHER
+    }
   }
 }
 
@@ -1111,8 +1150,12 @@ class ProjectedTurn internal constructor(
   val toolCalls: List<ProjectedToolCall>,
   val uiCards: List<ProjectedUiCard> = emptyList(),
   val sessionEvidence: List<SessionEvidence> = emptyList(),
-  val suggestedReplies: List<SuggestedReply> = emptyList(),
+  val questionRecords: List<QuestionRecord> = emptyList(),
   val proposedPlan: Boolean = false,
+  /** Set when the Harness opened the turn by itself: there are no words of the person's then. */
+  val ownTurn: OwnTurnCause? = null,
+  /** The person's message started on an empty context. */
+  val freshContext: Boolean = false,
   val subagentLinks: List<Pair<String, String>>, // sessionId to title
   val assistantText: String,
   val assistantBlocks: List<RichBlock>,
@@ -1139,8 +1182,10 @@ internal data class TurnFingerprint(
   val toolFingerprint: Int,
   val uiCardFingerprint: Int = 0,
   val sessionEvidence: List<SessionEvidence> = emptyList(),
-  val suggestedReplies: List<SuggestedReply> = emptyList(),
+  val questionRecords: List<QuestionRecord> = emptyList(),
   val proposedPlan: Boolean = false,
+  val ownTurn: OwnTurnCause? = null,
+  val freshContext: Boolean = false,
   val subagentLinks: List<Pair<String, String>>,
   val assistantText: String,
   val assistantAttachments: List<AttachmentLabel>,
@@ -1161,6 +1206,7 @@ class ConversationProjectionGate {
       summary?.get("runId") ?: (summary?.get("live") as? JsonObject)?.get("runId"), detail["liveMessageId"],
       detail["messages"] ?: detail["rows"], detail["messageWindow"],
       detail["approvals"], detail["questions"], detail["queue"], detail["queueRevision"],
+      detail["commands"], detail["goal"], detail["clearContext"], detail["contextCleared"],
     )
     if (!force && current?.cached == cached && current?.fields == fields) return null
     return Ticket(fields, cached).also { current = it }
@@ -1191,12 +1237,13 @@ object TranscriptTurnProjector {
     if (rawMessages.isEmpty()) return emptyList()
     val prevById = previousTurns.associateBy { it.id }
 
-    // Partition raw messages into logical turn buckets: each non-steered `role == "user"` message opens a turn.
+    // Partition raw messages into logical turn buckets: a non-steered `role == "user"` message opens a turn, and so does
+    // the row of a turn the Harness began by itself (`opensTurn` in `packages/protocol`).
     val buckets = ArrayList<MutableList<JsonObject>>()
     for (msg in rawMessages) {
       val role = msg["role"]?.strOrNull() ?: "assistant"
       val steered = (msg["steered"] as? JsonPrimitive)?.booleanOrNull == true
-      if (role == "user" && !steered) {
+      if (role == "user" && !steered || OwnTurnCause.of(msg) != null) {
         buckets.add(mutableListOf(msg))
       } else if (buckets.isEmpty()) {
         buckets.add(mutableListOf(msg))
@@ -1212,6 +1259,11 @@ object TranscriptTurnProjector {
     return result
   }
 
+  /** The runtime's codes are part of a stored output and not for a person. */
+  private val codes = Regex("(^|\\n\\n)(?:TOOL_[A-Z_]+|QUESTION_CLOSED):[^\\S\\n]*")
+
+  private fun withoutCode(text: String): String = if ("TOOL_" in text || "QUESTION_CLOSED" in text) text.replace(codes, "$1") else text
+
   private fun buildTurn(
     bucket: List<JsonObject>,
     prevById: Map<String, ProjectedTurn>,
@@ -1219,20 +1271,23 @@ object TranscriptTurnProjector {
     val first = bucket.firstOrNull() ?: return null
     val firstRole = first["role"]?.strOrNull() ?: "assistant"
     val firstSteered = (first["steered"] as? JsonPrimitive)?.booleanOrNull == true
-    val hasOpener = firstRole == "user" && !firstSteered
+    val ownTurn = OwnTurnCause.of(first)
+    val asked = ownTurn == null && firstRole == "user" && !firstSteered
+    val hasOpener = ownTurn != null || asked
 
     val turnId = (if (hasOpener) first["id"]?.strOrNull() else bucket.first()["id"]?.strOrNull()) ?: return null
     val turnRecordId = if (hasOpener) first["turnId"]?.strOrNull() else null
-    val userMessageId = if (hasOpener) turnId else null
-    val userText = if (hasOpener) (first["text"]?.strOrNull() ?: first["content"]?.strOrNull() ?: "") else ""
-    val userAttachments = if (hasOpener) AttachmentLabel.fromMessage(first) else emptyList()
-    val userTimestamp = if (hasOpener) (first["createdAt"]?.strOrNull() ?: first["timestamp"]?.strOrNull()) else null
+    val userMessageId = if (asked) turnId else null
+    val userText = if (asked) (first["text"]?.strOrNull() ?: first["content"]?.strOrNull() ?: "") else ""
+    val userAttachments = if (asked) AttachmentLabel.fromMessage(first) else emptyList()
+    val userTimestamp = if (asked) (first["createdAt"]?.strOrNull() ?: first["timestamp"]?.strOrNull()) else null
+    val freshContext = asked && (first["freshContext"] as? JsonPrimitive)?.booleanOrNull == true
 
     val steeredNotes = ArrayList<SteeredPromptNote>()
     val reasoningParts = ArrayList<String>()
     val toolCalls = ArrayList<ProjectedToolCall>()
     val uiCards = ArrayList<ProjectedUiCard>()
-    val suggestions = ArrayList<SuggestedReply>()
+    val questions = ArrayList<QuestionRecord>()
     var proposedPlan = false
     val subagents = ArrayList<Pair<String, String>>()
     val proseParts = ArrayList<String>()
@@ -1250,11 +1305,10 @@ object TranscriptTurnProjector {
       var repeatsQuestions = false
       if (rawRole == "assistant") {
         if ((m["proposedPlan"] as? JsonPrimitive)?.booleanOrNull == true) proposedPlan = true
-        val batch = suggestedReplies(m, mid)
-        if (batch.isNotEmpty()) {
-          suggestions.addAll(batch)
-          repeatsQuestions = rawText == batch.joinToString("\n") { it.title } ||
-            rawText == batch.joinToString("\n\n") { it.title + it.options.joinToString("") { option -> "\n- $option" } }
+        QuestionRecord.beside(m, mid)?.let { record ->
+          questions.add(record)
+          repeatsQuestions = rawText == record.rows.joinToString("\n") { it.title } ||
+            rawText == record.rows.joinToString("\n\n") { it.title + it.options.joinToString("") { option -> "\n- $option" } }
         }
       }
       if (msgState == "failed") outcome = "failed"
@@ -1320,11 +1374,14 @@ object TranscriptTurnProjector {
           extractedTools++
           continue
         }
-        val tname = singleToolObj?.get("name")?.strOrNull() ?: "tool"
-        if (tname != "ask_user") {
+        val tname = m["toolName"]?.strOrNull() ?: singleToolObj?.get("name")?.strOrNull() ?: "tool"
+        val answered = QuestionRecord.asked(m, mid)
+        if (answered != null) questions.add(answered)
+        // While it is open its card stands below the conversation; one that closed without an answer stays a step that says so.
+        if (tname != "ask_user" || answered == null && msgState in setOf("cancelled", "failed")) {
           val rawCmd = singleToolObj?.get("command")?.strOrNull() ?: singleToolObj?.get("title")?.strOrNull() ?: tname
           val unwrapped = ShellUnwrap.unwrap(rawCmd)
-          val outPreview = (singleToolObj?.get("output")?.strOrNull() ?: rawText).take(2400)
+          val outPreview = withoutCode(singleToolObj?.get("output")?.strOrNull() ?: rawText).take(2400)
           val path = singleToolObj?.get("path")?.strOrNull()
           if (path != null) changedFiles.add(path)
           (singleToolObj?.get("diffs") as? JsonArray)?.forEach { dEl ->
@@ -1370,7 +1427,7 @@ object TranscriptTurnProjector {
       combinedReasoning == null &&
       toolCalls.isEmpty() &&
       uiCards.isEmpty() &&
-      suggestions.isEmpty() &&
+      questions.isEmpty() &&
       steeredNotes.isEmpty() &&
       assistantAttachments.isEmpty() &&
       subagents.isEmpty()
@@ -1394,8 +1451,10 @@ object TranscriptTurnProjector {
       toolFingerprint = toolFp,
       uiCardFingerprint = uiFp,
       sessionEvidence = evidence,
-      suggestedReplies = suggestions,
+      questionRecords = questions,
       proposedPlan = proposedPlan,
+      ownTurn = ownTurn,
+      freshContext = freshContext,
       subagentLinks = subagents,
       assistantText = combinedProse,
       assistantAttachments = assistantAttachments,
@@ -1423,8 +1482,10 @@ object TranscriptTurnProjector {
       toolCalls = toolCalls,
       uiCards = uiCards,
       sessionEvidence = evidence,
-      suggestedReplies = suggestions,
+      questionRecords = questions,
       proposedPlan = proposedPlan,
+      ownTurn = ownTurn,
+      freshContext = freshContext,
       subagentLinks = subagents,
       assistantText = combinedProse,
       assistantBlocks = blocks,

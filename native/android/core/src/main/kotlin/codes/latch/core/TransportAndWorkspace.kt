@@ -1608,33 +1608,6 @@ class LatchWorkspaceClient(
     return reply
   }
 
-  suspend fun askSideQuestion(
-    sessionId: String,
-    question: String,
-    targetAgentId: String = "general",
-    messageId: String? = null,
-    requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val res = transport.requestJson(
-      "POST",
-      "/link/api/tasks/$sessionId/side-questions",
-      buildJsonObject {
-        put("requestId", requestId)
-        put("targetAgentId", targetAgentId)
-        put("question", question)
-        put(
-          "anchor",
-          buildJsonObject {
-            put("kind", "session")
-            messageId?.let { put("messageId", it) }
-          },
-        )
-      },
-    )
-    requireOk(res)
-    return res.json!!.jsonObject
-  }
-
   suspend fun patchSessionMeta(
     sessionId: String,
     title: String? = null,
@@ -2579,7 +2552,7 @@ class LatchWorkspaceClient(
       code = failure,
       httpStatus = res.status,
       hostErrorCode = errCode,
-      message = failure.messageZh,
+      message = NativeHostRefusal.words(failure, errCode, res.json) ?: failure.messageZh,
       hostMessage = NativeEnrollmentClient.extractErrorMessage(res.json),
     )
   }

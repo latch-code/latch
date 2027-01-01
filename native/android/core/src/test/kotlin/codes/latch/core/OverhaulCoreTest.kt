@@ -76,10 +76,63 @@ class OverhaulCoreTest {
     val after = TranscriptTurnProjector.projectMessages(listOf(message(text, true)), previousTurns = before)
     assertEquals("", after.single().assistantText)
     assertNotEquals(before.single().contentVersion, after.single().contentVersion)
-    assertEquals(null, after.single().suggestedReplies.first().answer)
-    assertEquals("Other\\u{202E}", after.single().suggestedReplies.last().answer)
+    assertEquals(QuestionRecord.State.OPEN, before.single().questionRecords.single().state)
+    val record = after.single().questionRecords.single()
+    assertFalse(record.waited)
+    assertEquals(QuestionRecord.State.ANSWERED, record.state)
+    assertEquals(null, record.rows.first().answer)
+    assertEquals("Other\\u{202E}", record.rows.last().answer)
     val prose = "$text\nWork continues."
     assertEquals(prose, TranscriptTurnProjector.projectMessages(listOf(message(prose, true))).single().assistantText)
+  }
+
+  @Test
+  fun anAnsweredQuestionReadsAsItsQuestionsAndAnswersNeverAsTheStoredResult() {
+    fun row(id: String, state: String, text: String) = buildJsonObject {
+      put("id", id)
+      put("role", "tool")
+      put("toolName", "ask_user")
+      put("state", state)
+      put("text", text)
+      put("tool", buildJsonObject { put("title", "Pick a strategy") })
+    }
+    val person = buildJsonObject { put("id", "u"); put("role", "user"); put("text", "Ask me") }
+    val answered = """{"kind":"latch.question-result","requestId":"r","answers":[{"questionId":"strategy","label":"Strategy","choices":["careful","fast"],"other":"small"},{"questionId":"note","label":"No\u202Ete","choices":[]}]}"""
+    fun turn(state: String, text: String) = TranscriptTurnProjector.projectMessages(listOf(person, row("q", state, text))).single()
+
+    val read = turn("completed", answered)
+    assertTrue(read.toolCalls.isEmpty())
+    assertEquals(
+      QuestionRecord("q", QuestionRecord.State.ANSWERED, listOf(
+        QuestionRecord.Row("Strategy", emptyList(), "careful, fast, small"),
+        QuestionRecord.Row("No\\u{202E}te", emptyList(), null),
+      ), waited = true),
+      read.questionRecords.single(),
+    )
+    val skipped = turn("completed", """{"kind":"latch.question-result","requestId":"r","declined":true,"answers":[]}""")
+    assertEquals(QuestionRecord("q", QuestionRecord.State.SKIPPED, emptyList(), waited = true), skipped.questionRecords.single())
+    val cut = turn("completed", answered.dropLast(40))
+    assertEquals(QuestionRecord("q", QuestionRecord.State.ANSWERED, emptyList(), waited = true), cut.questionRecords.single())
+
+    val open = turn("running", "Pick a strategy")
+    assertTrue("Its card stands below the conversation", open.questionRecords.isEmpty() && open.toolCalls.isEmpty())
+    val closed = turn("cancelled", "QUESTION_CLOSED: 提问已结束，没有回答。")
+    assertTrue(closed.questionRecords.isEmpty())
+    assertEquals("Pick a strategy" to "提问已结束，没有回答。", closed.toolCalls.single().let { it.displayCommand to it.outputPreview })
+  }
+
+  @Test
+  fun aStepKeepsTheNameTheHostSendsAndLosesTheRuntimesCode() {
+    val step = TranscriptTurnProjector.projectMessages(listOf(buildJsonObject {
+      put("id", "t")
+      put("role", "tool")
+      put("toolName", "read_file")
+      put("state", "failed")
+      put("text", "TOOL_FAILED: No such file\n\nTOOL_EXIT: 1\nsee TOOL_LOG: kept")
+    })).single().toolCalls.single()
+    assertEquals("read_file", step.name)
+    assertEquals("read_file", step.displayCommand)
+    assertEquals("No such file\n\n1\nsee TOOL_LOG: kept", step.outputPreview)
   }
 
   @Test

@@ -1,0 +1,155 @@
+package codes.latch.android.model
+
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import codes.latch.android.ui.ComposerText
+import codes.latch.android.ui.asyncQuestionDraft
+import codes.latch.core.PromptTemplate
+import codes.latch.core.QuestionLimits
+import codes.latch.core.SessionCommand
+import codes.latch.core.SessionSend
+import codes.latch.core.SlashAction
+import codes.latch.core.SlashDecision
+import codes.latch.core.SlashMenus
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SessionFactsTest {
+  private fun session(harness: String, project: String? = "latch") = SessionSummaryItem(
+    "main", "Task", "idle", harness, "Project", workspaceId = project, updatedAt = "now",
+    pinned = false, archived = false, waitKind = null, pendingQuestions = 0,
+  )
+  private val catalog = Json.parseToJsonElement("""[
+    {"id":"standard","capabilities":{"permission":{"enforcement":"latch"}}},
+    {"id":"codex","capabilities":{"permission":{"enforcement":"native"}},"extensionSupport":{"reports":["commands","mcp"]}},
+    {"id":"plain","capabilities":{"permission":{"enforcement":"native"}},"extensionSupport":{"reports":["mcp"]}},
+    {"id":"older","capabilities":{}},
+    {"name":"no id"}
+  ]""").jsonArray
+  private fun state(harness: String, facts: SessionFacts? = SessionFacts(clearContext = true), project: String? = "latch") = LatchUiState(
+    sessions = listOf(session(harness, project)), selectedSessionId = "main",
+    slashHarnesses = SlashHarnesses.read(catalog), sessionFacts = facts,
+  )
+  private fun LatchUiState.press(draft: String, running: Boolean = false) = SlashMenus.decide(draft, slashContext(running), isZh = true)
+
+  @Test fun readsWhatTheHarnessOffersAndKeepsNoListApartFromAnEmptyOne() {
+    fun read(text: String) = SessionFacts.read(Json.parseToJsonElement(text).jsonObject)
+    assertEquals(SessionFacts(), read("{}"))
+    assertEquals(emptyList<SessionCommand>(), read("""{"commands":[]}""").commands)
+    val live = read("""{"commands":[{"name":"review"}],"goal":{"objective":"Ship","status":"active"},"clearContext":true,"contextCleared":"yes"}""")
+    assertEquals(listOf("review"), live.commands?.map { it.name })
+    assertEquals("Ship", live.goal?.objective)
+    assertTrue(live.clearContext)
+    assertFalse(live.contextCleared)
+  }
+
+  @Test fun onlyTheHarnessWhosePermissionsLatchEnforcesHasItsActions() {
+    val read = SlashHarnesses.read(catalog)
+    assertEquals(setOf("standard"), read.builtIn)
+    assertEquals(setOf("standard", "plain"), read.unlisted)
+    assertEquals(SlashHarnesses(), SlashHarnesses.read(null))
+    assertEquals(SlashDecision.Open(SlashAction.CLEAR, "next"), state("standard").press("/clear next"))
+    // The same names typed to any other Harness are that Harness's, one missing from the catalog included.
+    for (harness in listOf("codex", "plain", "older", "unknown")) for (name in listOf("/clear", "/model x", "/new", "/btw why", "/changes"))
+      assertEquals("$harness $name", SlashDecision.Send, state(harness).press(name))
+  }
+
+  @Test fun anActionSaysWhyThisPageCannotOpenIt() {
+    fun reason(state: LatchUiState, draft: String, running: Boolean = false) = (state.press(draft, running) as SlashDecision.Unavailable).reason
+    val plain = state("standard")
+    assertEquals("Android 尚未实现", reason(plain, "/model"))
+    assertEquals("Android 尚未实现", reason(plain, "/btw why"))
+    assertEquals("这一轮结束后可用", reason(plain, "/clear", running = true))
+    assertEquals("这个 Harness 尚不支持", reason(state("standard", SessionFacts()), "/clear"))
+    assertEquals("上下文已经清空", reason(state("standard", SessionFacts(clearContext = true, contextCleared = true)), "/clear"))
+    // Nothing is known of the session yet, which is not the Harness's doing.
+    assertEquals("请先恢复连接并解锁。", reason(state("standard", facts = null), "/clear"))
+    assertEquals("这个动作在当前页面不可用", reason(state("standard", project = null), "/changes"))
+    val viewing = plain.copy(projectAccess = ProjectAccess("host", "device", "process", full = true, readable = true, writable = false,
+      files = true, harness = "standard", approve = false, elevated = false))
+    assertEquals("这台设备只能查看", reason(viewing, "/new"))
+    assertEquals(SlashDecision.Open(SlashAction.NEW, ""), plain.press("/new"))
+  }
+
+  @Test fun aMarkForTheNextMessageGoesWithTheMessageThatUsedIt() {
+    val state = state("codex").copy(clearingSessions = setOf("main", "other"), drafts = mapOf("main" to "next"))
+    fun send(fresh: Boolean, card: Boolean) =
+      SessionSend("request", "main", card = card, queue = false, steer = false, freshContext = fresh, attachments = emptyList())
+    assertEquals(setOf("other"), state.afterSessionSend(send(fresh = true, card = false), "next").clearingSessions)
+    val card = state.afterSessionSend(send(fresh = true, card = true), "next")
+    assertEquals(setOf("other"), card.clearingSessions)
+    assertEquals("next", card.drafts["main"])
+    assertEquals(state, state.afterSessionSend(send(fresh = false, card = true), "next"))
+  }
+
+  @Test fun aMarkEndsOnceTheNextMessageCannotUseIt() {
+    val marked = setOf("main", "other")
+    val clearable = SessionFacts(clearContext = true)
+    assertEquals(marked, marked.keptFor("main", clearable, running = false))
+    // A saved transcript says nothing of it, so the choice stays.
+    assertEquals(marked, marked.keptFor("main", null, running = true))
+    for (kept in listOf(
+      marked.keptFor("main", clearable, running = true),
+      marked.keptFor("main", SessionFacts(), running = false),
+      marked.keptFor("main", clearable.copy(contextCleared = true), running = false),
+    )) assertEquals(setOf("other"), kept)
+  }
+
+  @Test fun anAnswerOutsideTheLimitsCannotBeSent() {
+    val options = listOf("a", "b", "c").map { ApprovalOptionItem(it, it) }
+    val several = QuestionPromptItem("q", "Which?", true, options, input = "options", limits = QuestionLimits(minAnswers = 2, maxAnswers = 2))
+    assertFalse(several.answered(listOf("a"), ""))
+    assertTrue(several.answered(listOf("a", "b"), ""))
+    assertFalse(several.answered(listOf("a", "b", "c"), ""))
+    val mail = QuestionPromptItem("q", "Where?", false, emptyList(), optional = true, limits = QuestionLimits(format = QuestionLimits.Format.EMAIL))
+    assertTrue(mail.answered(emptyList(), " "))
+    assertFalse(mail.answered(emptyList(), "someone"))
+    assertTrue(mail.answered(emptyList(), "someone@example.com"))
+  }
+
+  @Test fun aCardOpensWithWhatTheAgentProposes() {
+    val options = listOf("a", "b").map { ApprovalOptionItem(it, it) }
+    val choice = QuestionPromptItem("choice", "Which?", false, options, initialText = "words", initialOptionIds = listOf("a"))
+    val note = choice.copy(id = "note", input = "note")
+    val words = QuestionPromptItem("words", "Why?", false, emptyList(), initialText = "because")
+    val draft = asyncQuestionDraft(listOf(QuestionCardItem("id", "main", "", listOf(choice, note, words), asyncReply = "run")))!!
+    assertEquals(mapOf("choice" to listOf("a"), "note" to listOf("a")), draft.selected.toMap())
+    // One answer is a choice or words. A note stands beside the choice.
+    assertEquals(mapOf("note" to "words", "words" to "because"), draft.other.toMap())
+  }
+
+  @Test fun theCaretFollowsTypingAChosenCommandAndWordsFromElsewhere() {
+    var draft = "/re"
+    val composer = ComposerText({ draft }, { if (it.length <= 40) draft = it })
+    assertEquals(3, composer.caret)
+    val context = state("codex").slashContext(running = false)
+    fun menu() = SlashMenus.menu(composer.text, composer.caret!!, listOf(SessionCommand("review")), listOf(
+      PromptTemplate("notes", "Notes", "Sum up \$ARGUMENTS for me"),
+    ), context, isZh = false)
+    composer.place(SlashMenus.complete(menu()!!, menu()!!.options.first(), composer.text)!!)
+    assertEquals("/review ", draft)
+    assertEquals(8, composer.caret)
+    composer.follow()
+    assertEquals("the echo of its own words moves nothing", 8, composer.caret)
+
+    composer.replace("/notes")
+    composer.place(SlashMenus.complete(menu()!!, menu()!!.options.single { it.label.startsWith("/notes") }, composer.text)!!)
+    assertEquals("Sum up \$ARGUMENTS for me", draft)
+    assertEquals("the blank to fill in is selected", TextRange(7, 17), composer.value.selection)
+    assertNull(composer.caret)
+
+    composer.type(TextFieldValue("Sum up it for me", TextRange(9)))
+    assertEquals(9, composer.caret)
+    draft = "from a card"
+    composer.follow()
+    assertEquals(TextFieldValue("from a card", TextRange(11)), composer.value)
+    composer.type(TextFieldValue("x".repeat(41), TextRange(41)))
+    assertEquals("words the draft cannot hold are not shown as typed", "from a card", composer.text)
+  }
+}

@@ -203,7 +203,7 @@ fun main() {
           buildJsonObject {
             put("updated", current.contentVersion != before.single().contentVersion)
             put("delivery", current.steeredNotes.single().delivery)
-            put("choice", current.suggestedReplies.single().options.first())
+            put("choice", current.questionRecords.single().rows.single().options.first())
             put("plan", current.proposedPlan)
             put("locked", index.isQuestionAnswer && index.bodyJson == null && index.questionAnswer() == null)
             put("retry", retry.questionAnswer()!!.second)

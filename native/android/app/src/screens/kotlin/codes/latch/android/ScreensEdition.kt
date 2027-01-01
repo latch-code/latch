@@ -54,6 +54,7 @@ import codes.latch.android.ui.ProjectRoomSheet
 import codes.latch.android.model.WorkProposalItem
 import codes.latch.android.security.DeviceIdentityManager
 import codes.latch.android.security.EditionBridge
+import codes.latch.android.theme.LanguageChoice
 import codes.latch.android.theme.ThemeModeChoice
 import codes.latch.android.ui.ConversationScreen
 import codes.latch.core.AttachmentLabel
@@ -133,9 +134,11 @@ object EditionHooks : EditionBridge {
 
     val scene = intent?.getStringExtra("latch_scene")
     val darkFlag = intent?.getStringExtra("latch_theme")
-    LaunchedEffect(scene, darkFlag) {
+    val language = intent?.getStringExtra("latch_language")
+    LaunchedEffect(scene, darkFlag, language) {
       if (darkFlag == "dark") viewModel.updateAppearance(themeMode = ThemeModeChoice.DARK)
       else if (darkFlag == "light") viewModel.updateAppearance(themeMode = ThemeModeChoice.LIGHT)
+      if (language == "en") viewModel.updateAppearance(language = LanguageChoice.EN)
       if (!scene.isNullOrBlank()) {
         ScreensStage.applyCannedScene(scene, viewModel)
         if (scene == "project-desk-reading") {
@@ -662,6 +665,7 @@ object ScreensStage {
         },
       )
     }
+    viewModel.hydrateStageState { HarnessStage.apply(scene, it) }
   }
 }
 
@@ -771,6 +775,7 @@ fun StreamBenchProbeScreen(
     liveStreamFlow = viewModel.liveStreamState,
     showBackButton = false,
     onBack = {},
+    draftNow = { "" },
     onDraftChange = {},
     onSendPrompt = { _, _, _ -> },
     onCancelRun = {},
@@ -778,7 +783,6 @@ fun StreamBenchProbeScreen(
     onAbandonPendingWrite = {},
     onDecideApproval = { _, _, _, _ -> },
     onAnswerQuestion = { _, _, _, _ -> },
-    onAskSideQuestion = {},
     onOpenChanges = {},
     onSelectDiffFile = {},
     onOpenFiles = {},
@@ -977,6 +981,7 @@ fun ScrollBenchProbeScreen(
     liveStreamFlow = viewModel.liveStreamState,
     showBackButton = false,
     onBack = {},
+    draftNow = { "" },
     onDraftChange = {},
     onSendPrompt = { _, _, _ -> },
     onCancelRun = {},
@@ -984,7 +989,6 @@ fun ScrollBenchProbeScreen(
     onAbandonPendingWrite = {},
     onDecideApproval = { _, _, _, _ -> },
     onAnswerQuestion = { _, _, _, _ -> },
-    onAskSideQuestion = {},
     onOpenChanges = {},
     onSelectDiffFile = {},
     onOpenFiles = {},
