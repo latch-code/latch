@@ -64,4 +64,16 @@ final class PhoneRunControlsTests: XCTestCase {
         XCTAssertEqual(try NativeJSON.decode(write.body), try json(#"{"runId":"r1","contentRevision":2}"#))
         XCTAssertEqual(PhoneQueueControl(write), .interrupt)
     }
+
+    func testAMessageSaysWhatBecameOfIt() throws {
+        func note(_ fields: String) throws -> PhoneSteerNote? { PhoneConversation.steerNote(try json(#"{"role":"user"\#(fields)}"#)) }
+        XCTAssertNil(try note(""))
+        XCTAssertNil(try note(#","steerDelivery":"consumed""#))
+        XCTAssertEqual(try note(#","steerDelivery":"not-delivered""#), PhoneSteerNote(words: "未送达", tone: .red))
+        XCTAssertEqual(try note(#","steered":true"#), PhoneSteerNote(words: "已追加到本轮"))
+        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"not-delivered""#)?.tone, .red)
+        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"pending","steerWaitsFor":"command""#)?.waitsForCommand, true)
+        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"pending""#)?.waitsForCommand, false)
+        XCTAssertEqual(try note(#","steered":true,"steerDelivery":"consumed","steerWaitsFor":"command""#)?.waitsForCommand, false)
+    }
 }

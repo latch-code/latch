@@ -468,6 +468,14 @@ public struct PhoneTranscriptTurns: Sendable {
     }
 }
 
+public struct PhoneSteerNote: Equatable, Sendable {
+    public enum Tone: Sendable { case plain, amber, red }
+    public let words: String
+    public var tone = Tone.plain
+    /** The turn is at a command, which could go on in the background so that the message is read. */
+    public var waitsForCommand = false
+}
+
 public enum PhoneConversation {
     public static func isLive(_ detail: NativeJSON) -> Bool { !(detail["liveText"].string ?? "").isEmpty || !(detail["liveReasoning"].string ?? "").isEmpty }
     /**
@@ -1349,6 +1357,20 @@ public enum PhoneConversation {
         if bytes < 1_048_576 { return "\((bytes + 1023) / 1024) KB" }
         if bytes < 1_073_741_824 { return String(format: "%.1f MB", Double(bytes) / 1_048_576.0) }
         return String(format: "%.1f GB", Double(bytes) / 1_073_741_824.0)
+    }
+    /** Over a message of the person: what became of one added to a running turn, and of a turn's own that was never taken. */
+    public static func steerNote(_ message: NativeJSON) -> PhoneSteerNote? {
+        let delivery = message["steerDelivery"].string
+        guard message["steered"].bool else {
+            return delivery == "not-delivered" ? PhoneSteerNote(words: "未送达", tone: .red) : nil
+        }
+        return switch delivery {
+        case "pending": PhoneSteerNote(words: "已追加，等待 Agent 读取", waitsForCommand: message["steerWaitsFor"].string == "command")
+        case "consumed": PhoneSteerNote(words: "Agent 已读取追加内容")
+        case "not-delivered": PhoneSteerNote(words: "追加未送达，需要时请重新发送", tone: .red)
+        case "unknown": PhoneSteerNote(words: "追加结果未确认，请先核对会话", tone: .amber)
+        default: PhoneSteerNote(words: "已追加到本轮")
+        }
     }
     /** Under the person's latest bubble, until the agent starts answering. */
     public static func delivery(_ detail: NativeJSON, turn: PhoneTurn) -> String? {

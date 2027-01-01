@@ -33,13 +33,17 @@ extension PhoneModel {
 
     /** 停止 on one subagent's row, as the web's: 正在停止… until the Host says otherwise, gone on any failure or unknown answer. */
     func stopSubagent(_ id: String) async {
-        await stopPart(id, action: "停止子 Agent") { _ = try await $0.stopSubagent(sessionId: $1, subagentId: id) }
+        await touchPart(id, action: "停止子 Agent") { _ = try await $0.stopSubagent(sessionId: $1, subagentId: id) }
     }
     /** 停止 on one piece of background work, by the same rules. */
     func stopBackground(_ id: String) async {
-        await stopPart(PhoneBackgroundWork.stopKey(id), action: "停止后台工作") { _ = try await $0.stopBackground(sessionId: $1, workId: id) }
+        await touchPart(PhoneBackgroundWork.stopKey(id), action: "停止后台工作") { _ = try await $0.stopBackground(sessionId: $1, workId: id) }
     }
-    private func stopPart(_ key: String, action: String, send: (NativeWorkspace, String) async throws -> Void) async {
+    /** 命令转到后台 on a message that waits for a command. The turn goes on. */
+    func moveToBackground(_ messageId: String) async {
+        await touchPart(messageId, action: "把命令转到后台") { _ = try await $0.moveToBackground(sessionId: $1, messageId: messageId) }
+    }
+    private func touchPart(_ key: String, action: String, send: (NativeWorkspace, String) async throws -> Void) async {
         guard let session = sessionId else { return }
         guard transportReady, let workspace else {
             notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(

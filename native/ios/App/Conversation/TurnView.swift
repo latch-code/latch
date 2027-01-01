@@ -106,8 +106,11 @@ struct TurnView: View, Equatable {
                 if let teamCard { TeamResultsView(message: user, card: teamCard) }
                 else if external != nil { LarkIncomingBubble(message: user) }
                 else {
-                    UserBubble(message: user, delivery: delivery, personal: helper != nil, open: open)
-                        .environment(\.codeSideTextSelection, messageSelection(user))
+                    VStack(alignment: .trailing, spacing: 4) {
+                        SteerNote(message: user)
+                        UserBubble(message: user, delivery: delivery, personal: helper != nil, open: open)
+                            .environment(\.codeSideTextSelection, messageSelection(user))
+                    }
                 }
                 messageCards(user)
             }
@@ -219,13 +222,7 @@ struct TurnView: View, Equatable {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     case let .note(message) where message["steered"].bool:
                         VStack(alignment: .trailing, spacing: 4) {
-                            switch message["steerDelivery"].string {
-                            case "pending": Text("已追加，等待 Agent 读取").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                            case "consumed": Text("Agent 已读取追加内容").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                            case "not-delivered": Text("追加未送达，需要时请重新发送").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
-                            case "unknown": Text("追加结果未确认，请先核对会话").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                            default: Text("已追加到本轮").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                            }
+                            SteerNote(message: message)
                             UserBubble(message: message, delivery: nil, open: open)
                                 .environment(\.codeSideTextSelection, messageSelection(message))
                             messageCards(message)
@@ -370,6 +367,30 @@ private struct QuestionRecordView: View {
         }
         .font(PhoneTheme.caption)
         .foregroundStyle(PhoneTheme.muted)
+    }
+}
+
+/** What became of a message the person added to a turn, and the way on where the turn waits for a command. */
+private struct SteerNote: View {
+    @Environment(\.phoneModel) private var phone
+    let message: NativeJSON
+    @State private var asked = false
+    var body: some View {
+        if let note = PhoneConversation.steerNote(message) {
+            HStack(spacing: 8) {
+                if note.waitsForCommand, let id = message["id"].string, let model = phone.model, model.canRun,
+                   model.snapshot["catalog"]["features"]["moveToBackground"].bool {
+                    Button("命令转到后台") {
+                        asked = true
+                        Task { await model.moveToBackground(id); asked = false }
+                    }
+                    .buttonStyle(PhoneChipStyle()).disabled(asked)
+                    .accessibilityIdentifier("turn.command.background")
+                }
+                Text(note.words).font(PhoneTheme.caption)
+                    .foregroundStyle(note.tone == .red ? PhoneTheme.red : note.tone == .amber ? PhoneTheme.amber : PhoneTheme.muted)
+            }.frame(maxWidth: .infinity, alignment: .trailing)
+        }
     }
 }
 

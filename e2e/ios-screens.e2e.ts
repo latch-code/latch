@@ -276,6 +276,7 @@ const SCENES = [
   'background-list',
   'stop-now',
   'queue-interrupt',
+  'steer-notes',
   'question-limits',
   'question-email',
   'question-date',

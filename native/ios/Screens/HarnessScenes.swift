@@ -25,7 +25,8 @@ extension ScreensStage {
         if name.hasPrefix("turn-") { stageCutOffCatalog(model) }
         if name == "stop-now" { offer(model, "forceStop") }
         if name == "queue-interrupt" { offer(model, "queueInterrupt") }
-        let running = ["goal", "goal-details", "goal-queue", "background-many", "background-list", "stop-now", "queue-interrupt"].contains(name)
+        if name == "steer-notes" { offer(model, "moveToBackground") }
+        let running = ["goal", "goal-details", "goal-queue", "background-many", "background-list", "stop-now", "queue-interrupt", "steer-notes"].contains(name)
         model.detail = patched(harnessDetail(running: running)) { detail in
             switch name {
             case "goal", "goal-details": detail["goal"] = goal("active")
@@ -51,6 +52,14 @@ extension ScreensStage {
                 detail["summary"] = patched(detail["summary"]!) { $0["runId"] = .string("run-1") }
                 detail["steer"] = .bool(false)
                 detail["queue"] = json(#"[{"id":"q1","text":"先别公证，构建号写错了","state":"waiting"},{"id":"q2","text":"顺便更新发布说明","state":"waiting"}]"#)
+            case "steer-notes":
+                detail["messages"] = json(#"""
+                [{"id":"s1","role":"user","text":"把版本号改成 0.4。","steerDelivery":"not-delivered","createdAt":"{{-300}}"},
+                 {"id":"s2","role":"user","text":"跑一遍完整的构建。","createdAt":"{{-200}}"},
+                 {"id":"s3","role":"user","steered":true,"steerDelivery":"not-delivered","text":"先清掉缓存。","createdAt":"{{-180}}"},
+                 {"id":"s4","role":"tool","toolName":"shell","state":"running","tool":{"kind":"execute","input":"{\"command\":\"pnpm build\"}"},"createdAt":"{{-170}}"},
+                 {"id":"s5","role":"user","steered":true,"steerDelivery":"pending","steerWaitsFor":"command","text":"顺便看一下包的大小。","createdAt":"{{-20}}"}]
+                """#)
             case "turn-limit", "turn-timed":
                 detail["summary"] = patched(detail["summary"]!) { $0["status"] = .string("failed") }
                 detail["messages"] = cutOff(note: #"{"id":"c4","role":"system","state":"failed","errorCode":"usage-limited","text":"Codex 的使用额度已用完。","resetsAt":"{{8040}}","createdAt":"{{-30}}"}"#)
