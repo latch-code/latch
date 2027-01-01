@@ -3,6 +3,7 @@ import {
   HANDOFF_LIMITS,
   candidateResultRequestId,
   isBackingSession,
+  opensTurn,
   type AppSnapshot,
   type FileMention,
   type Handoff,
@@ -585,12 +586,12 @@ export function sessionTargets(tasks: readonly TaskSummary[], source: TaskSummar
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
-/** The messages of the turn a message belongs to: from its prompt up to the next one. */
+/** The messages of the turn a message belongs to: from the one that opened it up to the next turn. */
 export function turnAround(messages: readonly Message[], messageId: string): Message[] {
   const index = messages.findIndex(message => message.id === messageId)
   if (index < 0) return []
-  const start = messages.findLastIndex((message, at) => at <= index && message.role === 'user' && !message.steered)
-  const next = messages.findIndex((message, at) => at > index && message.role === 'user' && !message.steered)
+  const start = messages.findLastIndex((message, at) => at <= index && opensTurn(message))
+  const next = messages.findIndex((message, at) => at > index && opensTurn(message))
   return messages.slice(Math.max(0, start), next < 0 ? messages.length : next)
 }
 

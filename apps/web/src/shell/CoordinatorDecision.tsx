@@ -3,6 +3,7 @@ import { useProjectDecisionToast } from './useProjectDecisionToast.ts'
 import { Button, Dialog, TextAreaField } from '@latch-code/ui'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.tsx'
+import { limitHint } from '../composer/questionLimits.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import type { ProjectController } from './useProjectController.ts'
@@ -105,10 +106,9 @@ export function CoordinatorDecision({
               </Button>
               <Button
                 variant="primary"
-                disabled={!other.text.trim() || asked.locked || !canAnswer}
+                disabled={!other.text.trim() || !!asked.otherProblem(other.text) || asked.locked || !canAnswer}
                 onClick={() => {
-                  asked.answerOther(other.text.trim())
-                  edit(undefined)
+                  if (asked.answerOther(other.text.trim())) edit(undefined)
                 }}>
                 {asked.draft.step + 1 < asked.question.questions.length ? COPY.next : COPY.sendAnswer}
               </Button>
@@ -116,6 +116,8 @@ export function CoordinatorDecision({
           }>
           <TextAreaField
             label={asked.question.questions[asked.draft.step].label}
+            hint={limitHint(asked.question.questions[asked.draft.step]!)}
+            error={asked.otherProblem(other.text)}
             value={other.text}
             onChange={e => edit({ ...other, text: e.target.value })}
             maxLength={2000}

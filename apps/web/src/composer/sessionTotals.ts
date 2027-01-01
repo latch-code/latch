@@ -1,4 +1,12 @@
-import { earlierFacts, type HarnessInfo, type TaskDetail, type TaskSummary, type TokenUsage, type UsageReport } from '@latch-code/protocol'
+import {
+  earlierFacts,
+  opensTurn,
+  type HarnessInfo,
+  type TaskDetail,
+  type TaskSummary,
+  type TokenUsage,
+  type UsageReport,
+} from '@latch-code/protocol'
 import { parseDuration } from '../core/hostClock.ts'
 import { currencyAmount, formatDuration, tokenLines } from '../format.ts'
 import { harnessName } from '../core/harnessName.ts'
@@ -80,7 +88,7 @@ export function sessionTotals(input: {
   let ms = earlier.activeMs
   let turns = earlier.timedTurns
   for (const message of own?.messages ?? []) {
-    if (message.role !== 'user' || message.steered || message.turn?.endedAt === undefined) continue
+    if (!opensTurn(message) || message.turn?.endedAt === undefined) continue
     const active = parseDuration(message.turn.activeMs)
     if (active !== undefined) {
       ms += active

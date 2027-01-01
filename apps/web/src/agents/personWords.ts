@@ -37,6 +37,8 @@ const COPY = defineCopy(
     unconfirmedDetail: (note: string) => `${note}：Latch 说不准它动手前会不会问你。Latch 也不隔离它。`,
     noAsk: '不先问你',
     noAskDetail: '它动手前不问你。Latch 也不隔离它。',
+    mayNotAsk: '不一定先问你',
+    mayNotAskDetail: '它按自己的规则决定要不要问你。Latch 也不隔离它。',
     unknownMode: 'Latch 不认识这一档，它是这个 Agent 自己的设置。Latch 也不隔离它。',
   },
   {
@@ -58,6 +60,8 @@ const COPY = defineCopy(
     unconfirmedDetail: (note: string) => `${note}. Latch can’t tell whether the Agent will ask before acting. Latch does not isolate it.`,
     noAsk: 'Acts without asking',
     noAskDetail: 'The Agent acts without asking first. Latch does not isolate it.',
+    mayNotAsk: 'May act without asking',
+    mayNotAskDetail: 'The Agent decides by its own rules whether to ask first. Latch does not isolate it.',
     unknownMode: 'This mode belongs to the Agent and is unfamiliar to Latch. Latch does not isolate the Agent.',
   },
 )
@@ -199,6 +203,7 @@ export function permissionNote(view: PermissionView | undefined, unconfirmed = f
       tone: 'warn',
     }
   if (!view) return undefined
+  if (view.decides) return { words: COPY.mayNotAsk, detail: COPY.mayNotAskDetail, tone: 'warn', noAsk: true }
   if (view.amber) return { words: COPY.noAsk, detail: COPY.noAskDetail, tone: 'warn', noAsk: true }
   const unnamed = view.rows?.find(row => row.current && !row.tier)
   if (unnamed)

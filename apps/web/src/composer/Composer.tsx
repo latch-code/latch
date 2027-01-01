@@ -239,6 +239,7 @@ export function Composer({
   secondary,
   usage,
   drawers,
+  goal,
   stepBack = false,
   below,
   vitals,
@@ -320,12 +321,13 @@ export function Composer({
   commands?: SessionCommand[]
   skills?: SessionSkill[]
   skillsTruncated?: boolean
-  commandSource?: { name: string; media?: ReactNode; source: CommandListSource }
+  /** `latch`: the built-in Harness, the only one where a typed Latch action is Latch's to run. */
+  commandSource?: { name: string; media?: ReactNode; source: CommandListSource; latch?: boolean }
   readingCommands?: boolean
   onSlashOpen?: () => void
   firstTurn?: boolean
   historyScope?: { deviceId: string; harnessId?: string }
-  /** What Latch itself does from the slash menu in this session. */
+  /** What Latch itself does from the slash menu, with the built-in Harness only. */
   actions?: SlashAction[]
   /** The optional insertion shortcut; typing slash commands uses the same sender either way. */
   showSlashButton?: boolean
@@ -400,6 +402,8 @@ export function Composer({
   usage?: ReactNode
   /** Attached above the card: the approval, question, queue and notice drawers. */
   drawers?: ReactNode
+  /** The Harness's goal (`GoalStrip`), nearest the card: what the drawers do never moves it. */
+  goal?: ReactNode
   /** The stop circle gives way to what a drawer asks. */
   stepBack?: boolean
   /** Under the input, outside its frame: the captions of a new session. */
@@ -537,7 +541,7 @@ export function Composer({
   }, [attachments, draft, figures, locked])
   const dictationPreview = dictation.preview(shownDraft)
   const empty = shownDraft.trim().length === 0 && (!attachments?.items.length || sendingFromInput)
-  const typedAction = !addressed && answer === undefined ? latchActionOf(shownDraft) : undefined
+  const typedAction = commandSource?.latch && !addressed && answer === undefined ? latchActionOf(shownDraft) : undefined
   // Members named in the draft: it goes to them as a round, whether or not this session is at work.
   const round = answer === undefined && typedAction === undefined ? members?.round : undefined
   const rounding = round !== undefined || addressed
@@ -724,6 +728,12 @@ export function Composer({
     // A recalled command or mention is text to send again, not a word being typed: no menu opens over the walk.
     setCompletion({ draft, at: null })
   }, [draft, textareaRef])
+  // Nor over why a message was refused, whose text came back into the input.
+  const wasSending = useRef(sendingFromInput)
+  useLayoutEffect(() => {
+    if (wasSending.current && !sendingFromInput && draft) setCompletion({ draft, at: null })
+    wasSending.current = sendingFromInput
+  }, [draft, sendingFromInput])
   const slash = useSlashCommands({
     draft,
     caret: completionCaret,
@@ -738,6 +748,7 @@ export function Composer({
     firstTurn,
     session: commands !== undefined && commandSource?.source === 'session',
     source: commandSource?.source,
+    latch: commandSource?.latch,
     ...(historyScope ? { historyScope } : {}),
     ...(actions ? { actions } : {}),
     enabled: !addressed && !locked && !dictation.wait && readOnly === undefined && answer === undefined,
@@ -1235,6 +1246,7 @@ export function Composer({
         </div>
       )}
       <DrawerStack className="composer-drawers">{drawers}</DrawerStack>
+      {goal}
       {dictating && run && <VoiceRunBar run={run} />}
       {inPlaceForm ?? (
         <form

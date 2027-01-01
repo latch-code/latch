@@ -17,6 +17,7 @@ import {
 import { Button, CloseGlyph, IconButton, Modal, StatusWord } from '@latch-code/ui'
 import { canReviewSessions, EVIDENCE_COPY } from '../agents/collaboration/evidence.ts'
 import {
+  opensTurn,
   projectSessionEligible,
   readsProjectFiles,
   type ProjectProposal,
@@ -241,7 +242,7 @@ function TaskExcerpt({
   const [source, setSource] = useState<TaskDetail>()
   const offer = canOfferCloudHandoff(shell, task)
   const running = task.status === 'running'
-  const start = detail?.messages.findLastIndex(message => message.role === 'user' && !message.steered) ?? -1
+  const start = detail?.messages.findLastIndex(opensTurn) ?? -1
   const current = isCurrentTaskDetail(task, detail)
   const last =
     current && start >= 0 ? detail.messages.slice(start + 1).findLast(message => message.role === 'assistant' && message.text) : undefined

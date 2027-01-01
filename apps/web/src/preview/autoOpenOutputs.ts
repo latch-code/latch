@@ -1,4 +1,4 @@
-import type { FileOpenTarget, TaskDetail } from '@latch-code/protocol'
+import { opensTurn, type FileOpenTarget, type TaskDetail } from '@latch-code/protocol'
 const DOCUMENTS = new Set(['pptx', 'pdf', 'docx', 'xlsx', 'csv', 'html'])
 export interface AutoOpened {
   first: FileOpenTarget
@@ -38,12 +38,7 @@ export class AutoOpenOutputs {
       this.consumed = true
       return
     }
-    const messages = detail.messages.slice(
-      Math.max(
-        0,
-        detail.messages.findLastIndex(message => message.role === 'user' && !message.steered),
-      ),
-    )
+    const messages = detail.messages.slice(Math.max(0, detail.messages.findLastIndex(opensTurn)))
     const output = messages.findLast(message => message.outputs !== undefined || message.outputsPending || message.outputsUnavailable)
     if (!output || output.outputsPending || detail.fileChanges?.state === 'settling') return
     this.consumed = true

@@ -106,7 +106,7 @@ describe('the status words of a helper, from real events only', () => {
   it('distinguishes no-ask modes from permissions that cannot be confirmed', () => {
     expect(permissionNote(draftPermission(codex, 'agent'))).toBeUndefined()
     expect(permissionNote(draftPermission(builtin, 'agent'))).toBeUndefined()
-    expect(permissionNote(draftPermission(pi, 'agent'))).toMatchObject({ words: '不先问你', tone: 'warn' })
+    expect(permissionNote(draftPermission(pi, 'agent'))).toMatchObject({ words: '不一定先问你', tone: 'warn' })
     expect(permissionNote(draftPermission(pi, 'agent'))?.detail).toContain('Latch 也不隔离它')
     // A mode Latch has no word for is said by its own name, quietly.
     const config = [{ id: 'mode', name: '模式', category: 'mode', currentValue: 'yolo', options: [{ value: 'yolo', name: 'YOLO' }] }]
@@ -229,7 +229,7 @@ describe('creating a helper: 「运行方式」', () => {
     expect(ready.some(item => item.harness.id === 'claude')).toBe(false)
   })
 
-  it('says only what each truly does: its card, 跑命令 only with a shell, 不先问你 only for one that never asks', () => {
+  it('says only what each truly does: its card, 跑命令 only with a shell, 不一定先问你 only for one that may not ask', () => {
     const { ready } = helperCandidates(catalog())
     const by = (id: string) => ready.find(item => item.harness.id === id)!
     expect(by('standard')).toMatchObject({ card: BUILTIN_HELPER_CARD, unasked: false })
@@ -386,9 +386,9 @@ describe('creating a helper: 「运行方式」', () => {
     )
     expect(html).toContain('运行方式')
     expect(html).toContain('稳当，动手前每次问你。')
-    // 不先问你 stands beside the name of the one it is said of, not among what it can do.
-    expect(html).toMatch(/class="helper-card-name">(?:(?!helper-card-line).)*helper-unasked[^>]*>(?:<[^>]*>)*不先问你/u)
-    expect(html.match(/不先问你/gu)).toHaveLength(1)
+    // 不一定先问你 stands beside the name of the one it is said of, not among what it can do.
+    expect(html).toMatch(/class="helper-card-name">(?:(?!helper-card-line).)*helper-unasked[^>]*>(?:<[^>]*>)*不一定先问你/u)
+    expect(html.match(/不一定先问你/gu)).toHaveLength(1)
     expect(html).toContain('还有 2 位没准备好')
     expect(html.indexOf('Latch 内置')).toBeLessThan(html.indexOf('Codex'))
     // Single-step creation pre-selects the primary ready Harness, enables core capabilities, and exposes 创建 immediately.
@@ -463,13 +463,13 @@ describe('a helper’s frame on an open topic', () => {
     return renderToStaticMarkup(createElement(TopicFrame, { shell, owner: 'agt_1', current: 's1', title: '待办' }))
   }
 
-  it('keeps 不先问你 and 权限没确认 beside the name, in words, with that Latch does not isolate it', () => {
+  it('keeps 不一定先问你 and 权限没确认 beside the name, in words, with that Latch does not isolate it', () => {
     const unasked = frame(pi)
     expect(unasked).toContain('agent-boundary-trigger is-warn')
     expect(unasked).toContain('data-no-ask')
-    expect(unasked).toContain('不先问你')
+    expect(unasked).toContain('不一定先问你')
     // Its ⓘ, whose detail says Latch does not isolate it either (permissionNote above).
-    expect(unasked).toContain('不先问你：说明')
+    expect(unasked).toContain('不一定先问你：说明')
     const unread = frame(codex, { level: 'L3', enforcer: 'NONE', notes: [], approvals: 'prompts', readback: 'none' })
     expect(unread).toContain('权限没确认')
     expect(unread).not.toContain('data-no-ask')

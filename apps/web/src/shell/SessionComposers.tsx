@@ -56,6 +56,7 @@ import {
   worktreeProject,
 } from '../composerChoice.ts'
 import { harnessCommandSource } from '../composer/SlashCommands.tsx'
+import { hasLatchSlash } from '../composer/latchActions.ts'
 import { sentPrompts } from '../composer/promptHistory.ts'
 import { loadOlderHistory } from '../core/sessionHistory.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
@@ -113,6 +114,7 @@ import { QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.ts
 import { QueueEditForm } from '../composer/QueueEditForm.tsx'
 import { RejectNoteForm } from '../composer/RejectNoteForm.tsx'
 import { QueueDrawer } from '../composer/QueueDrawer.tsx'
+import { GoalStrip } from '../composer/GoalStrip.tsx'
 import { WorkspaceRecovery } from '../composer/WorkspaceRecovery.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { ModeSwitch, ProjectPicker } from '../components/Pickers.tsx'
@@ -1016,6 +1018,8 @@ export function SessionComposer({
     && !composerQuestion.locked
     && gate.kind === 'open'
     && !earlierDraft.held
+  const canDeliver =
+    gate.kind === 'open' && sessionBlock === undefined && !submission.pending && !shell.retainedDetail && shell.connection === 'connected'
   // Keyed, in order: the stack slides each one in and out as it comes and goes.
   const drawers = [
     current && workspaceChanged.has(current.summary.id) && (
@@ -1140,7 +1144,7 @@ export function SessionComposer({
         key={`queue:${selectedId}`}
         sessionId={selectedId}
         items={current.queue}
-        canSend={gate.kind === 'open' && sessionBlock === undefined && !submission.pending && shell.connection === 'connected'}
+        canSend={canDeliver}
         deliveryBlocked={permissionWriting ? COMPOSER_COPY.busy : settingsBlock}
         canRemove={access.scopes.has('run') && shell.connection === 'connected'}
         queueControl={catalog?.features?.queueControl === true}
@@ -1161,10 +1165,28 @@ export function SessionComposer({
       />
     ),
   ]
+  // A command goes as a message of its own, so it never uses up what was chosen for the next one, nor waits twice.
+  const goalBlocked = (command: string) =>
+    !canDeliver
+    || settingsBlock !== undefined
+    || permissionWriting
+    || submission.sending
+    || shell.preparingSend
+    || hostCleared
+    || (selectedId !== null && submission.hasNextChoice(selectedId))
+    || (shell.active && !shell.canQueue && !shell.canSteerDraft(command, false))
+    || current?.queue?.some(item => item.text === command) === true
   const words = placeholder
   // /btw: a side question beside this session, offered where its Harness can fork into a chat; it never joins the turn.
+  // The name is Latch's with the built-in Harness only: any other Harness receives its own `/btw`.
   const sideOffered =
-    selectedId !== null && !!current && current.summary.id === selectedId && !!summary && !summary.personal && access.scopes.has('run')
+    selectedId !== null
+    && !!current
+    && current.summary.id === selectedId
+    && !!summary
+    && !summary.personal
+    && access.scopes.has('run')
+    && hasLatchSlash(harnessInfo)
   const sideRefusal = sideOffered ? sideQuestionRefusal(catalog, harnessInfo) : undefined
   const sideQuestion = sideOffered && !sideRefusal ? sideQuestionOf(draftText) : undefined
   // `/btw …` where it is not available stays in the input with the reason; it never goes to the Harness.
@@ -1209,8 +1231,7 @@ export function SessionComposer({
           onSubmit: () => {
             const reply = removeAgentAnswers(draftText).trim()
             if (!reply) return
-            composerQuestion.answerOther(reply)
-            setSubmissionDraft('')
+            if (composerQuestion.answerOther(reply)) setSubmissionDraft('')
           },
         }
       : undefined
@@ -1732,6 +1753,15 @@ export function SessionComposer({
         {...(answer ? { answer } : {})}
         approvalWaits={approvals.length > 0}
         drawers={drawers}
+        goal={
+          home || selectedId === null ? undefined : (
+            <GoalStrip
+              goal={current?.summary.id === selectedId ? current.goal : undefined}
+              {...(gate.kind === 'read-only' ? {} : { onCommand: shell.sendCommand })}
+              blocked={goalBlocked}
+            />
+          )
+        }
         stepBack={approvals.length > 0 || answersQuestion}
         status={home ? undefined : status}
         vitals={

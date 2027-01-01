@@ -1,5 +1,13 @@
 import { useMemo, useRef, type ReactNode } from 'react'
-import { earlierFacts, type ChangeStatus, type FileChange, type Message, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
+import {
+  earlierFacts,
+  opensTurn,
+  type ChangeStatus,
+  type FileChange,
+  type Message,
+  type TaskDetail,
+  type TaskSummary,
+} from '@latch-code/protocol'
 import { Button, DiffGlyph, Icon, LockGlyph, WarningGlyph } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -207,7 +215,7 @@ function observed(files: readonly FileChange[]): Item[] {
 
 function observedTurn(detail: TaskDetail) {
   const history = detail.messages
-  const start = history.findLastIndex(message => message.role === 'user' && !message.steered)
+  const start = history.findLastIndex(opensTurn)
   const turn = history.slice(Math.max(0, start))
   const turnId = history[start]?.turnId ?? detail.summary.runId
   const live = detail.fileChanges?.runId === turnId ? detail.fileChanges : undefined

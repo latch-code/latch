@@ -57,7 +57,7 @@ import { HealthDot, menuHealth, nameWithHealth } from '../components/ServiceHeal
 import { AgentPresetList, AgentSetupPanel } from '../components/SetupPanels.tsx'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { isolationBrief } from '../agents/helpers.ts'
-import { agentConfigValues, REASONING_COPY } from './modelReasoning.ts'
+import { agentConfigValues, itemHeading, REASONING_COPY, type Headed } from './modelReasoning.ts'
 import { ValuePicker } from './ComposerControl.tsx'
 import { readOnSelect, readsOnSelect } from './harnessCatalogue.tsx'
 import { defineCopy, formatList, listText } from '../core/i18n.ts'
@@ -717,7 +717,14 @@ export const ROUTING_COPY = defineCopy(
  * A group of the model panel. `gateway`: a service's models that go through Latch's gateway, all of which the panel
  * shows under the one 「Latch 网关」 source, each service under its own name.
  */
-export type ModelGroup = PickerGroup<string> & { railLabel?: string; gateway?: { experimental: boolean }; note?: BoardNote }
+type ModelOption = Headed<PickerGroup<string>['options'][number]>
+export type ModelGroup = Omit<PickerGroup<string>, 'options'> & {
+  /** Each with the heading its Harness lists it under, if any. */
+  options: ModelOption[]
+  railLabel?: string
+  gateway?: { experimental: boolean }
+  note?: BoardNote
+}
 
 // Only a turn with no request through the gateway can be told apart; a turn that sends some elsewhere cannot.
 export const ROUTE_NOTE = (name: string, computer?: string, inherited?: boolean): Brief & { detail: string } => ({
@@ -806,7 +813,7 @@ function serviceHint(
 export function ownModelGroups(
   catalog: HostCatalog,
   harness: HarnessInfo | undefined,
-  own: Array<PickerGroup<string>['options'][number]>,
+  own: ModelOption[],
   session?: { route?: TaskSummary['modelRoute'] },
   computer?: string,
 ): ModelGroup[] {
@@ -825,12 +832,13 @@ export function ownModelGroups(
   const locked = (crossing: boolean) =>
     !session ? undefined : !switching ? CONTROL_COPY.fixedService : crossing && switching === 'services' ? routeBound(name) : undefined
   const media = harness ? { media: <HarnessTile harness={harness} size={16} /> } : {}
-  const ownOptions: Array<PickerGroup<string>['options'][number]> = route
+  const ownOptions: ModelOption[] = route
     ? (listed ? agentConfigValues(listed) : [{ value: '', name: REASONING_COPY.defaultModel }]).map(item => {
         const reason = locked(true)
         return {
           value: ownChoice(item.value),
           label: escapeHiddenCharacters(item.name),
+          ...itemHeading(item),
           ...(reason ? { disabledReason: reason } : {}),
         }
       })

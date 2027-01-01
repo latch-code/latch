@@ -1,4 +1,4 @@
-import { isFileMention, type FileDiff, type FileOpenTarget, type TaskDetail } from '@latch-code/protocol'
+import { isFileMention, opensTurn, type FileDiff, type FileOpenTarget, type TaskDetail } from '@latch-code/protocol'
 import { appliedDiffs } from '../conversation.ts'
 import { shownToolTitle } from '../conversation/toolTitles.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -28,7 +28,7 @@ export function fileHistories(detail: Pick<TaskDetail, 'summary' | 'messages'>):
   const groups = new Map<string, FileHistory>()
   let turnId: string | undefined
   for (const message of detail.messages) {
-    if (message.role === 'user' && !message.steered) turnId = message.id
+    if (opensTurn(message)) turnId = message.id
     if (message.role !== 'tool') continue
     const diffs = appliedDiffs(message)
     if (!diffs.length) continue
@@ -102,7 +102,7 @@ export function recordedFileHistory(
   let turnId: string | undefined
   const entries: FileHistory['entries'] = []
   for (const message of detail.messages) {
-    if (message.role === 'user' && !message.steered) turnId = message.id
+    if (opensTurn(message)) turnId = message.id
     if (message.role !== 'tool') continue
     for (const [index, diff] of appliedDiffs(message).entries()) {
       if ((normalizeUncoveredPath(diff.path) ?? diff.path) !== targetKey) continue
@@ -142,7 +142,7 @@ export function outsideFileHistories(
   const groups = new Map<string, FileHistory>()
   let turnId: string | undefined
   for (const message of detail.messages) {
-    if (message.role === 'user' && !message.steered) turnId = message.id
+    if (opensTurn(message)) turnId = message.id
     if (message.role !== 'tool') continue
     const diffs = appliedDiffs(message)
     if (!diffs.length) continue
@@ -175,14 +175,12 @@ export function outsideFileHistories(
   return [...groups.values()]
 }
 
-function userTurnMessageId(detail: Pick<TaskDetail, 'summary' | 'messages'>, turnId: string | undefined): string | undefined {
+function openingMessageId(detail: Pick<TaskDetail, 'summary' | 'messages'>, turnId: string | undefined): string | undefined {
   if (!turnId) return undefined
-  const direct = detail.messages.find(
-    message => message.role === 'user' && !message.steered && (message.turnId === turnId || message.id === turnId),
-  )
+  const direct = detail.messages.find(message => opensTurn(message) && (message.turnId === turnId || message.id === turnId))
   if (direct) return direct.id
   if (detail.summary.runId === turnId) {
-    return detail.messages.findLast(message => message.role === 'user' && !message.steered)?.id
+    return detail.messages.findLast(opensTurn)?.id
   }
   return undefined
 }
@@ -198,7 +196,7 @@ export function recordedFileHistoryForPath(
   turnId?: string,
 ): { history: FileHistory; insideRoot: boolean; focus?: { entryId: string; messageId: string; diffIndex: number } } | undefined {
   const pickFocus = (history: FileHistory) => {
-    const wantedTurn = userTurnMessageId(detail, turnId)
+    const wantedTurn = openingMessageId(detail, turnId)
     const entry = (wantedTurn ? history.entries.findLast(item => item.turnId === wantedTurn) : undefined) ?? history.entries.at(-1)
     if (!entry) return undefined
     const diffIndex = Number(entry.id.slice(entry.toolId.length + 1))

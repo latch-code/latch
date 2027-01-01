@@ -397,37 +397,24 @@ describe('the input’s one entry and the start page’s headline', () => {
     }
   })
 
-  it('opens the permission’s popover for /permissions and the panel on its levels for /think, and moves between them by key', async () => {
-    const sessionId = await begin('echo slash')
+  it('opens the panel on its levels and the permission’s popover by key, and moves between them', async () => {
+    const sessionId = await begin('echo keys')
     const page = await open(1280, 'dark')
     try {
       await openSession(page, sessionId)
-      const input = page.getByRole('textbox', { name: '继续对话', exact: true })
       const focusIn = (selector: string) => page.evaluate(inside => !!document.activeElement?.closest(inside), selector)
       const board = page.locator('.ui-board.is-entry').filter({ visible: true })
       const modes = permissionModes(page)
-      await input.fill('/permissions')
-      await input.press('Enter')
-      await modes.waitFor()
-      await expect.poll(() => focusIn('.permission-panel')).toBe(true)
-      expect(await board.count()).toBe(0)
-      await shot(page, 'slash-permissions-1280-dark')
-      await page.keyboard.press('Escape')
-      await modes.waitFor({ state: 'hidden' })
-      await input.fill('/think')
-      await input.press('Enter')
-      await board.waitFor()
-      await expect.poll(() => focusIn('.ui-board-levels')).toBe(true)
-      await shot(page, 'slash-think-1280-dark')
-      await page.keyboard.press('Escape')
-      await board.waitFor({ state: 'hidden' })
       // The key for 思考 opens the panel on its levels; the one for 权限 then opens the modes in their own popover.
       await page.locator('.transcript').click({ position: { x: 8, y: 8 } })
       await page.keyboard.press('Alt+Shift+3')
       await expect.poll(() => focusIn('.ui-board-levels')).toBe(true)
+      await shot(page, 'keys-think-1280-dark')
       await page.keyboard.press('Alt+Shift+4')
+      await modes.waitFor()
       await expect.poll(() => focusIn('.permission-panel')).toBe(true)
       await board.waitFor({ state: 'hidden' })
+      await shot(page, 'keys-permissions-1280-dark')
       await page.keyboard.press('Escape')
       await modes.waitFor({ state: 'hidden' })
     } finally {

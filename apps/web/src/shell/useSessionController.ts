@@ -7,6 +7,7 @@ import {
   RESEED_CONFIG_ID,
   advanceNotificationFeed,
   isStatefulNotificationKind,
+  opensTurn,
   parseModelChoice,
   readsProjectFiles,
   serviceChoice,
@@ -2972,6 +2973,12 @@ export function useSessionController({
     clearUnverified(selectedId)
     await submission.send({ prompt, ...(teamRequest ? { teamRequest } : {}) })
   }
+  /** One of the Harness's own commands a button stands for, as the person's message; what is being written stays. */
+  const sendCommand = async (command: string) => {
+    if (selectedId === null || !(await settingsLanded(selectedId))) return
+    clearUnverified(selectedId)
+    await submission.send({ prompt: command }, active ? (canSteerDraft(command, false) ? 'steer' : 'queue') : undefined)
+  }
   const retryStopped = () => {
     if (stopRetry?.kind === 'draft') void sendDraft()
     else if (stopRetry?.kind === 'prompt') void resend(stopRetry.prompt, stopRetry.teamRequest)
@@ -3168,9 +3175,10 @@ export function useSessionController({
   // The same object while nothing changes, so the transcript is not drawn again for another render of the shell.
   const retry = useMemo(() => (mayResend ? { onResend: resendLatest } : undefined), [mayResend, resendLatest])
   const retryFromWorkbench = (detail: TaskDetail) => {
-    const user = detail.messages.findLast(message => message.role === 'user' && !message.steered)
+    const user = detail.messages.findLast(opensTurn)
     const failure = detail.messages.findLast(message => message.role === 'system' && message.state === 'failed')
-    if (!user?.text || failureAction(failure?.errorCode) !== 'retry' || (detail.summary.runEnd?.unknownResultCount ?? 0) > 0) return
+    if (!user?.text || user.ownTurn || failureAction(failure?.errorCode) !== 'retry') return
+    if ((detail.summary.runEnd?.unknownResultCount ?? 0) > 0) return
     const { id, runId, updatedAt } = detail.summary
     // Selecting still passes the unsaved-editor and draft guards; the one sender acts only after its target arrives.
     choose(id, () =>
@@ -3506,6 +3514,7 @@ export function useSessionController({
     receiveStartDraft,
     mentionChoice,
     sendDraft,
+    sendCommand,
     preparingSend,
     sendSplitDraft,
     retryDraft,

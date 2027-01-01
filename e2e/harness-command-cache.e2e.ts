@@ -229,7 +229,7 @@ it('offers previous-session commands in a normal new draft after recovery withou
             }
             await selectProject('另一个项目', other.id)
             await input.fill('/')
-            await list.getByText('/new', { exact: true }).waitFor()
+            await list.getByRole('status').waitFor()
             expect(await list.getByText('/public-plan', { exact: true }).count()).toBe(0)
             expect(await starts()).toBe(before)
             let enter!: () => void
@@ -276,7 +276,7 @@ it('offers previous-session commands in a normal new draft after recovery withou
               await input.fill('')
               await input.fill('/')
               await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
-              await list.getByText('/new', { exact: true }).waitFor()
+              await list.getByRole('status').waitFor()
               expect(await list.getByText('/public-plan', { exact: true }).count()).toBe(0)
               await page.screenshot({ path: `${output}/project-switch-late-1440-light.png`, animations: 'disabled' })
             } finally {
@@ -295,7 +295,9 @@ it('offers previous-session commands in a normal new draft after recovery withou
               .getByRole('menuitemradio', { name: standard.capabilities.display.label, exact: true })
               .click()
             await input.fill('/')
-            await list.getByText('当前接入方式不提供 Harness 命令', { exact: true }).waitFor()
+            // Latch's own actions are this Harness's commands, so nothing says that it has none.
+            await list.getByRole('group', { name: 'Latch', exact: true }).waitFor()
+            expect(await list.getByText('当前接入方式不提供 Harness 命令', { exact: true }).count()).toBe(0)
             expect(await list.getByText('/public-plan', { exact: true }).count()).toBe(0)
             expect(await starts()).toBe(before)
             expect(submissions).toBe(0)
@@ -614,7 +616,8 @@ it('loads Harness-own slash commands on opening / before any session, clips over
       .getByRole('menuitemradio')
       .filter({ has: page.getByText('第二项目', { exact: true }) })
       .click()
-    await input.fill('/')
+    // The menu hands the focus back as it closes: text filled in at that moment lands at the caret instead.
+    await expect.poll(async () => (await input.fill('/'), promptValue(input))).toBe('/')
     await group.getByText('/plan', { exact: true }).waitFor()
     expect(await starts()).toBe(1)
 

@@ -116,6 +116,50 @@ describe('turns of a conversation', () => {
     ])
   })
 
+  describe('one the Harness began by itself', () => {
+    const own = (extra: Partial<Message> = {}): Message => ({
+      id: 'o1',
+      role: 'system',
+      text: '到了 Claude Code 设定的时间，它自己继续。',
+      turnId: 'run-2',
+      ownTurn: { cause: 'timer', after: 'run-1' },
+      ...extra,
+    })
+    const drawn = (messages: Message[], extra: object = {}) =>
+      renderToStaticMarkup(createElement(Transcript, { detail: detail(messages), approvals: [], harnessName: 'Claude Code', ...extra }))
+
+    afterEach(() => setLocale('zh-CN'))
+
+    it('is a turn of its own, opened by a line and not by a message, with its own time and cost', () => {
+      const messages = [
+        user('u1', { turn: { activeMs: 1000, endedAt: day(9) } }),
+        reply('a1', '等构建'),
+        own({ turn: { activeMs: 65_000, endedAt: day(10) } }),
+        reply('a2', '构建通过了'),
+      ]
+      const turns = turnsOf(messages)
+      expect(turns.map(turn => [turn.key, turn.replies.map(message => message.id)])).toEqual([
+        ['u1', ['a1']],
+        ['o1', ['a2']],
+      ])
+      expect(turnTimes(turns[1]!).activeMs).toBe(65_000)
+      const html = drawn(messages)
+      expect(html.match(/class="timeline-divider"[^>]*data-message-id="o1"/gu)).toHaveLength(1)
+      expect(html).toContain('定时继续')
+      expect(html).not.toContain('到了 Claude Code')
+      expect(html.match(/class="message message-user/gu)).toHaveLength(1)
+      setLocale('en')
+      expect(drawn(messages)).toContain('Continued on a timer')
+    })
+
+    it('offers nothing to send again when it failed', () => {
+      const failed: Message = { id: 'f', role: 'system', text: '模型服务没有响应', state: 'failed' }
+      const retry = { retry: { onResend: () => {} } }
+      expect(drawn([user('u1'), failed], retry)).toContain('重试')
+      expect(drawn([user('u1'), reply('a1', '等构建'), own(), failed], retry)).not.toContain('重试')
+    })
+  })
+
   it('keeps text added to a running turn in that turn, as the person said it, between what came before and after', () => {
     const steered = user('s', { text: '也看看测试', steered: true })
     const turns = turnsOf([user('u1'), reply('a1', '在读'), steered, reply('a2', '看过测试了'), user('u2')])
@@ -636,6 +680,7 @@ describe("a turn's blocks and its fold", () => {
         text: 'TOOL_OUTCOME_UNKNOWN: 结果未知，请先核对它做了什么。Latch 不会自动重做。\n\nTOOL_ERROR: 工具报告失败，详细输出未向此设备显示。',
       }),
     ).toBe('结果未知，请先核对它做了什么。Latch 不会自动重做。\n\n工具报告失败，详细输出未向此设备显示。')
+    expect(shownToolOutput({ state: 'cancelled', text: 'QUESTION_CLOSED: 提问已结束，没有回答。' })).toBe('提问已结束，没有回答。')
     expect(failureReason({ state: 'failed', text: '' })).toBe('没有成功')
     expect(failureReason({ state: 'failed', text: '', tool: { exitCode: 17 } })).toBe('退出码 17')
     expect(failureReason({ state: 'failed', text: 'Error: invalid input', tool: { exitCode: 17 } })).toBe('Error: invalid input')

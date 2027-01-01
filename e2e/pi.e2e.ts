@@ -306,7 +306,7 @@ describe('pi over its own RPC mode', () => {
     await shot(page, 'failed-390-dark')
     await page.context().close()
   })
-  it("compacts with pi's own /compact between turns, and refuses it while a turn runs", async () => {
+  it("compacts with pi's own /compact between turns, and has one sent during a turn wait for its end", async () => {
     const page = await open(1440, 'light')
     await newDraft(page)
     await start(page, 'say hello first')
@@ -337,23 +337,25 @@ describe('pi over its own RPC mode', () => {
     await expect
       .poll(async () => (await latest()).messages.some(message => message.role === 'tool' && message.state === 'running'))
       .toBe(true)
-    // pi stops what it is doing to compact, so the visible command is disabled meanwhile, and refused when typed.
+    // pi would stop what it is doing to compact, so the command waits in the queue, and a stop holds it there. Chosen
+    // during a turn it stays in the input first.
     await composer(page).fill('/')
-    await expect.poll(() => menu.getByRole('option', { name: /^\/compact/u }).getAttribute('aria-disabled')).toBe('true')
+    const offered = menu.getByRole('option', { name: /^\/compact/u })
+    await offered.waitFor()
+    expect(await offered.getAttribute('aria-disabled')).toBeNull()
     await composer(page).fill('/compact')
     await composer(page).press('Enter')
-    const refusal = page.getByText('这条命令不能排队或追加，请等本轮结束后发送。', { exact: true })
-    await refusal.waitFor()
-    const [notice, box] = await Promise.all([refusal.boundingBox(), page.locator('form.composer').boundingBox()])
-    expect(notice!.y + notice!.height).toBeLessThanOrEqual(box!.y)
-    expect(await promptValue(composer(page))).toBe('/compact')
-    expect((await received()).filter(entry => entry.type === 'compact')).toHaveLength(1)
+    expect(await promptValue(composer(page))).toBe('/compact ')
+    await composer(page).press('Enter')
+    await expect.poll(async () => (await latest()).queue?.map(item => item.text)).toEqual(['/compact'])
+    await page.getByRole('region', { name: '排队发送', exact: true }).waitFor()
+    await expect.poll(() => promptValue(composer(page))).toBe('')
     expect((await latest()).summary.status).toBe('running')
     await noHorizontalOverflow(page)
-    await shot(page, 'compact-refused-1440-light')
-    await composer(page).fill('')
+    await shot(page, 'compact-queued-1440-light')
     await page.getByRole('button', { name: '停止', exact: true }).click()
     await expect.poll(async () => (await latest()).summary.status, { timeout: 20_000 }).toBe('cancelled')
+    expect((await received()).filter(entry => entry.type === 'compact')).toHaveLength(1)
     await page.context().close()
   })
 

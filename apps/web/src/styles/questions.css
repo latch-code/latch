@@ -370,6 +370,16 @@
   min-width: 0;
 }
 
+.question-limit {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.question-limit[data-problem] {
+  color: var(--red);
+}
+
 .question-input textarea.ui-input {
   min-height: 64px;
   max-height: min(22dvh, 160px);

@@ -4,6 +4,7 @@ import {
   CONTEXT_EVENT_LIMIT,
   CONTEXT_TOOL_CONTRIBUTION_LIMIT,
   CONTEXT_WINDOW_CATEGORY_IDS,
+  opensTurn,
   type ContextPanelEvent,
   type ContextPanelToolContribution,
   type ContextWindowBreakdown,
@@ -191,7 +192,7 @@ function toolLocations(messages: readonly Message[]) {
   for (const message of messages) {
     if (ids.has(message.id)) repeated.add(message.id)
     else ids.add(message.id)
-    if (message.role === 'user' && !message.steered) turnId = message.id
+    if (opensTurn(message)) turnId = message.id
     if (message.role !== 'tool' || !message.contextToolId) continue
     const resultId = message.contextToolId
     rows.set(resultId, turnId && !rows.has(resultId) ? { message, turnId } : null)
@@ -316,7 +317,7 @@ export function projectSessionContext(
     canReadFiles,
   } = input
   const standard = harnessId === 'standard'
-  const turns = messages.filter(message => message.role === 'user' && !message.steered)
+  const turns = messages.filter(opensTurn)
   const byId = new Map(turns.map((message, index) => [message.id, index]))
   const messageByRef = new Map<string, string>()
   const refByMessage = new Map<string, string>()

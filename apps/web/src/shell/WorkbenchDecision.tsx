@@ -18,6 +18,7 @@ import {
 import { useProjectDecisionToast } from './useProjectDecisionToast.ts'
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { meaningfulQuestionPrompt, QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.tsx'
+import { limitHint } from '../composer/questionLimits.ts'
 import { escapeHiddenCharacters, hasHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { findAgent } from '../agents/model.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
@@ -608,10 +609,9 @@ export function WorkbenchDecision({
               </Button>
               <Button
                 variant="primary"
-                disabled={!editing.text.trim()}
+                disabled={!editing.text.trim() || !!asked.otherProblem(editing.text)}
                 onClick={() => {
-                  asked.answerOther(editing.text.trim())
-                  setWriting(undefined)
+                  if (asked.answerOther(editing.text.trim())) setWriting(undefined)
                 }}>
                 {editing.step + 1 < asked.question.questions.length ? COPY.next : COPY.submitAnswer}
               </Button>
@@ -623,6 +623,8 @@ export function WorkbenchDecision({
           <TextAreaField
             label={COPY.answer}
             rows={4}
+            hint={limitHint(asked.question.questions[editing.step]!)}
+            error={asked.otherProblem(editing.text)}
             value={editing.text}
             maxLength={2000}
             onChange={event => setWriting({ ...editing, text: event.target.value })}

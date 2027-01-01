@@ -7,6 +7,7 @@ import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
 import { bindPrivateQuestionDrafts } from '../src/core/privateQuestionDrafts.ts'
 import { HostScope } from '../src/core/hostScope.tsx'
 import { QuestionDrawer, useQuestionDrawer, type QuestionDrawerState } from '../src/composer/QuestionDrawer.tsx'
+import { localMoment, zonedMoment } from '../src/composer/questionLimits.ts'
 import { fakeHostApi } from './host-api.ts'
 
 it('keeps async choices, retries the original destination, and asks before moving an answer to a new turn', async () => {
@@ -194,4 +195,144 @@ it('revokes private async drafts on a narrower scope, including late writes, wit
     localStorage.removeItem(uncertain)
     vi.unstubAllGlobals()
   }
+})
+
+type Field = AgentQuestion['questions'][number]
+async function withQuestion(
+  fields: Array<Partial<Field>>,
+  inline: boolean,
+  test: (view: {
+    card(): QuestionDrawerState
+    host: HTMLElement
+    api: ReturnType<typeof fakeHostApi>
+    go(): HTMLButtonElement
+  }) => Promise<void>,
+) {
+  const api = fakeHostApi()
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const question: AgentQuestion = {
+    id: 'limits',
+    toolCallId: 'row',
+    prompt: '',
+    state: 'pending',
+    ...(inline ? { canDecline: true } : {}),
+    questions: fields.map((field, index) => ({ id: `q${index}`, label: `Question ${index}`, multiple: false, options: [], ...field })),
+  }
+  let state!: QuestionDrawerState
+  function Form() {
+    const next = useQuestionDrawer(question, 'session', { canAnswer: true, deviceId: 'desktop', onChanged: async () => {} })!
+    useLayoutEffect(() => {
+      state = next
+    })
+    return createElement(QuestionDrawer, { state: next, canAnswer: true, asker: 'Harness', onOther: () => {} })
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  try {
+    act(() => root.render(createElement(HostScope, { api, children: createElement(Form) })))
+    await test({ card: () => state, host, api, go: () => host.querySelector('.question-actions [data-variant="primary"]')! })
+  } finally {
+    await act(async () => root.unmount())
+    localStorage.clear()
+    vi.unstubAllGlobals()
+  }
+}
+const choices = ['a', 'b', 'c'].map(id => ({ id, label: id.toUpperCase() }))
+
+it('opens with what the agent proposed and sends nothing before a press', async () => {
+  await withQuestion([{ options: choices, initialOptionIds: ['b', 'gone'] }], false, async ({ card, host, api, go }) => {
+    expect(card().draft.answers).toEqual([{ questionId: 'q0', optionIds: ['b'] }])
+    expect(host.querySelectorAll('[aria-pressed="true"]')).toHaveLength(1)
+    expect(api).not.toHaveBeenCalled()
+    // Without a button the proposed choice could only be sent by choosing it again.
+    expect(go().textContent).toBe('提交')
+    await act(async () => card().next())
+    expect(api.mock.calls[0]?.[1]?.body).toMatchObject({ answers: [{ questionId: 'q0', optionIds: ['b'] }] })
+  })
+  await withQuestion([{ initialText: 'main' }], true, async ({ card, host, api }) => {
+    expect(host.querySelector('textarea')?.value).toBe('main')
+    expect(card().complete).toBe(true)
+    expect(api).not.toHaveBeenCalled()
+  })
+})
+
+it('says how many to choose and keeps the button shut outside those limits', async () => {
+  await withQuestion([{ options: choices, multiple: true, minAnswers: 2, maxAnswers: 2 }], true, async ({ card, host, api, go }) => {
+    const line = () => host.querySelector<HTMLElement>('.question-limit')!
+    expect(line().textContent).toBe('选 2 项')
+    act(() => card().choose('a'))
+    expect(line().textContent).toBe('至少选 2 项')
+    expect(line().dataset.problem).toBe('')
+    expect(go().getAttribute('aria-disabled')).toBe('true')
+    await act(async () => card().next())
+    expect(api).not.toHaveBeenCalled()
+    act(() => card().choose('b'))
+    expect(line().dataset.problem).toBeUndefined()
+    expect(card().complete).toBe(true)
+    // The person's own words count as one more.
+    act(() => card().editAnswer('D'))
+    expect(line().textContent).toBe('最多选 2 项')
+    expect(card().complete).toBe(false)
+  })
+})
+
+it('says next to the field which limit the words break', async () => {
+  await withQuestion([{ minLength: 3, maxLength: 5 }], true, async ({ card, host }) => {
+    const note = () => host.querySelector('.ui-field-hint, .ui-field-error')!
+    expect([note().className, note().textContent]).toEqual(['ui-field-hint', '3–5 个字'])
+    act(() => card().editAnswer('一二'))
+    expect([note().className, note().textContent]).toEqual(['ui-field-error', '至少 3 个字'])
+    expect(card().complete).toBe(false)
+    act(() => card().editAnswer('一二三四五六'))
+    expect(note().textContent).toBe('最多 5 个字')
+    act(() => card().editAnswer('一二三'))
+    expect(note().className).toBe('ui-field-hint')
+    expect(card().complete).toBe(true)
+  })
+  await withQuestion([{}], true, async ({ host }) => {
+    expect(host.querySelector('.ui-field-hint, .question-limit')).toBeNull()
+  })
+})
+
+it('gives each format its own control and refuses what does not fit it', async () => {
+  const types = { email: 'email', uri: 'url', date: 'date', 'date-time': 'datetime-local' } as const
+  for (const [format, type] of Object.entries(types))
+    await withQuestion([{ format: format as keyof typeof types }], true, async ({ card, host }) => {
+      expect(host.querySelector('input')?.type).toBe(type)
+      act(() => card().editAnswer('nothing like it'))
+      expect(host.querySelector('.ui-field-error')).not.toBeNull()
+      expect(card().complete).toBe(false)
+    })
+})
+
+it('sends a local date and time as one instant and shows the same instant again', async () => {
+  const local = '2026-03-04T10:30'
+  const zoned = zonedMoment(local)
+  expect(zoned).toMatch(/^2026-03-04T10:30:00[+-]\d\d:\d\d$/u)
+  expect(new Date(zoned).getTime()).toBe(new Date(local).getTime())
+  expect(localMoment(zoned)).toBe(local)
+  expect(localMoment(new Date(local).toISOString())).toBe(local)
+  await withQuestion([{ format: 'date-time', initialText: new Date(local).toISOString() }], true, async ({ card, host }) => {
+    expect(host.querySelector('input')?.value).toBe(local)
+    expect(card().complete).toBe(true)
+  })
+})
+
+it('does not take words from the composer that break a limit', async () => {
+  await withQuestion([{ maxLength: 3 }], false, async ({ card, host, api }) => {
+    expect(host.querySelector('.question-limit')?.textContent).toBe('最多 3 个字')
+    expect(card().otherProblem('一二三四')).toBe('最多 3 个字')
+    let taken: boolean | undefined
+    await act(async () => {
+      taken = card().answerOther('一二三四')
+    })
+    expect(taken).toBe(false)
+    expect(card().error).toBe('最多 3 个字')
+    expect(api).not.toHaveBeenCalled()
+    await act(async () => {
+      taken = card().answerOther('一二三')
+    })
+    expect(taken).toBe(true)
+    expect(api).toHaveBeenCalledOnce()
+  })
 })

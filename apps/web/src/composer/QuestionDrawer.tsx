@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   looksSecret,
-  questionNumber,
+  questionProblem,
   type AgentQuestion,
   type DispatchSelection,
   type Message,
@@ -33,6 +33,7 @@ import { privateQuestionScope } from '../core/privateQuestionDrafts.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { cardTakesKeys, useArmed } from './useArmed.ts'
+import { ANSWER_LENGTH, answerFormat, limitHint, limitProblem, localMoment, zonedMoment } from './questionLimits.ts'
 import { defineCopy, formatNumber, listText, plural } from '../core/i18n.ts'
 import {
   canConfirmDispatch,
@@ -76,10 +77,6 @@ const COPY = defineCopy(
     declineAll: '整组不回答',
     declined: '已跳过提问',
     retryDecline: '重试跳过',
-    integer: '请填写整数',
-    number: '请填写数字',
-    min: (n: number) => `最小值 ${n}`,
-    max: (n: number) => `最大值 ${n}`,
     fixAnswer: '这份回答未被接受。请检查题目和选项后重新提交。',
     finishEditing: '先保存或取消排队消息的编辑',
     notAllowed: '此设备没有回答权限。',
@@ -135,10 +132,6 @@ const COPY = defineCopy(
     declineAll: 'Decline all',
     declined: 'Question skipped',
     retryDecline: 'Retry decline',
-    integer: 'Enter an integer',
-    number: 'Enter a number',
-    min: (n: number) => `Minimum ${n}`,
-    max: (n: number) => `Maximum ${n}`,
     fixAnswer: 'This answer was not accepted. Check the questions and choices, then submit again.',
     finishEditing: 'Save or cancel your queue edit first',
     notAllowed: 'This device cannot answer questions.',
@@ -241,12 +234,18 @@ export function storedQuestionDraft(value: Draft): string {
   )
 }
 
+/** What the agent proposes is chosen when the card opens, and still goes only with a press. */
+function proposedOptions(field: AgentQuestion['questions'][number]): string[] {
+  const known = (field.initialOptionIds ?? []).filter(id => field.options.some(option => option.id === id))
+  return field.multiple ? known : known.slice(0, 1)
+}
+
 function emptyDraft(question: AgentQuestion): Draft {
   return {
     step: 0,
     answers: question.questions.map(item => ({
       questionId: item.id,
-      optionIds: [],
+      optionIds: proposedOptions(item),
       ...(item.initialText ? { other: item.initialText } : {}),
     })),
     other: question.questions.filter(item => item.initialText).map(item => item.id),
@@ -346,6 +345,9 @@ function numberKeysAt(card: HTMLElement | null, target: EventTarget | null, page
   )
 }
 
+/** The control, and with it the phone's keyboard, for the words an agent asked for. */
+const FORMAT_INPUTS = { email: 'email', uri: 'url', date: 'date', 'date-time': 'datetime-local' } as const
+
 /** What the drawer needs and what the composer's text does while a question waits. */
 export interface QuestionDrawerState {
   question: AgentQuestion
@@ -354,8 +356,10 @@ export interface QuestionDrawerState {
   error: string
   locked: boolean
   choose: (optionId: string) => void
-  /** The composer's text as the answer to the current question. */
-  answerOther: (text: string) => void
+  /** The composer's text as the answer to the current question. False: not taken, so the text stays where it is. */
+  answerOther: (text: string) => boolean
+  /** Why the composer's text, or that of a window over the card, cannot be this question's answer. */
+  otherProblem: (text: string) => string | undefined
   editAnswer: (text: string | undefined) => void
   decline: () => void
   changeDispatch: (next: DispatchSelection) => void
@@ -363,6 +367,8 @@ export interface QuestionDrawerState {
   back: () => void
   next: () => void
   send: () => void
+  /** Which of the agent's limits the current answer breaks, in one line. */
+  problem: string | undefined
   complete: boolean
 }
 
@@ -386,13 +392,17 @@ export function useQuestionDrawer(
   if (!question || !storageKey || !store || !shared) return undefined
   const { draft, busy, error } = shared
   const update = (changes: Partial<SharedAnswer>) => store.update({ ...store.get(), ...changes })
+  const given = (value: Draft, index: number): QuestionAnswer => {
+    const { other, ...answer } = value.answers[index]!
+    return value.other.includes(answer.questionId) && other !== undefined ? { ...answer, other } : answer
+  }
   const answers = (value: Draft, index: number) => {
     const answer = value.answers[index]!
     const field = question.questions[index]
+    if (questionProblem(field, given(value, index))) return false
     if (!value.other.includes(answer.questionId)) return answer.optionIds.length > 0 || !!field.optional
     if (!answer.other?.trim()) return (field.input === 'note' && answer.optionIds.length > 0) || !!field.optional
     if (looksSecret(answer.other)) return false
-    if (field.input === 'integer' || field.input === 'number') return questionNumber(field, answer.other) !== undefined
     return field.input !== 'options'
   }
   const locked = busy || !!draft.pending || question.state === 'answering' || !actions.canAnswer
@@ -512,12 +522,15 @@ export function useQuestionDrawer(
     answers: draft.answers.map((value, index) => (index === draft.step ? { ...value, ...next } : value)),
     other: [...draft.other.filter(id => id !== current.id), ...(other ? [current.id] : [])],
   })
+  const asOther = (text: string) => ({ other: text.slice(0, ANSWER_LENGTH), optionIds: current.multiple ? answer.optionIds : [] })
+  const otherProblem = (text: string) => (looksSecret(text) ? COPY.sensitiveAnswer : limitProblem(current, asOther(text)))
   return {
     question,
     draft,
     busy,
     error: error?.() ?? '',
     locked,
+    problem: limitProblem(current, given(draft, draft.step)),
     complete: question.asyncReply && last ? canSubmit(draft) : answers(draft, draft.step),
     choose: optionId => {
       if (locked || question.dispatch) return
@@ -539,13 +552,15 @@ export function useQuestionDrawer(
       }
     },
     answerOther: text => {
-      if (locked || question.dispatch || question.asyncReply) return
-      if (looksSecret(text)) {
-        update({ error: () => COPY.sensitiveAnswer })
-        return
+      if (locked || question.dispatch || question.asyncReply) return false
+      if (otherProblem(text)) {
+        update({ error: () => otherProblem(text) ?? '' })
+        return false
       }
-      advance(withAnswer({ other: text.slice(0, 2000), optionIds: current.multiple ? answer.optionIds : [] }, true))
+      advance(withAnswer(asOther(text), true))
+      return true
     },
+    otherProblem,
     editAnswer: text => {
       if (locked || question.dispatch || current.input === 'options') return
       const keep = current.multiple || current.input === 'note'
@@ -670,14 +685,12 @@ export function QuestionDrawer({
   const note = current.input === 'note' && answer.optionIds.length > 0
   const showField = inline && allowsText && (otherSelected || !options.length)
   const skip = current.optional && !answer.optionIds.length && !savedOther && !(question.asyncReply && last)
-  const showNext = current.multiple || (inline && (last || showField || current.input === 'note' || !!current.optional))
-  const range = [
-    current.minimum !== undefined ? COPY.min(current.minimum) : '',
-    current.maximum !== undefined ? COPY.max(current.maximum) : '',
-  ]
-    .filter(Boolean)
-    .join(' · ')
-  const numberHint = [current.input === 'integer' ? COPY.integer : COPY.number, range].filter(Boolean).join(' · ')
+  const proposed = !!current.initialOptionIds?.length
+  const showNext = current.multiple || proposed || (inline && (last || showField || current.input === 'note' || !!current.optional))
+  const format = answerFormat(current)
+  const hint = limitHint(current)
+  // The field says its own limits; how many to choose, or what to write in the composer, is said under the choices.
+  const limitLine = hint && (current.multiple || !inline) ? (state.problem ?? hint) : undefined
   const focusAnswer = useRef(false)
   useEffect(() => {
     if (showField && focusAnswer.current) card.current?.querySelector<HTMLElement>('.question-input .ui-input')?.focus()
@@ -689,7 +702,7 @@ export function QuestionDrawer({
       || event.key !== 'Enter'
       || event.repeat
       || event.shiftKey
-      || (!numeric && !event.metaKey && !event.ctrlKey)
+      || (!numeric && !format && !event.metaKey && !event.ctrlKey)
     )
       return
     event.preventDefault()
@@ -864,19 +877,22 @@ export function QuestionDrawer({
       {!collapsed
         && canAnswer
         && showField
-        && (numeric ? (
+        && (numeric || format ? (
           <TextField
             key={current.id}
             className="question-input"
             label={COPY.inlineAnswer}
-            value={answer.other ?? ''}
+            value={format === 'date-time' ? localMoment(answer.other ?? '') : (answer.other ?? '')}
             disabled={locked}
-            inputMode="decimal"
-            maxLength={2000}
+            {...(numeric ? { inputMode: 'decimal' as const } : { type: format && FORMAT_INPUTS[format] })}
+            maxLength={ANSWER_LENGTH}
             autoComplete="off"
-            hint={numberHint}
-            error={savedOther && !state.complete ? numberHint : undefined}
-            onChange={event => state.editAnswer(event.currentTarget.value)}
+            hint={hint}
+            error={limitLine === undefined ? state.problem : undefined}
+            onChange={event => {
+              const text = event.currentTarget.value
+              state.editAnswer(format === 'date-time' ? zonedMoment(text) : text)
+            }}
             onKeyDown={advanceOnEnter}
           />
         ) : (
@@ -887,12 +903,19 @@ export function QuestionDrawer({
             rows={2}
             value={answer.other ?? ''}
             disabled={locked}
-            maxLength={2000}
+            maxLength={ANSWER_LENGTH}
             autoComplete="off"
+            hint={limitLine === undefined ? hint : undefined}
+            error={limitLine === undefined ? state.problem : undefined}
             onChange={event => state.editAnswer(event.currentTarget.value)}
             onKeyDown={advanceOnEnter}
           />
         ))}
+      {!collapsed && canAnswer && !question.dispatch && limitLine && (
+        <p className="question-limit" role="status" data-problem={state.problem ? '' : undefined}>
+          {limitLine}
+        </p>
+      )}
       {!collapsed && canAnswer && showField && savedOther && looksSecret(savedOther) && (
         <InlineNotice tone="error">{COPY.sensitiveAnswer}</InlineNotice>
       )}
@@ -901,7 +924,7 @@ export function QuestionDrawer({
         <InlineNotice>{question.asyncReply ? COPY.confirming : COPY.answeredElsewhere}</InlineNotice>
       )}
       {state.error && <InlineNotice tone="error">{state.error}</InlineNotice>}
-      {!collapsed && canAnswer && (question.dispatch || inline || current.multiple || draft.step > 0 || draft.pending) && (
+      {!collapsed && canAnswer && (question.dispatch || inline || current.multiple || proposed || draft.step > 0 || draft.pending) && (
         <div className="question-actions">
           {inline && !draft.pending && (
             <Button className="question-decline" size={actionSize} variant="ghost" disabled={!armed || locked} onClick={state.decline}>

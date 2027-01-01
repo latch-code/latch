@@ -89,6 +89,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'task.approval-auto-rejected': 'Automatically denied approval',
   'task.subagent.stopped': 'Stopped sub-agent',
   'task.tool.judged': 'Assessed tool risk',
+  'task.turn.self-started': 'Harness started a turn by itself',
   'task.conversation-reference.prepared': 'Prepared a reference for a new session',
   'task.conversation-reference.created': 'Referenced a conversation',
   'agent.chat.history-searched': 'Searched own chat history',

@@ -1,4 +1,12 @@
-import { addHistoryUsage, earlierFacts, type Message, type TaskDetail, type TaskSummary, type TokenUsage } from '@latch-code/protocol'
+import {
+  addHistoryUsage,
+  earlierFacts,
+  opensTurn,
+  type Message,
+  type TaskDetail,
+  type TaskSummary,
+  type TokenUsage,
+} from '@latch-code/protocol'
 import { contextTotals, type ContextTotals } from './sessionTotals.ts'
 
 /** From this share of the window on, the context ring turns amber. */
@@ -53,13 +61,13 @@ function scanMessages(messages: readonly Message[]): MessageVitalsScan {
   let latest: Message | undefined
   let routed: TokenUsage | undefined
   for (const message of messages) {
-    if (message.role === 'user' && !message.steered) {
+    if (opensTurn(message)) {
       turns++
       latest = message
     } else if (message.role === 'tool' && !message.subagent) {
       steps++
     }
-    if (message.role === 'user' && message.turn?.routed?.models) {
+    if (message.turn?.routed?.models) {
       for (const model of message.turn.routed.models) {
         if (model.usage) routed = addUsage(routed, model.usage)
       }

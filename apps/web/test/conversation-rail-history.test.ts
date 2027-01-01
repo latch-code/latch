@@ -19,11 +19,12 @@ let root: Root
 let unregister = () => {}
 let container: HTMLElement
 let shownFrom = 90
+let after: Message[] = []
 const render = () =>
   act(() =>
     root.render(
       createElement(ConversationRail, {
-        turns: turnsOf(turnsFrom(shownFrom, 100)),
+        turns: turnsOf([...turnsFrom(shownFrom, 100), ...after]),
         sessionId: 's',
         earlierTurns: shownFrom,
         older: shownFrom > 0,
@@ -41,6 +42,7 @@ const press = (target: HTMLElement, key: string) =>
 
 beforeEach(() => {
   shownFrom = 90
+  after = []
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -57,5 +59,14 @@ describe('the conversation rail of a session that holds only its newest pages', 
     expect(marks()[0]!.getAttribute('aria-label')).toBe('91 · prompt 90')
     expect(marks().at(-1)!.getAttribute('aria-label')).toBe('100 · prompt 99')
     expect(marks().every(mark => mark.tabIndex === -1)).toBe(true)
+  })
+
+  it('marks a turn nobody asked for by what it found', async () => {
+    after = [
+      { id: 'o1', role: 'system', text: 'opener', ownTurn: { cause: 'timer' } },
+      { id: 'b1', role: 'assistant', text: 'the build is green' },
+    ]
+    await render()
+    expect(marks().at(-1)!.getAttribute('aria-label')).toBe('101 · the build is green')
   })
 })

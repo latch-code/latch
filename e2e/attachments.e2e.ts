@@ -95,11 +95,13 @@ async function fileMarkOffsets(item: Locator, labelSelector = '.prompt-chip-labe
 }
 async function expectFileMarkAlignment(item: Locator, name: string, labelSelector?: string): Promise<void> {
   if (!MAC_BROWSER) return
+  // Drawn again, a mark has no bounds until its symbol is there: the offsets compared are of one drawing.
+  let offsets!: Awaited<ReturnType<typeof fileMarkOffsets>>
   await expect
-    .poll(async () => Math.abs((await fileMarkOffsets(item, labelSelector)).markToName), { message: `${name} mark to name` })
+    .poll(async () => Math.abs((offsets = await fileMarkOffsets(item, labelSelector)).markToName), { message: `${name} mark to name` })
     .toBeLessThan(1.5)
   if (labelSelector) return
-  const { markToMiddle, nameToMiddle } = await fileMarkOffsets(item)
+  const { markToMiddle, nameToMiddle } = offsets
   expect(Math.abs(markToMiddle), `${name} mark to capsule center (signed offset ${markToMiddle})`).toBeLessThan(0.75)
   expect(Math.abs(nameToMiddle), `${name} name to capsule center (signed offset ${nameToMiddle})`).toBeLessThan(1.5)
 }
@@ -885,7 +887,8 @@ describe('private attachments through the composer', () => {
         }
         await input.press('Escape')
         await input.press('Backspace')
-        const messages = page.locator('.message-user')
+        // The Host's row, which takes the place of the one shown while the request is on its way.
+        const messages = page.locator('.turn .message-user')
         const nextMessage = messages.nth(await messages.count())
         await page.getByRole('button', { name: '发送', exact: true }).click()
         const bubble = nextMessage.locator('.user-bubble')
@@ -1240,7 +1243,7 @@ describe('private attachments through the composer', () => {
       const after = '比较【图 2 · 随附第 1 张】布局'
       await expect.poll(() => promptValue(editor)).toBe(after)
       await expect.poll(() => editor.locator('[data-figure-issue]').count()).toBe(0)
-      await editor.locator('.prompt-chip[data-kind="image"][title="【图 2 · 随附第 1 张】"]').waitFor()
+      await editor.locator('.prompt-chip[data-kind="image"]').filter({ hasText: '【图 2 · 随附第 1 张】' }).waitFor()
       expect(await send.getAttribute('aria-disabled')).toBeNull()
       await send.click()
       await page.getByText('已收到 1 个附件。', { exact: true }).waitFor()
@@ -1480,8 +1483,9 @@ describe('the attach button and @ on every Harness', () => {
           await permission.waitFor({ state: 'hidden' })
         }
         // A browser on the work scope: the line offers sessions at @ and no files, and @ says so instead of staying silent.
+        // `/` belongs to the Harness, which names no command here.
         const input = page.getByRole('textbox', { name: '继续对话', exact: true })
-        expect(await input.getAttribute('aria-placeholder')).toBe('输入消息 · @ 引用会话 · / 选择命令')
+        expect(await input.getAttribute('aria-placeholder')).toBe('输入消息 · @ 引用会话')
         await input.fill('看看 @app')
         await page
           .getByRole('listbox', { name: '引用项目文件', exact: true })

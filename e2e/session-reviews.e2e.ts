@@ -274,17 +274,16 @@ it('drives 1-click cross-agent review, live progress, multi-viewport light/dark 
     await page.getByText('在 count === 0 时显式返回 0', { exact: false }).first().waitFor()
     await page.screenshot({ path: join(OUT, 'applied--1440--light.png'), animations: 'disabled' })
 
-    // Run `/review` with a focus note directly from the composer and verify zero-issues completion card.
-    const textbox = page.locator('.composer .composer-input [role="textbox"]').first()
-    await textbox.click()
-    await textbox.fill('/review 核对除零修复是否完整')
-    await page.keyboard.press('Enter')
+    // `/review` would be this Harness's own: Latch's review starts from the command palette. Verify the zero-issues card.
+    await page.keyboard.press('Meta+k')
+    const commands = page.getByRole('dialog', { name: '命令面板', exact: true })
+    await commands.getByRole('searchbox').fill('请其他 Agent 审查')
+    await commands.getByRole('option', { name: '请其他 Agent 审查', exact: true }).click()
 
     const secondCard = page.locator('.session-review-card').nth(1)
     await secondCard.waitFor({ state: 'visible' })
     await expect.poll(() => secondCard.getAttribute('data-status'), SLOW).toBe('completed')
     await secondCard.getByText('未发现问题', { exact: true }).waitFor()
-    await secondCard.getByText('核对除零修复是否完整', { exact: false }).waitFor()
     await noHorizontalOverflow(page)
     await page.screenshot({ path: join(OUT, 'recheck-clean--1440--light.png'), animations: 'disabled' })
 

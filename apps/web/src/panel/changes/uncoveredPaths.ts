@@ -1,4 +1,4 @@
-import { isSecretPathName, type ChangeStatus, type FileDiff, type Message } from '@latch-code/protocol'
+import { isSecretPathName, opensTurn, type ChangeStatus, type FileDiff, type Message } from '@latch-code/protocol'
 import { diffCounts, previousState } from '../../diff.ts'
 
 const CLI_LOGIN_NAMES = new Set([
@@ -140,21 +140,21 @@ export function foldedDiffSummary(folded: readonly FileDiff[]): { status: Change
 }
 
 /**
- * Filters `messages` to only user turn boundaries and tool messages bearing `diffs`, so assistant streaming text/thinking
+ * Filters `messages` to only the turn boundaries and tool messages bearing `diffs`, so assistant streaming text/thinking
  * deltas and non-edit tool calls preserve reference equality in callers.
  */
 export function filterEditTurnMessages(messages: readonly Message[], previous?: readonly Message[]): readonly Message[] {
   const next: Message[] = []
-  let sawUser = false
+  let sawTurn = false
   for (const message of messages) {
-    if (message.role === 'user' && !message.steered) {
-      sawUser = true
+    if (opensTurn(message)) {
+      sawTurn = true
       next.push(message)
     } else if (message.role === 'tool' && (message.tool?.diffs?.length ?? 0) > 0) {
       next.push(message)
     }
   }
-  if (!sawUser && messages[0] && next[0] !== messages[0]) {
+  if (!sawTurn && messages[0] && next[0] !== messages[0]) {
     next.unshift(messages[0])
   }
   if (previous && previous.length === next.length && next.every((item, index) => item === previous[index])) {

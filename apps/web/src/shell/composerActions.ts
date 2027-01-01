@@ -2,7 +2,7 @@ import { draftConfig, projectFor, thinkingLevels } from '../composerChoice.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { sideQuestionOf, sideQuestionRefusal } from '../conversation/SideQuestion.tsx'
 import { openControlWhenShown } from '../composer/ComposerControl.tsx'
-import { LATCH_ACTIONS, type LatchActionName } from '../composer/latchActions.ts'
+import { hasLatchSlash, LATCH_ACTIONS, type LatchActionName } from '../composer/latchActions.ts'
 import type { SlashAction } from '../composer/slash-options.ts'
 import type { SessionSelectionIntent } from './useSessionController.ts'
 import type { ShellState } from './useShellLayout.tsx'
@@ -43,7 +43,10 @@ const COPY = defineCopy(
   },
 )
 
-/** Call with the input's shell projection: Home's draft is not the session still mounted behind it. */
+/**
+ * Call with the input's shell projection: Home's draft is not the session still mounted behind it. The slash menu gets
+ * them with the built-in Harness only; the command palette offers them for every Harness.
+ */
 export function composerActions(
   shell: ShellState,
   origin: 'slash' | 'palette' = 'slash',
@@ -52,6 +55,7 @@ export function composerActions(
   const { selectedId, current, summary, catalog, submission, access } = shell
   const session = selectedId !== null && current?.summary.id === selectedId && !summary?.personal
   const harness = selectedId === null ? shell.chosenHarness : shell.harnessInfo
+  if (origin === 'slash' && !hasLatchSlash(harness)) return []
   const config = selectedId === null ? draftConfig(harness, shell.choice.config)?.config : current?.config
   const thinking =
     harness?.capabilities.models.owner === 'latch'
@@ -70,8 +74,9 @@ export function composerActions(
     ...(origin === 'slash' ? { consumeDraft: { inputId: shell.inputId, text: submission.readDraft() } } : {}),
     draft,
   })
-  const consume = () => {
-    if (origin === 'slash') shell.setSubmissionDraft('')
+  /** What followed an action that takes no words is the next message: it stays in the input. */
+  const consume = (rest = '') => {
+    if (origin === 'slash') shell.setSubmissionDraft(rest)
   }
   const invoke: Record<LatchActionName, (argument?: string) => void> = {
     clear: () => {
@@ -178,7 +183,7 @@ export function composerActions(
         ...action,
         description: action.label,
         run: argument => {
-          if (action.name !== 'new' && action.name !== 'fork' && action.name !== 'btw') consume()
+          if (action.name !== 'new' && action.name !== 'fork' && action.name !== 'btw') consume('inputHint' in action ? '' : argument)
           invoke[action.name](argument)
         },
         ...(reason[action.name] ? { unavailable: reason[action.name] } : {}),

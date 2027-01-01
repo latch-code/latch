@@ -2,7 +2,7 @@ import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, use
 import { DEFER_WORK_STEPS, messageContainsId, TranscriptHydrationContext, type TranscriptHydration } from './transcriptHydration.ts'
 import { WINDOW_FROM_TURNS, turnHeights, turnIndexOf } from './transcriptWindow.ts'
 import { TurnSlotContext, useTranscriptWindow } from '../hooks/useTranscriptWindow.ts'
-import { Eraser, RotateCcw } from 'lucide-react'
+import { AlarmClock, Eraser, RotateCcw } from 'lucide-react'
 import {
   type Approval,
   type HarnessInfo,
@@ -39,6 +39,7 @@ import {
   liveMessageId,
   outcomeWords,
   liveTurn,
+  ownTurnWords,
   resendText,
   resendWarning,
   runEndLine,
@@ -842,10 +843,10 @@ function groupMask(start: number, end: number, mounted: (index: number) => boole
   return mask
 }
 
-/** A line across the conversation where the session itself changed between two turns. */
-function TimelineDivider({ icon: Glyph, text }: { icon?: typeof Eraser; text: string }) {
+/** A line across the conversation where the session itself changed between two turns, or went on by itself (`messageId`). */
+function TimelineDivider({ icon: Glyph, text, messageId }: { icon?: typeof Eraser; text: string; messageId?: string }) {
   return (
-    <div className="timeline-divider" role="note">
+    <div className="timeline-divider" role="note" data-message-id={messageId}>
       <span>
         {Glyph && <Glyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />}
         {text}
@@ -1138,6 +1139,12 @@ const TurnView = memo(function TurnView({
         <TeamResults message={turn.user} team={teamReturn === true ? undefined : teamReturn} />
       ) : codeReturn && turn.user ? (
         <CodeReturnLine message={turn.user} />
+      ) : turn.user?.ownTurn ? (
+        <TimelineDivider
+          {...(turn.user.ownTurn.cause === 'timer' ? { icon: AlarmClock } : {})}
+          text={ownTurnWords(turn.user.ownTurn.cause)}
+          messageId={turn.user.id}
+        />
       ) : source && turn.user ? (
         <FeishuIncoming source={source} message={turn.user}>
           {userRow}
@@ -1635,13 +1642,15 @@ export const Transcript = memo(function Transcript({
   const summaryOptions = useTurnSummaryOptions(sessionId, changes, active, cardsRevision, records === UNREAD_TURN_CHANGES, refreshChanges)
   const frozen = frozenAt !== undefined
   const engine = demo ? COPY.demo : undefined
+  // Nobody wrote what opened a turn of the Harness's own, so there is nothing to send again.
+  const prompt = tail?.user?.ownTurn ? undefined : tail?.user
   const resendLatest = useStableCallback(() => {
-    if (tail?.user && retry) retry.onResend(resendText(tail.user), tail.user.teamRequest)
+    if (prompt && retry) retry.onResend(resendText(prompt), prompt.teamRequest)
   })
   const hasRetry = Boolean(retry)
   const tailResend = useMemo(
-    () => (!active && hasRetry && tail?.user ? { warning: resendWarning(sideEffects(tail)), onResend: resendLatest } : undefined),
-    [active, hasRetry, tail, resendLatest, locale],
+    () => (!active && hasRetry && tail && prompt ? { warning: resendWarning(sideEffects(tail)), onResend: resendLatest } : undefined),
+    [active, hasRetry, tail, prompt, resendLatest, locale],
   )
   const effectiveRevealId = revealMessageId ?? contextToolMessageId
   const hydration = useMemo<TranscriptHydration>(

@@ -104,7 +104,7 @@ export function stripTerminalEscapes(text: string): string {
 }
 
 /** The runtime's codes are part of the stored output but absent from the rendered text. */
-export const withoutToolOutputCode = (text: string) => text.replace(/(^|\n\n)TOOL_[A-Z_]+:[^\S\n]*/gu, '$1')
+export const withoutToolOutputCode = (text: string) => text.replace(/(^|\n\n)(?:TOOL_[A-Z_]+|QUESTION_CLOSED):[^\S\n]*/gu, '$1')
 
 export function legacyToolRejection(message: Pick<Message, 'state' | 'tool' | 'text'>): boolean {
   return (

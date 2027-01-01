@@ -758,7 +758,13 @@ export function useSubmission({
             sessionId: targetSessionId,
             resent: true,
             ...(override ? { model: override } : {}),
-            ...(followUp === 'queue' ? { queue: true } : clearing.has(targetSessionId) ? { freshContext: true } : {}),
+            ...(followUp === 'queue'
+              ? { queue: true }
+              : followUp === 'steer'
+                ? { steer: true }
+                : clearing.has(targetSessionId)
+                  ? { freshContext: true }
+                  : {}),
           }
         : undefined)
       ?? (targetSessionId === null
@@ -1218,8 +1224,8 @@ export function useSubmission({
     setStay,
     /** While set, a new session this page starts belongs to that 待办 (`POST /work/items/:id/start`), as of that revision. */
     setItem,
-    /** A prompt for the open session that never sat in the input, through the same path; `queue` while it runs. */
-    send: (prompt: Pick<PendingSubmission, 'prompt' | 'teamRequest'>, followUp?: 'queue') => submit(undefined, prompt, followUp),
+    /** A prompt for the open session that never sat in the input, through the same path; `followUp` while it runs. */
+    send: (prompt: Pick<PendingSubmission, 'prompt' | 'teamRequest'>, followUp?: 'queue' | 'steer') => submit(undefined, prompt, followUp),
     // Do not take the main composer's draft, one-shot model or context choices from a side conversation.
     hasNextChoice: (id: string) => !!overrides[id] || clearing.has(id),
     sendFromAside: (id: string, prompt: string) =>

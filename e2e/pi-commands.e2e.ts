@@ -221,7 +221,10 @@ it.skipIf(process.env.LATCH_SLASH_LIVE !== '1' || !binary)(
           .filter({ visible: true })
           .first()
           .click()
-        await page.getByRole('menu', { name: '模型', exact: true }).getByRole('menuitemradio', { name: 'gpt-5.5', exact: true }).click()
+        const models = page.locator(':popover-open')
+        await models.getByRole('tab', { name: 'Latch 网关', exact: true }).click()
+        await models.getByRole('menuitemradio', { name: /^gpt-5\.5/iu }).click()
+        await page.keyboard.press('Escape')
         const first = page.getByRole('textbox', { name: '新会话消息', exact: true })
         await first.fill('Remember the public plan: check the heading, then report.')
         await first.press('Meta+Enter')
@@ -290,14 +293,17 @@ it.skipIf(process.env.LATCH_SLASH_LIVE !== '1' || !binary)(
           expect(running.summary.status).toBe('running')
           expect(running.steer).toBe(true)
           await input.fill('/')
-          expect(await list.getByRole('option').filter({ hasText: '/public-note' }).getAttribute('aria-disabled')).toBe('true')
-          expect(await list.getByRole('option').filter({ hasText: '/skill:public-note' }).getAttribute('aria-disabled')).toBeNull()
+          for (const name of ['/public-note', '/skill:public-note'])
+            expect(await list.getByRole('option').filter({ hasText: name }).getAttribute('aria-disabled')).toBeNull()
+          // An extension's command cannot join the turn: added to it, it waits in the queue.
           const queued = await owner.request(`tasks/${id}/prompt`, {
             method: 'POST',
-            body: { prompt: '/public-note should-not-run', requestId: randomUUID(), queue: true },
+            body: { prompt: '/public-note should-not-run', requestId: randomUUID(), steer: true },
           })
-          expect(queued.status).toBe(409)
-          expect(await queued.json()).toMatchObject({ error: 'command-queued' })
+          expect(queued.status).toBe(202)
+          const [waiting] = (await detail()).queue ?? []
+          expect(waiting?.text).toBe('/public-note should-not-run')
+          expect((await owner.request(`tasks/${id}/queue/${waiting!.id}`, { method: 'DELETE' })).status).toBe(200)
           if (command.includes('skill:'))
             await page.screenshot({ path: `${output}/running-command-availability-390-dark.png`, animations: 'disabled' })
           await input.fill(command)

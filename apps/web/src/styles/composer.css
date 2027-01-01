@@ -2361,6 +2361,111 @@ button.prompt-chip {
 .composer-drawers {
   margin-bottom: calc(var(--sp-8) - var(--stack-gap));
 }
+/* The other name a command was found by, beside its own. */
+.slash-alias {
+  margin-inline-start: var(--sp-8);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+/*
+ * The goal's card, nearest the input. Its place opens by height with the 8px under it inside, so it takes back the
+ * dock's gap; while it moves, the card is cut only at its foot and keeps its shadow.
+ */
+.goal-strip-place {
+  margin-bottom: calc(-1 * var(--stack-gap));
+}
+.goal-strip-place:not([data-settled]) {
+  overflow: visible;
+  clip-path: inset(-32px -32px 0);
+}
+.goal-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-height: 40px;
+  margin-bottom: var(--sp-8);
+  padding: 0 var(--sp-8) 0 0;
+}
+.goal-strip:not(:has(> .goal-strip-actions)) {
+  padding-inline-end: var(--sp-16);
+}
+.goal-strip-text {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--sp-8);
+  min-width: 0;
+  padding: 0;
+  padding-inline-start: var(--sp-16);
+  border: 0;
+  border-radius: var(--modal-radius);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  text-align: start;
+  transition: color var(--m-micro) var(--e-micro);
+}
+.goal-strip-text:is(:hover, [aria-expanded='true']) {
+  color: var(--ink);
+}
+.goal-strip-text > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.goal-strip-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goal-strip-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--sp-4);
+}
+.goal-strip-gap {
+  width: 28px;
+}
+.goal-strip-tip {
+  display: grid;
+  gap: var(--sp-4);
+}
+.goal-strip-whole {
+  display: grid;
+  gap: var(--sp-8);
+  padding: var(--sp-6) var(--sp-8);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui-para);
+  overflow-wrap: anywhere;
+}
+.goal-strip-whole > p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.goal-strip-whole > .goal-strip-reason {
+  color: var(--muted);
+}
+@media (pointer: coarse) {
+  .goal-strip {
+    min-height: 44px;
+    padding-inline-end: var(--sp-4);
+  }
+  .goal-strip-actions {
+    gap: 0;
+  }
+  .goal-strip-gap {
+    width: 44px;
+  }
+}
+@container composer-stack (width < 480px) {
+  .goal-strip {
+    min-height: 44px;
+  }
+  .goal-strip-text {
+    padding-inline-start: var(--sp-12);
+  }
+}
 .clearing-drawer {
   display: flex;
   align-items: center;

@@ -13,6 +13,7 @@ import { requestBoard } from '../board/requests.ts'
 import {
   escapeSecurityText,
   holdsOlder,
+  opensTurn,
   readsProjectFiles,
   type AgentMention,
   type AppSnapshot,
@@ -4223,8 +4224,7 @@ export function useShellLayout({
     if (index < 0 || index !== current.messages.findLastIndex(message => message.id === messageId)) return undefined
     const message = current.messages[index]
     if (!message) return undefined
-    if (kind === 'turn' ? message.role === 'user' && !message.steered : message.role === 'tool' && message.contextToolId !== undefined)
-      return message
+    if (kind === 'turn' ? opensTurn(message) : message.role === 'tool' && message.contextToolId !== undefined) return message
     return undefined
   })
   const canRevealContextRow = useStableCallback(({ sessionId, kind, messageId, resultId }: ContextRow) => {

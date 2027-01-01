@@ -95,7 +95,7 @@ import { writeFor, type AgentWrites } from './useAgentWrites.ts'
 const COPY = defineCopy(
   {
     abilities: '能做的事',
-    unasked: '不先问你',
+    unasked: '不一定先问你',
     waiting: (count: number) => `还有 ${formatNumber(count)} 位没准备好`,
     notReady: '没准备好',
     harnessSettings: '设置 › Harness',
@@ -184,7 +184,7 @@ const COPY = defineCopy(
   },
   {
     abilities: 'Capabilities',
-    unasked: 'Acts without asking',
+    unasked: 'May act without asking',
     waiting: (count: number) => plural(count, { one: '{n} Harness isn’t ready', other: '{n} Harnesses aren’t ready' }),
     notReady: 'Not ready',
     harnessSettings: 'Settings › Harness',
@@ -303,7 +303,7 @@ function Abilities({ candidate }: { candidate: HelperCandidate }) {
 }
 
 /**
- * One candidate: its engine tile and name (with an amber 不先问你 beside the name where it acts without asking first),
+ * One candidate: its engine tile and name (with an amber 不一定先问你 beside the name where it may act without asking first),
  * its one line and what it does. Selectable in place on the single-page creation form.
  */
 function CandidateCard({
