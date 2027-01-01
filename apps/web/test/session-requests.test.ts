@@ -151,6 +151,7 @@ async function open(given: Scene, answer: (path: string, body: Body) => Promise<
   return { calls: (path: string) => writes.filter(write => write.path === path).map(write => write.body) }
 }
 
+const editor = () => EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!
 const button = (name: string) =>
   [...container.querySelectorAll<HTMLButtonElement>('button')].find(
     item => item.getAttribute('aria-label') === name || item.textContent?.trim() === name,
@@ -179,8 +180,11 @@ it('ends a run that will not stop with a second request of its own, and leaves t
   await press('停止')
   expect(container.querySelector('.run-bar')?.textContent).toBe('正在停止·立即结束')
   // Esc Esc is the ordinary stop only.
+  await act(async () => editor().focus())
   for (let turn = 0; turn < 2; turn++)
-    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    await act(async () =>
+      editor().contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+    )
   expect(view.calls('tasks/s1/cancel')).toHaveLength(1)
   await press('立即结束')
   await press('立即结束')
@@ -199,7 +203,6 @@ it('offers no forced stop where the Host has none', async () => {
   expect(vi.mocked(useStopWait).mock.lastCall).toEqual([undefined])
 })
 
-const editor = () => EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!
 const write = (text: string) => act(async () => editor().dispatch({ changes: { from: 0, to: editor().state.doc.length, insert: text } }))
 
 it('lets the Harness of a session at rest start at the first character, at most once a minute', async () => {
