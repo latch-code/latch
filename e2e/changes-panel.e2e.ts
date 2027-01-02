@@ -979,29 +979,25 @@ it.each(['chromium', 'webkit'])(
     const browser = await (engine === 'webkit' ? webkit.launch() : chromium.launch(browserLaunchOptions()))
     try {
       const sessionId = await session(host)
-      const changed = file('src/review.ts', { add: 2 })
-      const detail: FileChangeDetail = {
-        scope: 'turn',
-        turnId: TURN,
-        file: changed,
-        revision: 'long-lines',
-        hunks: [
-          {
-            oldStart: 1,
-            oldLines: 3,
-            newStart: 1,
-            newLines: 4,
-            lines: [
-              { kind: 'context', oldLine: 1, newLine: 1, text: 'function review() {' },
-              { kind: 'remove', oldLine: 2, text: `  const path = "/${'directory/'.repeat(23)}OLD_END"` },
-              { kind: 'add', newLine: 2, text: '  const path = root' },
-              { kind: 'add', newLine: 3, text: `${' '.repeat(48)}const value = "${'x'.repeat(180)}NEW_END"` },
-              { kind: 'context', oldLine: 3, newLine: 4, text: '}' },
-            ],
-          },
-        ],
-      }
-      for (const width of [1440, 768, 390, 320]) {
+      const hunks: FileChangeDetail['hunks'] = [
+        {
+          oldStart: 1,
+          oldLines: 3,
+          newStart: 1,
+          newLines: 4,
+          lines: [
+            { kind: 'context', oldLine: 1, newLine: 1, text: 'function review() {' },
+            { kind: 'remove', oldLine: 2, text: `  const path = "/${'directory/'.repeat(23)}OLD_END"` },
+            { kind: 'add', newLine: 2, text: '  const path = root' },
+            { kind: 'add', newLine: 3, text: `${' '.repeat(48)}const value = "${'x'.repeat(180)}NEW_END"` },
+            { kind: 'context', oldLine: 3, newLine: 4, text: '}' },
+          ],
+        },
+      ]
+      for (const width of [1440, 1280, 768, 390, 320]) {
+        // A later syntax highlight can mask an incorrect first layout. Include plain text with desktop scrollbars.
+        const changed = file(width === 1280 ? 'src/review.txt' : 'src/review.ts', { add: 2 })
+        const detail: FileChangeDetail = { scope: 'turn', turnId: TURN, file: changed, revision: 'long-lines', hunks }
         const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'zh-CN', hasTouch: width < 1024 })
         const page = await context.newPage()
         page.setDefaultTimeout(10_000)
@@ -1034,11 +1030,16 @@ it.each(['chromium', 'webkit'])(
         // A hidden overflow also accepts scrollLeft assignments. Only wheel input proves a reader can get there.
         const reachEnd = async (scroller: Locator, text: Locator) => {
           const box = (await scroller.boundingBox())!
-          // WebKit can change its scrollbar gutters on hover. Measure the settled viewport for each gesture.
-          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-          await settleShell(page)
-          const distance = await scroller.evaluate(el => el.scrollWidth - el.clientWidth)
+          // The file list owns the vertical axis. The code and its scrollbar must both fit the enclosing block.
+          const { distance, overflow, beyond } = await scroller.evaluate(el => ({
+            distance: el.scrollWidth - el.clientWidth,
+            overflow: el.scrollHeight - el.clientHeight,
+            beyond: el.getBoundingClientRect().bottom - el.parentElement!.getBoundingClientRect().bottom,
+          }))
           expect(distance).toBeGreaterThan(0)
+          expect(overflow).toBeLessThanOrEqual(1)
+          expect(beyond).toBeLessThanOrEqual(1)
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
           await page.mouse.wheel(distance, 0)
           await expect.poll(() => scroller.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
           await expect
@@ -1057,7 +1058,6 @@ it.each(['chromium', 'webkit'])(
             .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().left))
           expect(pinned.length).toBeGreaterThan(0)
           expect(pinned.every(x => Math.abs(x - box.x) <= 1)).toBe(true)
-          await settleShell(page)
           await page.mouse.wheel(-distance, 0)
           await expect.poll(() => scroller.evaluate(el => el.scrollLeft)).toBe(0)
         }

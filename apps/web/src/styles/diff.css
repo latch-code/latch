@@ -138,8 +138,14 @@
 }
 .diff-split-side {
   min-width: 0;
-  overflow-x: auto;
   overscroll-behavior-x: contain;
+}
+/* Reserve the track in the horizontal scroller's first layout. In WebKit a late scrollbar can otherwise
+   steal a row's height in a split or extend below the file in a unified review. */
+.diff-split-side,
+.changes-panel:not([data-wrap]) .diff-lines[data-layout='unified'],
+.code-review:not([data-wrap]) .diff-file[data-layout='unified'] .diff-body:has(> .diff-table) {
+  overflow-x: scroll;
 }
 .diff-split-side + .diff-split-side {
   border-left: 1px solid var(--line);
