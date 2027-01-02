@@ -45,7 +45,15 @@ import {
   type TurnTokens,
 } from '../protocol.ts'
 import { ELICITATION_METHOD, privateQuestion } from '../questions.ts'
-import { claudeCommands, refusedReview, withInitNames, withoutTerminal, type ClaudeCommand } from './claude-commands.ts'
+import {
+  claudeCommands,
+  refusedReview,
+  skillNames,
+  withInitNames,
+  withInline,
+  withoutTerminal,
+  type ClaudeCommand,
+} from './claude-commands.ts'
 import { GoalRecord, type ClaudeGoal } from './claude-goal.ts'
 import { RecordWatch } from './claude-record.ts'
 import { decide, normalizeChangeSet, OPTION, permissionOptions, type AskContext } from './claude-permissions.ts'
@@ -654,6 +662,8 @@ interface Session {
   /** The SDK's detailed list, and the names the last `init` gave. */
   listed?: ClaudeCommand[]
   initNames: readonly unknown[]
+  /** What the last `init` named as skills (`withInline`). */
+  skills: ReadonlySet<string>
   terminalCommands: Set<string>
   probe?: Probe
   prompted: boolean
@@ -1222,6 +1232,7 @@ export class ClaudeWire implements AgentWire {
       mode: 'default',
       effort: DEFAULT_EFFORT,
       initNames: [],
+      skills: new Set<string>(),
       terminalCommands: new Set<string>(),
       timers: [],
       pluginErrors: new Set<string>(),
@@ -1334,7 +1345,7 @@ export class ClaudeWire implements AgentWire {
 
   private reportCommands(session: Session): void {
     if (session.probe || this.session !== session || !session.listed) return
-    const commands = withoutTerminal(withInitNames(session.listed, session.initNames), session.terminalCommands)
+    const commands = withInline(withoutTerminal(withInitNames(session.listed, session.initNames), session.terminalCommands), session.skills)
     if (isDeepStrictEqual(session.commands, commands)) return
     session.commands = commands
     this.update(session, { sessionUpdate: 'available_commands_update', availableCommands: commands })
@@ -2526,14 +2537,15 @@ export class ClaudeWire implements AgentWire {
   }
 
   private onInit(session: Session, message: Record<string, unknown>): void {
+    if (Array.isArray(message.skills)) session.skills = skillNames(message.skills)
     if (Array.isArray(message.slash_commands)) {
       const terminal = z.array(text).optional().safeParse(message.terminal_slash_commands)
       if (terminal.success) {
         session.terminalCommands = new Set(terminal.data?.map(name => name.replace(/^\//u, '')))
         session.initNames = message.slash_commands
-        this.reportCommands(session)
       }
     }
+    this.reportCommands(session)
     const answers = consumedIds(message)
     if (answers.length) {
       session.stampsInit = true

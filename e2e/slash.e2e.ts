@@ -1,13 +1,18 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, isAbsolute, join } from 'node:path'
 import { chromium, webkit } from '@playwright/test'
 import { describe, expect, it } from 'vitest'
-import type { TaskDetail } from '@latch-code/protocol'
+import { AGENT_PRESETS, type TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, permissionControl } from './helpers/layout.ts'
 import { promptSelection, promptValue } from './helpers/prompt.ts'
+import { homeInput } from './helpers/workbench.ts'
+
+const claude = process.env.LATCH_CLAUDE_DIRECT_BINARY
 
 describe('slash suggestions in the real composer', () => {
   for (const engine of ['chromium', 'webkit'] as const)
@@ -184,6 +189,19 @@ describe('slash suggestions in the real composer', () => {
               await list.waitFor()
               await input.press('Escape')
               await list.waitFor({ state: 'hidden' })
+              // After other words the same commands are listed. This Harness reads one only as the first word, so
+              // chosen it goes there, the words follow it and nothing is sent.
+              const held = (await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.length
+              await input.fill('检查登录页 /command-000')
+              await list.getByRole('option', { name: /command-000/u, selected: true }).waitFor()
+              await noHorizontalOverflow(page)
+              await page.screenshot({ path: `test-results/slash/after-words-${engine}-${width}-${theme}.png`, animations: 'disabled' })
+              await input.press('Enter')
+              expect(await promptValue(input)).toBe('/command-000 检查登录页 ')
+              expect((await promptSelection(input)).head).toBe('/command-000 检查登录页 '.length)
+              await input.locator('.prompt-chip[data-kind="command"]').waitFor()
+              expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages).toHaveLength(held)
+              await input.fill('')
               if (width === 390) {
                 expect(await input.evaluate(element => element === document.activeElement)).toBe(true)
                 // The permission beside the Harness: inside the line, and its sheet holds the modes.
@@ -200,6 +218,13 @@ describe('slash suggestions in the real composer', () => {
                 await page.screenshot({ path: `test-results/slash/permission-${engine}-${width}-${theme}.png`, animations: 'disabled' })
               }
               if (width === 1440) {
+                // A path after other words is no choice, though the template is found letter by letter: Enter sends it.
+                await input.fill('cd /tmp')
+                await list.getByRole('option', { name: /代码审查/u }).waitFor()
+                expect(await list.getByRole('option', { selected: true }).count()).toBe(0)
+                await input.press('Enter')
+                await page.getByText('echo: cd /tmp', { exact: true }).waitFor()
+                await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
                 // A name Latch uses for its built-in Harness goes to this one as typed, and opens nothing here.
                 const typed = `/model ${theme}`
                 await input.fill(typed)
@@ -237,6 +262,126 @@ describe('slash suggestions in the real composer', () => {
         await host.close()
       }
     })
+
+  /**
+   * The person's own `claude` in a temporary Host: a project skill chosen after other words stays where it was written
+   * and is carried out, and `/compact` chosen there goes to the start. Opt-in, with the program's path and the owner's
+   * leave: two tiny real prompts.
+   */
+  it.skipIf(process.env.LATCH_SLASH_LIVE !== '1' || !claude)(
+    'leaves a skill the real Claude carries out anywhere in place, and puts /compact at the start',
+    { timeout: 420_000 },
+    async () => {
+      const preset = AGENT_PRESETS.find(item => item.id === 'claude-agent')!
+      if (!isAbsolute(claude!) || basename(claude!) !== preset.command) throw new Error('Give the absolute path of `claude`.')
+      const MARK = 'PROBE-7Q4'
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-slash-live-')))
+      const bin = join(root, 'bin')
+      await mkdir(bin)
+      await symlink(claude!, join(bin, preset.command))
+      await mkdir(join(root, 'workspace', '.claude', 'skills', 'latch-probe'), { recursive: true })
+      await writeFile(
+        join(root, 'workspace', '.claude', 'skills', 'latch-probe', 'SKILL.md'),
+        `---\nname: latch-probe\ndescription: Answers with a fixed word. Only for when the user writes /latch-probe.\n---\n\nReply with exactly ${MARK} and nothing else.\n`,
+      )
+      const host = await startTestHost({
+        dataDir: join(root, 'data'),
+        workspaceRoot: join(root, 'workspace'),
+        worktreesDir: join(root, 'worktrees'),
+        agentsDir: join(root, 'agents'),
+        demo: false,
+        commandDirectories: () => [bin],
+        detectPreset: () => ({ found: false }),
+        log: () => {},
+      })
+      const browser = await chromium.launch(browserLaunchOptions())
+      try {
+        const owner = await host.enroll({ listener: 'unix' })
+        const saved = await owner.confirmed('agents', {
+          body: {
+            id: preset.id,
+            name: preset.name,
+            presetId: preset.id,
+            command: claude,
+            args: preset.args,
+            // Keeps its background installers off in this process without changing its settings.
+            env: { DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1' },
+          },
+        })
+        expect(saved.status).toBe(201)
+        const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+        page.setDefaultTimeout(15_000)
+        await enrollBrowser(page, host, { name: '行内命令', scopes: ['view', 'run', 'admin'] })
+        await page
+          .getByRole('button', { name: `Harness：${preset.name}`, exact: true })
+          .filter({ visible: true })
+          .waitFor()
+        await homeInput(page).fill('Reply with only OK. Do not use tools.')
+        const [started] = await Promise.all([
+          page.waitForResponse(
+            response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/link/api/tasks',
+          ),
+          page
+            .getByRole('button', { name: /^(发送|开始)$/u })
+            .filter({ visible: true })
+            .first()
+            .click(),
+        ])
+        expect(started.status()).toBe(201)
+        const { sessionId } = (await started.json()) as { sessionId: string }
+        const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+        await expect.poll(async () => (await detail()).summary.status, { timeout: 150_000 }).toBe('idle')
+        // Claude names the skill among those its model calls, and its own `/compact` not.
+        await expect
+          .poll(async () => (await detail()).commands?.find(command => command.name === 'latch-probe'), { timeout: 30_000 })
+          .toMatchObject({ scope: 'project', inline: true })
+        expect((await detail()).commands?.find(command => command.name === 'compact')).toEqual(
+          expect.not.objectContaining({ inline: true }),
+        )
+
+        const input = page.getByRole('textbox', { name: '继续对话', exact: true })
+        const list = page.getByRole('listbox', { name: '命令与提示模板', exact: true })
+        await input.fill('Do this now: /latch-pr')
+        await list.getByRole('option', { name: /latch-probe/u, selected: true }).waitFor()
+        await input.press('Enter')
+        expect(await promptValue(input)).toBe('Do this now: /latch-probe ')
+        await input.locator('.prompt-chip[data-kind="command"]').waitFor()
+        await mkdir('test-results/slash', { recursive: true })
+        await page.screenshot({ path: 'test-results/slash/live-inline.png', animations: 'disabled' })
+        await input.press('Enter')
+        // The skill's own call may ask first: it is the one call this test allows.
+        await expect
+          .poll(
+            async () => {
+              const allow = page.getByRole('button', { name: '允许', exact: true }).filter({ visible: true })
+              if (await allow.count())
+                await allow
+                  .first()
+                  .click({ timeout: 2_000 })
+                  .catch(() => {})
+              return (await detail()).messages.findLast(message => message.role === 'assistant')?.text ?? ''
+            },
+            { timeout: 180_000, interval: 1_000 },
+          )
+          .toContain(MARK)
+        await expect.poll(async () => (await detail()).summary.status, { timeout: 60_000 }).toBe('idle')
+        expect((await detail()).messages.findLast(message => message.role === 'user')?.text).toBe('Do this now: /latch-probe')
+
+        const sent = (await detail()).messages.length
+        await input.fill('Keep the decisions /compac')
+        await list.getByRole('option', { name: /\/compact/u, selected: true }).waitFor()
+        await input.press('Enter')
+        expect(await promptValue(input)).toBe('/compact Keep the decisions ')
+        await page.screenshot({ path: 'test-results/slash/live-head.png', animations: 'disabled' })
+        expect((await detail()).messages).toHaveLength(sent)
+      } finally {
+        await browser.close()
+        await host.host.close().catch(() => {})
+        await host.close()
+        await rm(root, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('runs Latch’s own actions in a session of the built-in Harness without sending them', async () => {
     const host = await startTestHost()
@@ -280,6 +425,18 @@ describe('slash suggestions in the real composer', () => {
       await search.waitFor()
       expect(await search.inputValue()).toBe('demo')
       await page.keyboard.press('Escape')
+      // After other words an action runs from the list too; what was written is no model filter and stays in the input.
+      await input.fill('接着优化 /mod')
+      // A search is one list without its groups.
+      await page
+        .getByRole('listbox', { name: '命令与提示模板', exact: true })
+        .getByRole('option', { name: /\/model/u, selected: true })
+        .waitFor()
+      await input.press('Enter')
+      await search.waitFor()
+      expect(await search.inputValue()).toBe('')
+      await page.keyboard.press('Escape')
+      await expect.poll(() => promptValue(input)).toBe('接着优化')
       // An action that takes no words leaves those behind it in the input: they are the next message.
       await input.fill('/clear 下一条消息')
       await input.press('Control+Enter')

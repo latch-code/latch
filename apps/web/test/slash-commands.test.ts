@@ -4,7 +4,7 @@ import type { PromptTemplate } from '@latch-code/protocol'
 import { SLASH_MATCH_VECTORS_FILE, testHarness } from '@latch-code/testkit'
 import { emptyCommandList, harnessCommandSource, needsInput, slashMatches, slashOptions } from '../src/composer/SlashCommands.tsx'
 import { hasLatchSlash, latchActionOf } from '../src/composer/latchActions.ts'
-import { matchSlash, pinyinInitials, slashToken } from '../src/composer/slash-match.ts'
+import { matchSlash, pinyinInitials, slashToken, withoutSlashWord } from '../src/composer/slash-match.ts'
 import { forgetStoredDrafts } from '../src/core/sessionDrafts.ts'
 import { suggestionFilterKey } from '../src/composer/SuggestionFilters.tsx'
 import { SlashHistory } from '../src/core/slashHistory.ts'
@@ -24,12 +24,17 @@ describe('advertised slash commands', () => {
     ])
     expect(result[2]).toMatchObject({ text: '$audit ', source: '项目' })
     expect(result[3]).toMatchObject({ text: '/skill:notes ', source: '个人' })
-    expect(slashOptions('请 /audit', [{ name: 'audit' }], [], [], { skills, firstTurn: true })).toMatchObject([
+    // After other words the skill is still taken where it stands; the command is listed too, and goes to the start.
+    const afterWords = slashOptions('请 /audit', [{ name: 'audit' }], [], [], { skills, firstTurn: true })
+    expect(afterWords).toMatchObject([
       { kind: 'skill', label: '$audit', text: '$audit ' },
+      { kind: 'command', label: '/audit', unavailable: true, head: true },
     ])
+    expect(afterWords[0]?.head).toBeUndefined()
     expect(slashOptions('/tmp/audit', [], [], [], { skills })).toEqual([])
     expect(slashOptions('/检', [], [], [], { skills })[0]?.label).toBe('$audit')
-    expect(slashOptions('请 /notes', [], [], [], { skills })).toEqual([])
+    // pi reads `/skill:name` only as the first word: after other words it is listed, and chosen it goes there.
+    expect(slashOptions('请 /notes', [], [], [], { skills })).toMatchObject([{ label: '/skill:notes', head: true }])
     expect(slashOptions('/公开', [{ name: 'skill:notes', description: '读取公开说明' }], [], [], { skills })).toMatchObject([
       { kind: 'skill', label: '/skill:notes', description: '读取公开说明' },
     ])
@@ -68,8 +73,8 @@ describe('advertised slash commands', () => {
     expect(slashOptions('/audit', commands, templates, actions, context, 'template')).toMatchObject([{ text: '审查改动。' }])
     expect(slashOptions('/compact', commands, templates, actions, context, 'template')).toEqual([])
     expect(slashOptions('/mo', commands, templates, actions, context, 'action')).toMatchObject([{ id: 'action:model' }])
-    expect(slashOptions('请 /', commands, templates, actions, context, 'skill')).toEqual([])
-    expect(slashOptions('请 /', commands, templates, actions, context, 'action')).toEqual([])
+    expect(slashOptions('请 /', commands, templates, actions, context, 'skill')).toMatchObject([{ label: '/skill:notes', head: true }])
+    expect(slashOptions('请 /', commands, templates, actions, context, 'action')).toMatchObject([{ id: 'action:model', head: true }])
   })
   it('switches filters by digit position without swallowing editor, input method or unrelated shortcuts', () => {
     const options = [
@@ -124,11 +129,12 @@ describe('advertised slash commands', () => {
     expect(slashOptions('/qksxw', [], [], [{ name: 'clear', description: '清空上下文' }])[0]?.label).toBe('/clear')
   })
   const commands = [{ name: 'init', description: 'Prepare' }, { name: 'audit' }]
-  it('suggests only an initial slash token, filters case-insensitively, and never treats prose or arguments as commands', () => {
+  it('suggests at a slash word anywhere, filters case-insensitively, and never treats arguments as commands', () => {
     expect(slashMatches('/', commands)).toEqual(commands)
     expect(slashMatches('/INIT', commands)).toEqual([commands[0]])
     expect(slashMatches('/init arguments', commands)).toEqual([])
-    expect(slashMatches('explain /audit', commands)).toEqual([])
+    expect(slashMatches('explain /audit', commands)).toEqual([commands[1]])
+    expect(slashMatches('explain /audit now', commands)).toEqual([])
     expect(
       slashMatches(
         '/',
@@ -190,11 +196,39 @@ describe('advertised slash commands', () => {
     expect(listed.at(-1)).toMatchObject({ kind: 'command', label: '/model' })
     expect(slashOptions('/t287x', many, [], []).map(option => option.label)).toEqual(['/team-287'])
   })
-  it('explains a missing /compact only when asked for and limits inline queries to templates', () => {
+  it('explains a missing /compact only when asked for and lists commands after other words too', () => {
     expect(slashOptions('/compact', [], [], [], { session: true })[0]?.unavailable).toBe(true)
     const template = { id: 'audit', name: '检查', content: '检查 $ARGUMENTS', scope: { kind: 'all' as const } }
-    expect(slashOptions('请 /aud', commands, [template]).map(option => option.kind)).toEqual(['template'])
+    expect(slashOptions('请 /aud', commands, [template]).map(option => option.kind)).toEqual(['command', 'template'])
     expect(slashOptions('/audit', commands, [], [], { firstTurn: true })[0]?.description).toBe('第一条消息之后可用')
+  })
+
+  it('says which rows are read only as the first word, so that chosen after other words they go there', () => {
+    const offered = [{ name: 'compact' }, { name: 'frontend-design', scope: 'user' as const, inline: true as const }]
+    const skills = [
+      { name: 'audit', invocation: '$audit' },
+      { name: 'notes', invocation: '/skill:notes' },
+      { name: 'frontend-design', invocation: '/frontend-design' },
+    ]
+    const template = { id: 'check', name: '检查', content: '检查 $ARGUMENTS', scope: { kind: 'all' as const } }
+    const actions = [{ name: 'model', description: '选择模型', run: () => {} }]
+    const listed = slashOptions('先看 /', offered, [template], actions, { skills })
+    expect(listed.map(option => [option.label, option.head ?? false])).toEqual([
+      ['/compact', true],
+      ['$audit', false],
+      ['/skill:notes', true],
+      // A skill its Harness carries out anywhere stays where it is written, as its command says.
+      ['/frontend-design', false],
+      ['/check · 检查', false],
+      ['/model', true],
+    ])
+    expect(slashOptions('先看 /fro', offered, [], [])).toMatchObject([{ label: '/frontend-design', score: 1 }])
+  })
+  it('takes the slash word out of a draft, leaving one space where it stood', () => {
+    expect(withoutSlashWord('帮我总结 /comp', { start: 5, end: 10 })).toEqual({ text: '帮我总结 ', caret: 5 })
+    expect(withoutSlashWord('a /x b', { start: 2, end: 4 })).toEqual({ text: 'a b', caret: 2 })
+    expect(withoutSlashWord('  /x b', { start: 2, end: 4 })).toEqual({ text: 'b', caret: 0 })
+    expect(withoutSlashWord('第一行\n/x\n第三行', { start: 4, end: 6 })).toEqual({ text: '第一行\n\n第三行', caret: 4 })
   })
 
   it('tells an absent report from an empty one and a report with only grouped names', () => {

@@ -13,7 +13,7 @@ import {
 import { CommandCache } from '../src/command-cache.ts'
 import { HARNESS_PROFILES, type HarnessProfile } from '../src/profiles/index.ts'
 import type { CommandPolicy } from '../src/profiles/types.ts'
-import { commandCall, commandText, refusedCommand, type ListedCommand } from '../src/runtime/command-policy.ts'
+import { commandCall, commandText, refusedByWords, refusedCommand, type ListedCommand } from '../src/runtime/command-policy.ts'
 import { createAcpStore, emptyAcpState } from '../src/store.ts'
 import { fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
 import { commitAll } from './helpers/stored.ts'
@@ -80,6 +80,20 @@ describe('the rule that keeps a command from being sent', () => {
     // The menu asks without words: a command that has allowed uses stays in it.
     expect(why('mcp', undefined)).toBeUndefined()
     expect(why('config', undefined)).toBeUndefined()
+  })
+
+  it('says which listed commands some words would refuse, so that none is offered as carried out anywhere', () => {
+    // Only a prompt's first word is asked about: `看看 /review --comment` would go out unasked.
+    expect(refusedByWords(policy, 'review', {})).toBe(true)
+    expect(refusedByWords(policy, 'REVIEW', { scope: 'project' })).toBe(true)
+    expect(refusedByWords(policy, 'mcp', { scope: 'user' })).toBe(true)
+    // A rule about the harness's own command leaves a project's of the name alone, whatever follows it.
+    expect(refusedByWords(policy, 'config', {})).toBe(true)
+    expect(refusedByWords(policy, 'config', { scope: 'project' })).toBe(false)
+    expect(refusedByWords(policy, 'config', { scope: 'project', alias: true })).toBe(true)
+    // One refused whatever follows is not listed at all, and a terminal-only name that is listed has no rule left.
+    for (const name of ['model', 'init']) expect(refusedByWords(policy, name, {})).toBe(false)
+    expect(refusedByWords(undefined, 'review', {})).toBe(false)
   })
 
   it('finds an option wherever it stands among the words', () => {
@@ -150,6 +164,7 @@ describe('the list a session keeps', () => {
       idleOnly: true,
       aliases: ['go'],
       scope: 'project',
+      inline: true,
     }
     expect(readSessionCommands([full])).toEqual([full])
     for (const broken of [
@@ -158,6 +173,7 @@ describe('the list a session keeps', () => {
       { ...full, aliases: ['two words'] },
       { ...full, scope: 'elsewhere' },
       { ...full, idleOnly: false },
+      { ...full, inline: false },
     ])
       expect(readSessionCommands([{ name: 'fine' }, broken])).toBeUndefined()
   })
@@ -287,9 +303,11 @@ describe('a harness’s own commands in a session', () => {
     ])
   })
 
-  it('takes neither another name nor an owner for a command from an ACP agent outside its own profile', async () => {
+  it('takes neither another name, an owner nor where it runs for a command from an ACP agent outside its own profile', async () => {
     const fixture = await fakeAgent({
-      FAKE_ACP_COMMANDS: JSON.stringify([{ name: 'review', scope: 'project', aliases: ['r'], _meta: { path: '/private/x' } }]),
+      FAKE_ACP_COMMANDS: JSON.stringify([
+        { name: 'review', scope: 'project', aliases: ['r'], inline: true, _meta: { path: '/private/x' } },
+      ]),
       FAKE_ACP_SETUP_COMMANDS: '1',
     })
     const bridge = await fixture.open()

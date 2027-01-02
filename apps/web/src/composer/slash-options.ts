@@ -33,7 +33,7 @@ function commandMatch(
 
 export function slashMatches(draft: string, commands: readonly SessionCommand[]): SessionCommand[] {
   const token = slashToken(draft)
-  if (!token?.initial) return []
+  if (!token) return []
   return commands
     .map((command, order) => ({ command, order, score: commandMatch(command, token.query).score }))
     .filter(item => Number.isFinite(item.score))
@@ -45,7 +45,8 @@ export function slashMatches(draft: string, commands: readonly SessionCommand[])
 export interface SlashAction {
   name: string
   description: string
-  run?(argument?: string): void
+  /** `afterWords`: chosen after other words of the draft, which are then the argument. */
+  run?(argument?: string, afterWords?: boolean): void
   text?: string
   unavailable?: string
   inputHint?: string
@@ -62,9 +63,14 @@ export interface SlashOption {
   inputHint?: string
   /** The other name of the command that was typed, which its label does not show. */
   alias?: string
-  run?: (argument?: string) => void
+  run?: (argument?: string, afterWords?: boolean) => void
   unavailable?: true
   source?: string
+  /**
+   * Read only as the message's first word: chosen after other words it goes to the start, and they follow it. Absent for
+   * what the Harness carries out wherever it stands (`SessionCommand.inline`, a `$name` skill) and for a template's text.
+   */
+  head?: true
 }
 
 export type SlashFilter = 'all' | SlashOption['kind']
@@ -96,9 +102,9 @@ export function slashOptions(
   if (!token) return []
   const query = token.query
   const skills = context.skills ?? []
-  const withCommands = token.initial && (filter === 'all' || filter === 'command')
+  const withCommands = filter === 'all' || filter === 'command'
   const withSkills = filter === 'all' || filter === 'skill'
-  const withActions = token.initial && (filter === 'all' || filter === 'action')
+  const withActions = filter === 'all' || filter === 'action'
   // Keep the same deduplication and description fallback even when only one source is visible.
   const skillNames = new Set(withCommands ? skills.map(skill => skill.invocation) : [])
   const byInvocation = new Map<string, SessionCommand>()
@@ -125,27 +131,28 @@ export function slashOptions(
               ...(command.inputHint ? { inputHint: command.inputHint } : {}),
               ...(command.scope ? { source: COMMAND_SCOPE[command.scope] } : {}),
               ...(unavailable ? { unavailable: true as const } : {}),
+              ...(command.inline ? {} : { head: true as const }),
             }
           })
       : []),
-    ...(withSkills ? skills : [])
-      .filter(skill => token.initial || skill.invocation.startsWith('$'))
-      .map(skill => {
-        const command = byInvocation.get(skill.invocation)
-        const description = skill.description ?? command?.description ?? ''
-        const named = score(skill.name, description)
-        const direct = skill.invocation.startsWith('/skill:') ? Math.min(named, score(skill.invocation.slice(1), description)) : named
-        return {
-          id: 'skill:' + skill.invocation,
-          kind: 'skill' as const,
-          label: skill.invocation,
-          description,
-          text: skill.invocation + ' ',
-          ...(command && query ? commandMatch(command, query, direct) : { score: direct }),
-          ...(command?.inputHint ? { inputHint: command.inputHint } : {}),
-          ...(skill.scope ? { source: SKILL_SCOPE[skill.scope] } : {}),
-        }
-      }),
+    ...(withSkills ? skills : []).map(skill => {
+      const command = byInvocation.get(skill.invocation)
+      const description = skill.description ?? command?.description ?? ''
+      const named = score(skill.name, description)
+      const direct = skill.invocation.startsWith('/skill:') ? Math.min(named, score(skill.invocation.slice(1), description)) : named
+      return {
+        id: 'skill:' + skill.invocation,
+        kind: 'skill' as const,
+        label: skill.invocation,
+        description,
+        text: skill.invocation + ' ',
+        ...(command && query ? commandMatch(command, query, direct) : { score: direct }),
+        ...(command?.inputHint ? { inputHint: command.inputHint } : {}),
+        ...(skill.scope ? { source: SKILL_SCOPE[skill.scope] } : {}),
+        // `$name` is found anywhere in a message; a skill taken by a slash is, unless its command says otherwise.
+        ...(skill.invocation.startsWith('$') || command?.inline ? {} : { head: true as const }),
+      }
+    }),
     ...(filter === 'all' || filter === 'template' ? templates : []).map(template => {
       const slug = !RANDOM_ID.test(template.id)
       const description = template.content.split('\n').find(line => line.trim()) ?? ''
@@ -169,6 +176,7 @@ export function slashOptions(
           ...(action.inputHint ? { inputHint: action.inputHint } : {}),
           ...(action.run && !action.unavailable ? { run: action.run } : {}),
           ...(action.unavailable ? { unavailable: true as const } : {}),
+          head: true as const,
         }))
       : []),
   ]
@@ -188,6 +196,7 @@ export function slashOptions(
       text: '/compact ',
       score: score('compact', COPY.compact),
       unavailable: true,
+      head: true,
     })
   return options
     .filter(option => Number.isFinite(option.score))

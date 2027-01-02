@@ -55,10 +55,13 @@ class SessionCommandsTest {
     assertEquals(listOf("/audit", "\$audit", "/skill:notes", "/compact"), found("/").options.map { it.label })
     assertEquals("公开说明", found("/公开").options.single().description)
     val inline = found("请 /aud")
-    assertEquals("没有匹配的技能或提示模板", found("请 /nothing").notice)
-    assertEquals("项目", inline.options.single().scope)
-    assertEquals("请 \$audit ", SlashMenus.complete(inline, inline.options.single(), "请 /aud")?.text)
-    assertTrue(found("请 /notes").options.isEmpty())
+    assertEquals("没有匹配的命令，文字会照常发送", found("请 /nothing").notice)
+    assertEquals(listOf("/audit" to true, "\$audit" to false), inline.options.map { it.label to it.head })
+    val audit = inline.options.last()
+    assertEquals("项目", audit.scope)
+    assertEquals("请 \$audit ", SlashMenus.complete(inline, audit, "请 /aud")?.text)
+    val notes = found("请 /notes")
+    assertEquals(SlashEdit("/skill:notes 请 ", 15), SlashMenus.complete(notes, notes.options.single(), "请 /notes"))
     val alias = found("/shrink").options.single()
     assertEquals(SlashOption.Kind.SKILL, alias.kind)
     assertEquals("/shrink", alias.alias)
@@ -160,6 +163,42 @@ class SessionCommandsTest {
   }
 
   @Test
+  fun aSlashWordAfterOtherWordsListsTheSameAndEachGoesWhereItIsRead() {
+    fun chosen(draft: String, name: String, commands: List<SessionCommand> = listOf(SessionCommand(name)), caret: Int = draft.length): SlashEdit? {
+      val menu = menu(draft, commands = commands, caret = caret)!!
+      return SlashMenus.complete(menu, menu.options.single { it.label == "/$name" }, draft)
+    }
+    // Read only as the first word: it goes to the start, and the caret stays where the person was writing.
+    assertEquals(SlashEdit("/compact 帮我总结 ", 14), chosen("帮我总结 /comp", "compact"))
+    assertEquals("One space stays between the words", SlashEdit("/x a b", 5), chosen("a /x b", "x", caret = 4))
+    assertEquals(SlashEdit("/x b", 3), chosen("  /x b", "x", caret = 4))
+    assertEquals("The line stays", SlashEdit("/x 第一行\n\n第三行", 7), chosen("第一行\n/x\n第三行", "x", caret = 6))
+    // Carried out anywhere: it stays where it was written.
+    val design = listOf(SessionCommand("frontend-design", inline = true))
+    assertEquals(SlashEdit("用 /frontend-design ", 19), chosen("用 /fro", "frontend-design", design))
+
+    val commands = listOf(SessionCommand("compact"), SessionCommand("tidy", inline = true), SessionCommand("plain"))
+    val skills = listOf(SessionSkill("tidy", "/tidy", null, null), SessionSkill("plain", "/plain", null, null), SessionSkill("notes", "\$notes", null, null))
+    val templates = listOf(PromptTemplate("fix", "修复", "修复它"))
+    fun listed(draft: String, context: SlashContext = external) =
+      SlashMenus.menu(draft, draft.length, commands, templates, context, true, skills)!!.options.map { it.label to it.head }
+    val all = listOf("/compact" to true, "/tidy" to false, "/plain" to true, "\$notes" to false, "/fix · 修复" to false)
+    assertEquals(all, listed("先 /"))
+    assertEquals(listed("/"), listed("先 /"))
+    assertEquals(all + SlashAction.entries.map { "/" + it.key to true }, listed("先 /", builtIn))
+    val merged = SlashMenus.menu("先 /tid", 6, commands, templates, external, true, skills)!!
+    assertEquals(SlashEdit("先 /tidy ", 8), SlashMenus.complete(merged, merged.options.single(), "先 /tid"))
+
+    val action = menu("做什么 /bt", builtIn)!!
+    val edit = SlashMenus.complete(action, action.options.single(), "做什么 /bt")!!
+    assertEquals(SlashEdit("/btw 做什么 ", 9), edit)
+    assertEquals(SlashDecision.Open(SlashAction.SIDE_QUESTION, "做什么"), SlashMenus.decide(edit.text, builtIn, isZh = true))
+
+    val missing = menu("先 /compact", commands = listOf(SessionCommand("status")))!!.options.single()
+    assertTrue(missing.unavailable && missing.head)
+  }
+
+  @Test
   fun promptTemplatesKeepTheirScopeAndSelectTheArgument() {
     val templates = PromptTemplate.list(json("""[
       {"id":"fix","name":"修复","content":"\n  \n修复 ${'$'}ARGUMENTS，并补上测试","scope":{"kind":"all"}},
@@ -180,8 +219,8 @@ class SessionCommandsTest {
     assertEquals("\$ARGUMENTS", edit.text.substring(edit.selectionStart, edit.selectionEnd))
     assertTrue(edit.text.startsWith("先看一下 \n  \n修复 "))
     assertEquals("/发布说明", menu("/fbsm", templates = templates)!!.options.single().label)
-    assertEquals("没有匹配的提示模板", menu("看 /nothing", templates = templates)!!.notice)
-    assertEquals("没有可插入的提示模板", menu("看 /")!!.notice)
+    assertEquals("没有匹配的命令，文字会照常发送", menu("看 /nothing", templates = templates)!!.notice)
+    assertEquals("当前会话没有可用的 Harness 命令", menu("看 /")!!.notice)
   }
 
   @Test
@@ -214,6 +253,8 @@ class SessionCommandsTest {
     assertEquals(listOf("ok"), read.map { it.name })
     assertEquals(listOf("fine"), read.single().aliases)
     assertEquals("What misleads is written out", "Runs\\u{202E} it", menu("/", commands = read)!!.options.single().description)
+    val inline = json("""[{"name":"a","inline":true},{"name":"b"},{"name":"c","inline":false},{"name":"d","inline":"true"}]""")
+    assertEquals(listOf(true, false, false, false), SessionCommand.list(inline)!!.map { it.inline })
     assertEquals(500, SessionCommand.list(json((1..600).joinToString(",", "[", "]") { """{"name":"c$it"}""" }))!!.size)
     assertTrue(PromptTemplate.list(json((1..201).joinToString(",", "[", "]") { """{"id":"t$it","name":"n","content":"c","scope":{"kind":"all"}}""" })).isEmpty())
   }

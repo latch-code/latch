@@ -102,10 +102,14 @@ struct SlashReadKey: Equatable {
     @discardableResult func complete(_ menu: PhoneSlashMenu, option: PhoneSlashOption, text: Binding<String>, enabled: Bool) -> Bool {
         guard !composing, let edit = PhoneSlash.complete(menu, optionId: option.id, draft: text.wrappedValue,
             caret: selection.location, enabled: enabled) else { return false }
+        if let between = edit.between { text.wrappedValue = between }
         text.wrappedValue = edit.text
-        selection = NSRange(location: edit.selectionStart, length: edit.selectionEnd - edit.selectionStart)
-        selectionRequest = EditorSelectionRequest(text: edit.text, range: selection)
-        dismiss(edit.text); chosen = nil
+        // A quote that no longer opens the draft is put on its own line, which moves what follows it.
+        let shown = edit.between == nil ? edit.text : text.wrappedValue
+        selection = NSRange(location: max(0, edit.selectionStart + shown.utf16.count - edit.text.utf16.count),
+            length: edit.selectionEnd - edit.selectionStart)
+        selectionRequest = EditorSelectionRequest(text: shown, range: selection)
+        dismiss(shown); chosen = nil
         return true
     }
     func hint(_ text: String, commands: [NativeJSON], harness: NativeJSON, enabled: Bool) -> String? {
@@ -154,8 +158,6 @@ struct SlashSuggestions: View {
     let choose: (PhoneSlashOption) -> Void
     private var emptyMessage: String? {
         guard menu.options.isEmpty, !loading, failure == nil else { return nil }
-        if menu.offersInlineSkills { return "没有匹配的技能或提示模板" }
-        if !menu.token.initial { return menu.token.query.isEmpty ? "没有可插入的提示模板" : "没有匹配的提示模板" }
         if menu.token.query.isEmpty { return nil }
         return menu.namesAction ? "这个动作在当前页面不可用" : "没有匹配的命令，文字会照常发送"
     }

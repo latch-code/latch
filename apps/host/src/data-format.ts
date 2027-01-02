@@ -28,7 +28,8 @@ const current = {
   // and turns the Harness began by itself, which open with a `system` row (16).
   // The sessions of external Harnesses are append-only records, one `.jsonl` each, and a queued message can wait for a
   // time (17).
-  revision: 17,
+  // A session's commands say which of them the Harness carries out anywhere in a message (18).
+  revision: 18,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 

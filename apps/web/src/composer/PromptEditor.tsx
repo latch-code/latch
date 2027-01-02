@@ -892,7 +892,11 @@ function sameSource(a: SourceSnapshot, b: SourceSnapshot): boolean {
   return (
     a.hint === b.hint
     && a.hasOpenReference === b.hasOpenReference
-    && sameList(a.commands, b.commands, (x, y) => x.name === y.name && x.description === y.description && x.inputHint === y.inputHint)
+    && sameList(
+      a.commands,
+      b.commands,
+      (x, y) => x.name === y.name && x.description === y.description && x.inputHint === y.inputHint && x.inline === y.inline,
+    )
     && sameList(a.skills, b.skills, (x, y) => x.invocation === y.invocation && x.name === y.name && x.description === y.description)
     && sameList(a.actions, b.actions, (x, y) => x.name === y.name && x.description === y.description && x.inputHint === y.inputHint)
     && sameList(a.members, b.members, (x, y) => x.token === y.token && x.name === y.name && x.title === y.title)

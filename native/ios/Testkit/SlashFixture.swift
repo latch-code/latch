@@ -75,8 +75,8 @@ func phoneSlashFixture(_ input: Data) throws -> [String: Any] {
           opens("草稿", 2, as: "草稿 /", at: 4),
           PhoneSlash.openSuggestions("🙂", selection: NSRange(location: 1, length: 0)) == nil,
           PhoneSlash.openSuggestions("/", selection: NSRange(location: NSNotFound, length: 0)) == nil,
-          PhoneSlash.menu("正文 /", commands: commands, templates: [], context: context)?.sections == [],
-          PhoneSlash.menu("正文 /", commands: commands, templates: templates, context: context)?.sections == [.template],
+          PhoneSlash.menu("正文 /", commands: commands, templates: [], context: context)?.sections == [.command, .action],
+          PhoneSlash.menu("正文 /", commands: commands, templates: templates, context: context)?.sections == [.command, .template, .action],
           all.sections == [.command, .action]
     else { throw NativeFailure.invalidRecord }
     let native: [NativeJSON] = [.object(["name": .string("compact"), "idleOnly": .bool(true)]), .object(["name": .string("status")])]
