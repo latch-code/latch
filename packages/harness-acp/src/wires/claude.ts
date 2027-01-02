@@ -84,12 +84,14 @@ export interface ClaudeQuery extends AsyncIterable<unknown> {
   setModel(model?: string): Promise<void>
   applyFlagSettings(settings: Record<string, unknown>): Promise<void>
   initializationResult(): Promise<unknown>
+  /** The same asked anew. It registers this query's hooks again and sends open permission requests again. */
+  reinitialize?(): Promise<unknown>
   supportedCommands(): Promise<unknown[]>
   getContextUsage(): Promise<unknown>
   stopTask(taskId: string): Promise<void>
   /** Moves a call Claude waits for to the background. `false`: nothing of that ID runs in the foreground. */
   backgroundTasks?(toolUseId: string): Promise<boolean>
-  /** `applied`: the model and effort in force, whatever set them. */
+  /** `applied`: the model and effort in force, whatever set them; `effective`: the settings every layer adds up to. */
   getSettings?(): Promise<unknown>
   renameSession?(title: string, sessionId: string): Promise<unknown>
   /** Each MCP server of the session and its state. */
@@ -131,6 +133,7 @@ async function sdkQuery(): Promise<ClaudeQueryFunction> {
 const MODE = 'mode'
 const MODEL = 'model'
 const EFFORT = 'effort'
+const FAST = 'fast'
 const DEFAULT_MODEL = 'default'
 const DEFAULT_EFFORT = 'default'
 /** Claude Code's permission modes as the adapter offers them, `auto` only for a model that supports it. */
@@ -167,6 +170,23 @@ const MAX_PLUGIN_ERRORS = 20
 /** How long a process opened just to ask for the limits may take to leave. */
 const USAGE_LEAVE_MS = 25_000
 const MAX_NOTICES = 100
+/** Reading back whether fast mode was taken. */
+const FAST_READ_MS = 10_000
+/** Every SDK session starts with this reason: turning fast mode on is the opt-in. A real obstacle is named instead of it. */
+const FAST_OPT_IN = 'sdk_opt_in_required'
+/** Why Claude did not turn fast mode on, as a person reads it (`FastModeDisabledReason`). */
+const FAST_REASONS: Readonly<Record<string, string>> = {
+  free: '免费方案不支持',
+  extra_usage_disabled: '账号没有开启额外用量',
+  preference: 'Claude 或组织的设置关闭了它',
+  not_first_party: '当前的模型来源不支持',
+  disabled_by_env: '环境变量关闭了它',
+  model_not_allowed: '组织的设置不允许当前模型使用',
+  network_error: 'Claude 没能联网核对',
+  pending: 'Claude 还在核对，请稍后再试',
+}
+/** The reasons that hold for the account or the process, not for one model or one moment. */
+const FAST_LASTING = new Set(['free', 'extra_usage_disabled', 'preference', 'not_first_party', 'disabled_by_env'])
 /** `command_lifecycle` terminal states indicating a queued steer will never execute. */
 const TERMINAL_STEER_FAILURES = new Set(['cancelled', 'canceled', 'discarded', 'refused', 'dropped'])
 /** Content block types that start a tool call (client tools, server tools, and MCP connector tools). */
@@ -227,8 +247,25 @@ const modelInfo = z.object({
   supportsEffort: z.boolean().optional().catch(undefined),
   supportedEffortLevels: z.array(text.max(64)).max(16).optional().catch(undefined),
   supportsAutoMode: z.boolean().optional().catch(undefined),
+  supportsFastMode: z.boolean().optional().catch(undefined),
 })
 type ModelInfo = z.infer<typeof modelInfo>
+/** On the initialize answer, each `init` and each result. */
+const fastReport = z.object({
+  fast_mode_state: z.enum(['off', 'cooldown', 'on']),
+  // One that cannot be read is still a reason against it.
+  fast_mode_disabled_reason: text.max(64).optional().catch('unknown'),
+})
+interface FastMode {
+  state: 'off' | 'cooldown' | 'on'
+  reason?: string
+}
+function readFastMode(raw: unknown): FastMode | undefined {
+  const { data } = fastReport.safeParse(raw)
+  return data && { state: data.fast_mode_state, ...(data.fast_mode_disabled_reason ? { reason: data.fast_mode_disabled_reason } : {}) }
+}
+const fastSetting = z.object({ effective: z.object({ fastMode: z.boolean().optional() }) })
+const authStatus = z.object({ isAuthenticating: z.boolean(), error: text.optional() })
 const initResult = z.object({
   models: z.array(z.unknown()).catch([]),
   commands: z.array(z.unknown()).catch([]),
@@ -657,6 +694,12 @@ interface Session {
   /** The mode before Claude entered plan mode, which its plan offers to go back to. */
   prePlanMode?: string
   effort: string
+  /** Fast mode as Claude reported it last. */
+  fast?: FastMode
+  /** Latch turned it on in the flag layer, which outlives Claude turning it off. */
+  fastAsked?: true
+  /** Claude named a lasting reason against it when it was turned on. */
+  fastRefused?: true
   /** The commands as reported last. */
   commands?: ClaudeCommand[]
   /** The SDK's detailed list, and the names the last `init` gave. */
@@ -789,6 +832,8 @@ export class ClaudeWire implements AgentWire {
   /** The client shows form questions (`clientCapabilities.elicitation.form`): Claude's questions are put to the person. */
   private asks = false
   private lastLogin?: string
+  /** The login the session started on. */
+  private login?: { kind: string; label: string }
   /** Claude's own store, when the Host lets this wire read it. */
   private readonly store?: ClaudeStore
   private settingsRead?: { cwd: string; at: number; read: Promise<ClaudeSettings | undefined> }
@@ -1263,7 +1308,10 @@ export class ClaudeWire implements AgentWire {
     void this.consume(session)
     let init: z.infer<typeof initResult>
     try {
-      init = initResult.parse(await query.initializationResult())
+      const answer = await query.initializationResult()
+      init = initResult.parse(answer)
+      const fast = readFastMode(answer)
+      if (fast) session.fast ??= fast
     } catch (error) {
       await this.closeSession(session)
       const said = error instanceof Error ? error.message : String(error)
@@ -1284,7 +1332,8 @@ export class ClaudeWire implements AgentWire {
       session.listed = claudeCommands(init.commands)
       this.reportCommands(session)
     }
-    this.reportLogin(this.route ? { kind: 'gateway', label: 'Custom model gateway' } : loginOf(init.account))
+    this.login = this.route ? { kind: 'gateway', label: 'Custom model gateway' } : loginOf(init.account)
+    this.reportLogin(this.login)
     // What the session runs now: the route's model, or what the CLI reports (a resumed session keeps its own).
     const used = this.route?.model ?? (await this.contextModel(session))
     const fallbackModel =
@@ -1315,7 +1364,7 @@ export class ClaudeWire implements AgentWire {
   }
 
   /** The login, pushed as the adapter pushes it (`_auth/status_update`), only when it changed. */
-  private reportLogin(login: { kind: string; label: string } | undefined): void {
+  private reportLogin(login: { kind: string; label?: string } | undefined): void {
     if (!login) return
     const key = JSON.stringify(login)
     if (key === this.lastLogin) return
@@ -1325,6 +1374,13 @@ export class ClaudeWire implements AgentWire {
     } catch {
       // A report the runtime cannot take changes nothing here.
     }
+  }
+
+  /** A sign-in that ended, or failed, while the session runs. What Claude printed about it may hold links or codes: never passed on. */
+  private onAuthStatus(message: Record<string, unknown>): void {
+    const { data } = authStatus.safeParse(message)
+    if (!data || data.isAuthenticating || this.route) return
+    this.reportLogin(data.error === undefined ? (this.login ?? { kind: 'account' }) : { kind: 'none' })
   }
 
   private async contextModel(session: Session): Promise<string | undefined> {
@@ -1409,10 +1465,41 @@ export class ClaudeWire implements AgentWire {
     }
   }
 
+  /**
+   * Fast mode as the speed option, by the adapter's ID and values. Offered where Claude could turn it on; once on it is
+   * shown whatever the model. A cooldown is still `on`: Claude goes back to it by itself.
+   */
+  private fastOption(session: Session, model: ModelInfo | undefined, current: boolean): Record<string, unknown> | undefined {
+    const { fast } = session
+    if (!fast || this.route) return undefined
+    const on = current && fast.state !== 'off'
+    const blocked = session.fastRefused || (fast.reason !== undefined && fast.reason !== FAST_OPT_IN)
+    if (!on && (blocked || model?.supportsFastMode !== true)) return undefined
+    // A subscription pays for it beside the plan, even with usage left; a key pays a higher price per token. The name says
+    // so, since a client may show the description only on hover.
+    const plan = !this.login || this.login.kind === 'account'
+    const paused = on && fast.state === 'cooldown'
+    return {
+      type: 'select',
+      id: FAST,
+      category: 'model_config',
+      name: '速度',
+      currentValue: on ? 'on' : 'off',
+      options: [
+        { value: 'off', name: '标准' },
+        {
+          value: 'on',
+          name: paused ? '快速（暂停中）' : plan ? '快速（额外计费）' : '快速（更高单价）',
+          description: plan ? '按额外用量计费' : '按更高单价计费',
+        },
+      ],
+    }
+  }
+
   private perModelOptions(session: Session): Array<{ model: string; options: unknown[] }> {
     return session.models.map(model => {
-      const effort = this.effortOption(session, model)
-      return { model: model.value, options: effort ? [effort] : [] }
+      const options = [this.effortOption(session, model), this.fastOption(session, model, model.value === session.model)]
+      return { model: model.value, options: options.filter(option => option !== undefined) }
     })
   }
 
@@ -1441,7 +1528,83 @@ export class ClaudeWire implements AgentWire {
     options.push({ type: 'select', id: MODEL, category: 'model', name: 'Model', currentValue: session.model, options: models })
     const effort = this.effortOption(session, current)
     if (effort) options.push(effort)
+    const fast = this.fastOption(session, current, true)
+    if (fast) options.push(fast)
     return options
+  }
+
+  /** Claude's own word on fast mode, whoever changed it: the option, its `/fast`, a rate limit, another model. */
+  private noteFast(session: Session, message: Record<string, unknown>): void {
+    const fast = readFastMode(message)
+    if (!fast || message.parent_tool_use_id != null || this.session !== session) return
+    const before = this.options(session)
+    session.fast = fast
+    // Left in the flag layer, it could come back on with another model, and be charged for, with nobody choosing it.
+    if (fast.state === 'off') void this.withdrawFast(session).catch(() => {})
+    const configOptions = this.options(session)
+    if (!isDeepStrictEqual(before, configOptions)) this.update(session, { sessionUpdate: 'config_option_update', configOptions })
+  }
+
+  private async withdrawFast(session: Session): Promise<void> {
+    if (!session.fastAsked) return
+    // `false`, not `null`, which would fall back to the person's saved preference.
+    await session.query.applyFlagSettings({ fastMode: false })
+    session.fastAsked = undefined
+  }
+
+  /** Nothing is waiting for an answer that `reinitialize` would disturb. */
+  private quiet(session: Session): boolean {
+    return !this.turn && session.openAsks === 0
+  }
+
+  private async askFast(session: Session): Promise<FastMode | undefined> {
+    return readFastMode(await this.withTimeout(session.query.reinitialize?.() ?? Promise.resolve(undefined), FAST_READ_MS))
+  }
+
+  private async setFast(session: Session, value: string): Promise<void> {
+    if (value !== 'on' && value !== 'off') throw new RpcError(RPC.invalidParams, 'Unknown value')
+    if (value === 'off') {
+      session.fastAsked = true
+      await this.withdrawFast(session)
+      const read = fastSetting.safeParse(await session.query.getSettings?.())
+      if (!read.success || read.data.effective.fastMode === true) throw new LatchError('没有读到 Claude 已关闭快速模式。')
+      session.fast = { state: 'off' }
+      return
+    }
+    const model = session.models.find(item => item.value === session.model)
+    if (!this.fastOption(session, model, true)) throw new LatchError('Claude 现在不能使用快速模式。')
+    if (!this.quiet(session)) throw new LatchError('Claude 正在工作，空闲后才能打开快速模式。')
+    session.fastAsked = true
+    let fast: FastMode | undefined
+    try {
+      await session.query.applyFlagSettings({ fastMode: true })
+      fast = await this.askFast(session)
+    } finally {
+      // Not read back as on, it must not stay on unseen.
+      if (!fast || fast.state === 'off') await this.withdrawFast(session)
+    }
+    if (fast && fast.state !== 'off') {
+      session.fast = fast
+      return
+    }
+    if (fast?.reason && FAST_LASTING.has(fast.reason)) session.fastRefused = true
+    const why = fast?.reason && FAST_REASONS[fast.reason]
+    throw new LatchError(why ? `Claude 没有打开快速模式：${why}。` : 'Claude 没有打开快速模式。')
+  }
+
+  /** After another model was chosen with fast mode on: whether Claude keeps it is Claude's to say. */
+  private async fastAfterModel(session: Session): Promise<void> {
+    if (!session.fastAsked) return
+    const model = session.models.find(item => item.value === session.model)
+    const fast: FastMode | undefined =
+      model?.supportsFastMode !== true
+        ? { state: 'off' }
+        : this.quiet(session)
+          ? await this.askFast(session).catch(() => undefined)
+          : undefined
+    if (!fast) return
+    session.fast = fast
+    if (fast.state === 'off') await this.withdrawFast(session)
   }
 
   /** The mode Claude is in now, reported to the runtime when it differs from what was last said. */
@@ -1484,6 +1647,9 @@ export class ClaudeWire implements AgentWire {
         await session.query.applyFlagSettings({ effortLevel: null })
         session.effort = DEFAULT_EFFORT
       }
+      await this.fastAfterModel(session)
+    } else if (configId === FAST) {
+      await this.setFast(session, value)
     } else if (configId === EFFORT) {
       // As the adapter: the flag layer's `effortLevel`, cleared with null.
       await session.query.applyFlagSettings({ effortLevel: value === DEFAULT_EFFORT ? null : value })
@@ -1811,6 +1977,7 @@ export class ClaudeWire implements AgentWire {
       case 'user':
         return this.onToolResults(session, message)
       case 'result':
+        this.noteFast(session, message)
         return this.onResult(session, message)
       case 'rate_limit_event':
         session.rateLimit = message.rate_limit_info
@@ -1822,6 +1989,16 @@ export class ClaudeWire implements AgentWire {
         return this.onConversationReset(session)
       case 'system':
         return this.onSystem(session, message)
+      case 'auth_status':
+        return this.onAuthStatus(message)
+      case 'tool_progress':
+        // A command Claude itself waits for is at work. Any other beat may be of background work or a call that is over.
+        if (typeof message.tool_use_id === 'string' && session.foreground.has(message.tool_use_id))
+          this.noteTurnActivity(session, this.turn)
+        return
+      case 'tool_use_summary':
+        // The calls it sums up have rows of their own.
+        return
       default:
         return
     }
@@ -2537,6 +2714,7 @@ export class ClaudeWire implements AgentWire {
   }
 
   private onInit(session: Session, message: Record<string, unknown>): void {
+    this.noteFast(session, message)
     if (Array.isArray(message.skills)) session.skills = skillNames(message.skills)
     if (Array.isArray(message.slash_commands)) {
       const terminal = z.array(text).optional().safeParse(message.terminal_slash_commands)
@@ -2687,7 +2865,8 @@ export class ClaudeWire implements AgentWire {
 
   /** What a command of Claude's own changed that Latch shows, read back from Claude before the turn ends. */
   private async followCommand(session: Session, ran: unknown, command: Turn['command']): Promise<void> {
-    if ((ran !== 'model' && ran !== 'effort') || !command?.args || !session.query.getSettings) return
+    // `/fast` may move the session to a model that has it, with or without a word after it.
+    if (!(ran === 'fast' || ((ran === 'model' || ran === 'effort') && command?.args)) || !command || !session.query.getSettings) return
     const read = appliedSettings.safeParse(await this.withTimeout(session.query.getSettings(), FOLLOW_TIMEOUT_MS).catch(() => undefined))
     if (!read.success || this.session !== session) return
     const { model, effort } = read.data.applied
@@ -2697,6 +2876,9 @@ export class ClaudeWire implements AgentWire {
       // Two rows can stand for one model (`default` and `opus`): the one the person named, where it is that model.
       const named = session.models.find(item => item.value.toLowerCase() === word)
       session.model = named && [named.value, named.resolvedModel].includes(model) ? named.value : (rowFor(session.models, model) ?? model)
+    } else if (ran === 'fast' && model) {
+      if (session.models.find(item => item.value === session.model)?.resolvedModel !== model)
+        session.model = rowFor(session.models, model) ?? model
     } else if (ran === 'effort') {
       // Claude says the level in force, never whether it was chosen, so only the word typed tells its default apart.
       if (word === 'auto') session.effort = DEFAULT_EFFORT

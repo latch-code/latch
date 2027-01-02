@@ -45,8 +45,15 @@ const available = (item: SessionConfigOption['options'][number]) => !item.unavai
 const selectable = (option: SessionConfigOption) =>
   option.id.length <= 128 && usable(option.id) && option.id !== MODE_CONFIG_ID && !option.id.startsWith('~')
 const thinking = (options: Options) => options.find(option => option.category === 'thought_level' && selectable(option))
+/** Claude's fast mode (`fast`: `on` / `off`) costs more than the plan: only a person in the session turns it on, never a dispatch. */
+const paidFast = (option: SessionConfigOption) => option.id === 'fast' && option.options.some(item => item.value === 'on')
 const speeds = (options: Options) =>
-  options.find(option => ['speed', 'fast', 'service_tier'].includes(option.id) && (!option.category || option.category === 'model_config'))
+  options.find(
+    option =>
+      ['speed', 'fast', 'service_tier'].includes(option.id)
+      && (!option.category || option.category === 'model_config')
+      && !paidFast(option),
+  )
 
 function effortChoices(options: Options): DispatchChoice[] {
   return (thinking(options)?.options ?? [])

@@ -151,6 +151,27 @@ describe('resolveRolePick & preset adaptation', () => {
     expect(builtin.pick?.model).toEqual({ providerId: 'openai', model: 'gpt-5.5', effort: 'high' })
   })
 
+  it('never turns on Claude’s paid fast mode for a role that asks for speed', () => {
+    const claude: HarnessInfo = {
+      ...testHarness('claude-agent', { label: 'Claude' }),
+      catalogue: {
+        options: [option('model', 'model', ['sonnet']), option('fast', 'model_config', ['off', 'on'])],
+        perModel: [],
+        reportedAt: '2026-12-10T00:00:00.000Z',
+        source: 'session',
+      },
+    }
+    const picked = resolveRolePick(
+      { ...catalog, harnesses: [...catalog.harnesses, claude] },
+      null,
+      { harnessId: 'claude-agent', speed: 'fast' },
+      place,
+      new Set(['view', 'run']),
+    )
+    expect(picked.harnessId).toBe('claude-agent')
+    expect(picked.pick?.config?.fast).toBeUndefined()
+  })
+
   it('falls back to a ready Harness when the saved Harness is unavailable and drops incompatible config', () => {
     const fallback = resolveRolePick(
       catalog,

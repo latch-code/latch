@@ -9,6 +9,7 @@ import {
   type ServiceModelOptions,
   type SessionConfigOption,
 } from '@latch-code/protocol'
+import { AppError } from '@latch-code/sdk'
 import { clip } from './mapping.ts'
 import type { HarnessProfile } from './profiles/index.ts'
 import type { AcpCatalogue, AcpServiceOptions, StartChoice } from './store.ts'
@@ -36,21 +37,42 @@ export function catalogueReadOf(profile: Pick<HarnessProfile, 'catalogueRead'> |
 /** The options that follow the model: the agent may offer other ones for another model. */
 const followsModel = (option: SessionConfigOption) => option.category === 'thought_level' || option.category === 'model_config'
 
+/**
+ * Claude's fast mode, which costs more than the plan: a person turns it on in an open session, and nothing else does.
+ * So it is kept as off and not to be chosen ahead, whatever the session that reported it runs on.
+ */
+const PAID_FAST = { id: 'fast', off: 'off', on: 'on' } as const
+const isPaidFast = (option: SessionConfigOption) =>
+  option.id === PAID_FAST.id
+  && option.options.some(item => item.value === PAID_FAST.on)
+  && option.options.some(item => item.value === PAID_FAST.off)
+const beforeSession = (option: SessionConfigOption): SessionConfigOption =>
+  isPaidFast(option)
+    ? {
+        ...option,
+        currentValue: PAID_FAST.off,
+        options: option.options.map(item => (item.value === PAID_FAST.on ? { ...item, unavailable: '会话开始后可以打开' } : item)),
+      }
+    : option
+
 const bounded = (options: readonly SessionConfigOption[]): SessionConfigOption[] =>
-  options.slice(0, MAX_OPTIONS).map(option => ({
-    ...option,
-    ...(option.description ? { description: clip(option.description, MAX_DESCRIPTION) } : {}),
-    options: option.options
-      .filter(value => value.value.length <= MAX_VALUE)
-      .slice(0, MAX_VALUES)
-      .map(value => ({
-        value: value.value,
-        name: value.name,
-        ...(value.description ? { description: clip(value.description, MAX_DESCRIPTION) } : {}),
-        ...(value.unavailable ? { unavailable: clip(value.unavailable, MAX_DESCRIPTION) } : {}),
-        ...(value.group ? { group: value.group } : {}),
-      })),
-  }))
+  options
+    .slice(0, MAX_OPTIONS)
+    .map(beforeSession)
+    .map(option => ({
+      ...option,
+      ...(option.description ? { description: clip(option.description, MAX_DESCRIPTION) } : {}),
+      options: option.options
+        .filter(value => value.value.length <= MAX_VALUE)
+        .slice(0, MAX_VALUES)
+        .map(value => ({
+          value: value.value,
+          name: value.name,
+          ...(value.description ? { description: clip(value.description, MAX_DESCRIPTION) } : {}),
+          ...(value.unavailable ? { unavailable: clip(value.unavailable, MAX_DESCRIPTION) } : {}),
+          ...(value.group ? { group: value.group } : {}),
+        })),
+    }))
 
 /** The options that follow the model, filed under the model they were reported with; the newest first. */
 export function withModelOptions(perModel: AcpCatalogue['perModel'], options: readonly SessionConfigOption[]): AcpCatalogue['perModel'] {
@@ -278,6 +300,9 @@ export function startChoices(
         .flatMap(entry => entry.options)
         .find(item => item.id === configId)
         ?.options.find(item => item.value === value)
+    // Whoever starts it, a saved setting or an older client included: refused, not dropped, so nobody takes it for on.
+    if (configId === PAID_FAST.id && value === PAID_FAST.on && (!option || isPaidFast(option)))
+      throw new AppError(400, 'config-value-invalid', '快速模式另外计费，只能在会话开始后由你打开。')
     return {
       configId,
       value,
