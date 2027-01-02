@@ -190,6 +190,9 @@ describe('a wait Codex chose', () => {
   })
 })
 
+/** Shaped like a device credential, and built here so the file holds none. */
+const TOKEN = ['lmg1', 'x'.repeat(43)].join('.')
+
 describe('what Codex says beside its answer', () => {
   const said = (events: unknown[]) => `notices ${JSON.stringify(events)}`
   const hook = (run: Record<string, unknown>) => [
@@ -205,6 +208,56 @@ describe('what Codex says beside its answer', () => {
     expect(codex.lines()).toEqual(['Low disk\nFree some space', '模型从 gpt-a 换成了 gpt-b'])
     await codex.prompt(said([warning, ['guardianWarning', { message: 'Too many refusals' }]]))
     expect(codex.lines().slice(2)).toEqual(['Low disk\nFree some space', 'Too many refusals'])
+  })
+
+  it('says once in a turn that its answer waits for a safety check, and that its review became strict', async () => {
+    const other: string[] = []
+    const updates: Update[] = []
+    const codex = await (
+      await codexHome()
+    ).start(
+      {},
+      {
+        notification: (method, params) =>
+          void (method === 'session/update' ? updates.push((params as { update: Update }).update) : other.push(method)),
+      },
+    )
+    await codex.open()
+    const lines = () =>
+      updates.filter(update => update.sessionUpdate === 'notice').map(({ severity, title, description }) => [severity, title, description])
+    const buffering = (showBufferingUi: unknown, fasterModel: unknown, more = {}) => [
+      'model/safetyBuffering/updated',
+      { model: 'gpt-a', useCases: ['cyber'], reasons: [], showBufferingUi, fasterModel, ...more },
+    ]
+    const strict = ['autoApprovalReview/strictReviewRequired', { startedAtMs: 1 }]
+    await codex.prompt(said([buffering(false, 'gpt-b'), buffering(true, null), buffering(true, 'gpt-b'), strict, strict]))
+    const waits = '安全检查中，正文稍后显示'
+    expect(lines()).toEqual([
+      ['info', waits, undefined],
+      ['info', '自动审阅改为严格审阅', undefined],
+    ])
+    await codex.prompt(said([buffering(true, `gpt-b ${TOKEN}`)]))
+    expect(lines().slice(2)).toEqual([['info', waits, '可换用更快的模型：gpt-b [redacted]']])
+    // Of another turn, of none, or unreadable: nothing, and nothing kept for the turn that follows.
+    await codex.prompt(said([buffering(true, null, { turnId: 'earlier' }), buffering('yes', 7), buffering(true, null, { turnId: null })]))
+    codex.report('model/safetyBuffering/updated', { turnId: 'late', showBufferingUi: true, fasterModel: null })
+    codex.report('autoApprovalReview/strictReviewRequired', {})
+    await codex.prompt('echo one')
+    expect(lines()).toHaveLength(3)
+    // Slowed down for what it flagged: said once a turn, in Codex's own terms; a kind Latch does not know says nothing.
+    const flagged = (verifications: unknown) => ['model/verification', { verifications }]
+    await codex.prompt(
+      said([
+        flagged(['somethingNew']),
+        flagged('trustedAccessForCyber'),
+        flagged(['trustedAccessForCyber']),
+        flagged(['trustedAccessForCyber']),
+      ]),
+    )
+    expect(lines().slice(3)).toEqual([
+      ['warning', '对话被标记为可能涉及网络安全风险，回复可能变慢', '可在 Codex 里申请 Trusted Access for Cyber'],
+    ])
+    expect(other).toEqual([])
   })
 
   it('names a hook that failed or stopped something, and no other', async () => {

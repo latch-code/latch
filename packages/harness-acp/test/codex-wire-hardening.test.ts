@@ -312,6 +312,19 @@ describe('CodexWire hardening', () => {
           && JSON.stringify(row.update.content).includes('hello from bg'),
       ),
     ).toBe(true)
+    internals.onNotification('item/commandExecution/terminalInteraction', {
+      threadId: 'child-bg',
+      turnId: 'bg-turn',
+      itemId: 'bg-cmd',
+      processId: '7',
+      stdin: 'yes\n',
+    })
+    expect(updates.at(-1)?.update).toMatchObject({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'bg-cmd',
+      _meta: { [CODEX_CHILD_META]: { id: 'child-bg' } },
+      content: [{ type: 'content', content: { type: 'text', text: 'hello from bg\n输入：yes' } }],
+    })
     internals.onNotification('item/completed', {
       threadId: 'child-bg',
       turnId: 'bg-turn',

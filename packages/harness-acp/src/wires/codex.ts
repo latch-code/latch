@@ -37,7 +37,7 @@ import {
   type CodexModels,
 } from '../codex-models.ts'
 import { sessionBusy } from '../history.ts'
-import { clip, clipOutput, truncateUnits } from '../mapping.ts'
+import { appendOutput, clip, clipOutput, truncateUnits } from '../mapping.ts'
 import { privateQuestion, suggestedQuestions } from '../questions.ts'
 import { generatedImage, generatedImageNote, savedImagePath } from './codex-images.ts'
 import { codexHooks, hooksReport, type CodexHooks } from './codex-hooks.ts'
@@ -95,7 +95,7 @@ import {
 } from './codex-commands.ts'
 import { commandKey, LeftCommands, type RunningCommand } from './codex-background.ts'
 import { CodexGoal, OBJECTIVE_LIMIT, unsupported } from './codex-goal.ts'
-import { codexNotice, CodexNotices, hookPrompt, LEFT_OUT, type CodexNotice } from './codex-notices.ts'
+import { codexNotice, CodexNotices, hookPrompt, LEFT_OUT, typedText, type CodexNotice } from './codex-notices.ts'
 import { commandOutput, type CommandOutput } from './codex-output.ts'
 import {
   CodexTeam,
@@ -168,6 +168,8 @@ const THREAD_ID = /^[A-Za-z0-9_-]{1,128}$/u
 /** A picture Codex's image tool saved: `<call id>.<png|gif>` (0.170), JPEG and WebP for a later one. */
 const SAVED_IMAGE = /^[A-Za-z0-9_-]{1,200}\.(?:png|gif|jpe?g|webp)$/iu
 const DELETE_MS = 10_000
+/** How many of the model's inputs to a running command its row shows. */
+const TYPED = 10
 /** One-time answers only: Codex's `acceptForSession` and policy amendments would outlive the person's choice. */
 const ASK_OPTIONS = [
   { optionId: 'accept', name: '允许', kind: 'allow_once' },
@@ -809,10 +811,10 @@ export class CodexWire implements AgentWire {
     (method, params, timeoutMs) => this.send(method, params, timeoutMs),
     work => this.update({ sessionUpdate: BACKGROUND_UPDATE, work }, true),
   )
-  /** Command output so far, per item. */
+  /** Command output so far, per item. `typed`: what the model last typed into it, kept apart so that it cuts no credential in two. */
   private readonly output = new Map<
     string,
-    { printed?: CommandOutput; turnId?: string; phase: 'delta' | 'started' | 'settled'; hasOutput?: true }
+    { printed?: CommandOutput; typed?: string[]; turnId?: string; phase: 'delta' | 'started' | 'settled'; hasOutput?: true }
   >()
   /** Calls a person answered: what Codex then reports declined was their choice, not Codex's refusal. */
   private readonly answered = new Set<string>()
@@ -2820,22 +2822,33 @@ export class CodexWire implements AgentWire {
     this.writing.set(id, { kind })
   }
 
-  /** `held`: what was printed while the thread's parentage was being checked, in place of a delta. */
-  private commandOutput(params: Record<string, unknown>, child?: string, held?: CommandOutput): void {
-    if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
+  /**
+   * More of a running command's row: a piece of its output, or what the model typed into it (`typed`), under the output.
+   * `held`: what was printed while the thread's parentage was being checked, in place of a delta.
+   */
+  private commandOutput(params: Record<string, unknown>, child?: string, held?: CommandOutput, typed?: string): void {
+    const delta = typed === undefined ? params.delta : ''
+    if (typeof delta !== 'string' || typeof params.itemId !== 'string') return
     const toolCallId = clip(params.itemId, 512)
     const call = commandKey(child ?? this.threadId, toolCallId)
     const previous = this.output.get(call)
     const turnId = typeof params.turnId === 'string' ? params.turnId : undefined
     const activeChild = child !== undefined && this.team?.hasActiveMember(child) === true
     const left = this.left.has(call)
-    if ((!this.turn && !activeChild && !left) || previous?.phase === 'settled' || (child && !previous)) return
+    if ((!this.turn && !activeChild && !left) || previous?.phase === 'settled' || ((child || typed) && !previous)) return
     const current = child ? previous?.turnId : this.turn?.id
     if (!left && turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
-    const hasOutput = previous?.hasOutput || params.delta.length > 0 ? (true as const) : undefined
-    const printed = held ?? commandOutput(params.delta, previous?.printed)
+    const hasOutput = previous?.hasOutput || delta.length > 0 ? (true as const) : undefined
+    const printed = held ?? commandOutput(delta, previous?.printed)
+    const entries = typed ? [...(previous?.typed ?? []), typed].slice(-TYPED) : previous?.typed
+    // Cut as one text with the output, so that what is left out of a long one is counted once.
+    const gap = !printed.shown || printed.shown.endsWith('\n') ? '' : '\n'
+    const shown = entries
+      ? appendOutput(printed.kept, `${redactKnownSecrets(printed.open)}${gap}${entries.join('\n')}`).text
+      : printed.shown
     this.output.set(call, {
       printed,
+      ...(entries ? { typed: entries } : {}),
       turnId: previous?.turnId ?? turnId,
       phase: previous?.phase ?? 'delta',
       ...(hasOutput ? { hasOutput } : {}),
@@ -2846,12 +2859,18 @@ export class CodexWire implements AgentWire {
           sessionUpdate: 'tool_call_update',
           toolCallId,
           status: 'in_progress',
-          content: [{ type: 'content', content: { type: 'text', text: printed.shown } }],
+          content: [{ type: 'content', content: { type: 'text', text: shown } }],
         },
         child,
       ),
       left,
     )
+  }
+
+  /** Codex reports it with the command's own item, after what the command printed in answer. */
+  private commandTyped(params: Record<string, unknown>, child?: string): void {
+    const typed = typedText(params.stdin)
+    if (typed) this.commandOutput(params, child, undefined, typed)
   }
 
   /** A subagent's update or ask, marked so that the runtime shows it as the subagent's (`profiles/codex.ts`). */
@@ -3015,6 +3034,7 @@ export class CodexWire implements AgentWire {
         if (!done) {
           this.output.set(call, {
             ...(prior?.printed ? { printed: prior.printed } : {}),
+            ...(prior?.typed ? { typed: prior.typed } : {}),
             ...(prior?.hasOutput ? { hasOutput: true } : {}),
             turnId: turnId ?? prior?.turnId,
             phase: 'started',
@@ -3615,6 +3635,7 @@ export class CodexWire implements AgentWire {
       if ((method === 'item/started' || method === 'item/completed') && isRecord(params.item))
         this.item(this.threadId, params.item, method === 'item/started' ? 'started' : 'completed', child, mcp, params.turnId)
       if (method === 'item/commandExecution/outputDelta') this.commandOutput(params, child)
+      if (method === 'item/commandExecution/terminalInteraction') this.commandTyped(params, child)
       // Its review model's decisions on the subagent's calls are rows of the subagent's, recorded as any review is.
       if (method === 'item/autoApprovalReview/started' || method === 'item/autoApprovalReview/completed')
         this.review(params, method.endsWith('completed'), child)
@@ -3701,6 +3722,17 @@ export class CodexWire implements AgentWire {
       case 'item/commandExecution/outputDelta':
         this.commandOutput(params)
         return
+      case 'item/commandExecution/terminalInteraction':
+        this.commandTyped(params)
+        return
+      case 'model/safetyBuffering/updated':
+      case 'model/verification':
+      case 'autoApprovalReview/strictReviewRequired': {
+        const ours = typeof params.turnId === 'string' && (params.turnId === turn?.id || params.turnId === turn?.review?.started)
+        const notice = ours ? codexNotice(method, params) : undefined
+        if (notice) this.notices.add(notice, method)
+        return
+      }
       case 'item/started':
       case 'item/completed':
         if (isRecord(params.item) && params.item.type === 'contextCompaction' && (!turn?.id || params.turnId !== turn.id)) return
