@@ -235,7 +235,11 @@ export const antigravityProfile: HarnessProfile = {
     swarm: '并行任务',
   },
   keepLeadingSlashCommand: true,
-  // Checked on 1.6.7: `/goal` in a quoted line began a goal, and did not with a zero-width space behind the slash.
+  // Checked on 1.6.7: `/goal` after other words on its line, on a line of its own and in a quoted line began a goal, and
+  // did not with a zero-width space behind the slash; `/usage` after other words got the model's reply, not the usage.
+  // It lists none of the names refused above for a login, folders, extensions, sending out or settings, and `/add-dir`
+  // on a line of its own after other words added no folder. Only a prompt's first word is asked about: a listed command
+  // of such a name that a project or plugin adds is not refused after other words.
   commandsAnywhere: [
     'agy-customizations',
     'antigravity-guide',

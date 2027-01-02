@@ -91,3 +91,13 @@ export function slashToken(
   if (caret < draft.length && /[^\s]/u.test(draft[caret]!)) return undefined
   return { query: matched[2]!.toLowerCase(), start, end: caret, initial: start === 0 }
 }
+
+/**
+ * The draft without the slash word at `token`, and where that word stood in it: what a command read only as a message's
+ * first word is followed by once it is put there. One space stays where the word stood between two.
+ */
+export function withoutSlashWord(draft: string, token: { start: number; end: number }): { text: string; caret: number } {
+  const before = draft.slice(0, token.start).trimStart()
+  const after = draft.slice(token.end)
+  return { text: before + (!before || /\s$/u.test(before) ? after.replace(/^[ \t]/u, '') : after), caret: before.length }
+}

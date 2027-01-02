@@ -30,7 +30,7 @@ export interface PromptMark {
 export interface PromptCatalogue {
   browserAnchors?: readonly { text: string; label: string; hasNote?: boolean }[] | undefined
   figureIssues?: Readonly<Record<string, FigureWarning>> | undefined
-  commands?: readonly Pick<SessionCommand, 'name' | 'description' | 'inputHint'>[] | undefined
+  commands?: readonly Pick<SessionCommand, 'name' | 'description' | 'inputHint' | 'inline'>[] | undefined
   skills?: readonly SessionSkill[] | undefined
   /** Latch's own slash actions, run by the page and never sent. */
   actions?: readonly { name: string; description?: string; inputHint?: string }[] | undefined
@@ -41,8 +41,9 @@ export interface PromptCatalogue {
 /**
  * Marks only what will be read as a token. `$name` skills follow the Codex wire (`(?:^|\s)(\$\S+)`, an exact catalogue
  * hit), so `请$skill` or `$skill。` stay text there and here. A Harness command or a `/skill:name` is the draft's first
- * word (the Host's `^\/(\S+)`, the menu's `initial`); a Latch action may follow leading space and use `／`, as
- * `latchActionOf` reads it. Anything else, including unknown names, paths and URLs, stays plain.
+ * word (the Host's `^\/(\S+)`, the menu's `initial`), and one the Harness carries out anywhere (`SessionCommand.inline`)
+ * is marked wherever it stands alone; a Latch action may follow leading space and use `／`, as `latchActionOf` reads it.
+ * Anything else, including unknown names, paths and URLs, stays plain.
  */
 export function promptMarks(text: string, catalogue: PromptCatalogue): PromptMark[] {
   const marks: PromptMark[] = []
@@ -94,6 +95,18 @@ export function promptMarks(text: string, catalogue: PromptCatalogue): PromptMar
     const mark = skill(match.index + match[1]!.length, match[2]!)
     if (mark) marks.push(mark)
   }
+  if (catalogue.commands?.some(item => item.inline))
+    for (const match of text.matchAll(/(?<=\s)\/(\S+)(?=\s|$)/gu)) {
+      const command = catalogue.commands.find(item => item.inline && item.name === match[1])
+      if (command)
+        marks.push({
+          start: match.index,
+          end: match.index + match[0].length,
+          kind: 'command',
+          name: command.name,
+          ...(command.description ? { description: command.description } : {}),
+        })
+    }
   for (const member of catalogue.members ?? [])
     for (let start = text.indexOf(member.token); start >= 0; start = text.indexOf(member.token, start + 1)) {
       const end = start + member.token.length

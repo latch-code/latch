@@ -182,9 +182,12 @@ export function composerActions(
       {
         ...action,
         description: action.label,
-        run: argument => {
-          if (action.name !== 'new' && action.name !== 'fork' && action.name !== 'btw') consume('inputHint' in action ? '' : argument)
-          invoke[action.name](argument)
+        run: (argument, afterWords) => {
+          // After other words a model filter is not what they are: they stay in the input as the next message.
+          const kept = action.name === 'model' && afterWords
+          if (action.name !== 'new' && action.name !== 'fork' && action.name !== 'btw')
+            consume('inputHint' in action && !kept ? '' : argument)
+          invoke[action.name](kept ? undefined : argument)
         },
         ...(reason[action.name] ? { unavailable: reason[action.name] } : {}),
       },

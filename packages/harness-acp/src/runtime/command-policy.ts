@@ -65,12 +65,27 @@ export function refusedCommand(
   listed: ListedCommand,
 ): CommandRule | undefined {
   const key = commandKey(policy, name)
-  return policy?.refused?.find(rule => {
-    if (!rule.names.includes(key) || !ruleApplies(rule, args)) return false
-    if (ALWAYS.has(rule.why)) return true
-    if (rule.why === 'terminal') return listed === 'absent'
-    return typeof listed === 'string' || !listed.scope || listed.alias === true
-  })
+  return policy?.refused?.find(rule => rule.names.includes(key) && ruleApplies(rule, args) && holdsFor(rule, listed))
+}
+
+/** Whose command a rule is about: everyone's of the name, or only the harness's own. */
+function holdsFor(rule: CommandRule, listed: ListedCommand): boolean {
+  if (ALWAYS.has(rule.why)) return true
+  if (rule.why === 'terminal') return listed === 'absent'
+  return typeof listed === 'string' || !listed.scope || listed.alias === true
+}
+
+/**
+ * Some words after a listed command would keep it from being sent. Only a prompt's first word is asked about, so such a
+ * command is never offered as one the harness carries out anywhere (`SessionCommand.inline`).
+ */
+export function refusedByWords(policy: CommandPolicy | undefined, name: string, listed: ReportedCommand): boolean {
+  const key = commandKey(policy, name)
+  return (
+    policy?.refused?.some(
+      rule => rule.names.includes(key) && (rule.only ?? rule.except ?? rule.anywhere) !== undefined && holdsFor(rule, listed),
+    ) === true
+  )
 }
 
 const WHY: Readonly<Record<CommandRefusal, string>> = {

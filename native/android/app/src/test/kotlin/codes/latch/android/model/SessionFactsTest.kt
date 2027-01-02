@@ -259,6 +259,11 @@ class SessionFactsTest {
     composer.follow()
     assertEquals("the echo of its own words moves nothing", 8, composer.caret)
 
+    composer.replace("先看看 /rev")
+    composer.place(SlashMenus.complete(menu()!!, menu()!!.options.first(), composer.text)!!)
+    assertEquals("/review 先看看 ", draft)
+    assertEquals("the caret stays behind the words already written", 12, composer.caret)
+
     composer.replace("/notes")
     composer.place(SlashMenus.complete(menu()!!, menu()!!.options.single { it.label.startsWith("/notes") }, composer.text)!!)
     assertEquals("Sum up \$ARGUMENTS for me", draft)

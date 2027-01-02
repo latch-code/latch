@@ -20,6 +20,11 @@ sources:
 外部 Harness 的会话里，`/` 只属于这个 Harness：菜单只列它报告的命令与技能，命令也由它执行。Latch 自己的动作（清空、旁支提问、分叉、选模型、审查等）只在内置 Harness 里以 `/` 出现（网页 `hasLatchSlash`，iPhone `PhoneSlash.hasActions`，Android `SlashHarnesses.builtIn`），外部会话用按钮、会话菜单与命令面板。
 
 - **清单**：校验 `available_commands_update` / `availableCommands`（最多读 5,000 项，空表撤旧，全部不合格时保留旧表），由 `boundSessionCommands` 收成 ≤ 500 条、≤ 64 KiB：Harness 自带的在前，其次是项目与个人的，最后是插件与 MCP 的；放不下时先一起缩短说明，再舍去末尾。别名 `aliases` 与来源 `scope`（`project`、`user`、`plugin`、`mcp`，缺省为 Harness 自带）只取自 Latch 自己的线路或预设的 `readCommand`，其他 Agent 自述的不采信。清单没说的参数提示与「仅空闲可用」由预设的 `commandInputHints`、`idleCommands` 补上。
+- **位置**：各端在草稿任意位置的 `/` 之后都列出同一份清单，选中后放在哪里取决于 Harness 怎样读它。
+  - `SessionCommand.inline` 标出 Harness 在消息任意位置都会执行的命令，选中后留在原处，网页输入框里也画成命令块。目前只有 Claude 报告：取自会话 `init` 的 `skills` 名单，写在句中时由模型调用，带 `disable-model-invocation` 的也照常执行（已在 2.1.358 上核对）。`idleOnly` 的命令，以及拒发规则按参数细分的命令（如 `/code-review --comment`，`refusedByWords`）不标：拒发只检查消息开头的命令。其他 Agent 自述的 `inline` 不采信；Antigravity 在消息任意位置执行它列出的命令（`commandsAnywhere`），但 Latch 只把消息开头的命令当命令处理，所以不标（见下文 Antigravity 一条）。`$name` 技能同样留在原处。
+  - 其余命令与 `/name` 技能只在消息开头才被读作命令：在其他文字之后选中时，它被放到草稿开头，已写的文字接在后面，光标留在原来书写的位置。Latch 不改写已发出的消息，手打在句中而没有选中的这类名字仍按普通文字发送。Antigravity 例外：它列出的命令手打在句中也会被它执行，Latch 仍把这条消息当普通消息处理。
+  - 内置 Harness 里 Latch 自己的动作：网页与桌面在任意位置选中即执行，已写的文字是它的参数，不收文字的动作（含选模型）把它们留在输入框。手机上选中只把动作写到草稿开头，发送时执行（iOS 外接键盘的回车直接执行，`/model` 除外）；手机上 `/model` 之后的文字仍按筛选词处理，尚未像网页那样留在输入框。
+  - 在其他文字之后，回车只选中名字、前缀、词首或拼音首字母对得上的一行，否则照常发送（`cd /tmp`）。Android 不预选。
 - **发送**：以 Harness 已知的命令、别名或 `/name` 技能开头的消息单独发出，不附人物 brief、交接说明、换号记录或带队首条任务，这些留给下一条普通消息；只从首块文字认命令的 Harness（`keepLeadingSlashCommand`）则把这些附在命令之后，`commandsWithoutContext` 里的除外。路径或它不认识的词按普通文字发送。命令正常结束却没有任何内容时写一行「命令已执行，没有返回内容。」，压缩命令（`silentCompactCommand`）则补记一行压缩；普通消息之后一行内容也没有、计划、目标与模式也没变时写「没有返回内容」，结果仍是完成。运行中发出的命令排队，本轮结束后单独成轮；线路标明能在运行中执行的（`steerCommands`，如 `/goal`）立即交给 Harness。`idleOnly` 命令走 Harness 的原生请求。
 - **发送前停止。** 初始化期间取消会撤回尚未发送的提示。若因此停止独占的启动进程，等待它退出后才确认取消并允许重试。共享预热不受影响。恢复已有会话时若要替换卡住的进程，也先等它退出。
 - **没人停止却结束**：Harness 自己以 `cancelled` 结束一轮时结果不变，另写一行「… 自己取消了这一轮」，`cancelReason` 读得到原因（Grok 的 hook）就附上；用户在这一轮拒绝过审批，或让它执行过清除目标一类命令时不写。
@@ -33,7 +38,7 @@ sources:
 - **状态跟随**：命令改变了模型、思考、模式、标题、会话或目标时，Latch 以 Harness 随后的报告为准更新显示，不按命令文字推测。
 - **名称同步**：在 Latch 里改名后，若线路支持（`AgentWire.renames`，ACP 需声明 `sessionCapabilities.title`），在会话已打开时立即、否则在下一轮结束后把名字交给 Harness；对方不接受只记日志。Harness 报告的标题不覆盖手动起的名字；人用 Harness 自己的命令改名（`CommandPolicy.renames`）时，则以新名字为准。
 - **草稿的双层缓存**：`POST /agents/:id/commands`（`view`，**纯读缓存绝不起 CLI**）优先取同项目、同真实目录 `dev`/`inode`、同完整 `launchHash` 的最新公开普通会话缓存 `harness-commands.json`（0600，≤ 64 份 / 2 MiB，`source=previous-session`），未命中或来源转私有时回退 `acp-store/` 定义级 `ownCommands`（`source=harness`）。
-- **原生技能目录**：`TaskDetail.skills` 与草稿目录仅下发公开的 `name`、`invocation`、`description` 与 `scope`（≤ 200 项 / 64 KiB，绝不含本地路径或正文），Web、iOS 与 Android 均按原始调用名补全（Codex `$name`、pi `/skill:name` 与 `/name`）。行内只提供 `$name` 技能和提示模板。技能与命令调用名相同时合成一行，保留别名与参数提示，选中只更新草稿。Web 另按 `prompt-tokens.ts` 渲染令牌块。
+- **原生技能目录**：`TaskDetail.skills` 与草稿目录仅下发公开的 `name`、`invocation`、`description` 与 `scope`（≤ 200 项 / 64 KiB，绝不含本地路径或正文），Web、iOS 与 Android 均按原始调用名补全（Codex `$name`、pi `/skill:name` 与 `/name`）。`$name` 技能与提示模板写在光标处，`/` 开头的技能按上文「位置」处理。技能与命令调用名相同时合成一行，保留别名、参数提示与 `inline`，选中只更新草稿。Web 另按 `prompt-tokens.ts` 渲染令牌块。
 
 ## 命令改变权限档
 
@@ -98,7 +103,7 @@ sources:
   - 握手时请求它的会话事件（`github.com/copilot/sessionEvent`），由此得知子 Agent 各做了什么、它自己开始的轮次、每次模型调用的用量与错误。模型服务出错的轮次记为失败。
   - 停止时若主 Agent 正在等一个子 Agent，只有关闭会话才能停下它：进程随之结束，定时器与后台命令一起结束，下一条消息重新打开会话。其他情况下停止不影响定时器与后台命令。
   - 设有定时器（`/after`、`/every`）或后台命令时进程最多保留 7 天，停止之后、到下一条消息之前不再为定时器保留。机器接口没有列出或取消定时器的命令。
-- **Antigravity**：命令清单由它报告，名字区分大小写；`/compact` 与 `/usage` 只在空闲时单独发送，其余命令之后附上人物 brief 等内容。它在提示词任何位置找单独出现的命令（`commandsAnywhere`），所以 Latch 附加的内容里，命令名的斜杠后插入零宽空格；人写的文字不变。只能从会话末尾分叉。子 Agent 见[归属与转录](sessions-and-mapping.md#子-agent)。
+- **Antigravity**：命令清单由它报告，名字区分大小写；`/compact` 与 `/usage` 只在空闲时单独发送，其余命令之后附上人物 brief 等内容。它在提示词任何位置找单独出现的命令（`commandsAnywhere`），所以 Latch 附加的内容里，命令名的斜杠后插入零宽空格；人写的文字不变。在 1.6.7 上核对：句中同一行、单独一行与引用行里的 `/goal` 都会开始目标；句中的 `/usage` 得到的是模型的回答，不是用量；拒发表里涉及登录、文件夹、扩展、外发与设置的名字它都不列出，写在句中单独一行的 `/add-dir` 没有加入文件夹。Latch 只把消息开头的命令当命令处理：手打在句中的命令不单独发送，运行中按追加送出，随后的换档也不按人输入的命令处理；拒发同样只检查开头，项目或插件定义并被它列出的同名命令写在句中不会被拒发（已知限制）。只能从会话末尾分叉。子 Agent 见[归属与转录](sessions-and-mapping.md#子-agent)。
 - **Cursor**：见 [Cursor 的两条路线](claude-and-cursor.md#cursor-的-sdk-路线与-acp-路线)。
 
 以下各家没有在真实程序上核对，规则来自它们的源码或文档，档位都不能独立读回。它们的委派调用显示为子 Agent 行（`profiles/long-tail-subagents.ts`）；Hermes 的 `delegate_task`、Kimi 的 `AgentSwarm` 与 OMP 一次派出多个的调用仍是一行工具，Kiro 与 Auggie 怎样报告子 Agent 没有资料。

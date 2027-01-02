@@ -3,6 +3,8 @@ package codes.latch.core
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 /** A command the session's Harness listed (`SessionCommand`). What goes out is `/name`, however it is shown. */
 data class SessionCommand(
@@ -13,6 +15,8 @@ data class SessionCommand(
   val aliases: List<String> = emptyList(),
   /** Null: the Harness's own. */
   val scope: Scope? = null,
+  /** The Harness carries it out wherever it stands alone in a message. Otherwise only as the message's first word. */
+  val inline: Boolean = false,
 ) {
   enum class Scope(val key: String, private val zh: String, private val en: String) {
     PROJECT("project", "项目", "Project"),
@@ -38,6 +42,7 @@ data class SessionCommand(
         name, description, hint,
         aliases = (command["aliases"] as? JsonArray).orEmpty().take(16).mapNotNull { it.strOrNull()?.takeIf { alias -> alias.length in 1..100 } },
         scope = command["scope"]?.strOrNull()?.let { key -> Scope.entries.firstOrNull { it.key == key } },
+        inline = (command["inline"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true,
       )
     }
 
@@ -182,6 +187,8 @@ data class SlashOption(
   val alias: String?,
   /** Why it cannot be chosen now; `description` says it. */
   val unavailable: Boolean,
+  /** Read only as the message's first word: chosen after other words it goes to the start, and they follow it. */
+  val head: Boolean,
   internal val insert: String,
   internal val score: Int,
 ) {
@@ -234,7 +241,7 @@ object SlashMenus {
 
     fun add(
       kind: SlashOption.Kind, id: String, label: String, description: String, insert: String, match: SlashMatch?,
-      hint: String? = null, reason: String? = null, scope: String? = null, alias: String? = null,
+      head: Boolean, hint: String? = null, reason: String? = null, scope: String? = null, alias: String? = null,
     ) {
       if (match == null) return
       val shown = SecurityText.escapeSecurityText(label)
@@ -246,14 +253,14 @@ object SlashMenus {
         // Found again in what is shown: writing a character out moves the ones after it.
         matched = SlashMatcher.match(shown.substring(1), token.query)?.positions.orEmpty().map { it + 1 },
         scope = scope, alias = alias?.let(SecurityText::escapeSecurityText),
-        unavailable = why != null, insert = insert, score = match.score,
+        unavailable = why != null, head = head, insert = insert, score = match.score,
       )
       options.putIfAbsent(option.id, option)
     }
 
     val byInvocation = if (skills.isEmpty()) emptyMap() else skills.associateBy { it.invocation }
     val duplicates = mutableMapOf<String, SessionCommand>()
-    if (token.initial) for (command in commands.orEmpty()) {
+    for (command in commands.orEmpty()) {
       if (context.builtIn && SlashMatcher.actionOf("/" + command.name) != null) continue
       val spelling = "/" + command.name
       if (spelling in byInvocation) {
@@ -268,13 +275,12 @@ object SlashMenus {
       }
       add(
         SlashOption.Kind.COMMAND, command.name, "/" + command.name, command.description, "/${command.name} ", best,
-        hint = command.inputHint, scope = command.scope?.label(isZh), alias = alias,
+        head = !command.inline, hint = command.inputHint, scope = command.scope?.label(isZh), alias = alias,
       )
     }
 
     for (skill in skills) {
       val invocation = skill.invocation
-      if (!token.initial && !invocation.startsWith('$')) continue
       if (context.builtIn && SlashMatcher.actionOf(invocation) != null) continue
       val command = duplicates[invocation]
       val description = skill.description ?: command?.description.orEmpty()
@@ -290,7 +296,8 @@ object SlashMenus {
       if (invocation.startsWith("/skill:")) consider(invocation.drop(1), false)
       for (other in command?.aliases.orEmpty()) consider(other, true)
       add(SlashOption.Kind.SKILL, invocation, invocation, description, "$invocation ", best,
-        hint = command?.inputHint, scope = skill.source(isZh), alias = alias)
+        // `$name` is found anywhere in a message; a skill taken by a slash is, unless its command says otherwise.
+        head = !invocation.startsWith('$') && command?.inline != true, hint = command?.inputHint, scope = skill.source(isZh), alias = alias)
     }
 
     for (template in templates) {
@@ -304,42 +311,51 @@ object SlashMenus {
       ).minByOrNull { it.score }
       add(
         SlashOption.Kind.TEMPLATE, template.id, if (unnamed) "/" + template.name else "/${template.id} · ${template.name}",
-        first, template.content, best,
+        first, template.content, best, head = false,
       )
     }
 
-    if (token.initial) {
-      if (context.builtIn) for (action in SlashAction.entries) {
-        if (action == SlashAction.CHANGES && context.projectId == null || token.query.isEmpty() && action !in context.offered) continue
-        val label = action.label(isZh)
-        val best = SlashMatcher.match(action.key, token.query, label)
-          // The initials of a Chinese label find it too, behind every match of a name.
-          ?: SlashMatcher.match(label, token.query)?.takeIf { it.score == 3 }?.let { SlashMatch(6, emptyList()) }
-        add(
-          SlashOption.Kind.ACTION, action.key, "/" + action.key, label, "/${action.key} ", best,
-          hint = action.hint(isZh), reason = refusal(action, context, isZh),
-        )
-      }
-      // Asked for by name so often that its absence is said.
-      if (commands != null && token.query == "compact" && "/compact" !in byInvocation &&
-        commands.none { it.name == "compact" || "compact" in it.aliases }) {
-        val label = if (isZh) "压缩上下文" else "Compact context"
-        add(
-          SlashOption.Kind.COMMAND, "compact", "/compact", label, "/compact ", SlashMatcher.match("compact", token.query, label),
-          reason = if (isZh) "这个 Harness 尚不支持" else "This Harness does not support it yet",
-        )
-      }
+    if (context.builtIn) for (action in SlashAction.entries) {
+      if (action == SlashAction.CHANGES && context.projectId == null || token.query.isEmpty() && action !in context.offered) continue
+      val label = action.label(isZh)
+      val best = SlashMatcher.match(action.key, token.query, label)
+        // The initials of a Chinese label find it too, behind every match of a name.
+        ?: SlashMatcher.match(label, token.query)?.takeIf { it.score == 3 }?.let { SlashMatch(6, emptyList()) }
+      add(
+        SlashOption.Kind.ACTION, action.key, "/" + action.key, label, "/${action.key} ", best,
+        head = true, hint = action.hint(isZh), reason = refusal(action, context, isZh),
+      )
+    }
+    // Asked for by name so often that its absence is said.
+    if (commands != null && token.query == "compact" && "/compact" !in byInvocation &&
+      commands.none { it.name == "compact" || "compact" in it.aliases }) {
+      val label = if (isZh) "压缩上下文" else "Compact context"
+      add(
+        SlashOption.Kind.COMMAND, "compact", "/compact", label, "/compact ", SlashMatcher.match("compact", token.query, label),
+        head = true, reason = if (isZh) "这个 Harness 尚不支持" else "This Harness does not support it yet",
+      )
     }
 
     val order = if (token.query.isEmpty()) compareBy<SlashOption>({ it.kind }, { it.unavailable })
     else compareBy<SlashOption>({ it.unavailable }, { it.score }, { it.kind })
     val sorted = options.values.sortedWith(order)
-    return SlashMenu(token, sorted, notice(token, sorted, commands, skills, context, isZh), draft)
+    return SlashMenu(token, sorted, notice(token, sorted, commands, context, isZh), draft)
   }
 
-  /** The draft with the option in place of what was typed. Null once the draft is no longer the one the menu was made for. */
+  /**
+   * The draft with the option in place of what was typed, or at its start when it is read only there. Null once the
+   * draft is no longer the one the menu was made for.
+   */
   fun complete(menu: SlashMenu, option: SlashOption, draft: String): SlashEdit? {
     if (option.unavailable || menu.draft != draft) return null
+    if (option.head && !menu.token.initial) {
+      val before = draft.substring(0, menu.token.start).dropWhile(SlashMatcher::isJsWhitespace)
+      val after = draft.substring(menu.token.end)
+      // One space stays where the word stood between two.
+      val spaced = before.isEmpty() || SlashMatcher.isJsWhitespace(before.last())
+      val rest = if (spaced && (after.startsWith(' ') || after.startsWith('\t'))) after.substring(1) else after
+      return SlashEdit(option.insert + before + rest, option.insert.length + before.length)
+    }
     val text = draft.replaceRange(menu.token.start, menu.token.end, option.insert)
     val asked = if (option.kind == SlashOption.Kind.TEMPLATE) option.insert.indexOf(ARGUMENTS) else -1
     return if (asked < 0) SlashEdit(text, menu.token.start + option.insert.length)
@@ -359,16 +375,8 @@ object SlashMenus {
   }
 
   private fun notice(
-    token: SlashToken, options: List<SlashOption>, commands: List<SessionCommand>?, skills: List<SessionSkill>, context: SlashContext, isZh: Boolean,
+    token: SlashToken, options: List<SlashOption>, commands: List<SessionCommand>?, context: SlashContext, isZh: Boolean,
   ): String? {
-    if (!token.initial) {
-      if (options.isNotEmpty()) return null
-      if (skills.any { it.invocation.startsWith('$') }) {
-        return if (isZh) "没有匹配的技能或提示模板" else "No matching skills or prompt templates"
-      }
-      return if (token.query.isEmpty()) { if (isZh) "没有可插入的提示模板" else "No prompt templates to insert" }
-      else if (isZh) "没有匹配的提示模板" else "No matching prompt templates"
-    }
     if (token.query.isNotEmpty()) return when {
       options.isNotEmpty() -> null
       context.builtIn && SlashMatcher.actionOf("/" + token.query) != null ->

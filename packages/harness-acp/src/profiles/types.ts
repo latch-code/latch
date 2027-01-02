@@ -168,6 +168,8 @@ export interface CommandDetails {
   aliases?: readonly string[]
   /** Only where the harness runs that one rather than its own command of the same name. */
   scope?: SessionCommandScope
+  /** The harness carries it out wherever it stands alone in a prompt (`SessionCommand.inline`). */
+  inline?: true
 }
 
 /** One `session/update` as the agent sent it: `sessionUpdate` names the kind, the rest is untrusted. */

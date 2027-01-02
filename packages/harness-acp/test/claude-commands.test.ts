@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { claudeProfile } from '../src/profiles/claude-agent.ts'
 import { SESSION_MOVED_UPDATE, SET_TITLE_METHOD } from '../src/protocol.ts'
-import { refusedCommand } from '../src/runtime/command-policy.ts'
+import { refusedByWords, refusedCommand } from '../src/runtime/command-policy.ts'
 import { FakeQuery, harness, optionValue, tick, TOKEN, updates, type Harness } from './helpers/claude-query.ts'
 
 const NEXT = '5a1f0c9e-7b2d-4e63-8a94-3c5d6e7f8091'
@@ -100,6 +100,42 @@ describe('the list of Claude’s commands', () => {
     expect(claudeProfile.commands!.hidden).toContain('doctor')
     expect(listed(h)[0]).toMatchObject({ name: 'clear', aliases: ['reset', 'new'] })
     expect(listed(h).at(-1)).toEqual({ name: 'mcp__late__ask', scope: 'mcp' })
+  })
+
+  it('says which commands Claude carries out anywhere in a message: the skills its `init` names', async () => {
+    const { h, sessionId, q } = await open([
+      ...ROWS,
+      { name: 'ship-it', description: 'Ship (project)', descriptionEnding: ' (project)', source: 'project' },
+      { name: 'mine', description: 'My skill (user)', descriptionEnding: ' (user)', source: 'user' },
+    ])
+    // Before an `init` says which are skills, none is: chosen after other words each goes to the start.
+    expect(listed(h).some(item => 'inline' in item)).toBe(false)
+    const init = { type: 'system', subtype: 'init', session_id: sessionId }
+    q.out.push({ ...init, skills: ['ship-it', '/code-review', 'not-listed', 7] })
+    await tick()
+    expect(
+      listed(h)
+        .filter(item => item.inline)
+        .map(item => item.name),
+    ).toEqual(['code-review', 'ship-it'])
+    // That is what the wire says. The runtime keeps one a rule refuses for some of its words (`/code-review --comment`)
+    // as the first word only, where it is asked about.
+    expect(refusedByWords(claudeProfile.commands, 'code-review', {})).toBe(true)
+    expect(refusedByWords(claudeProfile.commands, 'ship-it', { scope: 'project' })).toBe(false)
+    expect(listed(h).find(item => item.name === 'ship-it')).toEqual({
+      name: 'ship-it',
+      description: 'Ship',
+      scope: 'project',
+      inline: true,
+    })
+    // An `init` that names none takes the mark back, and one without the field says nothing about it.
+    const reports = updates(h, 'available_commands_update').length
+    q.out.push({ ...init, slash_commands: ['clear'], terminal_slash_commands: [] })
+    await tick()
+    expect(updates(h, 'available_commands_update')).toHaveLength(reports)
+    q.out.push({ ...init, skills: [] })
+    await tick()
+    expect(listed(h).some(item => 'inline' in item)).toBe(false)
   })
 })
 

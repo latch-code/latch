@@ -24,6 +24,7 @@ import {
   commandCall,
   commandKey,
   commandRefusal,
+  refusedByWords,
   refusedCommand,
   type CommandCall,
   type ListedCommand,
@@ -67,6 +68,7 @@ function wireDetails(command: Record<string, unknown>): CommandDetails {
   return {
     ...(Array.isArray(command.aliases) ? { aliases: command.aliases.filter(isCommandName) } : {}),
     ...(COMMAND_SCOPES.has(command.scope) ? { scope: command.scope as SessionCommandScope } : {}),
+    ...(command.inline === true ? { inline: true as const } : {}),
   }
 }
 
@@ -337,13 +339,18 @@ export class CommandReads {
       const description = said ? truncateUnits(this.context.redact(said), 1000) : ''
       const hint = input?.hint || (!scope && hints && Object.hasOwn(hints, name) ? hints[name] : undefined)
       const inputHint = hint ? truncateUnits(this.context.redact(hint), 500) : ''
+      const idleOnly = idle?.has(name) || (!scope && profile?.idleCommands?.includes(name))
+      // One that runs only between turns goes alone, through the harness's own request: never from inside a message. Nor
+      // one a rule refuses for some of its words: only as the first word is it asked about (`assertSendable`).
+      const inline = !idleOnly && details?.inline === true && !refusedByWords(policy, name, entry)
       commands.push({
         name,
         ...(description ? { description } : {}),
         ...(inputHint ? { inputHint } : {}),
-        ...(idle?.has(name) || (!scope && profile?.idleCommands?.includes(name)) ? { idleOnly: true as const } : {}),
+        ...(idleOnly ? { idleOnly: true as const } : {}),
         ...(others.length ? { aliases: others } : {}),
         ...(scope ? { scope } : {}),
+        ...(inline ? { inline: true as const } : {}),
       })
     }
     // A wholly malformed report says nothing. An actual empty list withdraws old commands.

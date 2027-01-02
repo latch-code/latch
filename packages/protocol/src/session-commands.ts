@@ -8,7 +8,7 @@ const MAX_ALIASES = 16
 const DESCRIPTION_STEPS = [300, 160, 80, 40, 0] as const
 
 const SCOPES: ReadonlySet<string> = new Set<SessionCommandScope>(['project', 'user', 'plugin', 'mcp'])
-const FIELDS: ReadonlySet<string> = new Set(['name', 'description', 'inputHint', 'idleOnly', 'aliases', 'scope'])
+const FIELDS: ReadonlySet<string> = new Set(['name', 'description', 'inputHint', 'idleOnly', 'aliases', 'scope', 'inline'])
 const NAME = /^[^\s\u0000-\u001f\u007f]{1,100}$/u
 
 /** A name a client can type after `/` and a Harness can read back as one word. */
@@ -24,7 +24,7 @@ export function readSessionCommands(value: unknown): SessionCommand[] | undefine
   const result: SessionCommand[] = []
   for (const item of value) {
     if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !FIELDS.has(key))) return undefined
-    const { name, description, inputHint, idleOnly, aliases, scope } = item as Record<string, unknown>
+    const { name, description, inputHint, idleOnly, aliases, scope, inline } = item as Record<string, unknown>
     if (
       !isCommandName(name)
       || (description !== undefined && (typeof description !== 'string' || description.length > 1000))
@@ -32,6 +32,7 @@ export function readSessionCommands(value: unknown): SessionCommand[] | undefine
       || (idleOnly !== undefined && idleOnly !== true)
       || (aliases !== undefined && (!Array.isArray(aliases) || aliases.length > MAX_ALIASES || !aliases.every(isCommandName)))
       || (scope !== undefined && (typeof scope !== 'string' || !SCOPES.has(scope)))
+      || (inline !== undefined && inline !== true)
     )
       return undefined
     result.push({
@@ -41,6 +42,7 @@ export function readSessionCommands(value: unknown): SessionCommand[] | undefine
       ...(idleOnly ? { idleOnly: true as const } : {}),
       ...(aliases === undefined ? {} : { aliases: [...(aliases as string[])] }),
       ...(scope === undefined ? {} : { scope: scope as SessionCommandScope }),
+      ...(inline ? { inline: true as const } : {}),
     })
   }
   return result

@@ -839,8 +839,9 @@ struct PromptComposer: View {
         guard let selected = slash.active(menu, text: live.draft.display), menu.options.indices.contains(selected) else { return }
         let option = menu.options[selected]
         guard slash.complete(menu, option: option, text: draftText, enabled: live.context.bodyOpen && live.context.canRun && !live.context.pending) else { return }
-        if key == "\r", option.kind == .action { send() }
-        else if key == "\r", option.kind == .command, option.inputHint == nil, !running { send() }
+        if key == "\r", menu.opensOnReturn(option) { send() }
+        // After other words the command moved or stands among them: the person sends the message.
+        else if key == "\r", menu.token.initial, option.kind == .command, option.inputHint == nil, !running { send() }
     }
     /** `rest`: the same words as they stand in the input. After an action that takes none they are the next message and stay. */
     private func runSlash(_ action: PhoneSlashAction, argument: String, rest: String) {

@@ -139,6 +139,19 @@ describe('prompt marks', () => {
     expect(spans('/usr')).toEqual([['command', '/usr']])
   })
 
+  it('marks a command the Harness carries out anywhere wherever it stands alone, and no other after other words', () => {
+    const claude: PromptCatalogue = {
+      commands: [{ name: 'compact' }, { name: 'frontend-design', description: '界面设计', inline: true }],
+    }
+    expect(spans('用 /frontend-design 重做，再 /compact', claude)).toEqual([['command', '/frontend-design']])
+    expect(promptMarks('用 /frontend-design 重做', claude)[0]).toMatchObject({ name: 'frontend-design', description: '界面设计' })
+    expect(spans('/frontend-design 然后 /frontend-design', claude)).toEqual([
+      ['command', '/frontend-design'],
+      ['command', '/frontend-design'],
+    ])
+    expect(spans('用/frontend-design 看 src/frontend-design 和 /frontend-design。', claude)).toEqual([])
+  })
+
   it('limits pi skills and commands to the start', () => {
     expect(spans('/skill:review 这次改动', pi)).toEqual([['skill', '/skill:review']])
     expect(spans('请 /skill:review', pi)).toEqual([])

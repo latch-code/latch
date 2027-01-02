@@ -5,7 +5,7 @@ import type { SessionCommandScope } from '@latch-code/protocol'
 import { truncateUnits } from '../mapping.ts'
 import { availableCommand, COMMAND_REPORT_LIMIT, type AvailableCommand } from '../protocol.ts'
 
-export type ClaudeCommand = AvailableCommand & { aliases?: string[]; scope?: SessionCommandScope }
+export type ClaudeCommand = AvailableCommand & { aliases?: string[]; scope?: SessionCommandScope; inline?: true }
 
 const optional = z.string().optional().catch(undefined)
 const row = z.object({
@@ -95,6 +95,19 @@ export function withInitNames(listed: readonly ClaudeCommand[], names: readonly 
       return [{ name, ...(name.startsWith('mcp__') ? { scope: 'mcp' as const } : {}) }]
     }),
   ]
+}
+
+/**
+ * The names a session's `init` gives as skills are the ones Claude's model calls: named anywhere in a message they are
+ * carried out, one with `disable-model-invocation` too (checked on 2.1.358), where any other command after other words
+ * is only words to it.
+ */
+export function skillNames(names: readonly unknown[]): Set<string> {
+  return new Set(names.slice(0, COMMAND_REPORT_LIMIT).flatMap(item => (typeof item === 'string' ? [bare(item)] : [])))
+}
+
+export function withInline(listed: readonly ClaudeCommand[], skills: ReadonlySet<string>): ClaudeCommand[] {
+  return skills.size ? listed.map(item => (skills.has(item.name) ? { ...item, inline: true as const } : item)) : [...listed]
 }
 
 export function withoutTerminal(listed: readonly ClaudeCommand[], terminal: ReadonlySet<string>): ClaudeCommand[] {

@@ -1127,7 +1127,7 @@ private struct NewTopicView: View {
         guard let selected = slash.active(menu, text: prompt), menu.options.indices.contains(selected) else { return }
         let option = menu.options[selected]
         guard slash.complete(menu, option: option, text: $prompt, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending) else { return }
-        if key == "\r", option.kind == .action { send() }
+        if key == "\r", menu.opensOnReturn(option) { send() }
     }
     private func retry(_ pending: NativePendingWrite) {
         let host = model.generation, content = model.privateSnapshot.epoch

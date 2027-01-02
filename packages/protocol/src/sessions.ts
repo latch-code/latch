@@ -50,6 +50,11 @@ export interface SessionCommand {
   aliases?: string[]
   /** Absent: the Harness's own. */
   scope?: SessionCommandScope
+  /**
+   * The Harness carries it out wherever it stands alone in a message. Absent: only as the message's first word, so a
+   * client that takes it after other words puts it there.
+   */
+  inline?: true
 }
 
 /** Public skill suggestions. Native paths and contents stay inside the owning wire. */

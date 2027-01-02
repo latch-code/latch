@@ -484,7 +484,7 @@ struct NewSessionSheet: View {
         guard let selected = slash.active(menu, text: prompt), menu.options.indices.contains(selected) else { return }
         let option = menu.options[selected]
         guard slash.complete(menu, option: option, text: $prompt, enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending) else { return }
-        if key == "\r", option.kind == .action { start() }
+        if key == "\r", menu.opensOnReturn(option) { start() }
     }
     private func row<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {
         HStack(spacing: 8) {

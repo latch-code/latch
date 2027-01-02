@@ -8,12 +8,13 @@ import { HarnessTile } from '../components/BrandTile.tsx'
 import { storageScope } from '../core/apiHost.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { harnessName } from '../core/harnessName.ts'
-import { matchSlash, slashToken } from './slash-match.ts'
+import { matchSlash, slashToken, withoutSlashWord } from './slash-match.ts'
 import { slashOptions, type SlashAction, type SlashContext, type SlashFilter, type SlashOption } from './slash-options.ts'
 import { SlashHistory } from '../core/slashHistory.ts'
 import { hasLatchSlash, latchActionOf } from './latchActions.ts'
 import { SuggestionFilters, suggestionFilterKey } from './SuggestionFilters.tsx'
 import { currentLocale, defineCopy } from '../core/i18n.ts'
+import { replyQuotes } from '../conversation/replyQuote.ts'
 
 const COPY = defineCopy(
   {
@@ -187,10 +188,10 @@ export function useSlashCommands({
   const inSession = source === 'session'
   const filters: { value: SlashFilter; label: string }[] = []
   if (open) {
-    if (token.initial && !skillsOnly && source !== 'unsupported') filters.push({ value: 'command', label: COPY.commandFilter })
-    if (skills.some(skill => token.initial || skill.invocation.startsWith('$'))) filters.push({ value: 'skill', label: COPY.skills })
+    if (!skillsOnly && source !== 'unsupported') filters.push({ value: 'command', label: COPY.commandFilter })
+    if (skills.length) filters.push({ value: 'skill', label: COPY.skills })
     if (templates.length) filters.push({ value: 'template', label: COPY.templateFilter })
-    if (token.initial && actions.length) filters.push({ value: 'action', label: COPY.actionFilter })
+    if (actions.length) filters.push({ value: 'action', label: COPY.actionFilter })
     if (filters.length > 1) filters.unshift({ value: 'all', label: COPY.all })
     else filters.length = 0
   }
@@ -219,14 +220,32 @@ export function useSlashCommands({
   const remember = (option: SlashOption) => {
     history?.record(option.id.replace(/^recent:/u, ''), historyScope?.harnessId)
   }
-  const first = token?.query ? options.findIndex(option => !option.unavailable) : -1
+  const best = token?.query ? options.findIndex(option => !option.unavailable) : -1
+  // After other words a slash is often a path: Enter takes a row only for a name that was begun (its initials count),
+  // and sends otherwise.
+  const first = best >= 0 && (token?.initial || options[best]!.score <= 3) ? best : -1
   const active = selection?.word === word ? options.findIndex(option => option.id === selection.optionId && !option.unavailable) : first
   const dismiss = () => setDismissed(word)
+  /** Enter sends a command that needs no words at once, only where it is all the draft holds. */
+  const runs = (option: SlashOption | undefined) =>
+    option?.kind === 'command'
+    && !needsInput(option.inputHint)
+    && !running
+    && inSession
+    && token?.initial === true
+    && !draft.slice(token.end).trim()
   const select = (option: SlashOption, intent: 'complete' | 'activate' = 'activate') => {
     if (option.unavailable || !token) return
     remember(option)
+    // After other words: they are what a Latch action is given, and what follows a command read only as the first word.
+    const rest = token.initial ? undefined : withoutSlashWord(draft, token)
     if (intent === 'activate' && option.kind === 'action' && option.run) {
-      option.run(draft.slice(token.end).trim())
+      option.run(rest ? rest.text.trim() : draft.slice(token.end).trim(), rest !== undefined)
+    } else if (rest && option.head) {
+      // A quote that opened the draft is read at the start of a line: it keeps one of its own.
+      const lead = replyQuotes(rest.text)[0]?.from === 0 ? option.text.trimEnd() + '\n' : option.text
+      const caret = lead.length + rest.caret
+      onDraft(lead + rest.text, { start: caret, end: caret })
     } else {
       const text = draft.slice(0, token.start) + option.text + draft.slice(token.end)
       const argument = option.kind === 'template' ? option.text.indexOf('$ARGUMENTS') : -1
@@ -266,7 +285,7 @@ export function useSlashCommands({
     if ((event.key !== 'Enter' && event.key !== 'Tab') || event.shiftKey || !option) return false
     event.preventDefault()
     event.stopPropagation()
-    if (event.key === 'Enter' && option.kind === 'command' && !needsInput(option.inputHint) && !running && inSession && onCommand) {
+    if (event.key === 'Enter' && runs(option) && onCommand) {
       remember(option)
       dismiss()
       onCommand(option.text.trimEnd())
@@ -280,7 +299,7 @@ export function useSlashCommands({
     filter,
     filters,
     changeFilter,
-    showCommands: !skillsOnly && token?.initial && (filter === 'all' || filter === 'command'),
+    showCommands: !skillsOnly && (filter === 'all' || filter === 'command'),
     open,
     options,
     active,
@@ -294,10 +313,9 @@ export function useSlashCommands({
     previousSession,
     noCommands: skillsOnly ? COPY.noSkills(harnessName) : emptyCommandList(source, commands, { reading, harnessName, latch }),
     /** Said only when nothing at all is listed; beside other groups an empty command group is left out. */
-    nothing: !token?.initial ? COPY.noMatch : source === 'before-session' ? COPY.afterFirst : COPY.none,
+    nothing: source === 'before-session' ? COPY.afterFirst : COPY.none,
     skillsTruncated: skillsTruncated && (filter === 'all' || filter === 'skill'),
-    enterLabel:
-      options[active]?.kind === 'command' && !needsInput(options[active]?.inputHint) && !running && inSession ? COPY.run : COPY.choose,
+    enterLabel: runs(options[active]) ? COPY.run : COPY.choose,
     setActive: (index: number) => {
       const option = options[index]
       if (option && !option.unavailable && (selection?.word !== word || selection.optionId !== option.id))
