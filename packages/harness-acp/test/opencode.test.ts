@@ -427,6 +427,139 @@ describe('OpenCode server wire', () => {
     expect(used('usage_update')).toEqual([42])
   })
 
+  describe('what the session uses beside its steps', () => {
+    const counts = (input: number, output: number) => ({ input, output, reasoning: 0, cache: { read: 0, write: 0 } })
+    const total = (fake: Fake, sessionID: string, input: number, output: number) => {
+      fake.emit('session.usage.updated', { sessionID, cost: 0.02, tokens: counts(input, output) })
+    }
+    const step = (fake: Fake, sessionID: string, input: number, output: number) => {
+      fake.emit('session.step.ended', { sessionID, finish: 'stop', cost: 0.02, tokens: counts(input, output) })
+    }
+    const usage = (inputTokens: number, outputTokens: number) => ({
+      usage: { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, cachedReadTokens: 0, cachedWriteTokens: 0 },
+    })
+    /** The session's record as the server keeps it, which a prompt reads before it is sent. */
+    const record = (fake: Fake, sessionID: string, input: number, output: number) => {
+      fake.sessions.get(sessionID)!.tokens = counts(input, output)
+    }
+
+    it('adds a title to the turn once, and nothing for a step its total repeats', async () => {
+      const { fake, wire, created, updates } = await started()
+      const sessionID = created.sessionId
+      record(fake, sessionID, 0, 0)
+      const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'x')
+      step(fake, sessionID, 10, 5)
+      total(fake, sessionID, 10, 5)
+      total(fake, sessionID, 17, 8)
+      fake.emit('session.execution.succeeded', { sessionID })
+      expect(await turn).toMatchObject(usage(17, 8))
+      // The title is no part of the context the last step used.
+      expect(updates.findLast(({ update }) => update.sessionUpdate === 'usage_update')?.update).toMatchObject({ used: 15 })
+      record(fake, sessionID, 17, 8)
+      const second = await beginSteerableTurn(fake, wire, sessionID, 'y')
+      // The total may come before the step it holds.
+      total(fake, sessionID, 37, 14)
+      step(fake, sessionID, 20, 6)
+      fake.emit('session.execution.succeeded', { sessionID })
+      expect(await second.turn).toMatchObject(usage(20, 6))
+    })
+
+    it('counts a title written after the run with the next turn, and never what was used before or elsewhere', async () => {
+      const { fake, wire, created, updates } = await started()
+      const sessionID = created.sessionId
+      record(fake, sessionID, 1000, 500)
+      const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'x')
+      step(fake, sessionID, 10, 5)
+      total(fake, sessionID, 1010, 505)
+      fake.emit('session.execution.succeeded', { sessionID })
+      expect(await turn).toMatchObject(usage(10, 5))
+      total(fake, sessionID, 1017, 508)
+      fake.emit('session.renamed', { sessionID, title: 'Named' })
+      await vi.waitFor(() => expect(updates.some(({ update }) => update.title === 'Named')).toBe(true))
+      // The person went on in their own OpenCode meanwhile.
+      record(fake, sessionID, 9017, 4508)
+      const second = await beginSteerableTurn(fake, wire, sessionID, 'y')
+      step(fake, sessionID, 20, 6)
+      total(fake, sessionID, 9037, 4514)
+      fake.emit('session.execution.succeeded', { sessionID })
+      expect(await second.turn).toMatchObject(usage(27, 9))
+    })
+
+    it('counts from the first report where the session’s record says no total', async () => {
+      const { fake, wire, created } = await started()
+      const sessionID = created.sessionId
+      const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'x')
+      step(fake, sessionID, 10, 5)
+      total(fake, sessionID, 1010, 505)
+      total(fake, sessionID, 1012, 506)
+      // A total that went back says where to count from again.
+      total(fake, sessionID, 5, 5)
+      total(fake, sessionID, 8, 6)
+      fake.emit('session.execution.succeeded', { sessionID })
+      expect(await turn).toMatchObject(usage(13, 6))
+    })
+
+    it('reports what a compaction used, and its cost, in a turn without steps', async () => {
+      const { fake, wire, created, updates } = await started()
+      const sessionID = created.sessionId
+      record(fake, sessionID, 40, 20)
+      const turn = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: '/compact' }] })
+      const sent = () => fake.seen.findLast(item => item.path.endsWith('/compact'))?.body as { id: string } | undefined
+      await vi.waitFor(() => expect(sent()).toBeDefined())
+      const inputID = sent()!.id
+      fake.emit('session.execution.started', { sessionID })
+      fake.emit('session.inbox.delivered', { sessionID, inboxID: inputID })
+      fake.emit('session.compaction.started', { sessionID, reason: 'manual', inputID })
+      total(fake, sessionID, 50, 25)
+      // The end repeats what the totals said.
+      fake.emit('session.compaction.ended', { sessionID, reason: 'manual', inputID, text: 'Sum', cost: 0.02, tokens: counts(10, 5) })
+      fake.emit('session.execution.succeeded', { sessionID })
+      expect(await turn).toMatchObject(usage(10, 5))
+      const reports = updates.filter(({ update }) => update.sessionUpdate === 'usage_update')
+      expect(reports.map(({ update }) => update)).toEqual([
+        { sessionUpdate: 'usage_update', size: 100000, cost: { amount: 0.25, currency: 'USD' } },
+      ])
+    })
+
+    it('reads nothing from a report without a usable total', async () => {
+      const { fake, wire, created } = await started()
+      const sessionID = created.sessionId
+      record(fake, sessionID, 0, 0)
+      const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'x')
+      step(fake, sessionID, 10, 5)
+      for (const tokens of [undefined, null, 'many', {}, { input: 99 }, { input: -1, output: 99 }, { input: '99', output: 99 }])
+        fake.emit('session.usage.updated', { sessionID, tokens })
+      fake.emit('session.usage.updated', { tokens: counts(99, 99) })
+      fake.emit('session.usage.updated', { sessionID: 'ses_other', tokens: counts(99, 99) })
+      fake.emit('session.execution.succeeded', { sessionID })
+      expect(await turn).toMatchObject(usage(10, 5))
+    })
+  })
+
+  it('reads the models again when a provider of the session’s folder changed', async () => {
+    const { fake, wire, cwd, created, updates } = await started()
+    const sessionID = created.sessionId
+    const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'x')
+    fake.emit('session.execution.succeeded', { sessionID })
+    await turn
+    const reads = () => fake.seen.filter(item => item.method === 'GET' && item.path.startsWith('/api/model?')).length
+    const changed = (directory: string) =>
+      fake.write(`data: ${JSON.stringify({ id: 'evt_p', created: 1, type: 'provider.updated', location: { directory }, data: {} })}\n\n`)
+    const before = reads()
+    fake.routes.set('GET /api/model', () => ({ body: { data: [MODELS[0], { ...MODELS[1], id: 'new-one', name: 'New' }] } }))
+    changed('/elsewhere')
+    changed(cwd)
+    const shown = () =>
+      updates.flatMap(({ update }) =>
+        update.sessionUpdate === 'config_option_update'
+          ? [(update.configOptions as Array<{ id: string; options: Array<{ value: string }> }>).find(item => item.id === 'model')]
+          : [],
+      )
+    await vi.waitFor(() => expect(shown()).toHaveLength(1))
+    expect(shown()[0]!.options.map(item => item.value)).toEqual(['latch/fake-model', 'latch/new-one'])
+    expect(reads()).toBe(before + 1)
+  })
+
   it('puts a permission request to the person and sends back allow once, always or reject', async () => {
     const decisions = ['once', 'reject', 'always']
     const { fake, wire, created, requests } = await started(async () => ({ outcome: { outcome: 'selected', optionId: decisions.shift() } }))

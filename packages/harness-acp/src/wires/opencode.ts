@@ -62,16 +62,20 @@ import {
   preparePrompt,
   projectChild,
   promptUsage,
+  readSessionTokens,
   readTokens,
+  rebase,
   reasoningMessageId,
   replayUpdates,
   runningToolUpdate,
   todoPlan,
   totalTokens,
+  uncounted,
   UNSHOWN_QUESTION,
   type Child,
   type Compaction,
   type Json,
+  type Spend,
   type Tokens,
   type Update,
 } from './opencode-events.ts'
@@ -248,6 +252,8 @@ const MAX_SESSION_TREE = 100
 const WITHDRAW_STEER_MS = 5_000
 /** Default steering deadline when the caller passes no timeout. */
 const DEFAULT_STEER_TIMEOUT_MS = 30_000
+/** A count must not hold a prompt back: without the session's total the turn's is its steps and what is reported after. */
+const SPEND_TIMEOUT_MS = 500
 /** Bound usage/cost reads on settle so a stalled local HTTP call cannot hold a turn open. */
 const USAGE_TIMEOUT_MS = 2_000
 /** Bound parent lookup for a continued child session on a resumed process. */
@@ -374,6 +380,10 @@ interface Attached {
   notices: Map<string, { source?: string; delivered?: true }>
   /** When this server last began a run of the session, by OpenCode's own clock (its `time.busy`). */
   began?: number
+  /** Unknown until a prompt reads the session's total, or the first report of it. */
+  spend?: Spend
+  /** The context its last model call used, until a compaction replaces that context. */
+  context?: number
 }
 
 interface Tool {
@@ -1830,7 +1840,7 @@ export class OpencodeWire implements AgentWire {
     try {
       await this.refusedTurnEnded(attached.id)
       if (this.turns.has(attached.id)) throw busy()
-      catalog = await this.catalog(attached.cwd)
+      ;[catalog] = await Promise.all([this.catalog(attached.cwd), this.readSpend(attached)])
       // A run of OpenCode's own may have begun meanwhile.
       await this.refusedTurnEnded(attached.id)
       if (this.turns.has(attached.id)) throw busy()
@@ -1878,6 +1888,14 @@ export class OpencodeWire implements AgentWire {
       submitted()
     }
     return turn.done
+  }
+
+  /** The session's total before the turn: the person may have used the session in their own OpenCode since the last one. */
+  private async readSpend(attached: Attached): Promise<void> {
+    const path = `/api/session/${encodeURIComponent(attached.id)}`
+    const read = await this.get(path, AbortSignal.timeout(SPEND_TIMEOUT_MS)).catch(() => undefined)
+    const total = readSessionTokens(rec(rec(read).data).tokens)
+    attached.spend = total && rebase(attached.spend, total)
   }
 
   private newTurn(attached: Attached, submitted: Promise<void>): Turn {
@@ -2341,6 +2359,7 @@ export class OpencodeWire implements AgentWire {
     const type = str(error?.type)
     if (terminal !== 'interrupted' && type === 'provider.auth')
       return turn.reject(new RpcError(RPC.authRequired, 'provider authentication required'))
+    this.countOutside(turn)
     await this.noteRunElsewhere(turn).catch(() => {})
     if (terminal !== 'interrupted' && error && type !== 'aborted' && type !== 'provider.content-filter') {
       await this.sendUsage(turn).catch(() => {})
@@ -2388,11 +2407,25 @@ export class OpencodeWire implements AgentWire {
     })
   }
 
+  /**
+   * Adds to the turn what the session used beside its steps. A title written after the run ended goes with the next turn,
+   * as its cost does.
+   */
+  private countOutside(turn: Turn): void {
+    const spend = this.sessions.get(turn.sessionId)?.spend
+    if (!spend) return
+    const outside = uncounted(spend)
+    if (totalTokens(outside) === 0) return
+    spend.counted = addTokens(spend.counted, outside)
+    turn.usage = { ...turn.usage, turn: addTokens(turn.usage?.turn, outside) }
+  }
+
   /** The context the last model call used, its window, and the session's cost, as the ACP route reports them. */
   private async sendUsage(turn: Turn): Promise<void> {
-    const used = turn.usage?.last ? totalTokens(turn.usage.last) : undefined
     const attached = this.sessions.get(turn.sessionId)
-    if (!attached || !used) return
+    if (!attached || !turn.usage) return
+    // A turn with no step of its own, such as a compaction, still has its cost to report.
+    const used = turn.usage.last ? totalTokens(turn.usage.last) : attached.context
     const signal = AbortSignal.timeout(USAGE_TIMEOUT_MS)
     const catalog = await this.catalog(attached.cwd, signal).catch(() => undefined)
     const current = attached.selection.model ?? catalog?.defaultModel
@@ -2478,6 +2511,7 @@ export class OpencodeWire implements AgentWire {
       case 'server.connected':
         this.onConnected?.()
         return
+      case 'provider.updated':
       case 'model.updated':
       case 'agent.updated':
       case 'command.updated':
@@ -2589,6 +2623,20 @@ export class OpencodeWire implements AgentWire {
       return
     }
     const attached = this.sessions.get(owner.root)
+    if (type === 'session.usage.updated') {
+      const total = readSessionTokens(data.tokens)
+      if (!attached || !total) return
+      const known = attached.spend
+      // The first report, and a total that went back, only say where to count from.
+      if (known && totalTokens(uncounted({ reported: known.reported, counted: total })) === 0) known.reported = total
+      else attached.spend = rebase(undefined, total)
+      return
+    }
+    if (attached && type === 'session.compaction.ended') delete attached.context
+    if (attached?.spend && (type === 'session.step.ended' || type === 'session.step.failed')) {
+      const tokens = readTokens(data.tokens)
+      if (tokens) attached.spend.counted = addTokens(attached.spend.counted, tokens)
+    }
     if (attached) {
       this.noteInbox(attached, turn, type, data)
       if ((!turn || turn.ending) && this.beganItself(attached, type)) turn = this.beginOwn(attached)
@@ -2665,6 +2713,8 @@ export class OpencodeWire implements AgentWire {
     turn.stepToolCalls = 0
     if (!tokens || totalTokens(tokens) === 0) return
     turn.usage = { turn: addTokens(turn.usage?.turn, tokens), last: tokens }
+    const attached = this.sessions.get(turn.sessionId)
+    if (attached) attached.context = totalTokens(tokens)
     const durationMs = turn.stepStartedAt !== undefined ? Math.max(0, Date.now() - turn.stepStartedAt) : undefined
     turn.stepStartedAt = undefined
     this.send(turn.sessionId, {
