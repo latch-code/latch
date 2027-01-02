@@ -173,6 +173,7 @@ function LineText({ text, tokens, ranges }: { text: string; tokens: SyntaxLines[
 }
 
 interface RowTools extends LineSlots {
+  onEditLine?: (line: DiffLine) => void
   /** Each line carries its own indent, for a hanging indent when the owner wraps lines. */
   indent?: boolean
   diff: DiffViewFile
@@ -193,7 +194,10 @@ const RowGroup = ({ rows, children }: { rows: number; children: ReactNode }) => 
 )
 
 /** A line's own indent, for the hanging indent when lines wrap. */
-const indentOf = (text: string) => ({ '--diff-indent': `${/^[ \t]*/u.exec(text)![0].length}ch` }) as CSSProperties
+function indentOf(text: string): CSSProperties | undefined {
+  const indent = /^[ \t]+/u.exec(text)
+  return indent ? ({ '--diff-indent': `${indent[0].length}ch` } as CSSProperties) : undefined
+}
 
 function SplitSides({ rows, tools, titled }: { rows: SplitRows; tools: RowTools; titled: boolean }) {
   const { before, after, marks, gutter, diff } = tools
@@ -239,76 +243,107 @@ function SplitSides({ rows, tools, titled }: { rows: SplitRows; tools: RowTools;
   )
 }
 
-/**
- * A note on a line runs under both sides: each stretch between notes is its own pair of columns, so their rows stay in
- * line. Long stretches are cut after the rows are paired, so a removed line stays beside the one that replaced it.
- */
-function SplitHunk({ lines, tools, titled = true }: { lines: DiffLine[]; tools: RowTools; titled?: boolean }) {
-  const rows = useMemo(() => sideBySideLines(lines), [lines])
-  const { annotation, diff } = tools
-  const stretches: Array<{ rows: SplitRows; notes: ReactNode[] }> = []
-  let stretch: SplitRows = []
-  for (const row of rows) {
-    stretch.push(row)
-    const noted = row.before === row.after ? [row.after] : [row.before, row.after]
-    const notes = annotation ? noted.flatMap(line => (line ? annotation(line, diff) || [] : [])) : []
-    if (notes.length > 0 || stretch.length === GROUP_ROWS) {
-      stretches.push({ rows: stretch, notes })
-      stretch = []
+/** Keep editors keyed by source line, as siblings of the code, when the panel changes layout or crosses the split width. */
+function HunkRows({
+  lines,
+  source = lines,
+  tools,
+  layout = 'unified',
+  titled = false,
+}: {
+  lines: DiffLine[]
+  source?: DiffLine[]
+  tools?: RowTools
+  layout?: 'unified' | 'split'
+  titled?: boolean
+}) {
+  const pairs = useMemo(() => {
+    if (layout !== 'split') return undefined
+    const rows = sideBySideLines(source)
+    if (source === lines) return rows
+    // A search can expose non-adjacent pages. Hidden lines still count when matching the two sides.
+    const visible = new Set(lines)
+    return rows.flatMap(row => {
+      const before = row.before && visible.has(row.before) ? row.before : undefined
+      const after = row.after && visible.has(row.after) ? row.after : undefined
+      return before || after ? [{ before, after }] : []
+    })
+  }, [layout, source, lines])
+  const content: ReactNode[] = []
+  let start = 0
+  // Group after pairing, so a replacement never straddles two independently laid out groups.
+  const drawUntil = (end: number) => {
+    while (start < end) {
+      const next = Math.min(start + GROUP_ROWS, end)
+      const heading = !!pairs && titled && start === 0
+      content.push(
+        <RowGroup key={start} rows={next - start + (heading ? 1 : 0)}>
+          {pairs && tools ? (
+            <SplitSides rows={pairs.slice(start, next)} tools={tools} titled={heading} />
+          ) : (
+            <UnifiedRows lines={lines.slice(start, next)} tools={tools} />
+          )}
+        </RowGroup>,
+      )
+      start = next
     }
   }
-  if (stretch.length > 0) stretches.push({ rows: stretch, notes: [] })
-  return stretches.map((part, index) => (
-    <RowGroup key={index} rows={part.rows.length}>
-      <SplitSides rows={part.rows} tools={tools} titled={titled && index === 0} />
-      {part.notes.map((note, at) => (
-        <div className="diff-annotation" key={at}>
+  if (tools?.annotation) {
+    const { annotation, diff } = tools
+    const placeNote = (line: DiffLine | undefined, index: number) => {
+      if (!line) return
+      const note = annotation(line, diff)
+      if (!note) return
+      drawUntil(index + 1)
+      content.push(
+        <div
+          className="diff-annotation"
+          key={`note:${line.oldLine}:${line.newLine}`}
+          onFocusCapture={event => {
+            if (event.target instanceof HTMLTextAreaElement) tools.onEditLine?.(line)
+          }}>
           {note}
-        </div>
-      ))}
-    </RowGroup>
-  ))
+        </div>,
+      )
+    }
+    if (pairs) {
+      pairs.forEach(({ before, after }, index) => {
+        if (before !== after) placeNote(before, index)
+        placeNote(after, index)
+      })
+    } else lines.forEach(placeNote)
+  }
+  drawUntil(pairs?.length ?? lines.length)
+  return content
 }
 
 function UnifiedRows({ lines, tools }: { lines: DiffLine[]; tools?: RowTools }) {
-  const rows = lines.map((line, row) => (
-    <Fragment key={row}>
-      <div
-        className={`diff-line diff-${line.kind}`}
-        data-mark={tools?.lineMark?.(line)}
-        style={tools?.indent ? indentOf(line.text) : undefined}>
-        <span className="diff-ln diff-ln-old" aria-hidden="true">
-          {line.oldLine ?? ''}
-        </span>
-        <span className="diff-ln diff-ln-new" aria-hidden="true">
-          {line.newLine ?? ''}
-        </span>
-        <span className="diff-ln diff-ln-one" aria-hidden="true">
-          {line.newLine ?? line.oldLine ?? ''}
-        </span>
-        {tools?.gutter && <span className="diff-gutter">{tools.gutter(line, tools.diff)}</span>}
-        <span className="diff-sign" aria-hidden="true">
-          {line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}
-        </span>
-        <span className="diff-text" data-code-side-line={tools?.sourceLine?.(line, line.kind === 'remove' ? 'old' : 'new')}>
-          {line.kind === 'add' && <span className="sr-only">{COPY.added}</span>}
-          {line.kind === 'remove' && <span className="sr-only">{COPY.removed}</span>}
-          {line.text ? <LineText text={line.text} tokens={tools && lineTokens(line, tools)} ranges={tools?.marks?.get(line)} /> : ' '}
-        </span>
-      </div>
-      {tools?.annotation?.(line, tools.diff) && <div className="diff-annotation">{tools.annotation(line, tools.diff)}</div>}
-    </Fragment>
+  return lines.map((line, row) => (
+    <div
+      key={row}
+      className={`diff-line diff-${line.kind}`}
+      data-mark={tools?.lineMark?.(line)}
+      style={tools?.indent ? indentOf(line.text) : undefined}>
+      <span className="diff-ln diff-ln-old" aria-hidden="true">
+        {line.oldLine ?? ''}
+      </span>
+      <span className="diff-ln diff-ln-new" aria-hidden="true">
+        {line.newLine ?? ''}
+      </span>
+      <span className="diff-ln diff-ln-one" aria-hidden="true">
+        {line.newLine ?? line.oldLine ?? ''}
+      </span>
+      {tools?.gutter && <span className="diff-gutter">{tools.gutter(line, tools.diff)}</span>}
+      <span className="diff-sign" aria-hidden="true">
+        {line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}
+      </span>
+      <span className="diff-text" data-code-side-line={tools?.sourceLine?.(line, line.kind === 'remove' ? 'old' : 'new')}>
+        {line.kind === 'add' && <span className="sr-only">{COPY.added}</span>}
+        {line.kind === 'remove' && <span className="sr-only">{COPY.removed}</span>}
+        {line.text ? <LineText text={line.text} tokens={tools && lineTokens(line, tools)} ranges={tools?.marks?.get(line)} /> : ' '}
+      </span>
+    </div>
   ))
-  const groups: ReactNode[] = []
-  for (let from = 0; from < rows.length; from += GROUP_ROWS) {
-    const part = rows.slice(from, from + GROUP_ROWS)
-    groups.push(
-      <RowGroup key={from} rows={part.length}>
-        {part}
-      </RowGroup>,
-    )
-  }
-  return groups
 }
 
 /** Unified hunks supplied by the Host, without the rest of either file. */
@@ -318,7 +353,7 @@ export function DiffHunks({ hunks }: { hunks: ChangeHunk[] }) {
       {hunks.map(hunk => (
         <div className="diff-hunk" key={`${hunk.oldStart}:${hunk.newStart}`}>
           <div className="diff-hunk-header">{`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`}</div>
-          <UnifiedRows lines={hunk.lines} />
+          <HunkRows lines={hunk.lines} />
         </div>
       ))}
     </div>
@@ -344,7 +379,7 @@ function WholeTag({ whole, view, binary }: { whole: 'new' | 'deleted'; view: Lin
 function GapBand({ gap, hunks, tools, layout }: { gap: DiffGap; hunks: number; tools: RowTools; layout: 'unified' | 'split' }) {
   const [opened, setOpened] = useState(0)
   const { lines, hidden } = openedGap(gap, hunks, opened)
-  const rows = layout === 'split' ? <SplitHunk lines={lines} tools={tools} titled={false} /> : <UnifiedRows lines={lines} tools={tools} />
+  const rows = <HunkRows lines={lines} tools={tools} layout={layout} />
   const band =
     hidden > 0 ? (
       <button
@@ -443,7 +478,7 @@ function CompactDiff({
       ) : lines.length === 0 ? (
         <p className="diff-empty">{COPY.noChange}</p>
       ) : (
-        <UnifiedRows
+        <HunkRows
           lines={lines}
           tools={{ diff, marks, before, after, ...(toolSource && controls?.targets.length ? { sourceLine: toolSourceLine } : {}) }}
         />
@@ -712,7 +747,7 @@ function DiffFile({
                 {view.hunks.map((hunk, index) => {
                   if (budget <= 0) return null
                   if (!full) budget--
-                  const lines = hunk.lines.slice(0, Math.max(0, budget))
+                  const lines = budget >= hunk.lines.length ? hunk.lines : hunk.lines.slice(0, Math.max(0, budget))
                   budget -= lines.length
                   shownLines += lines.length
                   const gap = gapBefore(index)
@@ -726,11 +761,7 @@ function DiffFile({
                             : `@@ +${hunk.newStart},${hunk.newLines} @@`}
                         </div>
                       )}
-                      {layout === 'split' ? (
-                        <SplitHunk lines={lines} tools={tools} titled={!full || index === 0} />
-                      ) : (
-                        <UnifiedRows lines={lines} tools={tools} />
-                      )}
+                      <HunkRows lines={lines} tools={tools} layout={layout} titled={!full || index === 0} />
                     </div>
                   )
                 })}
@@ -765,6 +796,40 @@ function DiffFile({
   )
 }
 
+function reviewPage(view: LineDiff, line: DiffLine): number {
+  let offset = 0
+  for (const hunk of view.hunks) {
+    const at = hunk.lines.indexOf(line)
+    if (at >= 0) return Math.floor((offset + at) / VISIBLE_LINES)
+    offset += hunk.lines.length
+  }
+  return 0
+}
+
+/** Page the data while keeping each hunk's editors under the same parent on search and expansion. */
+function reviewWindows(view: LineDiff, pages: readonly number[] | undefined) {
+  const windows: { index: number; lines: DiffLine[]; source: DiffLine[]; gap: DiffGap | undefined }[] = []
+  let offset = 0
+  for (const [index, { lines: source }] of view.hunks.entries()) {
+    const start = offset
+    offset += source.length
+    const lines =
+      !pages || offset <= VISIBLE_LINES
+        ? source
+        : pages.flatMap(page => {
+            const from = Math.max(0, page * VISIBLE_LINES - start)
+            const to = Math.min(source.length, (page + 1) * VISIBLE_LINES - start)
+            return from < to ? source.slice(from, to) : []
+          })
+    if (!lines.length) continue
+    const gap = lines[0] === source[0] ? view.gaps.find(item => item.before === index) : undefined
+    // Pair a prefix directly. A window with missing earlier rows needs the original positions.
+    const prefix = lines === source || lines.at(-1) === source[lines.length - 1]
+    windows.push({ index, lines, source: prefix ? lines : source, gap })
+  }
+  return windows
+}
+
 /**
  * The lines of a review whose owner draws its own head and already holds the lines: a new or deleted file is the file
  * itself, unchanged stretches fold into bands, and each line can carry a comment slot.
@@ -793,47 +858,40 @@ export function DiffLines({
   const after = useHighlightedTokens(diff.newText, language, true)
   const marks = useMemo(() => (whole ? undefined : wordHighlights(view.hunks.flatMap(hunk => hunk.lines))), [whole, view])
   const [all, setAll] = useState(false)
-  const tools: RowTools = { diff, marks, before, after, gutter, annotation, lineMark, sourceLine, indent: true }
   const lineCount = view.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0)
-  // Keep the original page mounted. A search may reveal a distant page, but neither jumping
-  // there nor clearing the query may unmount an editor and discard its unsent text.
   const [editingPages, setEditingPages] = useState<ReadonlySet<number>>(new Set())
-  const found = findLine && !all ? view.hunks.flatMap(h => h.lines).indexOf(findLine) : -1
-  const pages = new Set([0, ...editingPages])
-  if (found >= VISIBLE_LINES) pages.add(Math.floor(found / VISIBLE_LINES))
-  const trailing = view.gaps.find(gap => gap.before === view.hunks.length)
-  const windows: ReactNode[] = []
-  let offset = 0
-  let shown = 0
-  for (const [index, hunk] of view.hunks.entries()) {
-    for (let from = 0; from < hunk.lines.length;) {
-      const page = Math.floor((offset + from) / VISIBLE_LINES)
-      const end = all && !editingPages.size ? hunk.lines.length : Math.min(hunk.lines.length, (page + 1) * VISIBLE_LINES - offset)
-      if (all || pages.has(page)) {
-        const lines = hunk.lines.slice(from, end)
-        const gap = from === 0 ? view.gaps.find(item => item.before === index) : undefined
-        shown += lines.length
-        windows.push(
-          <div
-            className="diff-hunk"
-            key={`${index}:${page}`}
-            onFocusCapture={event => {
-              if (!all && page > 0 && event.target instanceof HTMLTextAreaElement)
-                setEditingPages(previous => (previous.has(page) ? previous : new Set(previous).add(page)))
-            }}>
-            {gap && <GapBand gap={gap} hunks={view.hunks.length} tools={tools} layout={layout} />}
-            {layout === 'split' ? <SplitHunk lines={lines} tools={tools} titled={false} /> : <UnifiedRows lines={lines} tools={tools} />}
-          </div>,
-        )
-      }
-      from = end
-    }
-    offset += hunk.lines.length
+  const found = useMemo(() => (findLine && !all ? reviewPage(view, findLine) : 0), [view, findLine, all])
+  const windows = useMemo(() => {
+    const pages = all ? undefined : [...new Set([0, ...editingPages, found])].toSorted((a, b) => a - b)
+    return reviewWindows(view, pages)
+  }, [view, all, editingPages, found])
+  const tools: RowTools = {
+    diff,
+    marks,
+    before,
+    after,
+    gutter,
+    annotation,
+    lineMark,
+    sourceLine,
+    indent: true,
+    onEditLine(line) {
+      if (all || !found) return
+      const page = reviewPage(view, line)
+      if (page) setEditingPages(previous => (previous.has(page) ? previous : new Set(previous).add(page)))
+    },
   }
+  const shown = windows.reduce((sum, section) => sum + section.lines.length, 0)
+  const trailing = view.gaps.find(gap => gap.before === view.hunks.length)
   return (
     <div className="diff-lines" ref={sourceRef} data-layout={layout} data-whole={whole}>
       <div className="diff-table" data-all={all ? '' : undefined}>
-        {windows}
+        {windows.map(({ index, lines, source, gap }) => (
+          <div className="diff-hunk" key={index}>
+            {gap && <GapBand gap={gap} hunks={view.hunks.length} tools={tools} layout={layout} />}
+            <HunkRows lines={lines} source={source} tools={tools} layout={layout} />
+          </div>
+        ))}
         {trailing && shown === lineCount && <GapBand gap={trailing} hunks={view.hunks.length} tools={tools} layout={layout} />}
       </div>
       {shown < lineCount && (

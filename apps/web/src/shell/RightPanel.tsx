@@ -1,5 +1,5 @@
 import { closedFileName } from '../preview/useFileTabs.ts'
-import { useCallback, useMemo, useRef } from 'react'
+import { useCallback, useMemo, useRef, useState, type Ref } from 'react'
 import { MOTION, usePresence } from '@latch-code/ui'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { fileContextKey } from '../preview/fileContext.ts'
@@ -8,6 +8,7 @@ import { ProfileSlot } from '../agents/ProfileSlot.tsx'
 import { SessionPanels } from '../components/SessionPanels.tsx'
 import { harnessName } from '../composerChoice.ts'
 import type { useStagingWrites } from '../panel/changes/useStaging.ts'
+import type { ChangesViewport } from '../panel/changes/useChangesViewport.ts'
 import { AppDraftEntry } from '../plugin-pages/AppDraftEntry.tsx'
 import { PluginPanelPage } from '../plugin-pages/PluginPanelPage.tsx'
 import { appRef } from '../plugin-pages/model.ts'
@@ -93,8 +94,138 @@ export function SessionDraftEntry({ shell, creator = false }: { shell: ShellStat
   )
 }
 
+function panelState({ workspacePanelOpen, inspectedSubagentId, panelSelected, marketplace, board, route, connection }: ShellState) {
+  const panelVisible = workspacePanelOpen && !inspectedSubagentId
+  return {
+    panelVisible,
+    inView: panelVisible && !marketplace && !board && route.entry === 'sessions',
+    reviewing: panelVisible && panelSelected === 'changes',
+    offline: connection === 'reconnecting' || connection === 'offline',
+  }
+}
+
+/** The column and page overlap on exit. Only the active slot owns this session's review and its unsaved editors. */
+export function useChangesPlace(shell: ShellState) {
+  const { contextKey } = shell
+  const { reviewing } = panelState(shell)
+  const [mounted, setMounted] = useState<{ key: string; node: HTMLDivElement } | null>(null)
+  const host = useRef<HTMLDivElement | null>(null)
+  const viewport = useRef<ChangesViewport>(null)
+  const expandTrigger = useRef<HTMLButtonElement>(null)
+  const attach = useCallback(
+    (place: HTMLDivElement | null) => {
+      if (!place) return undefined
+      const node = (host.current ??= document.createElement('div'))
+      node.className = 'changes-place'
+      if (reviewing && viewport.current) viewport.current.enter(place.parentElement!.clientWidth)
+      if (node.parentElement !== place) place.append(node)
+      setMounted(current => (current?.key === contextKey ? current : { key: contextKey, node }))
+      return () => {
+        if (node.parentElement !== place) return
+        // A hidden tab has no layout box. Keep its last visible position until it can be measured again.
+        if (reviewing) viewport.current?.leave()
+        // A move attaches the same node in this commit. Activity also detaches refs while keeping the DOM.
+        queueMicrotask(() => {
+          if (node.isConnected || host.current !== node) return
+          node.remove()
+          host.current = null
+          setMounted(null)
+        })
+      }
+    },
+    [contextKey, reviewing],
+  )
+  return {
+    slot: <div className="changes-place" ref={attach} />,
+    target: mounted?.key === contextKey ? mounted.node : null,
+    viewport,
+    expandTrigger,
+  }
+}
+
+export function SessionChanges({
+  shell,
+  stagingWrites,
+  viewport,
+}: {
+  shell: ShellState
+  stagingWrites: ReturnType<typeof useStagingWrites>
+  viewport: Ref<ChangesViewport>
+}) {
+  const {
+    summary,
+    current,
+    canViewChanges,
+    topHarness,
+    access,
+    snapshot,
+    phone,
+    changesTarget,
+    catalog,
+    openFile,
+    choose,
+    setToast,
+    setChangesTotals,
+    canDeliver,
+    canReviewDrafts,
+    showCreatorDraft,
+    setCreatorDraftTarget,
+    showSurface,
+  } = shell
+  if (!summary || !canViewChanges) return null
+  const { reviewing, inView, offline } = panelState(shell)
+  return (
+    <ChangesPanel
+      viewport={viewport}
+      shown={reviewing && inView}
+      summary={summary}
+      messages={current?.messages ?? []}
+      earlierTurns={earlierFacts(current).turns}
+      hasOlderTurns={holdsOlder(current)}
+      onNeedOlderTurns={() => {
+        void loadOlderHistory(summary.id)
+      }}
+      engine={topHarness ? harnessName(topHarness) : 'Harness'}
+      local={access.local}
+      canRun={access.scopes.has('run')}
+      stagingWrites={stagingWrites}
+      canRead={readsProjectFiles(snapshot.device.dataScope)}
+      canChooseComparisonBase={snapshot.device.dataScope === 'all'}
+      hostName={snapshot.hostName}
+      phone={phone}
+      offline={offline}
+      {...(changesTarget ? { target: changesTarget } : {})}
+      reviewNotes={catalog?.features?.reviewNotes === true}
+      gitHunks={catalog?.features?.gitHunks === true}
+      canQueue={catalog?.features?.queue === true}
+      notesRevision={snapshot.reviewNotes?.find(counts => counts.sessionId === summary.id)?.revision ?? 0}
+      onOpenFile={file => {
+        openFile({ sessionId: summary.id, reference: file.path, rootId: file.root })
+      }}
+      onOpenSession={choose}
+      knownSession={id => snapshot.tasks.some(task => task.id === id)}
+      onToast={(text, tone = 'ok') => {
+        setToast({ text, tone })
+      }}
+      onTotals={setChangesTotals}
+      {...(canDeliver ? { onDeliver: () => showSurface({ kind: 'delivery' }) } : {})}
+      {...(canReviewDrafts
+        ? {
+            appDraft: summary.pluginCreation ? (
+              showCreatorDraft && reviewing && <div data-draft-place="changes" ref={setCreatorDraftTarget} />
+            ) : (
+              <SessionDraftEntry shell={shell} />
+            ),
+          }
+        : {})}
+    />
+  )
+}
+
+type PanelProps = { shell: ShellState; changes: ReturnType<typeof useChangesPlace> | null }
+
 /** The session's panels: the same surfaces in the column beside the conversation and in the page over it. */
-export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
+export function RightPanel({ shell, changes }: PanelProps) {
   // Keep an exiting workspace or standalone subagent reader for its transition without mounting one just to open or close a child.
   const workspace = usePresence(shell.workspacePanelOpen, shell.pageMode ? MOTION.pushExit : MOTION.panelExit)
   const lastSubagentIdRef = useRef<string | null>(null)
@@ -106,14 +237,14 @@ export function RightPanel({ shell, stagingWrites }: { shell: ShellState; stagin
       {shownSubagentId && <SubagentConversationPanel shell={shell} id={shownSubagentId} />}
       {workspace.present && (
         <div className="session-panel-host" hidden={!!shownSubagentId}>
-          <WorkspacePanel shell={shell} stagingWrites={stagingWrites} />
+          <WorkspacePanel shell={shell} changes={changes} />
         </div>
       )}
     </>
   )
 }
 
-function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWrites: ReturnType<typeof useStagingWrites> }) {
+function WorkspacePanel({ shell, changes }: PanelProps) {
   const locale = useLocale()
   useShortcutBindings()
   const {
@@ -145,7 +276,6 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
     quoteFile,
     workspaceForFiles,
     snapshot,
-    connection,
     canViewChanges,
     canViewOutputs,
     canDeliver,
@@ -161,17 +291,14 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
     emptyTakesFocus,
     panelShown,
     panelSelected,
-    changesTarget,
     outputsTarget,
     changesTotals,
-    setChangesTotals,
     openFile,
     level,
     phone,
     topHarness,
   } = shell
-  const panelVisible = shell.workspacePanelOpen && !shell.inspectedSubagentId
-  const offline = connection === 'reconnecting' || connection === 'offline'
+  const { panelVisible, inView, offline } = panelState(shell)
   const profileAction = useMemo(
     () =>
       !phone && shell.profileOwner && shell.profileReadable
@@ -251,55 +378,8 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
       {...(summary && shell.panelAvailable('overview')
         ? { overview: <SessionOverview key={summary.id} shell={shell} summary={summary} /> }
         : {})}
-      {...(summary && canViewChanges
-        ? {
-            changes: (
-              <ChangesPanel
-                shown={showing('changes') && !shell.board && !shell.marketplace && shell.route.entry === 'sessions'}
-                summary={summary}
-                messages={current?.messages ?? []}
-                earlierTurns={earlierFacts(current).turns}
-                hasOlderTurns={holdsOlder(current)}
-                onNeedOlderTurns={() => {
-                  void loadOlderHistory(summary.id)
-                }}
-                engine={topHarness ? harnessName(topHarness) : 'Harness'}
-                local={access.local}
-                canRun={access.scopes.has('run')}
-                stagingWrites={stagingWrites}
-                canRead={readsProjectFiles(snapshot.device.dataScope)}
-                canChooseComparisonBase={snapshot.device.dataScope === 'all'}
-                hostName={snapshot.hostName}
-                phone={phone}
-                offline={offline}
-                {...(changesTarget ? { target: changesTarget } : {})}
-                reviewNotes={catalog?.features?.reviewNotes === true}
-                gitHunks={catalog?.features?.gitHunks === true}
-                canQueue={catalog?.features?.queue === true}
-                notesRevision={snapshot.reviewNotes?.find(counts => counts.sessionId === summary.id)?.revision ?? 0}
-                onOpenFile={file => {
-                  openFile({ sessionId: summary.id, reference: file.path, rootId: file.root })
-                }}
-                onOpenSession={choose}
-                knownSession={id => snapshot.tasks.some(task => task.id === id)}
-                onToast={(text, tone = 'ok') => {
-                  setToast({ text, tone })
-                }}
-                onTotals={setChangesTotals}
-                {...(canDeliver ? { onDeliver: () => showSurface({ kind: 'delivery' }) } : {})}
-                {...(shell.canReviewDrafts
-                  ? {
-                      appDraft: summary.pluginCreation ? (
-                        shell.showCreatorDraft && showing('changes') && <div data-draft-place="changes" ref={shell.setCreatorDraftTarget} />
-                      ) : (
-                        <SessionDraftEntry shell={shell} />
-                      ),
-                    }
-                  : {})}
-              />
-            ),
-          }
-        : {})}
+      changes={changes?.slot}
+      changesRetained={!!changes?.target}
       {...(summary && canViewOutputs
         ? {
             outputs: (
@@ -436,7 +516,10 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
       onSurface={showSurface}
       emptyTakesFocus={emptyTakesFocus}
       expanded={fileExpanded}
+      expandTrigger={changes?.expandTrigger}
       onExpand={() => {
+        if (showing('changes') && changes && changes.expandTrigger.current === document.activeElement)
+          returnFocus(() => changes.expandTrigger.current)
         setFileExpanded(value => !value)
         setInfoPage(true)
       }}
@@ -472,7 +555,7 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
       panels={access.scopes.has('view') ? (catalog?.uiPanels ?? []) : []}
       appPages={shell.sessionAppPages}
       renderAppPage={renderAppPage}
-      panelsVisible={panelVisible && !shell.marketplace && !shell.board && shell.route.entry === 'sessions'}
+      panelsVisible={inView}
       files={fileTabs.tabs}
       activeFile={fileTabs.active}
       recentFile={

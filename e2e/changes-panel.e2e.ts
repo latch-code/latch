@@ -1,4 +1,4 @@
-import { chromium, type Page } from '@playwright/test'
+import { chromium, webkit, type Locator, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -8,9 +8,9 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { ChangedFile, ChangeList, ChangeReceipt, CustomAgent, FileChangeDetail, TurnChanges } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
+import { MAC_BROWSER, browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { openSession, settleShell } from './helpers/layout.ts'
+import { motionEnded, openPanelTab, openSession, settleShell } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
 const OUT = 'test-results/changes-panel'
@@ -94,6 +94,7 @@ async function openBrowser(page: Page, host: TestHost, sessionId: string, dataSc
   // A new browser reads project files by default: both scopes are set, the narrower one too.
   expect((await owner.confirmed(`devices/${id}`, { method: 'PATCH', body: { dataScope } })).status).toBe(200)
   await reopen(page, sessionId)
+  return { owner, id }
 }
 
 it('reviews a turn, undoes and restores it with a receipt, and names what Git is in the middle of', async () => {
@@ -220,6 +221,40 @@ it('tells a device outside the data scope why it sees nothing, and the Host agre
     await showChanges(page)
     await page.locator('.changes-panel').getByText('这台设备看不到会话文件夹里的文件').waitFor()
     await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('drops the review editor on a session switch or loss of file access, even when the path is the same', async () => {
+  const host = await startTestHost({ demo: false, plugins: [writer] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    page.setDefaultTimeout(15_000)
+    const { owner, id } = await openBrowser(page, host, await session(host))
+    await showChanges(page)
+    await settleShell(page)
+    const panel = page.locator('.changes-panel')
+    const line = panel.getByRole('button', { name: '反馈第 3 行', exact: true })
+    const editor = panel.getByRole('textbox', { name: '反馈', exact: true })
+    await line.click()
+    await editor.fill('previous session')
+    await writeFile(join(host.workspaceRoot, 'report.txt'), 'first\nsecond\nold\n')
+    const other = await session(host)
+    await openSession(page, other)
+    if (!(await panel.isVisible())) await page.getByRole('main').getByRole('button', { name: '改动', exact: true }).click()
+    await settleShell(page)
+    await line.click()
+    expect(await editor.inputValue()).toBe('')
+    await editor.fill('private draft')
+    await page.getByRole('button', { name: '铺满', exact: true }).click()
+    await settleShell(page)
+    expect(await editor.inputValue()).toBe('private draft')
+    await owner.json(`devices/${id}`, { method: 'PATCH', body: { dataScope: 'work' } })
+    await panel.getByText('这台设备看不到会话文件夹里的文件').waitFor()
+    expect(await panel.locator('textarea, .diff-lines').count()).toBe(0)
   } finally {
     await browser.close()
     await host.close()
@@ -894,6 +929,25 @@ it('finds changed lines across files, then reopens only viewed files whose actua
     await input.press('Enter')
     await panel.getByRole('button', { name: '反馈第 700 行', exact: true }).click()
     await editor.fill('keep the distant comment')
+    const scroll = panel.locator('.changes-list')
+    const position = await scroll.evaluate(list => list.scrollTop)
+    expect(position).toBeGreaterThan(0)
+    for (const name of ['铺满', '还原']) {
+      await page.getByRole('button', { name, exact: true }).click()
+      await settleShell(page)
+      expect(await editor.inputValue()).toBe('keep the distant comment')
+      expect(await input.inputValue()).toBe('distantMatch')
+      expect(await scroll.evaluate(list => list.scrollTop)).toBe(position)
+    }
+    await openPanelTab(page, '概要')
+    for (const name of ['铺满', '还原']) {
+      await page.getByRole('button', { name, exact: true }).click()
+      await settleShell(page)
+    }
+    await openPanelTab(page, '改动')
+    await settleShell(page)
+    expect(await editor.inputValue()).toBe('keep the distant comment')
+    expect(await scroll.evaluate(list => list.scrollTop)).toBe(position)
     await input.press('Escape')
     expect(await editor.inputValue()).toBe('keep the distant comment')
     await editor.press('Escape')
@@ -929,6 +983,235 @@ it('finds changed lines across files, then reopens only viewed files whose actua
     await host.close()
   }
 })
+
+async function openReview(page: Page, host: TestHost, sessionId: string, detail: FileChangeDetail) {
+  const { file: changed } = detail
+  const totals = { files: 1, add: changed.add ?? 0, del: changed.del ?? 0 }
+  await page.route(/\/link\/api\/tasks\/[^/]+\/changes(\/(file|turns))?(\?|$)/u, route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/turns')) return route.fulfill({ json: { turns: [settled({ files: 1 })] } })
+    if (url.pathname.endsWith('/file')) return route.fulfill({ json: detail })
+    return route.fulfill({ json: turnList({ files: [changed], totals }) })
+  })
+  await openBrowser(page, host, sessionId)
+  await showChanges(page)
+  await settleShell(page)
+}
+
+const reviewBrowsers = [
+  { name: 'chromium', launch: () => chromium.launch(browserLaunchOptions()) },
+  { name: 'webkit', launch: () => webkit.launch() },
+]
+// Safari's keyboard focus behavior is specific to the Mac port. Check line geometry on both ports below.
+const focusBrowsers = reviewBrowsers.filter(browser => browser.name === 'chromium' || MAC_BROWSER)
+
+it.each(focusBrowsers)('keeps feedback in view and returns focus across layouts in $name', async ({ launch }) => {
+  const host = await startTestHost({ demo: false, plugins: [writer] })
+  const browser = await launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    const changed = file('long.txt', { add: 180, del: 180 })
+    const detail: FileChangeDetail = {
+      ...DETAIL(changed),
+      turnId: TURN,
+      revision: 'paired',
+      hunks: [
+        {
+          oldStart: 1,
+          newStart: 1,
+          oldLines: 180,
+          newLines: 180,
+          lines: [
+            ...Array.from({ length: 180 }, (_, i) => ({ kind: 'remove' as const, oldLine: i + 1, text: 'old ' + (i + 1) })),
+            ...Array.from({ length: 180 }, (_, i) => ({ kind: 'add' as const, newLine: i + 1, text: 'new ' + (i + 1) })),
+          ],
+        },
+      ],
+    }
+    await openReview(page, host, await session(host), detail)
+    const lines = page.locator('.changes-panel .diff-lines')
+    await lines.getByRole('button', { name: '反馈第 145 行', exact: true }).click()
+    const editor = lines.getByRole('textbox', { name: '反馈', exact: true })
+    await editor.fill('review this replacement')
+    const inView = () =>
+      editor.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === el
+      })
+    await expect.poll(inView).toBe(true)
+    for (const name of ['铺满', '还原']) {
+      const toggle = page.getByRole('button', { name, exact: true })
+      await toggle.focus()
+      await toggle.press('Enter')
+      await settleShell(page)
+      await motionEnded(page)
+      await expect.poll(() => lines.getAttribute('data-layout')).toBe(name === '铺满' ? 'split' : 'unified')
+      const next = page.getByRole('button', { name: name === '铺满' ? '还原' : '铺满', exact: true })
+      await expect.poll(() => next.evaluate(button => document.activeElement === button)).toBe(true)
+      expect(await editor.inputValue()).toBe('review this replacement')
+      await expect.poll(inView).toBe(true)
+    }
+    for (const name of ['左右', '上下']) {
+      await page.locator('.changes-panel').getByRole('button', { name: '更多', exact: true }).click()
+      await page.getByRole('menuitem', { name: /排列/u }).click()
+      await page.getByRole('menuitemradio', { name, exact: true }).click()
+      await settleShell(page)
+      expect(await editor.inputValue()).toBe('review this replacement')
+      await expect.poll(inView).toBe(true)
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it.each(reviewBrowsers)(
+  'reaches both ends of long lines and keeps wrapped pairs aligned in the changes panel on $name',
+  async ({ name: engine, launch }) => {
+    const host = await startTestHost({ demo: false, plugins: [writer] })
+    const browser = await launch()
+    try {
+      const sessionId = await session(host)
+      const hunks: FileChangeDetail['hunks'] = [
+        {
+          oldStart: 1,
+          oldLines: 3,
+          newStart: 1,
+          newLines: 4,
+          lines: [
+            { kind: 'context', oldLine: 1, newLine: 1, text: 'function review() {' },
+            { kind: 'remove', oldLine: 2, text: `  const path = "/${'directory/'.repeat(23)}OLD_END"` },
+            { kind: 'add', newLine: 2, text: '  const path = root' },
+            { kind: 'add', newLine: 3, text: `${' '.repeat(48)}const value = "${'x'.repeat(180)}NEW_END"` },
+            { kind: 'context', oldLine: 3, newLine: 4, text: '}' },
+          ],
+        },
+      ]
+      for (const width of [1440, 1280, 768, 390, 320]) {
+        // A later syntax highlight can mask an incorrect first layout. Include plain text with desktop scrollbars.
+        const changed = file(width === 1280 ? 'src/review.txt' : 'src/review.ts', { add: 2 })
+        const detail: FileChangeDetail = { scope: 'turn', turnId: TURN, file: changed, revision: 'long-lines', hunks }
+        const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'zh-CN', hasTouch: width < 1024 })
+        const page = await context.newPage()
+        page.setDefaultTimeout(10_000)
+        await openReview(page, host, sessionId, detail)
+        const panel = page.locator('.changes-panel')
+        const lines = panel.locator('.diff-lines')
+        const old = lines.locator('.diff-text', { hasText: 'OLD_END' })
+        const added = lines.locator('.diff-text', { hasText: 'NEW_END' })
+        await old.waitFor()
+        await settleShell(page)
+        const chooseView = async (name: RegExp, option: string) => {
+          await panel.getByRole('button', { name: '更多', exact: true }).click()
+          await page.getByRole('menuitem', { name }).click()
+          await page.getByRole('menuitemradio', { name: option, exact: true }).click()
+          await settleShell(page)
+        }
+        const capture = async (name: string) => {
+          for (const colorScheme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme })
+            await panel.screenshot({ path: join(OUT, `lines-${engine}-${name}-${width}-${colorScheme}.png`), animations: 'disabled' })
+          }
+        }
+        // A hidden overflow also accepts scrollLeft assignments. Only wheel input proves a reader can get there.
+        const reachEnd = async (scroller: Locator, text: Locator) => {
+          const box = (await scroller.boundingBox())!
+          // The file list owns the vertical axis. The code and its scrollbar must both fit the enclosing block.
+          const { distance, overflow, beyond } = await scroller.evaluate(el => ({
+            distance: el.scrollWidth - el.clientWidth,
+            overflow: el.scrollHeight - el.clientHeight,
+            beyond: el.getBoundingClientRect().bottom - el.parentElement!.getBoundingClientRect().bottom,
+          }))
+          expect(distance).toBeGreaterThan(0)
+          expect(overflow).toBeLessThanOrEqual(1)
+          expect(beyond).toBeLessThanOrEqual(1)
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+          await page.mouse.wheel(distance, 0)
+          await expect.poll(() => scroller.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+          await expect
+            .poll(() =>
+              text.evaluate(el => {
+                const range = document.createRange()
+                range.selectNodeContents(el)
+                const edge = range.getBoundingClientRect().right
+                const rect = el.closest('.diff-split-side, .diff-lines')!.getBoundingClientRect()
+                return edge > rect.left && edge <= rect.right + 1
+              }),
+            )
+            .toBe(true)
+          const pinned = await scroller
+            .locator('.diff-ln:visible, .diff-gutter')
+            .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().left))
+          expect(pinned.length).toBeGreaterThan(0)
+          expect(pinned.every(x => Math.abs(x - box.x) <= 1)).toBe(true)
+          await page.mouse.wheel(-distance, 0)
+          await expect.poll(() => scroller.evaluate(el => el.scrollLeft)).toBe(0)
+        }
+        const wrapped = async () => {
+          for (const text of [old, added]) {
+            expect(await text.evaluate(el => el.getBoundingClientRect().height > parseFloat(getComputedStyle(el).lineHeight))).toBe(true)
+          }
+          expect(
+            await panel
+              .locator('.changes-list, .diff-lines, .diff-split-side, .diff-text')
+              .evaluateAll(areas => areas.every(area => area.scrollWidth <= area.clientWidth + 1)),
+          ).toBe(true)
+        }
+        if (width >= 768) {
+          await chooseView(/排列/u, '左右')
+          const left = lines.getByRole('region', { name: '修改前代码' })
+          const right = lines.getByRole('region', { name: '修改后代码' })
+          await left.waitFor()
+          expect(await lines.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+          await reachEnd(left, old)
+          await reachEnd(right, added)
+          await chooseView(/自动换行/u, '开')
+          await wrapped()
+          const bounds = await lines.locator('.diff-split-side').evaluateAll(sides =>
+            sides.map(side =>
+              Array.from(side.querySelectorAll('.diff-side-row'), row => {
+                const { top, bottom } = row.getBoundingClientRect()
+                return [top, bottom]
+              }),
+            ),
+          )
+          expect(bounds).toHaveLength(2)
+          expect(bounds[0]).toEqual(bounds[1])
+          await capture('split-wrap')
+          const editor = lines.getByRole('textbox', { name: '反馈', exact: true })
+          await lines.getByRole('button', { name: '反馈第 2 行', exact: true }).click()
+          await editor.fill('keep this draft')
+          await chooseView(/排列/u, '上下')
+          expect(await editor.inputValue()).toBe('keep this draft')
+          if (width === 1440) {
+            await chooseView(/排列/u, '自动')
+            await page.getByRole('button', { name: '铺满', exact: true }).click()
+            await settleShell(page)
+            await expect.poll(() => lines.getAttribute('data-layout')).toBe('split')
+            expect(await editor.inputValue()).toBe('keep this draft')
+            await panel.getByRole('button', { name: '文件树', exact: true }).click()
+            await settleShell(page)
+            await wrapped()
+            await page.getByRole('button', { name: '还原', exact: true }).click()
+            await settleShell(page)
+            await expect.poll(() => lines.getAttribute('data-layout')).toBe('unified')
+            expect(await editor.inputValue()).toBe('keep this draft')
+          }
+          await editor.press('Escape')
+        } else await chooseView(/自动换行/u, '开')
+        await wrapped()
+        await capture('unified-wrap')
+        await chooseView(/自动换行/u, '关')
+        await reachEnd(lines, old)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+        await context.close()
+      }
+    } finally {
+      await browser.close()
+      await host.close()
+    }
+  },
+)
 
 it('keeps a very long list quick: a window of tree rows, a page of file rows, each diff read on demand', async () => {
   const host = await startTestHost({ demo: false, plugins: [writer] })

@@ -53,7 +53,7 @@ it('opens every tool edit of a file in the same column and keeps history availab
     await writeFile(join(host.workspaceRoot, 'report.txt'), 'version 0\n')
     await writeFile(
       join(host.workspaceRoot, 'connection.ts'),
-      'export async function connectDevice() {\n  const route = await chooseRoute();\n  return connect(route);\n}\n',
+      `export async function connectDevice() {\n  const route = await chooseRoute("/${'segment/'.repeat(18)}end");\n  return connect(route);\n}\n`,
     )
     const { sessionId } = await host.host.bridge.createTask({
       prompt: 'File history fixture',
@@ -144,6 +144,20 @@ it('opens every tool edit of a file in the same column and keeps history availab
             .getByText('connectAutomatically', { exact: false })
             .waitFor()
           await page.screenshot({ path: `test-results/file-history/code-split-${width}-${theme}.png`, animations: 'disabled' })
+          const wrap = history.getByRole('button', { name: '自动换行' })
+          await wrap.click()
+          // File history draws a heading above the pairs. A wrapped old line must not shift the closing brace.
+          const sides = history.locator('.diff-split-side')
+          const aligned = await sides.evaluateAll(columns =>
+            columns.map(column => ({
+              end: column.querySelector('.diff-side-row:last-child')!.getBoundingClientRect().top,
+              overflow: column.scrollWidth - column.clientWidth,
+            })),
+          )
+          expect(aligned).toHaveLength(2)
+          expect(aligned[0].end).toBe(aligned[1].end)
+          expect(aligned.every(side => side.overflow <= 1)).toBe(true)
+          await wrap.click()
           await history.getByRole('navigation', { name: '改动的文件' }).getByRole('button', { name: 'report.txt', exact: false }).click()
         } else expect(await history.getByRole('button', { name: '左右对照', exact: true }).count()).toBe(0)
         await page.screenshot({ path: `test-results/file-history/${width}-${theme}.png`, animations: 'disabled' })

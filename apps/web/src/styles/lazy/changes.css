@@ -654,39 +654,40 @@
     line-height: var(--lh-caption);
   }
 
-  /* One file scrolls sideways as a block with its numbers pinned; each line stays one line until 自动换行 is on. */
+  /* A unified file scrolls as a block. A split scrolls inside each side, with a common track for its short rows. */
   .changes-file-body .diff-lines {
+    container-type: inline-size;
     overflow-x: auto;
     overscroll-behavior-x: contain;
     font-family: var(--mono);
     font-size: var(--fs-code);
     line-height: var(--lh-code);
   }
-  .changes-file-body .diff-lines[data-layout='split'] {
-    overflow-x: hidden;
+  .changes-panel:not([data-wrap]) .diff-split-side {
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr);
+    align-content: start;
   }
-  .changes-file-body .diff-line {
+  .changes-file-body :is(.diff-line, .diff-side-row) {
     position: relative;
     grid-template-columns: 44px minmax(max-content, 1fr);
-    width: max-content;
-    min-width: 100%;
+    /* Let the table or the shared column size all its rows, including the short ones. */
+    width: auto;
+    min-width: 0;
   }
-  .changes-file-body :is(.diff-ln-old, .diff-ln-new, .diff-line > .diff-sign) {
+  .changes-file-body :is(.diff-ln-old, .diff-ln-new, .diff-sign) {
     display: none;
   }
-  .changes-file-body .diff-ln-one {
+  .changes-file-body :is(.diff-ln-one, .diff-side-row > .diff-ln) {
     display: block;
+    grid-area: 1 / 1;
     position: sticky;
     left: 0;
     z-index: 1;
     background: var(--canvas);
   }
-  .changes-file-body .diff-side-row {
-    position: relative;
-    grid-template-columns: 44px minmax(max-content, 1fr);
-  }
-  .changes-file-body .diff-side-row > .diff-sign {
-    display: none;
+  .changes-file-body .diff-absent > .diff-ln {
+    background: inherit;
   }
   .changes-file-body :is(.diff-line.diff-add, .diff-side-row.diff-add) > .diff-ln {
     background: linear-gradient(var(--diff-add), var(--diff-add)), var(--canvas);
@@ -722,23 +723,13 @@
     background: var(--canvas);
     box-shadow: inset 2px 0 0 var(--red);
   }
-  .changes-file-body .diff-gap {
+  .changes-file-body :is(.diff-gap, .diff-more) {
     position: sticky;
     left: 0;
     width: 100cqw;
   }
-  .changes-panel[data-wrap] .diff-lines {
-    overflow-x: hidden;
-  }
   .changes-panel[data-wrap] :is(.diff-line, .diff-side-row) {
     grid-template-columns: 44px minmax(0, 1fr);
-    width: auto;
-  }
-  .changes-panel[data-wrap] :is(.diff-line, .diff-side-row) > .diff-text {
-    overflow-wrap: anywhere;
-    padding-inline-start: calc(var(--diff-indent, 0ch) + 2ch);
-    text-indent: calc(-1 * (var(--diff-indent, 0ch) + 2ch));
-    white-space: pre-wrap;
   }
   .changes-comment {
     position: sticky;
@@ -776,6 +767,9 @@
   }
   .session-panel-changes[hidden] {
     display: none;
+  }
+  .changes-place {
+    display: contents;
   }
   :where(:root[data-motion='reduce']) .changes-receipt {
     animation: none;
@@ -836,6 +830,14 @@
     left: 0;
     z-index: 2;
     width: 44px;
+  }
+  /* Feedback and staging actions occupy the pinned number cell. Phone review keeps its full-row tap target. */
+  .changes-panel .diff-gutter {
+    position: sticky;
+    grid-area: 1 / 1;
+    align-self: stretch;
+    top: auto;
+    bottom: auto;
   }
   .changes-file-body .changes-comment-add {
     --icon-button-size: 20px;

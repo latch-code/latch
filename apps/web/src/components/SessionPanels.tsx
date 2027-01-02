@@ -169,6 +169,7 @@ export const SessionPanels = memo(function SessionPanels({
   onCloseFile,
   onFileResolved,
   onExpand,
+  expandTrigger,
   expanded,
   local = false,
   deviceId,
@@ -194,6 +195,7 @@ export const SessionPanels = memo(function SessionPanels({
   folders,
   cwd,
   changes,
+  changesRetained = false,
   outputs,
   changesTotals,
   delivery,
@@ -224,6 +226,8 @@ export const SessionPanels = memo(function SessionPanels({
   /** A phone's only home for the folders and facts held by the title row's popover elsewhere. */
   launcherNote?: ReactNode
   changes?: ReactNode
+  /** An already opened review moves with the panel even when another tab is selected. */
+  changesRetained?: boolean
   outputs?: ReactNode
   delivery?: ReactNode
   /** The desktop app's own window on this Mac: the browser; elsewhere a read-only list of its tabs. */
@@ -246,6 +250,7 @@ export const SessionPanels = memo(function SessionPanels({
   onCloseFile?(id: string): void
   onFileResolved?(id: string, file: FileMetadata): void
   onExpand?(): void
+  expandTrigger?: RefObject<HTMLButtonElement | null> | undefined
   expanded?: boolean
   local?: boolean
   deviceId?: string
@@ -327,7 +332,7 @@ export const SessionPanels = memo(function SessionPanels({
     const ref = appRef(page)
     return tabsOpen.includes(`app:${ref}`) && (startedApps.includes(ref) || selected === `app:${ref}`)
   })
-  const changesStarted = useStarted(showing('changes'))
+  const changesStarted = useStarted(showing('changes') || (changesRetained && tabsOpen.includes('changes')))
   const outputsStarted = useStarted(showing('outputs'))
   const deliveryStarted = useStarted(showing('delivery'))
   const browserStarted = useStarted(showing('browser'))
@@ -489,6 +494,7 @@ export const SessionPanels = memo(function SessionPanels({
           actions={
             !empty && onExpand ? (
               <IconButton
+                ref={expandTrigger}
                 size="xs"
                 icon={expanded ? Minimize2 : Maximize2}
                 label={expanded ? COPY.restore : COPY.fill}

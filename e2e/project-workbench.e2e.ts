@@ -3552,14 +3552,17 @@ async function recordOfflineDecision(owner: TestDevice, id: string, agent: Custo
       body: { requestId: randomUUID(), text, replyToId, plan: { audience, workspaceId: id, ...details } },
     })
   await post('请为长期离线提出两个可选方案', { mode: 'single', responders: audience })
-  const readRoom = () => owner.json<import('@latch-code/protocol').AgentRoomDetail>(discussion)
-  await expect.poll(async () => (await readRoom()).room.decision?.id).toBeTruthy()
-  const item = (await owner.json<AppSnapshot>('snapshot')).items!.find(entry => entry.sessionIds.includes(complete))!
-  await post(
-    offlineChoice,
-    { mode: 'decision', responders: [], decisionFor: { milestone: 1, workItemId: item.id } },
-    (await readRoom()).room.decision!.id,
+  // Link the decision to the agent's completed reply. The room summary no longer carries a pending question.
+  const reply = await vi.waitUntil(
+    async () => {
+      const { messages } = await owner.json<import('@latch-code/protocol').AgentRoomDetail>(discussion)
+      return messages.find(m => m.author.kind === 'agent' && m.author.agentId === agent.id && m.status === 'completed')
+    },
+    { timeout: 5000 },
   )
+  expect(reply.text).toContain('离线超时后')
+  const item = (await owner.json<AppSnapshot>('snapshot')).items!.find(entry => entry.sessionIds.includes(complete))!
+  await post(offlineChoice, { mode: 'decision', responders: [], decisionFor: { milestone: 1, workItemId: item.id } }, reply.id)
   return item.id
 }
 
