@@ -36,14 +36,11 @@ export const LEFT_OUT: ReadonlySet<string> = new Set([
   'guardianWarning',
   'hook/completed',
   'hook/started',
-  'item/commandExecution/terminalInteraction',
   'item/fileChange/outputDelta',
   'item/fileChange/patchUpdated',
   'item/reasoning/summaryPartAdded',
   'mcpServer/oauthLogin/completed',
   'model/rerouted',
-  'model/safetyBuffering/updated',
-  'model/verification',
   'modelProvider/authRecoveryCompleted',
   'modelProvider/authRecoveryStarted',
   'project/changed',
@@ -93,6 +90,23 @@ export function codexNotice(method: string, params: Record<string, unknown>): Co
       const said = lines(params.summary, params.details)
       return said && { severity: 'warning', ...said }
     }
+    case 'model/safetyBuffering/updated': {
+      if (params.showBufferingUi !== true) return undefined
+      const faster = words(params.fasterModel, 100)
+      return { severity: 'info', title: '安全检查中，正文稍后显示', ...(faster ? { description: `可换用更快的模型：${faster}` } : {}) }
+    }
+    case 'autoApprovalReview/strictReviewRequired':
+      return { severity: 'info', title: '自动审阅改为严格审阅' }
+    case 'model/verification': {
+      // The one kind Codex has (0.180): it slowed the answers down, and names its own programme as the way out.
+      const kinds = Array.isArray(params.verifications) ? params.verifications : []
+      if (!kinds.includes('trustedAccessForCyber')) return undefined
+      return {
+        severity: 'warning',
+        title: '对话被标记为可能涉及网络安全风险，回复可能变慢',
+        description: '可在 Codex 里申请 Trusted Access for Cyber',
+      }
+    }
     case 'hook/completed': {
       const run = isRecord(params.run) ? params.run : {}
       const ended = typeof run.status === 'string' && Object.hasOwn(HOOK_ENDED, run.status) ? HOOK_ENDED[run.status] : undefined
@@ -108,6 +122,17 @@ export function codexNotice(method: string, params: Record<string, unknown>): Co
       return { severity: 'warning', title: `钩子${event} ${ended}`, ...(description ? { description: clip(description, 2_000) } : {}) }
     }
   }
+}
+
+/** What the model typed into a running command, as one entry of its row; undefined for a write of nothing, which only waits. */
+export function typedText(stdin: unknown): string | undefined {
+  if (typeof stdin !== 'string' || !stdin) return undefined
+  const text = redactKnownSecrets(stdin)
+    .replace(/\r\n?/gu, '\n')
+    .replace(/\n$/u, '')
+    // Keys that print nothing, as a terminal echoes them: Ctrl-C is ^C.
+    .replace(/[^\P{Cc}\n\t]/gu, key => (key < '\x80' ? `^${String.fromCharCode(key.charCodeAt(0) ^ 64)}` : ''))
+  return `输入：${clip(text, 500) || '⏎'}`
 }
 
 /** What a hook told Codex to go on with (its `hookPrompt` item). */
@@ -129,8 +154,10 @@ export class CodexNotices {
 
   constructor(private readonly say: (notice: CodexNotice) => void) {}
 
-  add(notice: CodexNotice): void {
-    const key = JSON.stringify([notice.title, notice.description])
+  /** `ofTurn`: its kind, for one about the running turn: said once however its words change, and never kept for another turn. */
+  add(notice: CodexNotice, ofTurn?: string): void {
+    if (ofTurn !== undefined && !this.running) return
+    const key = ofTurn ?? JSON.stringify([notice.title, notice.description])
     if (this.outside.has(key)) return
     if (!this.running) {
       if (this.held.length >= HELD) return
