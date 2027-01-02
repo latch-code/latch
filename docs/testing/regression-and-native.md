@@ -78,6 +78,7 @@ sources:
 | `LATCH_CLAUDE_GATEWAY_BINARY` | `claude-gateway*.live.test.ts`、`e2e/claude-model-gateway.e2e.ts`（指向 `claude` 走 SDK，指向 `claude-agent-acp` 走适配器） |
 | `LATCH_CLAUDE_DIRECT_BINARY`（已登录 `claude`） | `claude-direct.live.test.ts`（读写、单次拒绝、取消、编辑差异、提问、子 Agent、继续规划与重启恢复）；加 `LATCH_CLAUDE_ADAPTER_BINARY` 时另跑 `packages/harness-acp/test/claude-resume.live.test.ts` 与 `direct-migrate.live.test.ts` |
 | `LATCH_CLAUDE_STORE_LIVE`（已登录 `claude`） | `packages/harness-acp/test/claude-store.live.test.ts`：临时项目短提示、原生分叉、列表隔离、重放与转录真删除（仅输出数量与布尔值） |
+| `LATCH_CLAUDE_FAST_LIVE`（已登录 `claude`） | `packages/harness-acp/test/claude-fast.live.test.ts`：不发消息时打开再关闭快速模式，换模型后仍关闭，再以标准速度跑一轮短提示 |
 | `LATCH_OPENCODE_GATEWAY_BINARY`、`LATCH_DSH_GATEWAY_BINARY`、`LATCH_PI_GATEWAY_BINARY` | `opencode-{gateway,direct}.live.test.ts`、`packages/harness-acp/test/opencode-direct.live.test.ts`（跨 `acp` 与 `serve --stdio` 恢复、强杀 claim 释放、口令不泄露）、`direct-migrate.live.test.ts`、`dsh-gateway*.live.test.ts`、`pi-gateway.live.test.ts`、`gateway-fallback.live.test.ts`、`e2e/harness-model-gateway.e2e.ts` |
 | `LATCH_CLAUDE_DIRECT_BINARY` / `LATCH_OPENCODE_GATEWAY_BINARY` / `LATCH_AGY_BINARY` | `packages/harness-acp/test/steering.live.test.ts`：运行中轮次追加（Claude `now`/`later`、OpenCode 工具期追加、Antigravity 同轮分段追加与合并计费）；`LATCH_AGY_BINARY` 另跑 `antigravity.live.test.ts` |
 | `LATCH_CODEX_GATEWAY_BINARY` / `LATCH_CLAUDE_GATEWAY_BINARY` | `harness-background.live.test.ts`：一轮结束后留在后台的命令（会话列出、停止后一轮时保留、单独停止） |

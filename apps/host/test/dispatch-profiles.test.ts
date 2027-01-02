@@ -221,4 +221,20 @@ describe('dispatch choices from the Host catalogue', () => {
     expect(builtin.effort).toBe('removed')
     expect(() => resolve(builtin)).toThrow('重新选择')
   })
+
+  it('never turns on Claude’s paid fast mode for a role, by its speed or by a saved pick', () => {
+    const claude = testHarness('claude-agent', {
+      permission: codex().permission!,
+      catalogue: {
+        source: 'session',
+        reportedAt: '2026-11-30T12:00:00Z',
+        options: [option('model', 'model', 'sonnet'), option('fast', 'model_config', 'off', 'on')],
+        perModel: [],
+      },
+    })
+    const { fromPreset, resolve } = profiles([claude])
+    const role: TeamPresetLead = { harnessId: claude.id, speed: 'fast', permissionTier: 'ask' }
+    for (const each of [role, { ...role, config: [{ configId: 'fast', value: 'on' }] }])
+      expect(resolve(fromPreset(each, claude.id), each)).toEqual({ config: [{ configId: LADDER_MODE, value: 'read-only' }] })
+  })
 })
