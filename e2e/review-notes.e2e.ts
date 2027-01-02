@@ -8,7 +8,7 @@ import type { ReviewNoteList, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { openPanelTab, openSession as chooseSession, settleShell } from './helpers/layout.ts'
+import { motionEnded, openPanelTab, openSession as chooseSession, reachable, settleShell } from './helpers/layout.ts'
 
 const OUT = 'test-results/review-notes'
 const SLOW = { timeout: 20_000 }
@@ -128,6 +128,8 @@ it('keeps line feedback on the Host: a range, the pending set, one message, re-a
     const phonePanel = await openSession(phone.page, sessionId)
     await phonePanel.getByText('待发反馈 2 条').waitFor()
     await phonePanel.getByText('税率应来自账户设置，不要写死。').waitFor()
+    await motionEnded(phone.page)
+    await reachable(phonePanel.getByRole('button', { name: '发给 Agent', exact: true }))
     const overflow = await phone.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
     expect(overflow).toBeLessThanOrEqual(0)
     await phone.page.screenshot({ path: join(OUT, 'pending--phone.png') })
