@@ -229,7 +229,7 @@ export function AppShell({
     hostProblem,
   } = shell
   const stagingWrites = useStagingWrites(summary, snapshot)
-  const changesPlace = useChangesPlace(shell.contextKey)
+  const changesPlace = useChangesPlace(shell)
   const changes = summary && shell.canViewChanges ? changesPlace : null
   // The fork behind an open /btw panel is the panel's: it joins the list once opened as a session.
   const sideForks = useSideQuestionForks()
@@ -1189,7 +1189,7 @@ export function AppShell({
                   {changes?.target
                     && createPortal(
                       <div className="changes-place" onKeyDown={pageMode ? pageKeyDown : columnKeyDown} {...(pageMode ? dropEvents : {})}>
-                        <SessionChanges shell={shell} stagingWrites={stagingWrites} />
+                        <SessionChanges shell={shell} stagingWrites={stagingWrites} viewport={changes.viewport} />
                       </div>,
                       changes.target,
                       shell.contextKey,

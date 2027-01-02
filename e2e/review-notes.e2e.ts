@@ -100,7 +100,7 @@ it('keeps line feedback on the Host: a range, the pending set, one message, re-a
     await panel.getByRole('button', { name: '编辑', exact: true }).click()
     const editing = panel.getByRole('textbox', { name: '反馈', exact: true })
     await editing.fill('尚未保存的修改')
-    await openPanelTab(desk.page, '文件')
+    await openPanelTab(desk.page, '概要')
     for (const name of ['铺满', '还原']) {
       await desk.page.getByRole('button', { name, exact: true }).click()
       await settleShell(desk.page)

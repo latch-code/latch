@@ -671,8 +671,9 @@
   .changes-file-body :is(.diff-line, .diff-side-row) {
     position: relative;
     grid-template-columns: 44px minmax(max-content, 1fr);
-    width: max-content;
-    min-width: 100%;
+    /* Let the table or the shared column size all its rows, including the short ones. */
+    width: auto;
+    min-width: 0;
   }
   .changes-file-body :is(.diff-ln-old, .diff-ln-new, .diff-sign) {
     display: none;
@@ -729,7 +730,6 @@
   }
   .changes-panel[data-wrap] :is(.diff-line, .diff-side-row) {
     grid-template-columns: 44px minmax(0, 1fr);
-    width: auto;
   }
   .changes-comment {
     position: sticky;

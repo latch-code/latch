@@ -169,6 +169,7 @@ export const SessionPanels = memo(function SessionPanels({
   onCloseFile,
   onFileResolved,
   onExpand,
+  expandTrigger,
   expanded,
   local = false,
   deviceId,
@@ -249,6 +250,7 @@ export const SessionPanels = memo(function SessionPanels({
   onCloseFile?(id: string): void
   onFileResolved?(id: string, file: FileMetadata): void
   onExpand?(): void
+  expandTrigger?: RefObject<HTMLButtonElement | null> | undefined
   expanded?: boolean
   local?: boolean
   deviceId?: string
@@ -492,6 +494,7 @@ export const SessionPanels = memo(function SessionPanels({
           actions={
             !empty && onExpand ? (
               <IconButton
+                ref={expandTrigger}
                 size="xs"
                 icon={expanded ? Minimize2 : Maximize2}
                 label={expanded ? COPY.restore : COPY.fill}

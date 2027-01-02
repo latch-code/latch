@@ -75,6 +75,35 @@ it('keeps both editors on a replacement across a group boundary and layout chang
   expect(all('textarea')[1]).toBe(after)
 })
 
+it('pairs the full replacement when expanding from a search with a pending edit on another page', async () => {
+  const diff = { ...rewritten, oldText: text('old', 401), newText: text('new', 401) }
+  const view = diffLines(diff.oldText, diff.newText)
+  const target = view.hunks[0].lines.find(line => line.newLine === 1)
+  expect(target).toBeDefined()
+  const render = (search: boolean) =>
+    act(async () =>
+      root.render(
+        createElement(DiffLines, {
+          diff,
+          view,
+          layout: 'split',
+          findLine: search ? target : undefined,
+          annotation: line => line === target && createElement('textarea'),
+        }),
+      ),
+    )
+  await render(true)
+  const draft = all('textarea')[0]
+  await act(async () => draft.focus())
+  await render(false)
+  await expand()
+  const columns = all('.diff-split-side')
+  const numbers = (side: number) => columns.filter((_, i) => i % 2 === side).flatMap(col => all('.diff-ln', col).map(n => n.textContent))
+  expect(numbers(0)).toEqual(Array.from({ length: 401 }, (_, i) => String(i + 1)))
+  expect(numbers(1)).toEqual(numbers(0))
+  expect(all('textarea')[0]).toBe(draft)
+})
+
 it('keeps the comments being written, on the first lines and on a page a search opened, when the rest is opened', async () => {
   const view = diffLines(undefined, created.newText)
   const lines = view.hunks.flatMap(hunk => hunk.lines)

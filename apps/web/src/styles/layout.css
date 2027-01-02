@@ -50,6 +50,7 @@ body {
 .board-surface,
 .marketplace-workspace,
 .inspector-column-inner > *,
+.info-page-body > .session-panel-host,
 .terminal-dock > * {
   --sidebar-width: initial;
   --sidebar-open-width: initial;

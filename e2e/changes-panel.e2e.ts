@@ -8,9 +8,9 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { ChangedFile, ChangeList, ChangeReceipt, CustomAgent, FileChangeDetail, TurnChanges } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
+import { MAC_BROWSER, browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { openSession, settleShell } from './helpers/layout.ts'
+import { motionEnded, openPanelTab, openSession, settleShell } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
 const OUT = 'test-results/changes-panel'
@@ -235,6 +235,7 @@ it('drops the review editor on a session switch or loss of file access, even whe
     page.setDefaultTimeout(15_000)
     const { owner, id } = await openBrowser(page, host, await session(host))
     await showChanges(page)
+    await settleShell(page)
     const panel = page.locator('.changes-panel')
     const line = panel.getByRole('button', { name: '反馈第 3 行', exact: true })
     const editor = panel.getByRole('textbox', { name: '反馈', exact: true })
@@ -244,10 +245,12 @@ it('drops the review editor on a session switch or loss of file access, even whe
     const other = await session(host)
     await openSession(page, other)
     if (!(await panel.isVisible())) await page.getByRole('main').getByRole('button', { name: '改动', exact: true }).click()
+    await settleShell(page)
     await line.click()
     expect(await editor.inputValue()).toBe('')
     await editor.fill('private draft')
     await page.getByRole('button', { name: '铺满', exact: true }).click()
+    await settleShell(page)
     expect(await editor.inputValue()).toBe('private draft')
     await owner.json(`devices/${id}`, { method: 'PATCH', body: { dataScope: 'work' } })
     await panel.getByText('这台设备看不到会话文件夹里的文件').waitFor()
@@ -936,6 +939,15 @@ it('finds changed lines across files, then reopens only viewed files whose actua
       expect(await input.inputValue()).toBe('distantMatch')
       expect(await scroll.evaluate(list => list.scrollTop)).toBe(position)
     }
+    await openPanelTab(page, '概要')
+    for (const name of ['铺满', '还原']) {
+      await page.getByRole('button', { name, exact: true }).click()
+      await settleShell(page)
+    }
+    await openPanelTab(page, '改动')
+    await settleShell(page)
+    expect(await editor.inputValue()).toBe('keep the distant comment')
+    expect(await scroll.evaluate(list => list.scrollTop)).toBe(position)
     await input.press('Escape')
     expect(await editor.inputValue()).toBe('keep the distant comment')
     await editor.press('Escape')
@@ -972,11 +984,92 @@ it('finds changed lines across files, then reopens only viewed files whose actua
   }
 })
 
-it.each(['chromium', 'webkit'])(
-  'reaches both ends of long lines and keeps wrapped pairs aligned in the changes panel on %s',
-  async engine => {
+async function openReview(page: Page, host: TestHost, sessionId: string, detail: FileChangeDetail) {
+  const { file: changed } = detail
+  const totals = { files: 1, add: changed.add ?? 0, del: changed.del ?? 0 }
+  await page.route(/\/link\/api\/tasks\/[^/]+\/changes(\/(file|turns))?(\?|$)/u, route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/turns')) return route.fulfill({ json: { turns: [settled({ files: 1 })] } })
+    if (url.pathname.endsWith('/file')) return route.fulfill({ json: detail })
+    return route.fulfill({ json: turnList({ files: [changed], totals }) })
+  })
+  await openBrowser(page, host, sessionId)
+  await showChanges(page)
+  await settleShell(page)
+}
+
+const reviewBrowsers = [
+  { name: 'chromium', launch: () => chromium.launch(browserLaunchOptions()) },
+  { name: 'webkit', launch: () => webkit.launch() },
+]
+// Safari's keyboard focus behavior is specific to the Mac port. Check line geometry on both ports below.
+const focusBrowsers = reviewBrowsers.filter(browser => browser.name === 'chromium' || MAC_BROWSER)
+
+it.each(focusBrowsers)('keeps feedback in view and returns focus across layouts in $name', async ({ launch }) => {
+  const host = await startTestHost({ demo: false, plugins: [writer] })
+  const browser = await launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    const changed = file('long.txt', { add: 180, del: 180 })
+    const detail: FileChangeDetail = {
+      ...DETAIL(changed),
+      turnId: TURN,
+      revision: 'paired',
+      hunks: [
+        {
+          oldStart: 1,
+          newStart: 1,
+          oldLines: 180,
+          newLines: 180,
+          lines: [
+            ...Array.from({ length: 180 }, (_, i) => ({ kind: 'remove' as const, oldLine: i + 1, text: 'old ' + (i + 1) })),
+            ...Array.from({ length: 180 }, (_, i) => ({ kind: 'add' as const, newLine: i + 1, text: 'new ' + (i + 1) })),
+          ],
+        },
+      ],
+    }
+    await openReview(page, host, await session(host), detail)
+    const lines = page.locator('.changes-panel .diff-lines')
+    await lines.getByRole('button', { name: '反馈第 145 行', exact: true }).click()
+    const editor = lines.getByRole('textbox', { name: '反馈', exact: true })
+    await editor.fill('review this replacement')
+    const inView = () =>
+      editor.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === el
+      })
+    await expect.poll(inView).toBe(true)
+    for (const name of ['铺满', '还原']) {
+      const toggle = page.getByRole('button', { name, exact: true })
+      await toggle.focus()
+      await toggle.press('Enter')
+      await settleShell(page)
+      await motionEnded(page)
+      await expect.poll(() => lines.getAttribute('data-layout')).toBe(name === '铺满' ? 'split' : 'unified')
+      const next = page.getByRole('button', { name: name === '铺满' ? '还原' : '铺满', exact: true })
+      await expect.poll(() => next.evaluate(button => document.activeElement === button)).toBe(true)
+      expect(await editor.inputValue()).toBe('review this replacement')
+      await expect.poll(inView).toBe(true)
+    }
+    for (const name of ['左右', '上下']) {
+      await page.locator('.changes-panel').getByRole('button', { name: '更多', exact: true }).click()
+      await page.getByRole('menuitem', { name: /排列/u }).click()
+      await page.getByRole('menuitemradio', { name, exact: true }).click()
+      await settleShell(page)
+      expect(await editor.inputValue()).toBe('review this replacement')
+      await expect.poll(inView).toBe(true)
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it.each(reviewBrowsers)(
+  'reaches both ends of long lines and keeps wrapped pairs aligned in the changes panel on $name',
+  async ({ name: engine, launch }) => {
     const host = await startTestHost({ demo: false, plugins: [writer] })
-    const browser = await (engine === 'webkit' ? webkit.launch() : chromium.launch(browserLaunchOptions()))
+    const browser = await launch()
     try {
       const sessionId = await session(host)
       const hunks: FileChangeDetail['hunks'] = [
@@ -1001,14 +1094,7 @@ it.each(['chromium', 'webkit'])(
         const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'zh-CN', hasTouch: width < 1024 })
         const page = await context.newPage()
         page.setDefaultTimeout(10_000)
-        await page.route(/\/link\/api\/tasks\/[^/]+\/changes(\/(file|turns))?(\?|$)/u, route => {
-          const url = new URL(route.request().url())
-          if (url.pathname.endsWith('/turns')) return route.fulfill({ json: { turns: [settled()] } })
-          if (url.pathname.endsWith('/file')) return route.fulfill({ json: detail })
-          return route.fulfill({ json: turnList({ files: [changed], totals: { files: 1, add: 2, del: 1 } }) })
-        })
-        await openBrowser(page, host, sessionId)
-        await showChanges(page)
+        await openReview(page, host, sessionId, detail)
         const panel = page.locator('.changes-panel')
         const lines = panel.locator('.diff-lines')
         const old = lines.locator('.diff-text', { hasText: 'OLD_END' })
@@ -1100,11 +1186,14 @@ it.each(['chromium', 'webkit'])(
           if (width === 1440) {
             await chooseView(/排列/u, '自动')
             await page.getByRole('button', { name: '铺满', exact: true }).click()
+            await settleShell(page)
             await expect.poll(() => lines.getAttribute('data-layout')).toBe('split')
             expect(await editor.inputValue()).toBe('keep this draft')
             await panel.getByRole('button', { name: '文件树', exact: true }).click()
+            await settleShell(page)
             await wrapped()
             await page.getByRole('button', { name: '还原', exact: true }).click()
+            await settleShell(page)
             await expect.poll(() => lines.getAttribute('data-layout')).toBe('unified')
             expect(await editor.inputValue()).toBe('keep this draft')
           }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { FolderTree, Redo2 } from 'lucide-react'
 import type { ChangedFile, ChangeList, Message, NotRestoredFile, ReviewNote, TaskSummary, TurnChanges } from '@latch-code/protocol'
 import {
@@ -23,8 +23,6 @@ import {
   InfoGlyph,
   WarningGlyph,
   UndoGlyph,
-  isLayoutMoving,
-  watchLayoutMoving,
   writeClipboard,
 } from '@latch-code/ui'
 import { BranchName } from '../../components/MiddleEllipsis.tsx'
@@ -40,6 +38,7 @@ import { ChangeTotals, DiffSearch, REVIEW_COPY, useDiffReview } from './DiffRevi
 import { shortcutMatches } from '../../workbenchShortcuts.ts'
 import { currentShell } from '../../core/shell.ts'
 import { ChangesFile } from './ChangesFile.tsx'
+import { useChangesViewport, type ChangesViewport } from './useChangesViewport.ts'
 import { editorLabel, openInEditor, useEditors } from '../../components/OpenInEditor.tsx'
 import { readTreeFile } from '../../preview/treeFiles.ts'
 import { fileRefusalText } from '../../core/securityCopy.ts'
@@ -293,6 +292,7 @@ export interface ChangesTarget {
 }
 
 export interface ChangesPanelProps {
+  viewport?: Ref<ChangesViewport>
   shown?: boolean
   summary: TaskSummary
   messages: readonly Message[]
@@ -867,6 +867,7 @@ export function ChangesPanel(props: ChangesPanelProps) {
 }
 
 function ReadableChanges({
+  viewport,
   shown = true,
   summary,
   messages,
@@ -989,41 +990,11 @@ function ReadableChanges({
     requestedOlderKey.current = key
     onNeedOlderTurnsRef.current()
   }, [shown, hasOlderTurns, summary.id, earlierTurns, list?.turnId, turns, numbers, needsOlderTurns])
-  const panel = useRef<HTMLDivElement>(null)
-  const [width, setWidth] = useState(660)
-  useLayoutEffect(() => {
-    const element = panel.current
-    if (!element) return undefined
-    const measure = () => setWidth(element.clientWidth || 660)
-    measure()
-    if (typeof ResizeObserver !== 'function') return undefined
-    let deferred = false
-    let settleFrame = 0
-    const observer = new ResizeObserver(() => {
-      if (isLayoutMoving()) {
-        deferred = true
-        return
-      }
-      measure()
-    })
-    const unwatch = watchLayoutMoving(() => {
-      if (!isLayoutMoving() && deferred) {
-        deferred = false
-        if (!settleFrame) {
-          settleFrame = requestAnimationFrame(() => {
-            settleFrame = 0
-            measure()
-          })
-        }
-      }
-    })
-    observer.observe(element)
-    return () => {
-      if (settleFrame) cancelAnimationFrame(settleFrame)
-      unwatch()
-      observer.disconnect()
-    }
-  }, [])
+  const { panel, listRef, width, beforeReflow } = useChangesViewport(viewport)
+  const changeLayout = <K extends 'diffMode' | 'diffTree' | 'diffWrap'>(key: K, value: (typeof preferences)[K]) => {
+    beforeReflow()
+    setPreference(key, value)
+  }
   useLasting(() => {
     if (list?.base) setBase(list.base)
   }, [list?.base])
@@ -1082,7 +1053,6 @@ function ReadableChanges({
     { value: 'split', label: COPY.split },
   ] as const
 
-  const listRef = useRef<HTMLDivElement>(null)
   const searchButton = useRef<HTMLButtonElement>(null)
   const progress = useDiffReview(
     JSON.stringify([seedKey, summary.branch, list?.base, git?.kind, !!list?.undone, staging.read.kind === 'denied']),
@@ -1337,7 +1307,7 @@ function ReadableChanges({
             label={COPY.tree}
             pressed={treeOn}
             onClick={() => {
-              setPreference('diffTree', !treeOn)
+              changeLayout('diffTree', !treeOn)
             }}
           />
         )}
@@ -1358,7 +1328,7 @@ function ReadableChanges({
                           label: mode.label,
                           checked: preferences.diffMode === mode.value,
                           onSelect: () => {
-                            setPreference('diffMode', mode.value)
+                            changeLayout('diffMode', mode.value)
                           },
                         })),
                       },
@@ -1368,8 +1338,8 @@ function ReadableChanges({
                   id: 'wrap',
                   label: COPY.wrap,
                   choices: [
-                    { id: 'on', label: COPY.on, checked: preferences.diffWrap, onSelect: () => setPreference('diffWrap', true) },
-                    { id: 'off', label: COPY.off, checked: !preferences.diffWrap, onSelect: () => setPreference('diffWrap', false) },
+                    { id: 'on', label: COPY.on, checked: preferences.diffWrap, onSelect: () => changeLayout('diffWrap', true) },
+                    { id: 'off', label: COPY.off, checked: !preferences.diffWrap, onSelect: () => changeLayout('diffWrap', false) },
                   ],
                 },
               ],
