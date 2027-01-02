@@ -117,6 +117,7 @@ const RUN_EVENTS = new Set([
   'tool_execution_update',
   'tool_execution_end',
   'auto_retry_start',
+  'summarization_retry_scheduled',
 ])
 
 const text = z.string()
@@ -1739,18 +1740,11 @@ export class PiWire implements AgentWire {
               (typeof event.errorMessage === 'string' && event.errorMessage) || turn.errorMessage || 'pi 的模型请求失败，已停止自动重试。'
           void this.send({ type: 'abort_retry' }).catch(() => {})
         }
-        if (typeof event.errorMessage !== 'string' || !event.errorMessage) return
-        this.reply = undefined
-        this.update({
-          sessionUpdate: 'notice',
-          severity: 'warning',
-          // A model service's error can echo part of a key.
-          title: clip(redactKnownSecrets(event.errorMessage), 300),
-          ...(!stopped && typeof event.attempt === 'number' && typeof event.maxAttempts === 'number'
-            ? { description: `第 ${event.attempt} 次重试，最多 ${event.maxAttempts} 次` }
-            : {}),
-        })
-        return
+        return this.showRetry(event, stopped)
+      // The summary of a compaction or of a branch left behind. `abort_retry` does not reach this one. Its own end says
+      // nothing of how it went, which `compaction_end` does.
+      case 'summarization_retry_scheduled':
+        return this.showRetry(event, false)
       case 'extension_error':
         if (typeof event.error !== 'string' || !event.error) return
         this.update({
@@ -1791,6 +1785,20 @@ export class PiWire implements AgentWire {
         // Runs, turns, queues and the rest say nothing a session shows.
         return
     }
+  }
+
+  private showRetry(event: Record<string, unknown>, stopped: boolean): void {
+    if (typeof event.errorMessage !== 'string' || !event.errorMessage) return
+    this.reply = undefined
+    this.update({
+      sessionUpdate: 'notice',
+      severity: 'warning',
+      // A model service's error can echo part of a key.
+      title: clip(redactKnownSecrets(event.errorMessage), 300),
+      ...(!stopped && typeof event.attempt === 'number' && typeof event.maxAttempts === 'number'
+        ? { description: `第 ${event.attempt} 次重试，最多 ${event.maxAttempts} 次` }
+        : {}),
+    })
   }
 
   private chunk(kind: 'agent_message_chunk' | 'agent_thought_chunk', piece: string): void {

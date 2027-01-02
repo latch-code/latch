@@ -330,6 +330,44 @@ export function addTokens(a: Tokens | undefined, b: Tokens): Tokens {
   }
 }
 
+/**
+ * What a session's model calls used, as OpenCode adds it up in `session.usage.updated`: every step, and beside the steps
+ * the title, a compaction and text generated from the session, none of which another event of the stream counts.
+ */
+export interface Spend {
+  /** The session's total as last reported. */
+  reported: Tokens
+  /** What of that total is not to be added to a turn any more: it was, or it is none of this process's. */
+  counted: Tokens
+}
+
+/** A session's running total; undefined unless it says its input and output. */
+export function readSessionTokens(value: unknown): Tokens | undefined {
+  return isRecord(value) && hasNum(value.input) && hasNum(value.output) ? readTokens(value) : undefined
+}
+
+/** What was used beside the steps and is in no turn yet. Never less than nothing, so no count is taken twice. */
+export function uncounted({ reported, counted }: Spend): Tokens {
+  const more = (a: number, b: number) => Math.max(0, a - b)
+  return {
+    input: more(reported.input, counted.input),
+    output: more(reported.output, counted.output),
+    reasoning: more(reported.reasoning, counted.reasoning),
+    cache: {
+      read: more(reported.cache.read, counted.cache.read),
+      write: more(reported.cache.write, counted.cache.write),
+      // The running total always has both counts: a step's own "not reported" is what decides for the turn.
+      reportedRead: true,
+      reportedWrite: true,
+    },
+  }
+}
+
+/** The ledger on a total read afresh: what other processes used meanwhile is theirs, what was still uncounted stays so. */
+export function rebase(spend: Spend | undefined, total: Tokens): Spend {
+  return { reported: total, counted: spend ? uncounted({ reported: total, counted: uncounted(spend) }) : total }
+}
+
 /** A turn's tokens as `session/prompt` answers them on the ACP route: input and cache apart, as OpenCode counts them. */
 export function promptUsage(tokens: Tokens | undefined): Json | undefined {
   if (!tokens) return undefined

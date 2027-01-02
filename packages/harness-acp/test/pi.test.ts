@@ -756,6 +756,54 @@ describe('pi over its own RPC', () => {
     expect(await readdir(marks)).toEqual([])
   })
 
+  it('says which try of a summary or a reply pi is at, and nothing more once the tries are over', async () => {
+    const overloaded = `503 overloaded ${KEY}`
+    const scheduled = (attempt: number, errorMessage: unknown) =>
+      event('summarization_retry_scheduled', { attempt, maxAttempts: 3, delayMs: 200, errorMessage })
+    const trying = event('summarization_retry_attempt_start', { source: 'compaction', reason: 'threshold' })
+    const path = await transcript(
+      'retries_end',
+      [{ step: 'prompt', text: 'Say hello' }, { step: 'settle' }],
+      [
+        ...opened,
+        out('prompt', { message: 'Say hello' }),
+        answer('prompt', { disposition: 'started' }),
+        event('agent_start'),
+        event('compaction_start', { reason: 'threshold' }),
+        scheduled(1, overloaded),
+        trying,
+        scheduled(2, 'terminated'),
+        trying,
+        event('summarization_retry_finished'),
+        event('compaction_end', { reason: 'threshold', result: { summary: 'Short.' }, aborted: false, willRetry: false }),
+        ...[undefined, '', 7, { message: 'x' }].map(errorMessage => scheduled(1, errorMessage)),
+        event('message_start', { message: { role: 'assistant', content: [] } }),
+        event('message_end', { message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'busy' } }),
+        event('agent_end', { messages: [], willRetry: true }),
+        event('auto_retry_start', { attempt: 1, maxAttempts: 3, delayMs: 200, errorMessage: 'busy' }),
+        event('agent_start'),
+        event('message_start', { message: { role: 'assistant', content: [] } }),
+        event('message_end', { message: { role: 'assistant', content: [{ type: 'text', text: 'Hello.' }], stopReason: 'stop' } }),
+        event('auto_retry_end', { success: true, attempt: 1 }),
+        event('agent_end', { messages: [], willRetry: false }),
+        event('agent_settled', { aborted: false }),
+        ...stats,
+      ],
+    )
+    const { detail, status } = await replayTranscript(path, cleanups)
+    expect(status?.failure).toBeUndefined()
+    expect(detail.summary.status).toBe('idle')
+    const rows = detail.messages.filter(message => message.role !== 'user').map(message => message.text)
+    expect(rows).toEqual([
+      'pi 已压缩上下文\nShort.',
+      expect.stringMatching(/^pi 警告：503 overloaded .*\n第 1 次重试，最多 3 次$/u),
+      'pi 警告：terminated\n第 2 次重试，最多 3 次',
+      'pi 警告：busy\n第 1 次重试，最多 3 次',
+      'Hello.',
+    ])
+    expect(rows.join('\n')).not.toContain(KEY)
+  })
+
   it("says a compaction failed with the model service's words, keys left out", async () => {
     const path = await transcript(
       'compaction_failure',
@@ -1284,6 +1332,45 @@ function handle({ type, id, message }) {
       message: 'Gateway rejected the model',
       data: { usage: { inputTokens: 10, outputTokens: 5 } },
     })
+  })
+
+  it('leaves the retry of a summary to pi, through the gateway too, and keeps quiet about one in a run it did not take', async () => {
+    const { wire, notifications } = await mockPiWire(
+      mockHarness(`
+const retry = errorMessage => send({ type: 'summarization_retry_scheduled', attempt: 1, maxAttempts: 3, delayMs: 1, errorMessage });
+function handle({ type, id, message }) {
+  if (type === 'prompt' && !message.startsWith('/latch-permission')) {
+    ok(type, id, { disposition: 'started' });
+    send({ type: 'agent_start' });
+    retry('in the turn');
+    send({ type: 'agent_end', messages: [], willRetry: false });
+    send({ type: 'agent_settled', aborted: false });
+    setTimeout(() => { send({ type: 'agent_start' }); retry('in its own run'); }, 100);
+    return true;
+  }
+  if (type === 'abort_retry') send({ type: 'extension_error', error: 'abort_retry was sent' });
+  if (type === 'abort') {
+    retry('while it stops');
+    send({ type: 'agent_settled', aborted: true });
+    ok(type, id);
+    send({ type: 'extension_error', error: 'stopped' });
+    return true;
+  }
+  return false;
+}
+`).replace("provider: 'anthropic'", "provider: 'latch-gateway'"),
+      { routed: true },
+    )
+    await wire.request('initialize', { protocolVersion: 1 }, 5000)
+    const session = (await wire.request('session/new', { cwd: '.', mcpServers: [] }, 5000)) as { sessionId: string }
+    await wire.request('session/prompt', { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'first' }] })
+    const notices = () =>
+      notifications.flatMap(({ params }) => {
+        const { update } = params as { update?: { sessionUpdate: string; title?: string } }
+        return update?.sessionUpdate === 'notice' ? [update.title] : []
+      })
+    await expect.poll(notices, { timeout: 5_000 }).toContain('stopped')
+    expect(notices()).toEqual(['in the turn', 'stopped'])
   })
 
   it('clears stranded steering text on mid-turn steer race and returns promptRequired or unknown honestly', async () => {

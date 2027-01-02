@@ -32,7 +32,7 @@ sources:
   - `rule`（按规则放行）：另直接放行 `edit` 与 `write`，其余先询问；
   - `never`（不再询问）：全部放行。
   线通过私有控制命令切换与读回档位（禁止用户提示词伪造调用），每次读/换档必须**同时收到命令 `handled` 应答与匹配完整私有扩展路径的当次进程新状态回报**（超时或断连绝不拿旧缓存充当证明；扩展询问失败则拒跑工具，但其他已加载 pi 扩展仍可在工具钩子外执行本机代码，非 OS 沙箱）。
-- **模型、轮次、网关抑重试与扩展提问**：`get_available_models` 列 `provider/model`（空表判未登录），`get_available_thinking_levels` 列思考深度（`resumeResetsOptions` 在恢复后重设并经 `get_state` 读回核对；走网关时由私有扩展注入进程内 provider、透传 `reasoning` 并将 `maxTokens` 钳制在 `contextWindow` 内，同时从子进程继承环境删除凭据）。`prompt` 等 `agent_settled` 结算后读 `get_session_stats`（`error` 判失败、`length` 判长度截断、扩展 `handled` 命令在无压缩/执行时立即收尾）。停止先 `clear_queue` 再 `abort`（防 `abort` 继续消费排队追加，撤回内容写提示行）。运行中追加在 `agent_start`–`agent_end` 间调 `steer`（遇窗口边界竞争时先 `clear_queue` 核对本轮新增用户消息与撤回清单，无确证标结果未知）。经 Latch 模型网关时遇 `auto_retry_start` 立即发 `abort_retry`（`gateway-busy` 除外），避免 pi 重复重试或调会污染用户全局配置的 `set_auto_retry`。扩展提问中 `confirm` 走审批卡，`select` 限选给定项，`input`/`editor` 限 ≤ 2,000 字符非敏感预填（敏感字段或跳过均回取消），`placeholder`（≤ 200 字符）显示在问题后。带 `timeout` 的对话框在 pi 自行作答前 250 ms 撤下，剩余时间不足 250 ms 的不问；扩展自己取消的对话框要到本轮结束才撤下。
+- **模型、轮次、网关抑重试与扩展提问**：`get_available_models` 列 `provider/model`（空表判未登录），`get_available_thinking_levels` 列思考深度（`resumeResetsOptions` 在恢复后重设并经 `get_state` 读回核对；走网关时由私有扩展注入进程内 provider、透传 `reasoning` 并将 `maxTokens` 钳制在 `contextWindow` 内，同时从子进程继承环境删除凭据）。`prompt` 等 `agent_settled` 结算后读 `get_session_stats`（`error` 判失败、`length` 判长度截断、扩展 `handled` 命令在无压缩/执行时立即收尾）。停止先 `clear_queue` 再 `abort`（防 `abort` 继续消费排队追加，撤回内容写提示行）。运行中追加在 `agent_start`–`agent_end` 间调 `steer`（遇窗口边界竞争时先 `clear_queue` 核对本轮新增用户消息与撤回清单，无确证标结果未知）。经 Latch 模型网关时遇 `auto_retry_start` 立即发 `abort_retry`（`gateway-busy` 除外），避免 pi 重复重试或调会污染用户全局配置的 `set_auto_retry`。回复的重试（`auto_retry_start`）与压缩、分支摘要的重试（`summarization_retry_scheduled`）各显示一行原因与次数；重试结束的事件不另显示：成败由随后的回复、本轮错误或压缩行给出。摘要的重试 `abort_retry` 停不了，经网关时仍由 pi 按自己的次数重试。Latch 不发 pi 的 `bash` 命令，因此没有 `bash_execution_update`；在 pi 会话里直接运行自己的 shell 命令尚未实现。扩展提问中 `confirm` 走审批卡，`select` 限选给定项，`input`/`editor` 限 ≤ 2,000 字符非敏感预填（敏感字段或跳过均回取消），`placeholder`（≤ 200 字符）显示在问题后。带 `timeout` 的对话框在 pi 自行作答前 250 ms 撤下，剩余时间不足 250 ms 的不问；扩展自己取消的对话框要到本轮结束才撤下。
 - **每轮后跟随 pi 的状态**：扩展与命令可以换会话文件、模型、思考或名称，线在每轮结束后读 `get_state` 更新显示。新的会话文件只在它是 pi 刚建立的、或本会话以前用过的时才跟随；换到其他已有会话时切回原文件，切不回就停止 pi。扩展重新加载后权限扩展从默认档重新开始：`plan` 档立即重设，其余档位在下一条消息前先按 `ask` 处理。
 - **扩展自行开始的运行**：按 [Harness 自己开始的轮次](commands-and-turns.md#harness-自己开始的轮次)以 `other` 上报；不接受就清空排队并 `abort`，10 秒内停不下来则结束进程，触发它的那条消息仍留在 pi 的上下文里。用户的消息恰好赶上扩展刚开始的运行而被 pi 拒收时，会接受这类运行的会话让它先做完（先写审计，内容显示在这条消息的轮次里、回复之前，最多 2 分钟），再把消息发出；其他会话仍停止它。`rule` 与 `never` 档放行的工具可能在 Latch 记录这一轮之前已经运行。扩展写给人的消息（`display`）与通知按原文显示，一条通知最多分成 8 段；两轮之间只显示消息的文字。
 - **自带命令、原生 `.jsonl` 分叉、外部会话接入与扩展归组**：
@@ -60,6 +60,9 @@ sources:
 - **目标与自己开始的轮次**：`/goal` 是 OpenCode 自带的插件，状态取自 `POST /api/rpc/opencode.goal/get` 与 `rpc.opencode.goal.changed`；同一目标的各轮合为一轮运行，停止时一并暂停目标，暂停与清除在运行中立即生效。后台任务的通知也会让它自己开始一轮（`background`、`goal` 或 `other`），不接受就中断。
 - **人自己的定时任务**：直连在 `OPENCODE_CONFIG_CONTENT` 里写入 `automations: false`，Latch 启动的服务不会执行人在 OpenCode 里建立的定时任务；`opencode acp` 后备路线没有关闭。
 - **步骤、花费与技能**：`todowrite` 投影为步骤清单，花费按会话与全部子会话累计，技能取自 `GET /api/skill`。
+- **步骤以外的用量**：`session.usage.updated` 报告会话的累计令牌（步骤、标题、压缩与 `generate` 合计，不分来源；带来源的 `session.usage.recorded` 不在 `/api/event` 里）。线从累计里减去已按步骤计入的部分，余下的并入本轮用量，不计入上下文读数；每次发提示前先读一次会话累计，别的 OpenCode 进程用掉的不算进来。标题在一轮结束后才写完时计入下一轮，之后没有下一轮就不计。子会话步骤以外的令牌尚未计入（尚未实现）。
+- **模型目录刷新**：`provider.updated`、`model.updated`、`agent.updated`、`command.updated` 与 `skill.updated` 都让所在目录重读目录并更新会话选项。
+- **会话换目录**：`session.moved` 表示同一个会话 ID 换到了另一个目录与项目，与换成另一个会话 ID 的「会话转移」不同。Latch 自己不移动会话；跟随其他客户端的移动尚未实现，移走的会话下次恢复时因目录不符而被拒绝。
 
 ## 旧定义改为直连
 
@@ -85,7 +88,7 @@ Claude Agent 与 OpenCode 早期预设保存为适配器命令（`claude-agent-a
 | --- | --- | --- | --- |
 | Codex 直连 | `thread/tokenUsage/updated` 的 `total`（经 `_latch_tokens` 实时推送，附纯文本/推理调用的流式输出与耗时） | `session` | `cachedInputTokens` 已含在输入内 |
 | pi | 每轮 `agent_settled` 后 `get_session_stats` 的 `tokens` 与花费 | `session` | 输入不含 `cacheRead`/`cacheWrite`，自动加回 |
-| Claude Agent、OpenCode、Antigravity | `PromptResponse.usage`（Claude 直连多步轮次先按顶层 `assistant` ID 去重实时推送、轮末以最终结果覆盖；OpenCode 直连含子会话步骤） | `turn` | 输入不含缓存，自动加回 |
+| Claude Agent、OpenCode、Antigravity | `PromptResponse.usage`（Claude 直连多步轮次先按顶层 `assistant` ID 去重实时推送、轮末以最终结果覆盖；OpenCode 直连含子会话步骤，以及主会话的标题与压缩） | `turn` | 输入不含缓存，自动加回 |
 | Grok Build | `PromptResponse._meta.usage`（`turnUsage`） | `turn` | 已含在输入内 |
 | Qwen Code | 已发出轮次内每次模型调用（含子 Agent）后空文本 `agent_message_chunk._meta.usage` 累加（历史重放忽略） | `turn` | 已含；任一步缺缓存字段则整轮省略缓存细分 |
 | Cursor（SDK 路线） | `RunResult.usage`（或 `run.usage`）；花费由 `agent.getUsage()` `cost.chargedCents` 经 `usage_update` 异步补报 | `turn` | 原样保留，缓存读写另列 |
