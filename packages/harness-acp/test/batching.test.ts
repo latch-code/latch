@@ -13,7 +13,7 @@ import { TOOL_TEXT_LIMIT } from '../src/mapping.ts'
 import { createAcpStore } from '../src/store.ts'
 import { CodexWire } from '../src/wires/codex.ts'
 import { narrowReads } from './helpers/narrow-reads.ts'
-import { storedText } from './helpers/stored.ts'
+import { storedState, storedText } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const cleanups: Array<() => Promise<void> | void> = []
@@ -419,10 +419,10 @@ it("keeps another session's output on its own write deadline when a prompt is se
     const requestId = rid()
     await bridge.prompt(sending, 'echo accepted', requestId)
     await bridge.prompt(sending, 'echo accepted', requestId)
-    const written = await stored()
-    expect(written).toContain('echo accepted')
-    expect(written.match(new RegExp(`"requestId":"${requestId}"`, 'gu'))).toHaveLength(1)
-    expect(written).not.toContain('pending output from the other session')
+    // Turn completion can append a newer version of the same user message to the log.
+    const messages: Message[] = (await storedState(dataDir)).tasks[sending].messages
+    expect(messages.filter(message => message.requestId === requestId)).toMatchObject([{ role: 'user', text: 'echo accepted' }])
+    expect(await stored()).not.toContain('pending output from the other session')
 
     await vi.advanceTimersByTimeAsync(1_999)
     expect(await stored()).not.toContain('pending output from the other session')
