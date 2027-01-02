@@ -1074,16 +1074,16 @@ it.each(reviewBrowsers)(
       const sessionId = await session(host)
       const hunks: FileChangeDetail['hunks'] = [
         {
-          oldStart: 1,
+          oldStart: 1001,
           oldLines: 3,
-          newStart: 1,
+          newStart: 1001,
           newLines: 4,
           lines: [
-            { kind: 'context', oldLine: 1, newLine: 1, text: 'function review() {' },
-            { kind: 'remove', oldLine: 2, text: `  const path = "/${'directory/'.repeat(23)}OLD_END"` },
-            { kind: 'add', newLine: 2, text: '  const path = root' },
-            { kind: 'add', newLine: 3, text: `${' '.repeat(48)}const value = "${'x'.repeat(180)}NEW_END"` },
-            { kind: 'context', oldLine: 3, newLine: 4, text: '}' },
+            { kind: 'context', oldLine: 1001, newLine: 1001, text: 'function review() {' },
+            { kind: 'remove', oldLine: 1002, text: `  const path = "/${'directory/'.repeat(23)}OLD_END"` },
+            { kind: 'add', newLine: 1002, text: '  const path = root' },
+            { kind: 'add', newLine: 1003, text: `${' '.repeat(48)}const value = "${'x'.repeat(180)}NEW_END"` },
+            { kind: 'context', oldLine: 1003, newLine: 1004, text: '}' },
           ],
         },
       ]
@@ -1157,16 +1157,51 @@ it.each(reviewBrowsers)(
               .evaluateAll(areas => areas.every(area => area.scrollWidth <= area.clientWidth + 1)),
           ).toBe(true)
         }
+        const gutterClearOfNumbers = async () => {
+          if (width < 1024) return
+          const violations = await lines.evaluate(root => {
+            const bad: unknown[] = []
+            for (const row of root.querySelectorAll<HTMLElement>('.diff-side-row:not(.diff-absent), .diff-line')) {
+              const ln = Array.from(row.querySelectorAll<HTMLElement>('.diff-ln')).find(el => getComputedStyle(el).display !== 'none')
+              const button = row.querySelector<HTMLElement>('.changes-comment-add')
+              const svg = button?.querySelector('svg')
+              if (!ln?.firstChild || !button || !svg) continue
+              const range = document.createRange()
+              range.selectNodeContents(ln)
+              const digits = range.getBoundingClientRect()
+              const icon = svg.getBoundingClientRect()
+              const rowBox = row.getBoundingClientRect()
+              const faceRight = rowBox.left + 4 + 20
+              const iconMidY = icon.top + icon.height / 2
+              const digitsMidY = digits.top + digits.height / 2
+              if (icon.left < rowBox.left + 3 || faceRight > digits.left + 0.5 || Math.abs(iconMidY - digitsMidY) > 1) {
+                bad.push({
+                  ln: ln.textContent,
+                  rowLeft: rowBox.left,
+                  iconLeft: icon.left,
+                  faceRight,
+                  digitsLeft: digits.left,
+                  iconMidY,
+                  digitsMidY,
+                })
+              }
+            }
+            return bad
+          })
+          expect(violations).toEqual([])
+        }
         if (width >= 768) {
           await chooseView(/排列/u, '左右')
           const left = lines.getByRole('region', { name: '修改前代码' })
           const right = lines.getByRole('region', { name: '修改后代码' })
           await left.waitFor()
           expect(await lines.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+          await gutterClearOfNumbers()
           await reachEnd(left, old)
           await reachEnd(right, added)
           await chooseView(/自动换行/u, '开')
           await wrapped()
+          await gutterClearOfNumbers()
           const bounds = await lines.locator('.diff-split-side').evaluateAll(sides =>
             sides.map(side =>
               Array.from(side.querySelectorAll('.diff-side-row'), row => {
@@ -1179,8 +1214,31 @@ it.each(reviewBrowsers)(
           expect(bounds[0]).toEqual(bounds[1])
           await capture('split-wrap')
           const editor = lines.getByRole('textbox', { name: '反馈', exact: true })
-          await lines.getByRole('button', { name: '反馈第 2 行', exact: true }).click()
+          const old1002 = lines.getByRole('button', { name: '反馈修改前第 1,002 行', exact: true })
+          await old1002.click()
+          // Clicking the sole picked line again while empty toggles the selection off.
+          await old1002.click()
+          expect(await editor.count()).toBe(0)
+          await old1002.click()
+          await lines.getByRole('button', { name: '反馈修改前第 1,001 行', exact: true }).click({ modifiers: ['Shift'] })
+          await lines.getByText('第 1,001–1,002 行（修改前）', { exact: true }).waitFor()
+          expect(await left.locator('[data-mark="selected"]').count()).toBe(2)
+          expect(await right.locator('[data-mark="selected"]').count()).toBe(0)
+          await page.keyboard.press('Escape')
+          expect(await panel.isVisible()).toBe(true)
+          expect(await editor.count()).toBe(0)
+          if (width >= 1024 && (engine === 'chromium' || MAC_BROWSER)) {
+            await expect.poll(() => old1002.evaluate(el => document.activeElement === el)).toBe(true)
+          }
+          await lines.getByRole('button', { name: '反馈第 1,002 行', exact: true }).click()
           await editor.fill('keep this draft')
+          // Adjusting the selected range upward or downward after typing must never discard the draft.
+          await lines.getByRole('button', { name: '反馈第 1,001 行', exact: true }).click({ modifiers: ['Shift'] })
+          await lines.getByText('第 1,001–1,002 行', { exact: true }).waitFor()
+          expect(await editor.inputValue()).toBe('keep this draft')
+          await lines.getByRole('button', { name: '反馈第 1,003 行', exact: true }).click({ modifiers: ['Shift'] })
+          await lines.getByText('第 1,002–1,003 行', { exact: true }).waitFor()
+          expect(await editor.inputValue()).toBe('keep this draft')
           await chooseView(/排列/u, '上下')
           expect(await editor.inputValue()).toBe('keep this draft')
           if (width === 1440) {
@@ -1189,9 +1247,17 @@ it.each(reviewBrowsers)(
             await settleShell(page)
             await expect.poll(() => lines.getAttribute('data-layout')).toBe('split')
             expect(await editor.inputValue()).toBe('keep this draft')
+            // In wide split view, a right-pane note card aligns under the right column rather than the far-left margin.
+            const alignedUnderRight = await lines.evaluate(root => {
+              const card = root.querySelector<HTMLElement>('.changes-comment[data-side="new"]')
+              const rightPane = root.querySelectorAll<HTMLElement>('.diff-split-side')[1]
+              return Boolean(card && rightPane && card.getBoundingClientRect().left >= rightPane.getBoundingClientRect().left - 1)
+            })
+            expect(alignedUnderRight).toBe(true)
             await panel.getByRole('button', { name: '文件树', exact: true }).click()
             await settleShell(page)
             await wrapped()
+            await gutterClearOfNumbers()
             await page.getByRole('button', { name: '还原', exact: true }).click()
             await settleShell(page)
             await expect.poll(() => lines.getAttribute('data-layout')).toBe('unified')
@@ -1200,8 +1266,10 @@ it.each(reviewBrowsers)(
           await editor.press('Escape')
         } else await chooseView(/自动换行/u, '开')
         await wrapped()
+        await gutterClearOfNumbers()
         await capture('unified-wrap')
         await chooseView(/自动换行/u, '关')
+        await gutterClearOfNumbers()
         await reachEnd(lines, old)
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
         await context.close()

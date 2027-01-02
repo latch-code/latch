@@ -1,9 +1,9 @@
 // The phone's way from the session list to a turn's changes and back: which rows offer 「复核 N 处改动」, the taps that pick
 // lines, and the one action the page's bottom bar holds.
-import type { ChangedFile, ReviewNoteCounts, TaskSummary, TurnChanges } from '@latch-code/protocol'
+import type { ChangedFile, ReviewNoteCounts, ReviewNoteSide, TaskSummary, TurnChanges } from '@latch-code/protocol'
 import { contentHidden, fileId } from '../panel/changes/model.ts'
 import type { DiffLine } from '../diff.ts'
-import { numberOn, selectLine, sideOf, type LineSelection } from '../panel/changes/notes.ts'
+import { notePlaceLabel, numberOn, selectLine, sideOf, type LineSelection } from '../panel/changes/notes.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -11,8 +11,6 @@ const COPY = defineCopy(
     reviewCount: (count: number) => `复核 ${formatNumber(count)} 处改动`,
     review: '复核改动',
     continueReview: '继续复核',
-    line: (line: number) => `第 ${formatNumber(line)} 行`,
-    lines: (first: number, last: number) => `第 ${formatNumber(first)}–${formatNumber(last)} 行`,
     nextTurn: '排到下一轮',
     afterTurn: '本轮结束后发',
     send: (count: number) => `发给 Agent (${formatNumber(count)})`,
@@ -25,8 +23,6 @@ const COPY = defineCopy(
     reviewCount: (count: number) => `Review ${plural(count, { one: '{n} change', other: '{n} changes' })}`,
     review: 'Review changes',
     continueReview: 'Continue review',
-    line: (line: number) => `Line ${formatNumber(line)}`,
-    lines: (first: number, last: number) => `Lines ${formatNumber(first)}–${formatNumber(last)}`,
     nextTurn: 'Queue for next turn',
     afterTurn: 'Send after this turn',
     send: (count: number) => `Send to agent (${formatNumber(count)})`,
@@ -182,7 +178,7 @@ export interface FootStatus {
 
 export function footAction(input: {
   tally: FootTally
-  selection?: { start: number; end: number } | undefined
+  selection?: { start: number; end: number; side?: ReviewNoteSide } | undefined
   running: boolean
   canQueue: boolean
   offline: boolean
@@ -194,10 +190,7 @@ export function footAction(input: {
   if (input.selection && input.canWrite)
     return {
       kind: 'note',
-      label:
-        input.selection.start === input.selection.end
-          ? COPY.line(input.selection.start)
-          : COPY.lines(input.selection.start, input.selection.end),
+      label: notePlaceLabel(input.selection, input.selection.side),
     }
   if (input.unknownSend && input.canWrite) return { kind: 'unknown', sending: tally.sending }
   if (tally.ready > 0 && input.canWrite) {

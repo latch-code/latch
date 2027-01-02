@@ -170,6 +170,10 @@ describe('the bottom bar’s one action', () => {
     const tally = { ...base.tally, ready: 1, sending: 1 }
     expect(footAction({ ...base, tally, selection: { start: 3, end: 5 } })).toEqual({ kind: 'note', label: '第 3–5 行' })
     expect(footAction({ ...base, tally, selection: { start: 3, end: 3 } })).toEqual({ kind: 'note', label: '第 3 行' })
+    expect(footAction({ ...base, tally, selection: { start: 3, end: 3, side: 'old' } })).toEqual({
+      kind: 'note',
+      label: '第 3 行（修改前）',
+    })
     expect(footAction({ ...base, tally, unknownSend: true })).toEqual({ kind: 'unknown', sending: 1 })
   })
 

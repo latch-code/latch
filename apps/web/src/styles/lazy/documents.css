@@ -848,7 +848,10 @@
   }
   /* File history keeps both sides' line numbers visible even in full mode, while keeping word highlights and gap bands. */
   .code-review .diff-view[data-mode='full'] .diff-line {
-    grid-template-columns: 36px 36px minmax(0, 1fr);
+    grid-template-columns: max(36px, calc(var(--diff-digits) * 1ch + var(--sp-12))) max(
+        36px,
+        calc(var(--diff-digits) * 1ch + var(--sp-12))
+      ) minmax(0, 1fr);
   }
   .code-review .diff-view[data-mode='full'] :is(.diff-ln-old, .diff-ln-new) {
     display: block;
@@ -874,7 +877,10 @@
   @media (max-width: 767.98px) {
     .code-review .diff-line,
     .code-review .diff-view[data-mode='full'] .diff-line {
-      grid-template-columns: 28px 28px minmax(0, 1fr);
+      grid-template-columns: max(28px, calc(var(--diff-digits) * 1ch + var(--sp-8))) max(
+          28px,
+          calc(var(--diff-digits) * 1ch + var(--sp-8))
+        ) minmax(0, 1fr);
     }
     .code-review .diff-ln-old,
     .code-review .diff-ln-new {
