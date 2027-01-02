@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 
-import { noteLinesLabel, type ReviewNote } from '@latch-code/protocol'
+import type { ReviewNote, ReviewNoteSide } from '@latch-code/protocol'
 import { Button, Hint, IconButton, StatusWord, CheckGlyph, AlertGlyph, MessageGlyph, CloseGlyph } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
-import { NOTE_STATUS_LABEL } from './notes.ts'
+import { NOTE_STATUS_LABEL, notePlaceLabel } from './notes.ts'
 import type { ReviewNoteActions } from './useReviewNotes.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 
@@ -106,7 +107,10 @@ function StateWord({ note }: { note: ReviewNote }) {
 /** The text box of a note: a new one under the selected lines, or a pending one being reworded. */
 export function NoteEditor({
   label,
+  side,
   initial = '',
+  value,
+  onChange,
   submitLabel,
   busy,
   onCancel,
@@ -114,7 +118,10 @@ export function NoteEditor({
   onStep,
 }: {
   label: string
+  side?: ReviewNoteSide
   initial?: string
+  value?: string
+  onChange?: (text: string) => void
   submitLabel: string
   busy: boolean
   onCancel: () => void
@@ -122,7 +129,9 @@ export function NoteEditor({
   /** Shift ↑ / Shift ↓ while the box is still empty: the selection grows or shrinks by a line. */
   onStep?: (by: 1 | -1) => void
 }) {
-  const [text, setText] = useState(initial)
+  const [own, setOwn] = useState(initial)
+  const text = value ?? own
+  const setText = onChange ?? setOwn
   const submit = async () => {
     if (text.trim() && (await onSubmit(text.trim()))) setText('')
   }
@@ -130,8 +139,10 @@ export function NoteEditor({
     <div
       className="changes-comment review-note"
       data-editing=""
+      data-side={side}
       onKeyDown={event => {
         if (event.key === 'Escape') {
+          event.preventDefault()
           event.stopPropagation()
           onCancel()
         } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -197,27 +208,38 @@ export function NoteCard({
   writing?: NoteWriting
 }) {
   const [editing, setEditing] = useState(false)
-  const label = noteLinesLabel(at ?? note.range)
+  const editButton = useRef<HTMLButtonElement>(null)
+  const finishEdit = () => {
+    flushSync(() => {
+      setEditing(false)
+    })
+    editButton.current?.focus({ preventScroll: true })
+  }
+  const label = notePlaceLabel(at ?? note.range, note.side)
   if (editing && writing)
     return (
       <NoteEditor
         label={label}
+        side={note.side}
         initial={note.text}
         submitLabel={COPY.save}
         busy={writing.busy}
-        onCancel={() => {
-          setEditing(false)
-        }}
+        onCancel={finishEdit}
         onSubmit={async text => {
           const done = await writing.actions.edit(note.id, text)
-          if (done) setEditing(false)
+          if (done) finishEdit()
           return done
         }}
       />
     )
   const canEdit = writing && note.status === 'pending' && !note.sending
   return (
-    <div className="changes-comment review-note" data-note={note.id} data-status={note.status} data-stale={stale ? '' : undefined}>
+    <div
+      className="changes-comment review-note"
+      data-note={note.id}
+      data-side={note.side}
+      data-status={note.status}
+      data-stale={stale ? '' : undefined}>
       <div className="review-note-head">
         <span className="review-note-lines">
           {where && (
@@ -259,6 +281,7 @@ export function NoteCard({
         <div className="changes-comment-actions">
           {canEdit && (
             <Button
+              ref={editButton}
               size="xs"
               variant="ghost"
               onClick={() => {

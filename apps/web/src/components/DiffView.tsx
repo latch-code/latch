@@ -87,17 +87,17 @@ export type DiffViewFile = FileDiff & {
   binary?: boolean
 }
 
-type DiffSide = 'old' | 'new'
+export type DiffSide = 'old' | 'new'
 type DiffSourceLine = (line: DiffLine, side: DiffSide) => string | undefined
 
 interface LineSlots {
   sourceLine?: DiffSourceLine
-  /** The slot over a line's number, for adding a comment. */
-  gutter?: (line: DiffLine, diff: DiffViewFile) => ReactNode
+  /** The slot over a line's number, for adding a comment. `side` names the column in a split view. */
+  gutter?: (line: DiffLine, diff: DiffViewFile, side?: DiffSide) => ReactNode
   /** Under a line, for a comment on it. */
   annotation?: (line: DiffLine, diff: DiffViewFile) => ReactNode
   /** Marks on a line's row (`selected`: picked for a comment; `noted`: a kept comment covers it). */
-  lineMark?: (line: DiffLine) => 'selected' | 'noted' | 'match' | undefined
+  lineMark?: (line: DiffLine, side?: DiffSide) => 'selected' | 'noted' | 'match' | undefined
 }
 
 /** Verifies that syntax tokens cover `text` verbatim without allocating an intermediate array or joined string. */
@@ -199,14 +199,38 @@ function indentOf(text: string): CSSProperties | undefined {
   return indent ? ({ '--diff-indent': `${indent[0].length}ch` } as CSSProperties) : undefined
 }
 
+function maxLineIn(lines: readonly DiffLine[]): number {
+  let max = 0
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index]!
+    if (line.oldLine !== undefined && line.newLine !== undefined) return Math.max(max, line.oldLine, line.newLine)
+    max = Math.max(max, line.oldLine ?? 0, line.newLine ?? 0)
+  }
+  return max
+}
+
+function digitsStyle(max: number): CSSProperties | undefined {
+  const digits = String(max).length
+  return digits > 3 ? ({ '--diff-digits': digits } as CSSProperties) : undefined
+}
+
+/** Digit count of the largest line number in `view`, when wider than the default 3-digit track. */
+function diffDigitsStyle(view: LineDiff): CSSProperties | undefined {
+  let max = 0
+  for (const hunk of view.hunks)
+    max = Math.max(max, hunk.oldStart + hunk.oldLines - 1, hunk.newStart + hunk.newLines - 1, maxLineIn(hunk.lines))
+  for (const gap of view.gaps) max = Math.max(max, maxLineIn(gap.lines))
+  return digitsStyle(max)
+}
+
 function SplitSides({ rows, tools, titled }: { rows: SplitRows; tools: RowTools; titled: boolean }) {
   const { before, after, marks, gutter, diff } = tools
   return (
     <div className="diff-split">
       {(
         [
-          { key: 'before', label: COPY.before, tokens: before },
-          { key: 'after', label: COPY.after, tokens: after },
+          { key: 'before', diffSide: 'old', label: COPY.before, tokens: before },
+          { key: 'after', diffSide: 'new', label: COPY.after, tokens: after },
         ] as const
       ).map(side => (
         <div className="diff-split-side" key={side.key} role="region" aria-label={COPY.code(side.label)}>
@@ -217,17 +241,17 @@ function SplitSides({ rows, tools, titled }: { rows: SplitRows; tools: RowTools;
             return (
               <div
                 className={`diff-side-row ${line ? `diff-${line.kind}` : 'diff-absent'}`}
-                data-mark={line ? tools.lineMark?.(line) : undefined}
+                data-mark={line ? tools.lineMark?.(line, side.diffSide) : undefined}
                 key={index}
                 style={tools.indent ? indentOf(line?.text ?? '') : undefined}>
                 <span className="diff-ln" aria-hidden="true">
                   {number ?? ''}
                 </span>
-                {line && line === (row.after ?? row.before) && gutter && <span className="diff-gutter">{gutter(line, diff)}</span>}
+                {line && gutter && <span className="diff-gutter">{gutter(line, diff, side.diffSide)}</span>}
                 <span className="diff-sign" aria-hidden="true">
                   {line?.kind === 'add' ? '+' : line?.kind === 'remove' ? '−' : ' '}
                 </span>
-                <span className="diff-text" data-code-side-line={line && tools.sourceLine?.(line, side.key === 'before' ? 'old' : 'new')}>
+                <span className="diff-text" data-code-side-line={line && tools.sourceLine?.(line, side.diffSide)}>
                   {line?.text ? (
                     <LineText text={line.text} tokens={number ? side.tokens?.[number - 1] : undefined} ranges={marks?.get(line)} />
                   ) : (
@@ -471,7 +495,7 @@ function CompactDiff({
   const source = useRef<HTMLDivElement>(null)
   const controls = useCodeSideQuestions()
   return (
-    <div className="diff-compact" data-whole={whole} ref={source}>
+    <div className="diff-compact" data-whole={whole} ref={source} style={digitsStyle(maxLineIn(lines))}>
       {note && <p className="diff-note">{note}</p>}
       {diff.binary ? (
         <p className="diff-empty">{COPY.binary}</p>
@@ -632,6 +656,7 @@ function DiffFile({
   toolSource,
   gutter,
   annotation,
+  lineMark,
 }: LineSlots & {
   diff: DiffViewFile
   index: number
@@ -675,6 +700,7 @@ function DiffFile({
     after: newTokens,
     gutter,
     annotation,
+    lineMark,
     indent: full,
     ...(toolSource && controls?.targets.length ? { sourceLine: toolSourceLine } : {}),
   }
@@ -720,7 +746,13 @@ function DiffFile({
     </button>
   )
   return (
-    <section className="diff-file" data-open={open ? '' : undefined} data-layout={layout} data-whole={whole}>
+    <section
+      className="diff-file"
+      data-open={open ? '' : undefined}
+      data-layout={layout}
+      data-whole={whole}
+      data-gutter={gutter ? '' : undefined}
+      style={diffDigitsStyle(view)}>
       {actions || full ? (
         <div className="diff-file-head">
           {header}
@@ -856,7 +888,38 @@ export function DiffLines({
   const language = languageForPath(diff.path)
   const before = useHighlightedTokens(diff.oldText ?? '', language, true)
   const after = useHighlightedTokens(diff.newText, language, true)
-  const marks = useMemo(() => (whole ? undefined : wordHighlights(view.hunks.flatMap(hunk => hunk.lines))), [whole, view])
+  const cachedMarks = useRef<{
+    first: DiffLine | undefined
+    last: DiffLine | undefined
+    added: number
+    removed: number
+    marks: Map<DiffLine, TextRange[]>
+  }>(undefined)
+  const marks = useMemo(() => {
+    if (whole) return undefined
+    let first: DiffLine | undefined
+    let last: DiffLine | undefined
+    for (const hunk of view.hunks) {
+      for (const line of hunk.lines) {
+        if (line.kind === 'context') continue
+        first ??= line
+        last = line
+      }
+    }
+    const previous = cachedMarks.current
+    if (
+      previous
+      && previous.first === first
+      && previous.last === last
+      && previous.added === view.added
+      && previous.removed === view.removed
+    ) {
+      return previous.marks
+    }
+    const computed = wordHighlights(view.hunks.flatMap(hunk => hunk.lines))
+    cachedMarks.current = { first, last, added: view.added, removed: view.removed, marks: computed }
+    return computed
+  }, [whole, view])
   const [all, setAll] = useState(false)
   const lineCount = view.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0)
   const [editingPages, setEditingPages] = useState<ReadonlySet<number>>(new Set())
@@ -884,7 +947,13 @@ export function DiffLines({
   const shown = windows.reduce((sum, section) => sum + section.lines.length, 0)
   const trailing = view.gaps.find(gap => gap.before === view.hunks.length)
   return (
-    <div className="diff-lines" ref={sourceRef} data-layout={layout} data-whole={whole}>
+    <div
+      className="diff-lines"
+      ref={sourceRef}
+      data-layout={layout}
+      data-whole={whole}
+      data-gutter={gutter ? '' : undefined}
+      style={diffDigitsStyle(view)}>
       <div className="diff-table" data-all={all ? '' : undefined}>
         {windows.map(({ index, lines, source, gap }) => (
           <div className="diff-hunk" key={index}>
@@ -924,6 +993,7 @@ export function DiffView({
   toolSource,
   gutter,
   annotation,
+  lineMark,
 }: LineSlots & {
   diffs: DiffViewFile[]
   fold?: number
@@ -964,6 +1034,7 @@ export function DiffView({
             toolSource={question}
             gutter={gutter}
             annotation={annotation}
+            lineMark={lineMark}
           />
         )
       })}

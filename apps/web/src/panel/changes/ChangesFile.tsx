@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { flushSync } from 'react-dom'
 
-import { noteLinesLabel, type ChangedFile, type ChangeScope, type FileChangeDetail, type ReviewNote } from '@latch-code/protocol'
+import type { ChangedFile, ChangeScope, FileChangeDetail, ReviewNote } from '@latch-code/protocol'
 import {
   Button,
   Checkbox,
@@ -23,7 +24,7 @@ import {
 } from '@latch-code/ui'
 import { CodeSideAnswers, CodeSideAsk, useCodeSideQuestions } from '../../conversation/CodeSideQuestions.tsx'
 import { selectedDiffRows, diffRangeExcerpt } from '../../conversation/codeSideSelection.ts'
-import { DiffLines, PREVIOUS_NOTES, type DiffViewFile } from '../../components/DiffView.tsx'
+import { DiffLines, PREVIOUS_NOTES, type DiffSide, type DiffViewFile } from '../../components/DiffView.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { errorMessage } from '../../core/api.ts'
 import { diffLines, previousState, type DiffLine } from '../../diff.ts'
@@ -34,6 +35,7 @@ import { isUncoveredFile, type UncoveredFileEntry } from './uncovered.ts'
 import {
   inSelection,
   noted,
+  notePlaceLabel,
   notesUnder,
   numberOn,
   placeNotes,
@@ -474,6 +476,7 @@ function FileReview({
   onStale: (count: number) => void
 }) {
   const [own, setSelection] = useState<LineSelection>()
+  const [draft, setDraft] = useState('')
   const source = useRef<HTMLDivElement>(null)
   const controls = useCodeSideQuestions()
   const outsideSnapshot = isUncoveredFile(file)
@@ -490,10 +493,12 @@ function FileReview({
   const kept = notes?.notes ?? []
   const texts = useMemo(() => reviewOf(detail.hunks!), [detail])
   const placed = useMemo(() => placeNotes(kept, texts.oldText, texts.newText), [kept, texts])
-  const { view, oldText, newText } = useMemo(
-    () => (kept.length || selection ? reviewOf(detail.hunks!, line => noted(placed, kept, line) || inSelection(selection, line)) : texts),
-    [detail, texts, kept, placed, selection],
-  )
+  const { view, oldText, newText } = useMemo(() => {
+    if (!kept.length && !selection) return texts
+    const keep = (line: DiffLine) => noted(placed, kept, line) || inSelection(selection, line)
+    const touchesContext = detail.hunks!.some(hunk => hunk.lines.some(line => line.kind === 'context' && keep(line)))
+    return touchesContext ? reviewOf(detail.hunks!, keep) : texts
+  }, [detail, texts, kept, placed, selection])
   useEffect(() => {
     onStale(placed.stale.length)
   }, [placed.stale.length, onStale])
@@ -535,14 +540,73 @@ function FileReview({
   }
   const anchor = notes?.anchor
   const writing = notes?.writing
-  const press = (line: DiffLine) => (event: MouseEvent) => {
+  const focusLineButton = useCallback((target: LineSelection) => {
+    const button = source.current?.querySelector<HTMLButtonElement>(`.changes-comment-add[data-line-key="${target.side}:${target.end}"]`)
+    if (!button) return
+    const scroller = button.closest('.changes-list, .phone-review-body')
+    if (scroller) {
+      const box = button.getBoundingClientRect()
+      const frame = scroller.getBoundingClientRect()
+      if (box.bottom <= frame.top || box.top >= frame.bottom) return
+    }
+    button.focus({ preventScroll: true })
+  }, [])
+  const cancelSelection = useCallback(
+    (target: LineSelection) => {
+      flushSync(() => {
+        setSelection(undefined)
+        setDraft('')
+      })
+      focusLineButton(target)
+    },
+    [focusLineButton],
+  )
+  useEffect(() => {
+    if (!selection || pick) return undefined
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (
+        event.target instanceof Element
+        && event.target.closest('dialog, [popover], [role="menu"], [role="listbox"], [role="dialog"], input, textarea, select')
+      )
+        return
+      event.preventDefault()
+      cancelSelection(selection)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selection, pick, cancelSelection])
+  const press = (line: DiffLine, paneSide?: DiffSide) => (event: MouseEvent) => {
     if (pick) {
       pick.onTap(line, sides)
       return
     }
-    setSelection(current => selectLine(current, line, event.shiftKey || (HOVERLESS_NOW() && current !== undefined)))
+    const side = paneSide ?? sideOf(line)
+    const number = numberOn(line, side)
+    const togglingOff =
+      !event.shiftKey
+      && !draft.trim()
+      && selection
+      && selection.start === selection.end
+      && selection.side === side
+      && selection.start === number
+    const next = togglingOff
+      ? undefined
+      : selectLine(selection, line, event.shiftKey || (HOVERLESS_NOW() && selection !== undefined), paneSide)
+    flushSync(() => {
+      setSelection(next)
+    })
+    if (next) {
+      source.current?.querySelector<HTMLTextAreaElement>('.changes-comment[data-editing] textarea')?.focus({ preventScroll: true })
+    }
   }
   const step = (event: KeyboardEvent) => {
+    if (!pick && event.key === 'Escape' && selection) {
+      event.preventDefault()
+      event.stopPropagation()
+      cancelSelection(selection)
+      return
+    }
     if (pick || !event.shiftKey || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') || !selection) return
     event.preventDefault()
     setSelection(stepSelection(selection, event.key === 'ArrowDown' ? 1 : -1, sides[selection.side].length))
@@ -572,13 +636,19 @@ function FileReview({
             sourceRef={source}
             sourceLine={ranges.size ? line => ranges.get(line) : undefined}
             findLine={target}
-            lineMark={line =>
-              line === target ? 'match' : inSelection(selection, line) ? 'selected' : noted(placed, kept, line) ? 'noted' : undefined
+            lineMark={(line, side) =>
+              line === target
+                ? 'match'
+                : inSelection(selection, line, side)
+                  ? 'selected'
+                  : noted(placed, kept, line, side)
+                    ? 'noted'
+                    : undefined
             }
             {...(anchor && writing
               ? {
-                  gutter: (line: DiffLine) => {
-                    const side = sideOf(line),
+                  gutter: (line: DiffLine, _diff, paneSide) => {
+                    const side = paneSide ?? sideOf(line),
                       number = numberOn(line, side)
                     return number === undefined ? null : (
                       <IconButton
@@ -586,8 +656,9 @@ function FileReview({
                         icon={PlusGlyph}
                         label={side === 'old' ? COPY.beforeLine(number) : COPY.line(number)}
                         className="changes-comment-add"
-                        pressed={inSelection(selection, line)}
-                        onClick={press(line)}
+                        data-line-key={`${side}:${number}`}
+                        pressed={inSelection(selection, line, paneSide)}
+                        onClick={press(line, paneSide)}
                         onKeyDown={step}
                       />
                     )
@@ -606,17 +677,20 @@ function FileReview({
                   })}
                   {editing && (
                     <NoteEditor
-                      key={`${selection.side}:${selection.start}`}
-                      label={noteLinesLabel(selection)}
+                      label={notePlaceLabel(selection, selection.side)}
+                      side={selection.side}
+                      value={draft}
+                      onChange={setDraft}
                       submitLabel={COPY.queue}
                       busy={writing.busy}
                       onCancel={() => {
-                        setSelection(undefined)
+                        cancelSelection(selection)
                       }}
                       onStep={by => {
                         setSelection(stepSelection(selection, by, sides[selection.side].length))
                       }}
                       onSubmit={async text => {
+                        const target = selection
                         const done = await writing.actions.create({
                           root: file.root,
                           path: file.path,
@@ -627,7 +701,13 @@ function FileReview({
                           lines: snippetOf(sides[selection.side], selection),
                           text,
                         })
-                        if (done) setSelection(undefined)
+                        if (done) {
+                          flushSync(() => {
+                            setSelection(undefined)
+                            setDraft('')
+                          })
+                          focusLineButton(target)
+                        }
                         return done
                       }}
                     />

@@ -656,12 +656,18 @@
 
   /* A unified file scrolls as a block. A split scrolls inside each side, with a common track for its short rows. */
   .changes-file-body .diff-lines {
+    --diff-ln-width: max(44px, calc(var(--diff-digits) * 1ch + var(--sp-16)));
     container-type: inline-size;
     overflow-x: auto;
     overscroll-behavior-x: contain;
     font-family: var(--mono);
     font-size: var(--fs-code);
     line-height: var(--lh-code);
+  }
+  @media (hover: hover) {
+    .changes-file-body .diff-lines[data-gutter] {
+      --diff-ln-width: calc(var(--diff-digits) * 1ch + var(--sp-32));
+    }
   }
   .changes-panel:not([data-wrap]) .diff-split-side {
     display: grid;
@@ -670,7 +676,7 @@
   }
   .changes-file-body :is(.diff-line, .diff-side-row) {
     position: relative;
-    grid-template-columns: 44px minmax(max-content, 1fr);
+    grid-template-columns: var(--diff-ln-width) minmax(max-content, 1fr);
     /* Let the table or the shared column size all its rows, including the short ones. */
     width: auto;
     min-width: 0;
@@ -729,18 +735,27 @@
     width: 100cqw;
   }
   .changes-panel[data-wrap] :is(.diff-line, .diff-side-row) {
-    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-columns: var(--diff-ln-width) minmax(0, 1fr);
   }
   .changes-comment {
     position: sticky;
     left: var(--sp-12);
-    width: min(calc(100cqw - 56px), 520px);
-    margin: var(--sp-6) 0 var(--sp-6) 44px;
+    width: min(calc(100cqw - var(--diff-ln-width, 44px) - var(--sp-12)), 520px);
+    margin: var(--sp-6) 0 var(--sp-6) var(--diff-ln-width, 44px);
     padding: var(--sp-8);
     border-radius: var(--r-8);
     background: var(--raised);
     box-shadow: inset 0 0 0 1px var(--line-strong);
     font-family: var(--font);
+  }
+  @container (min-width: 760px) {
+    .changes-file-body .diff-lines[data-layout='split'] .changes-comment[data-side='old'] {
+      width: min(calc(50cqw - var(--diff-ln-width, 44px) - var(--sp-12)), 520px);
+    }
+    .changes-file-body .diff-lines[data-layout='split'] .changes-comment[data-side='new'] {
+      width: min(calc(50cqw - var(--diff-ln-width, 44px) - var(--sp-12)), 520px);
+      margin-left: calc(50% + var(--diff-ln-width, 44px));
+    }
   }
   .changes-comment textarea {
     width: 100%;
@@ -823,13 +838,14 @@
   .changes-file-body :is(.diff-line, .diff-side-row)[data-mark='noted'] > .diff-ln {
     box-shadow: inset 3px 0 0 var(--line-strong);
   }
-  /* The line's number is the target: a press there picks the line, Shift a stretch; the + shows on hover and focus. */
+  /* The line's number is the target: a press there picks the line, Shift a stretch; the + shows beside the first line on hover and focus. */
   .changes-file-body .diff-gutter {
     top: 0;
     bottom: 0;
     left: 0;
     z-index: 2;
-    width: 44px;
+    width: var(--diff-ln-width);
+    min-height: 0;
   }
   /* Feedback and staging actions occupy the pinned number cell. Phone review keeps its full-row tap target. */
   .changes-panel .diff-gutter {
@@ -841,27 +857,38 @@
   }
   .changes-file-body .changes-comment-add {
     --icon-button-size: 20px;
+    --icon-button-radius: var(--r-4);
+    grid-template-columns: var(--icon-button-size);
+    grid-template-rows: var(--lh-code);
+    align-content: start;
+    justify-content: start;
     width: 100%;
     height: 100%;
     min-width: 0;
     min-height: 0;
-    justify-content: flex-start;
-    padding-inline-start: var(--sp-2);
+    padding-inline-start: var(--sp-4);
     border-radius: 0;
     background: transparent;
   }
   .changes-file-body .changes-comment-add::before {
-    left: var(--sp-2);
+    top: calc((var(--lh-code) - var(--icon-button-size)) / 2);
+    left: var(--sp-4);
   }
   /* Rows are one line of code high: a 44px touch area would reach the next rows and pick the wrong line. */
   .changes-file-body .changes-comment-add::after {
     content: none;
   }
-  .changes-file-body .changes-comment-add:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
   @media (hover: none) {
+    .changes-file-body .staging-diff .diff-lines[data-gutter] {
+      --diff-ln-width: calc(var(--diff-digits) * 1ch + var(--sp-28));
+    }
+    .changes-file-body .changes-comment-add:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+    .changes-file-body .changes-comment-add:focus-visible::before {
+      outline: none;
+    }
     .changes-file-body .changes-comment-add > svg {
       opacity: 0;
     }
@@ -1115,6 +1142,7 @@
     opacity: 1;
   }
   .staging-check {
+    --staging-box: 10px;
     position: relative;
     width: 100%;
     height: 100%;
@@ -1126,14 +1154,13 @@
   .staging-check::before {
     content: '';
     position: absolute;
-    top: 50%;
-    left: var(--sp-4);
-    width: 10px;
-    height: 10px;
+    top: calc((var(--lh-code) - var(--staging-box)) / 2);
+    left: var(--sp-8);
+    width: var(--staging-box);
+    height: var(--staging-box);
     border-radius: var(--r-2);
     background: var(--canvas);
     box-shadow: inset 0 0 0 1px var(--line-strong);
-    transform: translateY(-50%);
     transition: background-color var(--m-micro) var(--e-micro);
   }
   .staging-check[aria-checked='true']::before {
@@ -1237,9 +1264,11 @@
     padding-inline-start: var(--sp-12);
   }
   @media (hover: none) {
+    .staging-check {
+      --staging-box: 14px;
+    }
     .staging-check::before {
-      width: 14px;
-      height: 14px;
+      left: var(--sp-6);
     }
   }
 
@@ -1250,8 +1279,11 @@
     .staging-diff .diff-line:is(.diff-add, .diff-remove) {
       min-height: var(--touch);
     }
-    .staging-diff .diff-line:is(.diff-add, .diff-remove) {
+    .changes-panel:not([data-wrap]) .staging-diff .diff-line:is(.diff-add, .diff-remove) {
       align-items: center;
+    }
+    .changes-panel:not([data-wrap]) .staging-check::before {
+      top: calc(50% - var(--staging-box) / 2);
     }
   }
 

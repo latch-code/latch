@@ -53,10 +53,57 @@ describe('DiffView modes', () => {
     expect(out).not.toContain('data-whole')
   })
 
-  it('splits a modified file when asked', () => {
-    const out = html({ diffs: [edit], mode: 'full', layout: 'split', ...open })
+  it('splits a modified file when asked, giving each present side its own gutter and mark slot', () => {
+    const slots: string[] = []
+    const marks: string[] = []
+    const uneven: DiffViewFile = {
+      path: 'src/app.ts',
+      oldText: 'same\nold 1\n',
+      newText: 'same\nnew 1\nnew 2\n',
+      previous: 'text',
+    }
+    const out = html({
+      diffs: [uneven],
+      mode: 'full',
+      layout: 'split',
+      ...open,
+      gutter: (line, _diff, side) => {
+        const number = side === 'old' ? line.oldLine : line.newLine
+        slots.push(`${side}:${line.kind}:${number}`)
+        return createElement('button', null, `${side}:${number}`)
+      },
+      lineMark: (line, side) => {
+        marks.push(`${side}:${line.kind}`)
+        return side === 'old' && line.oldLine !== undefined ? 'selected' : undefined
+      },
+    })
     expect(out).toContain('data-layout="split"')
     expect(out).toContain('修改前')
+    expect(slots).toEqual(['old:context:1', 'old:remove:2', 'new:context:1', 'new:add:2', 'new:add:3'])
+    expect(marks).toEqual(['old:context', 'old:remove', 'new:context', 'new:add', 'new:add'])
+    expect(out.match(/data-mark="selected"/gu)).toHaveLength(2)
+  })
+
+  it('widens the line-number track when shown line numbers exceed three digits, and marks interactive gutters', () => {
+    const deep: DiffViewFile = {
+      path: 'src/large.ts',
+      oldText: numbered(1_205),
+      newText: numbered(1_205, index => (index === 1_200 ? 'changed at 1200' : undefined)),
+      previous: 'text',
+    }
+    const topOfLarge: DiffViewFile = {
+      path: 'src/top.ts',
+      oldText: numbered(1_205),
+      newText: numbered(1_205, index => (index === 3 ? 'changed near top' : undefined)),
+      previous: 'text',
+    }
+    const plain = html({ diffs: [edit], mode: 'full', ...open })
+    expect(plain).not.toContain('--diff-digits')
+    expect(plain).not.toContain('data-gutter')
+    expect(html({ diffs: [edit], mode: 'full', ...open, gutter: () => createElement('button', null, '+') })).toContain('data-gutter=""')
+    expect(html({ diffs: [deep], mode: 'full', ...open })).toContain('--diff-digits:4')
+    expect(html({ diffs: [deep], mode: 'compact' })).toContain('--diff-digits:4')
+    expect(html({ diffs: [topOfLarge], mode: 'compact' })).not.toContain('--diff-digits')
   })
 
   it('says a rename and a binary file in words', () => {

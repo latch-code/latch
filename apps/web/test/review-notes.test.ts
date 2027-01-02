@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ChangeHunk, ReviewNote } from '@latch-code/protocol'
+import { setLocale } from '../src/core/i18n.ts'
 import type { DiffLine } from '../src/diff.ts'
 import { reviewOf } from '../src/panel/changes/model.ts'
 import {
   inSelection,
   noted,
+  notePlaceLabel,
   noteTally,
   notesUnder,
   placeNotes,
@@ -61,8 +63,18 @@ describe('selecting lines', () => {
     const selection = { side: 'new' as const, start: 2, end: 3, anchor: 2 }
     expect(inSelection(selection, add(2))).toBe(true)
     expect(inSelection(selection, same(9, 3))).toBe(true)
+    expect(inSelection(selection, same(9, 3), 'new')).toBe(true)
+    expect(inSelection(selection, same(9, 3), 'old')).toBe(false)
     expect(inSelection(selection, remove(2))).toBe(false)
     expect(inSelection(selection, add(4))).toBe(false)
+  })
+
+  it('respects the split pane side on unchanged context lines', () => {
+    const left = selectLine(undefined, same(10, 25), false, 'old')
+    expect(left).toEqual({ side: 'old', start: 10, end: 10, anchor: 10 })
+    expect(selectLine(left, remove(12), true, 'old')).toEqual({ side: 'old', start: 10, end: 12, anchor: 10 })
+    // Shift-clicking across the split gutter starts fresh on the pressed pane's side.
+    expect(selectLine(left, same(14, 29), true, 'new')).toEqual({ side: 'new', start: 29, end: 29, anchor: 29 })
   })
 
   it('keeps the selected lines, cut like the Host cuts them', () => {
@@ -99,6 +111,24 @@ describe('placing notes', () => {
     })
     const placed = placeNotes([old], 'removed line here\n', 'kept\n')
     expect(notesUnder(placed, remove(1, 'removed line here')).map(item => item.id)).toEqual(['n2'])
+    expect(noted(placed, [old], same(1, 5, 'removed line here'), 'old')).toBe(true)
+    expect(noted(placed, [old], same(1, 5, 'removed line here'), 'new')).toBe(false)
+  })
+
+  it('formats single, range, and original-side line labels in both locales', () => {
+    try {
+      setLocale('zh-CN')
+      expect(notePlaceLabel({ start: 18, end: 18 })).toBe('第 18 行')
+      expect(notePlaceLabel({ start: 1001, end: 1002 }, 'old')).toBe('第 1,001–1,002 行（修改前）')
+
+      setLocale('en')
+      expect(notePlaceLabel({ start: 18, end: 18 })).toBe('Line 18')
+      expect(notePlaceLabel({ start: 42, end: 45 })).toBe('Lines 42–45')
+      expect(notePlaceLabel({ start: 18, end: 18 }, 'old')).toBe('Line 18 (original)')
+      expect(notePlaceLabel({ start: 1001, end: 1002 }, 'old')).toBe('Lines 1,001–1,002 (original)')
+    } finally {
+      setLocale('zh-CN')
+    }
   })
 })
 

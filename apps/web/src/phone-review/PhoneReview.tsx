@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { CircleHelp } from 'lucide-react'
 import {
-  noteLinesLabel,
   type AppSnapshot,
   type ChangedFile,
   type FileChangeDetail,
@@ -34,7 +33,7 @@ import { useBackLayer } from '../hooks/backStack.ts'
 import { useVisualViewportFit } from '../hooks/useVisualViewportFit.ts'
 import { FileBody } from '../panel/changes/ChangesFile.tsx'
 import { compareFiles, contentHidden, emptyState, fileId, fileNote, queryOf, type ScopeChoice } from '../panel/changes/model.ts'
-import { noteTally, sameFile, snippetOf, type LineSelection } from '../panel/changes/notes.ts'
+import { notePlaceLabel, noteTally, sameFile, snippetOf, type LineSelection } from '../panel/changes/notes.ts'
 import { NoteCard, type NoteWriting } from '../panel/changes/ReviewNotes.tsx'
 import { useChanges } from '../panel/changes/useChanges.ts'
 import { useReviewNotes } from '../panel/changes/useReviewNotes.ts'
@@ -715,7 +714,7 @@ function ReviewChanges({
       </footer>
       <Sheet
         open={writingNote && selection !== undefined}
-        title={selection ? noteLinesLabel(selection) : COPY.feedback}
+        title={selection ? notePlaceLabel(selection, selection.side) : COPY.feedback}
         onClose={() => {
           setWritingNote(false)
         }}

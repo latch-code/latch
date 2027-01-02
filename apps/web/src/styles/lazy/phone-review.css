@@ -195,6 +195,9 @@
     color: var(--muted);
   }
   /* A line is a row a finger can pick: the whole row is its target, a little taller than on a desktop. */
+  .phone-review-body .changes-file-body .diff-lines[data-gutter] {
+    --diff-ln-width: max(44px, calc(var(--diff-digits) * 1ch + var(--sp-16)));
+  }
   .phone-review-body .changes-file-body .diff-line {
     min-height: 28px;
     align-items: center;
@@ -205,6 +208,13 @@
   }
   .phone-review-body .changes-file-body .changes-comment-add {
     -webkit-tap-highlight-color: transparent;
+  }
+  .phone-review-body .changes-file-body .changes-comment-add:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .phone-review-body .changes-file-body .changes-comment-add > svg {
+    opacity: 0;
   }
   /* The row's own blue edge and wash say it is picked; the button draws no face of its own over the number. */
   .phone-review-body .changes-file-body .changes-comment-add::before {
@@ -217,6 +227,7 @@
     max-width: 100vw;
   }
   .phone-review-body .changes-file-body .review-note {
+    width: auto;
     margin: var(--sp-6) var(--sp-12);
   }
 

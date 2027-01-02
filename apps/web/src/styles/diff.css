@@ -396,9 +396,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+:is(.diff-file, .diff-lines, .diff-compact) {
+  --diff-digits: 3;
+}
 :is(.diff-view[data-mode='full'], .diff-compact) .diff-line {
   position: relative;
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: max(44px, calc(var(--diff-digits) * 1ch + var(--sp-16))) minmax(0, 1fr);
 }
 :is(.diff-view[data-mode='full'], .diff-compact) :is(.diff-ln-old, .diff-ln-new, .diff-line > .diff-sign) {
   display: none;
@@ -408,7 +411,10 @@
 }
 .diff-view[data-mode='full'] .diff-side-row {
   position: relative;
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: max(44px, calc(var(--diff-digits) * 1ch + var(--sp-16))) minmax(0, 1fr);
+}
+.diff-view[data-mode='full'] .diff-file[data-gutter] :is(.diff-line, .diff-side-row) {
+  grid-template-columns: calc(var(--diff-digits) * 1ch + var(--sp-32)) minmax(0, 1fr);
 }
 .diff-view[data-mode='full'] .diff-side-row > .diff-sign {
   display: none;
@@ -464,12 +470,14 @@
     min-height: 44px;
   }
 }
-/* Sits over the line's number until the line is hovered or the slot holds focus; a touch screen always shows it. */
+/* Sits beside the line's number until the line is hovered or the slot holds focus; a touch screen always shows it. */
 .diff-gutter {
   position: absolute;
-  top: var(--sp-2);
-  left: var(--sp-24);
+  top: 0;
+  left: var(--sp-4);
   display: inline-flex;
+  align-items: center;
+  min-height: var(--lh-code);
   opacity: 0;
   transition: opacity var(--m-micro) var(--e-micro);
 }

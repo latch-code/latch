@@ -8,7 +8,7 @@ import {
   type ReviewNoteStatus,
 } from '@latch-code/protocol'
 import type { DiffLine } from '../../diff.ts'
-import { defineCopy } from '../../core/i18n.ts'
+import { defineCopy, formatNumber } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
   {
@@ -16,14 +16,25 @@ const COPY = defineCopy(
     sent: '已发送',
     reported: 'Agent 称已修',
     reviewed: '你已复核',
+    line: (line: number) => `第 ${formatNumber(line)} 行`,
+    lines: (first: number, last: number) => `第 ${formatNumber(first)}–${formatNumber(last)} 行`,
+    beforeSide: (lines: string) => `${lines}（修改前）`,
   },
   {
     ready: 'Queued',
     sent: 'Sent',
     reported: 'Agent reported fixed',
     reviewed: 'Reviewed by you',
+    line: (line: number) => `Line ${formatNumber(line)}`,
+    lines: (first: number, last: number) => `Lines ${formatNumber(first)}–${formatNumber(last)}`,
+    beforeSide: (lines: string) => `${lines} (original)`,
   },
 )
+
+export function notePlaceLabel(range: { start: number; end: number }, side: ReviewNoteSide = 'new'): string {
+  const lines = range.start === range.end ? COPY.line(range.start) : COPY.lines(range.start, range.end)
+  return side === 'old' ? COPY.beforeSide(lines) : lines
+}
 
 export const NOTE_STATUS_LABEL: Record<ReviewNoteStatus, string> = {
   get pending() {
@@ -61,13 +72,19 @@ export function numberOn(line: DiffLine, side: ReviewNoteSide): number | undefin
  * A press on a line: a fresh selection of that line, or with `extend` (Shift, or a second tap on a touch screen) the
  * stretch from where the selection started, on its side, at most `REVIEW_NOTE_LIMITS.lines` long.
  */
-export function selectLine(current: LineSelection | undefined, line: DiffLine, extend: boolean): LineSelection | undefined {
+export function selectLine(
+  current: LineSelection | undefined,
+  line: DiffLine,
+  extend: boolean,
+  preferredSide?: ReviewNoteSide,
+): LineSelection | undefined {
   const fresh = () => {
-    const side = sideOf(line),
+    const side = preferredSide ?? sideOf(line),
       number = numberOn(line, side)
     return number === undefined ? undefined : { side, start: number, end: number, anchor: number }
   }
   if (!extend || !current) return fresh()
+  if (preferredSide !== undefined && preferredSide !== current.side) return fresh()
   const number = numberOn(line, current.side)
   if (number === undefined) return fresh()
   const reach = REVIEW_NOTE_LIMITS.lines - 1
@@ -84,8 +101,8 @@ export function stepSelection(current: LineSelection, by: 1 | -1, lineCount: num
   return { ...current, start: Math.min(current.anchor, to), end: Math.max(current.anchor, to) }
 }
 
-export function inSelection(selection: LineSelection | undefined, line: DiffLine): boolean {
-  if (!selection) return false
+export function inSelection(selection: LineSelection | undefined, line: DiffLine, side?: ReviewNoteSide): boolean {
+  if (!selection || (side !== undefined && selection.side !== side)) return false
   const number = numberOn(line, selection.side)
   return number !== undefined && number >= selection.start && number <= selection.end
 }
@@ -142,8 +159,9 @@ export function notesUnder(placed: PlacedNotes, line: DiffLine): ReviewNote[] {
 }
 
 /** Whether a line is covered by a note placed on it, for its mark in the margin. */
-export function noted(placed: PlacedNotes, notes: readonly ReviewNote[], line: DiffLine): boolean {
+export function noted(placed: PlacedNotes, notes: readonly ReviewNote[], line: DiffLine, side?: ReviewNoteSide): boolean {
   return notes.some(note => {
+    if (side !== undefined && note.side !== side) return false
     const at = placed.located.get(note.id)
     const number = numberOn(line, note.side)
     return at !== undefined && number !== undefined && number >= at.start && number <= at.end
